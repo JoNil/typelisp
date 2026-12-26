@@ -588,7 +588,7 @@
 (define (build-package-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+    "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
     (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)
@@ -3716,6 +3716,12 @@
         out
         "--max-errors"
         (string.int->string paths.max-errors)))
+    (set!
+      out
+      (source-tool-worker-append-option
+        out
+        "--comptime-fuel"
+        (string.int->string paths.comptime-fuel)))
     (set!
       out
       (source-tool-worker-append-option

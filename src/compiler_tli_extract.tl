@@ -749,7 +749,16 @@
     index)
     [(Ok decl)
       (match decl
-        [(or (Unsafe _) (Extern _ _ _ _ _)) true]
+        [(or (Unsafe _) (DefDispatch _ _ _)) true]
+        [(Extern _ _ _ _ _)
+          (let
+            [canonical-id : i64
+              (tc.tc-tli-hydrated-decl-canonical-id ctx index)]
+            [flags : i64
+              (if (>= canonical-id 0)
+                (tc.tc-tli-hydrated-fn-summary-flags ctx canonical-id)
+                -1)]
+            (not (and (>= flags 0) (!= (bit-and flags 4) 0))))]
         [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _))
           (not
             (tc.tc-comptime-pure-decl?
@@ -849,10 +858,32 @@
       (let
         [indirect : (__tl_dyn-array i64) (effects.summary! (&mut graph) count)]
         ;; Every locally impure declaration writes one synthetic key, so its
-        ;; summary marks each function that can reach impure code. A declaration
-        ;; already marked indirect or writing a global (and every transitive
-        ;; caller via `graph`) is already non-pure, so skip the purity walk for
-        ;; it and run each remaining walk in a scratch arena.
+        ;; summary marks each function that can reach impure code. Readers of
+        ;; any written (mutable) global are marked with the same key so `PURE`
+        ;; (bit 4) stays true only for immutable-global readers (such as
+        ;; `stdlib.math` lookup tables). A declaration already marked indirect
+        ;; or writing a global (and every transitive caller via `graph`) is
+        ;; already non-pure, so skip the purity walk for it and run each
+        ;; remaining walk in a scratch arena.
+        [impure-key : i64 (tc.tc-global-effect-borrow-key count count)]
+        [seen-readers : (__tl_dyn-array i64)
+          (__tl_make-array i64 (array-length indirect))]
+        (for [global (iterator.range 0 count)]
+          (when
+            (effects.written? (& graph) global)
+            (let
+              [readers
+                (effects.reach!
+                  (& graph)
+                  (tc.tc-global-effect-read-key count global)
+                  (&mut seen-readers))]
+              (for [k (iterator.range 0 (effect_words.len (& readers)))]
+                (let
+                  [node (effect_words.get (& readers) k 0)]
+                  (set! (array-ref seen-readers node) 0)
+                  (when
+                    (< node count)
+                    (effects.add-write! (&mut graph) node impure-key)))))))
         (for [index (iterator.range 0 count)]
           (when
             (and
@@ -862,7 +893,7 @@
                 ;; unsafe: interned names live in the persistent intern arena, not this scratch arena.
                 (unsafe
                   (tli-extract-locally-impure? ctx env index))))
-            (effects.add-write! (&mut graph) index (+ count 1))))
+            (effects.add-write! (&mut graph) index impure-key)))
         ;; Name each arena-store union node by a synthetic negative key, so a
         ;; summary marks every declaration that calls into it.
         ;; Declarations, then the union nodes: indirect, wild and buckets.
@@ -950,7 +981,7 @@
               (&mut arena-graph)
               (tc.tc-arena-store-argument-key count))
             (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
-            (effects.summary! (&mut graph) (+ count 1))
+            (effects.summary! (&mut graph) impure-key)
             arena-graph
             (tc.tc-fnflow-export ctx count)
             any
@@ -1960,10 +1991,11 @@
     found))
 
 ;; A dispatch call runs exactly one of its variants, so its summary is their
-;; join: PURE and NEVER only when every variant has them, every other effect
-;; and arena-argument store when any variant has it. An unresolved variant
-;; keeps only conservative facts. ARENA_CALLBACK is the dispatch's own: its
-;; value escapes when a union node of the arena-store graph calls it.
+;; join: NEVER only when every variant has it (a runtime dispatch is never
+;; comptime PURE), every other effect and arena-argument store when any variant
+;; has it. An unresolved variant keeps only conservative facts. ARENA_CALLBACK
+;; is the dispatch's own: its value escapes when a union node of the arena-store
+;; graph calls it.
 (define (tli-extract-dispatch-summary
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1984,7 +2016,7 @@
       (match sig
         [(Func _ result-id) (ast.ty-node-get result-id)]
         [_ (ast.AstType.Unit)])]
-    [all-flags : i64 12]
+    [all-flags : i64 8]
     [sync-origin : i64 3]
     [sync-mask : i64
       (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
@@ -4756,7 +4788,9 @@
             job-state
             (let
               [owner-context : spec.SpecOwnerContext
-                (spec.spec-owner-context-new pools (& intern-state))]
+                (spec.spec-owner-context-with-comptime-fuel
+                  (spec.spec-owner-context-new pools (& intern-state))
+                  (tc.tc-job-state-comptime-fuel job-state))]
               [generated-result : spec.ResultGenProgramWithPaths
                 (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
                   (& program)

@@ -66,7 +66,7 @@
 (define (check-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace --manifest-path <file> --batch <file> "
+    "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace --manifest-path <file> --batch <file> "
     (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)))
 
@@ -120,6 +120,8 @@
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true))
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(and

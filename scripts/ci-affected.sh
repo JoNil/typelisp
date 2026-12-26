@@ -9,21 +9,18 @@ cd "$ROOT"
 
 usage() {
     cat >&2 <<'USAGE'
-usage: scripts/ci-affected.sh --base REF [--tier required|advisory] [--host linux|windows]
+usage: scripts/ci-affected.sh --base REF [--tier required|advisory|all] [--host linux|windows]
                               [--run [--jobs N] [--memory-mib MIB] [--no-cache] [--no-scope]]
-       scripts/ci-affected.sh --paths FILE [--tier required|advisory] [--host linux|windows]
+       scripts/ci-affected.sh --paths FILE [--tier required|advisory|all] [--host linux|windows]
        scripts/ci-affected.sh --batch FILE
-       scripts/ci-affected.sh --self-test
 
-Print the required local minimum gate IDs using scripts/ci-affected-paths.d/*.tsv.
---tier advisory prints a conservative superset for planning additional checks.
+Select local CI gate IDs from changed paths using directory-based rules.
+--tier required (default) prints the required local minimum gate IDs.
+--tier advisory prints a conservative superset using gate input classes.
+--tier all selects the full host gate table.
 --base compares the merge base of REF and HEAD with the working tree, including
 staged, unstaged, deleted, renamed (both paths) and nonignored untracked files.
-Newly added src/*.tl, src/tests/*.tl, stdlib/*.tl (outside stdlib/tests/*),
-scripts/*.sh and tools/*.tl files without an exact path row or intentional
-subdirectory-owned glob fail before running and print the TSV row template to
-add under scripts/ci-affected-paths.d/.
-Unknown paths select the full host table. Invalid refs/maps fail before running.
+Unknown paths fail safe by selecting the full host table.
 --run executes the selected tier through ci-verify.sh, up to --jobs N gates at
 once (1-16, default min(4, nproc/2)) within --memory-mib MIB of gate memory
 reservations (default half of MemAvailable, at most 16384; a budget below the
@@ -33,22 +30,11 @@ BUILD_INVARIANCE, INTEGRATION or COMPILE_MANIFEST worker count
 each gate gets at least 3 CPUs, otherwise nproc/N (at least 1).
 Outside GitHub Actions --run also reuses a content-addressed bootstrap cache in
 target/ci-affected-cache/ keyed on src/, stdlib/, the bootstrap scripts and the
-target/stage0 seed: a valid entry skips the stage0 fetch, the stage bootstrap,
-the sysroot build and an already passed embedded-provenance parity (--no-cache
-rebuilds). It also scopes the formatter, lint, doc-test and shared-view checks
-to the changed files, the safety corpus to the changed tests/safety/*.tl
-cases when only those changed, and the integration corpus to matching changed
-files via TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES; a change under src/,
-stdlib/ or scripts/ keeps every full corpus (--no-scope always does). The
-printed selection is unchanged.
-The required tier is what owners run; the superset is advisory. Ordinary
-compiler changes do not require the full local table. Full hosted CI is unchanged.
---paths replays a newline-delimited path inventory for auditing; it cannot run.
---batch replays many such inventories in one process, so each host inventory,
-reviewed map and distinct dependency closure loads once instead of once per
-query. It cannot run. A record is an "@@" line holding host, tier and output
-file, tab separated, followed by that record's path inventory, one path per
-line. Each record's selection is written to its output file.
+target/stage0 seed (--no-cache rebuilds), and scopes eligible checks to the
+changed files (--no-scope checks full corpora).
+--paths replays a newline-delimited path inventory without running gates.
+--batch replays many inventories in one process. Each record starts with an
+"@@<TAB>HOST<TAB>TIER<TAB>OUT" header followed by one path per line.
 USAGE
 }
 
@@ -86,10 +72,6 @@ while [ "$#" -gt 0 ]; do
         --run) [ "$run" = 0 ] || fail 'duplicate --run'; run=1; shift ;;
         --no-cache) [ "$cache" = 1 ] || fail 'duplicate --no-cache'; cache=0; shift ;;
         --no-scope) [ "$scope" = 1 ] || fail 'duplicate --no-scope'; scope=0; shift ;;
-        --self-test)
-            [ "$#" = 1 ] && [ -z "$base$paths$batch$host$tier$jobs$memory_mib" ] && [ "$run$cache$scope" = 011 ] ||
-                fail '--self-test must stand alone'
-            exec "$ROOT/scripts/test-ci-affected.sh" ;;
         -h | --help) usage; exit 0 ;;
         *) usage; exit 2 ;;
     esac
@@ -104,7 +86,7 @@ else
     [ -z "$base" ] || [ -z "$paths" ] || fail 'choose --base or --paths'
     [ "$run" = 0 ] || [ -n "$base" ] || fail '--run requires --base'
     tier=${tier:-required}
-    case "$tier" in required | advisory) ;; *) fail "unknown tier: $tier" ;; esac
+    case "$tier" in required | advisory | all) ;; *) fail "unknown tier: $tier" ;; esac
 
     native_host=unsupported
     case "$(uname -s)" in
@@ -115,8 +97,7 @@ else
     case "$host" in linux | windows) ;; *) fail "unsupported host: $host" ;; esac
     [ "$run" = 0 ] || [ "$host" = "$native_host" ] || fail '--run requires the native host'
 fi
-# Local parallelism. Explicit pool worker counts must be valid before anything
-# runs; the remaining sizing waits for the selection's memory reservations.
+
 WORKER_NAMES='TYPELISP_INLINE_TEST_WORKERS TYPELISP_BUILD_INVARIANCE_WORKERS TYPELISP_INTEGRATION_WORKERS TYPELISP_COMPILE_MANIFEST_WORKERS'
 cpus=1
 if [ "$run" = 1 ]; then
@@ -138,215 +119,125 @@ if [ "$run" = 1 ]; then
     done
 fi
 
-# Reuse the canonical table validator and dependency planner; do not duplicate
-# their graph/host semantics. Listing needs no compiler or runtime setup.
 mkdir -p "$ROOT/target/exp/ci-affected"
 work=$(mktemp -d "$ROOT/target/exp/ci-affected/run.XXXXXX")
 gates_dir="$ROOT/scripts/ci-gates.d"
-paths_dir="$ROOT/scripts/ci-affected-paths.d"
 
-# A query stream shares one cache file per host inventory and per tier map, so
-# a batched replay pays for each of them once instead of once per query.
 inventory() { "$ROOT/scripts/ci-verify.sh" --list-gates "$1" > "$2"; }
-
-expand_map() {
-    if [ ! -f "$work/gates-full.tsv" ]; then
-        ci_gates_load "$gates_dir" > "$work/gates-full.tsv" || exit 1
-    fi
-    if [ ! -f "$work/affected-paths.tsv" ]; then
-        ci_affected_paths_load "$paths_dir" > "$work/affected-paths.tsv" || exit 1
-    fi
-    : > "$work/inventory-ids.txt"
-    for _inv_file in "$work"/inventory.*; do
-        [ -f "$_inv_file" ] || continue
-        sed '1d' "$_inv_file" | cut -f 1 >> "$work/inventory-ids.txt"
-    done
-    awk -F '\t' -v tier="$1" '
-    function fail(message) {
-        print "ci-affected-paths.d: " message > "/dev/stderr"
-        invalid = 1
-        exit 1
-    }
-    { sub(/\r$/, "") }
-    FILENAME == ARGV[1] {
-        gates[$1] = 1
-        order[++total] = $1
-        kind[$1] = $6
-        reviewed[$1] = 1
-        if ($12 != "-") {
-            count = split($12, classes, ",")
-            for (i = 1; i <= count; i++) {
-                if (classes[i] !~ /^(compiler|stdlib|corpus|docs)$/) fail("unknown input class: " classes[i])
-                member[classes[i], $1] = 1
-            }
-        }
-        if (kind[$1] != "-" &&
-            (!member["compiler", $1] || !member["stdlib", $1] || !member["corpus", $1]))
-            fail("produced compiler consumer missing source class: " $1)
-        next
-    }
-    FILENAME == ARGV[2] {
-        if ($1 != "" && !reviewed[$1]) stale = 1
-        next
-    }
-    {
-        if (NF != 4 || $1 == "" || $2 == "" || $3 == "" || $4 == "") fail("row " FNR ": expected four nonempty fields")
-        if ($1 != "@always" && ($1 !~ /^[A-Za-z0-9_.*\/-]+$/ || $1 ~ /^\// || $1 ~ /(^|\/)\.\.(\/|$)/ || $1 ~ /^\*/))
-            fail("row " FNR ": invalid or catch-all path: " $1)
-        if (seen[$1]++) fail("row " FNR ": duplicate path: " $1)
-        rows[++paths] = $0
-        for (column = 2; column <= 3; column++)
-            if ($column != "-" && $column != "*" && $column ~ /(^|,)(-|\*)(,|$)/)
-                fail("row " FNR ": empty/full marker must stand alone")
-        count = split($2 "," $3, ids, ",")
-        for (i = 1; i <= count; i++) {
-            if (ids[i] != "*" && ids[i] != "-" && !(ids[i] in gates) && ids[i] !~ /^@(compiler|stdlib|corpus|docs)$/)
-                fail("row " FNR ": unknown gate or group: " ids[i])
-        }
-    }
-    END {
-        if (invalid) exit 1
-        if (!seen["@always"]) fail("missing @always hygiene row")
-        if (stale) print "[ci-affected] unreviewed gate inventory; selecting the full table" > "/dev/stderr"
-        for (p = 1; p <= paths; p++) {
-            split(rows[p], fields, "\t")
-            if (stale) { print fields[1] "\t*\t" fields[4] "\t1"; continue }
-            request = fields[2] (tier == "advisory" ? "," fields[3] : "")
-            count = split(request, ids, ",")
-            expanded = ""
-            for (i = 1; i <= count; i++) {
-                if (ids[i] == "-") continue
-                if (ids[i] == "*") { expanded = "*,"; break }
-                if (ids[i] !~ /^@/) expanded = expanded ids[i] ","
-                else {
-                    group = substr(ids[i], 2)
-                    before = length(expanded)
-                    for (k = 1; k <= total; k++) if (member[group, order[k]]) expanded = expanded order[k] ","
-                    if (length(expanded) == before) fail("empty input group: " group)
-                }
-            }
-            sub(/,$/, "", expanded)
-            if (expanded == "") expanded = "-"
-            print fields[1] "\t" expanded "\t" fields[4] "\t" (fields[2] != "-")
-        }
-    }
-' "$work/gates-full.tsv" "$work/inventory-ids.txt" "$work/affected-paths.tsv" > "$2"
-}
+ci_gates_load "$gates_dir" > "$work/gates-full.tsv" || { rm -rf -- "$work"; exit 1; }
 
 if [ -n "$base" ]; then
-    base_oid=$(git rev-parse --verify --end-of-options "$base^{commit}") || fail "invalid base ref: $base"
-    merge_base=$(git merge-base "$base_oid" HEAD) || fail "no merge base with: $base"
+    base_oid=$(git rev-parse --verify --end-of-options "$base^{commit}") || { rm -rf -- "$work"; fail "invalid base ref: $base"; }
+    merge_base=$(git merge-base "$base_oid" HEAD) || { rm -rf -- "$work"; fail "no merge base with: $base"; }
     paths="$work/paths.txt"
-    # Git quotes unusual paths (including embedded newlines). Such quoted
-    # names are unmapped and safely force the full table, never split records.
+    # Git quotes unusual paths (including embedded newlines); those fail safe to full.
     git -c core.quotePath=true diff --no-relative --no-ext-diff --no-textconv --name-only --no-renames "$merge_base" -- > "$paths"
     git -c core.quotePath=true ls-files --others --exclude-standard >> "$paths"
-    git -c core.quotePath=true diff --no-relative --no-ext-diff --no-textconv --name-only --no-renames --diff-filter=A "$merge_base" -- > "$work/added-paths.raw"
-    git -c core.quotePath=true ls-files --others --exclude-standard >> "$work/added-paths.raw"
-    LC_ALL=C sort -u "$work/added-paths.raw" > "$work/added-paths.txt"
     echo "[ci-affected] tier=$tier base=$base_oid merge-base=$merge_base head=$(git rev-parse HEAD); paths=$paths" >&2
 fi
 if [ -n "$batch" ]; then
-    [ -f "$batch" ] && [ -r "$batch" ] || fail "unreadable query file: $batch"
+    [ -f "$batch" ] && [ -r "$batch" ] || { rm -rf -- "$work"; fail "unreadable query file: $batch"; }
 else
-    [ -r "$paths" ] && { [ -f "$paths" ] || [ -p "$paths" ]; } ||
+    [ -r "$paths" ] && { [ -f "$paths" ] || [ -p "$paths" ]; } || {
+        rm -rf -- "$work"
         fail "unreadable path inventory: $paths"
+    }
 fi
 
-# Reject newly added source/script files that only fall through to catch-all
-# umbrella globs (src/*.tl, src/**.tl, src/compiler_*, stdlib/*.tl) or have no
-# owning row yet, while allowing intentional subdirectory-owned globs
-# (e.g. stdlib/tests/*, tools/diff-fuzzer/*, scripts/ci-gates.d/*).
-check_added_paths() {
-    [ -s "$work/added-paths.txt" ] || return 0
-    awk -F '\t' '
-        function is_dir_glob(pat) {
-            return (pat ~ /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+\/(\*|\*\.[A-Za-z0-9_-]+)$/)
-        }
-        function guarded_new_path(p) {
-            if (p ~ /^src\/.*\.tl$/) return 1
-            if (p ~ /^stdlib\/.*\.tl$/) return 1
-            if (p ~ /^scripts\/[^/]+\.sh$/) return 1
-            if (p ~ /^tools\/.*\.tl$/) return 1
-            return 0
-        }
-        function suggest_row(p,   dir) {
-            if (p ~ /^src\/.*_tests\.tl$/)
-                return p "\tstage2-inline-typelisp-tests\t@compiler\tUnit tests exercised by the inline test suite."
-            if (p ~ /^src\/tests\/.*\.tl$/)
-                return p "\tstage2-native-integration-corpus,stage2-inline-typelisp-tests\t@compiler\tSmoke/integration test source owned by its verifier."
-            if (p ~ /^src\/.*\.tl$/)
-                return p "\tstage2-selfhost-compile-manifest\t@compiler\tReplace with the gates that verify this compiler module."
-            if (p ~ /^stdlib\/.*\.tl$/)
-                return p "\tstage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier\t@stdlib\tReplace with the gates that verify this stdlib module."
-            if (p ~ /^scripts\/[^/]+\.sh$/)
-                return p "\t<owning-gate-id>\t-\tReplace with the gate(s) that invoke this script."
-            if (p ~ /^tools\/[^/]+\/.*\.tl$/) {
-                dir = p
-                sub(/\/[^/]+$/, "/*", dir)
-                return dir "\t<owning-gate-id>\t@corpus\tReplace with the gate(s) that verify this tool."
-            }
-            return p "\t<owning-gate-id>\t@corpus\tReplace with the gate(s) that verify this tool."
-        }
-        FILENAME == ARGV[1] {
-            sub(/\r$/, "")
-            if ($1 == "@always" || $2 == "-") next
-            if ($1 !~ /\*/) {
-                exact[$1] = 1
-            } else if (is_dir_glob($1)) {
-                rx = "^" $1 "$"
-                gsub(/\./, "\\.", rx)
-                gsub(/\*/, ".*", rx)
-                dir_globs[++dir_glob_count] = rx
-            }
-            next
-        }
-        {
-            sub(/\r$/, "")
-            if ($0 == "" || !guarded_new_path($0)) next
-            if ($0 in exact) next
-            owned = 0
-            for (i = 1; i <= dir_glob_count; i++) {
-                if ($0 ~ dir_globs[i]) { owned = 1; break }
-            }
-            if (!owned) missing[++missing_count] = $0
-        }
-        END {
-            if (missing_count == 0) exit 0
-            print "[ci-affected] newly added source/script path(s) have no dedicated owning row in scripts/ci-affected-paths.d/*.tsv:" > "/dev/stderr"
-            for (i = 1; i <= missing_count; i++)
-                print "  " missing[i] > "/dev/stderr"
-            print "[ci-affected] add a new fragment scripts/ci-affected-paths.d/<slug>.tsv with:" > "/dev/stderr"
-            print "path\trequired\tadvisory\treason" > "/dev/stderr"
-            for (i = 1; i <= missing_count; i++) {
-                row = suggest_row(missing[i])
-                if (!seen_row[row]++) print row > "/dev/stderr"
-            }
-            exit 2
-        }
-    ' "$work/affected-paths.tsv" "$work/added-paths.txt"
-}
-
-# Replays a query stream: a "@@" header (host, tier, output file; tab
-# separated) followed by that record's path inventory, one path per line. Each
-# record reports one job: host, output file and comma-joined selection.
+# Directory-based selector over a query stream: each record begins with
+# "@@<TAB>HOST<TAB>TIER<TAB>OUT" followed by newline-delimited repo-relative paths.
 match_queries() {
     awk -F '\t' -v cache="$work" -v caller="$CALLER_DIR" '
-        function load_map(tier, file,   line, fields, row) {
-            if (tier in loaded_map) return
-            loaded_map[tier] = 1
+        BEGIN {
+            ALWAYS_GATES = "bootstrap-compiler,bootstrap-fixpoint,shared-view-count-ratchet,stage2-repository-doctests,typelisp-source-formatting,typelisp-source-lint"
+            PUBLIC_TOOLS = "stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora"
+            SRC_GATES = \
+                "arch-ratchet,coff-object-dump-oracle,embedded-stdlib-build-payload,embedded-stdlib-tlci-image," \
+                "ffi-header-c-consumer,generated-vector-sweep,ir-observability-golden,linux-compiler-scaling-budgets," \
+                "linux-instruction-count-baseline,package-native-tlci-dependency-macros,stage2-archive-cancellation," \
+                "stage2-backend-mir-regression,stage2-backend-must-use,stage2-backend-source-import-context," \
+                "stage2-backend-target-assembly-parity,stage2-build-package-must-use,stage2-cli-build-run-smoke," \
+                "stage2-cli-host-action-smoke,stage2-codegen-target-parity,stage2-coff-import-lib-oracle," \
+                "stage2-coff-literal-sections,stage2-coff-relocation-overflow-verifier,stage2-compile-profile-verifier," \
+                "stage2-cross-static-link,stage2-deterministic-assembly,stage2-dwarf-parameters,stage2-elf-dso-select," \
+                "stage2-elf-dynamic-image-oracle,stage2-elf-dynamic-plan-oracle,stage2-elf-partial-link," \
+                "stage2-ffi-return-provenance,stage2-inline-typelisp-tests,stage2-ir-exec,stage2-linker-benchmark-smoke," \
+                "stage2-linux-stack-protection,stage2-lsp-must-use,stage2-macro-scalar-routes," \
+                "stage2-must-use-metadata-and-abi-codegen,stage2-native-integration-corpus," \
+                "stage2-native-integration-corpus-opt-levels,stage2-native-link-generated-programs," \
+                "stage2-opt1-opt2-build-invariance,stage2-opt2-built-cli-compile-cross-fixpoint-regression," \
+                "stage2-optimize-regalloc-must-use,stage2-owned-archive-oracles,stage2-ownership-model," \
+                "stage2-regalloc-backend-asm-shape-gates,stage2-rooted-linux-filesystem-boundary,stage2-safety-corpus," \
+                "stage2-selfhost-compile-manifest,stage2-sframe-merge-oracle,stage2-spmd-simd-comparison," \
+                "stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-ssh-ipc-git-must-use," \
+                "stage2-static-elf-link,stage2-static-pe-link,stage2-stdlib-modules-and-fixtures," \
+                "stage2-windows-coff-batch-plan,tlci-mutation-bootstrap-fixpoint,win64-seh-unwind-verifier," \
+                "windows-native-link-build-run," PUBLIC_TOOLS ",@cmd_toolchain"
+            STDLIB_GATES = \
+                "embedded-stdlib-build-payload,embedded-stdlib-tlci-image,no-libc-dependency-guard," \
+                "stage2-backend-mir-regression,stage2-codegen-target-parity,stage2-compile-profile-verifier," \
+                "stage2-crypto-aes-fixed-work-asm-shape-gate,stage2-crypto-aes256-ctr-asm-shape-gate," \
+                "stage2-crypto-gcm-fixed-work-asm-shape-gate,stage2-crypto-gcm-native-report," \
+                "stage2-crypto-secret-wipe-fixed-work-asm-shape-gate,stage2-crypto-stack-residue," \
+                "stage2-deterministic-assembly,stage2-docs-pages-build-path,stage2-examples,stage2-format-conformance," \
+                "stage2-idna-runtime,stage2-idna-unicode12-data,stage2-inline-typelisp-tests," \
+                "stage2-known-hosts-hmac-sha1-asm-shape-gate,stage2-linux-process-failure-boundary," \
+                "stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels," \
+                "stage2-native-link-generated-programs,stage2-opt1-opt2-build-invariance," \
+                "stage2-prelude-macro-mutation-guard,stage2-process-capture-prefix,stage2-process-containment," \
+                "stage2-regalloc-backend-asm-shape-gates,stage2-rooted-linux-filesystem-boundary,stage2-safety-corpus," \
+                "stage2-sde-fallback-spmd-simd,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2," \
+                "stage2-spmd-simd-comparison,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2," \
+                "stage2-ssh-ipc-git-must-use,stage2-stdlib-documentation,stage2-stdlib-modules-and-fixtures," \
+                "stage2-stdlib-origin,stage2-stdlib-selfhost-verifier,stage2-windows-coff-batch-plan," \
+                "tlci-mutation-bootstrap-fixpoint,tlci-native-route-sustained-stress,windows-resolver-pe," PUBLIC_TOOLS
+            BENCH_GATES = \
+                "ffi-header-c-consumer,linux-heavy-instruction-count-baseline,linux-instruction-count-baseline," \
+                "stage2-benchmark-comparison-correctness,stage2-ir-exec,stage2-native-integration-corpus," \
+                "stage2-native-integration-corpus-opt-levels,stage2-optimization-corpus-correctness," \
+                "stage2-optimization-corpus-opt2-runtime-correctness,stage2-regalloc-backend-asm-shape-gates," \
+                "stage2-sde-fallback-spmd-simd,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2," \
+                "stage2-spmd-simd-comparison,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2"
+            PERF_BENCH_GATES = \
+                "linux-instruction-count-baseline,linux-heavy-instruction-count-baseline," \
+                "stage2-benchmark-comparison-correctness,stage2-optimization-corpus-opt2-runtime-correctness"
+            INTEGRATION_GATES = \
+                "stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-safety-corpus," \
+                "stage2-codegen-target-parity,stage2-linux-shared-object-code-model,stage2-opt1-opt2-build-invariance," \
+                "no-libc-dependency-guard,stage2-native-link-generated-programs"
+            CODEGEN_GATES = \
+                "@cmd_codegen,stage2-backend-mir-regression,stage2-cross-mode-semantic-abi-differential," \
+                "stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels," \
+                "stage2-native-link-generated-programs,stage2-stdlib-modules-and-fixtures"
+            CLI_GATES = \
+                "@cmd_cli," PUBLIC_TOOLS ",package-dependency-tlci-frontend-surfaces,stage2-cli-build-run-smoke," \
+                "stage2-cli-host-action-smoke,stage2-codegen-target-parity,stage2-format-conformance"
+            SPMD_GATES = \
+                "@cmd_spmd," PUBLIC_TOOLS ",generated-vector-sweep,generated-vector-sweep-gangs," \
+                "stage2-cross-mode-semantic-abi-differential,package-native-tlci-dependency-macros," \
+                "stage2-codegen-target-parity"
+
+            load_gate_metadata(cache "/gates-full.tsv")
+        }
+        function load_gate_metadata(file,   line, f, id, cmd, nc, cls, i) {
             while ((getline line < file) > 0) {
-                split(line, fields, "\t")
-                row = ++row_count[tier]
-                pattern[tier, row] = fields[1]
-                gates[tier, row] = fields[2]
-                covered[tier, row] = fields[4]
-                # The map allows only literal characters, dots and stars, so a
-                # dotted, starred pattern anchored at both ends matches like
-                # the selector case glob.
-                regex[tier, row] = "^" fields[1] "$"
-                gsub(/\./, "\\.", regex[tier, row])
-                gsub(/\*/, ".*", regex[tier, row])
+                sub(/\r$/, "", line)
+                split(line, f, "\t")
+                id = f[1]
+                cmd = f[9]
+                if (f[12] != "-") {
+                    nc = split(f[12], cls, ",")
+                    for (i = 1; i <= nc; i++)
+                        class_gates[cls[i]] = (class_gates[cls[i]] == "" ? id : class_gates[cls[i]] "," id)
+                }
+                if (index(cmd, "tests/cli/") > 0)
+                    dyn_groups["@cmd_cli"] = (dyn_groups["@cmd_cli"] == "" ? id : dyn_groups["@cmd_cli"] "," id)
+                if (index(cmd, "tests/codegen/") > 0)
+                    dyn_groups["@cmd_codegen"] = (dyn_groups["@cmd_codegen"] == "" ? id : dyn_groups["@cmd_codegen"] "," id)
+                if (index(cmd, "tests/spmd/") > 0 || id ~ /^stage2-(spmd|sde-fallback)-/)
+                    dyn_groups["@cmd_spmd"] = (dyn_groups["@cmd_spmd"] == "" ? id : dyn_groups["@cmd_spmd"] "," id)
+                if (index(cmd, "tests/toolchain/") > 0)
+                    dyn_groups["@cmd_toolchain"] = (dyn_groups["@cmd_toolchain"] == "" ? id : dyn_groups["@cmd_toolchain"] "," id)
             }
             close(file)
         }
@@ -360,11 +251,183 @@ match_queries() {
             }
             close(file)
         }
-        function request(tier, row,   count, list, i) {
-            if (gates[tier, row] == "*") { full = 1; return }
-            if (gates[tier, row] == "-") return
-            count = split(gates[tier, row], list, ",")
-            for (i = 1; i <= count; i++) requested[list[i]] = 1
+        function add_list(csv,   n, list, i, tok) {
+            if (csv == "" || csv == "-") return
+            if (csv == "*") { full = 1; return }
+            n = split(csv, list, ",")
+            for (i = 1; i <= n; i++) {
+                tok = list[i]
+                if (tok == "" || tok == "-") continue
+                if (tok == "*") { full = 1; return }
+                if (tok in dyn_groups) add_list(dyn_groups[tok])
+                else if (substr(tok, 1, 1) == "@") add_list(class_gates[substr(tok, 2)])
+                else requested[tok] = 1
+            }
+        }
+        function select_rule(req, adv) {
+            add_list(req)
+            if (record_tier == "advisory") add_list(adv)
+        }
+        function select_path(p) {
+            if (p == "README.md") {
+                select_rule("stage2-docs-pages-build-path,stage2-repository-doctests", "@docs")
+                return
+            }
+            if (p ~ /^docs\//) {
+                select_rule("stage2-docs-pages-build-path,stage2-repository-doctests,stage2-codegen-target-parity,stage2-public-tool-cli-transcripts-4", "@docs")
+                return
+            }
+            if (p == "SPEC.md") {
+                select_rule("stage2-docs-pages-build-path," PUBLIC_TOOLS, "@docs,@corpus")
+                return
+            }
+            if (p == ".gitattributes") {
+                return
+            }
+            if (p ~ /^examples\//) {
+                select_rule("stage2-examples,stage2-idna-runtime," PUBLIC_TOOLS, "@corpus")
+                return
+            }
+            if (p ~ /^benchmarks\//) {
+                select_rule(BENCH_GATES, "@corpus")
+                return
+            }
+            if (p ~ /^perf\/benchmarks\//) {
+                select_rule(PERF_BENCH_GATES, "@corpus")
+                return
+            }
+            if (p == "perf/compiler-scaling-budgets.tsv") {
+                select_rule("linux-compiler-scaling-budgets", "@corpus")
+                return
+            }
+            if (p ~ /^stdlib\//) {
+                select_rule(STDLIB_GATES, "@stdlib")
+                return
+            }
+            if (p ~ /^src\//) {
+                select_rule(SRC_GATES, "@compiler")
+                return
+            }
+            if (p ~ /^tests\/safety\//) {
+                select_rule("stage2-safety-corpus,stage2-codegen-target-parity", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/fs_rooted_linux_/) {
+                select_rule(INTEGRATION_GATES ",stage2-rooted-linux-filesystem-boundary", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/process_runtime_linux_/) {
+                select_rule(INTEGRATION_GATES ",stage2-linux-process-failure-boundary,stage2-process-capture-prefix,stage2-process-containment", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/(compiler_arena_debug|global_aggregate_storage_)/) {
+                select_rule(INTEGRATION_GATES ",compiler-arena-debug-native-matrix", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/spmd_/) {
+                select_rule(INTEGRATION_GATES ",stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/ffi_header_/) {
+                select_rule(INTEGRATION_GATES ",ffi-header-c-consumer", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/linker_pe\//) {
+                select_rule(INTEGRATION_GATES ",coff-object-dump-oracle", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\//) {
+                select_rule(INTEGRATION_GATES, "@corpus")
+                return
+            }
+            if (p ~ /^tests\/codegen\//) {
+                select_rule(CODEGEN_GATES, "@corpus")
+                return
+            }
+            if (p ~ /^tests\/cli\//) {
+                select_rule(CLI_GATES, "@corpus")
+                return
+            }
+            if (p ~ /^tests\/spmd\//) {
+                select_rule(SPMD_GATES, "@corpus")
+                return
+            }
+            if (p ~ /^tests\/cross-mode\//) {
+                select_rule("stage2-cross-mode-semantic-abi-differential,stage2-sde-fallback-cross-mode-differential", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/toolchain\//) {
+                select_rule("@cmd_toolchain,stage2-inline-typelisp-tests", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/apps\//) {
+                select_rule("stage2-app-workflow-corpus,stage2-codegen-target-parity," PUBLIC_TOOLS, "@corpus")
+                return
+            }
+            if (p ~ /^tests\/no-libc\//) {
+                select_rule("no-libc-dependency-guard,stage2-codegen-target-parity", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/shared-object\//) {
+                select_rule("stage2-linux-shared-object-code-model,stage2-codegen-target-parity", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/tlci\//) {
+                select_rule("tlci-format-corpus,package-native-tlci-dependency-macros,stage2-must-use-metadata-and-abi-codegen,stage2-codegen-target-parity", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/inline\//) {
+                select_rule("stage2-inline-typelisp-tests,stage2-idna-runtime,stage2-codegen-target-parity", "@corpus")
+                return
+            }
+            if (p == "tests/inline-aggregate-scaling.fixtures.cases") {
+                select_rule("stage2-inline-aggregate-scaling", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/addr-taken-matrix\//) {
+                select_rule("stage2-addr-taken-matrix,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/(diagnostics|format_conformance)\//) {
+                select_rule("stage2-format-conformance", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/format_golden\//) {
+                select_rule("stage2-codegen-target-parity," PUBLIC_TOOLS, "@corpus")
+                return
+            }
+            if (p ~ /^tests\/golden\//) {
+                select_rule("ir-observability-golden,stage2-arena-sanitizer-selfhost,stage2-codegen-target-parity", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/public-tools\//) {
+                select_rule("stage2-codegen-target-parity,stage2-regalloc-backend-asm-shape-gates," PUBLIC_TOOLS, "@corpus")
+                return
+            }
+            if (p ~ /^tools\/backend-source-import-oracle\//) { select_rule("stage2-backend-source-import-context", "@compiler"); return }
+            if (p ~ /^tools\/build-stdlib-sysroot\//) { select_rule("stage2-selfhost-compile-manifest,stage2-codegen-target-parity", "@compiler"); return }
+            if (p ~ /^tools\/ci-gate-runner\//) { select_rule("stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd,stage2-safety-corpus", "@corpus"); return }
+            if (p ~ /^tools\/coff-import-lib\//) { select_rule("stage2-coff-import-lib-oracle", "@corpus"); return }
+            if (p ~ /^tools\/crypto-gcm-bench\//) { select_rule("stage2-crypto-gcm-native-report", "@corpus"); return }
+            if (p ~ /^tools\/crypto-gcm-kat\//) { select_rule("stage2-inline-typelisp-tests", "@corpus"); return }
+            if (p ~ /^tools\/diff-fuzzer\//) { select_rule("generated-vector-sweep,generated-vector-sweep-gangs", "@corpus"); return }
+            if (p ~ /^tools\/doc-site\//) { select_rule("stage2-docs-pages-build-path", "@docs"); return }
+            if (p ~ /^tools\/dwarf-inventory\//) { select_rule("stage2-dwarf-parameters", "@compiler"); return }
+            if (p ~ /^tools\/elf-static-oracle\//) { select_rule("stage2-static-elf-link,stage2-elf-partial-link,stage2-elf-dynamic-plan-oracle,stage2-elf-dynamic-image-oracle", "@corpus"); return }
+            if (p ~ /^tools\/embedded-stdlib-payload\//) { select_rule("embedded-stdlib-build-payload", "@compiler"); return }
+            if (p ~ /^tools\/embedded-stdlib-tlci\//) { select_rule("bootstrap-compiler,tlci-mutation-bootstrap-fixpoint,embedded-stdlib-tlci-bounded-resource-report,embedded-stdlib-tlci-image,stage2-compile-profile-verifier,stage2-must-use-metadata-and-abi-codegen", "@compiler"); return }
+            if (p ~ /^tools\/format-conformance\//) { select_rule("stage2-format-conformance", "@corpus"); return }
+            if (p ~ /^tools\/git-checkout-alloc-probe\//) { select_rule("stage2-selfhost-compile-manifest", "@compiler"); return }
+            if (p ~ /^tools\/linker-bench\//) { select_rule("stage2-linker-benchmark-smoke,stage2-static-elf-link,stage2-elf-partial-link", "@corpus"); return }
+            if (p ~ /^tools\/linux-stack-protection\//) { select_rule("stage2-linux-stack-protection", "@compiler"); return }
+            if (p ~ /^tools\/pe-static-oracle\//) { select_rule("stage2-static-pe-link,coff-object-dump-oracle", "@corpus"); return }
+            if (p ~ /^tools\/soundness-fuzz\//) { select_rule("soundness-fuzz-smoke", "@corpus"); return }
+
+            # scripts/, .github/, tests/fixtures/, tools/codegen-cases-runner/,
+            # and any unknown path fail safe to the full host gate table.
+            if (p !~ /^(scripts|\.github|tests\/fixtures|tools\/codegen-cases-runner)\//)
+                print "[ci-affected] unmapped path; selecting full table: " p > "/dev/stderr"
+            full = 1
         }
         function record(   i, csv) {
             for (i = 1; i <= id_count[record_host]; i++)
@@ -382,44 +445,28 @@ match_queries() {
             record_host = $2
             record_tier = $3
             record_out = $4
-            # Like --paths, a relative record path belongs to the caller.
             if (record_out != "-" && record_out !~ /^\// && record_out !~ /^[A-Za-z]:[\/\\]/)
                 record_out = caller "/" record_out
-            load_map(record_tier, cache "/map." record_tier)
             load_inventory(record_host, cache "/inventory." record_host)
             split("", requested)
-            split("", contributed)
-            full = 0
-            for (i = 1; i <= row_count[record_tier]; i++)
-                if (pattern[record_tier, i] == "@always") request(record_tier, i)
+            full = (record_tier == "all" ? 1 : 0)
+            add_list(ALWAYS_GATES)
             in_record = 1
             next
         }
         in_record {
-            if ($0 == "") next
-            matched = 0
-            for (i = 1; i <= row_count[record_tier]; i++) {
-                if (pattern[record_tier, i] == "@always") continue
-                if ($0 !~ regex[record_tier, i]) continue
-                # An advisory class alone cannot authorize an empty required set.
-                if (covered[record_tier, i] == 1) matched = 1
-                # Each row contributes once, even for a repository-wide change.
-                if (contributed[record_tier, i]++) continue
-                request(record_tier, i)
-            }
-            if (!matched) {
-                print "[ci-affected] unmapped path; selecting full table: " $0 > "/dev/stderr"
-                full = 1
-            }
+            line = $0
+            sub(/\r$/, "", line)
+            if (line == "" || full) next
+            select_path(line)
             next
         }
         END { if (in_record) record() }
     '
 }
 
-# Every query mode shares this one plan: each host inventory is the validated,
-# topologically ordered, host-projected table from ci-verify.sh --list-gates,
-# so one reverse pass closes each distinct request over its needs.
+# Close each distinct host selection over its needs using ci-verify.sh's
+# topologically ordered host inventory.
 resolve_plans() {
     cut -f 1,3 "$1" | LC_ALL=C sort -u > "$work/keys"
     awk -F '\t' -v cache="$work" '
@@ -458,7 +505,6 @@ resolve_plans() {
     ' "$work/keys" > "$2"
 }
 
-# Writes each job's planned selection to its output file; "-" is stdout.
 emit_plans() {
     awk -F '\t' '
         FILENAME == ARGV[1] { plan[$1 SUBSEP $2] = $3; next }
@@ -514,25 +560,18 @@ if [ -n "$batch" ]; then
         inventory "$each" "$work/inventory.$each"
     done < "$work/hosts"
     while IFS= read -r each; do
-        case "$each" in required | advisory) ;; *) fail "unknown tier: $each" ;; esac
-        expand_map "$each" "$work/map.$each"
+        case "$each" in required | advisory | all) ;; *) fail "unknown tier: $each" ;; esac
     done < "$work/tiers"
     match_queries < "$batch" > "$work/jobs"
     resolve_plans "$work/jobs" "$work/plans"
     emit_plans "$work/plans" "$work/jobs"
 else
     inventory "$host" "$work/inventory.$host"
-    expand_map "$tier" "$work/map.$tier"
-    if [ -n "$base" ]; then
-        check_added_paths || { rc=$?; rm -rf -- "$work"; exit "$rc"; }
-    fi
     { printf '@@\t%s\t%s\t-\n' "$host" "$tier"; cat "$paths"; } > "$work/query"
     match_queries < "$work/query" > "$work/jobs"
     resolve_plans "$work/jobs" "$work/plans"
     selected=$(emit_plans "$work/plans" "$work/jobs")
-    # Run sizing can still fail, so it precedes the printed plan.
     if [ "$run" = 1 ]; then
-        # A budget must hold the largest selected gate's reservation.
         largest=$(printf '%s\n' "$selected" | awk -F '\t' '
             NR == FNR { if (FNR > 1) memory[$1] = $5; next }
             ($0 in memory) && memory[$0] + 0 > largest { largest = memory[$0] + 0 }
@@ -549,7 +588,6 @@ else
                 jobs=1
             fi
         fi
-        # Unset pool worker counts share the CPUs between the parallel gates.
         per_gate=$((cpus / jobs))
         if [ "$per_gate" -lt 3 ]; then
             [ "$per_gate" -ge 1 ] || per_gate=1
@@ -566,7 +604,6 @@ else
     fi
     printf '%s\n' "$selected"
     if [ "$run" = 1 ]; then
-        # Local-only acceleration; hosted CI rebuilds and checks everything.
         if [ "${GITHUB_ACTIONS:-}" = true ]; then
             cache=0
             scope=0
@@ -577,8 +614,6 @@ else
         if [ "$cache" = 1 ]; then
             TYPELISP_CI_LOCAL_CACHE="$ROOT/target/ci-affected-cache"
             export TYPELISP_CI_LOCAL_CACHE
-            # A valid entry built from the local seed needs no stage0 fetch,
-            # unless a planned provenance gate requires current HEAD/HEAD^{tree}.
             seed=$(. "$ROOT/scripts/lib-stage0.sh" && stage0_compiler_path "$ROOT")
             if [ -z "${TYPELISP_BIN:-}" ] && [ -x "$seed" ]; then
                 cache_entry="$TYPELISP_CI_LOCAL_CACHE/$(ci_local_cache_key "$ROOT" "$seed")"
@@ -623,7 +658,6 @@ else
         tmp_leftovers="$work/tmp-leftovers.txt"
         snapshot_tmp_entries "$tmp_root" "$tmp_before"
 
-        # A full selection uses the original full invocation, with no subset flag.
         all_ids=$(sed '1d' "$work/inventory.$host" | cut -f 1)
         rc=0
         if [ "$selected" = "$all_ids" ]; then
