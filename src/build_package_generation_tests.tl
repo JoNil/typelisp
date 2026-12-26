@@ -8,6 +8,7 @@
 (import build_package_generation as pg)
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
@@ -594,6 +595,71 @@
       (cfg windows (fs.try-remove-dir link) (fs.try-remove-file link)))
     "remove link")
   (move! target link))
+
+(test
+  generation-close-failure-after-rename-keeps-publication
+  (let
+    [out (temp-dir)]
+    [target (fs.path-join (& out) "published")]
+    [txn (gen.txn (gen.no-faults))]
+    (with
+      ([stage
+          (match (gen.claim-stage! (&mut txn) (& out))
+            [(Claimed owned) owned]
+            [(ClaimFailed why) (io.panic why)])
+          gen.drop-stage])
+      (write-text (& (fs.path-join (& stage.path) "member")) "ours")
+      (move! (& stage.path) (& target))
+      (let
+        [result (rooted.Mutation rooted.Ok rooted.Closed rooted.CloseFailure)]
+        [why (gen.finish-install! (&mut stage) result)]
+        (test.assert-false (string.eq (& why) "") "report close failure")
+        (test.assert-true stage.published? "rename completed")
+        (test.assert-true
+          (gen.discard-stage! (&mut stage) gen.remove-generation!)
+          "no stage left")))
+    (expect
+      (& (read-text (& (fs.path-join (& target) "member"))))
+      "ours"
+      "live generation")
+    (remove-tree (& out))))
+
+(test
+  package-generation-rejects-linked-output
+  (let
+    [out (temp-dir)]
+    [outside (temp-dir)]
+    [held (fs.path-join (& outside) "held")]
+    [parent (pg.generations-dir (& out))]
+    [txn (gen.txn (gen.no-faults))]
+    [p (publication (& out) (build-scratch (&mut txn) (& out) "one"))]
+    [stage (& (array-ref p.runtime 0).scratch)]
+    [orphan
+      (fs.path-join
+        (& parent)
+        (& (gen.bytes-digest (byte_buf.str-as-bytes "unused"))))]
+    (write-text (& orphan) "keep")
+    (move! (& out) (& held))
+    (make-dir-link! (& out) (& held))
+    (match (pg.commit! (&mut txn) (& p))
+      [(CommitFailed _) unit]
+      [_ (test.assert-true false "publish through a linked output")])
+    (pg.collect! (& out))
+    (match (pg.begin-scratch! (&mut txn) (& out))
+      [(StageFailed _) unit]
+      [_ (test.assert-true false "scratch through a linked output")])
+    (restore-link! (& out) (& held))
+    (test.assert-i64-eq (generation-count (& out)) 1 "no outside publication")
+    (expect (& (read-text stage)) "assembly:one" "outside scratch")
+    (expect (& (read-text (& orphan))) "keep" "outside generation")
+    (expect
+      (& (commit-text (& (commit (& out) "two" (gen.no-faults)))))
+      "committed"
+      "restored output")
+    (test.assert-true (gen.absent? stage) "clean recovered scratch")
+    (test.assert-true (gen.absent? (& orphan)) "collect recovered orphan")
+    (remove-tree (& out))
+    (remove-tree (& outside))))
 
 (test
   package-generation-rejects-linked-parent-and-repairs-invalid-members

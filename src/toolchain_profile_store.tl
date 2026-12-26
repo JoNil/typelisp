@@ -616,18 +616,15 @@
     [heads : svec.Vec (svec.new)]
     (unless
       (string.eq dir "")
-      (match (fs.try-read-dir dir)
-        [(OkIoStringVector entries)
-          (for [i (iterator.range 0 (fs.string-vector-len (& entries)))]
-            (let
-              [name : String (fs.string-vector-get (& entries) i "")]
-              (when
-                (gen.has-suffix? (& name) ".head")
-                (svec.push-ref!
-                  (&mut heads)
-                  (head-observation (& (fs.path-join dir (& name)))))
-                (svec.push-ref! (&mut names) name))))]
-        [_ unit]))
+      (let
+        [files (gen.names-in dir)]
+        (for [name (& files)]
+          (when
+            (gen.has-suffix? name ".head")
+            (svec.push-ref!
+              (&mut heads)
+              (head-observation (& (fs.path-join dir name))))
+            (svec.push-ref! (&mut names) (string.copy name))))))
     (Observed names heads)))
 
 ;: The observed head of the entry `name` with `suffix` in `dir`.
@@ -758,9 +755,11 @@
         (set! why (gen.install! txn (&mut stage) generation remove-generation!)))
       (when
         (not (or (string.eq (& why) "") txn.abandoned))
-        (let
-          [_ (gen.discard-stage! (&mut stage) remove-generation!)]
-          unit))
+        (if stage.published?
+          (collect! dir generation)
+          (let
+            [_ (gen.discard-stage! (&mut stage) remove-generation!)]
+            unit)))
       why)))
 
 (define (lock-path [dir : (& str)]) : String
@@ -787,9 +786,9 @@
     [live : svec.Vec (svec.new)]
     [parent : String (generations-dir dir)]
     [files : (__tl_dyn-array String)
-      (match (fs.try-read-dir dir)
-        [(OkIoStringVector entries) (gen.entry-names (& entries))]
-        [(ErrIoStringVector _) (return unit)])]
+      (match (gen.record-names dir)
+        [(Listed entries) entries]
+        [(Unlisted) (return unit)])]
     (for [name (& files)]
       (when
         (gen.has-suffix? name ".head")

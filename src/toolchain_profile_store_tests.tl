@@ -12,6 +12,7 @@
 (import build_package_generation_tests as pgt)
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
@@ -761,6 +762,54 @@
       "the profile stays while its bindings do")
     (remove-tree (& dir))))
 
+(test
+  toolchain-store-retries-disappearance-only
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [id (plant! (& dir) (& a))]
+    [parent (store.generations-dir (& dir))]
+    [path (store.generation-dir (& dir) (& id))]
+    [names : (Array String 2) (array "bindings" "profile")]
+    (with
+      ([root (rooted.inspect-root (& parent)) rooted.drop-directory]
+        [held (rooted.reopen-directory (& root) (& id)) rooted.drop-directory])
+      (pgt.move! (& path) (& (fs.path-join (& parent) "removed")))
+      (match (gen.read-members
+        (& root)
+        (& id)
+        (& held)
+        (gen.Records (& names) store.max-record-bytes))
+        [(NoGeneration) unit]
+        [_ (test.assert-true false "generation disappeared after opening")]))
+    (let
+      [statuses
+        (array
+          (rooted.Status rooted.NotFound rooted.Closed)
+          (rooted.Status rooted.NotFound rooted.Ok)
+          (rooted.Status rooted.NotFound rooted.CloseFailure)
+          (rooted.Status rooted.IoFailure rooted.Closed)
+          (rooted.Status rooted.Ok rooted.CloseFailure))]
+      (for [i (iterator.range 0 (array-length statuses))]
+        (let
+          [failure
+            (gen.read-failure
+              (gen.checked-outcome (array-ref statuses i))
+              "cannot list")]
+          (match (store.decode-pair failure (& id) (& a.key))
+            [(Stale why)
+              (cond
+                [(< i 2)
+                  (expect
+                    (& why)
+                    (& store.missing-generation)
+                    "missing listing")]
+                [(= i 3) (expect (& why) "cannot list" "listing refused")]
+                [else
+                  (expect (& why) "cannot close generation" "close failure")])]
+            [_ (test.assert-true false "bad listing accepted")]))))
+    (remove-tree (& dir))))
+
 (define (chmod! [mode : (& str)] [path : (& str)]) : unit
   (match (process.output
     (process.command
@@ -960,6 +1009,46 @@
       "unchanged"
       "valid reuse")
     (remove-tree (& dir))))
+
+(test
+  toolchain-store-refuses-a-linked-store-root
+  (let
+    [dir (temp-store)]
+    [outside (temp-store)]
+    [held (fs.path-join (& outside) "held")]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [id (plant! (& dir) (& a))]
+    [path (store.generation-dir (& dir) (& id))]
+    [stage (fs.path-join (& (store.generations-dir (& dir))) ".stage-1-2")]
+    [sentinel (fs.path-join (& stage) "profile")]
+    (test.assert-true (store.ensure-dir (& stage)) "plant stage")
+    (write-text (& sentinel) "keep")
+    (pgt.move! (& dir) (& held))
+    (pgt.make-dir-link! (& dir) (& held))
+    (store.remove-stages! (& dir))
+    (expect (& (read-text (& sentinel))) "keep" "outside stage")
+    (match (store.load-selected (& dir) (& a.id) (& id))
+      [(Stale _) unit]
+      [_ (test.assert-true false "pinned load through linked store")])
+    (expect-prefix
+      (& (result-text (& (save (& dir) (& a) (& id) (gen.no-faults)))))
+      "failed: "
+      "linked store")
+    (test.assert-false
+      (store.remove-generation! (& path))
+      "linked store removal")
+    (pgt.restore-link! (& dir) (& held))
+    (test.assert-true
+      (gen.absent? (& (store.lock-path (& dir))))
+      "no outside lock")
+    (expect (& (loaded (& dir) (& a))) (& id) "restored store")
+    (expect
+      (& (result-text (& (save (& dir) (& a) (& id) (gen.no-faults)))))
+      "unchanged"
+      "valid reuse")
+    (test.assert-true (gen.absent? (& stage)) "recovered stage")
+    (remove-tree (& dir))
+    (remove-tree (& outside))))
 
 (test
   toolchain-store-rejects-links-without-touching-their-targets

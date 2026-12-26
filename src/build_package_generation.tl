@@ -482,9 +482,9 @@
   (let
     [live : svec.Vec (svec.new)]
     [names : (__tl_dyn-array String)
-      (match (fs.try-read-dir output-dir)
-        [(OkIoStringVector entries) (gen.entry-names (& entries))]
-        [(ErrIoStringVector _) (return unit)])]
+      (match (gen.record-names output-dir)
+        [(Listed entries) entries]
+        [(Unlisted) (return unit)])]
     (for [name (& names)]
       (when
         (gen.has-suffix? name (& record-suffix))
