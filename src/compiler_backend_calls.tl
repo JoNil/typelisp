@@ -9512,6 +9512,14 @@
 (define (compiler-backend-tls-current-arena-call-id? [name-id : i64]) : bool
   (cbi.compiler-builtin-backend-tls-current-arena-call-id? name-id))
 
+(define (compiler-backend-inline-arena-tls?
+  [name : i64]
+  [index : be_state.CompilerBackendProgramIndex]) : bool
+  (and
+    (compiler-backend-tls-current-arena-call-id? name)
+    (not (be_state.compiler-backend-state-host-arena? index.backend-state))
+    (not (be_operand.compiler-backend-index-function-defines? index name))))
+
 ;; The intrinsics keep their contract of 0 for "no arena" while the slot holds
 ;; the null-arena sentinel instead: a load reports the sentinel as 0 (by moving
 ;; in the sentinel's own zero first word) and a store of 0 installs it. They
@@ -10012,12 +10020,7 @@
               ty
               backend-state)))]
       [(or
-          (and
-            (compiler-backend-tls-current-arena-call-id? name)
-            (not
-              (be_operand.compiler-backend-index-function-defines?
-                program-index
-                name)))
+          (compiler-backend-inline-arena-tls? name program-index)
           (not (string.eq inline-memory-name "")))
         (compiler-backend-emit-inline-call
           type-segment-bases

@@ -2214,6 +2214,13 @@
     [name-text : String
       (be_state.compiler-backend-symbol-text-index index name)]
     (cond
+      [(and
+          (cbi.compiler-builtin-backend-tls-current-arena-call-id? name)
+          (be_state.compiler-backend-state-host-arena? index.backend-state)
+          (not (compiler-backend-index-function-defines? index name)))
+        (if (cbi.compiler-builtin-backend-tls-current-arena-load-id? name)
+          "tl_arena_current"
+          "tl_arena_set")]
       [(compiler-backend-index-extern-provided? index name)
         (compiler-backend-function-symbol-index index name)]
       [(compiler-backend-index-extern-references? index name)
