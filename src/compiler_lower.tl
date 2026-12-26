@@ -83247,15 +83247,17 @@
     ;; typecheck-compiler-program-with-paths for why).
     (let
       [generation-owner : spec.SpecOwnerContext
-        (cfg
-          (any compile-profile test)
-          (spec.spec-owner-context-new-with-profile-state
-            driver.pools
-            (& (__tl-box-place intern-box))
-            (compiler-lower-state-profile driver.lower-state))
-          (spec.spec-owner-context-new
-            driver.pools
-            (& (__tl-box-place intern-box))))]
+        (spec.spec-owner-context-with-comptime-fuel
+          (cfg
+            (any compile-profile test)
+            (spec.spec-owner-context-new-with-profile-state
+              driver.pools
+              (& (__tl-box-place intern-box))
+              (compiler-lower-state-profile driver.lower-state))
+            (spec.spec-owner-context-new
+              driver.pools
+              (& (__tl-box-place intern-box))))
+          (tc_core.tc-job-state-comptime-fuel driver.job-state))]
       [generated-result : spec.ResultGenProgramWithPaths
         (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
           (& program)

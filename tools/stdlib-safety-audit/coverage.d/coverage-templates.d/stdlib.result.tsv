@@ -1,4 +1,0 @@
-group	linux-templates	3f8ed5156a566bb5a0aa8ebc55c3f557fbcb2dd70629dca54e064eea280632a4	-
-group	windows-templates	3f8ed5156a566bb5a0aa8ebc55c3f557fbcb2dd70629dca54e064eea280632a4	-
-specialization	linux	stdlib.result/result	stdlib.result:stdlib.result/result(type_i64;type_String)
-specialization	windows	stdlib.result/result	stdlib.result:stdlib.result/result(type_i64;type_String)

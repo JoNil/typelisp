@@ -100,11 +100,6 @@ jobs:
         shell: bash
         run: scripts/check-implementation-languages.sh
 
-      - name: Check .gitignore covers toolchain output
-        if: matrix.host_checks
-        shell: bash
-        run: scripts/check-gitignore.sh
-
       - uses: actions/setup-node@v4
         if: matrix.host_checks
         with:

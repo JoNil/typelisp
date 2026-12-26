@@ -3155,6 +3155,80 @@
         lsp.lsp-file-reset-arena))))
 
 (test
+  lsp-frame-ownership-repeated-math-import
+  (for [generated? (array false true)]
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [transport : arena.Arena (arena.make)]
+      [job : tc.TcJobState (tc.tc-job-state-new)]
+      [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+      [uri (lsp.lsp-resolved-path-to-file-uri "src/tests/frame_math.tl")]
+      [source
+        (if generated?
+          "(import stdlib.comptime)\n(defmacro (mk) : Decls `(begin (import stdlib.math as m)))\n(mk)\n(define (main) : i64 (m.i64-max 2 3))\n"
+          "(import stdlib.comptime)\n(import stdlib.math as m)\n(defmacro (mk) : Decls `(begin (define zz : i64 1)))\n(mk)\n(define (main) : i64 (m.i64-max 2 3))\n")]
+      [warm : i64 0]
+      (for [version (iterator.range 1 5)]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event
+              (if (= version 1)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              uri
+              source
+              version)
+            transport
+            job))
+        (unless
+          (lsp-documents-smoke-check-cache-ok? (& state.documents) (& uri))
+          (io.panic "math import check failed"))
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp.lsp-json-obj
+              "jsonrpc"
+              (JsonString "2.0")
+              "method"
+              (JsonString "textDocument/hover")
+              "id"
+              (lsp.lsp-json-number version)
+              "params"
+              (lsp.lsp-json-obj
+                "textDocument"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+                "position"
+                (lsp.lsp-position
+                  (if generated?
+                    4
+                    5)
+                  26)))
+            transport
+            job))
+        (unless
+          (string.contains
+            (lsp.lsp-frame-memory-copy-stdout)
+            "i64-max : (-> i64 i64 i64)")
+          (io.panic "math import lost its hover signature"))
+        (let
+          [bytes
+            (alloc.compiler-allocation-profile-arena-bump-bytes
+              lsp.lsp-edit-arena)]
+          (when (= version 2) (set! warm bytes))
+          (when
+            (and (> version 2) (!= warm bytes))
+            (io.panic "warm math import retained edit storage"))))
+      (lsp.lsp-server-state-destroy! state)
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!))))
+
+(test
   lsp-frame-ownership-warm-hit-then-cold-import
   (compiler_load.compiler-load-session-cache-disable-for-test!)
   (lsp.lsp-frame-session-cache-enable!)
@@ -3649,7 +3723,7 @@
         (lsp-test-document-event
           "textDocument/didOpen"
           uri
-          "(define (main) : i64\n  (begin 42))"
+          "(define (main) : i64\n  1\n  42)"
           3)
         transport
         job)]
@@ -3657,7 +3731,7 @@
     [index : i64 (lsp.lsp-documents-find-index (& state.documents) (& uri))]
     (unless
       (and
-        (string.contains (& published) "\"code\":\"single-begin\"")
+        (string.contains (& published) "\"code\":\"no-effect\"")
         (string.contains (& published) "\"severity\":2")
         (>= index 0)
         (match (& (array-ref state.documents.slots index).lint)
@@ -3666,7 +3740,7 @@
               (= result.len 1)
               (string.eq
                 (& (array-ref result.items 0).finding.rule-id)
-                "single-begin"))]
+                "no-effect"))]
           [(LspLintCacheInvalid) false]))
       (io.panic "didOpen did not publish and cache its lint result"))
     ;; Replace the cache with a finding the overlay cannot produce: only a
@@ -3675,20 +3749,20 @@
       (&mut state.documents)
       (& uri)
       (lsp-lint-test-cached-result
-        "nested-let"
+        "dead-code"
         (Warn)
         (lsp-lint-test-identity (& state.documents) (& uri))))
     (set!
       state
       (lsp-test-deliver
         state
-        (lsp-lint-test-code-action (& uri) "nested-let")
+        (lsp-lint-test-code-action (& uri) "dead-code")
         transport
         job))
     (unless
       (string.contains
         (& (lsp.lsp-frame-memory-copy-stdout))
-        "Suppress nested-let for this form")
+        "Suppress dead-code for this form")
       (io.panic "code action did not use the cached lint result"))
     (lsp.lsp-documents-set-lint!
       (&mut state.documents)
@@ -4140,7 +4214,7 @@
         (lsp-test-document-event
           "textDocument/didOpen"
           (& uri)
-          "(import stdlib.string as s)\n(define (main) : i64\n  (begin 42))"
+          "(import stdlib.string as s)\n(define (main) : i64\n  1\n  42)"
           1)
         transport
         job)]
@@ -4148,7 +4222,7 @@
       [published : String (lsp.lsp-frame-memory-copy-stdout)]
       (unless
         (and
-          (string.contains (& published) "\"code\":\"single-begin\"")
+          (string.contains (& published) "\"code\":\"no-effect\"")
           (string.contains (& published) "\"code\":\"unused-import\""))
         (io.panic "the parsed control document lost a lint finding")))
     (set!
@@ -4158,7 +4232,7 @@
         (lsp-test-document-event
           "textDocument/didChange"
           (& uri)
-          "(import stdlib.string as s)\n(define)\n(define (main) : i64\n  (begin 42))"
+          "(import stdlib.string as s)\n(define)\n(define (main) : i64\n  1\n  42)"
           2)
         transport
         job))
@@ -4167,7 +4241,7 @@
       (unless
         (and
           (string.contains (& published) "parse: malformed define")
-          (string.contains (& published) "\"code\":\"single-begin\"")
+          (string.contains (& published) "\"code\":\"no-effect\"")
           (not (string.contains (& published) "\"code\":\"unused-import\"")))
         (io.panic "a recovered parse did not keep only its reliable findings")))
     (lsp.lsp-server-state-destroy! state)
@@ -4197,7 +4271,7 @@
         (io.write-file
           "target/lsp_configured_baseline/typelisp.pkg"
           (byte_buf.str-as-bytes
-            "(package (name \"baselined\") (version \"1\") (kind \"bin\") (entry \"main.tl\") (lint (baseline check \"debt.txt\")))")))]
+            "(package (name \"baselined\") (version \"1\") (kind \"bin\") (entry \"main.tl\") (lint (rule single-begin warn) (baseline check \"debt.txt\")))")))]
     [root-uri : String
       (lsp.lsp-resolved-path-to-file-uri
         (lsp.lsp-normalized-absolute-path (& root)))]

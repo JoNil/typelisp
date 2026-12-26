@@ -814,7 +814,11 @@
         (let
           [row (& (array-ref decoded.members 0))]
           [member (- (array-length decoded.directory.members) 1)]
-          [count (array-length decoded.first)]
+          [inventory
+            (match target
+              [(Windows) (& decoded.second)]
+              [(Linux) (& decoded.first)])]
+          [count (array-length inventory)]
           (unless
             (string.eq (& name) (archive.member-name (& decoded) row))
             (archive-failure
@@ -836,7 +840,7 @@
           (let
             [names : i64 0]
             (for [i (iterator.range 0 count)]
-              (+= names (array-ref decoded.first i).name-size))
+              (+= names (array-ref inventory i).name-size))
             (when
               (> names budget.names)
               (archive-failure
@@ -854,9 +858,7 @@
             (for [i (iterator.range 0 count)]
               (match (object.record-export!
                 (&mut exports)
-                (archive.export-name
-                  (& decoded)
-                  (& (array-ref decoded.first i)))
+                (archive.export-name (& decoded) (& (array-ref inventory i)))
                 i)
                 [(Ok) unit]
                 [(Err reason)
@@ -865,7 +867,7 @@
                       path
                       0
                       i
-                      (array-ref decoded.first i).name-offset
+                      (array-ref inventory i).name-offset
                       reason))]))
             (object.Member
               name

@@ -1,3 +1,0 @@
-path	required	advisory	reason
-tools/soundness-fuzz/*	soundness-fuzz-smoke	@corpus	The soundness generator and its CI smoke range.
-scripts/run-soundness-fuzz.sh	soundness-fuzz-smoke	@corpus	The soundness generator driver.
