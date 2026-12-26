@@ -15596,6 +15596,12 @@
     [state : lvf.LspServerState (lsp-server-state-new)]
     [job : tc.TcJobState (tc.tc-job-state-new)]
     (set! state.workspace.options.paths.max-errors error-limit)
+    (set!
+      state.workspace.options.paths.comptime-fuel
+      (tc.tc-job-state-comptime-fuel (tc.tc-serial-job-state)))
+    (tc.tc-job-state-set-comptime-fuel!
+      job
+      state.workspace.options.paths.comptime-fuel)
     (set! lsp-hierarchical-symbols false)
     (lsp-position-encoding-use-utf16!)
     (lsp-frame-session-cache-enable!)
@@ -15924,7 +15930,7 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         "lsp"
-        "--stdlib-root <dir> --max-errors <n> --prefix-cache-stats --transcript-batch <manifest>"
+        "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --prefix-cache-stats --transcript-batch <manifest>"
         idx
         count)]
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
@@ -15951,6 +15957,9 @@
       (set!
         options.paths.max-errors
         sem.compiler-semantic-index-parse-error-limit))
+    (tc.tc-job-state-set-comptime-fuel!
+      (tc.tc-serial-job-state)
+      options.paths.comptime-fuel)
     (cond
       [args.failed
         (io.print-error args.error)

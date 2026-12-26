@@ -30,9 +30,7 @@ tests/fixtures/test-report/** text eol=lf
 scripts/ci-gates.d/*.tsv text eol=lf
 scripts/windows-runner-weights.d/*.tsv text eol=lf
 scripts/inline-test-weights.d/*.tsv text eol=lf
-scripts/ci-affected-paths.d/*.tsv text eol=lf
 scripts/stdlib-check-expectations.tsv text eol=lf
-tests/fixtures/ci-affected/** text eol=lf
 tests/integration/manifest.d/*.manifest text eol=lf
 src/compile_manifest.d/*.manifest text eol=lf
 tests/safety/manifest.d/*.manifest text eol=lf
@@ -93,9 +91,6 @@ tests/fixtures/format-rust-reference/*.tsv text eol=lf
 tests/fixtures/format-rust-reference/provenance.txt text eol=lf
 tests/fixtures/format-rust-reference/*.expected binary
 
-tests/fixtures/lint-baseline/golden.jsonl text eol=lf
-# Source lint baseline shards are compared byte-exact by baseline.decode.
-scripts/typelisp-source-lint-baseline.d/** text eol=lf
 # x509 path-validation fixtures are line-parsed byte oracles (include-str).
 stdlib/tests/fixtures/x509_path/** text eol=lf
 # X.509 hex fixtures are decoded in byte pairs from include-str data.

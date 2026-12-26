@@ -1,2 +1,0 @@
-path	required	advisory	reason
-perf/compiler-scaling-budgets.tsv	linux-compiler-scaling-budgets	-	Compiler scaling budget inputs.
