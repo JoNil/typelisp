@@ -377,12 +377,11 @@ file ok_file.tl
 (import stdlib.test)
 (test batch-ok (test.assert-i64-eq 1 1 "ok"))
 end-file
-file batch.list
-{{dir}}/drop_file.tl
-{{dir}}/ok_file.tl
-end-file
+step make-batch-list
+sh printf '%s\n%s\n' "{{dir}}/drop_file.tl" "{{dir}}/ok_file.tl" > "{{dir}}/batch.list"
 step combined-run
 run test --combined --batch "{{dir}}/batch.list" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr contains ok batch-ok
+stderr not-contains --combined fallback
 stdout contains TypeLisp test batch passed: 1 test(s) in 2 file(s)

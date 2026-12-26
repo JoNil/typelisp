@@ -2700,8 +2700,8 @@
             (return true)))))
     false))
 
-(define (tltest-job-expanded-test-package-sources
-  [job : tc_core.TcJobState]
+(define (tltest-match-expanded-test-package-sources
+  [expanded-paths : (& cli_svec.Vec)]
   [files : (& cli_svec.Vec)]
   [manifest-dir : (& str)]
   [package-owner : (& str)]
@@ -2709,7 +2709,7 @@
   (:cold) : cli_svec.Vec
   (let
     [out : cli_svec.Vec (cli_svec.new)]
-    [test-count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
+    [test-count : i64 (cli_svec.len expanded-paths)]
     (when (<= test-count 0) (return out))
     (for [file-index (iterator.range 0 (cli_svec.len files))]
       (let
@@ -2729,8 +2729,7 @@
           (unless
             matched
             (let
-              [path : String
-                (tc_core.tc-job-state-expanded-test-path-at job test-index)]
+              [path : String (cli_svec.get expanded-paths test-index "")]
               [path-norm : String
                 (compiler_load.compiler-load-normalize-path (& path))]
               (when
@@ -2740,6 +2739,29 @@
                 (set! matched true)))))
         (when matched (cli_svec.push-ref! (&mut out) file))))
     out))
+
+(define (tltest-job-expanded-test-package-sources
+  [job : tc_core.TcJobState]
+  [files : (& cli_svec.Vec)]
+  [manifest-dir : (& str)]
+  [package-owner : (& str)]
+  [stdlib-roots : (& cli_svec.Vec)])
+  (:cold) : cli_svec.Vec
+  (let
+    [test-count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
+    (when (<= test-count 0) (return (cli_svec.new)))
+    (let
+      [expanded-paths : cli_svec.Vec (cli_svec.with-capacity test-count)]
+      (for [index (iterator.range 0 test-count)]
+        (cli_svec.push-ref!
+          (&mut expanded-paths)
+          (tc_core.tc-job-state-expanded-test-path-at job index)))
+      (tltest-match-expanded-test-package-sources
+        (& expanded-paths)
+        files
+        manifest-dir
+        package-owner
+        stdlib-roots))))
 
 (define (tltest-inline-typecheck-file-with-cfg-result-forced
   [source : (& source str)]

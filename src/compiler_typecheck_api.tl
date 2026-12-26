@@ -352,25 +352,6 @@
     request
     typecheck-post-expand-keep))
 
-(define (typecheck-record-expanded-test-paths!
-  [job-state : tc_core.TcJobState]
-  [program : (& ast.AstProgram)]
-  [paths : (& ast.AstDeclPathList)]) : unit
-  (match program
-    [(ast.AstProgram.Program decls-box)
-      (let
-        [count : i64 (ast.ast-decl-list-len decls-box)]
-        [index : i64 0]
-        (while (< index count)
-          (match (ast.ast-decl-unwrapped-ref
-            (ast.ast-decl-list-ref-borrowed decls-box index))
-            [(ast.AstDecl.Test _ _ _ _)
-              (tc_core.tc-job-state-note-expanded-test-path!
-                job-state
-                (& (ast.ast-decl-path-list-get paths index "")))]
-            [_ unit])
-          (set! index (+ index 1))))]))
-
 (define (typecheck-compiler-borrowed-request-checked-with-post-expand
   [request : (TypecheckBorrowedRequest load prefix)]
   [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
@@ -411,7 +392,6 @@
             [_pipeline-probe : unit
               (cfg test (+= compiler-typecheck-pipeline-runs 1) unit)]
             [intern-state : ci.InternCompatState request-intern-state]
-            (tc_core.tc-job-state-clear-expanded-test-paths! job-state)
             (tc_core.tc-typecheck-checked-result-with-pool-check
               job-state
               (match (typecheck-compiler-generate-and-expand!
@@ -426,10 +406,6 @@
                 (&mut intern-state)
                 post-expand)
                 [(Ok expanded expanded-paths)
-                  (typecheck-record-expanded-test-paths!
-                    job-state
-                    (& expanded)
-                    (& expanded-paths))
                   (match (typecheck-compiler-specialize-expanded!
                     expanded
                     expanded-paths

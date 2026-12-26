@@ -151606,6 +151606,23 @@
     (tc-type-walk-restore! binding)
     result))
 
+(define (tc-record-expanded-test-paths!
+  [job-state : TcJobState]
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]) : unit
+  (match program
+    [(ast.AstProgram.Program decls-box)
+      (let
+        [count : i64 (ast.ast-decl-list-len decls-box)]
+        (for [index (iterator.range 0 count)]
+          (match (ast.ast-decl-unwrapped-ref
+            (ast.ast-decl-list-ref-borrowed decls-box index))
+            [(ast.AstDecl.Test _ _ _ _)
+              (tc-job-state-note-expanded-test-path!
+                job-state
+                (& (ast.ast-decl-path-list-get paths index "")))]
+            [_ unit])))]))
+
 (define (macro-expand-program-bound
   [load-state : (&mut cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
@@ -151621,6 +151638,7 @@
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [phase-result : ResultMacroExpand
       (begin
+        (tc-job-state-clear-expanded-test-paths! job-state)
         (cfg
           compile-profile
           (compiler-tc-macro-lifetime-start! job-state pools))
@@ -151917,6 +151935,10 @@
                     pools
                     "macro.lower-handoff"))
                 (Err diag))])))]
+    (match (& phase-result)
+      [(Ok expanded expanded-paths)
+        (tc-record-expanded-test-paths! job-state expanded expanded-paths)]
+      [(Err _) unit])
     (unsafe
       (ast.ast-pool-selection-restore! saved-selection))
     phase-result))

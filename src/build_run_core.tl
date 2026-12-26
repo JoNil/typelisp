@@ -25,7 +25,6 @@
 (import (vector.vector String) as cli_svec)
 (import compiler_driver_core)
 (import compiler_check_core)
-(import compiler_typecheck_core as tc_core)
 (import compiler_cfg_core as cfg_core)
 (import compiler_lower)
 (import stdlib.arena)
@@ -645,10 +644,57 @@
     (> (string.string-length (& rendered)) 0)
     (events.report-error (& rendered))))
 
+(define source-tool-last-expanded-source-tests : bool
+  false)
+
+(define (source-tool-last-compile-expanded-source-tests?) : bool
+  source-tool-last-expanded-source-tests)
+
 (defstruct SourceToolObservedLinks
   ;; Lowering may retire the arena it expands the program in.
   (home arena.Arena)
-  (inputs SourceToolNativeLink))
+  (inputs SourceToolNativeLink)
+  (expanded-test-paths cli_svec.Vec))
+
+(define (source-tool-collect-expanded-test-paths
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(ast.AstDecl.Test _ _ _ _)
+          (let
+            [path : String (ast.ast-decl-path-list-get paths index "")]
+            (when
+              (> (string.string-length (& path)) 0)
+              (cli_svec.push-ref! (&mut out) (string.copy (& path)))))]
+        [_ unit]))
+    out))
+
+(define (source-tool-expanded-test-paths-match-source?
+  [source : (& str)]
+  [paths : (& cli_svec.Vec)])
+  (:cold) : bool
+  (let
+    [count : i64 (cli_svec.len paths)]
+    (when (<= count 0) (return false))
+    (let
+      [target : String (load.compiler-load-normalize-path source)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [path : String (cli_svec.get paths index "")]
+          (when
+            (or
+              (string.eq (& path) source)
+              (string.eq
+                (& (load.compiler-load-normalize-path (& path)))
+                (& target)))
+            (return true)))))
+    false))
 
 (define (source-tool-observe-links
   [context : i64]
@@ -664,7 +710,10 @@
         (deref slot).home
         (set!
           (deref slot).inputs
-          (source-tool-link-inputs-from-decls decls paths))))))
+          (source-tool-link-inputs-from-decls decls paths))
+        (set!
+          (deref slot).expanded-test-paths
+          (source-tool-collect-expanded-test-paths decls paths))))))
 
 ;; Lower `source` and add the link rows of its expanded program, which holds
 ;; the externs its macros made, to `link-inputs`.
@@ -691,7 +740,9 @@
       (__tl_make-array
         (SourceToolObservedLinks
           (arena.current)
-          (source-tool-link-inputs-empty)))]
+          (source-tool-link-inputs-empty)
+          (cli_svec.new)))]
+    [_reset-tests : unit (set! source-tool-last-expanded-source-tests false)]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
@@ -706,6 +757,15 @@
           (unsafe
             (cast (ptr->int (__tl_array-data observed)) : i64))
           source-tool-observe-links))]
+    [_note-tests : unit
+      (set!
+        source-tool-last-expanded-source-tests
+        (match (& lowered)
+          [(Ok _ _ _ _ _ _ _)
+            (source-tool-expanded-test-paths-match-source?
+              source
+              (& (array-ref observed 0).expanded-test-paths))]
+          [_ false]))]
     ;; A source compile links equal raw arguments once, wherever they were
     ;; declared.
     [inputs : SourceToolNativeLink
@@ -864,33 +924,6 @@
       (&mut scope))
     result))
 
-(define source-tool-last-expanded-source-tests : bool
-  false)
-
-(define (source-tool-last-compile-expanded-source-tests?) : bool
-  source-tool-last-expanded-source-tests)
-
-(define (source-tool-job-has-expanded-test-for-source?
-  [job : tc_core.TcJobState]
-  [source : (& str)])
-  (:cold) : bool
-  (let
-    [count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
-    (when (<= count 0) (return false))
-    (let
-      [target : String (load.compiler-load-normalize-path source)]
-      (for [index (iterator.range 0 count)]
-        (let
-          [path : String (tc_core.tc-job-state-expanded-test-path-at job index)]
-          (when
-            (or
-              (string.eq (& path) source)
-              (string.eq
-                (& (load.compiler-load-normalize-path (& path)))
-                (& target)))
-            (return true)))))
-    false))
-
 (define (source-tool-emit-assembly-for-job
   [state : (&mut compiler_driver_core.CompilerDriverState)]
   [source : String]
@@ -927,15 +960,6 @@
         (& observing))]
     [_observed : unit
       (compiler_check_core.compiler-check-observer-finish! observing)]
-    [_expanded-tests : unit
-      (set!
-        source-tool-last-expanded-source-tests
-        (match (& lowered)
-          [(Ok _ _ _ _ _ _ _)
-            (source-tool-job-has-expanded-test-for-source?
-              (compiler_driver_core.compiler-driver-state-typecheck state)
-              (& source))]
-          [_ false]))]
     ;; The lint result of the production check: warnings are printed, and a
     ;; denied result stops the build before any assembly is emitted.
     [verdict : ResultSourceToolString
@@ -962,6 +986,7 @@
       [(Err rendered)
         (match lowered
           [(Ok _ _ _ _ _ _ lower-state)
+            (ast.ast-node-pool-reader-clear!)
             (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
               lower-state)
             (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)

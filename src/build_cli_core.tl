@@ -2171,7 +2171,35 @@
   (home arena.Arena)
   (invocation (& p cli_option.CompilerInvocationPaths))
   (inputs build_run_core.SourceToolNativeLink)
-  (admitted ResultBuildPackageString))
+  (admitted ResultBuildPackageString)
+  (expanded-test-paths cli_svec.Vec))
+
+(define (build-package-collect-expanded-test-paths
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(ast.AstDecl.Test _ _ _ _)
+          (let
+            [path : String (ast.ast-decl-path-list-get paths index "")]
+            (when
+              (> (string.string-length (& path)) 0)
+              (let
+                [seen? : bool false]
+                (for [j (iterator.range 0 (cli_svec.len (& out)))]
+                  (when
+                    (string.eq (& (cli_svec.get (& out) j "")) (& path))
+                    (set! seen? true)))
+                (unless
+                  seen?
+                  (cli_svec.push-ref! (&mut out) (string.copy (& path)))))))]
+        [_ unit]))
+    out))
 
 (define (build-package-observe-links
   [context : i64]
@@ -2195,7 +2223,10 @@
             paths))
         (set!
           (deref slot).inputs
-          (build_run_core.source-tool-link-inputs-from-decls decls paths))))))
+          (build_run_core.source-tool-link-inputs-from-decls decls paths))
+        (set!
+          (deref slot).expanded-test-paths
+          (build-package-collect-expanded-test-paths decls paths))))))
 
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
@@ -8481,7 +8512,8 @@
               scope.home
               paths
               (build_run_core.source-tool-link-inputs-empty)
-              (Ok ""))))]
+              (Ok "")
+              (cli_svec.new))))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -8528,9 +8560,13 @@
             (when
               check-closure
               (let
+                [observed-test-paths : cli_svec.Vec
+                  (replace!
+                    (array-ref observed 0).expanded-test-paths
+                    (cli_svec.new))]
                 [expanded-tests : cli_svec.Vec
-                  (test_cli_core.tltest-job-expanded-test-package-sources
-                    scope.state.typecheck-state
+                  (test_cli_core.tltest-match-expanded-test-package-sources
+                    (& observed-test-paths)
                     reachable-files
                     manifest-dir
                     (& name)
@@ -8538,6 +8574,7 @@
                 (when
                   (> (cli_svec.len (& expanded-tests)) 0)
                   (set! (deref expanded-preflight-out) expanded-tests)
+                  (ast.ast-node-pool-reader-clear!)
                   (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
                     lower-state)
                   (build-package-runtime-scope-release! scope)
