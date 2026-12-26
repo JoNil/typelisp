@@ -132,6 +132,54 @@
     [contents (try (io.try-read-file path))]
     (OkIoString (compiler-load-file-bytes-to-source contents))))
 
+(defenum DiskEvent
+  (Probed bool)
+  (ProbeError)
+  (ReadError)
+  (Read)
+  (Entry)
+  (Cached))
+
+(defstruct DiskInput
+  (path String)
+  (event DiskEvent)
+  (text String))
+
+(import (vector.vector DiskInput core) as events)
+
+(defstruct DiskObserver
+  (owner arena.Arena)
+  (inputs events.Vec))
+
+(define (watch-disk! [p : (MutPtr DiskObserver)]) : (MutPtr DiskObserver)
+  (replace!
+    (compiler-load-session-data compiler-load-active-session-state).disk-observer
+    p))
+
+(define (record-disk!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [event : DiskEvent]
+  [text : (& str)]) : unit
+  (let
+    [slot (compiler-load-session-data state).disk-observer]
+    (when (ptr-null? slot) (return unit))
+    (unsafe
+      (let
+        [log (ptr-read slot)]
+        (in-arena
+          log.owner
+          (events.push-ref!
+            (&mut log.inputs)
+            (DiskInput (string.copy path) event (string.copy text))))
+        (ptr-write! slot log)))))
+
+(define (cache-owner [state : (& CompilerLoadSessionState)] [base : i64]) : arena.Arena
+  (if (ptr-null? (compiler-load-session-data state).disk-observer)
+    (unsafe
+      (arena.from-raw-handle base))
+    (compiler-load-session-data state).owner-arena-handle))
+
 (define (compiler-load-try-read-disk-text-for-state
   [state : (& state CompilerLoadSessionState)]
   [path : (& source str)]) : io.ResultIoString
@@ -1168,6 +1216,7 @@
   (shared-address u64)
   (dotted-path-cache-owner-arena (__tl_dyn-array i64))
   (embedded-provenance-owner-arena (__tl_dyn-array i64))
+  (disk-observer (MutPtr DiskObserver))
   (source-provider (__tl_dyn-array CompilerLoadSourceProvider))
   (tli-catalog-ptr (__tl_dyn-array i64))
   (package-graph-inputs (__tl_dyn-array CompilerLoadPackageGraphInputs))
@@ -1246,6 +1295,7 @@
     (cast 0 : u64)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
+    (ptr-null : (MutPtr DiskObserver))
     (__tl_make-array CompilerLoadSourceProvider 0)
     (__tl_make-array i64 0)
     (__tl_make-array CompilerLoadPackageGraphInputs 0)
@@ -1661,6 +1711,7 @@
         (cast 0 : u64)
         (compiler-load-session-state-i64-cell 0)
         (compiler-load-session-state-i64-cell 0)
+        (ptr-null : (MutPtr DiskObserver))
         (compiler-load-source-provider-cell)
         (compiler-load-tli-ptr-cell)
         (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
@@ -1726,6 +1777,7 @@
         (cli_option.clone-compiler-invocation-paths paths)
         manifests))
     (compiler-load-default-session-use!)
+    (watch-disk! (compiler-load-session-data active).disk-observer)
     (CompilerCommandSession active previous-default)))
 
 (define (compiler-command-session-finish
@@ -4163,7 +4215,12 @@
     [provider : CompilerLoadSourceProvider
       (compiler-load-session-state-source-provider state)]
     (if (not provider.active)
-      (compiler-load-try-read-disk-text-for-state state path)
+      (let
+        [result (compiler-load-try-read-disk-text-for-state state path)]
+        (match (& result)
+          [(OkIoString text) (record-disk! state path Read text)]
+          [(ErrIoString _) (record-disk! state path ReadError "")])
+        result)
       (let
         [canonical : String
           (compiler-load-source-provider-canonical-path (& provider) path)]
@@ -4577,6 +4634,12 @@
             (compiler-load-program-cache-key-equal? (& slot-key) (& key))])]
       (when
         store?
+        (unless
+          (ptr-null? (compiler-load-session-data state).disk-observer)
+          (match key.kind
+            [(CompilerLoadProgramFile)
+              (record-disk! state (& (ci.intern-str key.path-id)) Cached "")]
+            [_ unit]))
         (in-arena
           (compiler-load-session-data state).owner-arena-handle
           (owned_view.compiler-owned-cell-set!
@@ -5027,8 +5090,7 @@
     (let
       [persistent-key : CompilerLoadProgramCacheKey
         (in-arena
-          (unsafe
-            (arena.from-raw-handle ast.node-pool-base-arena))
+          (cache-owner state ast.node-pool-base-arena)
           (compiler-load-program-cache-key-copy key))]
       (compiler-load-session-state-program-admission-record
         state
@@ -7332,7 +7394,7 @@
         [candidate : String
           (compiler-load-join-root-path (& root) (string.copy suffix))]
         [probe : io.ResultIoBool
-          (match (io.try-file-exists? (& candidate))
+          (match (compiler-load-probe-disk state (& candidate))
             [(OkIoBool true)
               (OkIoBool
                 (compiler-load-stdlib-root-owns?
@@ -7453,7 +7515,7 @@
     [primary-exists? : bool
       (and
         (not embedded?)
-        (match (io.try-file-exists? (& joined))
+        (match (compiler-load-probe-disk state (& joined))
           [(OkIoBool exists) exists]
           [(ErrIoBool _) (return (Err joined))]))]
     (cond
@@ -8273,8 +8335,18 @@
 
 ;; Probe a resolver candidate without aborting: a failed host probe (such as
 ;; an overlong path or a permission error) is neither a hit nor an absence.
-(define (compiler-load-probe-candidate [path : String]) : CompilerLoadRootPath
-  (match (io.try-file-exists? (& path))
+(define (compiler-load-probe-disk
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : io.ResultIoBool
+  (let
+    [probe (io.try-file-exists? path)]
+    (match (& probe)
+      [(OkIoBool exists) (record-disk! state path (Probed exists) "")]
+      [(ErrIoBool _) (record-disk! state path ProbeError "")])
+    probe))
+
+(define (probe-candidate [state : (& CompilerLoadSessionState)] [path : String]) : CompilerLoadRootPath
+  (match (compiler-load-probe-disk state (& path))
     [(OkIoBool false) (RootAbsent)]
     [(OkIoBool true) (RootFound path)]
     [(ErrIoBool _) (RootProbeFailed path)]))
@@ -8333,7 +8405,7 @@
         (compiler-load-normalize-path
           (compiler-load-join-root-path import-root (string.copy module-path)))]
       (if (compiler-load-nested-import-root? import-root)
-        (match (compiler-load-probe-candidate (string.copy root-primary))
+        (match (probe-candidate state (string.copy root-primary))
           [(RootAbsent)
             (let
               [importer-dir : String (compiler-load-dirname importer-path)]
@@ -8347,7 +8419,7 @@
                 (if (and
                   (not (string.eq importer-dir import-root))
                   (compiler-load-nested-import-root? importer-dir))
-                  (compiler-load-probe-candidate importer-primary)
+                  (probe-candidate state importer-primary)
                   (RootAbsent))
                 (& module-path)
                 stdlib-roots
@@ -8457,9 +8529,9 @@
   (compiler-load-resolve-candidate-or-root-with-state
     state
     (match (if (compiler-load-nested-import-root? importer-dir)
-      (compiler-load-probe-candidate primary)
+      (probe-candidate state primary)
       (RootAbsent))
-      [(RootAbsent) (compiler-load-probe-candidate (string.copy fallback))]
+      [(RootAbsent) (probe-candidate state (string.copy fallback))]
       [(RootFound path) (RootFound path)]
       [(RootProbeFailed path) (RootProbeFailed path)])
     module-path
@@ -9181,7 +9253,9 @@
           ;; An embedded importer has no dictionary beside it on disk.
           (if (or
             (not (compiler-load-module-source-on-disk? state importer-path))
-            (compiler-load-source-absent? (& dictionary)))
+            (match (compiler-load-probe-disk state (& dictionary))
+              [(OkIoBool false) true]
+              [_ false]))
             (OkIoString "")
             (compiler-load-session-state-try-read-source-text
               state
@@ -16903,8 +16977,9 @@
     (let
       [persistent : CompilerLoadPersistentProgramResult
         (in-arena
-          (unsafe
-            (arena.from-raw-handle ast.node-pool-base-arena))
+          (cache-owner
+            (& compiler-load-active-session-state)
+            ast.node-pool-base-arena)
           (CompilerLoadPersistentProgramResult
             (compiler-load-program-cache-key-copy key)
             (compiler-load-parse-file-diagnostic-escaping path cfgs)))]
@@ -16923,8 +16998,7 @@
     (let
       [persistent : CompilerLoadPersistentProgramResult
         (in-arena
-          (unsafe
-            (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))
+          (cache-owner load-state (ast.ast-node-pool-context-base-arena pools))
           (CompilerLoadPersistentProgramResult
             (compiler-load-program-cache-key-copy key)
             (compiler-load-parse-file-diagnostic-escaping-with-pools
@@ -17153,8 +17227,9 @@
     (let
       [persistent : CompilerLoadPersistentProgramResult
         (in-arena
-          (unsafe
-            (arena.from-raw-handle ast.node-pool-base-arena))
+          (cache-owner
+            (& compiler-load-active-session-state)
+            ast.node-pool-base-arena)
           (CompilerLoadPersistentProgramResult
             (compiler-load-program-cache-key-copy key)
             (compiler-load-parse-source-diagnostic-escaping path source cfgs)))]
@@ -17174,8 +17249,7 @@
     (let
       [persistent : CompilerLoadPersistentProgramResult
         (in-arena
-          (unsafe
-            (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))
+          (cache-owner load-state (ast.ast-node-pool-context-base-arena pools))
           (CompilerLoadPersistentProgramResult
             (compiler-load-program-cache-key-copy key)
             (compiler-load-parse-source-diagnostic-escaping-with-pools

@@ -120,6 +120,8 @@
   (module String)
   (explicit-module bool)
   (overlay bool)
+  (stamp i64)
+  (len i64)
   (decls lsp_decl_vec.Vec))
 
 ;; Hand-grown dense collections avoid two generated vector-family
@@ -152,6 +154,15 @@
   ;; represents a fingerprinted current negative result.
   (index compiler_semantic_index.CompilerSemanticSourceIndex))
 
+(defstruct LspDiskInput
+  (path String)
+  (consumer String)
+  (probe bool)
+  (stamp i64)
+  (len i64))
+
+(import (vector.vector LspDiskInput core) as disk_inputs)
+
 ;; Cache size is bounded by the current unopened `sources` rows: there is at
 ;; most one entry per URI, including negative entries. `context-key` exactly
 ;; frames every workspace root, stdlib root, target, and user cfg input that can
@@ -160,7 +171,8 @@
   (context-key String)
   (slots (__tl_dyn-array LspWorkspaceSemanticCacheEntry))
   (len i64)
-  (source-checks i64))
+  (source-checks i64)
+  (inputs disk_inputs.Vec))
 
 ;; Provider-neutral immutable occurrence fact. The query supplies the canonical
 ;; identity shared by every result; copied location, role, and edit-policy data

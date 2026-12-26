@@ -50,6 +50,8 @@
 (import lsp_vector_families as lvf)
 (import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
 (import (vector.vector lvf.LspDocument core) as lsp_document_vec)
+(import (vector.vector lvf.LspDiskInput core) as disk_inputs)
+(import (vector.vector compiler_load.DiskInput core) as disk_events)
 (import stdlib.string)
 (import source_text_core as source_text)
 (import token)
@@ -1713,7 +1715,7 @@
 
 (define (lsp-workspace-source-fallback)
   (:cold) : lvf.LspWorkspaceSource
-  (lvf.LspWorkspaceSource "" "" "" "" "" false false (lsp_decl_vec.new)))
+  (lvf.LspWorkspaceSource "" "" "" "" "" false false 0 0 (lsp_decl_vec.new)))
 
 (define (lsp-workspace-roots-new)
   (:cold) : lvf.LspWorkspaceRoots
@@ -2508,7 +2510,13 @@
     (& uri)
     (lsp-json-list-cons (lsp-diagnostic 1 1 message "") (json.list-empty))))
 
+(define (lsp-open-uri? [docs : (& lsp_document_vec.Vec)] [uri : (& str)]) : bool
+  (match (lsp-file-uri-to-path uri)
+    [(Ok path) (>= (lsp-documents-find-path-index docs (& path)) 0)]
+    [_ false]))
+
 (define (lsp-clear-diagnostic-uris-not-in
+  [docs : (& lsp_document_vec.Vec)]
   [old-uris : (& lvf.LspDiagnosticUris)]
   [next-uris : (& lvf.LspDiagnosticUris)])
   (:cold) : unit
@@ -2520,7 +2528,9 @@
       (let
         [old-uri : String (lsp-diagnostic-uris-get old-uris index)]
         (unless
-          (lsp-diagnostic-uris-contains? next-uris old-uri)
+          (or
+            (lsp-diagnostic-uris-contains? next-uris old-uri)
+            (lsp-open-uri? docs (& old-uri)))
           (lsp-publish-diagnostics (& old-uri) (json.list-empty)))
         (-= index 1)))))
 
@@ -2532,6 +2542,7 @@
   (match (lsp-documents-lookup docs uri)
     [(Found _ _ old-diagnostic-uris)
       (lsp-clear-diagnostic-uris-not-in
+        docs
         old-diagnostic-uris
         next-diagnostic-uris)]
     [(Missing) unit]))
@@ -2544,6 +2555,7 @@
     [(Found _ _ old-diagnostic-uris)
       (lsp-publish-diagnostics uri (json.list-empty))
       (lsp-clear-diagnostic-uris-not-in
+        docs
         old-diagnostic-uris
         (& (lsp-diagnostic-uris-empty)))]
     [(Missing) (lsp-publish-diagnostics uri (json.list-empty))]))
@@ -2835,6 +2847,7 @@
     out))
 
 (define (lsp-publish-external-diagnostic-groups
+  [docs : (& lsp_document_vec.Vec)]
   [root-uri : (& str)]
   [fallback-path : (& str)]
   [text : (& str)]
@@ -2853,6 +2866,7 @@
         (unless
           (or
             (string.eq diag-uri root-uri)
+            (lsp-open-uri? docs (& diag-uri))
             (lsp-diagnostic-uris-contains? result diag-uri))
           (lsp-publish-diagnostics
             (& diag-uri)
@@ -2902,6 +2916,7 @@
       LspLintCacheInvalid)))
 
 (define (lsp-analyze-diagnostic-result
+  [docs : (& lsp_document_vec.Vec)]
   [uri : (& str)]
   [path : (& str)]
   [text : (& str)]
@@ -2930,6 +2945,7 @@
     (lsp-publish-document-diagnostics uri version uri-diags)
     (LspAnalyzeResult
       (lsp-publish-external-diagnostic-groups
+        docs
         uri
         path
         text
@@ -3041,6 +3057,7 @@
 ;; unused-unsafe come from that check. A parse that needed recovery keeps its
 ;; reliable syntax findings; semantic and module-wide findings fail closed.
 (define (lsp-analyze-document
+  [docs : (& lsp_document_vec.Vec)]
   [uri : (& str)]
   [path : (& str)]
   [text : (& str)]
@@ -3052,9 +3069,15 @@
   [error-limit : i64]
   [session : i64])
   (:cold) : LspAnalyzeResult
+  (compiler_load.record-disk!
+    (& (compiler_load.compiler-load-serial-test-session-state))
+    uri
+    Entry
+    "")
   (match lint-input
     [(Rejected diag)
       (lsp-analyze-diagnostic-result
+        docs
         uri
         path
         text
@@ -3164,6 +3187,7 @@
                 LspLintCacheInvalid)]
             [(Partial diag semantic-index)
               (lsp-analyze-diagnostic-result
+                docs
                 uri
                 path
                 text
@@ -3191,6 +3215,7 @@
                         code))]
                   [(Valid) unit]))
               (lsp-analyze-diagnostic-result
+                docs
                 uri
                 path
                 text
@@ -3224,23 +3249,20 @@
   [path : String]
   [text : String]
   [version : i64]
-  [stdlib-roots : lsp_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)]
-  [error-limit : i64]) : lsp_document_vec.Vec
+  [config : LspAnalysisConfig]) : lsp_document_vec.Vec
   (let
     [analysis : LspAnalyzeResult
       (lsp-analyze-document
+        docs
         (& uri)
         (& path)
         (& text)
         version
-        stdlib-roots
-        cfgs
-        project
-        lint-input
-        error-limit
+        config.stdlib-bindings
+        config.cfgs
+        (& config.project)
+        (& config.lint)
+        config.error-limit
         (arena.tl_arena_current))]
     (lsp-clear-stale-diagnostics
       docs
@@ -3267,45 +3289,6 @@
           analysis.semantic-index)
         updated))))
 
-(define (lsp-did-open
-  [params : json.Json]
-  [docs : lsp_document_vec.Vec]
-  [stdlib-roots : lsp_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)]
-  [error-limit : i64])
-  (:cold) : LspDocumentHandleResult
-  (match (json.object-get params "textDocument")
-    [(JsonFound document)
-      (match (lsp-json-string-field document "uri")
-        [(Ok uri)
-          (let
-            [text : String
-              (match (lsp-json-string-field document "text")
-                [(Ok text) text]
-                [(Missing) (return (Continue docs))])]
-            [version : i64 (lsp-json-int-field-default document "version" -1)]
-            (match (lsp-file-uri-to-path uri)
-              [(Ok path)
-                (Continue
-                  (lsp-reanalyze-document
-                    docs
-                    uri
-                    path
-                    text
-                    version
-                    stdlib-roots
-                    cfgs
-                    project
-                    lint-input
-                    error-limit))]
-              [(Err message)
-                (lsp-publish-uri-diagnostic uri message)
-                (Continue docs)]))]
-        [(Missing) (Continue docs)])]
-    [(JsonMissing) (Continue docs)]))
-
 (define (lsp-document-version-stale?
   [docs : (& docs lsp_document_vec.Vec)]
   [uri : (& str)]
@@ -3318,70 +3301,40 @@
       (>= version 0)
       (< version (array-ref docs.slots index).version))))
 
-(define (lsp-did-change
+(define (lsp-apply-document-text
   [params : json.Json]
+  [uri : String]
+  [version : i64]
+  [opening : bool]
   [docs : lsp_document_vec.Vec]
-  [stdlib-roots : lsp_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)]
-  [error-limit : i64])
+  [config : LspAnalysisConfig])
   (:cold) : LspDocumentHandleResult
-  (match (json.object-get-value-owned-ref (& params) "textDocument")
-    [(JsonFound document)
-      (match (lsp-json-string-field document "uri")
-        [(Ok uri)
+  (let
+    [source : LspJsonText
+      (if opening
+        (match (lsp-json-field-ref (& params) "textDocument")
+          [(Found doc) (lsp-json-string-field doc "text")]
+          [_ Missing])
+        (lsp-first-change-text params))]
+    (match source
+      [(Ok text)
+        (match (lsp-file-uri-to-path uri)
+          [(Ok path)
+            (Continue
+              (lsp-reanalyze-document docs uri path text version config))]
+          [(Err message)
+            (lsp-publish-uri-diagnostic uri message)
+            (Continue docs)])]
+      [(Missing)
+        (let
+          [idx (lsp-documents-find-index docs uri)]
+          (when (or opening (< idx 0)) (return (Continue docs)))
           (let
-            [version : i64 (lsp-json-int-field-default document "version" -1)]
-            ;; A change older than the retained version arrived out of order:
-            ;; analyzing it would publish results for superseded text.
-            (when
-              (lsp-document-version-stale? (& docs) (& uri) version)
-              (return (Continue docs)))
-            (match (lsp-first-change-text params)
-              [(Ok text)
-                (match (lsp-file-uri-to-path uri)
-                  [(Ok path)
-                    (Continue
-                      (lsp-reanalyze-document
-                        docs
-                        uri
-                        path
-                        text
-                        version
-                        stdlib-roots
-                        cfgs
-                        project
-                        lint-input
-                        error-limit))]
-                  [(Err message)
-                    (lsp-publish-uri-diagnostic uri message)
-                    (Continue docs)])]
-              [(Missing)
-                (let
-                  [idx : i64 (lsp-documents-find-index docs uri)]
-                  (if (< idx 0)
-                    (Continue docs)
-                    (let
-                      [doc-path : String
-                        (string.copy (& (array-ref docs.slots idx).path))]
-                      [doc-text : String
-                        (string.copy (& (array-ref docs.slots idx).text))]
-                      [doc-version : i64 (array-ref docs.slots idx).version]
-                      (Continue
-                        (lsp-reanalyze-document
-                          docs
-                          uri
-                          doc-path
-                          doc-text
-                          doc-version
-                          stdlib-roots
-                          cfgs
-                          project
-                          lint-input
-                          error-limit)))))]))]
-        [(Missing) (Continue docs)])]
-    [(JsonMissing) (Continue docs)]))
+            [path (string.copy (& (array-ref docs.slots idx).path))]
+            [text (string.copy (& (array-ref docs.slots idx).text))]
+            [retained (array-ref docs.slots idx).version]
+            (Continue
+              (lsp-reanalyze-document docs uri path text retained config))))])))
 
 (define (lsp-did-close [params : json.Json] [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentHandleResult
@@ -8221,6 +8174,8 @@
     (string.copy (& source.module))
     source.explicit-module
     source.overlay
+    source.stamp
+    source.len
     (lsp-decls-copy source.decls)))
 
 (define (lsp-workspace-sources-copy
@@ -8247,7 +8202,8 @@
     ""
     (__tl_make-array lvf.LspWorkspaceSemanticCacheEntry 0)
     0
-    0))
+    0
+    (disk_inputs.new)))
 
 (define (lsp-workspace-semantic-cache-find-uri
   [cache : (& cache lvf.LspWorkspaceSemanticCache)]
@@ -8294,7 +8250,8 @@
   (set! cache.source-checks 0))
 
 (define (lsp-workspace-semantic-cache-copy
-  [cache : (& cache lvf.LspWorkspaceSemanticCache)])
+  [cache : (& cache lvf.LspWorkspaceSemanticCache)]
+  [drop : (& str)])
   (:cold) : lvf.LspWorkspaceSemanticCache
   (let
     [copy : lvf.LspWorkspaceSemanticCache (lsp-workspace-semantic-cache-new)]
@@ -8304,6 +8261,17 @@
     (set! copy.len cache.len)
     (set! copy.context-key (string.copy (& cache.context-key)))
     (set! copy.source-checks cache.source-checks)
+    (for [input (disk_inputs.view (& cache.inputs))]
+      (unless
+        (and (not (string.eq drop "")) (string.eq (& input.consumer) drop))
+        (disk_inputs.push-ref!
+          (&mut copy.inputs)
+          (lvf.LspDiskInput
+            (string.copy (& input.path))
+            (string.copy (& input.consumer))
+            input.probe
+            input.stamp
+            input.len))))
     (for [index (iterator.range 0 cache.len)]
       (let
         [entry : lvf.LspWorkspaceSemanticCacheEntry
@@ -8418,6 +8386,10 @@
       (string.copy (& module))
       (> (string.string-length explicit) 0)
       overlay
+      (if overlay
+        0
+        (lsp-workspace-semantic-source-fingerprint (& text)))
+      (string.string-length (& text))
       (lsp-scan-decls text))))
 
 (define (lsp-workspace-index-add-text-source!
@@ -8532,13 +8504,18 @@
     (lsp-workspace-index-add-rootless-overlays! index docs)))
 
 (define (lsp-server-state-copy-in-current
-  [state : (& state lvf.LspServerState)])
+  [state : (& state lvf.LspServerState)]) : lvf.LspServerState
+  (lsp-server-state-copy-except state ""))
+
+(define (lsp-server-state-copy-except
+  [state : (& state lvf.LspServerState)]
+  [drop : (& str)])
   (:cold) : lvf.LspServerState
   (lvf.LspServerState
     0
     (lsp-documents-copy state.documents)
     (lsp-workspace-index-copy state.workspace)
-    (lsp-workspace-semantic-cache-copy state.semantic-cache)))
+    (lsp-workspace-semantic-cache-copy state.semantic-cache drop)))
 
 (define (lsp-server-state-finish-swap
   [old-state : (& old-state lvf.LspServerState)]
@@ -8672,39 +8649,23 @@
   [index : (& index sem.CompilerSemanticSourceIndex)]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : bool
-  (let
-    [doc-index : i64 0]
-    [mismatch : bool false]
-    (while (and (< doc-index (lsp_document_vec.len docs)) (not mismatch))
-      (let
-        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
-        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
-        (when
-          (and
-            (>= doc.version 0)
-            (sem.compiler-semantic-source-index-contains-path?
-              index
-              (string.copy (& doc.path))))
-          (match (io.try-read-file (& doc.path))
-            [(OkIoBytes contents)
-              (let
-                [text : String (byte_buf.to-string contents)]
-                (unless
-                  (and
-                    (=
-                      (lsp-workspace-semantic-source-fingerprint text)
-                      (lsp-workspace-semantic-source-fingerprint doc.text))
-                    (=
-                      (string.string-length text)
-                      (string.string-length doc.text)))
-                  (set! mismatch true)))]
-            [(ErrIoBytes _) (set! mismatch true)]))
-        (+= doc-index 1)))
-    mismatch))
+  (any? [doc (lsp_document_vec.view docs)]
+    (and
+      (>= doc.version 0)
+      (sem.compiler-semantic-source-index-contains-path?
+        index
+        (string.copy (& doc.path)))
+      (match (io.try-read-file (& doc.path))
+        [(OkIoBytes content)
+          (not
+            (string.eq
+              (& doc.text)
+              (& (compiler_load.compiler-load-file-bytes-to-source content))))]
+        [(ErrIoBytes _) true]))))
 
 (define (lsp-workspace-semantic-cache-install!
   [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
-  [source : lvf.LspWorkspaceSource]
+  [source : (& lvf.LspWorkspaceSource)]
   [fingerprint : i64]
   [source-len : i64]
   [semantic-index : sem.CompilerSemanticSourceIndex])
@@ -9005,110 +8966,97 @@
 
 (define (lsp-workspace-semantic-cache-refresh-source!
   [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
-  [source : lvf.LspWorkspaceSource]
+  [source : (& lvf.LspWorkspaceSource)]
   [docs : (& docs lsp_document_vec.Vec)]
   [stdlib-roots : (& lsp_svec.Vec)]
   [workspace : (& lvf.LspWorkspaceIndex)])
   (:cold) : i64
-  (match (io.try-read-file (& source.path))
-    [(ErrIoBytes _)
-      (let
-        [existing : i64
-          (lsp-workspace-semantic-cache-find-uri cache source.uri)]
+  (let
+    [existing (lsp-workspace-semantic-cache-find-uri cache (& source.uri))]
+    (match (io.try-read-file (& source.path))
+      [(ErrIoBytes _)
         (when
           (>= existing 0)
           (lsp-workspace-semantic-cache-remove-index! cache existing))
-        0)]
-    [(OkIoBytes contents)
-      (let
-        [text : String (byte_buf.to-string contents)]
-        [fingerprint : i64 (lsp-workspace-semantic-source-fingerprint text)]
-        [source-len : i64 (string.string-length text)]
-        [existing : i64
-          (lsp-workspace-semantic-cache-find-uri cache source.uri)]
-        [fresh : bool
-          (if (< existing 0)
-            false
+        (match (compiler_load.compiler-load-probe-disk
+          (& (compiler_load.compiler-load-serial-test-session-state))
+          (& source.path))
+          [(OkIoBool false) -1]
+          [_ 0])]
+      [(OkIoBytes contents)
+        (let
+          [text (compiler_load.compiler-load-file-bytes-to-source contents)]
+          [fingerprint (lsp-workspace-semantic-source-fingerprint (& text))]
+          [source-len (string.string-length (& text))]
+          (when
+            (>= existing 0)
             (let
-              [entry : (& cache lvf.LspWorkspaceSemanticCacheEntry)
-                (& (array-ref cache.slots existing))]
-              (and
-                (= entry.source-fingerprint fingerprint)
-                (= entry.source-len source-len))))]
-        (if fresh
-          (let
-            [entry : (& cache lvf.LspWorkspaceSemanticCacheEntry)
-              (& (array-ref cache.slots existing))]
-            (if (and
-              (> entry.index.owner-arena 0)
-              (lsp-workspace-semantic-index-overlay-mismatch?
-                (& entry.index)
-                docs))
-              (begin
-                (lsp-workspace-semantic-cache-remove-index! cache existing)
-                (lsp-workspace-semantic-cache-install!
-                  cache
-                  source
-                  fingerprint
-                  source-len
-                  (sem.compiler-semantic-source-index-empty))
-                0)
-              0))
-          (begin
-            (when
-              (>= existing 0)
-              (lsp-workspace-semantic-cache-remove-index! cache existing))
-            (let
-              [semantic-index : sem.CompilerSemanticSourceIndex
-                (match (lsp-resolve-compiler-config
-                  workspace
-                  (& source.path)
-                  stdlib-roots)
-                  [(Err _) (sem.compiler-semantic-source-index-empty)]
-                  [(Ok resolved project _)
-                    (match (let
-                      [cfgs : sym_i64_env.SymI64Env
-                        (lsp-begin-semantic-check! (& resolved.values))]
-                      [error-limit : i64 workspace.options.paths.max-errors]
-                      [parsed : parser.ResultAstProgramRecovery
-                        (sem.compiler-check-source-index-parse
-                          (& source.path)
-                          (& text)
-                          cfgs
-                          error-limit)]
-                      (sem.compiler-check-source-index-in-project
-                        (string.copy (& source.path))
-                        text
-                        parsed
-                        (lsp_svec.clone-vec (& resolved.stdlib-bindings))
-                        cfgs
-                        (& project)
-                        compiler_check_core.CompilerCheckObserver.Unobserved
-                        false
-                        error-limit))
-                      [(Ok _ index) index]
-                      [(Partial _ index) index]
-                      [(Err _) (sem.compiler-semantic-source-index-empty)])])]
+              [entry (&mut (array-ref cache.slots existing))]
               (when
                 (and
-                  (> semantic-index.owner-arena 0)
-                  (lsp-workspace-semantic-index-overlay-mismatch?
-                    (& semantic-index)
-                    docs))
-                (sem.compiler-semantic-source-index-release!
-                  (&mut semantic-index))
-                (set! semantic-index (sem.compiler-semantic-source-index-empty)))
-              (lsp-workspace-semantic-cache-install!
-                cache
-                source
-                fingerprint
-                source-len
-                semantic-index))
-            1)))]))
+                  (= entry.source-fingerprint fingerprint)
+                  (= entry.source-len source-len))
+                (when
+                  (and
+                    (> entry.index.owner-arena 0)
+                    (lsp-workspace-semantic-index-overlay-mismatch?
+                      (& entry.index)
+                      docs))
+                  (sem.compiler-semantic-source-index-release!
+                    (&mut entry.index)))
+                (return 0)))
+            (lsp-workspace-semantic-cache-remove-index! cache existing))
+          (let
+            [semantic-index : sem.CompilerSemanticSourceIndex
+              (match (lsp-resolve-compiler-config
+                workspace
+                (& source.path)
+                stdlib-roots)
+                [(Err _) (sem.compiler-semantic-source-index-empty)]
+                [(Ok resolved project _)
+                  (match (let
+                    [cfgs : sym_i64_env.SymI64Env
+                      (lsp-begin-semantic-check! (& resolved.values))]
+                    [error-limit : i64 workspace.options.paths.max-errors]
+                    [parsed : parser.ResultAstProgramRecovery
+                      (sem.compiler-check-source-index-parse
+                        (& source.path)
+                        (& text)
+                        cfgs
+                        error-limit)]
+                    (sem.compiler-check-source-index-in-project
+                      (string.copy (& source.path))
+                      text
+                      parsed
+                      (lsp_svec.clone-vec (& resolved.stdlib-bindings))
+                      cfgs
+                      (& project)
+                      compiler_check_core.CompilerCheckObserver.Unobserved
+                      false
+                      error-limit))
+                    [(Ok _ index) index]
+                    [(Partial _ index) index]
+                    [(Err _) (sem.compiler-semantic-source-index-empty)])])]
+            (when
+              (and
+                (> semantic-index.owner-arena 0)
+                (lsp-workspace-semantic-index-overlay-mismatch?
+                  (& semantic-index)
+                  docs))
+              (sem.compiler-semantic-source-index-release!
+                (&mut semantic-index))
+              (set! semantic-index (sem.compiler-semantic-source-index-empty)))
+            (lsp-workspace-semantic-cache-install!
+              cache
+              source
+              fingerprint
+              source-len
+              semantic-index)
+            1))])))
 
 (define (lsp-workspace-semantic-cache-refresh!
   [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
-  [workspace : (& workspace lvf.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
   [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : i64
@@ -9151,22 +9099,29 @@
               (ptr-offset (__tl_array-data bigger) copy-index)
               (array-ref cache.slots copy-index))))
         (set! cache.slots bigger)))
-    (for [source-index
-      (iterator.range 0 (lsp-workspace-sources-len (& workspace.sources)))]
-      (let
-        [source : lvf.LspWorkspaceSource
-          (lsp-workspace-source-copy
-            (lsp-workspace-sources-get (& workspace.sources) source-index))]
-        (unless
-          source.overlay
-          (+=
-            source-checks
-            (lsp-workspace-semantic-cache-refresh-source!
-              cache
-              source
-              docs
-              stdlib-roots
-              workspace)))))
+    (compiler_load.record-disk!
+      (& (compiler_load.compiler-load-serial-test-session-state))
+      ""
+      Entry
+      "")
+    (let
+      [i : i64 0]
+      (while (< i workspace.sources.len)
+        (let
+          [checked
+            (if (array-ref workspace.sources.slots i).overlay
+              0
+              (lsp-workspace-semantic-cache-refresh-source!
+                cache
+                (& (array-ref workspace.sources.slots i))
+                docs
+                stdlib-roots
+                workspace))]
+          (if (< checked 0)
+            (lsp-workspace-sources-remove-index! (&mut workspace.sources) i)
+            (begin
+              (+= source-checks checked)
+              (+= i 1))))))
     source-checks))
 
 ;; Refresh returns a new arena-swapped state. A cold call checks each missing or
@@ -9186,7 +9141,7 @@
     [source-checks : i64
       (lsp-workspace-semantic-cache-refresh!
         (&mut draft.semantic-cache)
-        (& draft.workspace)
+        (&mut draft.workspace)
         draft.documents
         stdlib-roots)]
     [next : lvf.LspServerState
@@ -9461,31 +9416,25 @@
               (let
                 [entry : (& state lvf.LspWorkspaceSemanticCacheEntry)
                   (& (array-ref state.semantic-cache.slots cache-index))]
-                (match (io.try-read-file (& source.path))
-                  [(ErrIoBytes _)
+                (cond
+                  [(not
+                      (with-scratch
+                        (lsp-disk-source-current?
+                          (& source.path)
+                          entry.source-fingerprint
+                          entry.source-len)))
                     (when (= completeness 0) (set! completeness 1))]
-                  [(OkIoBytes contents)
-                    (let
-                      [text : String (byte_buf.to-string contents)]
-                      [fingerprint : i64
-                        (lsp-workspace-semantic-source-fingerprint text)]
-                      [source-len : i64 (string.string-length text)]
-                      (if (or
-                        (!= fingerprint entry.source-fingerprint)
-                        (!= source-len entry.source-len))
-                        (when (= completeness 0) (set! completeness 1))
-                        (if (> entry.index.owner-arena 0)
-                          (begin
-                            (lsp-workspace-semantic-facts-add-index!
-                              (&mut facts)
-                              (& entry.index)
-                              (& state.documents)
-                              canonical-key)
-                            (unless
-                              (sem.compiler-semantic-source-index-complete?
-                                (& entry.index))
-                              (set! completeness 2)))
-                          (set! completeness 2))))])))))
+                  [(<= entry.index.owner-arena 0) (set! completeness 2)]
+                  [else
+                    (lsp-workspace-semantic-facts-add-index!
+                      (&mut facts)
+                      (& entry.index)
+                      (& state.documents)
+                      canonical-key)
+                    (unless
+                      (sem.compiler-semantic-source-index-complete?
+                        (& entry.index))
+                      (set! completeness 2))])))))
         (+= source-index 1)))
     (set! facts.completeness completeness)
     facts))
@@ -10165,7 +10114,7 @@
         (set! (array-ref docs.slots i).outline ""))]
     [_build : unit (lsp-workspace-index-build-sources! (&mut workspace) docs)]
     [semantic-cache : lvf.LspWorkspaceSemanticCache
-      (lsp-workspace-semantic-cache-copy state.semantic-cache)]
+      (lsp-workspace-semantic-cache-copy state.semantic-cache "")]
     [_invalidate : unit
       (lsp-workspace-semantic-cache-release-all! (&mut semantic-cache))]
     [draft : lvf.LspServerState
@@ -10427,23 +10376,16 @@
             [_install : unit
               (unsafe
                 (arena.tl_arena_set owner))]
-            [docs : lsp_document_vec.Vec (lsp-documents-copy next-documents)]
-            [workspace : lvf.LspWorkspaceIndex
-              (lsp-workspace-index-copy state.workspace)]
-            [semantic-cache : lvf.LspWorkspaceSemanticCache
-              (lsp-workspace-semantic-cache-copy state.semantic-cache)]
-            [_refresh : unit
-              (lsp-workspace-index-refresh-path!
-                (&mut workspace)
-                docs
-                path
-                deleted)]
-            [_invalidate : unit
-              (lsp-workspace-semantic-cache-invalidate-path!
-                (&mut semantic-cache)
-                path)]
-            [draft : lvf.LspServerState
-              (lvf.LspServerState 0 docs workspace semantic-cache)]
+            [_update : unit (set! state.documents next-documents)]
+            [draft (lsp-server-state-copy-except (& state) (& uri))]
+            (lsp-workspace-index-refresh-path!
+              (&mut draft.workspace)
+              (& draft.documents)
+              path
+              deleted)
+            (lsp-workspace-semantic-cache-invalidate-path!
+              (&mut draft.semantic-cache)
+              path)
             (Continue (lsp-server-state-finish-swap state draft owner previous)))])]
     [(Exit next-documents)
       (match (lsp-server-state-refresh-document-result
@@ -10467,21 +10409,15 @@
         [_install : unit
           (unsafe
             (arena.tl_arena_set owner))]
-        [docs : lsp_document_vec.Vec (lsp-documents-copy next-documents)]
-        [workspace : lvf.LspWorkspaceIndex
-          (lsp-workspace-index-copy state.workspace)]
-        [semantic-cache : lvf.LspWorkspaceSemanticCache
-          (lsp-workspace-semantic-cache-copy state.semantic-cache)]
-        [_refresh : unit
-          (when
-            refresh-documents
-            (lsp-workspace-index-refresh-documents! (&mut workspace) docs))]
-        [_invalidate : unit
-          (when
-            refresh-documents
-            (lsp-workspace-semantic-cache-release-all! (&mut semantic-cache)))]
-        [draft : lvf.LspServerState
-          (lvf.LspServerState 0 docs workspace semantic-cache)]
+        [_update : unit (set! state.documents next-documents)]
+        [draft (lsp-server-state-copy-in-current (& state))]
+        (when
+          refresh-documents
+          (lsp-workspace-index-refresh-documents!
+            (&mut draft.workspace)
+            (& draft.documents))
+          (lsp-workspace-semantic-cache-release-all!
+            (&mut draft.semantic-cache)))
         (Continue (lsp-server-state-finish-swap state draft owner previous)))]
     [(Exit next-documents)
       (match (lsp-server-state-copy-document-result
@@ -13067,14 +13003,6 @@
       (lsp-check-cache-copy check-cache))
     (lsp-check-cache-copy check-cache)))
 
-(define (lsp-document-cache-lint [lint-cache : (& lvf.LspLintCache)]) : lvf.LspLintCache
-  (if (> lsp-document-cache-arena 0)
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle lsp-document-cache-arena))
-      (lsp-lint-cache-copy lint-cache))
-    (lsp-lint-cache-copy lint-cache)))
-
 (define (lsp-run-check-and-respond
   [id : json.Json]
   [uri : String]
@@ -14219,6 +14147,16 @@
     [(Missing) (Continue state)]
     [(Ok uri)
       (let
+        [version
+          (match (lsp-json-field-ref (& params) "textDocument")
+            [(Found doc) (lsp-json-int-field-default doc "version" -1)]
+            [_ -1])]
+        [_current : unit
+          (when
+            (and
+              (string.eq method "textDocument/didChange")
+              (lsp-document-version-stale? (& state.documents) (& uri) version))
+            (return (Continue state)))]
         [resolved : LspResolvedCompilerConfig
           (lsp-resolve-uri-compiler-config
             (& state.workspace)
@@ -14235,24 +14173,14 @@
                 state.documents
                 (lsp_document_vec.Vec (__tl_make-array lvf.LspDocument 0) 0))]
             (cond
-              [(string.eq method "textDocument/didOpen")
-                (lsp-did-open
+              [(not (string.eq method "textDocument/didClose"))
+                (lsp-apply-document-text
                   params
+                  (string.copy (& uri))
+                  version
+                  (string.eq method "textDocument/didOpen")
                   docs
-                  analysis.stdlib-bindings
-                  analysis.cfgs
-                  (& analysis.project)
-                  (& analysis.lint)
-                  analysis.error-limit)]
-              [(string.eq method "textDocument/didChange")
-                (lsp-did-change
-                  params
-                  docs
-                  analysis.stdlib-bindings
-                  analysis.cfgs
-                  (& analysis.project)
-                  (& analysis.lint)
-                  analysis.error-limit)]
+                  analysis)]
               [else
                 ;; Closing an overlay reloads the current disk file when it remains
                 ;; eligible; a preceding watched delete therefore removes the row.
@@ -14312,109 +14240,145 @@
     (string.eq method "textDocument/didChange")
     (string.eq method "textDocument/didClose")))
 
+(defmacro (lsp-with-edit [body : Expr]) : Expr
+  `(if (compiler_load.compiler-load-session-cache-enabled?)
+    (begin
+      (when (= lsp-edit-arena 0) (set! lsp-edit-arena (arena.tl_arena_make)))
+      (compiler_load.compiler-load-edit-begin! lsp-edit-arena)
+      (let
+        [_bytes : i64
+          (cfg
+            compile-profile
+            (lsp_profile.compiler-driver-profile-arena-bytes lsp-edit-arena)
+            0)]
+        [result (lsp-in-compiler-session lsp-edit-arena ,body)]
+        (lsp-reset-file-after-edit!)
+        (let
+          [_allocated : i64
+            (cfg
+              compile-profile
+              (lsp_profile.compiler-driver-profile-owner-delta
+                lsp-edit-arena
+                _bytes)
+              0)]
+          (compiler_load.compiler-load-edit-end!)
+          (cfg
+            compile-profile
+            (with-scratch
+              (io.print-error
+                (lsp_profile.compiler-driver-profile-lifetime-line
+                  "lsp-edit"
+                  "import-admission"
+                  "session"
+                  _allocated
+                  (lsp_profile.compiler-driver-profile-owner-delta
+                    lsp-edit-arena
+                    _bytes)
+                  _allocated)))))
+        result))
+    ,body))
+
 (define (lsp-handle-document-event
   [method : String]
   [params : (& json.Json)]
   [state : lvf.LspServerState]
   [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : LspHandleResult
-  (unless
-    (compiler_load.compiler-load-session-cache-enabled?)
-    (return
-      (lsp-handle-document-event-in-current
-        method
-        (json.clone-json params)
-        state
-        stdlib-roots)))
-  (when (= lsp-edit-arena 0) (set! lsp-edit-arena (arena.tl_arena_make)))
-  (compiler_load.compiler-load-edit-begin! lsp-edit-arena)
-  (let
-    [_bytes : i64
-      (cfg
-        compile-profile
-        (lsp_profile.compiler-driver-profile-arena-bytes lsp-edit-arena)
-        0)]
-    [result : LspHandleResult
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle lsp-edit-arena))
-        (lsp-handle-document-event-in-current
-          method
-          (json.clone-json params)
-          state
-          stdlib-roots))]
-    (lsp-reset-file-after-edit!)
-    (let
-      [_allocated : i64
-        (cfg
-          compile-profile
-          (lsp_profile.compiler-driver-profile-owner-delta
-            lsp-edit-arena
-            _bytes)
-          0)]
-      (compiler_load.compiler-load-edit-end!)
-      (cfg
-        compile-profile
-        (with-scratch
-          (io.print-error
-            (lsp_profile.compiler-driver-profile-lifetime-line
-              "lsp-edit"
-              "import-admission"
-              "session"
-              _allocated
-              (lsp_profile.compiler-driver-profile-owner-delta
-                lsp-edit-arena
-                _bytes)
-              _allocated)))))
-    result))
+  (lsp-with-edit
+    (lsp-handle-document-event-in-current
+      method
+      (json.clone-json params)
+      state
+      stdlib-roots)))
 
-(define (lsp-refresh-document-analysis!
-  [doc : (&mut lvf.LspDocument)]
-  [stdlib-roots : lsp_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)]
-  [error-limit : i64]) : unit
+(define (lsp-note-disk-input!
+  [cache : (&mut lvf.LspWorkspaceSemanticCache)]
+  [workspace : (&mut lvf.LspWorkspaceIndex)]
+  [event : (& compiler_load.DiskInput)]
+  [consumer : (& str)]) : unit
+  (match event.event
+    [(Cached)
+      (for [input (disk_inputs.view-mut (&mut cache.inputs))]
+        (when
+          (string.eq (& input.path) (& event.path))
+          (set! input.consumer "")))
+      (return unit)]
+    [_ unit])
   (let
-    [session (arena.tl_arena_current)]
-    [scratch (arena.tl_arena_make)]
-    [_install : unit
-      (unsafe
-        (arena.tl_arena_set scratch))]
-    ;; The draft owns the copied cache entries. The semantic snapshot owns
-    ;; its index and source identity independently of both draft and scratch.
-    [analysis
-      (lsp-analyze-document
-        (& doc.uri)
-        (& doc.path)
-        (& doc.text)
-        doc.version
-        stdlib-roots
-        cfgs
-        project
-        lint-input
-        error-limit
-        session)]
-    (lsp-clear-diagnostic-uris-not-in
-      (& doc.diagnostic-uris)
-      (& analysis.diagnostic-uris))
-    (set!
-      doc.diagnostic-uris
-      (lsp-cache-diagnostic-uris-copy (& analysis.diagnostic-uris)))
-    (set!
-      doc.check-cache
-      (lsp-document-cache-check-result (& analysis.check-cache)))
-    (set! doc.lint (lsp-document-cache-lint (& analysis.lint)))
-    (set! doc.outline "")
-    (if analysis.semantic-present
-      (lsp-document-install-semantic-index!
-        doc
-        doc.version
-        analysis.semantic-index)
-      (lsp-semantic-snapshot-release! (&mut doc.semantic)))
-    (unsafe
-      (arena.tl_arena_set session)
-      (arena.tl_arena_destroy scratch))))
+    [probe false]
+    [stamp : i64
+      (match event.event
+        [(Probed exists)
+          (set! probe true)
+          (lsp-existence-stamp exists)]
+        [(ProbeError)
+          (set! probe true)
+          -1]
+        [(ReadError) -1]
+        [(Read) (lsp-workspace-semantic-source-fingerprint (& event.text))]
+        [_ (return unit)])]
+    [len (string.string-length (& event.text))]
+    (unless
+      (any? [input (disk_inputs.view (& cache.inputs))]
+        (and
+          (= stamp input.stamp)
+          (= len input.len)
+          (= probe input.probe)
+          (string.eq (& input.path) (& event.path))
+          (or
+            (string.eq (& input.consumer) consumer)
+            (string.eq (& input.consumer) ""))))
+      (when
+        (and (not probe) (>= stamp 0) (> workspace.sources.len 0))
+        (let
+          [i
+            (with-scratch
+              (lsp-workspace-sources-find-uri
+                (& workspace.sources)
+                (& (lsp-resolved-path-to-file-uri (& event.path)))))]
+          (when
+            (>= i 0)
+            (let
+              [row (lsp-workspace-sources-get (& workspace.sources) i)]
+              (unless
+                (or row.overlay (and (= row.stamp stamp) (= row.len len)))
+                (lsp-workspace-index-set-text-source!
+                  workspace
+                  (& (Found (lvf.LspWorkspaceRoot row.root-uri row.root-path)))
+                  row.path
+                  (string.copy (& event.text))
+                  false))))))
+      (disk_inputs.push-ref!
+        (&mut cache.inputs)
+        (lvf.LspDiskInput
+          (string.copy (& event.path))
+          (string.copy consumer)
+          probe
+          stamp
+          len)))))
+
+(define (lsp-existence-stamp [exists : bool]) : i64
+  (if exists
+    1
+    0))
+
+(define (lsp-disk-source-current? [path : (& str)] [stamp : i64] [len : i64]) : bool
+  (match (io.try-read-file path)
+    [(OkIoBytes content)
+      (and
+        (= (byte_buf.len content) len)
+        (=
+          stamp
+          (lsp-workspace-semantic-source-fingerprint
+            (& (compiler_load.compiler-load-file-bytes-to-source content)))))]
+    [(ErrIoBytes _) (= stamp -1)]))
+
+(define (lsp-disk-input-current? [input : (& lvf.LspDiskInput)]) : bool
+  (if input.probe
+    (match (io.try-file-exists? (& input.path))
+      [(OkIoBool exists) (= input.stamp (lsp-existence-stamp exists))]
+      [(ErrIoBool _) (= input.stamp -1)])
+    (lsp-disk-source-current? (& input.path) input.stamp input.len)))
 
 (define (lsp-configuration-refresh
   [state : (& lvf.LspServerState)]
@@ -14423,37 +14387,66 @@
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
-    [draft-owner : arena.Arena
-      (unsafe
-        (arena.from-raw-handle owner))]
     [draft : lvf.LspServerState
-      (in-arena draft-owner (lsp-server-state-copy-in-current state))]
-    (set!
-      draft.workspace.options
-      (in-arena draft-owner (cli_option.clone-cli-compile-options options)))
+      (lsp-in-compiler-session
+        owner
+        (lvf.LspServerState
+          0
+          (lsp_document_vec.new)
+          (lvf.LspWorkspaceIndex
+            (lsp-workspace-roots-copy (& state.workspace.roots))
+            (lsp-workspace-sources-new)
+            (cli_option.clone-cli-compile-options options))
+          (lsp-workspace-semantic-cache-copy (& state.semantic-cache) "")))]
     (set! lsp-document-cache-arena owner)
-    (in-arena
-      draft-owner
-      (lsp-workspace-semantic-cache-release-all! (&mut draft.semantic-cache)))
-    (compiler_load.compiler-load-program-cache-clear!)
-    (compiler_load.compiler-load-runtime-prelude-cache-clear!)
-    (tc.tc-prefix-snapshot-cache-clear!)
-    (for [index (iterator.range 0 (lsp_document_vec.len (& draft.documents)))]
-      (let
-        [analysis : LspAnalysisConfig
-          (lsp-analysis-config
-            (lsp-resolve-compiler-config
-              (& draft.workspace)
-              (& (array-ref draft.documents.slots index).path)
-              stdlib-roots)
-            (& draft.workspace.options))]
-        (lsp-refresh-document-analysis!
-          (&mut (array-ref draft.documents.slots index))
-          analysis.stdlib-bindings
-          analysis.cfgs
-          (& analysis.project)
-          (& analysis.lint)
-          analysis.error-limit)))
+    (lsp-in-compiler-session
+      owner
+      (lsp-workspace-semantic-cache-release-all! (&mut draft.semantic-cache))
+      (set! draft.semantic-cache.inputs (disk_inputs.new))
+      (lsp-workspace-index-build-sources!
+        (&mut draft.workspace)
+        (& state.documents)))
+    (let
+      [enabled (compiler_load.compiler-load-session-cache-enabled?)]
+      [watch
+        (compiler_load.watch-disk!
+          (ptr-null : (MutPtr compiler_load.DiskObserver)))]
+      [next (arena.tl_arena_make)]
+      (lsp-in-compiler-session next (lsp-reset-compiler! next))
+      (compiler_load.watch-disk! watch)
+      (when enabled (compiler_load.compiler-load-session-cache-enable!)))
+    (set!
+      draft.documents
+      (lsp-with-edit
+        (let
+          [docs (lsp-documents-copy (& state.documents))]
+          (for [index (iterator.range 0 (lsp_document_vec.len (& docs)))]
+            (let
+              [doc
+                (lsp-document-copy (& (array-ref state.documents.slots index)))]
+              [analysis
+                (lsp-analysis-config
+                  (lsp-resolve-compiler-config
+                    (& draft.workspace)
+                    (& doc.path)
+                    stdlib-roots)
+                  (& draft.workspace.options))]
+              [floor (compiler_load.compiler-load-session-reader-floor)]
+              (lsp-documents-release-index! (&mut docs) index)
+              (set!
+                docs
+                (lsp-reanalyze-document
+                  docs
+                  doc.uri
+                  doc.path
+                  doc.text
+                  doc.version
+                  analysis))
+              (when
+                (compiler_load.compiler-load-session-cache-enabled?)
+                (compiler_load.compiler-load-session-reset-pools-to-reader-floor!
+                  floor))))
+          (lsp-in-compiler-session owner (lsp-documents-copy (& docs))))))
     (lsp-server-state-finish-swap state draft owner previous)))
 
 (define (lsp-handle-configuration-change
@@ -15305,6 +15298,23 @@
                 [(Missing) unit])
               true]))
         (return (Continue state)))
+      (when
+        (and
+          (not
+            (or
+              (string.eq method "shutdown")
+              (string.eq method "exit")
+              (string.eq method "$/cancelRequest")))
+          (any? [input (disk_inputs.view (& state.semantic-cache.inputs))]
+            (with-scratch (not (lsp-disk-input-current? input)))))
+        (set!
+          state
+          (lsp-in-compiler-session
+            session
+            (lsp-configuration-refresh
+              (& state)
+              (& state.workspace.options)
+              stdlib-roots))))
       (cond
         [(string.eq method "initialize")
           (lsp-handle-initialize-state message state)]
@@ -15548,6 +15558,7 @@
                     [(Ok method)
                       (or
                         (string.eq method "tl/check")
+                        (string.eq method "workspace/didChangeWatchedFiles")
                         (and
                           (compiler_load.compiler-load-session-cache-enabled?)
                           (lsp-document-event-method? (& method))))]
@@ -15565,6 +15576,14 @@
             (set! (deref status) 1)
             (set! done true)
             JsonNull]))]
+    [pending
+      (lsp-in-compiler-session
+        frame
+        (compiler_load.DiskObserver (arena.current) (disk_events.new)))]
+    [old-observer
+      (compiler_load.watch-disk!
+        (unsafe
+          (ptr-addr-of pending)))]
     [result : LspHandleResult
       (cond
         [done (Exit state)]
@@ -15581,6 +15600,28 @@
               job
               session))]
         [else (Continue state)])]
+    (compiler_load.watch-disk! old-observer)
+    (set!
+      result
+      (match result
+        [(Continue next)
+          (lsp-in-compiler-session
+            frame
+            (let
+              [consumer : String ""]
+              (for [input (disk_events.view (& pending.inputs))]
+                (match input.event
+                  [(Entry) (set! consumer (string.copy (& input.path)))]
+                  [_
+                    (lsp-in-compiler-session
+                      next.owner-arena
+                      (lsp-note-disk-input!
+                        (&mut next.semantic-cache)
+                        (&mut next.workspace)
+                        input
+                        (& consumer)))]))))
+          (Continue next)]
+        [(Exit next) (Exit next)]))
     (unsafe
       (arena.tl_arena_destroy frame))
     result))
@@ -15624,13 +15665,45 @@
   (lsp-frame-memory-reset!)
   (lsp-position-encoding-use-utf16!)
   (set! lsp-document-cache-arena 0)
+  (lsp-reset-compiler! 0))
+
+(define lsp-session-arena : i64
+  0)
+
+(define (lsp-reset-compiler! [next : i64]) : unit
   (tc.tc-prefix-snapshot-cache-clear!)
+  (compiler_load.compiler-load-surface-summaries-reset!)
+  (compiler_load.compiler-load-session-state-retire-child-cache-owners!
+    (compiler_load.compiler-load-serial-test-session-state))
   (compiler_load.compiler-load-session-fresh-reset!)
   (tc.compiler-typecheck-reset-intern-owned-state!)
   (cbi.compiler-builtin-reset!)
   (ctfe.ctfe-builtin-reset!)
+  (when (> next 0) (ast.ast-node-pool-edit-owner-set! next))
   (tc.compiler-typecheck-reset-file-state!)
+  (when (> next 0) (ast.ast-node-pool-edit-owner-set! 0))
   (ast.ast-node-pool-active-context-clear!)
+  (cfg
+    compile-profile
+    (when
+      (> lsp-session-arena 0)
+      (with-scratch
+        (let
+          [bytes
+            (lsp_profile.compiler-driver-profile-arena-bytes lsp-session-arena)]
+          (io.print-error
+            (lsp_profile.compiler-driver-profile-lifetime-line
+              "lsp-edit"
+              "import-session"
+              "refresh"
+              bytes
+              bytes
+              bytes))))))
+  (when
+    (> lsp-session-arena 0)
+    (unsafe
+      (arena.tl_arena_destroy lsp-session-arena)))
+  (set! lsp-session-arena next)
   (when
     (> lsp-file-reset-arena 0)
     (unsafe
