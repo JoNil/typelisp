@@ -204,7 +204,7 @@ match_queries() {
             INTEGRATION_GATES = \
                 "stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-safety-corpus," \
                 "stage2-codegen-target-parity,stage2-linux-shared-object-code-model,stage2-opt1-opt2-build-invariance," \
-                "no-libc-dependency-guard"
+                "no-libc-dependency-guard,stage2-native-link-generated-programs"
             CODEGEN_GATES = \
                 "@cmd_codegen,stage2-backend-mir-regression,stage2-cross-mode-semantic-abi-differential," \
                 "stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels," \
@@ -310,6 +310,30 @@ match_queries() {
             }
             if (p ~ /^tests\/safety\//) {
                 select_rule("stage2-safety-corpus,stage2-codegen-target-parity", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/fs_rooted_linux_/) {
+                select_rule(INTEGRATION_GATES ",stage2-rooted-linux-filesystem-boundary", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/process_runtime_linux_/) {
+                select_rule(INTEGRATION_GATES ",stage2-linux-process-failure-boundary,stage2-process-capture-prefix,stage2-process-containment", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/(compiler_arena_debug|global_aggregate_storage_)/) {
+                select_rule(INTEGRATION_GATES ",compiler-arena-debug-native-matrix", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/spmd_/) {
+                select_rule(INTEGRATION_GATES ",stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/ffi_header_/) {
+                select_rule(INTEGRATION_GATES ",ffi-header-c-consumer", "@corpus")
+                return
+            }
+            if (p ~ /^tests\/integration\/linker_pe\//) {
+                select_rule(INTEGRATION_GATES ",coff-object-dump-oracle", "@corpus")
                 return
             }
             if (p ~ /^tests\/integration\//) {
