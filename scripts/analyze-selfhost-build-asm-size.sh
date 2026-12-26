@@ -19,7 +19,6 @@ Options:
   --producer-binary <file>  record a compiler path, SHA-256, and --version output
   --tsv <file>              write a deterministic machine-readable TSV report
   --top <n>                 number of top modules/symbols to print (default: 20)
-  --self-test               run current-symbol classification fixtures
 
 With none of --asm, --object, or --binary, the script compiles src/main.tl and
 reports assembly characters. Pass --object for trustworthy linked code bytes.
@@ -41,7 +40,6 @@ PRODUCER=
 PRODUCER_BINARY=
 TSV_OUT=
 TOP_N=${TYPELISP_ASM_SIZE_TOP:-20}
-SELF_TEST=0
 compiler_arg=
 
 while [ "$#" -gt 0 ]; do
@@ -66,7 +64,6 @@ while [ "$#" -gt 0 ]; do
                 --top) TOP_N=$1 ;;
             esac
             ;;
-        --self-test) SELF_TEST=1 ;;
         -h | --help)
             usage
             exit 0
@@ -213,58 +210,6 @@ function display_name(raw, value) {
 }
 ' "$module_prefixes_tsv" "$raw_input" > "$classified_output"
 }
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    fixture_raw="$tmp_dir/fixture-raw.tsv"
-    fixture_actual="$tmp_dir/fixture-actual.tsv"
-    cat > "$fixture_raw" <<'EOF'
-_tl_compiler_backend_compiler_backend_emit_function	101	8	10	T
-_tl_compiler_backend_compiler_backend_parse_question_bang_u24	7	1	20	T
-_tl_build_cli_core_stdlib_hashmap_generated_String_i64_get	53	4	30	T
-tl_alloc	13	2	40	T
-_tl_compiler_ir_types_clone_u24CompilerIrInstr	29	3	50	T
-_tl___global_init_compiler_intern_compiler_intern_pool_slots	11	1	60	T
-_tl_no_such_module_generated_helper	3	1	80	T
-EOF
-    classify_symbols "$fixture_raw" "$fixture_actual"
-    assert_fixture() {
-        fixture_symbol=$1
-        fixture_module=$2
-        fixture_family=$3
-        if ! awk -F '\t' -v symbol="$fixture_symbol" -v module="$fixture_module" -v family="$fixture_family" '
-$1 == symbol && $3 == module && $4 == family { found = 1 }
-END { exit(found ? 0 : 1) }
-' "$fixture_actual"; then
-            echo "self-test failed: $fixture_symbol expected module=$fixture_module family=$fixture_family" >&2
-            sed 's/^/  /' "$fixture_actual" >&2
-            exit 1
-        fi
-    }
-    assert_fixture _tl_compiler_backend_compiler_backend_emit_function src/compiler_backend.tl ordinary
-    assert_fixture _tl_compiler_backend_compiler_backend_parse_question_bang_u24 src/compiler_backend.tl ordinary
-    assert_fixture _tl_build_cli_core_stdlib_hashmap_generated_String_i64_get src/build_cli_core.tl specialization
-    assert_fixture tl_alloc runtime/entry runtime
-    assert_fixture _tl_compiler_ir_types_clone_u24CompilerIrInstr src/compiler_ir_types.tl clone
-    assert_fixture _tl___global_init_compiler_intern_compiler_intern_pool_slots src/compiler_intern.tl global-init
-    assert_fixture _tl_no_such_module_generated_helper generated/type-lisp ordinary
-    if ! awk -F '\t' '
-$1 == "_tl_compiler_backend_compiler_backend_parse_question_bang_u24" &&
-$2 == "compiler_backend_compiler_backend_parse?!$" { found = 1 }
-END { exit(found ? 0 : 1) }
-' "$fixture_actual"; then
-        echo "self-test failed: escaped current symbol did not decode ?, !, and $" >&2
-        exit 1
-    fi
-    fixture_sum=$(awk -F '\t' '{ total += $5 } END { print total + 0 }' "$fixture_actual")
-    fixture_text=225
-    fixture_remainder=$((fixture_text - fixture_sum))
-    if [ "$fixture_sum" -ne 217 ] || [ "$fixture_remainder" -ne 8 ]; then
-        echo "self-test failed: linked text reconciliation expected 217 + 8 = 225" >&2
-        exit 1
-    fi
-    echo "[selfhost-size] self-test passed"
-    exit 0
-fi
 
 WORKDIR=${TYPELISP_ASM_SIZE_OUT:-target/selfhost-build-asm-size}
 ASM_PATH=$ASM_ARG

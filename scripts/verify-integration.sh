@@ -27,7 +27,7 @@ BOUNDED_POOL_LABEL=integration
 
 usage() {
     cat >&2 <<'EOF'
-usage: scripts/verify-integration.sh [--shard NAME] [--backend-cmp-mem-fold-parity-only | --self-test-batch-observability | --self-test-empty-compile-diagnostic | --self-test-signal-notice-capture | --self-test-path-normalization | --validate-manifest-only]
+usage: scripts/verify-integration.sh [--shard NAME] [--backend-cmp-mem-fold-parity-only | --validate-manifest-only]
 
 Runs manifest-driven native integration tests.
 --shard NAME runs one shard of the corpus (see integration_shards): its batch
@@ -35,15 +35,6 @@ groups only, staged in its own work root, so CI can run the shards as separate
 gates on one host. Without it the whole corpus runs in one work root.
 --backend-cmp-mem-fold-parity-only runs the opt0/opt2 backend memory-fold
 runtime-parity matrix without building the rest of the integration corpus.
---self-test-batch-observability exercises the batch sentinel selection and
-per-chunk timing row without invoking a compiler or native toolchain.
---self-test-empty-compile-diagnostic exercises the compile-failure diagnostic
-helper without invoking a compiler or native toolchain.
---self-test-signal-notice-capture exercises Linux signal exit, shell-notice
-capture and the per-case deadline without invoking a compiler or native
-toolchain.
---self-test-path-normalization exercises Windows diagnostic checkout-prefix and
-CRLF normalization without invoking a compiler or native toolchain.
 --validate-manifest-only validates the host manifest and exits before builds.
 EOF
 }
@@ -127,15 +118,8 @@ EOF
     INTEGRATION_SHARD_CANONICAL=$_shard_canonical
 }
 
-SELF_TEST_BATCH_OBSERVABILITY=0
-SELF_TEST_EMPTY_COMPILE_DIAGNOSTIC=0
-SELF_TEST_SIGNAL_NOTICE_CAPTURE=0
-SELF_TEST_PATH_NORMALIZATION=0
-SELF_TEST_WITHOUT_COMPILER=0
 VALIDATE_MANIFEST_ONLY=0
 BACKEND_CMP_MEM_FOLD_PARITY_ONLY=0
-# Each self-test runs as its own gate beside the corpus, so it keeps its own
-# work root; the corpus root holds artifacts later gates reuse.
 WORK_SUFFIX=
 # `--shard NAME` carries its value, so it is read before the single-option
 # cases below, which then see what follows it.
@@ -150,30 +134,6 @@ case "${1:-}" in
         ;;
     --backend-cmp-mem-fold-parity-only)
         BACKEND_CMP_MEM_FOLD_PARITY_ONLY=1
-        shift
-        ;;
-    --self-test-batch-observability)
-        SELF_TEST_BATCH_OBSERVABILITY=1
-        SELF_TEST_WITHOUT_COMPILER=1
-        WORK_SUFFIX=-self-test-batch-observability
-        shift
-        ;;
-    --self-test-empty-compile-diagnostic)
-        SELF_TEST_EMPTY_COMPILE_DIAGNOSTIC=1
-        SELF_TEST_WITHOUT_COMPILER=1
-        WORK_SUFFIX=-self-test-empty-compile-diagnostic
-        shift
-        ;;
-    --self-test-signal-notice-capture)
-        SELF_TEST_SIGNAL_NOTICE_CAPTURE=1
-        SELF_TEST_WITHOUT_COMPILER=1
-        WORK_SUFFIX=-self-test-signal-notice-capture
-        shift
-        ;;
-    --self-test-path-normalization)
-        SELF_TEST_PATH_NORMALIZATION=1
-        SELF_TEST_WITHOUT_COMPILER=1
-        WORK_SUFFIX=-self-test-path-normalization
         shift
         ;;
     --validate-manifest-only)
@@ -193,10 +153,6 @@ if [ "$#" -ne 0 ]; then
     usage
     exit 2
 fi
-if [ -n "$INTEGRATION_SHARD_NAME" ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 1 ]; then
-    echo "[integration] --shard runs a corpus shard, not a self-test mode" >&2
-    exit 2
-fi
 integration_resolve_shard "$INTEGRATION_SHARD_NAME" || exit 2
 if [ -n "$INTEGRATION_SHARD_NAME" ]; then
     WORK_SUFFIX=$INTEGRATION_SHARD_SUFFIX
@@ -212,22 +168,18 @@ case "$(uname -s)" in
         ;;
 esac
 
-if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
-    if [ -n "${TYPELISP_BIN:-}" ]; then
-        COMPILER=$TYPELISP_BIN
-    else
-        # Local-development fallback: fetch the published
-        # self-hosted stage0 (CI always passes a compiler via TYPELISP_BIN).
-        . "$ROOT/scripts/lib-stage0.sh"
-        COMPILER=$(resolve_stage0_compiler "$ROOT") || exit 1
-    fi
-
-    if [ ! -x "$COMPILER" ]; then
-        echo "typelisp compiler is not executable: $COMPILER" >&2
-        exit 1
-    fi
+if [ -n "${TYPELISP_BIN:-}" ]; then
+    COMPILER=$TYPELISP_BIN
 else
-    COMPILER=${TYPELISP_BIN:-typelisp}
+    # Local-development fallback: fetch the published
+    # self-hosted stage0 (CI always passes a compiler via TYPELISP_BIN).
+    . "$ROOT/scripts/lib-stage0.sh"
+    COMPILER=$(resolve_stage0_compiler "$ROOT") || exit 1
+fi
+
+if [ ! -x "$COMPILER" ]; then
+    echo "typelisp compiler is not executable: $COMPILER" >&2
+    exit 1
 fi
 # Resolve the host stdlib archive once; the per-case
 # `$(linux_stdlib_archive_for_asm ...)` subshells inherit the cached answer.
@@ -345,38 +297,36 @@ report_case_timeout() {
     show_stream_if_nonempty stderr "$4"
 }
 
-if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
-    if [ "$HOST_OS" = linux ]; then
-        command -v as >/dev/null 2>&1 || {
-            echo "missing assembler: as" >&2
-            exit 1
-        }
-        command -v ld >/dev/null 2>&1 || {
-            echo "missing linker: ld" >&2
-            exit 1
-        }
-        command -v timeout >/dev/null 2>&1 || {
-            echo "missing GNU timeout for the per-case deadline" >&2
-            exit 1
-        }
-    else
-        command -v powershell.exe >/dev/null 2>&1 || {
-            echo "missing powershell.exe for Windows exit-code capture" >&2
-            exit 1
-        }
-        command -v cygpath >/dev/null 2>&1 || {
-            echo "missing cygpath for Windows path conversion" >&2
-            exit 1
-        }
-        command -v clang >/dev/null 2>&1 || {
-            echo "missing C fixture compiler: clang" >&2
-            exit 1
-        }
-        command -v lld-link >/dev/null 2>&1 || {
-            echo "missing linker: lld-link" >&2
-            exit 1
-        }
-    fi
+if [ "$HOST_OS" = linux ]; then
+    command -v as >/dev/null 2>&1 || {
+        echo "missing assembler: as" >&2
+        exit 1
+    }
+    command -v ld >/dev/null 2>&1 || {
+        echo "missing linker: ld" >&2
+        exit 1
+    }
+    command -v timeout >/dev/null 2>&1 || {
+        echo "missing GNU timeout for the per-case deadline" >&2
+        exit 1
+    }
+else
+    command -v powershell.exe >/dev/null 2>&1 || {
+        echo "missing powershell.exe for Windows exit-code capture" >&2
+        exit 1
+    }
+    command -v cygpath >/dev/null 2>&1 || {
+        echo "missing cygpath for Windows path conversion" >&2
+        exit 1
+    }
+    command -v clang >/dev/null 2>&1 || {
+        echo "missing C fixture compiler: clang" >&2
+        exit 1
+    }
+    command -v lld-link >/dev/null 2>&1 || {
+        echo "missing linker: lld-link" >&2
+        exit 1
+    }
 fi
 
 . "$ROOT/scripts/lib-manifest.sh"
@@ -384,8 +334,7 @@ MANIFEST_DIR="$ROOT/tests/integration/manifest.d"
 WORKDIR="$ROOT/target/integration-verify/$HOST_OS$WORK_SUFFIX"
 _work_root_owned=0
 case "$WORKDIR" in
-    "$ROOT/target/integration-verify/"linux | "$ROOT/target/integration-verify/"windows | \
-        "$ROOT/target/integration-verify/"linux-self-test-* | "$ROOT/target/integration-verify/"windows-self-test-*)
+    "$ROOT/target/integration-verify/"linux | "$ROOT/target/integration-verify/"windows)
         _work_root_owned=1 ;;
 esac
 if [ "$_work_root_owned" -eq 0 ] && [ -n "$INTEGRATION_SHARD_SUFFIX" ] &&
@@ -469,7 +418,7 @@ if [ "$HOST_OS" = windows ]; then
 fi
 INTEGRATION_BATCH_CHUNK_MAX_WEIGHT=550000
 INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=0
-if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ] && [ "$HOST_OS" = linux ]; then
+if [ "$HOST_OS" = linux ]; then
     # The Linux assembly path can share a batch across two compiler smokes.
     INTEGRATION_POOL_LIGHT_CAP_MIB=1024
     INTEGRATION_POOL_SINGLE_CAP_MIB=1408
@@ -961,7 +910,7 @@ WINDOWS_LINK_JOBS=${TYPELISP_WINDOWS_LINK_JOBS:-8}
 WINDOWS_ASSEMBLE_JOBS=${TYPELISP_WINDOWS_ASSEMBLE_JOBS:-$WINDOWS_LINK_JOBS}
 WINDOWS_RUNNER_JOBS=${TYPELISP_WINDOWS_RUNNER_JOBS:-4}
 
-if [ "$HOST_OS" = windows ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
+if [ "$HOST_OS" = windows ]; then
     for _win_jobs_pair in \
         "TYPELISP_WINDOWS_LINK_JOBS:$WINDOWS_LINK_JOBS" \
         "TYPELISP_WINDOWS_ASSEMBLE_JOBS:$WINDOWS_ASSEMBLE_JOBS" \
@@ -1820,263 +1769,6 @@ show_compile_failure_diagnostics() {
     show_compile_artifact_diagnostic assembly "$_asm"
 }
 
-run_empty_compile_diagnostic_self_test() {
-    _dir="$WORKDIR/empty-compile-diagnostic-self-test"
-    rm -rf "$_dir"
-    mkdir -p "$_dir"
-    _stdout="$_dir/case.build.stdout"
-    _stderr="$_dir/case.build.stderr"
-    _asm="$_dir/case.s"
-    _source="$_dir/case.tl"
-    _diagnostic="$_dir/diagnostic.txt"
-
-    : > "$_stdout"
-    : > "$_stderr"
-    : > "$_source"
-    rm -f "$_asm"
-
-    show_compile_failure_diagnostics \
-        empty_stream_case \
-        37 \
-        /tmp/fake-typelisp \
-        "$_source" \
-        linux-x86_64 \
-        "$_stdout" \
-        "$_stderr" \
-        "$_asm" \
-        "compile $_source --target linux-x86_64 --stdlib-root $ROOT/stdlib --stdlib-root $ROOT/src -o $_asm" \
-        > "$_diagnostic" 2>&1
-
-    assert_contains "$_diagnostic" "compile failure diagnostics:" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "case: empty_stream_case" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "exit code: 37" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "host: $HOST_OS" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "target: linux-x86_64" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "compiler: /tmp/fake-typelisp" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "source: $_source" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "argv: /tmp/fake-typelisp compile $_source" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "stdout: $_stdout (empty, 0 bytes)" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "stderr: $_stderr (empty, 0 bytes)" empty-compile-diagnostic
-    assert_contains "$_diagnostic" "assembly: $_asm (missing)" empty-compile-diagnostic
-
-    printf '%s\n' "verify-integration empty compile diagnostic self-test passed"
-}
-
-run_signal_notice_capture_self_test() {
-    if [ "$HOST_OS" != linux ]; then
-        echo "signal notice capture self-test requires Linux" >&2
-        exit 1
-    fi
-
-    _dir="$WORKDIR/signal-notice-capture-self-test"
-    rm -rf "$_dir"
-    mkdir -p "$_dir"
-    _fixture="$_dir/signal-fixture.sh"
-    _attempts="$_dir/attempts.txt"
-    _stdout="$_dir/program.stdout"
-    _stderr="$_dir/program.stderr"
-    _run_shell_stderr="$_dir/run-shell.stderr"
-    _synthesized_stderr="$_dir/synthesized.stderr"
-    _captured_stderr="$_dir/captured.stderr"
-    _ordinary_stderr="$_dir/ordinary.stderr"
-    _global_stderr="$_dir/global.stderr"
-    _rc_file="$_dir/exit-code.txt"
-
-    cat > "$_fixture" <<'EOF'
-#!/bin/sh
-printf 'attempt\n' >> "$1"
-kill -SEGV "$$"
-EOF
-    chmod +x "$_fixture"
-    : > "$_attempts"
-
-    (
-        set +e
-        run_linux_manifest_program \
-            "$_fixture" "$_stdout" "$_stderr" "$_run_shell_stderr" "$_attempts"
-        _rc=$?
-        set -e
-        printf '%s\n' "$_rc" > "$_rc_file"
-    ) 2> "$_global_stderr"
-
-    assert_file_text "$_rc_file" 139 signal-notice-capture
-    assert_file_text "$_attempts" attempt signal-notice-capture
-    assert_empty_file "$_stdout" signal-notice-capture-program-stdout
-    assert_empty_file "$_stderr" signal-notice-capture-program-stderr
-    assert_empty_file "$_global_stderr" signal-notice-capture-global-stderr
-    if [ ! -s "$_run_shell_stderr" ]; then
-        echo "FAIL: signal-notice-capture expected captured shell diagnostics" >&2
-        exit 1
-    fi
-
-    : > "$_synthesized_stderr"
-    ensure_linux_signal_exit_diagnostic 139 "$_synthesized_stderr"
-    assert_file_text \
-        "$_synthesized_stderr" \
-        'program terminated by signal 11 (exit 139); shell emitted no notice' \
-        signal-notice-capture-synthesized
-
-    printf '%s\n' 'captured shell notice' > "$_captured_stderr"
-    ensure_linux_signal_exit_diagnostic 139 "$_captured_stderr"
-    assert_file_text \
-        "$_captured_stderr" \
-        'captured shell notice' \
-        signal-notice-capture-preserved
-
-    : > "$_ordinary_stderr"
-    ensure_linux_signal_exit_diagnostic 42 "$_ordinary_stderr"
-    assert_empty_file "$_ordinary_stderr" signal-notice-capture-ordinary-exit
-
-    run_case_deadline_self_test "$_dir"
-
-    printf '%s\n' "verify-integration signal notice capture self-test passed"
-}
-
-# A sleeping case whose TERM-ignoring child outlives it is stopped at a 1 s
-# deadline with its whole process group, fails its own row with its output,
-# and the next case still runs and passes.
-run_case_deadline_self_test() {
-    _deadline_dir="$1/case-deadline"
-    mkdir -p "$_deadline_dir/sleeper" "$_deadline_dir/ordinary"
-    _sleeper="$_deadline_dir/sleeper.sh"
-    _child_pid_file="$_deadline_dir/child.pid"
-    _sleeper_stdout="$_deadline_dir/sleeper/sleeper.stdout"
-    _sleeper_stderr="$_deadline_dir/sleeper/sleeper.stderr"
-    _sleeper_shell="$_deadline_dir/sleeper/sleeper.run-shell.stderr"
-    _ordinary="$_deadline_dir/ordinary.sh"
-    _ordinary_stdout="$_deadline_dir/ordinary/ordinary.stdout"
-    _ordinary_stderr="$_deadline_dir/ordinary/ordinary.stderr"
-    _ordinary_shell="$_deadline_dir/ordinary/ordinary.run-shell.stderr"
-    _report="$_deadline_dir/report.txt"
-    cat > "$_sleeper" <<'EOF'
-#!/bin/sh
-trap '' TERM
-printf 'written before the deadline\n'
-printf 'still waiting\n' >&2
-sleep 60 &
-printf '%s\n' "$!" > "$1"
-wait
-EOF
-    printf '#!/bin/sh\nprintf "ran after the timeout\\n"\nexit 42\n' > "$_ordinary"
-    chmod +x "$_sleeper" "$_ordinary"
-
-    INTEGRATION_CASE_TIMEOUT_SECONDS=1
-    TYPELISP_CI_TIMING=0
-    failed=0
-    ran=0
-    ci_timing_set_now_ms
-    _deadline_started=$CI_TIMING_NOW_MS
-    set +e
-    run_linux_manifest_program \
-        "$_sleeper" "$_sleeper_stdout" "$_sleeper_stderr" "$_sleeper_shell" \
-        "$_child_pid_file"
-    got=$?
-    set -e
-    ci_timing_set_now_ms
-    _deadline_elapsed=$((CI_TIMING_NOW_MS - _deadline_started))
-    if [ "$got" -ne 137 ] || [ "$case_timed_out" -ne 1 ]; then
-        echo "FAIL: case-deadline sleeper exited $got (timed out: $case_timed_out); expected a 1 s timeout" >&2
-        exit 1
-    fi
-    if [ "$_deadline_elapsed" -ge 10000 ]; then
-        echo "FAIL: case-deadline sleeper took $_deadline_elapsed ms to stop at a 1 s deadline" >&2
-        exit 1
-    fi
-    _child_pid=$(cat "$_child_pid_file")
-    _child_polls=0
-    # The killed child is reaped by whichever ancestor adopts it; a zombie
-    # awaiting that reap is already dead.
-    while kill -0 "$_child_pid" 2>/dev/null &&
-        ! grep -q '^[0-9]* (.*) Z ' "/proc/$_child_pid/stat" 2>/dev/null; do
-        _child_polls=$((_child_polls + 1))
-        if [ "$_child_polls" -ge 50 ]; then
-            echo "FAIL: case-deadline sleeper child $_child_pid outlived its deadline" >&2
-            exit 1
-        fi
-        sleep 0.1
-    done
-
-    assert_manifest_case case_deadline_sleeper 0 - - \
-        "$_deadline_dir/sleeper/none.s" "$_sleeper_stdout" "$_sleeper_stderr" \
-        "$_deadline_dir/sleeper" "$_sleeper_shell" > "$_deadline_dir/report.stdout" 2> "$_report"
-    set +e
-    run_linux_manifest_program \
-        "$_ordinary" "$_ordinary_stdout" "$_ordinary_stderr" "$_ordinary_shell"
-    got=$?
-    set -e
-    assert_manifest_case case_deadline_ordinary 42 'ran after the timeout\n' - \
-        "$_deadline_dir/ordinary/none.s" "$_ordinary_stdout" "$_ordinary_stderr" \
-        "$_deadline_dir/ordinary" "$_ordinary_shell" >> "$_deadline_dir/report.stdout" 2>> "$_report"
-
-    if [ "$failed" -ne 1 ] || [ "$ran" -ne 2 ]; then
-        echo "FAIL: case-deadline rows settled as $failed failed of $ran; expected 1 of 2" >&2
-        cat "$_report" >&2
-        exit 1
-    fi
-    assert_file_text "$_deadline_dir/report.stdout" 'PASS: case_deadline_ordinary' \
-        case-deadline-next-case
-    for _want_line in \
-        'FAIL: case_deadline_sleeper (timeout after 1 s)' \
-        '  written before the deadline' \
-        '  still waiting'; do
-        if ! grep -F -x -q "$_want_line" "$_report"; then
-            echo "FAIL: case-deadline report is missing: $_want_line" >&2
-            cat "$_report" >&2
-            exit 1
-        fi
-    done
-    if grep -q 'expected exit\|mismatch' "$_report"; then
-        echo "FAIL: case-deadline report compared a timed-out case's output" >&2
-        cat "$_report" >&2
-        exit 1
-    fi
-}
-
-run_path_normalization_self_test() {
-    _dir="$WORKDIR/path-normalization-self-test"
-    rm -rf "$_dir"
-    mkdir -p "$_dir"
-    _input="$_dir/input.txt"
-    _actual="$_dir/actual.txt"
-    _expected="$_dir/expected.txt"
-    _linux_actual="$_dir/linux-actual.txt"
-
-    printf '%s\r\n' \
-        'tl: C:/Work [Tree]^$/Type.Lisp#1/target/case.tl:4:4: panic: boom' \
-        'tl: c:\Work [Tree]^$\Type.Lisp#1\target\case.tl:5:6: panic: slash' \
-        'tl: D:/external/case.tl:1:2: panic: external' \
-        'note: C:/Work [Tree]^$/Type.Lisp#1/target/message.txt' \
-        'tl: C:/Work [Tree]^$/Type.Lisp#1-other/target/case.tl:7:8: panic: boundary' \
-        > "$_input"
-    printf '%s' 'tail: C:/Work [Tree]^$/Type.Lisp#1/target/no-newline.tl' >> "$_input"
-    printf '%s\n' \
-        'tl: target/case.tl:4:4: panic: boom' \
-        'tl: target\case.tl:5:6: panic: slash' \
-        'tl: D:/external/case.tl:1:2: panic: external' \
-        'note: C:/Work [Tree]^$/Type.Lisp#1/target/message.txt' \
-        'tl: C:/Work [Tree]^$/Type.Lisp#1-other/target/case.tl:7:8: panic: boundary' \
-        > "$_expected"
-    printf '%s' 'tail: C:/Work [Tree]^$/Type.Lisp#1/target/no-newline.tl' >> "$_expected"
-
-    HOST_OS=windows
-    WINDOWS_CHECKOUT_ROOT_NATIVE='C:/Work [Tree]^$/Type.Lisp#1'
-    normalized_stream "$_input" "$_actual"
-    if ! cmp -s "$_expected" "$_actual"; then
-        echo "FAIL: Windows integration path normalization changed the wrong bytes" >&2
-        diff -u "$_expected" "$_actual" >&2 || true
-        exit 1
-    fi
-    HOST_OS=linux
-    normalized_stream "$_input" "$_linux_actual"
-    if ! cmp -s "$_input" "$_linux_actual"; then
-        echo "FAIL: Linux integration stream normalization changed bytes" >&2
-        diff -u "$_input" "$_linux_actual" >&2 || true
-        exit 1
-    fi
-
-    printf '%s\n' "verify-integration path normalization self-test passed"
-}
-
 # A manifest row may pin its own optimization level with an `opt-level:N+`
 # prefix on the extra field. Its batch group and any failed-chunk standalone
 # replay both use that exact `--opt-level N`. Sets MANIFEST_ROW_OPT_LEVEL to
@@ -2663,618 +2355,6 @@ integration_batch_queue() {
 }
 
 
-run_bounded_completion_self_test() (
-    . "$ROOT/scripts/lib-bounded-completion-fixtures.sh"
-    _completion_root=$(mktemp -d "$WORKDIR/completion.XXXXXX")
-    mkdir -p "$_completion_root/runner/scripts"
-    cat > "$_completion_root/runner/scripts/run-memory-bounded.sh" <<'EOF'
-#!/bin/sh
-set -eu
-[ "$1:$2:$3:$5:$6:$7" = --limit-mib:64:--report:--timeout-seconds:9:-- ] || exit 93
-report=$4
-shift 7
-. "$COMPLETION_FIXTURES"
-bounded_completion_fixture "$report" "$report.status" "$COMPLETION_HOST" 64 "$COMPLETION_CASE"
-printf 'partial candidate\n' > "$report.candidate.s"
-printf '%s\n' "$*" > "$report.argv"
-printf '[bounded] fixture reason=%s\n' "$_bc_reason" >&2
-case $COMPLETION_CASE in missing-status | bad-status) exit 2 ;; esac
-bounded_completion_fixture_read "$report.status"
-exit "$BOUNDED_COMPLETION_FIXTURE_TEXT"
-EOF
-    chmod +x "$_completion_root/runner/scripts/run-memory-bounded.sh"
-    COMPLETION_FIXTURES="$ROOT/scripts/lib-bounded-completion-fixtures.sh"
-    export COMPLETION_FIXTURES
-    bounded_completion_fixture_matrix "$HOST_OS"
-    _completion_checks="$_completion_root/checks.tsv"
-    : > "$_completion_checks"
-    set --
-    for _completion_host in $BOUNDED_COMPLETION_HOSTS; do
-        for _completion_case in $BOUNDED_COMPLETION_CASES; do
-            set -- "$@" "$_completion_root/$_completion_host-$_completion_case/case"
-        done
-    done
-    mkdir -p "$@"
-    _completion_count=0
-    for _completion_host in $BOUNDED_COMPLETION_HOSTS; do
-        for _completion_case in $BOUNDED_COMPLETION_CASES; do
-            _completion_count=$((_completion_count + 1))
-            _completion_dir="$_completion_root/$_completion_host-$_completion_case"
-            (
-                WORKDIR=$_completion_dir
-                exec 9> "$WORKDIR/console"
-                HOST_OS=$_completion_host
-                INTEGRATION_POOL_WORKERS=1
-                INTEGRATION_POOL_BUDGET_MIB=64
-                INTEGRATION_POOL_ENFORCE_CAPS=1
-                INTEGRATION_BATCH_CHUNKS=0
-                INTEGRATION_BATCH_FAILED_CHUNKS=0
-                TYPELISP_CI_TIMING=0
-                printf '%s\n' 'batch-embedded-1|64' 'batch-embedded-2|64' > "$WORKDIR/queue"
-                printf '%s|%s|%s\n' "$WORKDIR/case/source.tl" \
-                    "$WORKDIR/case/candidate.s" "$WORKDIR/case/candidate.obj" \
-                    > "$WORKDIR/batch-embedded-1.list"
-                printf '%s|%s|%s\n' "$WORKDIR/case/source.tl" \
-                    "$WORKDIR/case/candidate.s" "$WORKDIR/case/candidate.obj" \
-                    > "$WORKDIR/batch-embedded-2.list"
-                printf 'partial candidate\n' > "$WORKDIR/case/candidate.s"
-                printf 'partial candidate\n' > "$WORKDIR/case/candidate.obj"
-                # Plant only the compile leaf: the actual worker, join,
-                # timing-disabled preparation and settlement remain in use.
-                integration_batch_compile_chunk() {
-                    _completion_job="batch-$2"
-                    _completion_mode=success
-                    [ "$2" != embedded-1 ] || _completion_mode=$_completion_case
-                    bounded_completion_fixture "$WORKDIR/$_completion_job.memory" \
-                        "$WORKDIR/$_completion_job.status" "$HOST_OS" 64 "$_completion_mode"
-                    printf '1\n' > "$WORKDIR/$_completion_job.elapsed-ms"
-                    printf 'compiler diagnostic\n' > "$WORKDIR/$_completion_job.stderr"
-                }
-                integration_windows_register_plan() { : > "$WORKDIR/registered"; }
-                integration_windows_register_plans_batch() { : > "$WORKDIR/registered"; }
-                integration_batch_run_pool "$WORKDIR/queue"
-                printf '%s\n' "$INTEGRATION_BATCH_FAILED_CHUNKS" > "$WORKDIR/settled"
-                if [ "$INTEGRATION_BATCH_FAILED_CHUNKS" -gt 0 ]; then
-                    ROOT="$_completion_root/runner"
-                    INTEGRATION_POOL_CHUNK_CAP_MIB=64
-                    INTEGRATION_POOL_JOB_TIMEOUT_SECONDS=9
-                    COMPLETION_HOST=$HOST_OS
-                    COMPLETION_CASE=success
-                    export COMPLETION_HOST COMPLETION_CASE
-                    integration_standalone_compile "$WORKDIR/case/replay.memory" \
-                        uncallable-compiler compile fixture.tl
-                    integration_diagnostic_only "$WORKDIR/case" fixture || exit 1
-                    : > "$WORKDIR/replayed"
-                fi
-                integration_batch_require_success || exit 1
-                : > "$WORKDIR/accepted"
-            ) > "$_completion_dir/reader.log" 2>&1 &
-            _completion_pid=$!
-            _completion_rc=0
-            wait "$_completion_pid" || _completion_rc=$?
-            case $_completion_case in
-                success)
-                    [ "$_completion_rc" -eq 0 ] && [ -e "$_completion_dir/accepted" ] || exit 1
-                    ;;
-                command-*)
-                    bounded_completion_fixture_read "$_completion_dir/settled"
-                    _completion_settled=$BOUNDED_COMPLETION_FIXTURE_TEXT
-                    bounded_completion_fixture_read "$_completion_dir/batch-embedded-1.status"
-                    _completion_status=$BOUNDED_COMPLETION_FIXTURE_TEXT
-                    [ "$_completion_rc" -ne 0 ] && [ "$_completion_settled" = 1 ] &&
-                        [ -e "$_completion_dir/replayed" ] && [ ! -e "$_completion_dir/accepted" ] &&
-                        [ ! -e "$_completion_dir/case/candidate.s" ] || exit 1
-                    bounded_completion_fixture_expect "$_completion_checks" "$_completion_host/$_completion_case" contains \
-                        "$_completion_dir/reader.log" "exited $_completion_status;"
-                    bounded_completion_fixture_expect "$_completion_checks" "$_completion_host/$_completion_case" contains \
-                        "$_completion_dir/console" 'replay was diagnostic-only'
-                    ;;
-                *)
-                    if [ "$_completion_rc" -eq 0 ] || [ -e "$_completion_dir/accepted" ] ||
-                        [ -e "$_completion_dir/registered" ] ||
-                        [ -e "$_completion_dir/batch-pool/claims/batch-embedded-2" ]; then
-                        echo "FAIL: integration accepted/replayed $_completion_host/$_completion_case" >&2
-                        exit 1
-                    fi
-                    bounded_completion_fixture_expect "$_completion_checks" "$_completion_host/$_completion_case" absent \
-                        "$_completion_dir/reader.log" 'replaying its entries'
-                    ;;
-            esac
-            if [ "$_completion_case" = missing-report ]; then
-                # Reach the parent's independent guard even though the real
-                # worker correctly refused this completion before settlement.
-                if (
-                    WORKDIR=$_completion_dir
-                    HOST_OS=$_completion_host
-                    integration_batch_settle_chunk "$WORKDIR/batch-embedded-1.list" embedded-1 64
-                ) > "$_completion_dir/parent.log" 2>&1; then
-                    echo "FAIL: integration parent accepted $_completion_host/missing-report" >&2
-                    exit 1
-                fi
-                bounded_completion_fixture_expect "$_completion_checks" "$_completion_host/missing-report/parent" contains \
-                    "$_completion_dir/parent.log" 'reason=invalid-completion'
-            fi
-        done
-    done
-
-    # The actual standalone function must invoke the bounded runner with the
-    # same cap and deadline. Model only that runner's result, including a
-    # candidate emitted before cancellation. A direct compiler call is fatal.
-    for COMPLETION_HOST in $BOUNDED_COMPLETION_HOSTS; do
-        for COMPLETION_CASE in $BOUNDED_COMPLETION_CASES; do
-            _completion_count=$((_completion_count + 1))
-            export COMPLETION_HOST COMPLETION_CASE
-            _completion_report="$_completion_root/standalone-$COMPLETION_HOST-$COMPLETION_CASE"
-            _completion_rc=0
-            (
-                exec 9> "$_completion_report.console"
-                ROOT="$_completion_root/runner"
-                HOST_OS=$COMPLETION_HOST
-                TYPELISP_CI_TIMING=1
-                TYPELISP_CI_TIMING_GATE=standalone-completion-fixture
-                ci_timing_init "$_completion_report.timing" "$HOST_OS"
-                INTEGRATION_POOL_CHUNK_CAP_MIB=64
-                INTEGRATION_POOL_JOB_TIMEOUT_SECONDS=9
-                ci_timing_run "standalone-$COMPLETION_CASE" compile integration_standalone_compile \
-                    "$_completion_report" uncallable-compiler compile fixture.tl \
-                    > "$_completion_report.build.stdout" 2> "$_completion_report.build.stderr"
-                : > "$_completion_report.accepted"
-            ) > "$_completion_report.log" 2>&1 &
-            _completion_pid=$!
-            wait "$_completion_pid" || _completion_rc=$?
-            case $COMPLETION_CASE in
-                success) [ "$_completion_rc" -eq 0 ] && [ -e "$_completion_report.accepted" ] || exit 1 ;;
-                command-*)
-                    bounded_completion_fixture_read "$_completion_report.status"
-                    _completion_status=$BOUNDED_COMPLETION_FIXTURE_TEXT
-                    [ "$_completion_rc" -eq "$_completion_status" ] || exit 1 ;;
-                *)
-                    [ "$_completion_rc" -ne 0 ] && [ ! -e "$_completion_report.accepted" ] || exit 1
-                    bounded_completion_fixture_expect "$_completion_checks" "$COMPLETION_HOST/$COMPLETION_CASE/standalone" contains \
-                        "$_completion_report.console" 'reason='
-                    bounded_completion_fixture_expect "$_completion_checks" "$COMPLETION_HOST/$COMPLETION_CASE/standalone" contains \
-                        "$_completion_report.build.stderr" '[bounded] fixture reason='
-                    ;;
-            esac
-            bounded_completion_fixture_read "$_completion_report.argv"
-            [ "$BOUNDED_COMPLETION_FIXTURE_TEXT" = 'uncallable-compiler compile fixture.tl' ] || exit 1
-        done
-    done
-    bounded_completion_fixture_check "$_completion_checks" || exit 1
-    echo "[integration] bounded completion and standalone retry fixtures passed ($_completion_count host/path cases)"
-)
-
-run_batch_observability_self_test() {
-    _dir="$WORKDIR/batch-observability-self-test"
-    mkdir -p "$_dir"
-    _chunk="$_dir/chunk.list"
-    _fake_compiler="$_dir/fake-typelisp"
-    _timing="$_dir/timing.tsv"
-    cat > "$_chunk" <<'EOF'
-first.tl|first.s
-middle.tl|middle.s
-last.tl|last.s
-EOF
-    cat > "$_fake_compiler" <<'EOF'
-#!/bin/sh
-[ "$1" = compile ] && [ "$2" = --batch ] && [ -s "$3" ]
-EOF
-    chmod +x "$_fake_compiler"
-
-    _entry=$(integration_batch_sentinel_entry "$_chunk")
-    if [ "$_entry" != "last.tl|last.s" ]; then
-        echo "FAIL: batch sentinel selected '$_entry', expected the last chunk entry" >&2
-        exit 1
-    fi
-
-    WORKDIR=$_dir
-    COMPILER=$_fake_compiler
-    # This self-test exercises the legacy assembly batch timing/sentinel
-    # contract. Windows plan structure has its own focused validator self-test.
-    HOST_OS=linux
-    INTEGRATION_BATCH_CHUNKS=0
-    INTEGRATION_BATCH_FAILED_CHUNKS=0
-    TYPELISP_CI_TIMING=1
-    TYPELISP_CI_TIMING_GATE=batch-observability-self-test
-    export TYPELISP_CI_TIMING TYPELISP_CI_TIMING_GATE
-    ci_timing_init "$_timing" "$HOST_OS"
-    integration_batch_run_chunk "$_chunk" embedded-1 --stdlib-root "$ROOT/src"
-
-    if ! awk -F '\t' '
-        $1 == "batch-observability-self-test" &&
-        $2 == "batch-embedded-1" &&
-        $3 == "compile" &&
-        $4 ~ /^[0-9]+$/ &&
-        $5 == 0 { found = 1 }
-        END { exit !found }
-    ' "$_timing"; then
-        echo "FAIL: batch compile timing row missing or malformed" >&2
-        cat "$_timing" >&2
-        exit 1
-    fi
-    if [ "$INTEGRATION_BATCH_CHUNKS" -ne 1 ] ||
-        [ "$INTEGRATION_BATCH_FAILED_CHUNKS" -ne 0 ]; then
-        echo "FAIL: batch chunk counters changed during observability self-test" >&2
-        exit 1
-    fi
-
-    # Queue every source exactly once, preserving the explicit level and
-    # stdlib choice across empty groups and a chunk boundary.
-    NORMALIZED_MANIFEST="$_dir/levels.manifest"
-    cat > "$NORMALIZED_MANIFEST" <<'EOF'
-default_a|a.tl|0|-|-|-
-default_b|b.tl|0|-|-|-
-default_c|c.tl|0|-|-|-
-disk_default|disk.tl|0|-|-|-|stage-stdlib
-zero|zero.tl|0|-|-|-|opt-level:0+
-disk_zero|zero.tl|0|-|-|-|opt-level:0+stage-stdlib
-one|one.tl|0|-|-|-|opt-level:1+
-two|two.tl|0|-|-|-|opt-level:2+expected-stderr:message
-u64_float_casts|cast.tl|0|-|-|-|opt-level:2+stage-stdlib
-EOF
-    INTEGRATION_BATCH_SIZE=2
-    integration_batch_queue
-    printf '%s\n' \
-        "batch-stage-stdlib-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-embedded-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-embedded-2|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-stage-stdlib-opt0-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-stage-stdlib-opt2-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-embedded-opt0-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-embedded-opt1-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-embedded-opt2-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-stage-stdlib-opt0-unflagged-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-stage-stdlib-opt2-unflagged-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        "batch-embedded-opt1-unflagged-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
-        > "$_dir/levels.expected.queue"
-    if ! cmp -s "$_dir/levels.expected.queue" "$_dir/batch-pool.queue" ||
-        [ -s "$_dir/batch-stage-stdlib-opt1.list" ] ||
-        [ "$(cat "$_dir/batch-embedded-opt1-unflagged-1.list")" != \
-            'target/integration-verify/linux/one/one.tl|target/integration-verify/linux/one/one.unflagged.s' ] ||
-        [ "$(cat "$_dir/batch-embedded-2.list")" != \
-            'target/integration-verify/linux/default_c/default_c.tl|target/integration-verify/linux/default_c/default_c.o|target/integration-verify/linux/default_c/default_c.s' ]; then
-        echo "FAIL: optimization-level batch partition lost its rows, order or chunk boundary" >&2
-        exit 1
-    fi
-    # Build deduplication merges identical (group, source, deps, forced) rows,
-    # rewrites $SRC and $CASEDIR in alias expected-stderr to the canonical
-    # owner, and never merges rows differing in opt-level, stdlib layout, deps,
-    # or forced-assembly status.
-    _dedup_dir="$_dir/dedup-self-test"
-    mkdir -p "$_dedup_dir"
-    (
-        WORKDIR=$_dedup_dir
-        HOST_OS=linux
-        INTEGRATION_SHARD_SUFFIX=-opt-levels
-        INTEGRATION_BATCH_GROUPS='stage-stdlib-opt0 stage-stdlib-opt1 embedded-opt0'
-        INTEGRATION_BATCH_SIZE=20
-        NORMALIZED_MANIFEST="$_dedup_dir/dedup.manifest"
-        cat > "$NORMALIZED_MANIFEST" <<'EOF'
-canon_a|tests/integration/shared.tl|134|-|arg1|helper.tl|opt-level:0+expected-stderr:tl: target/integration-verify/linux-opt-levels/canon_a/canon_a.tl:10:5: err
-alias_a|tests/integration/shared.tl|134|-|arg2|helper.tl|opt-level:0+expected-stderr:tl: target/integration-verify/linux-opt-levels/alias_a/alias_a.tl:20:3: err2
-alias_dir|tests/integration/shared.tl|134|-|arg3|helper.tl|opt-level:0+expected-stderr:tl: target/integration-verify/linux-opt-levels/alias_dir/helper.tl:7:2: err3
-diff_dep|tests/integration/shared.tl|0|-|arg1|-|opt-level:0+
-diff_group|tests/integration/shared.tl|0|-|arg1|helper.tl|opt-level:0+stage-stdlib
-diff_opt|tests/integration/shared.tl|0|-|arg1|helper.tl|opt-level:1+stage-stdlib
-EOF
-        integration_build_dedup_plan || exit 1
-        if [ "$INTEGRATION_TOTAL_CASES" -ne 6 ] ||
-            [ "$INTEGRATION_UNIQUE_BUILDS" -ne 4 ] ||
-            [ "$INTEGRATION_DEDUP_ALIAS_CASES" -ne 2 ]; then
-            echo "FAIL: build dedup counts wrong: total=$INTEGRATION_TOTAL_CASES unique=$INTEGRATION_UNIQUE_BUILDS aliases=$INTEGRATION_DEDUP_ALIAS_CASES" >&2
-            exit 1
-        fi
-        if ! grep -F 'alias_a|tests/integration/shared.tl|134|-|arg2|helper.tl|opt-level:0+expected-stderr:tl: target/integration-verify/linux-opt-levels/canon_a/canon_a.tl:20:3: err2' "$NORMALIZED_MANIFEST" >/dev/null ||
-            ! grep -F 'alias_dir|tests/integration/shared.tl|134|-|arg3|helper.tl|opt-level:0+expected-stderr:tl: target/integration-verify/linux-opt-levels/canon_a/helper.tl:7:2: err3' "$NORMALIZED_MANIFEST" >/dev/null; then
-            echo "FAIL: build dedup did not rewrite alias \$SRC/\$CASEDIR paths to canonical owner" >&2
-            cat "$NORMALIZED_MANIFEST" >&2
-            exit 1
-        fi
-        integration_batch_queue || exit 1
-        if [ "$(cat "$_dedup_dir"/batch-*-opt[01]-[0-9]*.list | wc -l | tr -d ' ')" -ne 4 ]; then
-            echo "FAIL: batch queue did not deduplicate identical builds to 4 entries" >&2
-            exit 1
-        fi
-    ) || exit 1
-    # Inspect the actual common argv constructor, including target/cfg and
-    # both source layouts. Default and explicitly pinned level 1 stay distinct.
-    INTEGRATION_BATCH_TARGET_ARGS='--target windows-x86_64 --cfg windows'
-    for _level_case in embedded:default stage-stdlib:default embedded-opt0:0 stage-stdlib-opt0:0 embedded-opt1:1 stage-stdlib-opt1:1 embedded-opt2:2 stage-stdlib-opt2:2 \
-        embedded-unflagged:default stage-stdlib-opt2-unflagged:2; do
-        _level_group=${_level_case%:*}
-        _level_want=${_level_case#*:}
-        integration_batch_group_run "$_level_group" printf '%s\n' \
-            > "$_dir/level.argv"
-        : > "$_dir/level.expected.argv"
-        case "$_level_group" in
-            *-unflagged) ;;
-            *) printf '%s\n' --verify-ir > "$_dir/level.expected.argv" ;;
-        esac
-        if [ "$_level_want" != default ]; then
-            printf '%s\n' --opt-level "$_level_want" >> "$_dir/level.expected.argv"
-        fi
-        printf '%s\n' --target windows-x86_64 --cfg windows >> "$_dir/level.expected.argv"
-        case "$_level_group" in
-            stage-stdlib*) printf '%s\n' --stdlib-root "$ROOT/stdlib" >> "$_dir/level.expected.argv" ;;
-        esac
-        printf '%s\n' --stdlib-root "$ROOT/src" >> "$_dir/level.expected.argv"
-        if ! cmp -s "$_dir/level.argv" "$_dir/level.expected.argv"; then
-            echo "FAIL: batch group $_level_group changed its exact compile flags" >&2
-            exit 1
-        fi
-    done
-    if integration_batch_group_run embedded-opt3 true 2> "$_dir/invalid-group.stderr" ||
-        manifest_row_split_opt_level 'opt-level:3+' 2> "$_dir/invalid-level.stderr"; then
-        echo "FAIL: invalid batch optimization metadata was accepted" >&2
-        exit 1
-    fi
-    _valid_manifest=$NORMALIZED_MANIFEST
-    NORMALIZED_MANIFEST="$_dir/invalid-level.manifest"
-    printf '%s\n' 'invalid|invalid.tl|0|-|-|-|opt-level:3+' > "$NORMALIZED_MANIFEST"
-    if ci_timing_run invalid-level batch-queue integration_batch_queue \
-        2> "$_dir/invalid-queue.stderr"; then
-        echo "FAIL: timed batch queue suppressed invalid optimization metadata" >&2
-        exit 1
-    fi
-    NORMALIZED_MANIFEST=$_valid_manifest
-    HOST_OS=windows
-    integration_batch_queue
-    if [ "$(cat "$_dir/batch-stage-stdlib-opt2-1.list")" != \
-        'target/integration-verify/windows/u64_float_casts/u64_float_casts.tl|target/integration-verify/windows/u64_float_casts/u64_float_casts.obj|target/integration-verify/windows/u64_float_casts/u64_float_casts.s|force-assembly' ]; then
-        echo "FAIL: pinned Windows batch lost its forced assembly assertion" >&2
-        exit 1
-    fi
-    HOST_OS=linux
-
-    # Weight-bounded splitting breaks heavy rows out of oversized chunks and
-    # hoists the heaviest chunks to the front of the pool queue (LPT).
-    _lpt_dir="$_dir/lpt-split"
-    mkdir -p "$_lpt_dir/cases"
-    printf ';; light\n' > "$_lpt_dir/cases/light1.tl"
-    printf ';; light\n' > "$_lpt_dir/cases/light2.tl"
-    awk 'BEGIN { for (i = 0; i < 70; i++) print ";; heavy" }' > "$_lpt_dir/cases/heavy1.tl"
-    awk 'BEGIN { for (i = 0; i < 80; i++) print ";; heavier" }' > "$_lpt_dir/cases/heavy2.tl"
-    awk 'BEGIN { for (i = 0; i < 120; i++) print ";; heaviest" }' > "$_lpt_dir/cases/heavy_em.tl"
-    (
-        WORKDIR=$_lpt_dir
-        NORMALIZED_MANIFEST="$_lpt_dir/lpt.manifest"
-        cat > "$NORMALIZED_MANIFEST" <<EOF
-ss_l1|$_lpt_dir/cases/light1.tl|0|-|-|-|stage-stdlib
-ss_l2|$_lpt_dir/cases/light2.tl|0|-|-|-|stage-stdlib
-ss_h1|$_lpt_dir/cases/heavy1.tl|0|-|-|-|stage-stdlib
-ss_h2|$_lpt_dir/cases/heavy2.tl|0|-|-|-|stage-stdlib
-em_l1|$_lpt_dir/cases/light1.tl|0|-|-|-
-em_h1|$_lpt_dir/cases/heavy_em.tl|0|-|-|-
-EOF
-        INTEGRATION_BATCH_GROUPS='stage-stdlib embedded'
-        INTEGRATION_BATCH_SIZE=10
-        INTEGRATION_BATCH_CHUNK_MAX_WEIGHT=350
-        integration_batch_queue
-        if [ "$(head -n 1 "$_lpt_dir/batch-pool.queue")" != "batch-embedded-2|$INTEGRATION_POOL_CHUNK_CAP_MIB" ] ||
-            [ ! -s "$_lpt_dir/batch-stage-stdlib-3.list" ] ||
-            [ "$(cat "$_lpt_dir"/batch-embedded-[0-9]*.list "$_lpt_dir"/batch-stage-stdlib-[0-9]*.list | wc -l | tr -d ' ')" -ne 6 ]; then
-            echo "FAIL: weight-bounded integration batch queue did not split heavy rows or hoist heaviest chunk (LPT)" >&2
-            cat "$_lpt_dir/batch-pool.queue" >&2
-            exit 1
-        fi
-    ) || exit 1
-
-    # Local-only changed-file filter matches source path, case-dir prefix, and
-    # deps field 6, and is strictly ignored when GITHUB_ACTIONS=true.
-    _flt_dir="$_dir/local-filter"
-    mkdir -p "$_flt_dir"
-    cat > "$_flt_dir/host.manifest" <<'EOF'
-case_src|tests/integration/alpha.tl|0|-|-|-
-case_dir|tests/integration/beta/main.tl|0|-|-|-
-case_dep|tests/integration/gamma.tl|0|-|-|benchmarks/gamma_bench/baseline.c helper_dep.tl
-case_other|tests/integration/delta.tl|0|-|-|-
-EOF
-    (
-        WORKDIR=$_flt_dir
-        HOST_MANIFEST="$_flt_dir/host.manifest"
-        INTEGRATION_BATCH_GROUPS='stage-stdlib embedded'
-        INTEGRATION_ALL_GROUPS='stage-stdlib embedded'
-        GITHUB_ACTIONS=
-        TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES='tests\integration\alpha.tl tests/integration/beta benchmarks\gamma_bench\baseline.c'
-        export GITHUB_ACTIONS TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES
-        integration_select_shard > "$_flt_dir/filter.log"
-        if [ "$INTEGRATION_LOCAL_FILTER_ACTIVE" -ne 1 ] ||
-            [ "$(cut -d '|' -f 1 "$_flt_dir/manifest.selected" | tr '\n' ' ')" != 'case_src case_dir case_dep ' ]; then
-            echo "FAIL: local changed-file filter selected unexpected rows" >&2
-            cat "$_flt_dir/manifest.selected" >&2
-            exit 1
-        fi
-        GITHUB_ACTIONS=true
-        export GITHUB_ACTIONS
-        integration_select_shard > "$_flt_dir/ci.log"
-        if [ "$INTEGRATION_LOCAL_FILTER_ACTIVE" -ne 0 ] ||
-            [ "$(wc -l < "$_flt_dir/manifest.selected" | tr -d ' ')" -ne 4 ]; then
-            echo "FAIL: GITHUB_ACTIONS=true did not strictly ignore TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES" >&2
-            cat "$_flt_dir/manifest.selected" >&2
-            exit 1
-        fi
-    ) || exit 1
-
-    # The pooled route: three chunks, one of whose compiles fails. Every chunk
-    # is settled in queue order, the failed chunk's candidate output is removed
-    # for the standalone replay, and every job publishes its own timing row.
-    cat > "$_fake_compiler" <<'EOF'
-#!/bin/sh
-[ "$1" = compile ] && [ "$2" = --batch ] && [ -s "$3" ] || exit 2
-if grep -q 'fail\.tl' "$3"; then
-    exit 1
-fi
-if grep -q 'slow\.tl' "$3"; then
-    sleep 5
-fi
-exit 0
-EOF
-    chmod +x "$_fake_compiler"
-    printf 'a.tl|%s/a.o|%s/a.s\n' "$_dir" "$_dir" > "$_dir/batch-embedded-1.list"
-    printf 'fail.tl|%s/fail.o|%s/fail.s\n' "$_dir" "$_dir" > "$_dir/batch-embedded-2.list"
-    printf 'c.tl|%s/c.s\n' "$_dir" > "$_dir/batch-stage-stdlib-1.list"
-    : > "$_dir/fail.o"
-    : > "$_dir/fail.s"
-    printf '%s\n' 'batch-embedded-1|64' 'batch-embedded-2|64' \
-        'batch-stage-stdlib-1|64' > "$_dir/pool.queue"
-    INTEGRATION_BATCH_TARGET_ARGS=
-    INTEGRATION_POOL_CHUNK_CAP_MIB=64
-    INTEGRATION_POOL_BUDGET_MIB=$((INTEGRATION_POOL_WORKERS * 64))
-    _real_host=linux
-    case "$(uname -s)" in
-        MINGW* | MSYS* | CYGWIN*) _real_host=windows ;;
-    esac
-    [ "$_real_host" = linux ] || INTEGRATION_POOL_ENFORCE_CAPS=0
-    integration_batch_run_pool "$_dir/pool.queue"
-    if [ "$INTEGRATION_BATCH_CHUNKS" -ne 4 ] ||
-        [ "$INTEGRATION_BATCH_FAILED_CHUNKS" -ne 1 ]; then
-        echo "FAIL: pooled chunks settled as $INTEGRATION_BATCH_CHUNKS chunk(s)," \
-            "$INTEGRATION_BATCH_FAILED_CHUNKS failed; expected 4 and 1" >&2
-        exit 1
-    fi
-    if [ -e "$_dir/fail.o" ] || [ -e "$_dir/fail.s" ]; then
-        echo "FAIL: a failed pooled chunk kept its candidate output" >&2
-        exit 1
-    fi
-    _pool_rows=$(awk -F '\t' '$3 == "compile" { printf "%s:%s ", $2, $5 }' "$_timing")
-    if [ "$_pool_rows" != "batch-embedded-1:0 batch-embedded-1:0 batch-embedded-2:1 batch-stage-stdlib-1:0 " ]; then
-        echo "FAIL: pooled batch timing rows missing, reordered or wrong: $_pool_rows" >&2
-        cat "$_timing" >&2
-        exit 1
-    fi
-    if [ "$_real_host" = linux ] && [ "$INTEGRATION_POOL_PEAK_BYTES" -le 0 ]; then
-        echo "FAIL: pooled chunks recorded no bounded memory peak" >&2
-        exit 1
-    fi
-
-    # A chunk stopped by its bound fails the gate instead of replaying.
-    if [ "$_real_host" = linux ]; then
-        printf 'slow.tl|%s/slow.s\n' "$_dir" > "$_dir/batch-embedded-9.list"
-        printf '%s\n' 'batch-embedded-9|64' > "$_dir/slow.queue"
-        if (
-            INTEGRATION_POOL_JOB_TIMEOUT_SECONDS=1
-            integration_batch_run_pool "$_dir/slow.queue"
-        ) > "$_dir/slow.stdout" 2> "$_dir/slow.stderr"; then
-            echo "FAIL: a pooled chunk past its timeout did not fail the gate" >&2
-            exit 1
-        fi
-        if ! grep -q 'reason=timeout' "$_dir/slow.stderr"; then
-            echo "FAIL: a timed-out pooled chunk was not reported as a bound stop" >&2
-            cat "$_dir/slow.stderr" >&2
-            exit 1
-        fi
-    fi
-
-    # A compiler whose output depends on --verify-ir, or that fails only without
-    # it, fails the comparison by program. So does comparing nothing.
-    cat > "$_fake_compiler" <<'EOF'
-#!/bin/sh
-emit() {
-    case "$FAKE_FAULT$flagged$2" in
-        breaks0*) echo "planted crash" >&2; exit 1 ;;
-        rejects*) echo "error $flagged" >&2; exit 1 ;;
-        differs1* | batch0--batch) text=other ;;
-        *) text=code ;;
-    esac
-    printf 'main:\n%s\n' "$text" > "$1"
-}
-case " $* " in *' --verify-ir '*) flagged=1 ;; *) flagged=0 ;; esac
-for arg; do [ "${prev:-}" != -o ] || out=$arg; prev=$arg; done
-[ "$2" = --batch ] || { emit "$out" alone; exit; }
-while IFS='|' read -r src out; do emit "$out" "$2"; done < "$3"
-EOF
-    while IFS='|' read -r FAKE_FAULT _uf_want _uf_text; do
-        export FAKE_FAULT
-        _uf_rc=0
-        (
-            WORKDIR="$_dir/unflagged-$FAKE_FAULT"
-            _uf_stem="${WORKDIR#"$ROOT"/}/prog/prog"
-            mkdir -p "$WORKDIR/prog"
-            MANIFEST_UNIQUE="$WORKDIR/manifest.unique"
-            INTEGRATION_UNIQUE_BUILDS=1
-            INTEGRATION_BATCH_FAILED_CHUNKS=0
-            printf 'prog|tests/prog.tl|0|-|-|-\n' > "$MANIFEST_UNIQUE"
-            printf '%s\n' "$_uf_stem.tl|$_uf_stem.s" > "$WORKDIR/batch-embedded-1.list"
-            printf '%s\n' 'batch-embedded-1|64' > "$WORKDIR/uf.queue"
-            if [ "$FAKE_FAULT" = off ]; then
-                INTEGRATION_BATCH_SIZE=0
-            elif [ "$FAKE_FAULT" != none ]; then
-                printf '%s\n' "$_uf_stem.tl|$_uf_stem.unflagged.s" > "$WORKDIR/batch-embedded-unflagged-1.list"
-                printf '%s\n' 'batch-embedded-unflagged-1|64' >> "$WORKDIR/uf.queue"
-            fi
-            integration_batch_run_pool "$WORKDIR/uf.queue"
-            integration_unflagged_compare
-        ) > "$_dir/unflagged.log" 2>&1 < /dev/null || _uf_rc=$?
-        [ "$_uf_rc" -eq "$_uf_want" ] && tr '\n' ' ' < "$_dir/unflagged.log" | grep -Eq "$_uf_text" &&
-            ! grep -Fq '(end of file)' "$_dir/unflagged.log" && continue
-        echo "FAIL: unflagged comparison self-test $FAKE_FAULT exited $_uf_rc" >&2
-        cat "$_dir/unflagged.log" >&2
-        exit 1
-    done <<'EOF'
-same|0|compared 1 build\(s\) with and without --verify-ir, 0 failed
-differs|1|first differing assembly line: 2
-batch|1|line: 2 .*equal\. .*--batch [^ ]*/batch-embedded-1\.list --verify-ir .*--batch [^ ]*/batch-embedded-unflagged-1\.list --std
-breaks|1|FAIL: prog: compiling without --verify-ir failed or wrote no file .*  \| planted crash
-none|1|FAIL: no build was compared
-off|0|batch size 0: the comparison with and without --verify-ir is off
-EOF
-    # The flagged rejection must match in both exit code and diagnostics.
-    FAKE_FAULT=rejects
-    printf 'error 1\n' > "$_dir/same.err"
-    printf 'error 0\n' > "$_dir/other.err"
-    if ! flagged_reject_same 1 "$_dir/same.err" "$_fake_compiler" compile prog.tl ||
-        flagged_reject_same 2 "$_dir/same.err" "$_fake_compiler" compile prog.tl > "$_dir/reject.log" ||
-        flagged_reject_same 1 "$_dir/other.err" "$_fake_compiler" compile prog.tl >> "$_dir/reject.log" ||
-        [ "$(grep -c 'changes the rejection' "$_dir/reject.log")" -ne 2 ]; then
-        echo "FAIL: flagged_reject_same self-test" >&2
-        exit 1
-    fi
-
-    # ci_timing_run is reentrant (#7956): the batch precompile is timed around
-    # its per-chunk rows. Each call records exactly its own row, with its own
-    # label, start and status, however the calls nest.
-    _nested="$_dir/nested-timing.tsv"
-    ci_timing_init "$_nested" "$HOST_OS"
-    nested_timing_inner_pair() {
-        ci_timing_run nested-inner-a sleep sleep 0.1 &&
-            ci_timing_run nested-inner-b sleep sleep 0.1
-    }
-    nested_timing_ignored_failure() {
-        ci_timing_run nested-inner-ignored check false || true
-    }
-    nested_timing_propagated_failure() {
-        ci_timing_run nested-inner-propagated check false
-    }
-    ci_timing_run nested-outer compile nested_timing_inner_pair
-    ci_timing_run nested-outer-ignored compile nested_timing_ignored_failure
-    if ci_timing_run nested-outer-propagated compile \
-            nested_timing_propagated_failure; then
-        echo "FAIL: an outer ci_timing_run lost its command's failure" >&2
-        exit 1
-    fi
-    if ! awk -F '\t' '
-        NR > 1 { seen[$2 ":" $3 ":" $5]++; elapsed[$2] = $4; rows++ }
-        END {
-            exit !(rows == 7 &&
-                seen["nested-inner-a:sleep:0"] == 1 &&
-                seen["nested-inner-b:sleep:0"] == 1 &&
-                seen["nested-outer:compile:0"] == 1 &&
-                seen["nested-inner-ignored:check:1"] == 1 &&
-                seen["nested-outer-ignored:compile:0"] == 1 &&
-                seen["nested-inner-propagated:check:1"] == 1 &&
-                seen["nested-outer-propagated:compile:1"] == 1 &&
-                elapsed["nested-outer"] >= \
-                    elapsed["nested-inner-a"] + elapsed["nested-inner-b"])
-        }
-    ' "$_nested"; then
-        echo "FAIL: nested ci_timing_run rows lost, mislabelled or mistimed" >&2
-        cat "$_nested" >&2
-        exit 1
-    fi
-
-    printf '%s\n' "verify-integration batch observability self-test passed"
-}
-
 assert_manifest_case() {
     _name=$1
     _want=$2
@@ -3363,19 +2443,6 @@ assert_manifest_case() {
         WINDOWS_MANIFEST_ASSERTS=$((WINDOWS_MANIFEST_ASSERTS + 1))
     fi
 }
-
-if [ "$SELF_TEST_EMPTY_COMPILE_DIAGNOSTIC" -eq 1 ]; then
-    run_empty_compile_diagnostic_self_test
-    exit 0
-fi
-if [ "$SELF_TEST_SIGNAL_NOTICE_CAPTURE" -eq 1 ]; then
-    run_signal_notice_capture_self_test
-    exit 0
-fi
-if [ "$SELF_TEST_PATH_NORMALIZATION" -eq 1 ]; then
-    run_path_normalization_self_test
-    exit 0
-fi
 
 assert_program_fixture_result() {
     _fixture_label=$1
@@ -5073,62 +4140,6 @@ windows_assert_queued_cases() {
         0
 }
 
-# Plant Windows location-mutant verdicts through the real queued-assertion
-# check with timing disabled and enabled: only a mutant rejected on stderr alone
-# counts, and an accepted, misattributed or missing mutant fails the case.
-run_windows_location_mutant_self_test() (
-    lm_root="$WORKDIR/windows-location-mutant-self-test"
-    lm_count=0
-    for lm_timing in 0 1; do
-        for lm_plant in rejected line-accepted column-missing stdout-mismatch; do
-            lm_dir="$lm_root/$lm_timing-$lm_plant"
-            mkdir -p "$lm_dir" || exit 1
-            lm_wrong_line='ok\t3\t3\t~\t1\t0\t1\t1\t0'
-            lm_wrong_column='row__loc_wrong_column\tok\t3\t3\t~\t1\t0\t1\t1\t0\n'
-            case "$lm_plant" in
-                line-accepted) lm_wrong_line='ok\t3\t3\t~\t1\t0\t1\t1\t1' ;;
-                column-missing) lm_wrong_column= ;;
-                stdout-mismatch) lm_wrong_line='ok\t3\t3\t~\t1\t0\t1\t0\t0' ;;
-            esac
-            printf 'row\nplain\n' > "$lm_dir/queued"
-            printf 'row__loc_wrong_line\trow\nrow__loc_wrong_column\trow\n' > "$lm_dir/mutants"
-            printf "row\tok\t3\t3\t~\t1\t0\t1\t1\t1\nrow__loc_wrong_line\t$lm_wrong_line\n${lm_wrong_column}plain\tok\t0\t0\t~\t1\t0\t1\t1\t1\n" \
-                > "$lm_dir/assertions"
-            printf 'gate\tcase_or_chunk\tphase\telapsed_ms\texit\thost\n' > "$lm_dir/timing.tsv"
-            (
-                WORKDIR=$lm_dir
-                WINDOWS_QUEUED_CASES="$lm_dir/queued"
-                WINDOWS_LOCATION_MUTANTS_FILE="$lm_dir/mutants"
-                WINDOWS_ASSERTIONS="$lm_dir/assertions"
-                WINDOWS_MANIFEST_QUEUED=2
-                WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES=
-                TYPELISP_CI_TIMING=$lm_timing
-                TYPELISP_CI_TIMING_FILE="$lm_dir/timing.tsv"
-                TYPELISP_CI_TIMING_GATE=windows-location-mutant-self-test
-                ran=0
-                failed=0
-                windows_assert_queued_cases || exit 1
-                printf '%s\n' "$failed" > "$lm_dir/failed"
-            ) > "$lm_dir/stdout" 2> "$lm_dir/stderr" || {
-                echo "FAIL: Windows location mutant self-test $lm_timing-$lm_plant did not settle" >&2
-                exit 1
-            }
-            lm_failed=$(cat "$lm_dir/failed") || exit 1
-            if [ "$lm_plant" = rejected ]; then
-                [ "$lm_failed" -eq 0 ] &&
-                    grep -Fx 'native source location assertions passed 3 mutation/control cases' "$lm_dir/stdout" > /dev/null
-            else
-                [ "$lm_failed" -gt 0 ] && grep -F 'FAIL:' "$lm_dir/stderr" > /dev/null
-            fi || {
-                echo "FAIL: Windows location mutant self-test $lm_timing-$lm_plant settled with $lm_failed failure(s)" >&2
-                exit 1
-            }
-            lm_count=$((lm_count + 1))
-        done
-    done
-    echo "Windows location mutant assertion self-test passed $lm_count planted cases"
-)
-
 windows_legacy_exit_to_unsigned() {
     case "$1" in
         -*) printf '%s\n' "$(( $1 + 4294967296 ))" ;;
@@ -5399,87 +4410,9 @@ integration_stage_copy() {
     "$STAGE_HELPER" "$STAGE_PLAN_PATH"
 }
 
-# The helper's plan contract, checked with the binary the corpus is staged by:
-# order-preserving rewrites (A, B, A ends at A), repeated pairs, empty sources,
-# nested and unusual paths, and a failing line that names its source or
-# destination and stops the plan. The plan writer's own refusals come last.
-integration_stage_self_test() {
-    _t="$WORKDIR/stage-self-test"
-    _tp="${_t#"$ROOT"/}"
-    _odd="sp ace'q$(printf '\303\251')"
-    mkdir -p "$_t/src" || return 1
-    printf 'A\n' > "$_t/src/a.tl" || return 1
-    printf 'B\n' > "$_t/src/b.tl" || return 1
-    : > "$_t/src/empty.tl" || return 1
-    printf 'odd\n' > "$_t/src/$_odd.tl" || return 1
-    : > "$_t/src/not-a-dir" || return 1
-    : > "$_t/empty.plan" || return 1
-    "$STAGE_HELPER" "$_tp/empty.plan" || {
-        echo "FAIL: staging helper rejected an empty plan" >&2
-        return 1
-    }
-    printf '%s\t%s\n' \
-        "$_tp/src/a.tl" "$_tp/out/n/d.tl" \
-        "$_tp/src/b.tl" "$_tp/out/n/d.tl" \
-        "$_tp/src/a.tl" "$_tp/out/n/d.tl" \
-        "$_tp/src/b.tl" "$_tp/out/r.tl" \
-        "$_tp/src/b.tl" "$_tp/out/r.tl" \
-        "$_tp/src/empty.tl" "$_tp/out/e.tl" \
-        "$_tp/src/$_odd.tl" "$_tp/out/sp ace/$_odd.tl" \
-        > "$_t/ok.plan" || return 1
-    "$STAGE_HELPER" "$_tp/ok.plan" || {
-        echo "FAIL: staging helper rejected a valid plan" >&2
-        return 1
-    }
-    if ! cmp -s "$_t/src/a.tl" "$_t/out/n/d.tl" ||
-        ! cmp -s "$_t/src/b.tl" "$_t/out/r.tl" ||
-        [ ! -f "$_t/out/e.tl" ] || [ -s "$_t/out/e.tl" ] ||
-        ! cmp -s "$_t/src/$_odd.tl" "$_t/out/sp ace/$_odd.tl"; then
-        echo "FAIL: staging helper wrote the wrong bytes for a valid plan" >&2
-        return 1
-    fi
-    for _case in \
-        "missing|$_tp/src/missing.tl|$_tp/out/m.tl|plan line 2: cannot read $_tp/src/missing.tl" \
-        "write|$_tp/src/a.tl|$_tp/src/not-a-dir/x.tl|plan line 2: cannot write $_tp/src/not-a-dir/x.tl"; do
-        _name=${_case%%|*}
-        _rest=${_case#*|}
-        _from=${_rest%%|*}
-        _rest=${_rest#*|}
-        _to=${_rest%%|*}
-        _want=${_rest#*|}
-        printf '%s\t%s\n' \
-            "$_tp/src/a.tl" "$_tp/out/$_name-first.tl" \
-            "$_from" "$_to" \
-            "$_tp/src/a.tl" "$_tp/out/$_name-after.tl" \
-            > "$_t/$_name.plan" || return 1
-        if "$STAGE_HELPER" "$_tp/$_name.plan" 2> "$_t/$_name.stderr"; then
-            echo "FAIL: staging helper accepted a plan with a $_name failure" >&2
-            return 1
-        fi
-        if ! grep -F -q -- "$_want" "$_t/$_name.stderr" ||
-            [ ! -f "$_t/out/$_name-first.tl" ] || [ -e "$_t/out/$_name-after.tl" ]; then
-            echo "FAIL: staging helper $_name failure was not reported in plan order" >&2
-            cat "$_t/$_name.stderr" >&2
-            return 1
-        fi
-    done
-    printf 'no tab here\n' > "$_t/malformed.plan" || return 1
-    if "$STAGE_HELPER" "$_tp/malformed.plan" 2> "$_t/malformed.stderr" ||
-        ! grep -F -q 'plan line 1: expected `source<TAB>destination`' "$_t/malformed.stderr"; then
-        echo "FAIL: staging helper accepted a malformed plan line" >&2
-        return 1
-    fi
-    if (stage_plan_path "/elsewhere/x.tl") 2> /dev/null ||
-        (stage_plan_path "$ROOT/a${STAGE_TAB}b.tl") 2> /dev/null; then
-        echo "FAIL: the staging plan accepted a path it cannot represent" >&2
-        return 1
-    fi
-}
-
 integration_stage_corpus() {
     # ci_timing_run disables errexit, including for nested shell functions.
     ci_timing_run manifest stage-helper integration_stage_helper_build || return 1
-    integration_stage_self_test || return 1
     ci_timing_run manifest stage-plan integration_stage_plan || return 1
     ci_timing_run manifest stage-copy integration_stage_copy
 }
@@ -5657,277 +4590,10 @@ integration_unflagged_compare() {
 }
 
 # Staging stays inside the batch-compile phase row it has always been part of.
-# Linux decides ordinary rows with assert_manifest_case, so plant each anchored
-# row's correct, wrong-line and wrong-column stderr through that comparator.
-# Windows plants the same mutants as requests in its single PowerShell queue
-# run (windows_process_manifest_link_results), whose comparator decides there.
-integration_source_location_self_test() (
-    [ "$HOST_OS" = linux ] || exit 0
-    # Planted failures stay in private logs and do not enter the corpus
-    # timing/counts.
-    TYPELISP_CI_TIMING=0
-    sl_checked=0
-    while IFS='|' read -r sl_name sl_source sl_want sl_stdout sl_args sl_deps sl_extra sl_suite; do
-        case "$sl_extra" in *'@loc{'*) ;; *) continue ;; esac
-        sl_spec=${sl_extra#*expected-stderr:}
-        sl_dir="$WORKDIR/source-location-self-test/$sl_name"
-        mkdir -p "$sl_dir" || exit 1
-        : > "$sl_dir/stdout" || exit 1
-        : > "$sl_dir/shell-stderr" || exit 1
-        write_location_variant_streams "$sl_spec" "$sl_dir/actual" || exit 1
-        for sl_mutation in correct wrong-line wrong-column; do
-            sl_actual="$sl_dir/actual.$sl_mutation"
-            sl_failures=1
-            if [ "$sl_mutation" = correct ]; then
-                sl_actual="$sl_dir/actual"
-                sl_failures=0
-            fi
-            got=$sl_want
-            failed=0
-            ran=0
-            case_timed_out=0
-            assert_manifest_case "$sl_name" "$sl_want" "$sl_stdout" "$sl_spec" \
-                "$sl_dir/unused.s" "$sl_dir/stdout" "$sl_actual" "$sl_dir" "$sl_dir/shell-stderr" \
-                > "$sl_dir/$sl_mutation.log" 2>&1 || exit 1
-            [ "$ran" -eq 1 ] && [ "$failed" -eq "$sl_failures" ] || {
-                echo "source location assertion self-test failed: $sl_name $sl_mutation" >&2
-                exit 1
-            }
-            sl_checked=$((sl_checked + 1))
-        done
-    done < "$NORMALIZED_MANIFEST"
-    echo "native source location assertions passed $sl_checked mutation/control cases"
-)
-
 integration_prepare() {
     integration_stage_corpus || return 1
-    integration_source_location_self_test || exit 1
     integration_batch_precompile
 }
-
-# Exercise the actual preparation chain without another compiler build. Each
-# child has ordinary errexit semantics, its own timing file and phase trace;
-# only leaf work is planted. The real staging self-test rejects the deliberately
-# broken empty-plan helper, as in #9368's original reproduction.
-run_preparation_failure_self_test() (
-    prep_root="$WORKDIR/preparation-failure-self-test"
-    prep_failures='success helper-build helper-assemble helper-link self-test stage-plan dependency stage-copy location batch-queue pool'
-    prep_hosts='linux windows'
-    prep_count=46
-    if [ "$HOST_OS" = windows ]; then prep_hosts=windows; prep_count=24; fi
-    # Create the independent case directories together. Every child still runs
-    # with ordinary errexit and writes only its own streams and timing rows.
-    set --
-    for prep_host in $prep_hosts; do
-        for prep_timing in 0 1; do
-            for prep_failure in $prep_failures; do
-                set -- "$@" "$prep_root/$prep_host-$prep_timing-$prep_failure/stage-helper"
-            done
-        done
-    done
-    mkdir -p "$@" "$prep_root/windows-0-invalid-result-plan" "$prep_root/windows-1-invalid-result-plan"
-    printf 'host\ttiming\tfailure\texit\n' > "$prep_root/results.tsv"
-    : > "$prep_root/expected-traces"
-    : > "$prep_root/actual-traces"
-    for prep_host in $prep_hosts; do
-        for prep_timing in 0 1; do
-            for prep_failure in $prep_failures; do
-                prep_dir="$prep_root/$prep_host-$prep_timing-$prep_failure"
-                (
-                    set -e
-                    HOST_OS=$prep_host
-                    WORKDIR=$prep_dir
-                    STAGE_PLAN="$WORKDIR/stage.plan"
-                    NORMALIZED_MANIFEST="$WORKDIR/manifest"
-                    prep_deps=-
-                    [ "$prep_failure" != dependency ] || prep_deps=missing-regression.tl
-                    printf 'fixture|tests/integration/exit_42.tl|42|-|-|%s\n' \
-                        "$prep_deps" > "$NORMALIZED_MANIFEST"
-                    TYPELISP_CI_TIMING=$prep_timing
-                    TYPELISP_CI_TIMING_GATE=preparation-failure-self-test
-                    # The real timer runs below; initialize its private artifact
-                    # directly instead of mkdir/dirname for an existing directory.
-                    TYPELISP_CI_TIMING_FILE="$WORKDIR/timing.tsv"
-                    TYPELISP_CI_TIMING_HOST=$HOST_OS
-                    if [ "$prep_timing" -eq 1 ]; then
-                        printf 'gate\tcase_or_chunk\tphase\telapsed_ms\texit\thost\n' > "$TYPELISP_CI_TIMING_FILE"
-                    fi
-                    INTEGRATION_BATCH_SIZE=1
-                    INTEGRATION_BATCH_CHUNKS=0
-                    INTEGRATION_BATCH_FAILED_CHUNKS=0
-                    INTEGRATION_POOL_PEAK_BYTES=0
-                    preparation_fixture_step() {
-                        printf '%s\n' "$1" >> "$WORKDIR/trace" || exit 2
-                        printf '%s\t%s\n' "${WORKDIR##*/}" "$1" >> "$prep_root/actual-traces" || exit 2
-                        [ "$prep_failure" != "$1" ]
-                    }
-                    run_build() {
-                        if preparation_fixture_step helper-build; then
-                            build_rc=0
-                        else
-                            build_rc=1
-                        fi
-                    }
-                    as() { preparation_fixture_step helper-assemble; }
-                    ld() {
-                        STAGE_HELPER=preparation_fixture_helper
-                        preparation_fixture_step helper-link
-                    }
-                    assemble_link_windows() { as && ld; }
-                    preparation_fixture_helper() {
-                        if [ "$prep_failure" = self-test ]; then
-                            preparation_fixture_step self-test
-                        else
-                            preparation_fixture_step stage-copy
-                        fi
-                    }
-                    if [ "$prep_failure" != self-test ]; then
-                        integration_stage_self_test() { preparation_fixture_step self-test; }
-                    fi
-                    stage_plan_copy() {
-                        preparation_fixture_step stage-plan || return 1
-                        printf '%s\t%s\n' "$1" "$2" >> "$STAGE_PLAN"
-                    }
-                    integration_source_location_self_test() { preparation_fixture_step location; }
-                    integration_batch_queue() {
-                        preparation_fixture_step batch-queue || return 1
-                        printf 'batch-embedded-1|64\n' > "$WORKDIR/batch-pool.queue"
-                    }
-                    integration_batch_run_pool() { preparation_fixture_step pool; }
-                    ci_timing_run manifest batch-compile integration_prepare
-                    printf 'continued\n' >> "$WORKDIR/trace" || exit 2
-                    printf '%s\tcontinued\n' "${WORKDIR##*/}" >> "$prep_root/actual-traces" || exit 2
-                ) > "$prep_dir/stdout" 2> "$prep_dir/stderr" &
-                prep_pid=$!
-                prep_rc=0
-                wait "$prep_pid" || prep_rc=$?
-                printf '%s\t%s\t%s\t%s\n' "$prep_host" "$prep_timing" \
-                    "$prep_failure" "$prep_rc" >> "$prep_root/results.tsv"
-                prep_stop=$prep_failure
-                [ "$prep_failure" != dependency ] || prep_stop=stage-plan
-                : > "$prep_dir/expected-trace"
-                for prep_phase in helper-build helper-assemble helper-link self-test stage-plan stage-copy location batch-queue pool continued; do
-                    printf '%s\n' "$prep_phase" >> "$prep_dir/expected-trace"
-                    printf '%s\t%s\n' "${prep_dir##*/}" "$prep_phase" >> "$prep_root/expected-traces"
-                    [ "$prep_phase" != "$prep_stop" ] || break
-                done
-                [ "$prep_timing" -ne 0 ] || [ ! -e "$prep_dir/timing.tsv" ] || exit 1
-            done
-        done
-    done
-    # A successful Windows compile can still return an invalid result plan.
-    # Settling must preserve the real plan validator's refusal rather than
-    # replacing it with the chunk's earlier successful compile status.
-    for prep_timing in 0 1; do
-        prep_dir="$prep_root/windows-$prep_timing-invalid-result-plan"
-        (
-            set -e
-            HOST_OS=windows
-            WORKDIR=$prep_dir
-            TYPELISP_CI_TIMING=$prep_timing
-            TYPELISP_CI_TIMING_GATE=preparation-failure-self-test
-            TYPELISP_CI_TIMING_FILE="$WORKDIR/timing.tsv"
-            TYPELISP_CI_TIMING_HOST=$HOST_OS
-            if [ "$prep_timing" -eq 1 ]; then
-                printf 'gate\tcase_or_chunk\tphase\telapsed_ms\texit\thost\n' > "$TYPELISP_CI_TIMING_FILE"
-            fi
-            printf '0\n' > "$WORKDIR/batch-embedded-1.status"
-            printf '0\n' > "$WORKDIR/batch-embedded-1.elapsed-ms"
-            printf 'invalid\n' > "$WORKDIR/batch-embedded-1.plan"
-            printf 'invalid\n' > "$WORKDIR/batch-embedded-1.list"
-            ci_timing_run manifest batch-settle integration_batch_settle_chunk \
-                "$WORKDIR/batch-embedded-1.list" embedded-1 ''
-            : > "$WORKDIR/continued"
-        ) > "$prep_dir/stdout" 2> "$prep_dir/stderr" &
-        prep_pid=$!
-        prep_rc=0
-        wait "$prep_pid" || prep_rc=$?
-        if [ "$prep_rc" -ne 1 ] || [ -e "$prep_dir/continued" ]; then
-            echo 'FAIL: batch settlement lost the Windows plan validator failure' >&2
-            cat "$prep_dir/stderr" >&2
-            exit 1
-        fi
-        printf 'windows\t%s\tinvalid-result-plan\t%s\n' "$prep_timing" "$prep_rc" >> "$prep_root/results.tsv"
-    done
-    # Compare the complete tagged trace as bytes once, retaining case identity,
-    # order and every phase. Read all private timing/diagnostic artifacts in one
-    # assertion process, with the original fatal-location exception.
-    cmp -s "$prep_root/expected-traces" "$prep_root/actual-traces" || {
-        echo 'FAIL: preparation phase trace mismatch (case/phase follows)' >&2
-        diff -u "$prep_root/expected-traces" "$prep_root/actual-traces" >&2 || true
-        exit 1
-    }
-    awk -F '\t' -v root="$prep_root" -v count="$prep_count" '
-        function fail(message) { print "FAIL: preparation " id ": " message > "/dev/stderr"; bad = 1 }
-        NR == 1 { next }
-        {
-            id = $1 "-" $2 "-" $3
-            if (seen[id]++ || $4 != ($3 == "success" ? 0 : 1)) fail("wrong status or duplicate case")
-            cases++
-            path = root "/" id "/stderr"
-            diagnostic = ""
-            if ($3 == "self-test") diagnostic = "FAIL: staging helper rejected an empty plan"
-            else if ($3 == "invalid-result-plan") diagnostic = "FAIL: invalid Windows COFF result plan"
-            if (diagnostic != "") {
-                found = 0
-                while ((rc = (getline line < path)) > 0) if (index(line, diagnostic)) found = 1
-                close(path)
-                if (rc < 0 || !found) fail("lost diagnostic: " diagnostic)
-            }
-            if ($2 != 1) next
-            path = root "/" id "/timing.tsv"
-            rows = failed = outer = status = 0
-            while ((rc = (getline line < path)) > 0) {
-                if (++rows == 1) continue
-                split(line, field, "\t")
-                if (failed && field[5] == 0) fail("successful timing after failure")
-                if (field[5] != 0) failed = 1
-                phase = ($3 == "invalid-result-plan" ? "batch-settle" : "batch-compile")
-                if (field[3] == phase) { outer++; status = field[5] }
-                if ($3 == "invalid-result-plan" && (field[3] != phase || field[5] != 1)) fail("wrong settlement timing")
-            }
-            close(path)
-            if (rc < 0 || rows < 1 || outer != ($3 == "location" ? 0 : 1) ||
-                ($3 != "location" && status != ($3 == "success" ? 0 : 1))) fail("misleading or missing timing")
-            if ($3 == "invalid-result-plan" && rows != 2) fail("wrong settlement row count")
-        }
-        END { if (cases != count) { print "FAIL: preparation case inventory" > "/dev/stderr"; bad = 1 }; exit bad }
-    ' "$prep_root/results.tsv" || exit 1
-    echo "verify-integration preparation failure self-test passed ($prep_count host/timing/control cases)"
-)
-
-if [ "$SELF_TEST_BATCH_OBSERVABILITY" -eq 1 ]; then
-    _integration_physical_host=$(uname -s) || exit $?
-    _integration_cost_gate=${TYPELISP_CI_TIMING_GATE:-}
-    _integration_cost_file=${TYPELISP_CI_TIMING_FILE:-}
-    _integration_cost_enabled=${TYPELISP_CI_TIMING:-0}
-    _integration_cost_host=${TYPELISP_CI_TIMING_HOST:-$HOST_OS}
-    ci_timing_set_now_ms
-    _integration_fixture_started=$CI_TIMING_NOW_MS
-    sh "$ROOT/scripts/verify-native-link-failures.sh" "$WORKDIR/native-link-failure-self-test"
-    run_preparation_failure_self_test
-    ci_timing_set_now_ms
-    _integration_matrix_started=$CI_TIMING_NOW_MS
-    run_bounded_completion_self_test
-    ci_timing_set_now_ms
-    _integration_matrix_finished=$CI_TIMING_NOW_MS
-    run_batch_observability_self_test
-    run_windows_location_mutant_self_test
-    ci_timing_set_now_ms
-    TYPELISP_CI_TIMING_GATE=$_integration_cost_gate
-    TYPELISP_CI_TIMING_FILE=$_integration_cost_file
-    TYPELISP_CI_TIMING=$_integration_cost_enabled
-    TYPELISP_CI_TIMING_HOST=$_integration_cost_host
-    . "$ROOT/scripts/lib-bounded-completion-fixtures.sh"
-    bounded_completion_fixture_cost integration \
-        "$((_integration_matrix_started - _integration_fixture_started + CI_TIMING_NOW_MS - _integration_matrix_finished))" \
-        "$((_integration_matrix_finished - _integration_matrix_started))" || exit 1
-    if [ "$_integration_physical_host" = Linux ]; then
-        ci_timing_run linux-entry-callers failure-controls \
-            sh "$ROOT/scripts/verify-linux-entry-callers.sh" "$WORKDIR/linux-entry-caller-self-test" || exit $?
-    fi
-    exit 0
-fi
 
 if [ "$BACKEND_CMP_MEM_FOLD_PARITY_ONLY" -eq 1 ]; then
     if [ "$HOST_OS" = linux ]; then

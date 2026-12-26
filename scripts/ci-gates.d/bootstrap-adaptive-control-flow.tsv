@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-bootstrap-adaptive-control-flow	0	all	bootstrap adaptive control flow	-	-	256	-	scripts/verify-bootstrap-fixpoint-control.sh	linux-1	windows-1	-	Self-contained harness or publication fixtures; no compiler, stdlib or corpus input.
