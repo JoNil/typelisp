@@ -6,6 +6,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as core)
 (import linker_coff_import_member_writer as short_import)
+(import linker_coff_library_reader as coff)
 (import linker_coff_object_reader_tests as coff_fixture)
 (import linker_pe_imports as imports)
 (import linker_pe_input as input)
@@ -432,6 +433,199 @@
         b
         (buf.set! b (+ at i) (cast (bit-and (shr value (* 8 i)) 255) : u8))))
     (buf.to-string b)))
+
+(define (check-coff-index
+  [data : (& str)]
+  [limits : core.ArchiveLimits]
+  [ordered? : bool]
+  [valid? : bool]) : unit
+  (let
+    [id (core.ArchiveIdentity 37 91)]
+    (match (ar.read data id (MicrosoftCoff) limits)
+      [(ReadFailed err)
+        (test.assert-true false (ar.error-message "a.lib" (& err)))]
+      [(ReadArchive library)
+        (let
+          [check (archive.coff-index-check (& library))]
+          (test.assert-bool-eq
+            (archive.ordered-coff-index? (& library) 2)
+            ordered?
+            "ordered COFF directory eligibility")
+          (archive.strict-index!
+            (&mut check)
+            (& library.directory)
+            (& library.hints)
+            2
+            true
+            2
+            false)
+          (test.assert-bool-eq check.ok valid? "general verifier outcome")
+          (match (coff.attempt "a.lib" data id limits)
+            [(Read result)
+              (test.assert-true check.ok "reader accepted invalid index")
+              (test.assert-i64-eq
+                result.session.work-left
+                library.session.work-left
+                "verification leaves extraction budget intact")]
+            [(Refused reason)
+              (test.assert-false check.ok "reader rejected valid index")
+              (test.assert-bool-eq
+                (match (& reason)
+                  [(OverBudget _) true]
+                  [(Rejected _) false])
+                (coff.over-budget? (& check.error))
+                "import retry classification")
+              (match reason
+                [(or (OverBudget why) (Rejected why))
+                  (test.assert-string-eq
+                    (& why)
+                    (& (ar.error-message "a.lib" (& check.error)))
+                    "general verifier diagnostic")])]))])))
+
+(test
+  coff-ordered-and-permuted-directories
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [limits (archive.default-limits)]
+    [data
+      (encode
+        (__tl_make-array
+          (make-member format "a.obj" "" "aa" "bb")
+          (make-member format "b.obj" "" "" "")
+          (make-member format "c.obj" "" "aa" "zz")
+          (make-member format "d.obj" "" "yy" ""))
+        format)]
+    (check-coff-index (& data) limits true true)
+    (match (archive.decode (& data) format (core.ArchiveIdentity 37 91) limits)
+      [(DecodeFailed _) (test.assert-true false "ordered fixture")]
+      [(Decoded decoded)
+        (let
+          [row (& (array-ref decoded.directory.members 1))]
+          [offsets (+ row.payload-offset 4)]
+          [indices (+ offsets 20)]
+          [last (array-ref decoded.second 4).name-offset]
+          [tail (+ last 3)]
+          [first (array-ref decoded.first 0).name-offset]
+          [permuted
+            (patch-bytes (& (patch-bytes (& data) first "bb")) (+ first 3) "aa")]
+          [swapped
+            (patch-u32-le
+              (&
+                (patch-u32-le
+                  (& data)
+                  offsets
+                  (array-ref decoded.directory.members 3).id.header-offset))
+              (+ offsets 4)
+              (array-ref decoded.directory.members 2).id.header-offset)]
+          [sdk
+            (patch-u16-le
+              (& (patch-u16-le (& swapped) indices 2))
+              (+ indices 4)
+              2)]
+          [ties
+            (patch-u16-le (& (patch-u16-le (& data) indices 3)) (+ indices 2) 1)]
+          [duplicate
+            (patch-bytes
+              (& (patch-bytes (& data) (+ first 3) "aa"))
+              (array-ref decoded.second 2).name-offset
+              "aa")]
+          [padded
+            (patch-bytes
+              (& data)
+              (- row.payload-offset 12)
+              (& (string.int->string (+ row.payload-size 1))))]
+          (check-coff-index (& permuted) limits false true)
+          (check-coff-index (& sdk) limits false true)
+          (check-coff-index (& ties) limits false false)
+          (check-coff-index (& duplicate) limits false false)
+          (check-coff-index
+            (&
+              (patch-u16-le
+                (& (patch-u16-le (& duplicate) (+ indices 2) 1))
+                (+ indices 4)
+                3))
+            limits
+            false
+            false)
+          (check-coff-index
+            (&
+              (patch-bytes
+                (&
+                  (patch-bytes
+                    (& permuted)
+                    (array-ref decoded.second 0).name-offset
+                    "bb"))
+                (array-ref decoded.second 2).name-offset
+                "aa"))
+            limits
+            false
+            false)
+          (check-coff-index
+            (& (patch-u16-le (& data) (+ indices 8) 2))
+            limits
+            false
+            false)
+          (check-coff-index
+            (& (patch-bytes (& data) (+ last 1) "x"))
+            limits
+            false
+            false)
+          (check-coff-index
+            (& (patch-bytes (& data) (+ last 2) "x"))
+            limits
+            false
+            false)
+          (check-coff-index
+            (&
+              (patch-bytes
+                (& padded)
+                tail
+                (string.substring-view (& data) (- tail 1) 1)))
+            limits
+            true
+            true)
+          (check-coff-index
+            (& (patch-bytes (& padded) tail "x"))
+            limits
+            false
+            false))])))
+
+(test
+  coff-ordered-directory-budget-boundaries
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [limits (archive.default-limits)]
+    [data
+      (encode
+        (__tl_make-array (make-member format "a.obj" "" "aa" "bb"))
+        format)]
+    (match (ar.read
+      (& data)
+      (core.ArchiveIdentity 37 91)
+      (MicrosoftCoff)
+      limits)
+      [(ReadFailed _) (test.assert-true false "budget fixture")]
+      [(ReadArchive library)
+        (let
+          [check (archive.coff-index-check (& library))]
+          (archive.strict-index!
+            (&mut check)
+            (& library.directory)
+            (& library.hints)
+            2
+            true
+            2
+            false)
+          (test.assert-true check.ok "general verification fits")
+          (-= limits.max-retained-bytes check.retained-left)
+          (check-coff-index (& data) limits true true)
+          (-= limits.max-retained-bytes 1)
+          (check-coff-index (& data) limits false false)
+          (+= limits.max-retained-bytes 1)
+          (-= limits.max-work check.work-left)
+          (check-coff-index (& data) limits false true)
+          (-= limits.max-work 1)
+          (check-coff-index (& data) limits false false))])))
 
 (test
   coff-second-index-malformed-cases

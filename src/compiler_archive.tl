@@ -1290,6 +1290,140 @@
             (set! (array-ref t.heads b) (cast j : i32)))))
       t)))
 
+(define (coff-index-rows!
+  [check : (&mut ar.ArCheck)]
+  [bytes : (& str)]
+  [start : i64]
+  [end : i64]
+  [ordinary : i64]
+  [count : i64]) : i64
+  (let
+    [members (ar.word! check bytes start end 4 true)]
+    [count-at (+ start 4 (* 4 ordinary))]
+    [indices (+ count-at 4)]
+    (unless
+      (= members ordinary)
+      (ar.fail! check (IndexSize) start (cast members : u64)))
+    (when
+      check.ok
+      (unless
+        (and
+          (<= (+ indices (* 2 count)) end)
+          (= count (ar.word! check bytes count-at end 4 true)))
+        (ar.fail! check (IndexSize) count-at (cast count : u64))))
+    indices))
+
+(define (coff-index-check [library : (& (ar.ArArchive input))]) : ar.ArCheck
+  (ar.ArCheck
+    true
+    (ar.ArError
+      (IndexSize)
+      (core.clone-archive-identity (& library.directory.identity))
+      1
+      -1
+      0
+      (cast 0 : u64))
+    library.session.work-left
+    library.retained-left))
+
+(define (ordered-coff-index?
+  [library : (& lib (ar.ArArchive input))]
+  [prefix : i64]) : bool
+  (let
+    [directory (& library.directory)]
+    [bytes : (& input str) directory.bytes]
+    [ordinary (- (array-length directory.members) prefix)]
+    [first (& library.hints)]
+    [count (array-length first)]
+    [row (& (array-ref directory.members 1))]
+    [start row.payload-offset]
+    [end (+ start row.payload-size)]
+    [table-bytes
+      (+ (array-ref directory.members 0).payload-size row.payload-size)]
+    (unless
+      (and
+        (<= ordinary max-archive-members)
+        (<= count object.max-symbols)
+        (<= (string.string-length bytes) max-archive-bytes)
+        (<= (* 128 table-bytes) library.session.work-left)
+        (<= (+ (* count order-bytes) (* ordinary 9)) library.retained-left))
+      (return false))
+    (let
+      [check (coff-index-check library)]
+      [indices (coff-index-rows! (&mut check) bytes start end ordinary count)]
+      [name (+ indices (* 2 count))]
+      (unless check.ok (return false))
+      (let
+        [next (__tl_make-array i64 ordinary)]
+        [group : i64 -1]
+        [previous : i64 -1]
+        [previous-name : i64 0]
+        [previous-size : i64 0]
+        (for [i (iterator.range 0 ordinary)]
+          (unless
+            (=
+              (ar.word! (&mut check) bytes (+ start 4 (* i 4)) end 4 true)
+              (array-ref directory.members (+ prefix i)).id.header-offset)
+            (return false)))
+        (for [i (iterator.range 0 count)]
+          (let
+            [hint (& (array-ref first i))]
+            [slot (- hint.target.ordinal prefix)]
+            (when
+              (or
+                (< hint.name-size 1)
+                (> hint.name-size 4096)
+                (< slot 0)
+                (< slot group)
+                (>= slot ordinary))
+              (return false))
+            (when
+              (!= slot group)
+              (set! (array-ref next slot) i)
+              (set! group slot))))
+        (for [k (iterator.range 0 count)]
+          (let
+            [slot
+              (- (ar.word! (&mut check) bytes (+ indices (* k 2)) end 2 true) 1)]
+            (when (or (< slot 0) (>= slot ordinary)) (return false))
+            (let
+              [i (array-ref next slot)]
+              (when (>= i count) (return false))
+              (let
+                [hint (& (array-ref first i))]
+                [size hint.name-size]
+                [width (+ size 1)]
+                (unless
+                  (and
+                    (= hint.target.ordinal (+ prefix slot))
+                    (<= width (- end name))
+                    (string.is-string-prefix-at
+                      bytes
+                      (string.substring-view bytes hint.name-offset width)
+                      name))
+                  (return false))
+                (when
+                  (> k 0)
+                  (let
+                    [cmp
+                      (ar.compare-spans!
+                        (&mut check)
+                        bytes
+                        previous-name
+                        previous-size
+                        name
+                        size)]
+                    (when
+                      (or (> cmp 0) (and (= cmp 0) (<= slot previous)))
+                      (return false))))
+                (set! (array-ref next slot) (+ i 1))
+                (set! previous slot)
+                (set! previous-name name)
+                (set! previous-size size)
+                (+= name width)))))
+        (ar.check-tail! (&mut check) bytes start name end 2)
+        check.ok))))
+
 (define (strict-index!
   [check : (&mut ar.ArCheck)]
   [directory : (& dir (core.ArchiveDirectory input))]
@@ -1311,21 +1445,9 @@
       [ordinary (- (array-length directory.members) prefix)]
       [start row.payload-offset]
       [end (+ start row.payload-size)]
-      [members (ar.word! check bytes start end 4 true)]
       [offsets (+ start 4)]
-      [count-at (+ offsets (* 4 ordinary))]
-      [indices (+ count-at 4)]
+      [indices (coff-index-rows! check bytes start end ordinary count)]
       [name (+ indices (* 2 count))]
-      (unless
-        (= members ordinary)
-        (ar.fail! check (IndexSize) start (cast members : u64)))
-      (when
-        check.ok
-        (unless
-          (and
-            (<= name end)
-            (= count (ar.word! check bytes count-at end 4 true)))
-          (ar.fail! check (IndexSize) count-at (cast count : u64))))
       (unless
         (and
           (ar.charge! check count start)

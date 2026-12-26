@@ -87,16 +87,15 @@
               (when
                 (>= library.second-index-member 0)
                 (let
-                  [check
-                    (index.ArCheck
-                      true
-                      (index.ArError (IndexSize) identity 1 -1 0 (cast 0 : u64))
-                      library.session.work-left
-                      library.retained-left)]
                   [prefix : i64
                     (if (>= library.long-table-member 0)
                       3
                       2)]
+                  [check (archives.coff-index-check (& library))]
+                  (when
+                    (with-scratch
+                      (archives.ordered-coff-index? (& library) prefix))
+                    (return (Read library)))
                   (archives.strict-index!
                     (&mut check)
                     (& library.directory)
