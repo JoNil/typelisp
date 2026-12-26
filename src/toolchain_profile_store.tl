@@ -736,29 +736,32 @@
   [generation : (& str)]
   [profile : (& byte_buf.ByteBuf)]
   [bindings : (& byte_buf.ByteBuf)]) : String
-  (let
-    [parent : String (generations-dir dir)]
-    [stage : String
-      (match (gen.create-stage! txn (& parent))
-        [(StageFailed why) (return why)]
-        [(StageDir path) path])]
-    [why (gen.write-new! txn (& (fs.path-join (& stage) "profile")) profile)]
-    (when
-      (string.eq (& why) "")
-      (set!
-        why
-        (gen.write-new! txn (& (fs.path-join (& stage) "bindings")) bindings)))
-    (when
-      (string.eq (& why) "")
-      (set!
-        why
-        (gen.install! txn (& parent) (& stage) generation remove-generation!)))
-    (when
-      (not (or (string.eq (& why) "") txn.abandoned))
-      (let
-        [_ (remove-generation! (& stage))]
-        unit))
-    why))
+  (with
+    ([stage
+        (match (gen.claim-stage! txn (& (generations-dir dir)))
+          [(ClaimFailed why) (return why)]
+          [(Claimed owned) owned])
+        gen.drop-stage])
+    (let
+      [why
+        (gen.write-new! txn (& (fs.path-join (& stage.path) "profile")) profile)]
+      (when
+        (string.eq (& why) "")
+        (set!
+          why
+          (gen.write-new!
+            txn
+            (& (fs.path-join (& stage.path) "bindings"))
+            bindings)))
+      (when
+        (string.eq (& why) "")
+        (set! why (gen.install! txn (&mut stage) generation remove-generation!)))
+      (when
+        (not (or (string.eq (& why) "") txn.abandoned))
+        (let
+          [_ (gen.discard-stage! (&mut stage) remove-generation!)]
+          unit))
+      why)))
 
 (define (lock-path [dir : (& str)]) : String
   (fs.path-join dir "store.lock"))

@@ -25,6 +25,7 @@
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
+(cfg windows (import stdlib.fs_rooted_windows as win))
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -587,6 +588,16 @@
   (StageDir String)
   (StageFailed String))
 
+(defstruct Stage
+  (:cleanup drop-stage)
+  (path String)
+  (directory rooted.Directory (:opaque) (:owned)))
+
+(defenum StageClaim
+  (:cleanup drop-stage-claim)
+  (Claimed Stage (:owned))
+  (ClaimFailed String))
+
 (define stage-attempts : i64
   64)
 
@@ -595,12 +606,12 @@
     [(ErrFsFileKind (IoNotFound _)) true]
     [_ false]))
 
-(define (create-stage! [txn : (&mut Txn)] [parent : (& str)]) : Staged
+(define (claim-stage! [txn : (&mut Txn)] [parent : (& str)]) : StageClaim
   (let
     [why : String (point! txn "generation stage")]
-    (unless (string.eq (& why) "") (return (StageFailed why)))
+    (unless (string.eq (& why) "") (return (ClaimFailed why)))
     (match (fs.try-mkdir-if-missing parent)
-      [(ErrIoUnit error) (return (StageFailed (io.error-message error)))]
+      [(ErrIoUnit error) (return (ClaimFailed (io.error-message error)))]
       [(OkIoUnit) unit])
     ;; A stage left in use (on Windows, one holding a running image) keeps
     ;; its name until removable, and a later writer may reuse its process id.
@@ -608,68 +619,123 @@
       ([root (rooted.inspect-root parent) rooted.drop-directory])
       (unless
         (rooted.ok? (rooted.directory-status (& root)).operation)
-        (return (StageFailed "cannot open generations directory")))
+        (return (ClaimFailed "cannot open generations directory")))
       (for [_ (iterator.range 0 stage-attempts)]
         (let
           [name (stage-name txn "")]
-          (with
-            ([stage
-                (rooted.create-directory
-                  (& root)
-                  (& name)
-                  rooted.never-cancelled)
-                rooted.drop-directory])
-            (match (rooted.directory-status (& stage)).operation
-              [(AlreadyExists) unit]
-              [(Ok) (return (StageDir (fs.path-join parent (& name))))]
-              [_ (return (StageFailed "cannot create generation stage"))])))))
-    (StageFailed
+          [rollback : rooted.Outcome rooted.Closed]
+          [dir
+            (rooted.create-population-directory
+              (& root)
+              (& name)
+              (&mut rollback)
+              rooted.never-cancelled)]
+          (match (rooted.directory-status (& dir)).operation
+            [(Ok) (return (Claimed (Stage (fs.path-join parent (& name)) dir)))]
+            [(AlreadyExists) (rooted.drop-directory dir)]
+            [_
+              (rooted.drop-directory dir)
+              (return (ClaimFailed "cannot create generation stage"))]))))
+    (ClaimFailed
       (cat.str-cat "no free stage name beneath " (string.copy parent)))))
+
+(define (create-stage! [txn : (&mut Txn)] [parent : (& str)]) : Staged
+  (match (claim-stage! txn parent)
+    [(ClaimFailed why) (StageFailed why)]
+    [(Claimed stage)
+      (let
+        [path (string.copy (& stage.path))]
+        (drop-stage stage)
+        (StageDir path))]))
+
+(define (stage-at? [root : (& rooted.Directory)] [stage : (& Stage)]) : bool
+  (let
+    [held
+      (rooted.directory-at
+        root
+        (& (fs.basename (& stage.path)))
+        (& stage.directory))]
+    (and (rooted.ok? held.operation) (rooted.ok? held.close))))
+
+(define (discard-stage! [stage : (&mut Stage)] [remove : (-> (& str) bool)]) : bool
+  (with
+    ([root
+        (rooted.inspect-root (& (fs.dirname (& stage.path))))
+        rooted.drop-directory])
+    (and
+      (stage-at? (& root) stage)
+      (rooted.ok? (rooted.close-directory! (&mut stage.directory)))
+      (remove (& stage.path)))))
+
+(cfg
+  windows
+  (define (unlink-junction! [parent : (& str)] [name : (& str)]) : bool
+    (with
+      ([root (win.inspect-root parent) win.drop-directory]
+        [dir (win.inspect-directory (& root) name 255) win.drop-directory])
+      (let
+        [opened (win.directory-status (& dir))]
+        (and
+          (match opened.operation
+            [(UnsafeResolution) (win.ok-outcome? opened.close)]
+            [_ false])
+          (win.ok-outcome? (win.publication-volume (& root)))
+          (let
+            [removed (win.unlink-entry (& root) name rooted.never-cancelled)]
+            (and
+              (win.ok-outcome? removed.operation)
+              (win.ok-outcome? removed.close))))))))
 
 (define (install!
   [txn : (&mut Txn)]
-  [parent : (& str)]
-  [stage : (& str)]
+  [stage : (&mut Stage)]
   [name : (& str)]
   [remove : (-> (& str) bool)]) : String
   (let
+    [parent (fs.dirname (& stage.path))]
     [why (point! txn "generation rename")]
-    (unless (string.eq (& why) "") (return why)))
-  (with
-    ([root (rooted.inspect-root parent) rooted.drop-directory]
-      [dir
-        (rooted.reopen-directory (& root) (& (fs.basename stage)))
-        rooted.drop-directory])
-    (unless
-      (rooted.ok? (rooted.directory-status (& dir)).operation)
-      (return "cannot open generation stage"))
-    (let
-      [aside (stage-name txn "")]
-      [moved (rooted.quarantine-entry (& root) name (& aside))]
-      (match moved.operation
-        [(or (Ok) (NotFound)) unit]
-        [_ (return "cannot set aside damaged generation")])
+    (unless (string.eq (& why) "") (return why))
+    (with
+      ([root (rooted.inspect-root (& parent)) rooted.drop-directory])
+      (unless
+        (stage-at? (& root) stage)
+        (return "cannot open generation stage"))
       (let
-        [installed
-          (rooted.publish-directory!
-            (& root)
-            (& (fs.basename stage))
-            (&mut dir)
-            (& root)
-            name
-            rooted.never-cancelled)]
-        (when
-          (rooted.ok? moved.operation)
+        [aside (stage-name txn "")]
+        [moved (rooted.quarantine-entry (& root) name (& aside))]
+        (unless
+          (match moved.operation
+            [(or (Ok) (NotFound)) true]
+            [(Unsupported)
+              (cfg
+                windows
+                (and
+                  (rooted.ok? moved.close)
+                  (unlink-junction! (& parent) name))
+                false)]
+            [_ false])
+          (return "cannot set aside damaged generation"))
+        (let
+          [installed
+            (rooted.publish-directory!
+              (& root)
+              (& (fs.basename (& stage.path)))
+              (&mut stage.directory)
+              (& root)
+              name
+              rooted.never-cancelled)]
+          (when
+            (rooted.ok? moved.operation)
+            (if (rooted.ok? installed.operation)
+              (let
+                [_ (remove (& (fs.path-join (& parent) (& aside))))]
+                unit)
+              (let
+                [_ (rooted.quarantine-entry (& root) (& aside) name)]
+                unit)))
           (if (rooted.ok? installed.operation)
-            (let
-              [_ (remove (& (fs.path-join parent (& aside))))]
-              unit)
-            (let
-              [_ (rooted.quarantine-entry (& root) (& aside) name)]
-              unit)))
-        (if (rooted.ok? installed.operation)
-          ""
-          "cannot publish generation")))))
+            ""
+            "cannot publish generation"))))))
 
 ;: Remove every stage beneath `parent` and every record stage in `dir` whose
 ;: record ends in `suffix`: under the lock, each is a killed writer's or holds

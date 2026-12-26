@@ -342,46 +342,46 @@
     [count : i64 (array-length publication.runtime)]
     [bindings : (__tl_dyn-array gen.Binding)
       (__tl_make-array gen.Binding count)]
-    (match (gen.create-stage! txn (& parent))
-      [(StageFailed why) (SideFailed why)]
-      [(StageDir stage)
-        (for [i (iterator.range 0 count)]
-          (let
-            [component (& (array-ref publication.runtime i))]
-            (match (gen.copy-new!
-              txn
-              (& component.role)
-              (& component.scratch)
-              (&
-                (fs.path-join (& stage) (& (fs.basename (& component.scratch))))))
-              [(CopyFailed why)
-                (unless
-                  txn.abandoned
-                  (let
-                    [_ (gen.remove-generation! (& stage))]
-                    unit))
-                (return (SideFailed why))]
-              [(CopiedOk binding) (set! (array-ref bindings i) binding)])))
+    (with
+      ([stage
+          (match (gen.claim-stage! txn (& parent))
+            [(ClaimFailed why) (return (SideFailed why))]
+            [(Claimed owned) owned])
+          gen.drop-stage])
+      (for [i (iterator.range 0 count)]
         (let
-          [name (gen.generation-name (& bindings))]
-          [reuse? (gen.generation-holds? (& parent) (& bindings))]
-          [why
-            (if reuse?
-              (gen.point! txn "generation rename")
-              (gen.install!
-                txn
-                (& parent)
-                (& stage)
-                (& name)
-                gen.remove-generation!))]
-          (when
-            (and (not txn.abandoned) (or reuse? (not (string.eq (& why) ""))))
-            (unless
-              (gen.remove-generation! (& stage))
-              (return (SideFailed "cannot remove the stage"))))
-          (if (string.eq (& why) "")
-            (SideOk bindings)
-            (SideFailed why)))])))
+          [component (& (array-ref publication.runtime i))]
+          (match (gen.copy-new!
+            txn
+            (& component.role)
+            (& component.scratch)
+            (&
+              (fs.path-join
+                (& stage.path)
+                (& (fs.basename (& component.scratch))))))
+            [(CopyFailed why)
+              (unless
+                txn.abandoned
+                (let
+                  [_ (gen.discard-stage! (&mut stage) gen.remove-generation!)]
+                  unit))
+              (return (SideFailed why))]
+            [(CopiedOk binding) (set! (array-ref bindings i) binding)])))
+      (let
+        [name (gen.generation-name (& bindings))]
+        [reuse? (gen.generation-holds? (& parent) (& bindings))]
+        [why
+          (if reuse?
+            (gen.point! txn "generation rename")
+            (gen.install! txn (&mut stage) (& name) gen.remove-generation!))]
+        (when
+          (and (not txn.abandoned) (or reuse? (not (string.eq (& why) ""))))
+          (unless
+            (gen.discard-stage! (&mut stage) gen.remove-generation!)
+            (return (SideFailed "cannot remove the stage"))))
+        (if (string.eq (& why) "")
+          (SideOk bindings)
+          (SideFailed why))))))
 
 ;: Make way for the copy `view`. A running Windows image cannot be replaced
 ;: but can be renamed, so there the old copy first moves into the stage

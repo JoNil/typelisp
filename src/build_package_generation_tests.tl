@@ -539,6 +539,55 @@
 (define (move! [from : (& str)] [to : (& str)]) : unit
   (test.assert-true (io.result-unit-ok? (fs.try-rename from to)) "rename"))
 
+(test
+  generation-publishes-only-the-claimed-stage
+  (let
+    [out (temp-dir)]
+    [held (fs.path-join (& out) "held")]
+    [target (fs.path-join (& out) "target")]
+    [txn (gen.txn (gen.no-faults))]
+    (with
+      ([stage
+          (match (gen.claim-stage! (&mut txn) (& out))
+            [(Claimed owned) owned]
+            [(ClaimFailed why) (io.panic why)])
+          gen.drop-stage])
+      (write-text (& (fs.path-join (& stage.path) "member")) "ours")
+      (move! (& stage.path) (& held))
+      (test.assert-true
+        (io.result-unit-ok? (fs.try-mkdir (& stage.path)))
+        "swap")
+      (let
+        [member (fs.path-join (& stage.path) "member")]
+        (write-text (& member) "other")
+        (test.assert-false
+          (string.eq
+            (&
+              (gen.install!
+                (&mut txn)
+                (&mut stage)
+                "target"
+                gen.remove-generation!))
+            "")
+          "refuse the replacement")
+        (test.assert-true (gen.absent? (& target)) "no publication")
+        (test.assert-false
+          (gen.discard-stage! (&mut stage) gen.remove-generation!)
+          "refuse cleanup of the replacement")
+        (expect (& (read-text (& member))) "other" "replacement intact"))
+      (move! (& stage.path) (& (fs.path-join (& out) "other")))
+      (move! (& held) (& stage.path))
+      (expect
+        (&
+          (gen.install! (&mut txn) (&mut stage) "target" gen.remove-generation!))
+        ""
+        "publish the original"))
+    (expect
+      (& (read-text (& (fs.path-join (& target) "member"))))
+      "ours"
+      "published bytes")
+    (remove-tree (& out))))
+
 (define (restore-link! [link : (& str)] [target : (& str)]) : unit
   (test.assert-true
     (io.result-unit-ok?
@@ -567,6 +616,15 @@
           (& parent)
           (& (gen.bytes-digest (byte_buf.str-as-bytes "orphan"))))]
       [txn (gen.txn (gen.no-faults))]
+      (cfg
+        windows
+        (begin
+          (test.assert-false
+            (gen.unlink-junction! (& parent) (& (fs.basename (& dir))))
+            "keep a physical generation")
+          (test.assert-false
+            (gen.unlink-junction! (& dir) "o.o")
+            "keep a regular file")))
       (move! (& parent) (& held))
       (make-dir-link! (& parent) (& held))
       (test.assert-false (fresh? (& out) (& first) "one") "linked parent")
@@ -591,6 +649,12 @@
         (& (read-text (& (fs.path-join (& held) "o.o"))))
         "object:one"
         "outside object")
+      (match (gen.read-generation
+        (& outside)
+        "held"
+        (gen.Bound (& first.runtime)))
+        [(Verified _) unit]
+        [_ (test.assert-true false "outside generation must remain intact")])
       (test.assert-true (fresh? (& out) (& first) "one") "physical replacement")
       (let
         [saved (fs.path-join (& outside) "saved")]
