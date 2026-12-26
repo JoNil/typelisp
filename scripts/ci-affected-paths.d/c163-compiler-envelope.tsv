@@ -1,4 +1,0 @@
-path	required	advisory	reason
-scripts/lib-ci-compiler-artifact.sh	bootstrap-fixpoint	-	Compiler envelope publication, seal and readback.
-scripts/ci-compiler-artifact.sh	bootstrap-fixpoint	-	Compiler envelope CLI.
-scripts/ci-lane.sh	*	-	Lane plan and aggregate.

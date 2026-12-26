@@ -1,10 +1,9 @@
 #!/usr/bin/env sh
-# lib-ci-gates.sh - POSIX helpers for CI fragment-directory tables:
+# lib-ci-gates.sh - POSIX helpers for CI gate fragment tables:
 #   - scripts/ci-gates.d/<id>.tsv (unified gate, lane, and input-class metadata)
-#   - scripts/ci-affected-paths.d/*.tsv (reviewed path-to-gate mapping fragments)
 #
-# Sourced by ci-verify.sh, ci-lane.sh, ci-affected.sh, test-ci-affected.sh,
-# lib-ci-compiler-artifact.sh, and verify-ci-compiler-artifacts.sh.
+# Sourced by ci-verify.sh, ci-lane.sh, ci-affected.sh, and
+# lib-ci-compiler-artifact.sh.
 # File lists stream over stdin into a single awk process so Windows MSYS2
 # never spawns per-file subshells or hits ARG_MAX.
 
@@ -79,10 +78,6 @@ EOF
 
 ci_gates_list_dir() {
     ci_tsv_list_dir "${1:-}" "ci-gates.d"
-}
-
-ci_affected_paths_list_dir() {
-    ci_tsv_list_dir "${1:-}" "ci-affected-paths.d"
 }
 
 # ci_gates_load DIR
@@ -407,72 +402,5 @@ ci_gates_plan_loaded() {
         }
     ' <<EOF
 $3
-EOF
-}
-
-# ci_affected_paths_load DIR
-# Validate all DIR/*.tsv affected-path fragments in a single awk process
-# (exact header, 4 nonempty fields, no catch-all or bad paths, globally unique
-# path across all fragments, standalone -/* markers, @always required) and
-# emit the validated 4-column rows (without header).
-ci_affected_paths_load() {
-    _cap_dir=${1:-}
-    _cap_files=$(ci_affected_paths_list_dir "$_cap_dir") || return 1
-    LC_ALL=C awk '
-        function fail(message) {
-            print "ci-affected-paths.d: " message > "/dev/stderr"
-            invalid = 1
-            exit 1
-        }
-        BEGIN {
-            expected_header = "path\trequired\tadvisory\treason"
-        }
-        {
-            path = $0
-            if (path == "") next
-            base = path
-            sub(/^.*\//, "", base)
-            header_seen = 0
-            file_rows = 0
-            lineno = 0
-            while ((st = (getline line < path)) > 0) {
-                lineno++
-                sub(/\r$/, "", line)
-                if (line ~ /^#/) continue
-                if (!header_seen) {
-                    if (line != expected_header)
-                        fail(base ":" lineno ": expected path/required/advisory/reason header")
-                    header_seen = 1
-                    continue
-                }
-                nf = split(line, f, "\t")
-                if (nf != 4 || f[1] == "" || f[2] == "" || f[3] == "" || f[4] == "")
-                    fail(base ":" lineno ": expected four nonempty fields")
-                if (f[1] != "@always" && (f[1] !~ /^[A-Za-z0-9_.*\/-]+$/ || f[1] ~ /^\// || f[1] ~ /(^|\/)\.\.(\/|$)/ || f[1] ~ /^\*/))
-                    fail(base ":" lineno ": invalid or catch-all path: " f[1])
-                if (seen[f[1]]++)
-                    fail(base ":" lineno ": duplicate path: " f[1])
-                for (col = 2; col <= 3; col++) {
-                    if (f[col] != "-" && f[col] != "*" && f[col] ~ /(^|,)(-|\*)(,|$)/)
-                        fail(base ":" lineno ": empty/full marker must stand alone")
-                }
-                rows[++total] = line
-                file_rows++
-            }
-            if (st < 0)
-                fail("failed to read " path)
-            close(path)
-            if (!header_seen)
-                fail(base ": missing path/required/advisory/reason header")
-            if (file_rows == 0)
-                fail(base ": contains no path rows")
-        }
-        END {
-            if (invalid) exit 1
-            if (!seen["@always"]) fail("missing @always hygiene row")
-            for (i = 1; i <= total; i++) print rows[i]
-        }
-    ' <<EOF
-$_cap_files
 EOF
 }

@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/cli/c415-generated-instance.cases	stage2-c415-generated-instance	@corpus	Generated stdlib instance owner cases.
