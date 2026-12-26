@@ -2,6 +2,7 @@ path	required	advisory	reason
 src/main.tl	cli-help-surface,stage2-selfhost-compile-manifest	@compiler	The help-surface guard reads the dispatcher help text directly.
 src/*_cli_core.tl	cli-help-surface	@compiler	CLI parser modules are compared with their help text by the direct source guard.
 src/lint_driver_core.tl	cli-help-surface	@compiler	The CLI help-surface guard reads the public lint option table.
+src/tests/lint_baseline_tests.tl	stage2-inline-typelisp-tests	@compiler	Public lint baseline codec and identity inline tests.
 src/tests/compile_cli_verify_ir_advisories_smoke.tl	ir-observability-golden	@compiler	Direct fixture input in verify-ir-observability.sh.
 src/build_run_core.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link,stage2-static-pe-link,stage2-build-package-must-use,stage2-linux-stack-protection	@compiler	Direct tracked input named by its owning verifier or compile manifest. The stack-protection tool imports its build entry points.
 src/build_cli_core_tests.tl	stage2-compile-profile-verifier	@compiler	Direct named source input to its owning verifier.
