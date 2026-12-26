@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c447-one-identity	4	all	stage2 module name of two files	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c447-one-identity.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that a second file for one module name is rejected in both import orders, by imports in files and in packages, against stdlib modules and for edited stdlib files, and that one file under two spellings stays accepted.
