@@ -102435,45 +102435,66 @@
           chain
           (& name)
           (str_cat.str-cat "runtime local " (& name)))]
-      [(>= (tc-cpu-query-head-kind ctx env name-id) 0)
-        (tc-comptime-purity-error
-          (tc-context-pools-ref (& ctx))
-          expr
-          chain
-          name
-          "host CPU query")]
-      [(>= (tc-process-syscall-head-kind ctx env name-id) 0)
-        (tc-comptime-purity-error
-          (tc-context-pools-ref (& ctx))
-          expr
-          chain
-          name
-          (if (= (tc-process-syscall-head-kind ctx env name-id) 3)
-            "host syscall"
-            "runtime process state"))]
       [else
         (let
           [handle : i64 (tc-comptime-purity-resolve-handle ctx env name-id)]
-          (if (tc-comptime-purity-ctfe-builtin? ctx (& name) name-id handle)
-            Ok
-            (match (tc-lookup-unsafe-id env name-id)
-              [(Ok _ true)
-                (tc-comptime-purity-error
-                  (tc-context-pools-ref (& ctx))
-                  expr
-                  chain
-                  (& name)
-                  (str_cat.str-cat "unsafe declaration " (& name)))]
-              [_
-                (tc-comptime-purity-var-handle
-                  ctx
-                  expr-bases
-                  env
-                  chain
-                  seen
-                  expr
-                  (& name)
-                  handle)])))])))
+          [handle-found? : bool (csym.compiler-symbols-handle-found? handle)]
+          [runtime-head? : bool
+            (and (>= name-id 0) (tc-runtime-identity-head? ctx name-id))]
+          [spelling-id : i64
+            (if (or (< name-id 0) (and handle-found? (not runtime-head?)))
+              -1
+              (tc-builtin-call-spelling-id
+                ctx
+                name-id
+                (tc-hygiene-global-name-id? session name-id)))]
+          [cpu-kind : i64
+            (if (>= spelling-id 0)
+              (tc-cpu-query-spelling-kind spelling-id)
+              -1)]
+          [proc-kind : i64
+            (if (and (< cpu-kind 0) (>= spelling-id 0))
+              (tc-process-syscall-spelling-kind spelling-id)
+              -1)]
+          (cond
+            [(>= cpu-kind 0)
+              (tc-comptime-purity-error
+                (tc-context-pools-ref (& ctx))
+                expr
+                chain
+                (& name)
+                "host CPU query")]
+            [(>= proc-kind 0)
+              (tc-comptime-purity-error
+                (tc-context-pools-ref (& ctx))
+                expr
+                chain
+                (& name)
+                (if (= proc-kind 3)
+                  "host syscall"
+                  "runtime process state"))]
+            [(tc-comptime-purity-ctfe-builtin? ctx (& name) name-id handle) Ok]
+            [handle-found?
+              (tc-comptime-purity-var-handle
+                ctx
+                expr-bases
+                env
+                chain
+                seen
+                expr
+                (& name)
+                handle)]
+            [(tc-string-list-empty? seen)
+              (match (tc-lookup-unsafe-id env name-id)
+                [(Ok _ true)
+                  (tc-comptime-purity-error
+                    (tc-context-pools-ref (& ctx))
+                    expr
+                    chain
+                    (& name)
+                    (str_cat.str-cat "unsafe declaration " (& name)))]
+                [_ Ok])]
+            [else Ok]))])))
 
 (define (tc-comptime-purity-var-handle
   [ctx : TcContext]
