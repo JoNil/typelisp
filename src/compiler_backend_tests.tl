@@ -1353,7 +1353,8 @@
       home)))")
 
 (define (compiler-backend-emit-runtime-tls-wrapper-source
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
+  [target : be_state.CompilerBackendTarget]
+  [emit-entry : bool]) : be_state.ResultCompilerBackend
   (match (lower.lower-compiler-source-with-path-mode
     "stdlib/runtime.tl"
     (compiler-backend-runtime-tls-wrapper-source)
@@ -1365,43 +1366,43 @@
             program
             spans
             target
-            false)]
+            emit-entry)]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         result)]
     [(Err diag) (Err diag)]))
 
-(define (compiler-backend-runtime-tls-linux-wrapper-asm-ok? [asm : String]) : bool
-  (and
-    (asm-has?
-      asm
-      "    movq %fs:tl_current_arena@tpoff, %rax\n"
-      "    movq %rdi, %fs:tl_current_arena@tpoff\n")
-    (asm-lacks?
-      asm
-      "    call tl_tls_current_arena_load\n"
-      "    call tl_tls_current_arena_store\n")))
-
-(define (compiler-backend-runtime-tls-windows-wrapper-asm-ok? [asm : String]) : bool
-  (and
-    (asm-has? asm "    movq %gs:0x28, %rax\n" "    movq %rcx, %gs:0x28\n")
-    (asm-lacks?
-      asm
-      "    call tl_tls_current_arena_load\n"
-      "    call tl_tls_current_arena_store\n")))
-
 (define (compiler-backend-runtime-tls-wrapper-asm-ok?) : bool
-  (match (compiler-backend-emit-runtime-tls-wrapper-source
-    (be_state.CompilerBackendTarget.Linux))
-    [(Ok linux-asm)
-      (match (compiler-backend-emit-runtime-tls-wrapper-source
-        (be_state.CompilerBackendTarget.Windows))
-        [(Ok windows-asm)
-          (and
-            (compiler-backend-runtime-tls-linux-wrapper-asm-ok? linux-asm)
-            (compiler-backend-runtime-tls-windows-wrapper-asm-ok? windows-asm))]
-        [(Err _) false])]
-    [(Err _) false]))
+  (and
+    (asm-ok?
+      (compiler-backend-emit-runtime-tls-wrapper-source
+        (be_state.CompilerBackendTarget.Linux)
+        false)
+      (has
+        "    movq %fs:tl_current_arena@tpoff, %rax\n"
+        "    movq %rdi, %fs:tl_current_arena@tpoff\n")
+      (lacks
+        "    call tl_tls_current_arena_load\n"
+        "    call tl_tls_current_arena_store\n"))
+    (asm-ok?
+      (compiler-backend-emit-runtime-tls-wrapper-source
+        (be_state.CompilerBackendTarget.Windows)
+        true)
+      (has "    movq %gs:0x28, %rax\n" "    movq %rcx, %gs:0x28\n")
+      (lacks
+        "    call tl_tls_current_arena_load\n"
+        "    call tl_tls_current_arena_store\n"
+        "    call tl_arena_current\n"
+        "    call tl_arena_set\n"))
+    (asm-ok?
+      (compiler-backend-emit-runtime-tls-wrapper-source
+        (be_state.CompilerBackendTarget.Windows)
+        false)
+      (has "    call tl_arena_current\n" "    call tl_arena_set\n")
+      (lacks
+        "%gs:0x28"
+        "    call tl_tls_current_arena_load\n"
+        "    call tl_tls_current_arena_store\n"))))
 
 (define (compiler-backend-string-source) : String
   "(define greeting : String \"hi\")
