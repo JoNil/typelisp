@@ -1241,12 +1241,12 @@
 
 (define (doc-test-cli-options) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --max-errors <n> --manifest-path <file> --batch <file> --prefix-cache-stats"
+    "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --manifest-path <file> --batch <file> --prefix-cache-stats"
     (cli_option.cli-package-options)))
 
 (define (doc-default-cli-options) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --max-errors <n> -o <out.md> --manifest-path <file> --open --no-deps"
+    "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> -o <out.md> --manifest-path <file> --open --no-deps"
     (cli_option.cli-package-options)))
 
 (define (doc-test-config-from [base : i64] [count : i64])
@@ -1283,6 +1283,7 @@
         [else
           (doc_svec.push-ref! (&mut input-paths) (string.copy (& args.arg)))]))
     (driver.compiler-driver-use-error-limit! options.paths.max-errors)
+    (driver.compiler-driver-use-comptime-fuel! options.paths.comptime-fuel)
     (if args.failed
       (Err args.error)
       (doc-test-config-finish
@@ -1613,6 +1614,7 @@
         [else
           (doc_svec.push-ref! (&mut input-paths) (string.copy (& args.arg)))]))
     (driver.compiler-driver-use-error-limit! options.paths.max-errors)
+    (driver.compiler-driver-use-comptime-fuel! options.paths.comptime-fuel)
     (if args.failed
       (Err args.error)
       (let

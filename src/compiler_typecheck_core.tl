@@ -790,7 +790,9 @@
   ;; Nonzero when `--verify-ir` is active: normalizer-produced ownership bodies
   ;; run full structural `ownership-validate` instead of the O(1) header guard.
   (verify-ir i64)
-  (builtin-name-filter-address i64))
+  (builtin-name-filter-address i64)
+  ;; Per-evaluation compile-time fuel budget (`--comptime-fuel`).
+  (comptime-fuel i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1099,7 +1101,8 @@
           -1
           -1
           0
-          0))
+          0
+          (ctfe_support.ctfe-fuel-limit)))
       (TcJobState
         (cast
           (unsafe
@@ -1272,6 +1275,12 @@
     (if value
       1
       0)))
+
+(define (tc-job-state-comptime-fuel [state : TcJobState]) : i64
+  (tc-job-state-field state comptime-fuel i64))
+
+(define (tc-job-state-set-comptime-fuel! [state : TcJobState] [fuel : i64]) : unit
+  (tc-job-state-set-field! state comptime-fuel fuel))
 
 (defstruct TcTliReplayScope
   (decls (Ptr ast.AstDeclList))
@@ -4320,6 +4329,9 @@
 
 (define (tc-context-job-state [ctx : TcContext]) : TcJobState
   ctx.job-state)
+
+(define (tc-context-comptime-fuel [ctx : TcContext]) : i64
+  (tc-job-state-comptime-fuel (tc-context-job-state ctx)))
 
 (define (tc-context-string-data-bits [text : (& str)]) : u64
   (unsafe
@@ -66830,7 +66842,7 @@
     (match (ctfe_support.compiler-ctfe-eval-id-in-context
       inner-id
       ctfe-env
-      (ctfe_support.ctfe-fuel-limit)
+      (tc-context-comptime-fuel ctx)
       (& expected))
       [(Ok (I64 _) _)
         (unless
@@ -79378,7 +79390,7 @@
               (& expected)
               (& expected)
               (tc-ctfe-env ctx)
-              (ctfe_support.ctfe-fuel-limit))
+              (tc-context-comptime-fuel ctx))
               [(Ok ty _) (ResultTcType.Ok (tc-resolve-type ctx ty))]
               [(Err diag)
                 (let
@@ -88661,7 +88673,7 @@
         (ctfe_support.compiler-ctfe-eval-id-in-context
           id
           (& ctfe-env)
-          (ctfe_support.ctfe-fuel-limit)
+          (tc-context-comptime-fuel ctx)
           (& expected))])))
 
 ;; MESSAGE as a diagnostic, at expression ID unless it carries a location.
@@ -88679,7 +88691,8 @@
     (lambda ([program : (& ast.AstProgram)] [paths : (& ast.AstDeclPathList)]) : spec.ResultSpecComptimeEval
       (tc-spec-in-pools
         pools
-        (tc-spec-comptime-start job-state pools program paths)))))
+        (tc-spec-comptime-start job-state pools program paths)))
+    (tc-job-state-comptime-fuel job-state)))
 
 ;; BODY with POOLS installed, as the checker reads them; specialization may run
 ;; on owner pools no one installed. The ambient selection is then restored.
@@ -97709,7 +97722,7 @@
           (match (ctfe_support.compiler-ctfe-eval-id
             len-id
             ctfe-env
-            (ctfe_support.ctfe-fuel-limit))
+            (tc-context-comptime-fuel ctx))
             [(Ok (I64 n) _) n]
             [(Err diag)
               (when
@@ -103711,7 +103724,7 @@
             (ctfe_support.compiler-ctfe-eval
               (& body)
               definition-env
-              (ctfe_support.ctfe-fuel-limit))]
+              (tc-context-comptime-fuel ctx))]
           ;; This probe runs the body on placeholder
           ;; operands (a `Var` per ordinary operand, empty
           ;; variadic lists), never on a caller's syntax, so
@@ -124444,7 +124457,7 @@
     0
     0
     env
-    (ctfe_support.ctfe-fuel-limit)
+    (tc-context-comptime-fuel ctx)
     call-expr)
     [(Ok arg-key fuel)
       (Ok
@@ -134699,7 +134712,7 @@
     arg
     arg
     (ctfe_support.ctfe-env-empty-with-pools (tc-context-pools ctx))
-    (ctfe_support.ctfe-fuel-limit))
+    (tc-context-comptime-fuel ctx))
     [(Ok ty _)
       (match (macro-type-arg-source-policy-ok ctx (& ty))
         [(Ok)
@@ -137401,7 +137414,8 @@
     [call-expr : (& ast.AstExpr)]
     [operands : (&mut (__tl_dyn-array ctfe_support.CompilerCtfeValue))]
     [prepared-count : i64]
-    [prepared : bool]) : MacroNativeStdlibTlciResult
+    [prepared : bool]
+    [fuel : i64]) : MacroNativeStdlibTlciResult
     (if (not (macro-tlci-resolved-catalog-open? catalog))
       No
       (let
@@ -137438,7 +137452,7 @@
               host-pools
               operands
               count
-              (ctfe_support.ctfe-fuel-limit)
+              fuel
               (macro-stdlib-tlci-native-cookie)
               env)
             (cfg
@@ -137734,7 +137748,8 @@
                 ctfe_support.CompilerCtfeValue
                 embedded_tlci.compiler-comptime-host-operand-cap))
             params.len
-            false)]
+            false
+            (tc-context-comptime-fuel ctx))]
         [(Shell catalog)
           (cfg
             compile-profile
@@ -137936,7 +137951,8 @@
                       call-expr
                       (&mut operands)
                       count
-                      true)]
+                      true
+                      (tc-context-comptime-fuel ctx))]
                   native-result)
                   [(Value value)
                     (tc-context-install-pools! ctx)
@@ -138973,7 +138989,7 @@
           (and
             (string.eq macro-name "stdlib.vector/vector")
             (tc-stdlib-generator? ctx "stdlib.vector" "vector")))
-        (ctfe_support.ctfe-fuel-limit))
+        (tc-context-comptime-fuel ctx))
         [(Ok value _)
           (begin
             (try (macro-check-made-names ctx invocation-span))
@@ -151684,7 +151700,9 @@
                         8)
                       (let
                         [owner : spec.SpecOwnerContext
-                          (spec.spec-owner-context-new pools intern-state)]
+                          (spec.spec-owner-context-with-comptime-fuel
+                            (spec.spec-owner-context-new pools intern-state)
+                            (tc-job-state-comptime-fuel job-state))]
                         [normalized-result : spec.ResultGenProgramWithPaths
                           (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
                             (& expanded)
