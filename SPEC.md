@@ -1629,12 +1629,15 @@ macro body:
   CPU queries are rejected.
 - `extern` declarations and references are rejected, including helper calls
   that reach an extern.
-- The host-facing stdlib module families `io`, `fs`, `process`, and `env` are
-  off-limits in comptime paths. This covers both explicit qualified module
-  references and imported helper bodies that reach their extern/unsafe
-  implementation. `random` helpers are not banned as a module family, but any
-  system-seeded or host-facing implementation path is rejected by the same
-  extern/unsafe rule.
+- Host-facing stdlib operations (such as `stdlib.io`, `stdlib.fs`,
+  `stdlib.process`, `stdlib.env`, and system-seeded `stdlib.random` paths) are
+  rejected by their resolved declarations and effects (`unsafe`, `extern`,
+  syscalls, runtime process state, host CPU queries, runtime dispatch, or
+  mutable globals), both from source and from prebuilt `.tli` summaries.
+  Purity does not ban module or import-alias names such as `io`, `fs`,
+  `process`, or `env`: pure user modules with those names or aliases remain
+  valid in comptime paths.
+- Reading or mutating mutable globals (directly or transitively) is rejected.
 - Allocation through the active compiler arena is allowed. Pure
   CTFE-supported helpers such as string equality/concatenation, byte-range
   string slicing, string length, `int->string`, layout/reflection queries, and the
@@ -1682,7 +1685,8 @@ does not materialize non-finite values.
 The rule applies to the comptime path, not to every runtime call of the same
 function. A helper that is safe along the macro/comptime call graph may
 remain runtime-callable elsewhere; a helper reached from a macro is rejected
-if that reachable body depends on unsafe, extern, or banned host facilities.
+if that reachable body depends on unsafe, extern, mutable globals, runtime
+dispatch, or disallowed host operations.
 Diagnostics should point at the offending reference and include the reachable
 reference path, for example `macro -> helper -> extern-name`.
 
@@ -12228,6 +12232,8 @@ Common Command Options:
   --stdlib-root <dir>            Search root for stdlib/... imports
   --max-errors <n>               Errors reported per compiled root before
                                  stopping (1 to 1000000; default 50)
+  --comptime-fuel <n>            Compile-time evaluation step budget per
+                                 expansion or fold (1 to 1000000000; default 10000000)
   --opt-level <0|1|2|s>|-Os            Select optimizer level
   --debug, -g                    Emit source line and unwind debug information
   --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
