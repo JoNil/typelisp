@@ -14296,9 +14296,7 @@
         alias
         canonical
         summary
-        locals)]
-    ;; A future declaration shape might hide references. Keep it conservative.
-    [_ (compiler-load-lazy-alias-demand-unknown)]))
+        locals)]))
 
 (define (compiler-load-session-state-lazy-decl-demand
   [state : (& CompilerLoadSessionState)]

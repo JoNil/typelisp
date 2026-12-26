@@ -687,14 +687,8 @@ verify_host_plans() {
         [ -z "$missing" ] || fail "missing $missing in $trig_ids"
         [ "$(wc -l < "$req_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "required tier selected the full table: $path"
         case "$host:$path" in
-            windows:stdlib/*) ;; # Every remaining Windows gate declares stdlib in input_classes.
+            *:src/* | windows:*) ;; # Every remaining gate declares compiler, and every remaining Windows gate declares compiler, stdlib and corpus.
             *) [ "$(wc -l < "$trig_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path" ;;
-        esac
-        case "$path" in
-            src/* | tests/*)
-                if grep -Fx stdlib-safe-boundary-lint "$trig_ids" >/dev/null; then
-                    fail 'non-stdlib source class includes stdlib-only lint gate'
-                fi ;;
         esac
         case "$host:$path" in
             linux:stdlib/* | linux:tests/*)
@@ -1138,7 +1132,7 @@ grep -F 'touches no src/ or stdlib/ source' "$work/shared-view.out" > /dev/null 
 # A scoped lint run over a non-src .tl file must succeed even when zero src/ files match.
 lint_repo="$work/lint-scope-repo"
 mkdir -p "$lint_repo/scripts" "$lint_repo/tests/integration"
-cp "$ROOT/scripts/check-tl-lint.sh" "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-timing.sh" "$ROOT/scripts/lib-lint-baseline.sh" \
+cp "$ROOT/scripts/check-tl-lint.sh" "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-timing.sh" \
     "$ROOT/scripts/lib-gate.sh" "$ROOT/scripts/lib-bounded-pool.sh" "$lint_repo/scripts/"
 printf '(define (main) : i64 0)\n' > "$lint_repo/tests/integration/unique_scoped_lint.tl"
 git -C "$lint_repo" init -q

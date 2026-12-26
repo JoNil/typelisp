@@ -59,10 +59,16 @@
     (tlci.tlci-host-callback-row-index "fuel-check\n")
     -1
     "a delimiter is not part of a callback name")
-  (test.assert-i64-eq
-    (tlci.tlci-host-callback-row-index "fuel-check\0")
-    -1
-    "names are compared at their full length")
+  (let
+    [nul-name : byte_buf_core.ByteBufBuilder
+      (byte_buf_core.byte-buf-builder-new)]
+    (byte_buf_core.byte-buf-builder-append-string (&mut nul-name) "fuel-check")
+    (byte_buf_core.byte-buf-builder-push (&mut nul-name) (cast 0 : u8))
+    (test.assert-i64-eq
+      (tlci.tlci-host-callback-row-index
+        (& (byte_buf_core.byte-buf-builder-finish-string (& nul-name))))
+      -1
+      "names are compared at their full length"))
   (test.assert-i64-eq
     (tlci.tlci-host-callback-row-index "expr-list")
     -1

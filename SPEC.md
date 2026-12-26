@@ -12418,13 +12418,14 @@ explicit files, `fmt` and `lint` default to the nearest `typelisp.pkg`
 upward, and package lint discovers sources from that manifest. Dead-code
 lint keeps all library top-level declarations as API roots and reports
 unreachable binary-package declarations from entry/test/generated roots.
-Default lint reports `raw-arena-op` for call expressions that name
+Opt-in rule `raw-arena-op` (default `allow`, enabled via project lint policy
+such as `(lint (rule raw-arena-op warn))`) reports call expressions that name
 `tl_arena_set`, `tl_arena_destroy`, `tl_region_reset`, or their unsafe
 `arena.set!`, `arena.destroy`, and `arena.rewind` wrappers outside the
 checked-in audited module allowlist. Identifier text in comments and string
 literals is not a call and does not trigger the rule. Prefer `in-arena`,
 `with-scratch`, `with-arena`, `rewind-safe!`, or `destroy-safe!` in new code.
-Opt-in rules: `--deprecated-string-concat` (deprecated concat primitives),
+Opt-in CLI switches: `--deprecated-string-concat` (deprecated concat primitives),
 `--redundant-function-name` (redundant module-prefix names),
 `--redundant-begin` (a `begin` of two or more forms, none of them a `cfg`
 form, written as a body form of a position that already takes a body
@@ -12434,22 +12435,27 @@ whose body forms must each be `unit`, it reports only when the forms the
 splice exposes are syntactically `unit`), and
 `--prefer-dotted-field` is a deprecated no-op retained for CLI compatibility
 now that dotted field projection is the only public spelling.
-Default `warn` rules include `covered-match-arm` (an arm that earlier arms
-together already cover, from the checked typecheck's enum facts),
+Default `warn` rules cover correctness and safety checks, including
+`covered-match-arm` (an arm that earlier arms together already cover, from the
+checked typecheck's enum facts) and `identical-if-branches` (an `if` whose
+branches are structurally identical; no edit, because the condition is still
+evaluated). Opt-in style rules (default `allow`, enabled via project policy
+such as `(lint (rule <rule-id> warn))` or `(lint (group style warn))`) include
 `noncanonical-boolean-expression` (`(not (= a b))`, `(not (!= a b))`,
 `(if c true false)` and `(if c false true)` written with the core operators,
 with an evaluation-preserving machine-applicable replacement unless the
-replaced text holds a comment), and `identical-if-branches` (an `if` whose
-branches are structurally identical; no edit, because the condition is still
-evaluated), and `redundant-reborrow` (a call argument `(& r)` or `(&mut r)`
-where `r` is already a reference of the needed kind and the call, of a
-declared function or a function value, reborrows a bare `r`; from the checked
-typecheck, outside top-level forms that hold a `cfg` form, when every check
-of the call agrees, with a machine-applicable
-edit that passes `r`). Each is suppressible with `;; lint-allow: <rule-id>` or a project
+replaced text holds a comment), `redundant-reborrow` (a call argument `(& r)`
+or `(&mut r)` where `r` is already a reference of the needed kind and the call,
+of a declared function or a function value, reborrows a bare `r`; from the
+checked typecheck, outside top-level forms that hold a `cfg` form, when every
+check of the call agrees, with a machine-applicable edit that passes `r`),
+`nested-if-ladder`, `nested-let`, `single-begin`, `return-path-chain`,
+`unit-if-guard`, `nested-str-cat`, `cascading-and-or`,
+`redundant-import-alias`, `copy-on-update-struct`,
+`prefer-dynamic-array-literal`, and `single-element-array-cell`. Enabled rules
+are suppressible with `;; lint-allow: <rule-id>` or a project
 `(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
-recorded findings by a portable identity; the repository's own gate keeps its
-remaining debt in per-source shards under `scripts/typelisp-source-lint-baseline.d/`.
+recorded findings by a portable identity.
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,
