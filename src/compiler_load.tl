@@ -4536,6 +4536,15 @@
   (compiler-load-session-state-program-cache-ensure! state)
   (compiler-load-session-state-program-cache-lookup-from state key))
 
+(define (compiler-load-session-state-program-cache-lookup-with-pools
+  [state : (& CompilerLoadSessionState)]
+  [key : (& CompilerLoadProgramCacheKey)]
+  [pools : ast.AstNodePoolContext]) : CompilerLoadProgramCacheLookup
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle (ast.ast-node-pool-context-payload-arena pools)))
+    (compiler-load-session-state-program-cache-lookup state key)))
+
 (define (compiler-load-program-cache-lookup
   [key : (& key CompilerLoadProgramCacheKey)]) : CompilerLoadProgramCacheLookup
   (compiler-load-session-state-program-cache-lookup
@@ -17087,7 +17096,10 @@
           CompilerLoadProgramFile
           source-path-id
           cfgs)]
-      (match (compiler-load-session-state-program-cache-lookup load-state key)
+      (match (compiler-load-session-state-program-cache-lookup-with-pools
+        load-state
+        key
+        pools)
         [(CompilerLoadProgramCacheHit program)
           (compiler-load-session-state-program-cache-note-hit! load-state)
           (Ok program)]
@@ -17237,7 +17249,10 @@
           CompilerLoadProgramEmbedded
           source-path-id
           cfgs)]
-      (match (compiler-load-session-state-program-cache-lookup load-state key)
+      (match (compiler-load-session-state-program-cache-lookup-with-pools
+        load-state
+        key
+        pools)
         [(CompilerLoadProgramCacheHit program)
           (compiler-load-session-state-program-cache-note-hit! load-state)
           (Ok program)]
