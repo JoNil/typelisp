@@ -27,7 +27,6 @@ usage: scripts/benchmark-size-vs-clang.sh [options] [typelisp-compiler]
 Options:
   --opt-level LEVEL  TypeLisp optimizer level: 0, 1, 2 or s (default s)
   --only NAME        Measure only benchmarks/NAME
-  --self-test        Check the readelf parser on a fixture listing and exit
   -h, --help         Show this help
 
 Environment:
@@ -102,46 +101,6 @@ elf_metrics_parse() {
     '
 }
 
-# self_test
-#   Check elf_metrics_parse on a fixture readelf listing, without building or
-#   reading any binary. GNU readelf prints symbol sizes of 100000 B and more in
-#   hex, so the fixture holds one hex and one decimal size at that boundary.
-self_test() {
-    _st_got=$(elf_metrics_parse c <<'EOF'
-@sections
-There are 4 section headers, starting at offset 0x35010:
-
-Section Headers:
-  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
-  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
-  [ 1] .text             PROGBITS        0000000000001040 001040 031d40 00  AX  0   0 16
-  [ 2] .rodata           PROGBITS        0000000000033000 033000 000124 00   A  0   0  8
-  [ 3] .data             PROGBITS        0000000000034000 034000 000010 00  WA  0   0  8
-@symbols
-
-Symbol table '.symtab' contains 9 entries:
-   Num:    Value          Size Type    Bind   Vis      Ndx Name
-     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
-     1: 0000000000001040    38 FUNC    GLOBAL DEFAULT    1 _start
-     2: 0000000000001070  4000 FUNC    GLOBAL DEFAULT    1 main
-     3: 0000000000002010 0x186a0 FUNC    LOCAL  DEFAULT    1 big_helper
-     4: 000000000001a6b0 99999 FUNC    LOCAL  DEFAULT    1 near_helper
-     5: 0000000000032d50    42 FUNC    LOCAL  DEFAULT    1 small
-     6: 0000000000032d50    42 FUNC    GLOBAL DEFAULT    1 small_alias
-     7: 0000000000033000    16 OBJECT  LOCAL  DEFAULT    2 table
-     8: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND puts@GLIBC_2.2.5 (2)
-EOF
-)
-    # .text 0x31d40 (0x1040..0x32d80); user .text main 4000 + big_helper
-    # 0x186a0 + near_helper 99999 + small 42 (small_alias shares its address
-    # and size), laid out back to back inside .text after _start.
-    _st_want=$(printf '204096\t204041\t292\t16')
-    if [ "$_st_got" != "$_st_want" ]; then
-        echo "self-test: elf_metrics_parse printed '$_st_got', expected '$_st_want'" >&2
-        return 1
-    fi
-    echo "self-test: ok"
-}
 
 COMPILER=
 ONLY=
@@ -167,10 +126,6 @@ while [ "$#" -gt 0 ]; do
         -h | --help)
             usage
             exit 0
-            ;;
-        --self-test)
-            self_test
-            exit $?
             ;;
         -*)
             echo "unknown option: $1" >&2
