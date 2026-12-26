@@ -1,7 +1,6 @@
 ;; compiler_ir_types.tl - Self-hosted compiler IR model.
 ;;
 ;; Shared IR and its supporting closure stay independent of consuming layers.
-;; See docs/compiler-core-ir-dependencies.md and its required dependency guard.
 (import stdlib.iterator)
 (import stdlib.clone)
 (import stdlib.string)

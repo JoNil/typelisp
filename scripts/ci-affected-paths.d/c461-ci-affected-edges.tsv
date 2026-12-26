@@ -1,9 +1,6 @@
 path	required	advisory	reason
 src/*_tests.tl	stage2-inline-typelisp-tests	@compiler	Inline test modules under src/ are executed by verify-inline-tests.sh.
 src/compiler_tli_hydrate.tl	stage2-selfhost-compile-manifest,tlci-mutation-bootstrap-fixpoint	@compiler	TLI interface hydration participates in TLCI mutation bootstrap fixpoint.
-src/compiler_builtin_ids.tl	stage2-core-ir-dependency-boundary	@compiler	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-src/compiler_intern_state.tl	stage2-core-ir-dependency-boundary	@compiler	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-src/compiler_profile_counters.tl	stage2-core-ir-dependency-boundary	@compiler	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
 src/compiler_backend_calls.tl	linux-instruction-count-baseline	@compiler	Backend call lowering directly affects emitted instruction counts.
 src/compiler_backend_div_magic.tl	linux-instruction-count-baseline	@compiler	Division magic lowering directly affects emitted instruction counts.
 src/compiler_backend_program_facts.tl	linux-instruction-count-baseline	@compiler	Backend program facts steer lowering and register allocation instruction counts.

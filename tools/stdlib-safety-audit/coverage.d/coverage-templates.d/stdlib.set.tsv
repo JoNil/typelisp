@@ -1,4 +1,0 @@
-group	linux-templates	80147dea89aa11b37a62cb262297a16f06c3bf127405332ac1a77e2de7ae8ef2	745bdb4d5b8ea1c9c6683b1ad14c66f4f28a286465166c5c42d42cf439d5090d
-group	windows-templates	80147dea89aa11b37a62cb262297a16f06c3bf127405332ac1a77e2de7ae8ef2	745bdb4d5b8ea1c9c6683b1ad14c66f4f28a286465166c5c42d42cf439d5090d
-specialization	linux	stdlib.set/set	stdlib.set:stdlib.set/set(type_i64)
-specialization	windows	stdlib.set/set	stdlib.set:stdlib.set/set(type_i64)

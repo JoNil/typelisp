@@ -3,11 +3,11 @@ src/tests/compiler_lower_smoke.tl	stage2-compile-profile-verifier,stage2-opt1-op
 src/compiler_ctfe.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen,stage2-inline-typelisp-tests	@compiler	Direct tracked input named by its owning verifier or compile manifest. Inline LSP and macro producer tests have failed on edits here.
 src/compiler_float.tl	stage2-selfhost-compile-manifest,stage2-optimize-regalloc-must-use	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_global_effects.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_abort.tl	stage2-ownership-model,stage2-core-ir-dependency-boundary	@compiler	Direct tracked input named by its owning verifier, and core-IR dependency boundary support module.
-src/compiler_owned_view.tl	stage2-ownership-model,stage2-core-ir-dependency-boundary	@compiler	Direct tracked input named by its owning verifier, and core-IR dependency boundary support module.
+src/compiler_abort.tl	stage2-ownership-model	@compiler	Direct tracked input named by its owning verifier.
+src/compiler_owned_view.tl	stage2-ownership-model	@compiler	Direct tracked input named by its owning verifier.
 src/compiler_ir_return_storage_tests.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_ir_return_storage.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_ir_types.tl	stage2-selfhost-compile-manifest,stage2-core-ir-dependency-boundary,stage2-optimize-regalloc-must-use	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_ir_types.tl	stage2-selfhost-compile-manifest,stage2-optimize-regalloc-must-use	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_liveness.tl	stage2-selfhost-compile-manifest,stage2-native-integration-corpus,linux-instruction-count-baseline	@compiler	Direct tracked input named by its owning verifier or compile manifest. The liveness and codegen smoke suites use its entry points, and liveness changes affect instruction counts.
 src/compiler_lower.tl	stage2-selfhost-compile-manifest,ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora,linux-instruction-count-baseline	@compiler	Direct tracked input named by its owning verifier or compile manifest. The public-tool runner invokes a structural guard that directly reads this source, and lowering changes affect instruction counts.
 src/tests/compiler_abort_sites.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
