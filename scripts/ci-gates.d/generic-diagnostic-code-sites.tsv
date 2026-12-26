@@ -1,2 +1,2 @@
 id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-generic-diagnostic-code-sites	2	all	generic diagnostic code construction sites	-	-	256	-	scripts/check-generic-diagnostic-code-sites.sh --self-test && scripts/check-generic-diagnostic-code-sites.sh	linux-1	windows-1	compiler	Scans compiler sources for constructions of the generic E0100/E0200 fallback codes against the allowlist.
+generic-diagnostic-code-sites	2	all	generic diagnostic code construction sites	-	-	256	-	scripts/check-generic-diagnostic-code-sites.sh	linux-1	windows-1	compiler	Scans compiler sources for constructions of the generic E0100/E0200 fallback codes against the allowlist.

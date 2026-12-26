@@ -51916,3 +51916,31 @@ entry:
             (+ (array-ref pos 4) 1)
             (array-ref pos 0)
             "hot loop callee is emitted immediately before caller"))])))
+
+;; A non-imm32 immediate and out-of-imm32 GEP displacement refuse with No
+;; instead of silently truncating.
+(test
+  compiler-backend-optional-probe-refusal-no-change
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [immediate : be_state.CompilerBackendMaybeImmediate
+      (be_operand.compiler-backend-immediate-i64 state 5000000000)]
+    [displacement : be_state.CompilerBackendMaybeAsm
+      (be_scalar.compiler-backend-gep-immediate-base-asm "%rax" 5000000000)]
+    [imm-refused? : bool
+      (match immediate
+        [(No) true]
+        [(Some _) false])]
+    [disp-refused? : bool
+      (match displacement
+        [(No) true]
+        [(Some _) false])]
+    (backend.compiler-backend-state-release-final-arenas! state)
+    (test.assert-true
+      imm-refused?
+      "compiler-backend-immediate-i64 must return No for out-of-imm32 value")
+    (test.assert-true
+      disp-refused?
+      "compiler-backend-gep-immediate-base-asm must return No for out-of-imm32 displacement")))

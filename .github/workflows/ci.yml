@@ -277,17 +277,6 @@ jobs:
           fi
           pwsh -NoProfile -File scripts/measure-git-checkout.ps1 -Compiler "$compiler"
 
-      # scripts/ci-gates.d/ci-compiler-artifact-envelope-self-tests.tsv.
-      - name: Upload compiler envelope fixture evidence
-        if: always() && contains(format(',{0},', steps.plan.outputs.gates), ',ci-compiler-artifact-envelope-self-tests,')
-        uses: actions/upload-artifact@v4
-        with:
-          name: compiler-stage-envelope-fixtures-r${{ github.run_id }}-a${{ github.run_attempt }}
-          path: |
-            target/ci-compiler-artifact-fixtures.memory
-            target/ci-compiler-artifact-fixtures.json
-          if-no-files-found: warn
-
       # The lane receipt: this lane's plan, every gate's result and timing rows
       # and its compilers' hashes, sealed with its stage envelope.
       - name: Seal completed compiler stage envelope
@@ -352,14 +341,6 @@ jobs:
         with:
           name: tlci-native-route-stress-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
           path: target/tlci-native-route-stress/**
-          if-no-files-found: ignore
-
-      - name: Upload Windows memory limit verifier evidence
-        if: always() && runner.os == 'Windows' && contains(format(',{0},', steps.plan.outputs.gates), ',windows-job-object-memory-limit-helper-self-tests,')
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-memory-limit-verify-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
-          path: target/windows-memory-limit-verify/**
           if-no-files-found: ignore
 
       - name: Collect application workflow corpus evidence

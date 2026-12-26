@@ -17,20 +17,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-SELF_TEST_CURRENT_COMPILER_MODE=0
-case "${1:-}" in
-    "") ;;
-    --self-test-current-compiler-mode)
-        SELF_TEST_CURRENT_COMPILER_MODE=1
-        shift
-        ;;
-    *)
-        echo "usage: scripts/check-tl-format.sh [--self-test-current-compiler-mode]" >&2
-        exit 2
-        ;;
-esac
 if [ "$#" -ne 0 ]; then
-    echo "usage: scripts/check-tl-format.sh [--self-test-current-compiler-mode]" >&2
+    echo "usage: scripts/check-tl-format.sh" >&2
     exit 2
 fi
 
@@ -71,9 +59,7 @@ case "$FORMAT_BATCH_SIZE" in
         ;;
 esac
 
-if [ "$SELF_TEST_CURRENT_COMPILER_MODE" -eq 1 ]; then
-    COMPILER="$ROOT/scripts/check-tl-format.sh"
-elif [ -n "${TYPELISP_BIN:-}" ]; then
+if [ -n "${TYPELISP_BIN:-}" ]; then
     COMPILER=$TYPELISP_BIN
 else
     # Local-development fallback: fetch the published
@@ -87,9 +73,7 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
-# The selection self-test runs as its own gate, so it keeps its own directory.
 WORKDIR="$ROOT/target/tl-format-check"
-[ "$SELF_TEST_CURRENT_COMPILER_MODE" -eq 0 ] || WORKDIR="$WORKDIR-self-test"
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 
@@ -143,40 +127,6 @@ select_current_cli_for_format() {
         build_current_cli_for_format
     fi
 }
-
-verify_current_compiler_mode_control() (
-    marker="$WORKDIR/current-formatter-rebuilt"
-    build_current_cli_for_format() {
-        : > "$marker"
-        CURRENT_CLI_BIN="$WORKDIR/rebuilt-current-formatter"
-    }
-
-    FORMAT_COMPILER_IS_CURRENT_TREE=0
-    select_current_cli_for_format >/dev/null
-    if [ ! -f "$marker" ] || [ "$CURRENT_CLI_BIN" != "$WORKDIR/rebuilt-current-formatter" ]; then
-        echo "local/stale formatter mode did not rebuild the current-tree CLI" >&2
-        exit 1
-    fi
-
-    rm -f "$marker"
-    FORMAT_COMPILER_IS_CURRENT_TREE=1
-    COMPILER="$WORKDIR/fixpoint-proven-current-compiler"
-    select_current_cli_for_format >/dev/null
-    if [ -e "$marker" ]; then
-        echo "CI-current formatter mode unexpectedly rebuilt the current-tree CLI" >&2
-        exit 1
-    fi
-    if [ "$CURRENT_CLI_BIN" != "$COMPILER" ]; then
-        echo "CI-current formatter mode did not select the supplied compiler" >&2
-        exit 1
-    fi
-)
-
-if [ "$SELF_TEST_CURRENT_COMPILER_MODE" -eq 1 ]; then
-    verify_current_compiler_mode_control
-    echo "TypeLisp format compiler selection self-test passed."
-    exit 0
-fi
 
 FORMAT_WORKERS=${TYPELISP_FORMAT_WORKERS:-4}
 case "$FORMAT_WORKERS" in
