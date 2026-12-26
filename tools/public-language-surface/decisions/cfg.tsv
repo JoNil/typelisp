@@ -1,8 +1,0 @@
-id	surface:cfg
-rationale	No syntax is added. The existing conditional-compilation form joins the operators and expression forms whose names no callable may take, because the parser selects its branch before name resolution and a callable named cfg silently lost its calls (#11718). Only the parser can reject the name where it is declared; an ordinary function, typed Lisp macro, or comptime generation runs after the call has already been claimed.
-diagnostic	tests/safety/reserved_form_name_cfg_reject.tl
-parser	src/compiler_parse_core_tests.tl
-typechecker	tests/safety/reserved_form_name_cfg_let_reject.tl
-formatter	tests/cli/public-fmt-doc.cases
-docs	SPEC.md
-lsp	tests/public-tools/lsp/cfg-target.in.json

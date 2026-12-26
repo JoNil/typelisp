@@ -8,8 +8,8 @@ tests/integration/for_macro.tl	stage2-compile-profile-verifier,stage2-prelude-ma
 tests/integration/generated_import_alias_scopes.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/generated_option_result_families.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
 tests/integration/lambda_capture_struct_enum.tl	stage2-backend-target-assembly-parity	@corpus	Direct fixture input in check-backend-target-asm-parity.sh, check-codegen-target-parity.sh.
-tests/integration/source_selected_generated_dep.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
-tests/integration/source_selected_generated_export.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
-tests/integration/source_selected_generated_macro_dep.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
-tests/integration/source_selected_generated_shadow.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
-tests/integration/source_selected_generated_user.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_dep.tl	stage2-cli-build-run-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_export.tl	stage2-cli-build-run-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_macro_dep.tl	stage2-cli-build-run-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_shadow.tl	stage2-cli-build-run-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_user.tl	stage2-cli-build-run-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
