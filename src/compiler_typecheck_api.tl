@@ -248,6 +248,57 @@
                 [(Err diag) (Err diag)])))]
         [(Err diag) (Err diag)]))))
 
+(define (typecheck-compiler-expand-for-discovery [request : TypecheckRequest])
+  (:cold) : tc_core.ResultMacroExpand
+  (let
+    [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_select : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! request.pools))]
+    [job : tc_core.TcJobState request.job-state]
+    [prev-defer : bool (tc_core.tc-job-state-defer-interface-projection? job)]
+    [_parser-owner : unit
+      (tc_core.tc-job-state-set-parser-control!
+        job
+        (parser.compiler-parse-control-from-cfg request.cfgs))]
+    [_defer-on : unit
+      (tc_core.tc-job-state-set-defer-interface-projection! job true)]
+    [result : tc_core.ResultMacroExpand
+      (match request
+        [(TypecheckRequest
+            load-state
+            _prefix-cache
+            job-state
+            program
+            paths
+            stdlib-roots
+            source-root
+            cfgs
+            _cache-scope
+            pools
+            intern-state
+            _semantic-observer
+            _retain-global-call-effects)
+          (let
+            [intern-state : ci.InternCompatState intern-state]
+            (typecheck-compiler-generate-and-expand!
+              (&mut load-state)
+              job-state
+              (& program)
+              (& paths)
+              (& stdlib-roots)
+              (& source-root)
+              cfgs
+              pools
+              (&mut intern-state)
+              typecheck-post-expand-keep))])]
+    (tc_core.tc-job-state-set-defer-interface-projection! job prev-defer)
+    (tc_core.tc-module-decl-index-release!
+      (tc_core.tc-job-state-macro-state job))
+    (unsafe
+      (ast.ast-pool-selection-restore! saved-selection))
+    result))
+
 (define (typecheck-compiler-doc-expand-program-with-paths-and-load-state-and-job-state-and-pools-and-intern-state
   [load-state : load.CompilerLoadSessionState]
   [job-state : tc_core.TcJobState]

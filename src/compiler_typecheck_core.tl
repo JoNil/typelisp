@@ -790,6 +790,9 @@
   ;; Nonzero when `--verify-ir` is active: normalizer-produced ownership bodies
   ;; run full structural `ownership-validate` instead of the O(1) header guard.
   (verify-ir i64)
+  ;; Nonzero while expanding macros for test discovery before harness assembly;
+  ;; defers `.tli` interface projection until the harness check/lower pass.
+  (defer-interface-projection i64)
   (builtin-name-filter-address i64))
 
 (defstruct TcJobState
@@ -1099,6 +1102,7 @@
           -1
           -1
           0
+          0
           0))
       (TcJobState
         (cast
@@ -1269,6 +1273,19 @@
   (tc-job-state-set-field!
     state
     verify-ir
+    (if value
+      1
+      0)))
+
+(define (tc-job-state-defer-interface-projection? [state : TcJobState]) : bool
+  (!= (tc-job-state-field state defer-interface-projection i64) 0))
+
+(define (tc-job-state-set-defer-interface-projection!
+  [state : TcJobState]
+  [value : bool]) : unit
+  (tc-job-state-set-field!
+    state
+    defer-interface-projection
     (if value
       1
       0)))
@@ -118963,7 +118980,11 @@
   (output? bool)
   ;; A Decls or Module output: a definition-site binding of a bare name wins
   ;; only when the definition module binds it bare.
-  (generated? bool))
+  (generated? bool)
+  ;; True while walking top-level declaration positions in Decls/Module output
+  ;; (root, `begin`, `module`, `cfg`, `unsafe`), so `(test name ...)` keeps its
+  ;; declaration name unrenamed without affecting expression calls `(test x)`.
+  (decl-position? bool))
 
 (defmacro (macro-hygiene-expr-push [env : Expr] [node : Expr]) : Expr
   `(ast.ast-node-pool-context-expr-push (__tl-project-field ,env pools) ,node))
@@ -124256,7 +124277,7 @@
           origin-path-id
           macro-name-id
           span))]
-    [(Test name expr-id metadata test-span)
+    [(Test name expr-id metadata _test-span)
       (Test
         name
         (macro-expansion-wrap-expr-id
@@ -124266,7 +124287,7 @@
           macro-name-id
           span)
         (ast.clone-ast-test-metadata metadata)
-        test-span)]
+        span)]
     [(Unsafe inner)
       (Unsafe
         (box
@@ -127473,35 +127494,6 @@
     (token.SourceSpan 1 1 1 1)
     origin))
 
-(define (macro-decl-test-form? [form : reader.SpannedSexpr]) : bool
-  (match (reader.spanned-sexpr-view form)
-    [(List (slice) _) false]
-    [(List (slice (Sym head _) & _) _)
-      (let
-        [raw : i64 (ci.intern-syntax-id-value head)]
-        [tag : i64 (parser.compiler-parse-default-dispatch-tag-id raw)]
-        (cond
-          [(= tag (parser.compiler-parse-tag-decl-test)) true]
-          [(or
-              (= tag (parser.compiler-parse-tag-expr-begin))
-              (= tag (parser.compiler-parse-tag-expr-unsafe))
-              (= tag (parser.compiler-parse-tag-decl-module))
-              (= raw (cbi.compiler-builtin-ctfe "cfg")))
-            (macro-decl-test-form?
-              (reader.spanned-sexpr-drop
-                form
-                (if (= tag (parser.compiler-parse-tag-decl-module))
-                  2
-                  (if (= raw (cbi.compiler-builtin-ctfe "cfg"))
-                    2
-                    1))))]
-          [else false]))]
-    [(List (slice first & _) _)
-      (or
-        (macro-decl-test-form? first)
-        (macro-decl-test-form? (reader.spanned-sexpr-drop form 1)))]
-    [_ false]))
-
 (define (macro-parse-decls-from-one-expr-id
   [owner : (& owner MacroSexprOwner)]
   [dispatch : sym_i64_env.SymI64Env]
@@ -127511,15 +127503,6 @@
     [mark : i64 (reader.sp-node-pool-len)]
     (match (macro-expr-id-to-spanned-sexpr owner expr-id origin)
       [(Ok form)
-        (when
-          (macro-decl-test-form? form)
-          (reader.sp-node-pool-truncate! mark)
-          (return
-            (Err
-              (macro-diag-box
-                (MacroOutput)
-                origin
-                "typecheck: macro output cannot declare a test"))))
         (let
           [pools : ast.AstNodePoolContext
             (ast.ast-node-pool-context-capture-active)]
@@ -128872,7 +128855,7 @@
 (define (macro-hygiene-env-empty
   [state : TcMacroState]
   [pools : ast.AstNodePoolContext]) : MacroHygieneEnv
-  (MacroHygieneEnv -1 state pools false false false))
+  (MacroHygieneEnv -1 state pools false false false false))
 
 (define (macro-hygiene-env-head [env : MacroHygieneEnv]) : i64
   env.head)
@@ -129026,7 +129009,8 @@
       env.pools
       env.operand?
       env.output?
-      env.generated?)))
+      env.generated?
+      env.decl-position?)))
 
 (define (macro-hygiene-env-lookup [env : MacroHygieneEnv] [name-id : i64]) : MacroMaybeHygieneName
   (let
@@ -131954,13 +131938,21 @@
         (unsafe
           (deref data).macro-walk-child-ids.len)]
       [changed? : bool false]
+      [child-env : MacroHygieneEnv
+        (let
+          [next : MacroHygieneEnv env]
+          (match (& expr)
+            [(or (Begin _) (Unsafe _)) next]
+            [_
+              (set! next.decl-position? false)
+              next]))]
       [i : i64 start]
       (while (< i end)
         (let
           [child : i64
             (ast.ast-expr-list-get (& (macro-walk-child-ids data)) i -1)]
           [next : i64
-            (macro-hygiene-expr expr-bases child env macro-name depth)]
+            (macro-hygiene-expr expr-bases child child-env macro-name depth)]
           (when
             (!= next child)
             (ast.ast-expr-list-set! (&mut (macro-walk-child-ids data)) i next)
@@ -132083,42 +132075,110 @@
               renamed-head
               (match plain-func
                 [(Var name-id)
-                  (if (=
-                    (tc-hygiene-template-source-id-or
-                      (macro-hygiene-env-structural-session env)
-                      name-id
-                      name-id)
-                    cbi.compiler-builtin-id-fix-module)
-                    (let
-                      [exprs : ast.AstExprList args]
-                      [out : ast.AstExprList
-                        (ast.ast-expr-list-with-capacity exprs.len)]
-                      (for [index (iterator.range 0 exprs.len)]
-                        (ast.ast-expr-list-push
-                          (&mut out)
-                          (if (= index 0)
-                            (ast.ast-expr-list-get (& exprs) index 0)
-                            (macro-hygiene-expr
-                              expr-bases
-                              (ast.ast-expr-list-get (& exprs) index 0)
-                              env
-                              macro-name
-                              depth))))
-                      out)
-                    (macro-hygiene-call-args
-                      expr-bases
-                      renamed-head
-                      args
-                      call-env
-                      macro-name
-                      depth))]
+                  (let
+                    [source-head-id : i64
+                      (tc-hygiene-template-source-id-or
+                        (macro-hygiene-env-structural-session env)
+                        name-id
+                        name-id)]
+                    [head-tag : i64
+                      (parser.compiler-parse-default-dispatch-tag-id
+                        source-head-id)]
+                    (cond
+                      [(= source-head-id cbi.compiler-builtin-id-fix-module)
+                        (let
+                          [exprs : ast.AstExprList args]
+                          [out : ast.AstExprList
+                            (ast.ast-expr-list-with-capacity exprs.len)]
+                          (for [index (iterator.range 0 exprs.len)]
+                            (ast.ast-expr-list-push
+                              (&mut out)
+                              (if (= index 0)
+                                (ast.ast-expr-list-get (& exprs) index 0)
+                                (macro-hygiene-expr
+                                  expr-bases
+                                  (ast.ast-expr-list-get (& exprs) index 0)
+                                  env
+                                  macro-name
+                                  depth))))
+                          out)]
+                      [(and
+                          env.decl-position?
+                          (= head-tag (parser.compiler-parse-tag-decl-test)))
+                        (let
+                          [exprs : ast.AstExprList args]
+                          [body-env : MacroHygieneEnv call-env]
+                          [out : ast.AstExprList
+                            (ast.ast-expr-list-with-capacity exprs.len)]
+                          (set! body-env.decl-position? false)
+                          (for [index (iterator.range 0 exprs.len)]
+                            (ast.ast-expr-list-push
+                              (&mut out)
+                              (if (= index 0)
+                                (ast.ast-expr-list-get (& exprs) index 0)
+                                (macro-hygiene-expr
+                                  expr-bases
+                                  (ast.ast-expr-list-get (& exprs) index 0)
+                                  body-env
+                                  macro-name
+                                  depth))))
+                          out)]
+                      [(and
+                          env.decl-position?
+                          (= source-head-id (cbi.compiler-builtin-ctfe "begin")))
+                        (macro-hygiene-call-args
+                          expr-bases
+                          renamed-head
+                          args
+                          call-env
+                          macro-name
+                          depth)]
+                      [(and
+                          env.decl-position?
+                          (=
+                            (cis.intern-expression-name-fallback-id
+                              (macro-hygiene-env-structural-session env)
+                              source-head-id)
+                            (cbi.compiler-builtin-ctfe "cfg")))
+                        (let
+                          [exprs : ast.AstExprList args]
+                          [pred-env : MacroHygieneEnv call-env]
+                          [out : ast.AstExprList
+                            (ast.ast-expr-list-with-capacity exprs.len)]
+                          (set! pred-env.decl-position? false)
+                          (for [index (iterator.range 0 exprs.len)]
+                            (ast.ast-expr-list-push
+                              (&mut out)
+                              (macro-hygiene-expr
+                                expr-bases
+                                (ast.ast-expr-list-get (& exprs) index 0)
+                                (if (= index 0)
+                                  pred-env
+                                  call-env)
+                                macro-name
+                                depth)))
+                          out)]
+                      [else
+                        (let
+                          [arg-env : MacroHygieneEnv call-env]
+                          (set! arg-env.decl-position? false)
+                          (macro-hygiene-call-args
+                            expr-bases
+                            renamed-head
+                            args
+                            arg-env
+                            macro-name
+                            depth))]))]
                 [_
-                  (macro-hygiene-expr-list
-                    expr-bases
-                    args
-                    call-env
-                    macro-name
-                    depth)])))]
+                  (let
+                    [arg-env : MacroHygieneEnv call-env]
+                    (set! arg-env.decl-position? false)
+                    (macro-hygiene-expr-list
+                      expr-bases
+                      args
+                      arg-env
+                      macro-name
+                      depth))])))]
         [(or (FixedMakeArray ty-id len-box) (MakeArray ty-id len-box)
              (MakeArrayUninit ty-id len-box))
           (let
@@ -145413,6 +145473,10 @@
                                                 (set! root-env.output? output?)]
                                               [_generated : unit
                                                 (set! root-env.generated? true)]
+                                              [_decl-position : unit
+                                                (set!
+                                                  root-env.decl-position?
+                                                  true)]
                                               [param-env : MacroHygieneEnv
                                                 (macro-hygiene-output-macro-param-env
                                                   (& params)
@@ -150953,7 +151017,9 @@
   [result : ResultMacroExpand]) : ResultMacroExpand
   (let
     [addr : i64 (tc-job-state-tli-facts-ptr job)]
-    (when (= addr 0) (return result))
+    (when
+      (or (= addr 0) (tc-job-state-defer-interface-projection? job))
+      (return result))
     (let
       [facts : tli_hydrate.TliHydratedFacts
         (unsafe

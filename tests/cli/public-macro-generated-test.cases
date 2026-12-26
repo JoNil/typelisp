@@ -1,54 +1,59 @@
-# A `: Decls` macro whose output splices a `test` form is rejected at the macro
-# call site in every mode (#11889): package test discovery is textual and can
-# never see generated tests. Quoted test-shaped data that is not spliced as a
-# declaration remains legal.
+# `: Decls` and `: Module` macros may emit `test` declarations (including
+# multiple tests via `begin`, parameterized generators, and `cfg` guards).
+# `typelisp test` discovers, lists, filters, checks, and executes them
+# post-expansion, while invalid wrappers such as `(unsafe (test ...))` stay
+# rejected with E0103 and production builds drop test items cleanly.
 do none
 target -
 opt -
 
-case decls-macro-generated-test-rejected
+case decls-macro-generated-test-checked
 file direct.tl
 (defmacro (m) : Decls (quote
   (test hidden (missing) unit)))
 (m)
 (define (main) : i64 0)
 end-file
+run test --list "{{dir}}/direct.tl"
+exit 0
+stdout contains hidden
+stdout contains direct.tl:3 [run]
+stdout contains TypeLisp tests listed: 1 test(s)
 run check "{{dir}}/direct.tl"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0201]
+stderr contains missing
 stderr contains direct.tl:3:1
-stderr contains | (m)
 run test --check "{{dir}}/direct.tl"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0201]
+stderr contains missing
 stderr contains direct.tl:3:1
-stderr contains | (m)
 run build "{{dir}}/direct.tl" -o "{{dir}}/direct{{exe}}"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0201]
+stderr contains missing
 stderr contains direct.tl:3:1
-stderr contains | (m)
 
-case generated-test-wrappers-rejected
+case generated-test-wrappers
 file cfg.tl
 (import stdlib.comptime)
 (defmacro (m) : Decls
   (let
-    [cfg-head : Expr (expr-var "cfg")]
+    [cfg-head : Expr (comptime.expr-var "cfg")]
     `(,cfg-head test (test hidden unit))))
 (m)
 (define (main) : i64 0)
 end-file
 file module.tl
 (import stdlib.comptime)
+(import stdlib.test)
 (defmacro (mod) : Module
   (let
-    [module-head : Expr (expr-var "module")]
+    [module-head : Expr (comptime.expr-var "module")]
     `(,module-head gen.mod
-      (test hidden unit))))
+      (define (secret) : i64 7)
+      (test hidden (test.assert-i64-eq (secret) 7 "secret")))))
 (import (mod) as gen)
 (define (main) : i64 0)
 end-file
@@ -56,39 +61,45 @@ file unsafe.tl
 (import stdlib.comptime)
 (defmacro (m) : Decls
   (let
-    [unsafe-head : Expr (expr-var "unsafe")]
+    [unsafe-head : Expr (comptime.expr-var "unsafe")]
     `(,unsafe-head (test hidden unit))))
 (m)
 (define (main) : i64 0)
 end-file
 run check "{{dir}}/cfg.tl"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains cfg.tl:6:1
-stderr contains | (m)
+exit 0
+stdout contains Type checking passed!
+run test --list "{{dir}}/cfg.tl"
+exit 0
+stdout contains hidden
+stdout contains cfg.tl:6 [run]
 run test --check "{{dir}}/cfg.tl"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains cfg.tl:6:1
-stderr contains | (m)
+exit 0
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+run test "{{dir}}/cfg.tl"
+exit 0
+stderr contains ok hidden
+stderr contains TypeLisp tests: 1 passed; 0 failed
 run build "{{dir}}/cfg.tl" -o "{{dir}}/cfg{{exe}}"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains cfg.tl:6:1
-stderr contains | (m)
+exit 0
 run check "{{dir}}/module.tl"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains module.tl:7:9
-stderr contains | (import (mod) as gen)
+exit 0
+stdout contains Type checking passed!
+run test --list "{{dir}}/module.tl"
+exit 0
+stdout contains hidden
+stdout contains module.tl:9 [run]
+run test --check "{{dir}}/module.tl"
+exit 0
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+run test "{{dir}}/module.tl"
+exit 0
+stderr contains ok hidden
+stderr contains TypeLisp tests: 1 passed; 0 failed
 run check "{{dir}}/unsafe.tl"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0103]
+stderr contains parse: unsafe declaration accepts only function define or extern
 stderr contains unsafe.tl:6:1
 stderr contains | (m)
 
@@ -102,3 +113,125 @@ end-file
 run check "{{dir}}/quoted.tl"
 exit 0
 stdout contains Type checking passed!
+
+case decls-macro-begin-and-parameterized-tests
+file suite.tl
+(import stdlib.test)
+
+(define (add [a : i64] [b : i64]) : i64 (+ a b))
+(define (same-name) : i64 42)
+(cfg test (define (test-only-val) : i64 9))
+
+(defmacro (gen-hygienic) : Decls
+  `(test same-name
+    (when true
+      (test.assert-i64-eq (same-name) 42 "hygiene")
+      (test.assert-i64-eq (test-only-val) 9 "cfg-test"))))
+
+(defmacro (gen-pair) : Decls
+  `(begin
+    (test pair-first (test.assert-i64-eq (add 1 2) 3 "1+2"))
+    (test pair-second (:ignore "skipped") (test.assert-true false "ignored"))))
+
+(defmacro (gen-add [name : Expr] [a : i64] [b : i64] [want : i64]) : Decls
+  `(test ,name (test.assert-i64-eq (add ,a ,b) ,want "param")))
+
+(gen-hygienic)
+(gen-pair)
+(gen-add add-ten-twenty 10 20 30)
+(gen-add add-fail-case 2 2 5)
+
+(define (main) : i64 (add 20 22))
+end-file
+step list-prebuilt
+run test --list --stdlib-root "{{root}}/stdlib" "{{dir}}/suite.tl"
+exit 0
+stdout contains same-name
+stdout contains pair-first
+stdout contains pair-second
+stdout contains [ignored: skipped]
+stdout contains add-ten-twenty
+stdout contains add-fail-case
+stdout contains TypeLisp tests listed: 5 test(s)
+step list-no-prebuilt
+run test --list --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" "{{dir}}/suite.tl"
+exit 0
+stdout contains same-name
+stdout contains TypeLisp tests listed: 5 test(s)
+step run-filter-prebuilt
+run test --filter pair --stdlib-root "{{root}}/stdlib" "{{dir}}/suite.tl"
+exit 0
+stderr contains ok pair-first
+stderr contains TypeLisp tests: 1 passed; 0 failed; 1 ignored; 0 slow-skipped; 2 total
+step run-exact-hygiene-prebuilt
+run test --exact same-name --stdlib-root "{{root}}/stdlib" "{{dir}}/suite.tl"
+exit 0
+stderr contains ok same-name
+stderr contains TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+step run-exact-param-no-prebuilt
+run test --exact add-ten-twenty --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" "{{dir}}/suite.tl"
+exit 0
+stderr contains ok add-ten-twenty
+stderr contains TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+step run-failing-detected
+run test --exact add-fail-case --stdlib-root "{{root}}/stdlib" "{{dir}}/suite.tl"
+exit 1
+stderr contains FAILED add-fail-case
+stderr contains error[E0610]
+stderr contains TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total
+step build-production-clean
+run build --stdlib-root "{{root}}/stdlib" "{{dir}}/suite.tl" -o "{{dir}}/suite{{exe}}"
+exit 0
+step run-production-binary
+sh "{{dir}}/suite{{exe}}"; test "$?" -eq 42
+
+case package-imported-macro-generated-tests
+file typelisp.pkg
+(package (name "impgen") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file src/macros.tl
+(import stdlib.test)
+
+(defmacro (make-cases [base : i64]) : Decls
+  `(begin
+    (test gen-alpha (test.assert-i64-eq (+ ,base 1) (+ ,base 1) "alpha"))
+    (test gen-beta (:slow) (test.assert-i64-eq (+ ,base 2) (+ ,base 2) "beta"))
+    (test gen-fail (:should-fail "expected") (test.assert-i64-eq 1 2 "fail"))))
+
+(defmacro (make-suite-mod) : Module
+  `(module gen.suite
+    (define (v) : i64 7)
+    (test mod-suite-ok (test.assert-i64-eq (v) 7 "v"))))
+end-file
+file src/main.tl
+(import src.macros as m)
+(m.make-cases 10)
+(import (m.make-suite-mod) as s)
+(define (main) : i64 0)
+end-file
+step pkg-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains gen-alpha impgen/src/main.tl:2 [run]
+stdout contains gen-beta impgen/src/main.tl:2 [slow-skipped]
+stdout contains gen-fail impgen/src/main.tl:2 [run] [should-fail: expected]
+stdout contains mod-suite-ok impgen/src/main.tl:3 [run]
+stdout contains TypeLisp package tests listed: 4 test(s) in 1 file(s)
+step pkg-run-prebuilt
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok gen-alpha
+stderr contains expected failure gen-fail
+stderr contains ok mod-suite-ok
+stdout contains TypeLisp package tests passed: 4 test(s) in 1 file(s)
+step pkg-run-filter-no-prebuilt
+run test --filter mod --no-prebuilt-stdlib --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok mod-suite-ok
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step pkg-check-and-build
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains Type checking passed!
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0

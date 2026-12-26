@@ -2366,6 +2366,98 @@
         [(Decls kept kept-paths) (Ok (ast.ast-program kept) kept-paths)])]
     [(Err diag) (Err diag)]))
 
+;; True when DECL is a declaration-emitting or module-emitting macro call
+;; whose expansion may introduce top-level `test` declarations.
+(define (tltest-decl-is-decl-macro-call? [decl : (& ast.AstDecl)])
+  (:cold) : bool
+  (match decl
+    [(Import _ (Spec (Macro _) _ _ _ _)) true]
+    [(Import _ (Spec (MacroDecls _) _ _ _ _)) true]
+    [(ModuleBody _ body-box)
+      (for [index
+        (iterator.range 0 (ast.ast-decl-list-len (& (deref body-box))))]
+        (when
+          (tltest-decl-is-decl-macro-call?
+            (ast.ast-decl-list-ref-borrowed (& (deref body-box)) index))
+          (return true)))
+      false]
+    [(Unsafe inner-box) (tltest-decl-is-decl-macro-call? (& (deref inner-box)))]
+    [_ false]))
+
+(define (tltest-decls-have-decl-macro-call-for-source?
+  [source : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : bool
+  (let
+    [normalized : String (compiler_load.compiler-load-normalize-path source)]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (when
+        (and
+          (tltest-decl-is-decl-macro-call?
+            (ast.ast-decl-list-ref-borrowed decls index))
+          (tltest-owned-test-path?
+            (& normalized)
+            (& (ast.ast-decl-path-list-get paths index ""))))
+        (return true)))
+    false))
+
+(define (tltest-decls-have-decl-macro-call-for-targets?
+  [target-map : (& tltest_name_map.Map)]
+  [cwd : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : bool
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (when
+      (and
+        (tltest-decl-is-decl-macro-call?
+          (ast.ast-decl-list-ref-borrowed decls index))
+        (>=
+          (tltest-combined-path-file-index
+            target-map
+            cwd
+            (& (ast.ast-decl-path-list-get paths index "")))
+          0))
+      (return true)))
+  false)
+
+;; Expand macros before inline-test collection when owned declaration/module
+;; macro calls exist, so macro-generated `(test ...)` items are discovered,
+;; listed, filtered, checked, and executed identically to written tests.
+(define (tltest-expand-for-discovery
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [roots : cli_svec.Vec]
+  [source-root : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : tc_core.ResultMacroExpand
+  (compiler_typecheck_api.typecheck-compiler-expand-for-discovery
+    (compiler_typecheck_api.typecheck-request-serial
+      (ast.ast-program decls)
+      paths
+      roots
+      source-root
+      cfgs
+      "")))
+
+(define (tltest-expand-source-for-discovery
+  [source : (& str)]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [roots : (& cli_svec.Vec)]
+  [source-root : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : tc_core.ResultMacroExpand
+  (if (tltest-decls-have-decl-macro-call-for-source? source (& decls) (& paths))
+    (tltest-expand-for-discovery
+      decls
+      paths
+      (cli_svec.clone-vec roots)
+      source-root
+      cfgs)
+    (tc_core.ResultMacroExpand.Ok (ast.ast-program decls) paths)))
+
 ;; Typecheck a harness program, pruned after macro expansion.
 (define (tltest-typecheck-harness
   [program : ast.AstProgram]
@@ -2480,50 +2572,78 @@
   [invocation : (& TestInvocation)]
   [observer : tc_core.TcSemanticObserver])
   (:cold) : ResultTlTestInlineCheck
-  (match (tltest-collect-file source (& decls) (& paths) invocation)
-    [(Collect runtime-decls runtime-paths tests)
-      (let
-        [count : i64 (array-length tests)]
-        (if (= count 0)
-          (ResultTlTestInlineCheck.Ok)
-          (let
-            [cache-scope : String
-              (compiler_load.compiler-load-prelude-cache-key
-                cache-scope-prefix
-                roots
-                cfgs)]
-            ;; SOURCE may be a package-owned path; the loader rooted the
-            ;; physical file at its own directory.
-            [source-root : String
-              (compiler_load.compiler-load-dirname
-                (& diagnostic-source.physical-path))]
-            (match (tltest-typecheck-harness
-              (ast.ast-program
-                (tltest-with-test-decls
-                  (& runtime-decls)
-                  (& tests)
-                  (ast.ast-decl-list-new)))
-              (tltest-with-test-paths
-                (& runtime-paths)
-                (& tests)
-                (ast.ast-decl-path-list-new))
-              (cli_svec.clone-vec roots)
-              (& source-root)
-              cfgs
-              cache-scope
-              observer)
-              [(Ok _) (ResultTlTestInlineCheck.Ok)]
-              [(Err diag)
-                (ResultTlTestInlineCheck.Err
-                  (if (events.machine?)
-                    (begin
-                      (driver.compiler-driver-emit-diagnostics!
-                        (& (__tl-box-place diag)))
-                      "")
-                    (tltest-render-source-diagnostic
-                      source
-                      diagnostic-source
-                      (cdiag.compiler-diagnostic-list-first (deref diag)))))]))))]))
+  (let
+    ;; SOURCE may be a package-owned path; the loader rooted the physical file
+    ;; at its own directory.
+    [source-root : String
+      (compiler_load.compiler-load-dirname (& diagnostic-source.physical-path))]
+    (match (tltest-expand-source-for-discovery
+      source
+      decls
+      paths
+      roots
+      (& source-root)
+      cfgs)
+      [(Err diag)
+        (ResultTlTestInlineCheck.Err
+          (if (events.machine?)
+            (let
+              [diags : (Box cdiag.CompilerDiagnosticList)
+                (cdiag.compiler-diagnostic-list-box-single diag)]
+              (driver.compiler-driver-emit-diagnostics!
+                (& (__tl-box-place diags)))
+              "")
+            (tltest-render-source-diagnostic
+              source
+              diagnostic-source
+              (deref diag))))]
+      [(Ok (Program expanded-box) expanded-paths)
+        (let
+          [expanded-decls : ast.AstDeclList (deref expanded-box)]
+          (match (tltest-collect-file
+            source
+            (& expanded-decls)
+            (& expanded-paths)
+            invocation)
+            [(Collect runtime-decls runtime-paths tests)
+              (let
+                [count : i64 (array-length tests)]
+                (if (= count 0)
+                  (ResultTlTestInlineCheck.Ok)
+                  (let
+                    [cache-scope : String
+                      (compiler_load.compiler-load-prelude-cache-key
+                        cache-scope-prefix
+                        roots
+                        cfgs)]
+                    (match (tltest-typecheck-harness
+                      (ast.ast-program
+                        (tltest-with-test-decls
+                          (& runtime-decls)
+                          (& tests)
+                          (ast.ast-decl-list-new)))
+                      (tltest-with-test-paths
+                        (& runtime-paths)
+                        (& tests)
+                        (ast.ast-decl-path-list-new))
+                      (cli_svec.clone-vec roots)
+                      (& source-root)
+                      cfgs
+                      cache-scope
+                      observer)
+                      [(Ok _) (ResultTlTestInlineCheck.Ok)]
+                      [(Err diag)
+                        (ResultTlTestInlineCheck.Err
+                          (if (events.machine?)
+                            (begin
+                              (driver.compiler-driver-emit-diagnostics!
+                                (& (__tl-box-place diag)))
+                              "")
+                            (tltest-render-source-diagnostic
+                              source
+                              diagnostic-source
+                              (cdiag.compiler-diagnostic-list-first
+                                (deref diag)))))]))))]))])))
 
 (define (tltest-inline-stdlib-source?
   [source : (& source str)]
@@ -6248,7 +6368,7 @@
       [(OkIoString text)
         (let
           [marks : TltestInlineMarks (tltest-text-inline-marks (& text))]
-          (Readable (or marks.direct marks.macro)))]
+          (Readable (or marks.direct (and marks.macro marks.call))))]
       [(ErrIoString _) (Unreadable)])))
 
 (define (tltest-source-inline-marks [source : (& str)]) : TltestInlineMarks
@@ -6260,7 +6380,7 @@
 (define (tltest-source-has-inline-tests? [source : (& str)]) : bool
   (let
     [marks : TltestInlineMarks (tltest-source-inline-marks source)]
-    (or marks.direct marks.macro)))
+    (or marks.direct (and marks.macro marks.call))))
 
 ;; Optional preflight leaves source read diagnostics to the actual load.
 (define (tltest-readable-source-has-inline-tests? [source : (& str)]) : bool
@@ -6410,85 +6530,96 @@
   [paths : ast.AstDeclPathList]
   [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
-  (match (tltest-build-file-harness (& source) (& decls) (& paths) invocation)
-    [(Harness program harness-paths count tests)
-      (when
-        (and (= count 0) (tltest-selection-set? invocation))
-        (return (Ok 0 0)))
-      (when
-        (or (= count 0) invocation.tool.list-only)
-        (let
-          [marks : TltestInlineMarks
-            (tltest-source-inline-marks (& diagnostic-source.physical-path))]
-          ;; Collection does not expand macros, so typecheck before reporting that
-          ;; a file with macro-built test syntax has no tests or only direct ones.
-          (when
-            (or marks.macro marks.helper)
+  (match (tltest-expand-source-for-discovery
+    (& source)
+    decls
+    paths
+    (& roots)
+    (&
+      (compiler_load.compiler-load-dirname (& diagnostic-source.physical-path)))
+    (tltest-cfgs backend-target invocation))
+    [(Err diag)
+      (io.print-error
+        (tltest-render-source-diagnostic
+          (& source)
+          diagnostic-source
+          (deref diag)))
+      (Err 1)]
+    [(Ok (Program expanded-box) expanded-paths)
+      (let
+        [expanded-decls : ast.AstDeclList (deref expanded-box)]
+        (match (tltest-build-file-harness
+          (& source)
+          (& expanded-decls)
+          (& expanded-paths)
+          invocation)
+          [(Harness program harness-paths count tests)
+            (when
+              (and (= count 0) (tltest-selection-set? invocation))
+              (return (Ok 0 0)))
+            (when
+              invocation.tool.list-only
+              (if (> count 0)
+                (return (Ok 1 (tltest-list-tests-from (& tests))))
+                (return (Ok 0 0))))
+            (when
+              (= count 0)
+              (let
+                [marks : TltestInlineMarks
+                  (tltest-source-inline-marks
+                    (& diagnostic-source.physical-path))]
+                (unless marks.direct (return (Ok 0 0)))
+                (io.print-error
+                  (cdiag.compiler-diagnostic-tool-message
+                    (TestHarness)
+                    (str_cat.str-cat
+                      "test: discovered inline test marker but no inline tests in "
+                      source
+                      "\n")))
+                (return (Err 1))))
+            (unless
+              invocation.staging.active
+              (cli_option.cli-tool-write-report
+                (tltest-package-source-line (& source) count)))
+            (when
+              (tltest-report-main-symbol-claims
+                (& source)
+                (& expanded-decls)
+                (& expanded-paths))
+              (return (Err 1)))
             (let
               [status : i64
-                (tltest-check-only
-                  (string.copy (& source))
-                  diagnostic-source
-                  program
-                  harness-paths
-                  count
-                  backend-target
-                  roots
-                  invocation
-                  false)]
-              (unless (= status 0) (return (Err status)))))
-          (when (> count 0) (return (Ok 1 (tltest-list-tests-from (& tests)))))
-          (unless
-            (or marks.macro (and marks.direct (not invocation.tool.list-only)))
-            (return (Ok 0 0)))
-          (io.print-error
-            (cdiag.compiler-diagnostic-tool-message
-              (TestHarness)
-              (str_cat.str-cat
-                "test: discovered inline test marker but no inline tests in "
-                source
-                "\n")))
-          (return (Err 1))))
-      (unless
-        invocation.staging.active
-        (cli_option.cli-tool-write-report
-          (tltest-package-source-line (& source) count)))
-      (when
-        (tltest-report-main-symbol-claims (& source) (& decls) (& paths))
-        (return (Err 1)))
-      (let
-        [status : i64
-          (match test-mode
-            [(Check)
-              (tltest-check-only
-                source
-                diagnostic-source
-                program
-                harness-paths
-                count
-                backend-target
-                roots
-                invocation
-                true)]
-            [(Run)
-              (tltest-run-direct-with-entry
-                (string.copy (& source))
-                source
-                diagnostic-source
-                program
-                harness-paths
-                roots
-                target
-                opt-level
-                backend-mode
-                true
-                (& tests)
-                invocation)])]
-        (if (= status 0)
-          (Ok 1 count)
-          (if (and (= status 1) (not (tltest-check-mode? test-mode)))
-            (Failed 1 count 1)
-            (Err status))))]))
+                (match test-mode
+                  [(Check)
+                    (tltest-check-only
+                      source
+                      diagnostic-source
+                      program
+                      harness-paths
+                      count
+                      backend-target
+                      roots
+                      invocation
+                      true)]
+                  [(Run)
+                    (tltest-run-direct-with-entry
+                      (string.copy (& source))
+                      source
+                      diagnostic-source
+                      program
+                      harness-paths
+                      roots
+                      target
+                      opt-level
+                      backend-mode
+                      true
+                      (& tests)
+                      invocation)])]
+              (if (= status 0)
+                (Ok 1 count)
+                (if (and (= status 1) (not (tltest-check-mode? test-mode)))
+                  (Failed 1 count 1)
+                  (Err status))))]))]))
 
 (define (tltest-package-integration-selected?
   [source : (& source str)]
@@ -6627,13 +6758,7 @@
         (return (Ok 1 1))))
     (let
       [marks : TltestInlineMarks (tltest-source-inline-marks (& source))]
-      ;; A selection never matches a test that only a macro can build.
-      (unless
-        (or
-          marks.direct
-          marks.macro
-          (and marks.helper (not (tltest-selection-set? invocation))))
-        (return (Ok 0 0)))))
+      (unless (or marks.direct marks.call) (return (Ok 0 0)))))
   (let
     [roots : cli_svec.Vec
       (if integration?
@@ -7190,58 +7315,88 @@
   [batch? : bool]
   [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestFileCheck
-  (match (tltest-build-file-harness (& source) (& decls) (& paths) invocation)
-    [(Harness program harness-paths count tests)
-      (when
-        (and batch? (not invocation.staging.active))
-        (cli_option.cli-tool-write-report
-          (tltest-package-source-line (& source) count)))
-      (when
-        invocation.tool.list-only
-        (return (Ok (tltest-list-tests-from (& tests)))))
-      (when
-        (and
-          (or (not checking?) (> count 0))
-          (tltest-report-main-symbol-claims (& source) (& decls) (& paths)))
-        (return (Err 1)))
-      (let
-        [status : i64
-          (if checking?
-            (if (= count 0)
-              (tltest-no-tests-check
-                source
-                decls
-                paths
-                roots
-                backend-target
-                invocation)
-              (tltest-check-only
-                (string.copy (& source))
-                (tltest-diagnostic-source source (& decls) (& paths))
-                program
-                harness-paths
-                count
-                backend-target
-                roots
-                invocation
-                true))
-            (tltest-run-direct-with-entry
-              (string.copy (& source))
-              (string.copy (& source))
-              (TlTestDiagnosticSource source (sym_i64_env.sym-i64-empty))
-              program
-              harness-paths
-              roots
-              target
-              opt-level
-              backend-mode
-              true
-              (& tests)
-              invocation))]
-        (cond
-          [(= status 0) (Ok count)]
-          [(and (not checking?) (> count 0) (= status 1)) (Failed count)]
-          [else (Err status)]))]))
+  (let
+    [diagnostic-source : TlTestDiagnosticSource
+      (tltest-diagnostic-source (string.copy (& source)) (& decls) (& paths))]
+    (match (tltest-expand-source-for-discovery
+      (& source)
+      decls
+      paths
+      (& roots)
+      (& (compiler_load.compiler-load-dirname (& source)))
+      (tltest-cfgs backend-target invocation))
+      [(Err diag)
+        (io.print-error
+          (tltest-render-source-diagnostic
+            (& source)
+            diagnostic-source
+            (deref diag)))
+        (Err 1)]
+      [(Ok (Program expanded-box) expanded-paths)
+        (let
+          [expanded-decls : ast.AstDeclList (deref expanded-box)]
+          (match (tltest-build-file-harness
+            (& source)
+            (& expanded-decls)
+            (& expanded-paths)
+            invocation)
+            [(Harness program harness-paths count tests)
+              (when
+                (and batch? (not invocation.staging.active))
+                (cli_option.cli-tool-write-report
+                  (tltest-package-source-line (& source) count)))
+              (when
+                invocation.tool.list-only
+                (return (Ok (tltest-list-tests-from (& tests)))))
+              (when
+                (and
+                  (or (not checking?) (> count 0))
+                  (tltest-report-main-symbol-claims
+                    (& source)
+                    (& expanded-decls)
+                    (& expanded-paths)))
+                (return (Err 1)))
+              (let
+                [status : i64
+                  (if checking?
+                    (if (= count 0)
+                      (tltest-no-tests-check
+                        source
+                        expanded-decls
+                        expanded-paths
+                        roots
+                        backend-target
+                        invocation)
+                      (tltest-check-only
+                        (string.copy (& source))
+                        diagnostic-source
+                        program
+                        harness-paths
+                        count
+                        backend-target
+                        roots
+                        invocation
+                        true))
+                    (tltest-run-direct-with-entry
+                      (string.copy (& source))
+                      (string.copy (& source))
+                      (TlTestDiagnosticSource
+                        source
+                        (sym_i64_env.sym-i64-empty))
+                      program
+                      harness-paths
+                      roots
+                      target
+                      opt-level
+                      backend-mode
+                      true
+                      (& tests)
+                      invocation))]
+                (cond
+                  [(= status 0) (Ok count)]
+                  [(and (not checking?) (> count 0) (= status 1))
+                    (Failed count)]
+                  [else (Err status)]))]))])))
 
 (define (tltest-run-file-source
   [source : String]
@@ -8232,34 +8387,59 @@
                     "\n"))
                 1]
               [(CombinedLoaded loaded-decls loaded-paths)
-                (match (tltest-collect-targets
-                  ""
+                (match (if (tltest-decls-have-decl-macro-call-for-targets?
                   (& target-map)
                   (& cwd)
-                  true
                   (& loaded-decls)
-                  (& loaded-paths)
-                  invocation)
-                  [(CombinedCollect
-                      runtime-decls
-                      runtime-paths
-                      all-tests
-                      test-file-indices)
-                    (tltest-combined-compile-tests
-                      paths
-                      (& effective-roots)
-                      files
-                      per-file-tests
-                      (& first-source)
-                      cfgs
-                      opt-level
-                      backend-mode
-                      backend-target
-                      invocation
-                      runtime-decls
-                      runtime-paths
-                      all-tests
-                      test-file-indices)])])]
+                  (& loaded-paths))
+                  (tltest-expand-for-discovery
+                    loaded-decls
+                    loaded-paths
+                    (cli_svec.clone-vec (& effective-roots))
+                    (& (compiler_load.compiler-load-dirname (& first-source)))
+                    cfgs)
+                  (tc_core.ResultMacroExpand.Ok
+                    (ast.ast-program loaded-decls)
+                    loaded-paths))
+                  [(Err diag)
+                    (io.print-error
+                      (str_cat.str-cat
+                        "test: --combined diagnostic: "
+                        (driver.compiler-driver-render-source-diagnostic
+                          (deref diag))
+                        "\n"))
+                    2]
+                  [(Ok (Program expanded-box) expanded-paths)
+                    (let
+                      [expanded-decls : ast.AstDeclList (deref expanded-box)]
+                      (match (tltest-collect-targets
+                        ""
+                        (& target-map)
+                        (& cwd)
+                        true
+                        (& expanded-decls)
+                        (& expanded-paths)
+                        invocation)
+                        [(CombinedCollect
+                            runtime-decls
+                            runtime-paths
+                            all-tests
+                            test-file-indices)
+                          (tltest-combined-compile-tests
+                            paths
+                            (& effective-roots)
+                            files
+                            per-file-tests
+                            (& first-source)
+                            cfgs
+                            opt-level
+                            backend-mode
+                            backend-target
+                            invocation
+                            runtime-decls
+                            runtime-paths
+                            all-tests
+                            test-file-indices)]))])])]
           (compiler_load.compiler-load-tli-release!)
           compile-status)])))
 
