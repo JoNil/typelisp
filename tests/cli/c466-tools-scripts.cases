@@ -5,9 +5,17 @@ opt -
 
 # #12629: single-expression (begin place) directly under & or &mut borrows a
 # temporary copy instead of the place, so lint must not advise removing begin.
-# Plain (begin expr) outside &/&mut must still report single-begin.
+# Plain (begin expr) outside &/&mut must still report single-begin when opted in.
 case c466-lint-single-begin-borrow
-file borrow_place.tl
+file pkg/typelisp.pkg
+(package
+  (name "borrow_place")
+  (version "1")
+  (kind "bin")
+  (entry "src/borrow_place.tl")
+  (lint (rule single-begin warn)))
+end-file
+file pkg/src/borrow_place.tl
 (defstruct In (a i64) (b i64) (c i64))
 (define (rd [s : (& In)]) : i64 s.a)
 (define (wr [s : (&mut In)]) : i64 (set! s.a 50) 0)
@@ -25,8 +33,12 @@ file borrow_place.tl
     [non_place : i64 (deref (& (begin (+ 1 2))))]
     (+ (+ z1 z2) (+ (+ z3 z4) (+ z5 (+ plain non_place))))))
 end-file
-step lint
-run lint "{{dir}}/borrow_place.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+step lint-silent-by-default
+run lint "{{dir}}/pkg/src/borrow_place.tl" --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains lint: 0 finding(s)
+step lint-opt-in
+run lint --manifest-path "{{dir}}/pkg/typelisp.pkg" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains borrow_place.tl:14:18: single begin: begin with one expression is redundant
 stdout contains borrow_place.tl:15:32: single begin: begin with one expression is redundant

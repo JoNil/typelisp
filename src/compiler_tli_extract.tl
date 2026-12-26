@@ -5001,8 +5001,7 @@
                              (ir.CompilerIrInstr.TailCallIndirect _ _ _))
                           (set! ok false)]
                         [_ unit])))])))
-          ok))]
-    [_ false]))
+          ok))]))
 
 (define (tli-partition-strings [items : (& strings.Vec)])
   (:cold) : (__tl_dyn-array String)

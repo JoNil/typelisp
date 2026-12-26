@@ -220,7 +220,7 @@
   (test.assert-true
     (and
       (core.relative? "a/b.o")
-      (core.relative? "unicode-\xc3\xa5.o")
+      (core.relative? "unicode-å.o")
       (not (core.relative? ""))
       (not (core.relative? "/a.o"))
       (not (core.relative? "C:/a.o"))

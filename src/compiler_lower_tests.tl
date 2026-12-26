@@ -9718,8 +9718,7 @@
         (match (ir.compiler-ir-block-seq-borrow seq 0)
           [(ir.CompilerIrBlock.Block _ instrs)
             (compiler-lower-c-callee-snapshot-instrs-ok? instrs)])
-        false)]
-    [_ false]))
+        false)]))
 
 (define (compiler-lower-c-callee-snapshot-ok?) : bool
   (match (lower-test-functions

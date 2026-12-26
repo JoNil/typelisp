@@ -3649,7 +3649,7 @@
         (lsp-test-document-event
           "textDocument/didOpen"
           uri
-          "(define (main) : i64\n  (begin 42))"
+          "(define (main) : i64\n  1\n  42)"
           3)
         transport
         job)]
@@ -3657,7 +3657,7 @@
     [index : i64 (lsp.lsp-documents-find-index (& state.documents) (& uri))]
     (unless
       (and
-        (string.contains (& published) "\"code\":\"single-begin\"")
+        (string.contains (& published) "\"code\":\"no-effect\"")
         (string.contains (& published) "\"severity\":2")
         (>= index 0)
         (match (& (array-ref state.documents.slots index).lint)
@@ -3666,7 +3666,7 @@
               (= result.len 1)
               (string.eq
                 (& (array-ref result.items 0).finding.rule-id)
-                "single-begin"))]
+                "no-effect"))]
           [(LspLintCacheInvalid) false]))
       (io.panic "didOpen did not publish and cache its lint result"))
     ;; Replace the cache with a finding the overlay cannot produce: only a
@@ -3675,20 +3675,20 @@
       (&mut state.documents)
       (& uri)
       (lsp-lint-test-cached-result
-        "nested-let"
+        "dead-code"
         (Warn)
         (lsp-lint-test-identity (& state.documents) (& uri))))
     (set!
       state
       (lsp-test-deliver
         state
-        (lsp-lint-test-code-action (& uri) "nested-let")
+        (lsp-lint-test-code-action (& uri) "dead-code")
         transport
         job))
     (unless
       (string.contains
         (& (lsp.lsp-frame-memory-copy-stdout))
-        "Suppress nested-let for this form")
+        "Suppress dead-code for this form")
       (io.panic "code action did not use the cached lint result"))
     (lsp.lsp-documents-set-lint!
       (&mut state.documents)
@@ -4140,7 +4140,7 @@
         (lsp-test-document-event
           "textDocument/didOpen"
           (& uri)
-          "(import stdlib.string as s)\n(define (main) : i64\n  (begin 42))"
+          "(import stdlib.string as s)\n(define (main) : i64\n  1\n  42)"
           1)
         transport
         job)]
@@ -4148,7 +4148,7 @@
       [published : String (lsp.lsp-frame-memory-copy-stdout)]
       (unless
         (and
-          (string.contains (& published) "\"code\":\"single-begin\"")
+          (string.contains (& published) "\"code\":\"no-effect\"")
           (string.contains (& published) "\"code\":\"unused-import\""))
         (io.panic "the parsed control document lost a lint finding")))
     (set!
@@ -4158,7 +4158,7 @@
         (lsp-test-document-event
           "textDocument/didChange"
           (& uri)
-          "(import stdlib.string as s)\n(define)\n(define (main) : i64\n  (begin 42))"
+          "(import stdlib.string as s)\n(define)\n(define (main) : i64\n  1\n  42)"
           2)
         transport
         job))
@@ -4167,7 +4167,7 @@
       (unless
         (and
           (string.contains (& published) "parse: malformed define")
-          (string.contains (& published) "\"code\":\"single-begin\"")
+          (string.contains (& published) "\"code\":\"no-effect\"")
           (not (string.contains (& published) "\"code\":\"unused-import\"")))
         (io.panic "a recovered parse did not keep only its reliable findings")))
     (lsp.lsp-server-state-destroy! state)
@@ -4197,7 +4197,7 @@
         (io.write-file
           "target/lsp_configured_baseline/typelisp.pkg"
           (byte_buf.str-as-bytes
-            "(package (name \"baselined\") (version \"1\") (kind \"bin\") (entry \"main.tl\") (lint (baseline check \"debt.txt\")))")))]
+            "(package (name \"baselined\") (version \"1\") (kind \"bin\") (entry \"main.tl\") (lint (rule single-begin warn) (baseline check \"debt.txt\")))")))]
     [root-uri : String
       (lsp.lsp-resolved-path-to-file-uri
         (lsp.lsp-normalized-absolute-path (& root)))]

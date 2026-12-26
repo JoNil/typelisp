@@ -31479,8 +31479,7 @@
                         (match (ir.compiler-ir-value-seq-borrow (& words) k)
                           [(Var id) (set! (array-ref out (+ (* 2 pdst) k)) id)]
                           [_ unit])))]
-                  [_ unit]))]))]
-      [_ unit])
+                  [_ unit]))]))])
     out))
 
 ;; TRUE for both endpoints of every copy whose two sides currently hold the
@@ -31539,8 +31538,7 @@
                       assignments
                       src
                       dst)]
-                  [_ unit]))]))]
-      [_ unit])
+                  [_ unit]))]))])
     out))
 
 ;; Members per coalesce class, read per var (1 when the map is empty).
