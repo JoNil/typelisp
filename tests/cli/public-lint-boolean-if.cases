@@ -1,6 +1,7 @@
-# Default-on noncanonical-boolean-expression and identical-if-branches lints
-# (gate stage2-public-tool-cli-transcripts-4). Both rules warn by default and
-# are suppressible with a local lint-allow directive or project policy.
+# identical-if-branches warns by default; noncanonical-boolean-expression is
+# opt-in (Allow by default) and fires when enabled by package policy
+# (gate stage2-public-tool-cli-transcripts-4). Both are suppressible with a
+# local lint-allow directive or project policy.
 do none
 target -
 opt -
@@ -18,6 +19,46 @@ file lint_boolean_if.tl
 (define (count-check [count : i64] [name : String]) : bool (and (not (= count 32)) (not (= name "ab c"))))
 end-file
 file lint_boolean_if_allowed.tl
+(define (canonical [a : i64] [b : i64] [c : bool]) : bool
+  ;; lint-allow: noncanonical-boolean-expression
+  (and (not (= a b)) (if c false true)))
+
+(define (same [c : bool] [x : i64]) : i64
+  ;; lint-allow: identical-if-branches
+  (if c
+    (+ x 1)
+    (+ x 1)))
+end-file
+file opt_in/typelisp.pkg
+(package
+  (name "boolif_opt_in")
+  (version "1")
+  (kind "lib")
+  (entry "src/lint_boolean_if.tl")
+  (lint
+    (rule noncanonical-boolean-expression warn)))
+end-file
+file opt_in/src/lint_boolean_if.tl
+(define (canonical [a : i64] [b : i64] [c : bool]) : bool
+  (and (not (= a b)) (if c false true)))
+
+(define (same [c : bool] [x : i64]) : i64
+  (if c
+    (+ x 1)
+    (+ x 1)))
+
+(define (count-check [count : i64] [name : String]) : bool (and (not (= count 32)) (not (= name "ab c"))))
+end-file
+file opt_in_allowed/typelisp.pkg
+(package
+  (name "boolif_opt_in_allowed")
+  (version "1")
+  (kind "lib")
+  (entry "src/lint_boolean_if_allowed.tl")
+  (lint
+    (rule noncanonical-boolean-expression warn)))
+end-file
+file opt_in_allowed/src/lint_boolean_if_allowed.tl
 (define (canonical [a : i64] [b : i64] [c : bool]) : bool
   ;; lint-allow: noncanonical-boolean-expression
   (and (not (= a b)) (if c false true)))
@@ -47,21 +88,27 @@ end-file
 step lint-boolean-if-default
 run lint "{{dir}}/lint_boolean_if.tl" --format flat
 stderr empty
+stdout not-contains noncanonical boolean expression
+stdout contains lint_boolean_if.tl:5:3: identical if branches: both branches are identical; the condition is still evaluated
+stdout contains lint: 1 finding(s)
+step lint-boolean-if-opt-in
+run lint --manifest-path "{{dir}}/opt_in/typelisp.pkg" --format flat
+stderr empty
 stdout contains lint_boolean_if.tl:2:8: noncanonical boolean expression: replace with (!= a b)
 stdout contains lint_boolean_if.tl:2:22: noncanonical boolean expression: replace with (not c)
 stdout contains lint_boolean_if.tl:5:3: identical if branches: both branches are identical; the condition is still evaluated
 stdout contains lint_boolean_if.tl:9:65: noncanonical boolean expression: replace with (!= count 32)
 stdout contains lint_boolean_if.tl:9:84: noncanonical boolean expression: replace with (!= name "ab c")
 stdout contains lint: 5 finding(s)
-step lint-boolean-if-check
-run lint "{{dir}}/lint_boolean_if.tl" --check
+step lint-boolean-if-opt-in-check
+run lint --manifest-path "{{dir}}/opt_in/typelisp.pkg" --check
 exit nonzero
 stderr empty
 stdout contains [noncanonical-boolean-expression]
 stdout contains [identical-if-branches]
 stdout contains lint: 5 finding(s)
 step lint-boolean-if-local-allow
-run lint "{{dir}}/lint_boolean_if_allowed.tl" --check
+run lint --manifest-path "{{dir}}/opt_in_allowed/typelisp.pkg" --check
 stderr empty
 stdout contains lint: 0 finding(s)
 step lint-boolean-if-project-allow

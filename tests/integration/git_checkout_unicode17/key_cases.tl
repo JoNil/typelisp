@@ -120,7 +120,11 @@
     "صلى الله عليه وسلم"
     normal-limits
     "18-scalar expansion")
-  (expect-key "\x00A\x01" "\x00a\x01" normal-limits "embedded NUL and control")
+  (expect-key
+    (& (str_cat.str-cat (scalar-text 0) "A" (scalar-text 1)))
+    (& (str_cat.str-cat (scalar-text 0) "a" (scalar-text 1)))
+    normal-limits
+    "embedded NUL and control")
   (expect-key
     (scalar-text 0x10fffd)
     (scalar-text 0x10fffd)

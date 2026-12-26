@@ -355,10 +355,11 @@
 ;: Compare every requested boundary byte against a separately streamed recurrence.
 (define (output-boundaries) : unit
   (let
-    [ikm (input-from (buf.str-as-bytes "a\0b"))]
+    [ikm-buf (hex "610062")]
+    [ikm (input-from (buf.as-bytes (& ikm-buf)))]
     [prk (prk-from (hkdf.extract (& ikm) (limits)))]
-    [info-text : String "public\0info"]
-    [info (buf.str-as-bytes (& info-text))]
+    [info-buf (hex "7075626c696300696e666f")]
+    [info (buf.as-bytes (& info-buf))]
     [sizes : (Array i64 8) (array 0 1 31 32 33 8128 8159 8160)]
     [j : i64 0]
     (while (< j 8)
@@ -438,9 +439,10 @@
 ;: Each individual caller/HMAC limit, zero-block rules and stale input checks.
 (define (limit-and-liveness) : unit
   (let
-    [ikm (input-from (buf.str-as-bytes "a\0b"))]
+    [ikm-buf (hex "610062")]
+    [ikm (input-from (buf.as-bytes (& ikm-buf)))]
     [salt (input-from (buf.str-as-bytes "salt"))]
-    [ikm-copy (input-from (buf.str-as-bytes "a\0b"))]
+    [ikm-copy (input-from (buf.as-bytes (& ikm-buf)))]
     [salt-copy (input-from (buf.str-as-bytes "salt"))]
     [prk (prk-from (hkdf.extract-secret (& salt) (& ikm) (limits)))]
     [budget (limits)]

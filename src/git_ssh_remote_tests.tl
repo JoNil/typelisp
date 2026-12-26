@@ -21,21 +21,18 @@
   [syntax : (& syntax git_ssh.GitSshRemoteSyntax)]) : i64
   (match syntax
     [(Uri) 1]
-    [(Scp) 2]
-    [_ 0]))
+    [(Scp) 2]))
 
 (define (git-ssh-test-host-kind-code [kind : (& kind git_ssh.GitSshHostKind)]) : i64
   (match kind
     [(Name) 1]
-    [(Ipv6Literal) 2]
-    [_ 0]))
+    [(Ipv6Literal) 2]))
 
 (define (git-ssh-test-path-kind-code [kind : (& kind git_ssh.GitSshPathKind)]) : i64
   (match kind
     [(Absolute) 1]
     [(Relative) 2]
-    [(Tilde) 3]
-    [_ 0]))
+    [(Tilde) 3]))
 
 (define (git-ssh-test-error-code [error : (& error git_ssh.GitSshRemoteError)]) : i64
   (match error
@@ -51,8 +48,7 @@
     [(EmptyPath) 10]
     [(UnsafePercentEncoding) 11]
     [(LeadingDashPath) 12]
-    [(InvalidStructuredRemote) 13]
-    [_ 0]))
+    [(InvalidStructuredRemote) 13]))
 
 (define (git-ssh-test-command-prefix? [command : (& command str)]) : bool
   (let

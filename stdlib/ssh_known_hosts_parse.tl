@@ -415,8 +415,7 @@
       (<= identity.port 65535)
       (match identity.kind
         [(KnownHostsHostName) (host-name-valid? host)]
-        [(KnownHostsHostIpv6) (host-ipv6-valid? host)]
-        [_ false]))))
+        [(KnownHostsHostIpv6) (host-ipv6-valid? host)]))))
 
 ;: Construct one identity only after exact host/kind/port validation.
 (define (identity-new

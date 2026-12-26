@@ -21399,8 +21399,7 @@
                       true)]
                   (and
                     (live.compiler-live-set-contains? out 0)
-                    (= (live.compiler-live-set-contains? out 2) scalar-blocked?)))])]
-          [_ false])])))
+                    (= (live.compiler-live-set-contains? out 2) scalar-blocked?)))])])])))
 
 (define (compiler-reg-group-call-scalar-arg-csr?) : bool
   (let

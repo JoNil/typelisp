@@ -2287,13 +2287,18 @@
 (define (lint-driver-smoke-boolean-fix-plan-with
   [source : String]
   [policy : planner.LintFixPolicy]) : planner.LintFixPlan
-  (lint-driver-smoke-fix-plan
-    (string.copy (& source))
-    (driver_tests.selfhost-lint-source-with-roots
-      "fix.tl"
+  (let
+    [lint-policy
+      (driver_tests.selfhost-lint-policy-with-rule-warn
+        (lint_core.lint-rule-noncanonical-boolean-expression-id))]
+    (lint-driver-smoke-fix-plan
       (string.copy (& source))
-      (lint_svec.new))
-    policy))
+      (driver_tests.selfhost-lint-source-with-roots-and-policy
+        "fix.tl"
+        (string.copy (& source))
+        (lint_svec.new)
+        (& lint-policy))
+      policy)))
 
 ;; Plan the fixes of `findings` over `source` as `fix.tl` that `policy` admits.
 (define (lint-driver-smoke-fix-plan
@@ -2511,18 +2516,18 @@
       (= value 7))))
 
 ;; The redundant-reborrow findings of `source` from the full checked lint
-;; path.
-(define (lint-driver-smoke-reborrow-findings [source : String]) : lint_core.LintFindings
+;; path under `invocation`.
+(define (lint-driver-smoke-reborrow-findings-with
+  [source : String]
+  [invocation : (& lint_driver.SelfhostLintInvocation)]) : lint_core.LintFindings
   (let
-    [invocation : lint_driver.SelfhostLintInvocation
-      (lint_driver.selfhost-lint-default-invocation true)]
     [found : lint_core.LintFindings
       (match (lint_driver.selfhost-lint-source-findings
         "fix.tl"
         source
         (& (lint_svec.new))
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
-        (lint_driver.selfhost-lint-language-cfgs (& invocation))
+        (lint_driver.selfhost-lint-language-cfgs invocation)
         (& invocation.policy)
         0)
         [(Ok findings) findings]
@@ -2539,6 +2544,15 @@
             (lint_core.lint-rule-redundant-reborrow-id))
           (set! kept (lint_core.lint-findings-add finding kept)))))
     kept))
+
+;; The redundant-reborrow findings of `source` with redundant-reborrow opted in.
+(define (lint-driver-smoke-reborrow-findings [source : String]) : lint_core.LintFindings
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (driver_tests.selfhost-lint-invocation-with-rule-warn
+        true
+        (lint_core.lint-rule-redundant-reborrow-id))]
+    (lint-driver-smoke-reborrow-findings-with source (& invocation))))
 
 (define (lint-driver-smoke-reborrow-checks? [source : String]) : bool
   (let
@@ -2617,6 +2631,12 @@
 ;; that spells one does not count). The fix round-trips.
 (define (lint-driver-smoke-reborrow-self-test) : i64
   (let
+    [default-inv : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [default-findings : lint_core.LintFindings
+      (lint-driver-smoke-reborrow-findings-with
+        (lint-driver-smoke-reborrow-source)
+        (& default-inv))]
     [summary : String
       (lint-driver-smoke-reborrow-summary (lint-driver-smoke-reborrow-source))]
     [expected : String
@@ -2641,6 +2661,7 @@
           (string.copy (& (array-ref applied.slots 0).source)))
         "")]
     (cond
+      [(!= default-findings.len 0) 239]
       [(not (string.eq (& summary) (& expected)))
         (io.print-error summary)
         240]
@@ -2662,19 +2683,34 @@
         245]
       [else 42])))
 
-;; The default-on rules report exactly the core spellings, render the
-;; replacement, and offer one edit only when no comment is replaced.
+;; `identical-if-branches` stays default-on while `noncanonical-boolean-expression`
+;; is opt-in: silent by default and active when enabled via policy.
 (define (lint-driver-smoke-boolean-if-self-test) : i64
   (let
-    [default : String
+    [default-summary : String
       (lint-driver-smoke-boolean-if-summary
         (driver_tests.selfhost-lint-source-with-roots
           "lint_driver_smoke_test.tl"
           (lint-driver-smoke-boolean-if-source)
           (lint_svec.new)))]
+    [opt-in-policy
+      (driver_tests.selfhost-lint-policy-with-rule-warn
+        (lint_core.lint-rule-noncanonical-boolean-expression-id))]
+    [opt-in-summary : String
+      (lint-driver-smoke-boolean-if-summary
+        (driver_tests.selfhost-lint-source-with-roots-and-policy
+          "lint_driver_smoke_test.tl"
+          (lint-driver-smoke-boolean-if-source)
+          (lint_svec.new)
+          (& opt-in-policy)))]
     (cond
-      [(not (lint-driver-smoke-boolean-if-summary-ok? (& default)))
-        (io.print-error default)
+      [(or
+        (string.contains (& default-summary) "noncanonical-boolean-expression")
+        (not (string.contains (& default-summary) "identical-if-branches")))
+        (io.print-error default-summary)
+        209]
+      [(not (lint-driver-smoke-boolean-if-summary-ok? (& opt-in-summary)))
+        (io.print-error opt-in-summary)
         210]
       [(not (lint-driver-smoke-boolean-fix-round-trip-ok?)) 213]
       [(not (lint-driver-smoke-boolean-fix-char-literals-ok?)) 214]

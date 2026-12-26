@@ -6495,8 +6495,7 @@
             [(typed.TypedProjectionKind.Deref) -1]
             [(typed.TypedProjectionKind.ArrayElement) -3]
             ;; A pattern's literal-index element is its own place.
-            [(typed.TypedProjectionKind.FixedArrayElement ordinal) ordinal]
-            [_ -2])
+            [(typed.TypedProjectionKind.FixedArrayElement ordinal) ordinal])
           (typed.TypedTypeId (normalize-handle-copy row.result-type.handle))
           (cast row.container-type.handle.index : i64)))]
     [(typed.TypedProjectionView.Err error) (Err (normalize-err-typed error))]))

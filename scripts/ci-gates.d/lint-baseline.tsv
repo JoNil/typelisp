@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-lint-baseline	13	all	lint baseline codec and public CLI	bootstrap-compiler	stage2	2048	-	scripts/check-lint-baseline.sh	linux-1	windows-2	compiler,stdlib,corpus	Validates public baseline identity, codec, and policy using the produced compiler.
