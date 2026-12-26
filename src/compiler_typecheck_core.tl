@@ -3273,9 +3273,17 @@
           (set! (deref data).active-key-id -1)]
         [(Some generator item _ key)
           (set! (deref data).active-editable false)
+          ;; Keep `active-generator-id` in the source table so it matches
+          ;; `macro-definition-path-id` keys, while keeping generated item/key
+          ;; spellings in the canonical generated table so discovery expansion
+          ;; does not promote a generated declaration name into source names.
           (set! (deref data).active-generator-id (ci.intern-borrowed generator))
-          (set! (deref data).active-item-id (ci.intern-borrowed item))
-          (set! (deref data).active-key-id (ci.intern-borrowed key))]))))
+          (set!
+            (deref data).active-item-id
+            (ci.intern-generated-canonical-name (string.copy item)))
+          (set!
+            (deref data).active-key-id
+            (ci.intern-generated-canonical-name (string.copy key)))]))))
 
 (define (tc-macro-call-site-state-active-decl [state : TcMacroCallSiteState]) : TcMacroCallSiteActiveDecl
   (let

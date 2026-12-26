@@ -235,3 +235,61 @@ exit 0
 stdout contains Type checking passed!
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 0
+
+case macro-generated-test-dynamic-name-and-clone
+file dynamic.tl
+(import stdlib.comptime)
+(import stdlib.clone)
+(import stdlib.test)
+
+(defstruct Thing (x i64) (label String))
+(clone.gen-clone Thing)
+
+(defmacro (gen-dyn) : Decls
+  `(define (,(comptime.expr-var (comptime.string-append "dyn-" "gen"))) : i64 42))
+(gen-dyn)
+
+(defmacro (call-dyn) : Expr
+  `(,(comptime.expr-var (comptime.string-append "dyn-" "gen"))))
+
+(defmacro (gen-tests) : Decls
+  `(begin
+    (test gen-calls-dyn
+      (test.assert-i64-eq (call-dyn) 42 "gen-dyn"))
+    (test gen-calls-clone
+      (let
+        [t : Thing (Thing 7 "ok")]
+        [c : Thing (clone.deep t)]
+        (test.assert-i64-eq c.x 7 "gen-clone")))))
+
+(gen-tests)
+
+(test hand-calls-dyn
+  (test.assert-i64-eq (call-dyn) 42 "hand-dyn"))
+
+(test hand-calls-clone
+  (let
+    [t : Thing (Thing 9 "ok")]
+    [c : Thing (clone.deep t)]
+    (test.assert-i64-eq c.x 9 "hand-clone")))
+end-file
+step check-dynamic
+run test --check --stdlib-root "{{root}}/stdlib" "{{dir}}/dynamic.tl"
+exit 0
+stdout contains TypeLisp test typecheck passed: 4 test(s)
+step run-dynamic-prebuilt
+run test --stdlib-root "{{root}}/stdlib" "{{dir}}/dynamic.tl"
+exit 0
+stderr contains ok gen-calls-dyn
+stderr contains ok gen-calls-clone
+stderr contains ok hand-calls-dyn
+stderr contains ok hand-calls-clone
+stderr contains TypeLisp tests: 4 passed; 0 failed; 0 ignored; 0 slow-skipped; 4 total
+step run-dynamic-no-prebuilt
+run test --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" "{{dir}}/dynamic.tl"
+exit 0
+stderr contains ok gen-calls-dyn
+stderr contains ok gen-calls-clone
+stderr contains ok hand-calls-dyn
+stderr contains ok hand-calls-clone
+stderr contains TypeLisp tests: 4 passed; 0 failed; 0 ignored; 0 slow-skipped; 4 total
