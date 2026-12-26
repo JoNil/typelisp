@@ -6,6 +6,7 @@
 (import compiler_backend as backend)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_state as be_state)
+(import compiler_diagnostic as diagnostic)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
 (import compiler_object_archive as archive)
@@ -5065,3 +5066,41 @@ sib_empty_base:
       (test.assert-true
         (not (string.contains (& name) "-"))
         "abort thunk names carry no sign"))))
+
+;; An inner direct-object emission Err stays fatal and detaches the MIR data
+;; sink instead of producing a partial MirObjectUnit or falling back.
+(test
+  mir-data-sink-detach-and-finish-propagates-error
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [sink : mir_obj.MirDataSinkHandle
+      (mir_obj.mir-data-sink-attach!
+        state
+        (be_state.CompilerBackendTarget.Linux))]
+    [diag : diagnostic.CompilerDiagnostic
+      (diagnostic.compiler-diagnostic-at-start
+        "input.tl"
+        "direct object failed")]
+    [result : mir_obj.ResultMirObjectUnit
+      (mir_obj.mir-data-sink-detach-and-finish
+        state
+        sink
+        (be_state.ResultCompilerBackendBuffer.Err (box diag)))]
+    [detached : bool
+      (= (be_state.compiler-backend-state-mir-data-sink-address state) 0)]
+    [failed : bool
+      (match result
+        [(Ok _) false]
+        [(Err kept)
+          (string.eq
+            (diagnostic.compiler-diagnostic-message (& (deref kept)))
+            "direct object failed")])]
+    (backend.compiler-backend-state-release-final-arenas! state)
+    (test.assert-true
+      detached
+      "mir-data-sink-detach-and-finish must detach the MIR data sink on Err")
+    (test.assert-true
+      failed
+      "mir-data-sink-detach-and-finish must propagate the Err diagnostic")))

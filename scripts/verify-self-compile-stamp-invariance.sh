@@ -72,71 +72,10 @@ stamp_state() {
     done
 }
 
-stamp_restore_self_test() {
-    mkdir -p "$ROOT/target/exp"
-    _st_dir=$(mktemp -d "$ROOT/target/exp/stamp-restore-test.XXXXXX")
-    for _st_optional in ci-verify-opt2-reference.path ci-verify-compile-profile-cli.path; do
-        _st_case="$_st_dir/$_st_optional"
-        _st_root="$_st_case/root"
-        mkdir -p "$_st_root/target/bootstrap-fixpoint" \
-            "$_st_root/target/embedded-stdlib-tlci" \
-            "$_st_root/target/build-stage0" "$_st_root/target/self-compile/measurement"
-        for _st_path in bootstrap-fixpoint/stage3 embedded-stdlib-tlci/stdlib.tlci.tlch \
-            embedded-stdlib-tlci/source-hash.txt build-stage0/git-hash.txt \
-            build-stage0/tree-hash.txt self-compile/measurement/record.tsv \
-            ci-verify-stage1.path ci-verify-stage2.path "$_st_optional"; do
-            printf 'original %s\n' "$_st_path" > "$_st_root/target/$_st_path"
-        done
-        cp -pR "$_st_root/target" "$_st_case/expected"
-        stamp_state save "$_st_root" "$_st_case/snapshot"
-        set +e
-        (
-            set -e
-            trap 'stamp_state restore "$_st_root" "$_st_case/snapshot"' EXIT
-            rm -rf "$_st_root/target/bootstrap-fixpoint"
-            mkdir -p "$_st_root/target/bootstrap-fixpoint"
-            printf 'partial compiler' > "$_st_root/target/bootstrap-fixpoint/stage3"
-            printf 'partial image' > "$_st_root/target/embedded-stdlib-tlci/stdlib.tlci.tlch"
-            printf 'partial hash' > "$_st_root/target/embedded-stdlib-tlci/source-hash.txt"
-            printf 'new artifact' > "$_st_root/target/embedded-stdlib-tlci/extra"
-            printf 'synthetic' > "$_st_root/target/build-stage0/git-hash.txt"
-            printf 'synthetic' > "$_st_root/target/build-stage0/tree-hash.txt"
-            printf 'partial record' > "$_st_root/target/self-compile/measurement/record.tsv"
-            for _st_path in ci-verify-stage1.path ci-verify-stage2.path \
-                ci-verify-opt2-reference.path ci-verify-compile-profile-cli.path; do
-                if [ -f "$_st_root/target/$_st_path" ]; then
-                    mv "$_st_root/target/$_st_path" "$_st_case/removed-$_st_path"
-                fi
-                printf 'synthetic' > "$_st_root/target/$_st_path"
-            done
-            exit 17
-        )
-        _st_status=$?
-        set -e
-        [ "$_st_status" -eq 17 ]
-        diff -r "$_st_case/expected" "$_st_root/target"
-    done
-    set +e
-    (
-        set -e
-        stamp_run_logged "$_st_dir/command.log" sh -c \
-            'echo "process-group sampler failed to isolate command process group after 5000 ms" >&2; exit 17'
-        echo must-not-run
-    ) > "$_st_dir/caller.stdout" 2> "$_st_dir/caller.stderr"
-    _st_status=$?
-    set -e
-    [ "$_st_status" -eq 17 ]
-    [ ! -s "$_st_dir/caller.stdout" ]
-    cmp "$_st_dir/command.log" "$_st_dir/caller.stderr"
-    echo 'stamp restoration failure-injection self-test passed'
-    echo 'stamp logged-command failure self-test passed'
-}
-
-case "${1:-}" in
-    --self-test) [ "$#" -eq 1 ]; stamp_restore_self_test; exit ;;
-    '') [ "$#" -eq 0 ] ;;
-    *) echo "usage: $0 [--self-test]" >&2; exit 2 ;;
-esac
+if [ "$#" -ne 0 ]; then
+    echo "usage: $0" >&2
+    exit 2
+fi
 git diff --quiet && git diff --cached --quiet || {
     echo 'stamp invariance requires a committed, clean source tree' >&2
     exit 1

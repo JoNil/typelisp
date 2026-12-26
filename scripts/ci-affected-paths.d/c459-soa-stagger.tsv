@@ -3,5 +3,4 @@ tests/integration/c459_soa_stagger.tl	stage2-native-integration-corpus-opt-level
 tests/integration/manifest.d/c459-soa-stagger.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the C459 SoA stagger integration fixture at O0/O1/O2.
 tests/safety/c459_soa_forged_len_trap.tl	stage2-safety-corpus	@corpus	Verifies forged negative Soa.len traps cleanly in get.
 tests/safety/manifest.d/c459-soa-stagger.manifest	stage2-safety-corpus	@corpus	Registers the C459 SoA forged-len safety trap case.
-benchmarks/soa_stagger/README.md	@docs	-	Freestanding SoA stagger benchmark documentation.
 benchmarks/soa_stagger/soa_stagger.tl	typelisp-source-formatting,typelisp-source-lint	-	Freestanding 4f/16f SoA stagger microbenchmark (not a C comparison pair).

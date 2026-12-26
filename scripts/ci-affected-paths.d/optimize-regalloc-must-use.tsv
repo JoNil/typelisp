@@ -1,4 +1,2 @@
 path	required	advisory	reason
 tests/cli/optimize-regalloc-must-use.cases	stage2-optimize-regalloc-must-use	@corpus	Optimizer verifier and excluded optimizer/regalloc/IR/fold must-use cases.
-src/compiler_optimize_must_use_tests.tl	stage2-inline-typelisp-tests,stage2-optimize-regalloc-must-use	@compiler	Optimizer/regalloc must-use declaration inventory gate.
-tests/tlci/must-use-inventory.d/optimizer-regalloc.md	stage2-optimize-regalloc-must-use	@docs	Optimizer/regalloc must-use inventory decisions for #7603.

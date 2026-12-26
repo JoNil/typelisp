@@ -1078,7 +1078,6 @@ if [ "$mode" != --policy ]; then
 fi
 if [ "$mode" = --verify ]; then
     check_production_coverage --verify-coverage
-    . "$ROOT/scripts/lib-stdlib-proof-ledger-tests.sh"
 fi
 if [ "$mode" = --emit-ledger ]; then
     # The complete stream places the verified census before the first

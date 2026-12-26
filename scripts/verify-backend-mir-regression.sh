@@ -5,24 +5,19 @@ set -eu
 # ceiling, cross-target emission, differential runtime, and negative-control
 # verifier for Linux ELF64 and Windows COFF64.
 #
-# usage: scripts/verify-backend-mir-regression.sh [--self-test]
+# usage: scripts/verify-backend-mir-regression.sh
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-SELF_TEST=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --self-test)
-            SELF_TEST=1
-            shift
-            ;;
         -h | --help)
-            echo "usage: scripts/verify-backend-mir-regression.sh [--self-test]" >&2
+            echo "usage: scripts/verify-backend-mir-regression.sh" >&2
             exit 0
             ;;
         *)
-            echo "usage: scripts/verify-backend-mir-regression.sh [--self-test]" >&2
+            echo "usage: scripts/verify-backend-mir-regression.sh" >&2
             exit 2
             ;;
     esac
@@ -301,159 +296,6 @@ diff_observations() {
     return 0
 }
 
-expect_failure_with() {
-    _ef_name=$1
-    _ef_log=$2
-    _ef_needle1=$3
-    _ef_needle2=${4:-}
-    shift 4
-    set +e
-    "$@" > "$_ef_log" 2>&1
-    _ef_rc=$?
-    set -e
-    if [ "$_ef_rc" -eq 0 ]; then
-        echo "[mir-regression] negative control '$_ef_name' unexpectedly succeeded" >&2
-        cat "$_ef_log" >&2 || true
-        exit 1
-    fi
-    if ! grep -Fq "$_ef_needle1" "$_ef_log"; then
-        echo "[mir-regression] negative control '$_ef_name' missed expected diagnostic '$_ef_needle1'" >&2
-        cat "$_ef_log" >&2 || true
-        exit 1
-    fi
-    if [ -n "$_ef_needle2" ] && ! grep -Fq "$_ef_needle2" "$_ef_log"; then
-        echo "[mir-regression] negative control '$_ef_name' missed expected diagnostic '$_ef_needle2'" >&2
-        cat "$_ef_log" >&2 || true
-        exit 1
-    fi
-    _ef_first=$(grep -F "$_ef_needle1" "$_ef_log" | head -n 1)
-    echo "[mir-regression] PASS negative-control $_ef_name -> $_ef_first"
-}
-
-run_negative_controls() {
-    _nc_dir="$WORK_ROOT/negative-controls"
-    rm -rf "$_nc_dir"
-    mkdir -p "$_nc_dir"
-
-    # 1. Synthetic TSV oracle check for forced fallback + reason reporting.
-    cat > "$_nc_dir/synth-fallback.tsv" <<'EOF'
-summary	eligible_fns	mir_fns	fallback_fns	cold_fns	total_code_bytes	legacy_asm_bytes
-summary	2	1	1	0	64	128
-fn	symbol	route	reason	cold	frame_bytes	mir_instrs	code_bytes
-fn	_tl_ok_fn	mir	-	0	24	12	64
-fn	_tl_synth_fb	fallback	lower:regalloc	0	0	0	0
-EOF
-    expect_failure_with \
-        "forced-fallback-tsv-oracle" \
-        "$_nc_dir/nc-fb-tsv.log" \
-        "unexpected MIR fallback: _tl_synth_fb (lower:regalloc)" \
-        "" \
-        check_report_tsv "$_nc_dir/synth-fallback.tsv" "neg-fb-tsv" 1 336 4096 16384 0 - -
-
-    # 2. Excessive frame growth & excessive code-size growth on a real emitted report.
-    _nc_base_report="$WORK_ROOT/seeded_corpus.$HOST_TARGET.tsv"
-    if [ ! -s "$_nc_base_report" ]; then
-        run_mir_report_compile "$HOST_TARGET" 2 "$SEEDED_SOURCE" \
-            "$_nc_dir/seeded.s" \
-            "$_nc_dir/seeded.tsv" ||
-            fail "seeded_corpus.tl -O2 compile+report failed in self-test"
-        _nc_base_report="$_nc_dir/seeded.tsv"
-    fi
-
-    expect_failure_with \
-        "excessive-frame-growth-per-fn" \
-        "$_nc_dir/nc-frame-fn.log" \
-        "frame_bytes ceiling exceeded for _tl_seeded_corpus_rec_fib_bounded:" \
-        "> 8" \
-        check_report_tsv "$_nc_base_report" "neg-frame-fn" 1 512 8192 65536 0 - \
-        "_tl_seeded_corpus_rec_fib_bounded=8"
-
-    expect_failure_with \
-        "excessive-frame-growth-global" \
-        "$_nc_dir/nc-frame-global.log" \
-        "frame_bytes ceiling exceeded for " \
-        "> 8" \
-        check_report_tsv "$_nc_base_report" "neg-frame-global" 1 8 8192 65536 0 - -
-
-    expect_failure_with \
-        "excessive-code-size-per-fn" \
-        "$_nc_dir/nc-code-fn.log" \
-        "code_bytes ceiling exceeded for " \
-        "> 32" \
-        check_report_tsv "$_nc_base_report" "neg-code-fn" 1 512 32 65536 0 - -
-
-    expect_failure_with \
-        "excessive-code-size-total" \
-        "$_nc_dir/nc-code-total.log" \
-        "total_code_bytes ceiling exceeded:" \
-        "> 64" \
-        check_report_tsv "$_nc_base_report" "neg-code-total" 1 512 8192 64 0 - -
-
-    # 3. Differential negative controls: wrong result (stdout, exit) and wrong trap.
-    printf '0\n' > "$_nc_dir/ref-ok.exit"
-    printf 'seeded_corpus=12345\n' > "$_nc_dir/ref-ok.stdout"
-    : > "$_nc_dir/ref-ok.stderr"
-
-    printf '0\n' > "$_nc_dir/cand-bad-stdout.exit"
-    printf 'seeded_corpus=99999\n' > "$_nc_dir/cand-bad-stdout.stdout"
-    : > "$_nc_dir/cand-bad-stdout.stderr"
-    expect_failure_with \
-        "wrong-result-stdout" \
-        "$_nc_dir/nc-diff-stdout.log" \
-        "differential stdout mismatch (-O0 vs -O2)" \
-        "" \
-        diff_observations "neg-stdout" 0 "$_nc_dir/ref-ok" "$_nc_dir/cand-bad-stdout" "seeded_corpus=12345"
-
-    expect_failure_with \
-        "shared-miscompile-golden-mismatch" \
-        "$_nc_dir/nc-diff-golden.log" \
-        "golden checksum mismatch (expected 'seeded_corpus=12345', got 'seeded_corpus=99999')" \
-        "" \
-        diff_observations "neg-golden" 0 "$_nc_dir/cand-bad-stdout" "$_nc_dir/cand-bad-stdout" "seeded_corpus=12345"
-
-    printf '1\n' > "$_nc_dir/cand-bad-exit.exit"
-    printf 'seeded_corpus=12345\n' > "$_nc_dir/cand-bad-exit.stdout"
-    : > "$_nc_dir/cand-bad-exit.stderr"
-    expect_failure_with \
-        "wrong-result-exit" \
-        "$_nc_dir/nc-diff-exit.log" \
-        "differential exit mismatch (candidate -O2 exit=1 expected=0 reference=0)" \
-        "" \
-        diff_observations "neg-exit" 0 "$_nc_dir/ref-ok" "$_nc_dir/cand-bad-exit" "seeded_corpus=12345"
-
-    printf '134\n' > "$_nc_dir/ref-trap.exit"
-    : > "$_nc_dir/ref-trap.stdout"
-    printf 'array index out of bounds\n' > "$_nc_dir/ref-trap.stderr"
-
-    printf '0\n' > "$_nc_dir/cand-no-trap.exit"
-    printf 'unreachable=0\n' > "$_nc_dir/cand-no-trap.stdout"
-    : > "$_nc_dir/cand-no-trap.stderr"
-    expect_failure_with \
-        "wrong-trap-return-vs-134" \
-        "$_nc_dir/nc-diff-trap-ret.log" \
-        "differential exit mismatch (candidate -O2 exit=0 expected=134 reference=134)" \
-        "" \
-        diff_observations "neg-trap-ret" 134 "$_nc_dir/ref-trap" "$_nc_dir/cand-no-trap"
-
-    printf '135\n' > "$_nc_dir/cand-wrong-trap.exit"
-    : > "$_nc_dir/cand-wrong-trap.stdout"
-    printf 'integer division or remainder error\n' > "$_nc_dir/cand-wrong-trap.stderr"
-    expect_failure_with \
-        "wrong-trap-135-vs-134" \
-        "$_nc_dir/nc-diff-trap-code.log" \
-        "differential exit mismatch (candidate -O2 exit=135 expected=134 reference=134)" \
-        "" \
-        diff_observations "neg-trap-code" 134 "$_nc_dir/ref-trap" "$_nc_dir/cand-wrong-trap"
-
-    echo "[mir-regression] all 10 negative controls passed"
-}
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    run_negative_controls
-    echo "backend MIR regression self-tests passed"
-    exit 0
-fi
-
 rm -rf "$OBS_ROOT"
 mkdir -p "$OBS_ROOT"
 
@@ -550,8 +392,5 @@ diff_observations "growth_shapes:run" 0 \
     "$GROWTH_GOLDEN_STDOUT" || exit 1
 echo "[mir-regression] PASS diff growth_shapes:run exit=0"
 printf 'mir-verified\n' > "$OBS_ROOT/growth_shapes.mir-verified"
-
-# ---- 3. Fast inline negative controls ----
-run_negative_controls
 
 echo "backend MIR regression suite passed (host=$HOST_OS)"

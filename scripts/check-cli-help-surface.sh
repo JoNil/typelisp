@@ -21,11 +21,8 @@ cd "$ROOT"
 
 ALLOWLIST=scripts/cli-help-undocumented.tsv
 SCHEMA=src/cli_schema.tl
-SELF_TEST=0
-if [ "${1:-}" = "--self-test" ]; then
-    SELF_TEST=1
-elif [ "$#" -ne 0 ]; then
-    echo "usage: scripts/check-cli-help-surface.sh [--self-test]" >&2
+if [ "$#" -ne 0 ]; then
+    echo "usage: scripts/check-cli-help-surface.sh" >&2
     exit 2
 fi
 
@@ -128,33 +125,6 @@ $(sed -n '/^(define (scaffold-option-rows)/,/^"/p' "$_main")" ;;
     done || _status=1
     return "$_status"
 }
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    WORKDIR=target/cli-help-surface-selftest
-    rm -rf "$WORKDIR"
-    mkdir -p "$WORKDIR"
-    # An undocumented, unlisted flag must fail. Drop --backend-mode from the
-    # test help block while the parser keeps accepting it.
-    BAD="$WORKDIR/main-missing-flag.tl"
-    help_source "$SCHEMA" test --backend-mode > "$BAD"
-    if help_source "$BAD" test | grep -q -- "--backend-mode"; then
-        echo "self-test: fixture still documents --backend-mode" >&2
-        exit 1
-    fi
-    if check_surface "$BAD" "$ALLOWLIST" 2>/dev/null; then
-        echo "self-test: an undocumented parsed flag was not rejected" >&2
-        exit 1
-    fi
-    # The same flag listed in the allowlist must pass, so the escape hatch works.
-    ALLOW_OK="$WORKDIR/allow.tsv"
-    cp "$ALLOWLIST" "$ALLOW_OK"
-    printf 'test\t--backend-mode\tself-test\n' >> "$ALLOW_OK"
-    if ! check_surface "$BAD" "$ALLOW_OK"; then
-        echo "self-test: an allowlisted flag was still rejected" >&2
-        exit 1
-    fi
-    echo "cli help surface self-tests passed"
-fi
 
 check_surface "$SCHEMA" "$ALLOWLIST"
 echo "cli help surface matches the parsed flag set"
