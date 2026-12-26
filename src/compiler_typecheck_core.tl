@@ -161151,7 +161151,9 @@
       (tc-module-decl-index-release! macro-state)
       (if preserve-lazy-imports
         unit
-        (tc-lazy-import-stubs-reset-for-job! job-state))
+        (begin
+          (tc-lazy-import-stubs-reset-for-job! job-state)
+          (tc-job-state-clear-expanded-test-paths! job-state)))
       (tc-job-state-set-opaque-program! job-state 0)
       (tc-reset-shared-macro-and-job-caches! job-state macro-state))))
 
