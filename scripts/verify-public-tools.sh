@@ -141,6 +141,7 @@ cli_transcripts_files() {
                 tests/cli/public-check-lint-sessions.cases \
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-comptime-purity-effects.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
                 tests/cli/public-prebuilt-spent-macros.cases \
                 tests/cli/public-prebuilt-function-validation.cases \
