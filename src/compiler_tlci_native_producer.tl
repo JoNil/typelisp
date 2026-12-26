@@ -1566,8 +1566,7 @@
                   (native-text-op-spec
                     (tlci_core.tlci-host-callback-name expr-float-literal)
                     (& text)
-                    true))]
-              [_ (native-op-spec "" "0")])]
+                    true))])]
           (if (= (string.string-length (& spec.op)) 0)
             -1
             (begin
@@ -1839,8 +1838,7 @@
                     (native-push-op! ops ops-count match-arm)
                     (native-push-op! ops ops-count match-arm-list-cons)
                     (set! opened (+ opened pat-opened body-opened 2))
-                    (+= index 1))))))]
-        [_ (set! ok false)]))
+                    (+= index 1))))))]))
     (if ok
       opened
       -1)))
@@ -2414,10 +2412,7 @@
                               let-binding-typed
                               (native-name-arg (& name))
                               (string.int->string (string.string-length name)))
-                            (+ type-opened 1))))]
-                    [_
-                      (native-fallback-opened
-                        "template-let-binding:unsupported")])]
+                            (+ type-opened 1))))])]
                 (if (< binding-opened 0)
                   -1
                   (begin
@@ -2433,8 +2428,7 @@
                           ops-count)]
                       (if (< rest-opened 0)
                         -1
-                        (+ init-opened binding-opened 1 rest-opened)))))))))]
-      [_ -1])))
+                        (+ init-opened binding-opened 1 rest-opened)))))))))])))
 
 ;; Preserve the exact legacy nested source shape for ordinary-sized arms.
 (define (native-arm-block-legacy
@@ -4176,8 +4170,7 @@
                     (tlci_core.tlci-host-callback-name operand-expr-var?)
                     (tlci_core.tlci-host-callback-name local-expr-var?))
                   (native-data-value-none))]
-              [_ (native-data-value-none)])])]
-      [_ (native-data-value-none)])))
+              [_ (native-data-value-none)])])])))
 
 (define (native-data-match-value
   [context : (& context TlciNativeSourceContext)]
@@ -4191,8 +4184,7 @@
           (native-data-var-match-value context params scrutinee (& arms))]
         (if (string.eq var-match.text "")
           (native-data-string-match-value context params scrutinee (& arms))
-          var-match))]
-    [_ (native-data-value-none)]))
+          var-match))]))
 
 ;; One reflection count over a type operand/session local, or no value.
 (define (native-reflection-count-value
@@ -6322,8 +6314,7 @@
                   (str_cat.str-cat
                     open-code
                     body-code
-                    (native-closing-parens (array-ref opens 0)))))))]
-        [_ ""])]
+                    (native-closing-parens (array-ref opens 0)))))))])]
     [_ ""]))
 
 ;; Compile a let-rooted body: each binding's init becomes either a compile-time
@@ -6365,8 +6356,7 @@
                   (str_cat.str-cat
                     open-code
                     body-code
-                    (native-closing-parens (array-ref opens 0)))))))]
-        [_ ""])]
+                    (native-closing-parens (array-ref opens 0)))))))])]
     [_ ""]))
 
 ;; The open chain for one or more bindings, or `$tlci-unsupported` on failure

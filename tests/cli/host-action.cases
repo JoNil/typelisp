@@ -22,12 +22,8 @@ file inline-test.tl
 end-file
 
 file lint_bad.tl
-(define (main) : i64
-  (let
-    [a : i64 1]
-    (let
-      [b : i64 (+ a 1)]
-      (+ a b))))
+(define (main [unused : i64]) : i64
+  42)
 end-file
 
 # ---------------------------------------------------------------- compile
@@ -940,19 +936,19 @@ step lint-dotted-compat-check
 run lint "{{dir}}/lint_dotted_compat.tl" --prefer-dotted-field --check
 stderr empty
 stdout contains lint: 0 finding(s)
-step lint-nested-let
+step lint-unused-var
 run lint "{{work}}/lint_bad.tl"
 stderr empty
 stdout contains lint_bad.tl:
-stdout contains nested let
-stdout contains merge bindings
+stdout contains unused variable
+stdout contains prefix an intentionally unused name
 stdout contains lint: 1 finding(s)
-step lint-nested-let-check
+step lint-unused-var-check
 run lint "{{work}}/lint_bad.tl" --check
 exit nonzero
 stderr empty
 stdout contains lint_bad.tl:
-stdout contains nested let
+stdout contains unused variable
 stdout contains lint: 1 finding(s)
 # Several files report in input-path order.
 step lint-multi

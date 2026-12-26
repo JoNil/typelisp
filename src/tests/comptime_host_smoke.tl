@@ -1437,9 +1437,7 @@
                                     (host-smoke-syntax-name-text second)
                                     "p1")]
                                 [_ false])))]
-                        [_ false]))]
-                  [_ false]))]
-            [_ false])]
+                        [_ false]))]))])]
         [_ false])]
     [_ false]))
 

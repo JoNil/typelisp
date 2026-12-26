@@ -98,6 +98,28 @@
       FixWrite)
     false))
 
+(define (reborrow-invocation) : lint_driver.SelfhostLintInvocation
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [slots : (__tl_dyn-array lint_policy.LintPolicyAssignment)
+      (__tl_make-array lint_policy.LintPolicyAssignment 1)]
+    (set!
+      (array-ref slots 0)
+      (lint_policy.lint-policy-rule-assignment
+        (lint_core.lint-rule-redundant-reborrow-id)
+        Warn
+        Cli
+        Exact
+        true
+        (lint_policy.lint-policy-origin "smoke" "warn")))
+    (set!
+      invocation.policy
+      (lint_policy.lint-policy-resolve
+        (lint_policy.lint-policy-groups-empty)
+        (lint_policy.LintPolicyAssignments slots 1)))
+    invocation))
+
 (define (run-fix-with
   [paths : (& lint_svec.Vec)]
   [dry-run : bool]
@@ -108,7 +130,7 @@
       (& (lint_driver.selfhost-lint-fix-file-scope (lint_svec.new)))
       (& (fix-options dry-run))
       (& (lint_driver.selfhost-lint-fix-cwd ""))
-      (& (lint_driver.selfhost-lint-default-invocation true))
+      (& (reborrow-invocation))
       fault)))
 
 (define (run-fix [paths : (& lint_svec.Vec)] [dry-run : bool]) : i64
@@ -170,7 +192,8 @@
   (name \"lint_fix_pkg\")
   (version \"0.1.0\")
   (kind \"lib\")
-  (entry \"src/a.tl\"))
+  (entry \"src/a.tl\")
+  (lint (rule redundant-reborrow warn)))
 ")
     (write-text "target/lint_fix/pkg/src/a.tl" (a-source))
     (write-text "target/lint_fix/pkg/src/b.tl" (b-source))
@@ -296,7 +319,7 @@
           8
           13
           "(do h)")
-        (lint_driver.selfhost-lint-default-invocation true))]
+        (reborrow-invocation))]
     [recheck : lint_svec.Vec (fixture "recheck")]
     ;; Renames `deref` to an unbound name: plannable, but the fixed `b` no
     ;; longer typechecks.
@@ -310,7 +333,7 @@
           4
           9
           "missing")
-        (lint_driver.selfhost-lint-default-invocation true))]
+        (reborrow-invocation))]
     [visible : lint_svec.Vec (fixture "visible")]
     ;; Renames `b.via`: `b` still checks, but `a` sees the fixed `b` and no
     ;; longer does.
@@ -324,7 +347,7 @@
           10
           13
           "pass")
-        (lint_driver.selfhost-lint-default-invocation true))]
+        (reborrow-invocation))]
     [trade : lint_svec.Vec (fixture "trade")]
     ;; With both rules denied, the reborrow fix of `b` is applied alongside a
     ;; fix that wraps `get`'s body in a single begin: the denied total of

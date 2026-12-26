@@ -815,8 +815,7 @@
                             (ast.ast-pattern-fallback))
                             [(Wildcard) true]
                             [_ false]))]
-                      [_ false])]
-                  [_ false])
+                      [_ false])])
                 (match (ast.ast-match-arm-list-get
                   (& arms)
                   1
@@ -825,8 +824,7 @@
                     (match pattern
                       [(Binding name-id)
                         (= name-id (producer-test-name-id "None"))]
-                      [_ false])]
-                  [_ false]))])]
+                      [_ false])]))])]
         [_ false])]
     [_ false]))
 
@@ -1460,14 +1458,12 @@
                                     [_ false])]
                                 [_ false])]
                             [_ false]))]
-                      [_ false])]
-                  [_ false])
+                      [_ false])])
                 (match (owned_view.compiler-owned-element-view arms.slots 1)
                   [(Arm _ body)
                     (match (producer-test-expr-get (& pools) body)
                       [(Return inner) (= inner operand)]
-                      [_ false])]
-                  [_ false]))])]
+                      [_ false])]))])]
         [_ false])]
     [_ false]))
 

@@ -764,8 +764,7 @@
     [(UnicastHopLimit)
       (if (and (>= value 1) (<= value 255))
         (net.OptionValue (cast value : i64))
-        (corrupt))]
-    [_ (corrupt)]))
+        (corrupt))]))
 
 (cfg
   windows

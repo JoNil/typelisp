@@ -2064,6 +2064,58 @@ end
     false
     false))
 
+(define (selfhost-lint-policy-with-rule-warn [rule-id : String]) : lint_policy.LintPolicyResolution
+  (let
+    [slots : (__tl_dyn-array lint_policy.LintPolicyAssignment)
+      (__tl_make-array
+        (lint_policy.lint-policy-rule-assignment
+          rule-id
+          (Warn)
+          (Cli)
+          (Exact)
+          true
+          (lint_policy.lint-policy-origin "test" "test")))]
+    (lint_policy.lint-policy-resolve
+      (lint_policy.lint-policy-groups-empty)
+      (lint_policy.LintPolicyAssignments slots 1))))
+
+(define (selfhost-lint-invocation-with-rule-warn
+  [flat-output : bool]
+  [rule-id : String]) : lint_driver.SelfhostLintInvocation
+  (lint_driver.SelfhostLintInvocation
+    (target_cfg.compiler-target-cfg-host)
+    (lint_svec.new)
+    false
+    flat-output
+    0
+    (selfhost-lint-policy-with-rule-warn rule-id)))
+
+(define (selfhost-lint-source-with-roots-and-policy
+  [path : (& path str)]
+  [source : (& source str)]
+  [stdlib-roots : lint_svec.Vec]
+  [policy : (& lint_policy.LintPolicyResolution)]) : lint_core.LintFindings
+  (let
+    [findings
+      (lint_driver.selfhost-lint-source-with-roots-and-cfg-and-policy
+        path
+        (string.copy source)
+        stdlib-roots
+        (lint_driver.selfhost-lint-language-cfgs
+          (& (lint_driver.selfhost-lint-default-invocation true)))
+        policy)]
+    [kept (lint_core.lint-findings-empty)]
+    (for [i (iterator.range 0 findings.len)]
+      (let
+        [finding
+          (lint_core.clone-lint-finding (& (array-ref findings.slots i)))]
+        (unless
+          (lint_driver.selfhost-lint-suppressed?
+            source
+            (lint_core.clone-lint-finding (& finding)))
+          (set! kept (lint_core.lint-findings-add finding kept)))))
+    kept))
+
 ;; Parse `source` (attributed to `path`) and run the lint rules over this source
 ;; unit only. Imports are linted when their own files are selected by the repo
 ;; lint gate, so a public driver does not duplicate every imported finding.
@@ -2324,11 +2376,15 @@ end
         (string.copy (& source))
         (selfhost-lint-clean-source)
         (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
+    [policy : lint_policy.LintPolicyResolution
+      (selfhost-lint-policy-with-rule-warn
+        (lint_core.lint-rule-noncanonical-boolean-expression-id))]
     [findings : lint_core.LintFindings
-      (selfhost-lint-source-with-roots
+      (selfhost-lint-source-with-roots-and-policy
         "lint_driver_self_test.tl"
         source
-        (lint_svec.new))]
+        (lint_svec.new)
+        (& policy))]
     (and
       (selfhost-lint-dead-span-is? (& decls) "unused-eol-helper" 2 1)
       (selfhost-lint-finding-span-is?

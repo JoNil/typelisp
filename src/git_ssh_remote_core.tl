@@ -105,8 +105,7 @@
     [(UnsafePercentEncoding) "git ssh remote: unsafe percent encoding"]
     [(LeadingDashPath)
       "git ssh remote: relative repository path must not begin with '-'"]
-    [(InvalidStructuredRemote) "git ssh remote: inconsistent structured remote"]
-    [_ "git ssh remote: unknown rejection"]))
+    [(InvalidStructuredRemote) "git ssh remote: inconsistent structured remote"]))
 
 (define (git-ssh-byte [text : (& text str)] [index : i64]) : i64
   (cast (string.string-ref text index) : i64))
@@ -658,8 +657,7 @@
   [kind : (& kind GitSshHostKind)]) : bool
   (match kind
     [(Name) (git-ssh-host-name-valid? host)]
-    [(Ipv6Literal) (git-ssh-ipv6-valid? host)]
-    [_ false]))
+    [(Ipv6Literal) (git-ssh-ipv6-valid? host)]))
 
 (define (git-ssh-path-kind-valid?
   [path : (& path str)]
@@ -673,8 +671,7 @@
         (match kind
           [(Absolute) (= first 47)]
           [(Relative) (and (!= first 47) (!= first 126) (!= first 45))]
-          [(Tilde) (= first 126)]
-          [_ false])))))
+          [(Tilde) (= first 126)])))))
 
 (define (git-ssh-host-normalized? [host : (& host str)]) : bool
   (let
@@ -767,21 +764,18 @@
 (define (git-ssh-syntax-name [syntax : (& syntax GitSshRemoteSyntax)]) : String
   (match syntax
     [(Uri) "uri"]
-    [(Scp) "scp"]
-    [_ "unknown"]))
+    [(Scp) "scp"]))
 
 (define (git-ssh-host-kind-name [kind : (& kind GitSshHostKind)]) : String
   (match kind
     [(Name) "name"]
-    [(Ipv6Literal) "ipv6"]
-    [_ "unknown"]))
+    [(Ipv6Literal) "ipv6"]))
 
 (define (git-ssh-path-kind-name [kind : (& kind GitSshPathKind)]) : String
   (match kind
     [(Absolute) "absolute"]
     [(Relative) "relative"]
-    [(Tilde) "tilde"]
-    [_ "unknown"]))
+    [(Tilde) "tilde"]))
 
 ;: Credential-free structured summary. It never contains a raw URI authority,
 ;: password, generated command, environment assignment, or local path.

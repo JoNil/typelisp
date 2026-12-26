@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stdlib-safe-boundary-lint	2	all	stdlib safe-boundary lint	-	-	256	-	scripts/check-stdlib-raw-ptr-lint.sh	linux-1	windows-1	stdlib	Reads the tracked stdlib sources directly.

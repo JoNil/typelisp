@@ -15005,8 +15005,7 @@
     [(Unit)
       (match b
         [(Unit) true]
-        [_ false])]
-    [_ false]))
+        [_ false])]))
 
 (define (ctfe-maybe-type-eq-in-env
   [env : (& env CtfeEnv)]

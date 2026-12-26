@@ -575,7 +575,8 @@
         (string.substring (& data) 0 230)
         "19"
         (string.substring (& data) 232 27)
-        "x\0"
+        (buf.to-string
+          (buf.from-array (__tl_make-array (cast 120 : u8) (cast 0 : u8))))
         (string.substring (& data) 259 (- (string.string-length (& data)) 259)))]
     [cases (array empty trailing)]
     (for [i (iterator.range 0 2)]
