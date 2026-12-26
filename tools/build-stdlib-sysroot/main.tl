@@ -13,6 +13,7 @@
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as common)
 (import compiler_backend_runtime_linux as linux)
+(import compiler_backend_runtime_windows as windows)
 (import compiler_backend_state as be_state)
 (import compiler_cfg_core as cfg_core)
 (import compiler_diagnostic as diag)
@@ -85,6 +86,168 @@
       ""
       "-s")))
 
+(define (windows-host-entry [name : (& str)] [body : (& str)]) : String
+  (str_cat.str-cat
+    name
+    ":\n    leaq "
+    body
+    "(%rip), %r11\n    jmp .L_tl_host_call\n"))
+
+(define (windows-runtime-member
+  [features : (& common.CompilerBackendRuntimeFeatures)]) : String
+  (let
+    [body
+      (common.compiler-backend-runtime-sub3
+        (windows.compiler-backend-runtime-functions-for-executable
+          features
+          false
+          false)
+        (& (windows.compiler-backend-runtime-windows-stack-probe))
+        ""
+        "    leaq .L_tl_null_arena(%rip), %rax\n    movq %rax, %gs:0x28\n"
+        ""
+        "%gs:0x28"
+        "%r15")]
+    [entries
+      (array
+        "tl_arena_current"
+        "tl_arena_set"
+        "tl_region_mark"
+        "tl_region_reset"
+        "tl_region_escape_reset"
+        "tl_alloc"
+        "tl_alloc_tail"
+        "tl_alloc_aligned"
+        "tl_alloc_zeroed"
+        "tl_alloc_global"
+        "tl_array_zero")]
+    (for [name (& entries)]
+      (let
+        [inner (str_cat.str-cat ".L_host_" name)]
+        (set!
+          body
+          (common.compiler-backend-runtime-replace-ref
+            body
+            (& (str_cat.str-cat "\n" name ":\n"))
+            (&
+              (str_cat.str-cat
+                "\n"
+                (windows-host-entry name (& inner))
+                inner
+                ":\n"))))))
+    (for [i (iterator.range 1 9)]
+      (let
+        [name (common.compiler-backend-runtime-fast-alloc-label (* 8 i) true)]
+        (set!
+          body
+          (str_cat.str-cat
+            body
+            "    .globl "
+            (& name)
+            "\n"
+            (windows-host-entry (& name) (& (str_cat.str-cat ".L_" name)))))))
+    (str_cat.str-cat
+      (windows.compiler-backend-runtime-data features false)
+      "    .section .CRT$XCB,\"dr\"
+    .balign 8
+    .quad .L_tl_host_args
+    .section .rdata,\"dr\"
+    .quad __xc_a
+    .data
+    .balign 8
+.L_tl_host_once:
+    .quad 0
+.L_tl_host_index:
+    .long -1
+    .text
+    .seh_proc .L_tl_host_args
+.L_tl_host_args:
+    subq $40, %rsp
+    .seh_stackalloc 40
+    .seh_endprologue
+    call __p___argc
+    movl (%rax), %eax
+    movq %rax, __tl_argc(%rip)
+    call __p___argv
+    movq (%rax), %rax
+    movq %rax, __tl_argv(%rip)
+    addq $40, %rsp
+    ret
+    .seh_endproc
+
+    .seh_proc .L_tl_host_init
+.L_tl_host_init:
+    subq $40, %rsp
+    .seh_stackalloc 40
+    .seh_endprologue
+    xorl %ecx, %ecx
+    call FlsAlloc
+    movl %eax, .L_tl_host_index(%rip)
+    cmpl $-1, %eax
+    setne %al
+    movzbl %al, %eax
+    addq $40, %rsp
+    ret
+    .seh_endproc
+
+    .seh_proc .L_tl_host_call
+.L_tl_host_call:
+    pushq %r15
+    .seh_pushreg %r15
+    subq $64, %rsp
+    .seh_stackalloc 64
+    .seh_endprologue
+    movq %rcx, 32(%rsp)
+    movq %rdx, 40(%rsp)
+    movq %r11, 48(%rsp)
+    leaq .L_tl_host_once(%rip), %rcx
+    leaq .L_tl_host_init(%rip), %rdx
+    xorl %r8d, %r8d
+    xorl %r9d, %r9d
+    call InitOnceExecuteOnce
+    testl %eax, %eax
+    jz .L_tl_host_failed
+    movl .L_tl_host_index(%rip), %ecx
+    call FlsGetValue
+    leaq .L_tl_null_arena(%rip), %r15
+    testq %rax, %rax
+    cmovnzq %rax, %r15
+    movq %r15, 56(%rsp)
+    movq 32(%rsp), %rcx
+    movq 40(%rsp), %rdx
+    call *48(%rsp)
+    cmpq 56(%rsp), %r15
+    je .L_tl_host_return
+    movq %rax, 32(%rsp)
+    movl .L_tl_host_index(%rip), %ecx
+    movq %r15, %rdx
+    call FlsSetValue
+    testl %eax, %eax
+    jz .L_tl_host_failed
+    movq 32(%rsp), %rax
+.L_tl_host_return:
+    addq $64, %rsp
+    popq %r15
+    ret
+.L_tl_host_failed:
+    movl $134, %ecx
+    call ExitProcess
+    ud2
+    .seh_endproc
+
+"
+      (common.compiler-backend-runtime-sub3
+        (common.compiler-backend-runtime-replace-ref
+          body
+          "call tl_alloc\n"
+          "call .L_host_tl_alloc\n")
+        "jmp tl_alloc\n"
+        "jmp .L_host_tl_alloc\n"
+        "call tl_array_zero\n"
+        "call .L_host_tl_array_zero\n"
+        "jz tl_region_reset\n"
+        "jz .L_host_tl_region_reset\n"))))
+
 ;; Finalize the registered recipes just as the executable emitter does.
 (define (runtime-member!
   [asm-dir : (& str)]
@@ -105,20 +268,22 @@
         63)]
     [path (fs.path-join (& (variant-path asm-dir pass)) "tl_runtime.s")]
     [text
-      (common.compiler-backend-runtime-replace-ref
-        (backend.compiler-backend-whole-text-finish
-          (str_cat.str-cat
-            (linux.compiler-backend-runtime-data (& features) true true)
-            (be_data.compiler-backend-runtime-functions-for-target
-              backend-target
-              features
-              false
-              (= pass 1)
-              true
-              true))
-          backend-target)
-        ".L_tl_null_arena"
-        "__tl_null_arena")]
+      (if (be_state.compiler-backend-target-coff? backend-target)
+        (windows-runtime-member (& features))
+        (common.compiler-backend-runtime-replace-ref
+          (backend.compiler-backend-whole-text-finish
+            (str_cat.str-cat
+              (linux.compiler-backend-runtime-data (& features) true true)
+              (be_data.compiler-backend-runtime-functions-for-target
+                backend-target
+                features
+                false
+                (= pass 1)
+                true
+                true))
+            backend-target)
+          ".L_tl_null_arena"
+          "__tl_null_arena"))]
     (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
     (io.append-file
       (& (variant-path manifest-out pass))
@@ -424,10 +589,8 @@
             embedded-stdlib-tlci
             (tlci.compiler-embedded-stdlib-tlci-session-close!))]))
     (id-member! tli-out asm-dir manifest-out windows?)
-    (unless
-      windows?
-      (for [pass (iterator.range 0 2)]
-        (runtime-member! asm-dir manifest-out backend-target pass)))))
+    (for [pass (iterator.range 0 2)]
+      (runtime-member! asm-dir manifest-out backend-target pass))))
 
 (define (archive-target [name : (& str)]) : be_state.CompilerBackendTarget
   (cond

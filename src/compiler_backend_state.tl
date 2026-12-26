@@ -1365,6 +1365,11 @@
       (deref (compiler-backend-state-view state)).runtime-member
       (deref (compiler-backend-state-view state)).library-object)))
 
+(define (compiler-backend-state-host-arena? [state : CompilerBackendState]) : bool
+  (and
+    (compiler-backend-state-library-object? state)
+    (compiler-backend-state-emission-target-policy state).windows))
+
 (define (compiler-backend-state-library-object? [state : CompilerBackendState]) : bool
   (unsafe
     (deref (compiler-backend-state-view state)).library-object))

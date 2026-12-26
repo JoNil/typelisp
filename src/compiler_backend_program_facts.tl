@@ -918,6 +918,7 @@
 ;; definition of the same name takes precedence. Builtin ids name nothing in an
 ;; intern table they were not loaded for.
 (define (compiler-backend-seed-runtime-platform-call-names
+  [host-arena? : bool]
   [function-ids : (& function-ids backend_i64_i64_map.Map)]) : unit
   (when
     (cbi.compiler-builtin-table-current?)
@@ -931,7 +932,11 @@
             (when
               (and
                 (>= id 0)
-                (cbi.compiler-builtin-backend-runtime-platform-id? id)
+                (or
+                  (cbi.compiler-builtin-backend-runtime-platform-id? id)
+                  (and
+                    host-arena?
+                    (cbi.compiler-builtin-backend-tls-current-arena-call-id? id)))
                 (not
                   (backend_i64_i64_map.contains?
                     function-ids
@@ -1065,7 +1070,9 @@
         functions
         0)]
     [_seed-runtime-platform-calls : unit
-      (compiler-backend-seed-runtime-platform-call-names (& function-ids))]
+      (compiler-backend-seed-runtime-platform-call-names
+        (be_state.compiler-backend-state-host-arena? backend-state)
+        (& function-ids))]
     [extern-signature-ids : backend_i64_i64_map.Map
       (compiler-backend-program-index-extern-signature-seq-into
         type-segment-bases

@@ -144,16 +144,19 @@ and C++ constructors. Nothing needs to be called. On Windows the program must
 link the C runtime, which runs that constructor. On Linux a library with globals
 to initialize needs a program linked with glibc and its normal startup code;
 with musl, `-nostartfiles` or `-nostdlib` the link fails. A shared library
-linked that way fails when it is loaded instead. Reading the program arguments
-(`stdlib.args`, `io.arg-count`) needs the constructor, so a library with no
-global to initialize fails to link on `__tl_argc`. With the prebuilt stdlib that
-holds for any use of `stdlib.io`, even `io.println`. A `bin` that links the
-library still initializes each global once.
+linked that way fails when it is loaded instead. On Linux, reading the program
+arguments (`stdlib.args`, `io.arg-count`) needs the constructor, so a library
+with no global to initialize fails to link on `__tl_argc`. With the prebuilt
+stdlib that holds for any use of `stdlib.io`, even `io.println`. On Windows
+the sysroot runtime reads the C runtime's arguments before library initializers
+run, even if the library has no globals. A `bin` that links the library still
+initializes each global once.
 
-On Linux an exported function may allocate on any thread, including one that C
-created, and needs no setup call. Wrap the body of such a function in
-`with-scratch` or `with-arena`, and return a scalar or copy the result into the
-caller's memory:
+On Linux and Windows an exported function may allocate on any thread,
+including one that C created, and needs no setup call. **On short-lived C
+threads, wrap temporary allocations in `with-scratch` or `with-arena`.** The
+default arena survives thread exit on both platforms. Return a scalar or
+copy the result into the caller's memory before leaving the scope.
 
 ```lisp
 (import stdlib.str_cat as sc)
@@ -168,15 +171,14 @@ caller's memory:
 Everything the call allocated is then freed when it returns. The limits:
 
 - Memory that an export allocates without such a scope belongs to the calling
-  thread's own arena and is never freed. A million calls that each build two
-  short strings grew a program by 23 MiB, and by less than 0.1 MiB with
-  `with-scratch`.
-- A thread's arena is not freed when the thread exits
-  ([#12600](https://github.com/JoNil/typelisp/issues/12600)). Each exited
-  thread that allocated without a scope leaves about 4 KiB of memory and 64
-  MiB of reserved address space. Threads that allocated only inside a scope
-  leave nothing that adds up.
-- A thread that the library itself starts has no C thread-local data. A C
+  thread's default arena and normally lasts for the life of the program
+  ([#12600](https://github.com/JoNil/typelisp/issues/12600)). On Linux a million
+  calls that each built two short strings grew a program by 23 MiB, and by
+  less than 0.1 MiB with `with-scratch`. On Linux each exited thread that
+  allocated without a scope left about 4 KiB of memory and 64 MiB of reserved
+  address space. Threads that allocated only inside a scope left no measurable
+  growth.
+- On Linux a thread that the library itself starts has no C thread-local data. A C
   function called on such a thread must not use `errno` or a `__thread`
   variable; many functions of the C library set `errno`.
 - A library that allocates needs `libstdlib.a` (`libstdlib-s.a` for `-Os`) after
@@ -190,11 +192,10 @@ Everything the call allocated is then freed when it returns. The limits:
   link. One that does not allocate links with `-Wl,-Bsymbolic` or
   `-Wl,--exclude-libs,ALL`, and then works when a program links it or opens it
   with `dlopen`.
-- On Windows a library that needs TypeLisp's own runtime, for example to
-  allocate, does not link into a C program yet
-  ([#12599](https://github.com/JoNil/typelisp/issues/12599)): the link fails
-  on an undefined `tl_` or `__tl_` symbol. One that needs none of it links and
-  works.
+- On Windows link the same sysroot archive for program arguments. For example,
+  `clang main.c example.lib libstdlib.a -o example.exe` uses the normal C
+  startup code. The library stores the current arena in Windows fiber-local
+  storage and leaves the host's arbitrary-user pointer alone.
 - Libraries linked into one C program need distinct package names: each static
   archive embeds a package identity guard symbol (`__tl_pkg_id_<package>`, and
   `__tl_stdlib_id_<module>` for `--no-prebuilt-stdlib` providers), so linking

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/windows-host-arena.cases	stage2-c417-library-init	@corpus	Allocation on Windows C host threads.

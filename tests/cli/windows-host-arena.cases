@@ -1,0 +1,160 @@
+do none
+target -
+opt 0 2 s
+
+case windows-library-arena-calls
+file lib.tl
+(define (peek) (:export-symbol "peek") : i64 (tls-current-arena))
+(define (poke [n : i64]) (:export-symbol "poke") : unit (unsafe (tls-current-arena-set! n)))
+end-file
+step compile
+run compile "{{dir}}/lib.tl" --no-entry --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/lib.s"
+in file {{dir}}/lib.s
+contains call tl_arena_current
+contains call tl_arena_set
+not-contains %gs:0x28
+
+case windows-host-arena
+hosts windows
+file typelisp.pkg
+(package (name "winhost") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.text_buf as buf)
+(cfg threads (import stdlib.thread))
+(cfg threads (import (thread.handle i64) as worker))
+(extern (tl_alloc_aligned [size : i64] [alignment : i64]) : i64)
+(extern (canary [install : i64]) : i64)
+(define (text [n : i64]) : i64
+  (let [b (buf.append-int (buf.append (buf.empty) "value=") n)]
+    (buf.append! b "!")
+    (string.string-length (& (buf.render b)))))
+(define (args) (:export-symbol "host_argc") : i64 (program-argc))
+(define (use [n : i64]) (:export-symbol "host_use") : i64
+  (let [home (tls-current-arena)]
+    (unless (= home (arena.raw-handle (arena.current))) (return -1))
+    (unless (= (with-scratch (text n)) 11) (return -2))
+    (unless (= (with-arena a (text n)) 11) (return -3))
+    (unless (= home (tls-current-arena)) (return -4))
+    (let [m (arena.mark)]
+      (unless (= (text n) 11) (return -5))
+      (unsafe (arena.rewind m)))
+    (unless (= home (tls-current-arena)) (return -6))
+    (unless (= (% (tl_alloc_aligned 137 64) 64) 0) (return -7))
+    (let [root (tls-current-arena)]
+      (unsafe (tls-current-arena-set! 0))
+      (unless (= (arena.raw-handle (arena.current)) 0) (return -8))
+      (unsafe (tls-current-arena-set! root))
+      (unless (= (text n) 11) (return -9))
+      (tls-current-arena))))
+(cfg threads (define (start [n : i64]) (:export-symbol "host_spawn") : i64
+  (match (worker.spawn (lambda () : i64
+    (canary 1)
+    (if (and (> (use n) 0) (= (canary 0) 1)) 42 0)))
+    [(worker.I64SpawnErr _) -1]
+    [(worker.I64SpawnOk h) (worker.join-value-or (worker.join h) -2)])))
+end-file
+file main.c
+#include <windows.h>
+extern long long host_argc(void), host_use(long long), host_spawn(long long), tl_arena_current(void);
+extern void *tl_alloc_global(long long);
+enum { count = 16 };
+static long long roots[count];
+static LONG ready;
+static HANDLE go;
+static long long slot(void) {
+    long long value;
+    __asm__ volatile ("movq %%gs:0x28, %0" : "=r"(value));
+    return value;
+}
+static void put(long long value) {
+    __asm__ volatile ("movq %0, %%gs:0x28" :: "r"(value) : "memory");
+}
+long long canary(long long install) {
+    if (install) put(0x12345678);
+    return slot() == 0x12345678;
+}
+static DWORD WINAPI run(void *arg) {
+    long long i = (long long)arg, old = slot();
+    put(0x12340000 + i);
+    InterlockedIncrement(&ready);
+    if (WaitForSingleObject(go, 30000) != WAIT_OBJECT_0) return 1;
+    if (tl_arena_current()) return 2;
+    long long root = host_use(1000 + i);
+    if (root <= 0 || root != tl_arena_current()) return 3;
+    if (!tl_alloc_global(5000) || tl_arena_current() != root) return 4;
+    if (host_use(1000 + i) != root || slot() != 0x12340000 + i) return 5;
+    roots[i] = root;
+    put(old);
+    return 0;
+}
+int main(void) {
+    HANDLE threads[count];
+    go = CreateEventW(0, TRUE, FALSE, 0);
+    if (!go) return 1;
+    for (int i = 0; i < count; ++i)
+        if (!(threads[i] = CreateThread(0, 0, run, (void *)(long long)i, 0, 0))) return 2;
+    while (InterlockedCompareExchange(&ready, 0, 0) != count) Sleep(1);
+    if (!SetEvent(go)) return 3;
+    for (int i = 0; i < count; ++i) {
+        DWORD code;
+        if (WaitForSingleObject(threads[i], 30000) != WAIT_OBJECT_0) return 4;
+        if (!GetExitCodeThread(threads[i], &code) || code) return 5;
+        CloseHandle(threads[i]);
+        for (int j = 0; j < i; ++j) if (roots[i] == roots[j]) return 6;
+    }
+    CloseHandle(go);
+    long long old = slot();
+    canary(1);
+#ifdef SPAWN
+    if (host_spawn(4321) != 42) return 7;
+#else
+    if (tl_arena_current() || host_use(1234) <= 0) return 7;
+#endif
+    if (!canary(0) || host_argc() != 1) return 8;
+    put(old);
+    return 42;
+}
+end-file
+file check.sh
+root=$(dirname "$2")
+[ -d "$root/lib/x86_64-pc-windows-msvc" ] || root=$root/..
+lib=libstdlib.a
+[ "$3" != s ] || lib=libstdlib-s.a
+for linker in link lld; do
+    clang --target=x86_64-pc-windows-msvc "-fuse-ld=$linker" ${4:+-DSPAWN} "$1/main.c" "$1/target/dev/winhost.lib" "$root/lib/x86_64-pc-windows-msvc/$lib" -o "$1/$linker.exe" || exit 1
+    "$1/$linker.exe"
+    code=$?
+    [ "$code" = 42 ] || { echo "$linker host returned $code" >&2; exit 1; }
+done
+end-file
+step source
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+in file {{dir}}/target/dev/winhost.lib.runtime-inputs
+contains stdlib-mode 6:source
+step source-check
+exec sh "{{dir}}/check.sh" "{{native-dir}}" "{{compiler}}" "{{opt}}"
+step prebuilt
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+in file {{dir}}/target/dev/winhost.lib.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step prebuilt-check
+exec sh "{{dir}}/check.sh" "{{native-dir}}" "{{compiler}}" "{{opt}}"
+step source-spawn
+run build --manifest-path "{{dir}}/typelisp.pkg" --cfg threads --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+in file {{dir}}/target/dev/winhost.lib.runtime-inputs
+contains stdlib-mode 6:source
+step source-spawn-check
+exec sh "{{dir}}/check.sh" "{{native-dir}}" "{{compiler}}" "{{opt}}" spawn
+step prebuilt-spawn
+run build --manifest-path "{{dir}}/typelisp.pkg" --cfg threads --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+in file {{dir}}/target/dev/winhost.lib.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step prebuilt-spawn-check
+exec sh "{{dir}}/check.sh" "{{native-dir}}" "{{compiler}}" "{{opt}}" spawn

@@ -4132,18 +4132,23 @@ both. With another C library, such as musl, or without the startup files
 (`-nostartfiles`, `-nostdlib`), a library that has a constructor fails to link.
 A shared library linked without those files does link, but fails to load on the
 undefined symbol `_init`.
-A library with no global to initialize has no constructor, and reading the
-arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
+On Linux a library with no global to initialize has no constructor, and reading
+the arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
+On Windows the sysroot runtime saves the C runtime's `argc` and `argv` before
+the library constructors run. They are available even without a library
+constructor.
 
-On Linux an exported function may allocate on any thread of the C program, with
+On Linux and Windows an export may allocate on any thread of the C program, with
 or without a constructor, if the program links the sysroot `libstdlib.a`
 (`libstdlib-s.a` for `-Os`). The thread that calls it has no current arena at
 first, like a new TypeLisp thread (`arena.current` is null), and its first
 allocation outside a scope makes one.
-No TypeLisp code runs when a thread that C created exits, so that arena is never
-freed. `with-scratch` and `with-arena` free what their body allocated, as they
-do elsewhere. On Windows a library that allocates does not link into a C program.
+The default arena normally lasts for the life of the program. Thread exit does
+not release it. `with-scratch` and `with-arena` free what their body allocated,
+as they do elsewhere. In a Windows C program, library code including the
+prebuilt stdlib accesses the current arena through runtime calls backed by
+fiber-local storage. Only TypeLisp executables use `GS:0x28` for the arena.
 
 Example:
 ```lisp test=check name=extern-declaration
