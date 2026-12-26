@@ -4,10 +4,10 @@
 ;;
 ;; Package-wide tool commands should agree on which files belong to a package.
 ;; This module resolves a `typelisp.pkg` path, loads the manifest, and walks the
-;; package root for regular `.tl` files in deterministic order. Package-local
+;; package root for regular `.tl` files in deterministic order. Package-root
 ;; `tests` directories are reserved for `typelisp test` and fixture corpora, so
-;; ordinary package source discovery skips them. Hosts without directory
-;; enumeration fall back to the manifest entry source.
+;; ordinary package source discovery skips `tests` at the package root. Hosts
+;; without directory enumeration fall back to the manifest entry source.
 (import stdlib.iterator)
 (import source_text_core as source_text)
 (import package_cache_inventory as cache_inventory)
@@ -556,12 +556,11 @@
   (:cold) : bool
   (or
     (package-source-internal-dir? name)
-    (package-source-test-dir? name)
+    (and at-root (package-source-test-dir? name))
     (and at-root (string.eq name (package_lock_core.package-edit-area-name)))))
 
 (define (package-source-sort-entries-from
   [entries : (& entries fs.FsStringVector)]
-  [excluded : (& excluded (Slice String))]
   [index : i64]
   [acc : svec.Vec])
   (:cold) : svec.Vec
@@ -571,18 +570,12 @@
       [name : String (fs.string-vector-get (& entries) index "")]
       (package-source-sort-entries-from
         entries
-        excluded
         (+ index 1)
-        (if (any? [skip excluded]
-          (string.eq name skip))
-          acc
-          (package-source-vec-insert acc name))))))
+        (package-source-vec-insert acc name)))))
 
 (define (package-source-sort-entries [entries : fs.FsStringVector])
   (:cold) : svec.Vec
-  (let
-    [excluded : (Array String 0) (make-array String 0)]
-    (package-source-sort-entries-from entries (& excluded) 0 (svec.new))))
+  (package-source-sort-entries-from entries 0 (svec.new)))
 
 (define (package-source-dir-has-manifest? [dir : String])
   (:cold) : bool
@@ -658,12 +651,11 @@
             (package-source-sort-entries entries)
             acc))])))
 
-(define (package-source-scan-optional-dir-excluding
+(define (package-source-scan-optional-dir
   [command : String]
   [root : String]
   [relative : String]
-  [acc : svec.Vec]
-  [excluded : (& excluded (Slice String))])
+  [acc : svec.Vec])
   (:cold) : ResultPackageSourceList
   (let
     [dir : String (package-source-root-join root relative)]
@@ -680,23 +672,8 @@
           command
           root
           relative
-          (package-source-sort-entries-from entries excluded 0 (svec.new))
+          (package-source-sort-entries entries)
           acc)])))
-
-(define (package-source-scan-optional-dir
-  [command : String]
-  [root : String]
-  [relative : String]
-  [acc : svec.Vec])
-  (:cold) : ResultPackageSourceList
-  (let
-    [excluded : (Array String 0) (make-array String 0)]
-    (package-source-scan-optional-dir-excluding
-      command
-      root
-      relative
-      acc
-      (& excluded))))
 
 (define (package-source-scan-root
   [command : String]
@@ -751,8 +728,9 @@
               (compiler_load.compiler-load-normalize-path child-path)))
           (Ok acc)))]))
 
-;; Names are classified before any inspection: skipped directories and lock
-;; stage siblings (at any depth, whatever their kind) are never inspected.
+;; Skipped directories are excluded before inspection. Lock stage siblings
+;; are skipped only at package root and only for non-directory entries (or
+;; entries that vanish/fail inspection concurrently with a lock writer).
 (define (package-source-scan-one
   [command : (& str)]
   [root : (& root str)]
@@ -760,25 +738,32 @@
   [name : String]
   [acc : svec.Vec])
   (:cold) : ResultPackageSourceList
-  (if (or
-    (package-source-skip-dir? (& name) (string.eq relative ""))
-    (package_lock_core.package-lock-stage-name? (& name)))
-    (Ok acc)
-    (let
-      [child-relative : String (package-source-relative-join relative name)]
-      [child-path : String (package-source-root-join root child-relative)]
-      ;; Do not follow symbolic links or Windows reparse points. Package and
-      ;; workspace discovery must stay inside the lexical root and a directory
-      ;; link back to an ancestor must not turn traversal into a cycle.
-      [inspected : fs.ResultFsFileKind
-        (fs.try-file-kind-no-follow (& child-path))]
-      (package-source-scan-kind
-        command
-        root
-        child-relative
-        child-path
-        inspected
-        acc))))
+  (let
+    [at-root : bool (string.eq relative "")]
+    (if (package-source-skip-dir? (& name) at-root)
+      (Ok acc)
+      (let
+        [child-relative : String (package-source-relative-join relative name)]
+        [child-path : String (package-source-root-join root child-relative)]
+        ;; Do not follow symbolic links or Windows reparse points. Package and
+        ;; workspace discovery must stay inside the lexical root and a directory
+        ;; link back to an ancestor must not turn traversal into a cycle.
+        [inspected : fs.ResultFsFileKind
+          (fs.try-file-kind-no-follow (& child-path))]
+        (if (and
+          at-root
+          (package_lock_core.package-lock-stage-name? (& name))
+          (match (& inspected)
+            [(OkFsFileKind kind) (not (fs.file-kind-directory? kind))]
+            [(ErrFsFileKind _) true]))
+          (Ok acc)
+          (package-source-scan-kind
+            command
+            root
+            child-relative
+            child-path
+            inspected
+            acc))))))
 
 (define (package-source-scan-entries-from
   [command : (& str)]

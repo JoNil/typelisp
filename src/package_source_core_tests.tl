@@ -57,6 +57,7 @@
     (pkgsrc.package-source-skip-dir? "target" true)
     (pkgsrc.package-source-skip-dir? ".git" true)
     (pkgsrc.package-source-skip-dir? "tests" true)
+    (not (pkgsrc.package-source-skip-dir? "tests" false))
     (not (pkgsrc.package-source-skip-dir? "tests_extra" true))
     (not (pkgsrc.package-source-skip-dir? "src" true)))
     unit
@@ -761,6 +762,14 @@
         [nested-dir-name : String "src"]
         [sub : String (fs.path-join (& root) (& nested-dir-name))]
         [resembling : String (fs.path-join (& sub) (& nested-name))]
+        [nested-tests-dir : String (fs.path-join (& sub) "tests")]
+        [nested-tests-helper : String
+          (fs.path-join (& nested-tests-dir) "helper.tl")]
+        [root-tests-dir : String (fs.path-join (& root) "tests")]
+        [root-tests-integration : String
+          (fs.path-join (& root-tests-dir) "integration")]
+        [root-tests-file : String
+          (fs.path-join (& root-tests-integration) "foo.tl")]
         [private : String (fs.path-join (& root) ".typelisp-package-edit")]
         [nested : String (fs.path-join (& sub) ".typelisp-package-edit")]
         [ignored : String (fs.path-join (& private) "ignored.tl")]
@@ -769,18 +778,43 @@
         [stage-dir : String (fs.path-join (& root) (& stage-dir-name))]
         [hidden-name : String "hidden.tl"]
         [hidden : String (fs.path-join (& stage-dir) (& hidden-name))]
-        [stage-file-name : String "typelisp.lock.stage.7.8.9"]
-        [stage-file : String (fs.path-join (& sub) (& stage-file-name))]
+        [root-stage-file-name : String "typelisp.lock.stage.7.8.9"]
+        [root-stage-file : String
+          (fs.path-join (& root) (& root-stage-file-name))]
+        [nested-stage-dir : String
+          (fs.path-join (& sub) "typelisp.lock.stage.7.8.9")]
+        [nested-stage-source : String
+          (fs.path-join (& nested-stage-dir) "nested.tl")]
         [listed : svec.Vec (svec.new)]
         [expected-a : String (compiler_load.compiler-load-normalize-path a)]
+        [expected-ordinary : String
+          (compiler_load.compiler-load-normalize-path ordinary)]
+        [expected-helper : String
+          (compiler_load.compiler-load-normalize-path nested-tests-helper)]
         [expected-resembling : String
           (compiler_load.compiler-load-normalize-path resembling)]
+        [expected-nested-stage : String
+          (compiler_load.compiler-load-normalize-path nested-stage-source)]
+        [expected-hidden : String
+          (compiler_load.compiler-load-normalize-path hidden)]
         (unless
           (and
             (match (fs.try-mkdir-if-missing (& sub))
               [(OkIoUnit) true]
               [(ErrIoUnit _) false])
+            (match (fs.try-mkdir-if-missing (& nested-tests-dir))
+              [(OkIoUnit) true]
+              [(ErrIoUnit _) false])
+            (match (fs.try-mkdir-if-missing (& root-tests-dir))
+              [(OkIoUnit) true]
+              [(ErrIoUnit _) false])
+            (match (fs.try-mkdir-if-missing (& root-tests-integration))
+              [(OkIoUnit) true]
+              [(ErrIoUnit _) false])
             (match (fs.try-mkdir-if-missing (& stage-dir))
+              [(OkIoUnit) true]
+              [(ErrIoUnit _) false])
+            (match (fs.try-mkdir-if-missing (& nested-stage-dir))
               [(OkIoUnit) true]
               [(ErrIoUnit _) false])
             (match (fs.try-mkdir-if-missing (& private))
@@ -793,8 +827,13 @@
             (package-source-binding-test-write (& ordinary) "(ordinary)\n")
             (package-source-binding-test-write (& a) "(a)\n")
             (package-source-binding-test-write (& resembling) "(r)\n")
+            (package-source-binding-test-write
+              (& nested-tests-helper)
+              "(helper)\n")
+            (package-source-binding-test-write (& root-tests-file) "(it)\n")
             (package-source-binding-test-write (& hidden) "(h)\n")
-            (package-source-binding-test-write (& stage-file) "stage\n"))
+            (package-source-binding-test-write (& root-stage-file) "stage\n")
+            (package-source-binding-test-write (& nested-stage-source) "(ns)\n"))
           (io.panic "package-source: unable to create vanish fixture"))
         ;; A vanished non-source file, a vanished `.tl`-named entry, and a
         ;; vanished directory name are all skipped around a present source.
@@ -807,34 +846,55 @@
             (package-source-vanish-test-sources (& root) listed)
             (string.copy (& expected-a)))
           (io.panic "package-source: vanished entries changed the scan"))
-        ;; A stage-named directory is never package content, even with a
-        ;; source inside; a stage-named file in a subdirectory is skipped;
-        ;; a name that only resembles the stage spelling is ordinary.
+        ;; Only root `tests/` and root non-directory `typelisp.lock.stage.*`
+        ;; siblings are skipped; nested `src/tests/`, stage-named directories,
+        ;; and nested stage-named entries remain ordinary package content.
         (match (pkgsrc.package-source-discover-root-for "build" (& root))
           [(Err message) (io.panic message)]
           [(Ok items)
             (unless
               (and
-                (= (svec.len (& items)) 3)
+                (= (svec.len (& items)) 6)
                 (pkgsrc.package-source-path-eligible-for-root?
                   (& root)
                   (& ordinary))
+                (pkgsrc.package-source-path-eligible-for-root?
+                  (& root)
+                  (& nested-tests-helper))
+                (pkgsrc.package-source-path-eligible-for-root?
+                  (& root)
+                  (& hidden))
+                (pkgsrc.package-source-path-eligible-for-root?
+                  (& root)
+                  (& nested-stage-source))
                 (not
                   (pkgsrc.package-source-path-eligible-for-root?
                     (& root)
                     (& ignored)))
-                (string.eq
-                  (svec.get (& items) 1 "")
-                  (compiler_load.compiler-load-normalize-path ordinary))
+                (not
+                  (pkgsrc.package-source-path-eligible-for-root?
+                    (& root)
+                    (& root-tests-file)))
                 (string.eq (svec.get (& items) 0 "") expected-a)
-                (string.eq (svec.get (& items) 2 "") expected-resembling))
-              (io.panic "package-source: stage-named entries were scanned"))])
+                (string.eq (svec.get (& items) 1 "") expected-ordinary)
+                (string.eq (svec.get (& items) 2 "") expected-helper)
+                (string.eq (svec.get (& items) 3 "") expected-resembling)
+                (string.eq (svec.get (& items) 4 "") expected-nested-stage)
+                (string.eq (svec.get (& items) 5 "") expected-hidden))
+              (io.panic "package-source: root/nested discovery mismatch"))])
         (package-source-binding-test-remove (& ordinary))
         (package-source-binding-test-remove (& ignored))
         (fs.try-remove-dir-if-exists (& nested))
         (fs.try-remove-dir-if-exists (& private))
+        (package-source-binding-test-remove (& nested-stage-source))
+        (fs.try-remove-dir-if-exists (& nested-stage-dir))
+        (package-source-binding-test-remove (& nested-tests-helper))
+        (fs.try-remove-dir-if-exists (& nested-tests-dir))
+        (package-source-binding-test-remove (& root-tests-file))
+        (fs.try-remove-dir-if-exists (& root-tests-integration))
+        (fs.try-remove-dir-if-exists (& root-tests-dir))
         (package-source-binding-test-remove (& hidden))
-        (package-source-binding-test-remove (& stage-file))
+        (package-source-binding-test-remove (& root-stage-file))
         (package-source-binding-test-remove (& resembling))
         (package-source-binding-test-remove (& a))
         (fs.try-remove-dir-if-exists (& stage-dir))

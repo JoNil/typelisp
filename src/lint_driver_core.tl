@@ -506,135 +506,6 @@
     (string.is-string-prefix-at source prefix start)
     (selfhost-lint-form-delim? source (+ start (string.string-length prefix)))))
 
-(define (selfhost-lint-path-suffix-at?
-  [path : (& path str)]
-  [suffix : String]
-  [base : i64]) : bool
-  (for [index (iterator.range 0 (string.string-length suffix))]
-    (let
-      [left : char (string.string-ref path (+ base index))]
-      [right : char (string.string-ref suffix index)]
-      (unless
-        (or
-          (= left right)
-          (and
-            (or (= left '/') (= left '\\'))
-            (or (= right '/') (= right '\\'))))
-        (return false))))
-  true)
-
-(define (selfhost-lint-path-suffix? [path : (& path str)] [suffix : String]) : bool
-  (let
-    [path-len : i64 (string.string-length path)]
-    [suffix-len : i64 (string.string-length suffix)]
-    [base : i64 (- path-len suffix-len)]
-    (and
-      (>= base 0)
-      (or
-        (= base 0)
-        (let
-          [separator : char (string.string-ref path (- base 1))]
-          (or (= separator '/') (= separator '\\'))))
-      (selfhost-lint-path-suffix-at? path suffix base))))
-
-;; Audited raw-arena module allowlist. It holds the line established by #6253;
-;; #6620 owns classification/migration of the residual entries and should only
-;; shrink this exact module set. Deliberate runtime-protocol fixtures stay
-;; explicit so a new test or source module cannot silently inherit permission.
-(define (selfhost-lint-raw-arena-op-allowlisted? [path : (& path str)]) : bool
-  (or
-    (selfhost-lint-path-suffix? path "src/compile_cli_core.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_ast_types.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_backend_tests.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_backend.tl")
-    ;; The advisory sink owns a lazily allocated payload arena and destroys it
-    ;; at the explicit per-job reset boundary.
-    (selfhost-lint-path-suffix? path "src/compiler_diagnostic.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_driver_core.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_driver_smoke_tests.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_intern.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_ir_types.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_load.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_lower_tests.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_lower.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_optimize_tests.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_optimize.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_semantic_index.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_symbols.tl")
-    (selfhost-lint-path-suffix? path "src/compiler_typecheck_core.tl")
-    (selfhost-lint-path-suffix? path "src/lex.tl")
-    (selfhost-lint-path-suffix? path "src/lint_driver_core.tl")
-    (selfhost-lint-path-suffix? path "src/lsp_frame_core.tl")
-    (selfhost-lint-path-suffix? path "src/read.tl")
-    (selfhost-lint-path-suffix? path "src/test_cli_core.tl")
-    (selfhost-lint-path-suffix? path "src/tests/compiler_ast_types_smoke.tl")
-    (selfhost-lint-path-suffix? path "src/tests/compiler_ir_types_smoke.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "src/tests/compiler_typecheck_core_tests.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "src/tests/compiler_typecheck_list_storage_unit.tl")
-    (selfhost-lint-path-suffix? path "src/tlci_loader.tl")
-    (selfhost-lint-path-suffix? path "stdlib/arena.tl")
-    (selfhost-lint-path-suffix? path "stdlib/tests/arena_atomic_api.tl")
-    (selfhost-lint-path-suffix? path "tests/integration/arena_escape_stress.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/arena_growth_stable_handle.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/arena_lazy_singleton_raw_addr_escape.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/arena_poison_clone_survives.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/arena_poison_stale_array_trap.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/arena_pool_context_escape.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/arena_rewind_make_array_zero.tl")
-    (selfhost-lint-path-suffix? path "tests/integration/atomic_thread_spawn.tl")
-    (selfhost-lint-path-suffix? path "tests/integration/clone_deep_copy.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/clone_dynarray_scalar_bulk.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/compiler_arena_debug.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/make_array_default_reads_zero.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/mem_fill8_runtime_contract.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/region_reset_discard.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/region_reset_invalid_trap.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/region_reset_overflow_retains.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/region_reset_preserve.tl")
-    (selfhost-lint-path-suffix? path "tests/integration/region_reset_zero.tl")
-    (selfhost-lint-path-suffix? path "tests/integration/sym_i64_env.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/with_escape_clone_out.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tests/integration/zii_zero_representation.tl")
-    (selfhost-lint-path-suffix?
-      path
-      "tools/embedded-stdlib-tlci/prelude_surface_producer.tl")))
-
 (define (selfhost-lint-forbidden?
   [policy : (& lint_policy.LintPolicyResolution)]
   [rule : (& str)]) : bool
@@ -643,18 +514,11 @@
     [_ false]))
 
 (define (selfhost-lint-filter-derived-origins
-  [path : (& path str)]
   [source : (& source str)]
   [items : lint_core.LintFindings]) : lint_core.LintFindings
   (if (= items.len 0)
     items
     (let
-      [raw-allow
-        (and
-          (selfhost-lint-findings-have-rule-from?
-            (& items)
-            (lint_core.lint-rule-raw-arena-op-id))
-          (selfhost-lint-raw-arena-op-allowlisted? path))]
       [indexed (cdiag.compiler-diagnostic-source-index (string.copy source))]
       [out (lint_core.lint-findings-empty)]
       (for [i (iterator.range 0 items.len)]
@@ -676,21 +540,9 @@
                 (string.eq (& f.rule-id) (lint_core.lint-rule-single-begin-id))
                 (>
                   (selfhost-lint-begin-source-form-count (& indexed.text) st)
-                  1))
-              (and
-                raw-allow
-                (string.eq (& f.rule-id) (lint_core.lint-rule-raw-arena-op-id))))
+                  1)))
             (set! out (lint_core.lint-findings-add f out)))))
       out)))
-
-(define (selfhost-lint-findings-have-rule-from?
-  [items : (& lint_core.LintFindings)]
-  [rule-id : String]) : bool
-  (for [index (iterator.range 0 items.len)]
-    (when
-      (string.eq (lint_core.lint-findings-ref items index).rule-id rule-id)
-      (return true)))
-  false)
 
 ;; `(import m.item)` parses like the dotted module path `m.item`; the loader
 ;; tells them apart by resolving it. Selected items are rewritten to the
@@ -946,7 +798,7 @@
           (if (or deprecated-enabled redundant-begin-enabled)
             (selfhost-lint-active-findings (& source) cfgs with-escapes)
             with-escapes)]
-        (selfhost-lint-filter-derived-origins path source active))]))
+        (selfhost-lint-filter-derived-origins source active))]))
 
 ;: Structural equality of two `if` branches for `identical-if-branches`:
 ;: spans are ignored; names, literals, types and shape must match.
@@ -1966,7 +1818,7 @@
       (replace!
         (array-ref collector.batch index)
         (selfhost-lint-must-use-batch-empty ""))]
-    (selfhost-lint-filter-derived-origins (& batch.path) text batch.findings)))
+    (selfhost-lint-filter-derived-origins text batch.findings)))
 
 ;: The path and text of collected source `index`.
 (define (selfhost-lint-collector-path
@@ -2058,7 +1910,6 @@
     [findings : lint_core.LintFindings
       (if typed?
         (selfhost-lint-filter-derived-origins
-          path
           source
           (selfhost-lint-unused-unsafe-findings-from
             state
@@ -2243,7 +2094,6 @@
             job-state))]
       [must-use : lint_core.LintFindings
         (selfhost-lint-filter-derived-origins
-          (string.copy path)
           (string.copy source)
           (replace! (array-ref batch 0) (selfhost-lint-must-use-batch-empty "")).findings)]
       [findings : lint_core.LintFindings
@@ -2258,7 +2108,6 @@
                   (lint_core.lint-findings-empty))]
               [findings : lint_core.LintFindings
                 (selfhost-lint-filter-derived-origins
-                  path
                   (string.copy source)
                   unused-findings)]
               (selfhost-lint-findings-append findings must-use))]

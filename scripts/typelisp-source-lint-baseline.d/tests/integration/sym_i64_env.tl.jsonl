@@ -1,0 +1,5 @@
+{"path":"tests/integration/sym_i64_env.tl","owner":"decl-v1/6:define4:main","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/10:arena.set!12/4:home2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/sym_i64_env.tl","owner":"decl-v1/6:define4:main","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/10:arena.set!12/5:owner2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/sym_i64_env.tl","owner":"decl-v1/6:define4:main","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/10:arena.set!12/7:scratch2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/sym_i64_env.tl","owner":"decl-v1/6:define4:main","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/13:arena.destroy12/5:owner2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/sym_i64_env.tl","owner":"decl-v1/6:define4:main","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/13:arena.destroy12/7:scratch2/1:)","provenance":"editable-source","occurrence":0}

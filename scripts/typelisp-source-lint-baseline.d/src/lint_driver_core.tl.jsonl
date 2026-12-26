@@ -1,0 +1,4 @@
+{"path":"src/lint_driver_core.tl","owner":"decl-v1/6:define28:selfhost-lint-batch-check-in","rule":"raw-arena-op","kind":"tokens-v1","anchor":"2/1/1:(12/10:arena.set!12/2:fa2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/lint_driver_core.tl","owner":"decl-v1/6:define28:selfhost-lint-batch-check-in","rule":"raw-arena-op","kind":"tokens-v1","anchor":"4/1/1:(12/10:arena.set!12/2:ba2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/lint_driver_core.tl","owner":"decl-v1/6:define29:selfhost-lint-file-pools-end!","rule":"raw-arena-op","kind":"tokens-v1","anchor":"0/1/1:(12/10:arena.set!12/4:home2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/lint_driver_core.tl","owner":"decl-v1/6:define29:selfhost-lint-file-pools-end!","rule":"raw-arena-op","kind":"tokens-v1","anchor":"0/1/1:(12/22:arena.tl_arena_destroy1/1:(12/36:ast.ast-node-pool-context-base-arena12/5:pools2/1:)2/1:)","provenance":"editable-source","occurrence":0}

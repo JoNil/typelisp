@@ -1,4 +1,5 @@
 (package
   (name "typelisp")
   (version "0.1.0")
-  (kind "bin"))
+  (kind "bin")
+  (lint (rule raw-arena-op allow)))
