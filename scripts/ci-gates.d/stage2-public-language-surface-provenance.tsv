@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stage2-public-language-surface-provenance	7	all	public language surface provenance replay	bootstrap-compiler	stage2	256	-	scripts/verify-public-language-surface.sh	linux-1	windows-3	compiler,stdlib,corpus	Replays private-intrinsic provenance, generated equality and unsafe fixtures over configured and embedded stdlib routes in cold and reused checker jobs.

@@ -118,7 +118,6 @@ CORPUS_MANIFEST="$RUNDIR/compiler-corpus.txt"
 CORPUS_SIG="$RUNDIR/corpus.sha256"
 FINGERPRINTS="$RUNDIR/fingerprints.tsv"
 CASE_LIST="$RUNDIR/cases.txt"
-CHOOSER_QUEUE_FIXTURE="$ROOT/tools/work-queue-chooser/fixtures/chooser-queue.json"
 TOTAL_MS=0
 SETUP_MS=0
 
@@ -131,9 +130,6 @@ fi
 CLI_ASM="$BUILDDIR/cli.s"
 CLI_OBJ="$BUILDDIR/cli.$NL_OBJ_EXT"
 CLI_BIN="$BUILDDIR/cli$NL_BIN_EXT"
-CHOOSER_ASM="$BUILDDIR/chooser.s"
-CHOOSER_OBJ="$BUILDDIR/chooser.$NL_OBJ_EXT"
-CHOOSER_BIN="$BUILDDIR/chooser$NL_BIN_EXT"
 
 now_ms() {
     value=$(date +%s%3N 2>/dev/null || true)
@@ -211,30 +207,6 @@ compile_cli_to_asm() {
     fi
     end=$(now_ms)
     record_setup_timing "$label" compile "$((end - start))"
-    [ -s "$asm" ] || fail "$label did not produce assembly: $asm"
-}
-
-compile_tool_to_asm() {
-    label=$1
-    source=$2
-    asm=$3
-    stdout="$BUILDDIR/$label.stdout"
-    stderr="$BUILDDIR/$label.stderr"
-    echo "[tool-bench] $label"
-    start=$(now_ms)
-    if ! run_with_heartbeat "$label" \
-        "$CLI_BIN" compile "$source" -o "$asm" \
-        --target "$NL_BOOTSTRAP_TARGET" \
-        $(native_target_cfg_args) \
-        --stdlib-root stdlib \
-        --opt-level "$OPT_LEVEL" \
-        >"$stdout" 2>"$stderr"; then
-        echo "[tool-bench] $label failed" >&2
-        show_failure_logs "$stdout" "$stderr"
-        exit 1
-    fi
-    end=$(now_ms)
-    record_timing "$label" compile "$((end - start))"
     [ -s "$asm" ] || fail "$label did not produce assembly: $asm"
 }
 
@@ -636,12 +608,6 @@ END { printf "\"" }
 ' "$1"
 }
 
-copy_chooser_input() {
-    output=$1
-    [ -f "$CHOOSER_QUEUE_FIXTURE" ] || fail "missing chooser queue fixture: $CHOOSER_QUEUE_FIXTURE"
-    cp "$CHOOSER_QUEUE_FIXTURE" "$output"
-}
-
 frame_append() {
     frame_file=$1
     frame_body=$2
@@ -676,43 +642,12 @@ EOF
     chmod +x "$TMPDIR_BENCH/run-lsp-compiler.sh"
 }
 
-write_chooser_runner() {
-    cat > "$TMPDIR_BENCH/run-chooser-corpus.sh" <<'EOF'
-#!/usr/bin/env sh
-set -eu
-chooser=$1
-input=$2
-"$chooser" < "$input"
-EOF
-    chmod +x "$TMPDIR_BENCH/run-chooser-corpus.sh"
-}
-
-verify_chooser_output() {
-    if ! should_run_case "chooser-corpus"; then
-        return 0
-    fi
-
-    run=1
-    while [ "$run" -le "$RUNS" ]; do
-        stdout="$OUTPUTS/chooser-corpus.$run.stdout"
-        stderr="$OUTPUTS/chooser-corpus.$run.stderr"
-        [ ! -s "$stderr" ] || fail "chooser-corpus wrote stderr on run $run"
-        line=$(tr -d '\r' < "$stdout")
-        case "$line" in
-            "review pr #"*": "* | "implement issue #"*": "* | "research/triage issue #"*": "*) ;;
-            *) fail "chooser-corpus produced unexpected output on run $run: $line" ;;
-        esac
-        run=$((run + 1))
-    done
-}
-
 fingerprint_outputs() {
     {
         printf 'path\tbytes\tsha256\n'
         find "$OUTPUTS" "$ARTIFACTS" -type f | sort | while IFS= read -r file; do
             rel=${file#"$RUNDIR/"}
             case "$rel" in
-                outputs/chooser-corpus.*.stdout) continue ;;
                 outputs/*.1.stdout | outputs/*.1.stderr | outputs/fmt-verify.stdout | outputs/fmt-verify.stderr | artifacts/*) ;;
                 *) continue ;;
             esac
@@ -790,12 +725,6 @@ write_lint_runner
 write_doc_test_runner
 write_lsp_input "$TMPDIR_BENCH/lsp-compiler.in"
 write_lsp_runner
-copy_chooser_input "$TMPDIR_BENCH/chooser-corpus.json"
-write_chooser_runner
-
-compile_tool_to_asm "build-chooser" tools/work-queue-chooser/chooser.tl "$CHOOSER_ASM"
-measure_step "chooser-link" assemble_and_link "$CLI_BIN" "chooser" "$CHOOSER_ASM" "$CHOOSER_OBJ" "$CHOOSER_BIN"
-strip_if_needed "$CHOOSER_BIN"
 
 measure_case "fmt-check" "$TMPDIR_BENCH/run-fmt-check-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"
 verify_formatter_no_mutation
@@ -805,8 +734,6 @@ measure_case "doc-markdown-cli-graph" "$CLI_BIN" doc src/main.tl -o "$ARTIFACTS/
 measure_case "doc-html-cli" "$CLI_BIN" doc --html src/main.tl "$ARTIFACTS/compiler.html"
 measure_case "doc-test-corpus" "$TMPDIR_BENCH/run-doc-test-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"
 measure_case "lsp-diagnostics-cli" "$TMPDIR_BENCH/run-lsp-compiler.sh" "$CLI_BIN" "$TMPDIR_BENCH/lsp-compiler.in"
-measure_case_unstable_stdout "chooser-corpus" "$TMPDIR_BENCH/run-chooser-corpus.sh" "$CHOOSER_BIN" "$TMPDIR_BENCH/chooser-corpus.json"
-verify_chooser_output
 
 [ -s "$CASE_LIST" ] || fail "no benchmark cases matched filter: $FILTER"
 

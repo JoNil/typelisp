@@ -1,2 +1,0 @@
-owner	class	disposition	preconditions	postconditions	caller_obligations	issue
-extern:stdlib.vector/vector-copy-bytes!	unsafe-public-api	blocked	Unsafe entry. The linked runtime must implement the declared target ABI.	Copies n bytes between raw ranges through tl_memcpy.	Keep n nonnegative and representable, with n initialized readable source bytes and n exclusively writable destination bytes, all live throughout the ABI call.	JoNil-Botta/typelisp#7466

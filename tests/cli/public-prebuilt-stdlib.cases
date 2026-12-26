@@ -221,10 +221,10 @@ stderr empty
 in file {{dir}}/manifest.s
 contains .extern _tl_stdlib_io_stdlib_io_
 not-contains _tl_stdlib_io_stdlib_io_platform_write:
-step non-stdlib-cfg-audit
-run compile "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" --target {{host-target}} --cfg compiler-dependency-audit -o "{{dir}}/audit.s"
+step non-stdlib-cfg-custom
+run compile "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" --target {{host-target}} --cfg user-custom-flag -o "{{dir}}/custom.s"
 stderr empty
-in file {{dir}}/audit.s
+in file {{dir}}/custom.s
 contains .extern _tl_stdlib_io_stdlib_io_
 not-contains _tl_stdlib_io_stdlib_io_platform_write:
 step stdlib-cfg-test-fallback

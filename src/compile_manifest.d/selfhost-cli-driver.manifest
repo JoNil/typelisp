@@ -11,9 +11,6 @@ end
 case|selfhost_compiler_check_core|src/compiler_check_core.tl|assembly|none|direct
 end
 
-case|selfhost_compiler_dependency_trace|src/compiler_dependency_trace.tl|assembly|none|direct
-end
-
 case|selfhost_compiler_driver_core|src/compiler_driver_core.tl|assembly|none|direct
 not-contains|_tl_compiler_driver_emit_package_loaded:
 not-contains|_tl_compiler_driver_emit_package_loaded_object_image:

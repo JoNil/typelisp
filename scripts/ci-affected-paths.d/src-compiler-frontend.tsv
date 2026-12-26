@@ -2,11 +2,10 @@ path	required	advisory	reason
 src/tests/compiler_symbols_smoke.tl	integration-manifest-validator-self-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct fixture input in verify-integration-manifest-validator.sh.
 src/tests/compiler_typecheck_reverse_mixed_smoke.tl	integration-manifest-validator-self-tests	@compiler	Direct fixture input in verify-integration-manifest-validator.sh.
 src/tests/compiler_typecheck_smoke.tl	stage2-compile-profile-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct fixture input in verify-compile-profile.sh.
-src/compiler_ast_types.tl	stage2-selfhost-compile-manifest,stage2-core-ir-dependency-boundary	@compiler	Direct tracked input named by its owning verifier or compile manifest, and core-IR dependency boundary support module.
+src/compiler_ast_types.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_check_core.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_dependency_trace.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_diagnostic.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_intern.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-ownership-model,stage2-core-ir-dependency-boundary	@compiler	Direct tracked input named by its owning verifier or compile manifest, and core-IR dependency boundary support module.
+src/compiler_intern.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-ownership-model	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_load.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests	@compiler	Direct tracked input named by its owning verifier or compile manifest. Its must-use declarations are checked by an inline gate.
 src/compiler_module_name.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_parse_core.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
