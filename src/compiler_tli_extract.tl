@@ -845,10 +845,32 @@
       (let
         [indirect : (__tl_dyn-array i64) (effects.summary! (&mut graph) count)]
         ;; Every locally impure declaration writes one synthetic key, so its
-        ;; summary marks each function that can reach impure code. A declaration
-        ;; already marked indirect or writing a global (and every transitive
-        ;; caller via `graph`) is already non-pure, so skip the purity walk for
-        ;; it and run each remaining walk in a scratch arena.
+        ;; summary marks each function that can reach impure code. Readers of
+        ;; any written (mutable) global are marked with the same key so `PURE`
+        ;; (bit 4) stays true only for immutable-global readers (such as
+        ;; `stdlib.math` lookup tables). A declaration already marked indirect
+        ;; or writing a global (and every transitive caller via `graph`) is
+        ;; already non-pure, so skip the purity walk for it and run each
+        ;; remaining walk in a scratch arena.
+        [impure-key : i64 (tc.tc-global-effect-borrow-key count count)]
+        [seen-readers : (__tl_dyn-array i64)
+          (__tl_make-array i64 (array-length indirect))]
+        (for [global (iterator.range 0 count)]
+          (when
+            (effects.written? (& graph) global)
+            (let
+              [readers
+                (effects.reach!
+                  (& graph)
+                  (tc.tc-global-effect-read-key count global)
+                  (&mut seen-readers))]
+              (for [k (iterator.range 0 (effect_words.len (& readers)))]
+                (let
+                  [node (effect_words.get (& readers) k 0)]
+                  (set! (array-ref seen-readers node) 0)
+                  (when
+                    (< node count)
+                    (effects.add-write! (&mut graph) node impure-key)))))))
         (for [index (iterator.range 0 count)]
           (when
             (and
@@ -858,7 +880,7 @@
                 ;; unsafe: interned names live in the persistent intern arena, not this scratch arena.
                 (unsafe
                   (tli-extract-locally-impure? ctx env index))))
-            (effects.add-write! (&mut graph) index (+ count 1))))
+            (effects.add-write! (&mut graph) index impure-key)))
         ;; Name each arena-store union node by a synthetic negative key, so a
         ;; summary marks every declaration that calls into it.
         ;; Declarations, then the union nodes: indirect, wild and buckets.
@@ -946,7 +968,7 @@
               (&mut arena-graph)
               (tc.tc-arena-store-argument-key count))
             (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
-            (effects.summary! (&mut graph) (+ count 1))
+            (effects.summary! (&mut graph) impure-key)
             arena-graph
             (tc.tc-fnflow-export ctx count)
             any

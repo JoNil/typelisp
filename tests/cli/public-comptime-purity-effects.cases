@@ -391,7 +391,120 @@ file comptime_dead_unsafe.tl
 (define (main) : i64
   (comptime (if false (unsafe 1) 2)))
 end-file
+file stdlib_math_exp_pure.tl
+(import stdlib.comptime)
+(import stdlib.math)
+
+(defmacro (use-math-exp) : Expr
+  (let
+    [_ : f64 (math.exp 1.0)]
+    (comptime.expr-int 0)))
+
+(define (main) : i64
+  (cast (comptime (if false (math.exp 1.0) 1.0)) : i64))
+end-file
+file array_take_global_write.tl
+(import stdlib.comptime)
+
+(define items : (__tl_dyn-array i64)
+  (__tl_make-array i64 1))
+
+(define live : (__tl_dyn-array bool)
+  (__tl_make-array true))
+
+(defmacro (bad) : Expr
+  (let
+    [_ : (Tuple bool i64) (__tl_array-take! items live 0)]
+    (comptime.expr-int 0)))
+
+(define (main) : i64
+  0)
+end-file
+file array_take_global_live_write.tl
+(import stdlib.comptime)
+
+(define live : (__tl_dyn-array bool)
+  (__tl_make-array true))
+
+(defmacro (bad) : Expr
+  (let
+    [local-items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [_ : (Tuple bool i64) (__tl_array-take! local-items live 0)]
+    (comptime.expr-int 0)))
+
+(define (main) : i64
+  0)
+end-file
+file array_take_live_read.tl
+(import stdlib.comptime)
+
+(define items : (__tl_dyn-array i64)
+  (__tl_make-array i64 1))
+
+(define live : (__tl_dyn-array bool)
+  (__tl_make-array true))
+
+(define (take-one) : i64
+  (tuple-ref (__tl_array-take! items live 0) 1))
+
+(define (read-live) : bool
+  (array-ref live 0))
+
+(defmacro (bad) : Expr
+  (if (read-live)
+    (comptime.expr-int 1)
+    (comptime.expr-int 0)))
+
+(define (main) : i64
+  0)
+end-file
+file comptime_dead_outer_local_call.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (let
+    [f : (-> i64) io.arg-count]
+    (comptime (if false (f) 2))))
+end-file
 cwd {{dir}}
+step prebuilt-math-exp-pure
+run check stdlib_math_exp_pure.tl
+exit 0
+step source-math-exp-pure
+run check stdlib_math_exp_pure.tl --no-prebuilt-stdlib
+exit 0
+step prebuilt-array-take-global-write
+run check array_take_global_write.tl
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global items
+step source-array-take-global-write
+run check array_take_global_write.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global items
+step prebuilt-array-take-global-live-write
+run check array_take_global_live_write.tl
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global live
+step source-array-take-global-live-write
+run check array_take_global_live_write.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global live
+step prebuilt-array-take-live-read
+run check array_take_live_read.tl
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global live; reference path: bad -> read-live -> live
+step source-array-take-live-read
+run check array_take_live_read.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global live; reference path: bad -> read-live -> live
+step prebuilt-comptime-dead-outer-local-call
+run check comptime_dead_outer_local_call.tl
+exit 1
+stderr contains typecheck: comptime purity rejects runtime local f
+step source-comptime-dead-outer-local-call
+run check comptime_dead_outer_local_call.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects runtime local f
 step prebuilt-extern-direct
 run check extern_direct.tl
 exit 1

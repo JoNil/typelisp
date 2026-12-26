@@ -101555,333 +101555,11 @@
         (macro-hygiene-global-source-name-id-or session name-id name-id)]
       (tc-comptime-purity-ctfe-builtin-name-id? (& lookup-name) lookup-id))))
 
-(define (tc-comptime-purity-param-list-has-name?
-  [params : (& params ast.AstParamList)]
-  [name-id : i64]) : bool
-  (for [index (iterator.range 0 params.len)]
-    (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-      [(Param param-name _ _) (when (= param-name name-id) (return true))]))
-  false)
-
-(define (tc-comptime-purity-target-is-global?
-  [owner-ctx : TcContext]
-  [env : TcTypeEnv]
-  [global-index : i64]
-  [global-name-id : i64]
-  [shadowed? : bool]
-  [target-id : i64]) : bool
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tc-context-structural-session owner-ctx)]
-    [source-id : i64
-      (macro-hygiene-global-source-name-id-or session target-id target-id)]
-    [dotted? : bool (>= (tc-name-first-dot-id session source-id) 0)]
-    [qualified? : bool (tc-name-qualified-id? session source-id)]
-    (if (and (not dotted?) (not qualified?) (!= source-id global-name-id))
-      false
-      (if (and
-        shadowed?
-        (not (macro-hygiene-global-id? session target-id))
-        (not qualified?)
-        (or
-          (= source-id global-name-id)
-          (and dotted? (= (ci.intern-leading-dot-id source-id) global-name-id))))
-        false
-        (let
-          [handle : i64
-            (tc-comptime-purity-resolve-handle owner-ctx env target-id)]
-          (and
-            (csym.compiler-symbols-handle-found? handle)
-            (= (csym.compiler-symbol-handle-index handle) global-index)))))))
-
-(define (tc-comptime-purity-place-is-global?
-  [owner-ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [global-index : i64]
-  [global-name-id : i64]
-  [shadowed? : bool]
-  [place-id : i64]) : bool
-  (match (tc-move-root-projection-var-id
-    expr-bases
-    (& (ast.ast-expr-segment-bases-get expr-bases place-id)))
-    [(Some root-id)
-      (tc-comptime-purity-target-is-global?
-        owner-ctx
-        env
-        global-index
-        global-name-id
-        shadowed?
-        root-id)]
-    [(No) false]))
-
-(define (tc-comptime-purity-node-mutates-global?
-  [owner-ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [global-index : i64]
-  [global-name-id : i64]
-  [shadowed? : bool]
-  [expr-id : i64]
-  [child-ids : (&mut child-ids ast.AstExprList)]) : bool
-  (let
-    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases expr-id)]
-    (match (& expr)
-      [(Set target-id rhs-id)
-        (or
-          (tc-comptime-purity-target-is-global?
-            owner-ctx
-            env
-            global-index
-            global-name-id
-            shadowed?
-            target-id)
-          (tc-comptime-purity-node-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            rhs-id
-            child-ids))]
-      [(or (StructSet target-id _ rhs-id) (ArrayPush target-id rhs-id)
-           (Replace target-id rhs-id) (BoxSet target-id rhs-id))
-        (or
-          (tc-comptime-purity-place-is-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            target-id)
-          (tc-comptime-purity-node-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            target-id
-            child-ids)
-          (tc-comptime-purity-node-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            rhs-id
-            child-ids))]
-      [(ArraySet target-id idx-id rhs-id)
-        (or
-          (tc-comptime-purity-place-is-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            target-id)
-          (tc-comptime-purity-node-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            target-id
-            child-ids)
-          (tc-comptime-purity-node-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            idx-id
-            child-ids)
-          (tc-comptime-purity-node-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            rhs-id
-            child-ids))]
-      [(or (Borrow true _ target-id) (PtrAddrOf target-id))
-        (or
-          (tc-comptime-purity-place-is-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            target-id)
-          (tc-comptime-purity-node-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            shadowed?
-            target-id
-            child-ids))]
-      [(Let let-box)
-        (match let-box
-          [(Let bindings body)
-            (let
-              [cur-shadowed? : bool shadowed?]
-              (for [index
-                (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
-                (match (ast.ast-let-binding-list-get
-                  bindings
-                  index
-                  (ast.ast-let-binding-fallback))
-                  [(Binding name _ init-id)
-                    (when
-                      (tc-comptime-purity-node-mutates-global?
-                        owner-ctx
-                        expr-bases
-                        env
-                        global-index
-                        global-name-id
-                        cur-shadowed?
-                        init-id
-                        child-ids)
-                      (return true))
-                    (when (= name global-name-id) (set! cur-shadowed? true))]))
-              (tc-comptime-purity-node-mutates-global?
-                owner-ctx
-                expr-bases
-                env
-                global-index
-                global-name-id
-                cur-shadowed?
-                body
-                child-ids))])]
-      [(Lambda lambda-box)
-        (match lambda-box
-          [(Lambda params _ body)
-            (tc-comptime-purity-node-mutates-global?
-              owner-ctx
-              expr-bases
-              env
-              global-index
-              global-name-id
-              (or
-                shadowed?
-                (tc-comptime-purity-param-list-has-name? params global-name-id))
-              body
-              child-ids)])]
-      [(Match match-box)
-        (match match-box
-          [(Match scrut arms)
-            (when
-              (tc-comptime-purity-node-mutates-global?
-                owner-ctx
-                expr-bases
-                env
-                global-index
-                global-name-id
-                shadowed?
-                scrut
-                child-ids)
-              (return true))
-            (for [index (iterator.range 0 arms.len)]
-              (match (ast.ast-match-arm-list-get
-                arms
-                index
-                (ast.ast-match-arm-fallback))
-                [(Arm pattern body-id)
-                  (when
-                    (tc-comptime-purity-node-mutates-global?
-                      owner-ctx
-                      expr-bases
-                      env
-                      global-index
-                      global-name-id
-                      (or
-                        shadowed?
-                        (tc-name-id-list-contains
-                          (tc-pattern-add-bound-name-ids (& pattern) Nil)
-                          global-name-id))
-                      body-id
-                      child-ids)
-                    (return true))]))
-            false])]
-      [(or (Quote _) (Quasiquote _)) false]
-      [_
-        (let
-          [start : i64 child-ids.len]
-          (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
-          (let
-            [end : i64 child-ids.len]
-            [found : bool false]
-            [index : i64 start]
-            (while (and (< index end) (not found))
-              (set!
-                found
-                (tc-comptime-purity-node-mutates-global?
-                  owner-ctx
-                  expr-bases
-                  env
-                  global-index
-                  global-name-id
-                  shadowed?
-                  (ast.ast-expr-list-get child-ids index 0)
-                  child-ids))
-              (set! index (+ index 1)))
-            (ast.ast-expr-list-truncate! child-ids start)
-            found))])))
-
-(define (tc-comptime-purity-decl-mutates-global?
-  [owner-ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [global-index : i64]
-  [global-name-id : i64]
-  [decl : (& ast.AstDecl)]
-  [child-ids : (&mut child-ids ast.AstExprList)]) : bool
-  (match decl
-    [(Unsafe inner-box)
-      (tc-comptime-purity-decl-mutates-global?
-        owner-ctx
-        expr-bases
-        env
-        global-index
-        global-name-id
-        (& (deref inner-box))
-        child-ids)]
-    [(Def _ _ _ init-id)
-      (tc-comptime-purity-node-mutates-global?
-        owner-ctx
-        expr-bases
-        env
-        global-index
-        global-name-id
-        false
-        init-id
-        child-ids)]
-    [(DefFn _ _ params _ body-id _)
-      (tc-comptime-purity-node-mutates-global?
-        owner-ctx
-        expr-bases
-        env
-        global-index
-        global-name-id
-        (tc-comptime-purity-param-list-has-name? params global-name-id)
-        body-id
-        child-ids)]
-    [_ false]))
-
+;; Query cached global-write facts in `TcGlobalCallEffects` for `global-index`.
+;; Only declarations in the global's own module may write it (`#7976`), and
+;; `tc-global-call-effects-collect!` scans each declaration at most once.
 (define (tc-comptime-purity-global-mutated?
   [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
   [global-index : i64]) : bool
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
@@ -101890,14 +101568,8 @@
         symbols
         global-index
         cbi.compiler-builtin-id-fix-empty)]
-    [global-name-id : i64
-      (csym.compiler-symbols-decl-name-id-at-index symbols global-index)]
-    [owner-ctx : TcContext
-      (tc-context-with-nominal-owner-index-module ctx global-index)]
-    [decls : (& ctx (__tl_dyn-array ast.AstDecl))
-      (csym.compiler-symbols-decls symbols)]
-    [count : i64 (array-length decls)]
-    [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
+    [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
+    [count : i64 (csym.compiler-symbols-decl-count symbols)]
     (for [index (iterator.range 0 count)]
       (when
         (tc-module-ids-same?
@@ -101906,17 +101578,12 @@
             index
             cbi.compiler-builtin-id-fix-empty)
           owner-mod-id)
-        (when
-          (tc-comptime-purity-decl-mutates-global?
-            owner-ctx
-            expr-bases
-            env
-            global-index
-            global-name-id
-            (& (array-ref decls index))
-            (&mut child-ids))
-          (return true))))
-    false))
+        (tc-global-call-effects-collect! ctx state index false)))
+    (let
+      [graph : global_effects.Graph
+        (unsafe
+          (deref state).graph)]
+      (global_effects.written? (& graph) global-index))))
 
 (define (tc-comptime-purity-check-mutated-place
   [ctx : TcContext]
@@ -101965,8 +101632,7 @@
 (defstruct TcComptimePurityEnv
   (expr-bases i64)
   (chain TcStringList)
-  (seen TcStringList)
-  (allow-mutable-global-read? bool))
+  (seen TcStringList))
 
 (define (tc-comptime-purity-expr
   [ctx : TcContext]
@@ -101977,7 +101643,7 @@
   [seen : TcStringList]
   [expr : (& ast.AstExpr)]) : ResultTcUnit
   (let
-    [p : TcComptimePurityEnv (TcComptimePurityEnv expr-bases chain seen false)]
+    [p : TcComptimePurityEnv (TcComptimePurityEnv expr-bases chain seen)]
     [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
     (tc-comptime-purity-expr-with
       ctx
@@ -101998,7 +101664,7 @@
   [template? : bool]
   [expr-id : i64]) : ResultTcUnit
   (let
-    [p : TcComptimePurityEnv (TcComptimePurityEnv expr-bases chain seen false)]
+    [p : TcComptimePurityEnv (TcComptimePurityEnv expr-bases chain seen)]
     [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
     (tc-comptime-purity-node-with
       ctx
@@ -102241,7 +101907,6 @@
           (tc-string-list-copy-ref bound)
           (tc-string-list-copy-ref (& p.chain))
           (tc-string-list-copy-ref (& p.seen))
-          p.allow-mutable-global-read?
           expr
           name))]
     [(Call func args)
@@ -102661,6 +102326,21 @@
         idx-id
         rhs-id
         child-ids)]
+    [(ArrayTake place-id live-id idx-id)
+      (when
+        (not template?)
+        (try (tc-comptime-purity-check-mutated-place ctx p bound expr place-id))
+        (try (tc-comptime-purity-check-mutated-place ctx p bound expr live-id)))
+      (tc-comptime-purity-nodes3-with
+        ctx
+        env
+        p
+        bound
+        template?
+        place-id
+        live-id
+        idx-id
+        child-ids)]
     [(Borrow true _ target-id)
       (when
         (not template?)
@@ -102735,7 +102415,6 @@
   [bound : TcStringList]
   [chain : TcStringList]
   [seen : TcStringList]
-  [allow-mutable-global-read? : bool]
   [expr : (& ast.AstExpr)]
   [name-id : i64]) : ResultTcUnit
   (let
@@ -102750,7 +102429,12 @@
           (not (tc-name-qualified-id? session name-id))
           (< (tc-name-first-dot-id session name-id) 0)
           (tc-name-local-bound-before-module-scan-id? env name-id))
-        Ok]
+        (tc-comptime-purity-error
+          (tc-context-pools-ref (& ctx))
+          expr
+          chain
+          (& name)
+          (str_cat.str-cat "runtime local " (& name)))]
       [(>= (tc-cpu-query-head-kind ctx env name-id) 0)
         (tc-comptime-purity-error
           (tc-context-pools-ref (& ctx))
@@ -102787,7 +102471,6 @@
                   env
                   chain
                   seen
-                  allow-mutable-global-read?
                   expr
                   (& name)
                   handle)])))])))
@@ -102798,7 +102481,6 @@
   [env : TcTypeEnv]
   [chain : TcStringList]
   [seen : TcStringList]
-  [allow-mutable-global-read? : bool]
   [expr : (& ast.AstExpr)]
   [name : (& str)]
   [handle : i64]) : ResultTcUnit
@@ -102848,25 +102530,16 @@
               (if (>= canonical-id 0)
                 (tc-tli-hydrated-fn-summary-flags ctx canonical-id)
                 -1)]
-            [touches-global? : bool
-              (and
-                (not allow-mutable-global-read?)
-                (>= canonical-id 0)
-                (tc-tli-hydrated-fn-touches-mutable-global? ctx canonical-id))]
-            (if (and
-              (>= flags 0)
-              (!= (bit-and flags 4) 0)
-              (not touches-global?))
+            (if (and (>= flags 0) (!= (bit-and flags 4) 0))
               Ok
               (tc-comptime-purity-error
                 (tc-context-pools-ref (& ctx))
                 expr
                 chain
                 name
-                (cond
-                  [touches-global? (str_cat.str-cat "mutable global " name)]
-                  [(>= flags 0) (str_cat.str-cat "impure declaration " name)]
-                  [else (str_cat.str-cat "extern reference " name)]))))]
+                (if (>= flags 0)
+                  (str_cat.str-cat "impure declaration " name)
+                  (str_cat.str-cat "extern reference " name)))))]
         [(= kind (csym.compiler-symbol-kind-defdispatch))
           (tc-comptime-purity-error
             (tc-context-pools-ref (& ctx))
@@ -102883,14 +102556,9 @@
               [decl : (& ctx ast.AstDecl) (& (array-ref decls decl-index))]
               (when
                 (and
-                  (not allow-mutable-global-read?)
                   (= kind (csym.compiler-symbol-kind-value-define))
                   (not (ast.ast-decl-comptime-only? decl))
-                  (tc-comptime-purity-global-mutated?
-                    ctx
-                    expr-bases
-                    env
-                    decl-index))
+                  (tc-comptime-purity-global-mutated? ctx decl-index))
                 (return
                   (tc-comptime-purity-error
                     (tc-context-pools-ref (& ctx))
@@ -102911,7 +102579,6 @@
                     env
                     (tc-string-list-cons chain (string.copy name))
                     (tc-string-list-add seen seen-key)
-                    allow-mutable-global-read?
                     decl)))))]
         [else Ok]))
     Ok))
@@ -102922,40 +102589,25 @@
   [env : TcTypeEnv]
   [chain : TcStringList]
   [seen : TcStringList]
-  [allow-mutable-global-read? : bool]
   [decl : (& ast.AstDecl)]) : ResultTcUnit
   (match decl
     [(Def decl-meta _ _ expr-box)
       (let
         [expr : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases expr-box)]
-        [p : TcComptimePurityEnv
-          (TcComptimePurityEnv expr-bases chain seen allow-mutable-global-read?)]
-        [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
-        (tc-comptime-purity-expr-with
-          ctx
-          env
-          (& p)
-          (& Nil)
-          false
-          (& expr)
-          (&mut child-ids)))]
+        (tc-comptime-purity-expr ctx expr-bases env Nil chain seen expr))]
     [(DefFn decl-meta _ params _ body-box _)
       (let
         [body : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases body-box)]
-        [bound : TcStringList (tc-param-bound-names params)]
-        [p : TcComptimePurityEnv
-          (TcComptimePurityEnv expr-bases chain seen allow-mutable-global-read?)]
-        [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
-        (tc-comptime-purity-expr-with
+        (tc-comptime-purity-expr
           ctx
+          expr-bases
           env
-          (& p)
-          (& bound)
-          false
-          (& body)
-          (&mut child-ids)))]
+          (tc-param-bound-names params)
+          chain
+          seen
+          body))]
     [(DefMacro decl-meta _ _ _ _) Ok]
     [(Extern decl-meta name _ _ _)
       (let
@@ -102965,28 +102617,18 @@
             name
             (tc-module-name-id-by-id mod-id name))]
         [flags : i64 (tc-tli-hydrated-fn-summary-flags ctx canonical-id)]
-        [touches-global? : bool
-          (and
-            (not allow-mutable-global-read?)
-            (tc-tli-hydrated-fn-touches-mutable-global? ctx canonical-id))]
-        (if (and (>= flags 0) (!= (bit-and flags 4) 0) (not touches-global?))
+        (if (and (>= flags 0) (!= (bit-and flags 4) 0))
           Ok
           (tc-comptime-purity-error
             (tc-context-pools-ref (& ctx))
             (& (Var name))
             chain
             (& (tc-env-key-name-text name))
-            (cond
-              [touches-global?
-                (str_cat.str-cat "mutable global " (tc-env-key-name-text name))]
-              [(>= flags 0)
-                (str_cat.str-cat
-                  "impure declaration "
-                  (tc-env-key-name-text name))]
-              [else
-                (str_cat.str-cat
-                  "extern reference "
-                  (tc-env-key-name-text name))]))))]
+            (if (>= flags 0)
+              (str_cat.str-cat
+                "impure declaration "
+                (tc-env-key-name-text name))
+              (str_cat.str-cat "extern reference " (tc-env-key-name-text name))))))]
     [(DefDispatch decl-meta name _)
       (tc-comptime-purity-error
         (tc-context-pools-ref (& ctx))
@@ -103920,26 +103562,16 @@
     env
     (tc-string-list-cons Nil "comptime-decl")
     Nil
-    false
     template))
 
 ;; TLI extraction certifies a declaration as transitively comptime-pure with
-;; the walk that guards macro and comptime bodies. Read-only reads of mutable
-;; globals stay recorded separately in `global-write-set` (with
-;; `tli-global-read-only`) so comptime purity rejects them on hydration without
-;; altering `effect-flags` for read-only global readers.
+;; the walk that guards macro and comptime bodies, so a hydrated reference is
+;; accepted exactly when its source body would be.
 (define (tc-comptime-pure-decl?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [decl : ast.AstDecl]) : bool
-  (match (tc-comptime-purity-decl
-    ctx
-    (tc-context-expr-bases ctx)
-    env
-    (tc-string-list-cons Nil "comptime-decl")
-    Nil
-    true
-    (& decl))
+  (match (tc-check-comptime-decl-purity ctx env (& decl))
     [(Ok) true]
     [(Err _) false]))
 
@@ -104026,16 +103658,14 @@
           (tc-string-list-add Nil (tc-env-key-name-text name))
           (& body)))]
     [abstract-result : ResultTcUnit
-      (let
-        [env : TcTypeEnv macro-env]
-        (tc-check-defmacro-abstract-type-params-at
-          ctx
-          expr-bases
-          env
-          (tc-env-key-name-text name)
-          params
-          0
-          (& body)))]
+      (tc-check-defmacro-abstract-type-params-at
+        ctx
+        expr-bases
+        top-env
+        (tc-env-key-name-text name)
+        params
+        0
+        (& body))]
     [_ (try abstract-result)]
     [_
       (try
@@ -110749,25 +110379,6 @@
       (if (< slot 0)
         -1
         (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).effect-flags))))
-
-(define (tc-tli-hydrated-fn-touches-mutable-global?
-  [ctx : TcContext]
-  [symbol-id : i64]) : bool
-  (tc-with-tli-facts
-    [facts ctx]
-    false
-    (let
-      [slot : i64
-        (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
-      (if (< slot 0)
-        false
-        (let
-          [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
-            (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
-          (or
-            (> (array-length row.global-writes) 0)
-            (> (array-length row.spawn-writes) 0)
-            (> (array-length row.spawn-reads) 0)))))))
 
 (define (tc-tli-hydrated-fn-program-shadow? [ctx : TcContext] [symbol-id : i64]) : bool
   (tc-with-tli-facts

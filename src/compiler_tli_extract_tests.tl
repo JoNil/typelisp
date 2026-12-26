@@ -2011,10 +2011,20 @@
       read-label.summary.global-write-set
       -1
       "a constant's reader")
+    ;; Reading a mutable global (`cell`) clears comptime PURE (bit 4) while
+    ;; leaving every other effect flag equal to the constant reader (`label`).
     (test.assert-i64-eq
-      read-cell.summary.effect-flags
-      read-label.summary.effect-flags
-      "reading a global makes a function no less pure")
+      (bit-and read-label.summary.effect-flags 4)
+      4
+      "constant global reader stays comptime PURE")
+    (test.assert-i64-eq
+      (bit-and read-cell.summary.effect-flags 4)
+      0
+      "mutable global reader is not comptime PURE")
+    (test.assert-i64-eq
+      (bit-and read-cell.summary.effect-flags (bit-not 4))
+      (bit-and read-label.summary.effect-flags (bit-not 4))
+      "reading a global adds no non-PURE effect flags")
     (test.assert-i64-eq
       (array-length (deref borrows))
       6
@@ -2089,11 +2099,7 @@
       -1
       "pure user module function reads no runtime global")
     (extract-assert-impure (& row) "bump!")
-    (let
-      [reader (extract-fixture-fn (& row) "read-counter")]
-      (test.assert-true
-        (>= reader.summary.spawn-read-set 0)
-        "reader of mutable global records spawn-read-set"))
+    (extract-assert-impure (& row) "read-counter")
     (test.assert-i64-eq
       (bit-and (array-ref row.dispatches 0).summary.effect-flags 4)
       0
