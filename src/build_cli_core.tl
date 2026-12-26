@@ -841,6 +841,8 @@
         [else (set! has-source true)]))
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
@@ -933,7 +935,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
             --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
@@ -1016,7 +1018,8 @@
           (lock_controls.empty)
           (native_tools.empty)
           (pkg_policy.package-policy-default)
-          compiler_diagnostic.compiler-error-budget-default))]
+          compiler_diagnostic.compiler-error-budget-default
+          compiler_diagnostic.compiler-comptime-fuel-default))]
     (when
       (= count (+ idx 1))
       (build_run_core.source-tool-read-worker-header!
@@ -1315,6 +1318,8 @@
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(not has-manifest)
@@ -12588,7 +12593,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace -o <exe> --backend-mode <mode>
            --manifest-path <file> --profile --release --locked --update-lock "
           (tli_cli.tli-sysroot-cli-options)
@@ -12645,6 +12650,8 @@
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [has-source

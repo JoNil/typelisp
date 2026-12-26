@@ -651,7 +651,7 @@
 (define (tltest-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
      --check --list --filter <substring> --exact <name> --include-ignored
      --include-slow --shuffle --seed <u64> --backend-mode <mode>
      --manifest-path <file> --batch <file> --combined --prefix-cache-stats
@@ -822,6 +822,7 @@
           (string.eq (& why) "")
           (cli_option.cli-args-fail! (&mut args) why))))
     (driver.compiler-driver-use-error-limit! options.paths.max-errors)
+    (driver.compiler-driver-use-comptime-fuel! options.paths.comptime-fuel)
     (when
       (and
         invocation.execution.in-process
@@ -6881,6 +6882,9 @@
     (compiler_load.compiler-load-session-program-cache-disable!)
     (tc_core.tc-serial-job-state-set! (tc_core.TcJobState entry-job.address))
     (driver.compiler-driver-inherit-error-limit!
+      (tc_core.tc-serial-job-state)
+      parent-job)
+    (driver.compiler-driver-inherit-comptime-fuel!
       (tc_core.tc-serial-job-state)
       parent-job)
     (unsafe
