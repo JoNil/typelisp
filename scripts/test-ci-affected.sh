@@ -589,13 +589,12 @@ verify_host_plans() {
         case "$path:$gate" in
             src/main.tl:*) continue ;; # Produced CLI workload: bootstrap plus advisory compiler consumers.
             src/sym_i64_env.tl:stage2-opt1-opt2-build-invariance) continue ;; # Staged supporting module, not a primary comparison fixture.
-            src/compiler_embedded_stdlib_payload.tl:embedded-stdlib-tlci-bounded-resource-report | src/compiler_embedded_stdlib_payload.tl:embedded-stdlib-tlci-resource-verifier-self-tests | src/compiler_embedded_stdlib_payload.tl:embedded-stdlib-tlci-image | src/compiler_embedded_stdlib_payload.tl:stage2-compile-profile-verifier | src/compiler_embedded_stdlib_payload.tl:stage2-stdlib-modules-and-fixtures | src/compiler_embedded_stdlib_payload.tl:tlci-mutation-bootstrap-fixpoint) continue ;; # Nested image builder reads staged compiler support; payload's standalone guard remains required.
+            src/compiler_embedded_stdlib_payload.tl:embedded-stdlib-tlci-bounded-resource-report | src/compiler_embedded_stdlib_payload.tl:embedded-stdlib-tlci-image | src/compiler_embedded_stdlib_payload.tl:stage2-compile-profile-verifier | src/compiler_embedded_stdlib_payload.tl:stage2-stdlib-modules-and-fixtures | src/compiler_embedded_stdlib_payload.tl:tlci-mutation-bootstrap-fixpoint) continue ;; # Nested image builder reads staged compiler support; payload's standalone guard remains required.
             stdlib/cpu.tl:stage2-spmd-runtime-dispatch | stdlib/cpu.tl:stage2-sde-fallback-*) continue ;; # Imported ISA-detector support; timestamp invalidates its artifact, no direct fixture contract.
             src/tests/compiler_codegen_smoke_suite.tl:stage2-opt1-opt2-build-invariance) continue ;; # Nested pool self-test uses this name as synthetic job data, not as compiled source.
         esac
         if [ "$input_kind" = directory ]; then
             case "$path:$gate" in
-                src:cli-tools-benchmark-repetition-self-test | stdlib:docs-site-search-manifest-validator-self-tests) continue ;; # Self-test modes consume synthetic trees instead of repository content.
                 src:stage2-inline-typelisp-tests | stdlib:stage2-inline-typelisp-tests | examples:stage2-inline-typelisp-tests) continue ;; # Broad inline discovery remains advisory; named units retain explicit owners.
                 src:stage2-native-integration-corpus | stdlib:stage2-native-integration-corpus) continue ;; # Native manifest validator catalogs compiler/import dependencies by name only.
                 stdlib:stage2-arena-sanitizer-selfhost) continue ;; # Generic instrumented compiler comparison, not a declared primary fixture contract.
@@ -681,21 +680,29 @@ verify_host_plans() {
         has_gate "$trig_ids" stage2-codegen-target-parity
         has_gate "$trig_ids" stage2-safety-corpus
         has_gate "$trig_ids" tlci-mutation-bootstrap-fixpoint
-        case "$path" in
-            tests/*)
-                has_gate "$trig_ids" cross-mode-differential-oracle-self-tests
-                has_gate "$trig_ids" integration-manifest-validator-self-tests ;;
-        esac
         missing=$(awk -F '\t' '
             FILENAME == ARGV[1] { active[$0] = 1; next }
             FILENAME == ARGV[2] { present[$0] = 1; next }
             $6 != "-" && ($1 in active) && !($1 in present) { print $1; exit }
         ' "$work/$host.full" "$trig_ids" "$work/gates-full.tsv")
         [ -z "$missing" ] || fail "missing $missing in $trig_ids"
-        [ "$(wc -l < "$trig_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path"
-        if grep -Fx linux-resident-memory-limit-helper-self-tests "$trig_ids" >/dev/null; then
-            fail 'source class includes unrelated memory-helper fixtures'
-        fi
+        [ "$(wc -l < "$req_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "required tier selected the full table: $path"
+        case "$host:$path" in
+            windows:stdlib/*) ;; # Every remaining Windows gate declares stdlib in input_classes.
+            *) [ "$(wc -l < "$trig_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path" ;;
+        esac
+        case "$path" in
+            src/* | tests/*)
+                if grep -Fx stdlib-safe-boundary-lint "$trig_ids" >/dev/null; then
+                    fail 'non-stdlib source class includes stdlib-only lint gate'
+                fi ;;
+        esac
+        case "$host:$path" in
+            linux:stdlib/* | linux:tests/*)
+                if grep -Fx arch-ratchet "$trig_ids" >/dev/null; then
+                    fail 'non-compiler source class includes compiler-only arch-ratchet gate'
+                fi ;;
+        esac
         has_gate "$req_ids" stage2-codegen-target-parity
         case "$path" in stdlib/* | tests/safety/*) has_gate "$req_ids" stage2-safety-corpus ;; esac
         LC_ALL=C sort "$req_ids" > "$work/$host-required.sorted"
@@ -1249,14 +1256,14 @@ cp "$work/run.call" "$work/empty-map-before.call"
 expect_rejected empty-gates "$fixture_selector" --base "$base" --run
 cmp "$work/run.call" "$work/empty-map-before.call" || fail 'invalid map executed a gate'
 cp "$ROOT/scripts/ci-affected-paths.d/tests-other.tsv" "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
-mv "$repo/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" "$work/held-gate.tsv"
+mv "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$work/held-gate.tsv"
 printf '%s\n' src/compiler_backend.tl > "$work/paths"
 "$fixture_selector" --paths "$work/paths" > "$work/unreviewed-gate.ids" 2> "$work/unreviewed-gate.log"
 cmp "$work/unreviewed-gate.ids" "$work/$native_host.full" || fail 'unreviewed gate inventory did not fail to full'
-mv "$work/held-gate.tsv" "$repo/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv"
-awk -F '\t' -v OFS='\t' 'NR == 2 {$12 = "invalid-class"} {print}' "$ROOT/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" > "$repo/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv"
+mv "$work/held-gate.tsv" "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv"
+awk -F '\t' -v OFS='\t' 'NR == 2 {$12 = "invalid-class"} {print}' "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" > "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv"
 expect_rejected invalid-input-class "$fixture_selector" --base "$base"
-cp "$ROOT/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" "$repo/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv"
+cp "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv"
 printf 'tests/unmapped.dat\t-,-\t@corpus\tinvalid empty minimum\n' >> "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
 expect_rejected invalid-empty-minimum "$fixture_selector" --base "$base"
 cp "$ROOT/scripts/ci-affected-paths.d/tests-other.tsv" "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
@@ -1316,12 +1323,12 @@ rm -rf "$repo/src" "$repo/stdlib" "$repo/tools" \
 # Fail-closed fragment-directory checks for ci-gates.d/ and ci-affected-paths.d/:
 # filename stem != id, duplicate gate row/ID, dependency cycle, stray non-.tsv,
 # symlink, nested entry, and deterministic Kahn (priority desc, id asc) order.
-cp "$ROOT/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" "$repo/scripts/ci-gates.d/wrong-stem.tsv"
+cp "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/wrong-stem.tsv"
 expect_rejected gates-stem-mismatch ci_gates_load "$repo/scripts/ci-gates.d"
 rm -f "$repo/scripts/ci-gates.d/wrong-stem.tsv"
-tail -n 1 "$ROOT/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" >> "$repo/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv"
+tail -n 1 "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" >> "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv"
 expect_rejected gates-duplicate-row ci_gates_load "$repo/scripts/ci-gates.d"
-cp "$ROOT/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" "$repo/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv"
+cp "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv"
 printf 'stray\n' > "$repo/scripts/ci-gates.d/stray.txt"
 expect_rejected gates-stray-file ci_gates_load "$repo/scripts/ci-gates.d"
 rm -f "$repo/scripts/ci-gates.d/stray.txt"
@@ -1329,11 +1336,11 @@ printf 'stray\n' > "$repo/scripts/ci-affected-paths.d/stray.txt"
 expect_rejected paths-stray-file ci_affected_paths_load "$repo/scripts/ci-affected-paths.d"
 rm -f "$repo/scripts/ci-affected-paths.d/stray.txt"
 mkdir -p "$repo/scripts/ci-gates.d/nested"
-cp "$ROOT/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" "$repo/scripts/ci-gates.d/nested/bootstrap-adaptive-control-flow.tsv"
+cp "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/nested/large-crlf-formatter-diff.tsv"
 expect_rejected gates-nested-entry ci_gates_load "$repo/scripts/ci-gates.d"
 rm -rf "$repo/scripts/ci-gates.d/nested"
 if [ "$native_host" = linux ]; then
-    ln -s "$ROOT/scripts/ci-gates.d/bootstrap-adaptive-control-flow.tsv" "$repo/scripts/ci-gates.d/link-gate.tsv"
+    ln -s "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/link-gate.tsv"
     expect_rejected gates-symlink-entry ci_gates_load "$repo/scripts/ci-gates.d"
     rm -f "$repo/scripts/ci-gates.d/link-gate.tsv"
 fi

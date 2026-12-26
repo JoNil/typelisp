@@ -1,4 +1,4 @@
 path	required	advisory	reason
-src/*.tl	stage2-codegen-target-parity,selfhost-linked-size-attribution-parser-self-tests	@compiler	Any compiler source can carry target references; source guards read source content and module paths directly.
+src/*.tl	stage2-codegen-target-parity	@compiler	Any compiler source can carry target references; source guards read source content and module paths directly.
 src/compiler_*	stage2-codegen-target-parity	@compiler	Compiler data and target references retain the target boundary check.
 src/compile_manifest.d/*	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Exact compiler-manifest fragments, expectations and standalone coverage.

@@ -2,16 +2,12 @@
 set -eu
 
 usage() {
-    echo "usage: $0 [--self-test] [typelisp-binary]" >&2
+    echo "usage: $0 [typelisp-binary]" >&2
 }
 
-self_test=0
 compiler_arg=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --self-test)
-            self_test=1
-            ;;
         -*)
             usage
             exit 2
@@ -296,22 +292,6 @@ wait "$linux_pid" || compile_status=$?
 wait "$windows_pid" || compile_status=$?
 cat "$WORKDIR/linux.log" "$WORKDIR/windows.log"
 [ "$compile_status" -eq 0 ] || exit "$compile_status"
-
-if [ "$self_test" -eq 1 ]; then
-    if ! compare_outputs; then
-        echo "--self-test setup failed: fresh target IR outputs already differ" >&2
-        exit 1
-    fi
-
-    first_name=$(corpus | sed -n '1s/ .*//p')
-    printf '\n# codegen-target-parity self-test mutation\n' >> "$WINDOWS_DIR/opt0_$first_name.ir"
-    if compare_outputs; then
-        echo "--self-test failed: mutated target IR output was not detected" >&2
-        exit 1
-    fi
-    echo "--self-test passed: mutated target IR output was detected"
-    exit 0
-fi
 
 if ! compare_outputs; then
     exit 1

@@ -7,7 +7,7 @@ tests/codegen/ispc.cases	ispc-perfbench-loads-corpus-contract,ispc-perfbench-sto
 tests/codegen/must-use-abi.cases	stage2-must-use-metadata-and-abi-codegen	@corpus	Exact case file named by the must-use gate.
 tests/codegen/asm-shape.d/*	stage2-regalloc-backend-asm-shape-gates,ci-affected-selector-self-test	@corpus	Per-topic case files named by the backend shape gate. A new case can name a fixture that has no owner in this map yet.
 tests/codegen/native-link.cases	stage2-native-link-generated-programs	@corpus	The Linux native-link runner directly consumes this case file.
-tests/codegen/integration-fixtures.cases	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,integration-batch-observability	@corpus	Native integration executes this case file; observability exercises its real entry-helper transcript rows without a compiler build.
+tests/codegen/integration-fixtures.cases	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Native integration executes this case file.
 tests/codegen/for-source-macro.cases	stage2-stdlib-modules-and-fixtures	@corpus	The stdlib verifier directly executes the for-source macro cases.
 tests/codegen/crypto-sha.cases	stage2-git-sha-1-fixed-round-wipe-asm-shape-gate,stage2-sha-256-fixed-round-wipe-asm-shape-gate,stage2-sha-512-wipe-asm-shape-gate,stage2-known-hosts-hmac-sha1-asm-shape-gate	@corpus	Exact case file named by the SHA shape gates.
 tests/codegen/crypto-secret.cases	stage2-crypto-secret-wipe-fixed-work-asm-shape-gate	@corpus	Secret-wipe shapes and fixed-work codegen rows consumed by the crypto-secret shape gate.
