@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/pe-runtime/*	stage2-static-pe-link	-	The PE linker gate calls a static library from native Windows entry and worker threads.

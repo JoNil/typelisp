@@ -1,0 +1,1 @@
+(package (name "arenauser") (version "1") (kind staticlib) (entry "src/lib.tl"))

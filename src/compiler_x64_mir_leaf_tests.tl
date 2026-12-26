@@ -7751,6 +7751,7 @@ ok:
           (if win?
             (match (pe_link.link
               (& obj)
+              (__tl_make-array u8 0)
               (& (process.args-empty))
               (& (process.args-empty))
               (& (manifest.default))

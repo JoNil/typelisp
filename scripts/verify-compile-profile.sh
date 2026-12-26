@@ -324,6 +324,7 @@ case "${TYPELISP_COMPILE_PROFILE_EMBEDDED_TLCI_REUSE:-0}" in
         for reuse_file in \
             target/embedded-stdlib-tlci/stdlib.tlci \
             target/embedded-stdlib-tlci/stdlib.tlci.tlch \
+            target/embedded-stdlib-tlci/stdlib.tlci.obj \
             target/embedded-stdlib-tlci/modules.txt \
             "target/embedded-stdlib-tlci/prelude-surface-$NL_HOST_OS.rodata" \
             target/embedded-stdlib-tlci/source-hash.txt; do

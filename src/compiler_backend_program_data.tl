@@ -3964,6 +3964,10 @@
                         switch-buf
                         (cond
                           [(not emit-entry) ""]
+                          [(and
+                              runtime-member?
+                              (be_state.compiler-backend-target-coff? target))
+                            (runtime_common.compiler-backend-runtime-entry-data)]
                           [runtime-member?
                             (str_cat.str-cat
                               (runtime_common.compiler-backend-runtime-entry-data)

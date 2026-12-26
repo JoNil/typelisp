@@ -25815,7 +25815,12 @@ tl_shared_object_init:
         backend-state
         (and
           emit-entry
-          target-policy.linux
+          (or
+            target-policy.linux
+            (and
+              (not debug?)
+              (unsafe
+                (deref (be_state.compiler-backend-state-view backend-state)).win64-runtime)))
           (not (or crt-entry target-policy.shared-object))
           (runtime_common.compiler-backend-runtime-default?
             (& runtime-features))))]

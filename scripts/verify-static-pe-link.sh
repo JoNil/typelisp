@@ -105,6 +105,28 @@ SRC
     llvm-nm -u "$RUN/hydrated.obj" | grep -F '_tl_stdlib_string_stdlib_string_index_of_byte' >/dev/null
     build hydrated "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/hydrated.exe"
     execute "$RUN/hydrated.exe"
+    llvm-nm --defined-only "$RUN/hydrated.obj" | grep -F ' _tl_start' >/dev/null
+    cp -R tests/fixtures/pe-runtime "$RUN/runtime"
+    for level in 1 s; do
+        out="$RUN/native-$level"
+        "$TL" build --manifest-path "$RUN/runtime/typelisp.pkg" --target windows-x86_64 --opt-level "$level" --sysroot "$sysroot"
+        build "native-$level" "$RUN/runtime/main.tl" --sysroot "$sysroot" --opt-level "$level" \
+            --link-search "$RUN/runtime/target/dev" --link-lib arenauser --link-explain "$out.map" -o "$out.exe"
+        grep -F 'live .text in embedded Win64 runtime: root: entry point' "$out.map" >/dev/null
+        grep -F 'live .pdata in embedded Win64 runtime: associated section' "$out.map" >/dev/null
+        grep -F 'unreached .pdata in embedded Win64 runtime' "$out.map" >/dev/null
+        llvm-readobj --file-headers --coff-imports --unwind "$out.exe" | tr -d '\r' > "$out.pe"
+        for symbol in CreateThread CreateFiberEx GetCommandLineA; do
+            grep -F "Symbol: $symbol " "$out.pe" >/dev/null
+        done
+        if grep -Ei 'Symbol: (Fls|__p___)|Name: .*crt' "$out.pe"; then exit 1; fi
+        entry=$(awk '/AddressOfEntryPoint:/ { print $2 }' "$out.pe")
+        grep -Fi "StartAddress: ($(printf '0x%X' $((0x140000000 + entry))))" "$out.pe" >/dev/null
+        execute "$out.exe"
+    done
+    build inline "$RUN/hydrated.tl" --sysroot "$sysroot" --debug --link-explain "$RUN/inline.map" -o "$RUN/inline.exe"
+    if grep -F 'embedded Win64 runtime' "$RUN/inline.map"; then exit 1; fi
+    execute "$RUN/inline.exe"
 }
 
 # Reading stdin takes the stdin lock, whose imports the internal linker has to
