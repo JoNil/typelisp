@@ -49,6 +49,81 @@ package_lock_kill_writer() {
     fi
 }
 
+# Build or reuse a cached -O0 compiler with --cfg package-lock-test-controls
+# for lock fault-injection and pause-point tests.
+package_lock_controls_compiler() {
+    _plc_root=$1
+    _plc_compiler=$2
+    if [ -n "${TYPELISP_PACKAGE_LOCK_CONTROLS_BIN:-}" ] &&
+        [ -f "$TYPELISP_PACKAGE_LOCK_CONTROLS_BIN" ] &&
+        [ -x "$TYPELISP_PACKAGE_LOCK_CONTROLS_BIN" ]; then
+        printf '%s\n' "$TYPELISP_PACKAGE_LOCK_CONTROLS_BIN"
+        return 0
+    fi
+    _plc_host=linux
+    _plc_ext=
+    case "$(uname -s)" in
+        Linux*) _plc_host=linux ;;
+        MINGW* | MSYS* | CYGWIN*)
+            _plc_host=windows
+            _plc_ext=.exe
+            ;;
+    esac
+    _plc_compiler_hash=$(sha256sum -- "$_plc_compiler" | awk '{ print $1 }') || return 1
+    _plc_key=$(
+        (
+            cd "$_plc_root" || exit 1
+            printf '%s\n' "$_plc_compiler_hash"
+            find -L src -maxdepth 1 -type f -name '*.tl' -exec sha256sum -- {} + | LC_ALL=C sort
+            find -L stdlib -type f -name '*.tl' ! -path 'stdlib/tests/*' -exec sha256sum -- {} + | LC_ALL=C sort
+            printf '%s\n' "$_plc_host" "opt0-package-lock-test-controls-identity"
+        ) | sha256sum | awk '{ print $1 }'
+    ) || return 1
+    _plc_cache="$_plc_root/target/package-lock-test-controls/$_plc_key"
+    _plc_bin="$_plc_cache/typelisp$_plc_ext"
+    if [ ! -x "$_plc_bin" ]; then
+        (
+            . "$_plc_root/scripts/lib-bounded-pool.sh"
+            mkdir -p "$_plc_cache/build-lock"
+            BOUNDED_POOL_LOCK_SECONDS=900 bounded_pool_lock "$_plc_cache/build-lock"
+            _plc_tmp=
+            trap '[ -z "$_plc_tmp" ] || rm -rf -- "$_plc_tmp"; bounded_pool_unlock "$_plc_cache/build-lock"' EXIT
+            trap 'exit 1' HUP INT TERM
+            if [ ! -x "$_plc_bin" ]; then
+                _plc_tmp=$(mktemp -d "$_plc_cache/.build.XXXXXX")
+                _plc_rel="target/package-lock-test-controls/$_plc_key/$(basename -- "$_plc_tmp")/typelisp$_plc_ext"
+                (
+                    cd "$_plc_root" || exit 1
+                    if [ ! -f target/build-stage0/git-hash.txt ] || [ ! -f target/build-stage0/tree-hash.txt ]; then
+                        mkdir -p target/build-stage0
+                        if [ ! -f target/build-stage0/git-hash.txt ]; then
+                            (git rev-parse HEAD 2>/dev/null || printf '0000000000000000000000000000000000000000\n') > target/build-stage0/git-hash.txt
+                        fi
+                        if [ ! -f target/build-stage0/tree-hash.txt ]; then
+                            (git rev-parse 'HEAD^{tree}' 2>/dev/null || printf '0000000000000000000000000000000000000000\n') > target/build-stage0/tree-hash.txt
+                        fi
+                    fi
+                    TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST=src/compiler_embedded_stdlib_payload.tl \
+                        "$_plc_compiler" build src/main.tl \
+                        --no-prebuilt-stdlib \
+                        --stdlib-root stdlib \
+                        --stdlib-root src \
+                        --opt-level 0 \
+                        --cfg compiler-build-identity \
+                        --cfg package-lock-test-controls \
+                        -o "$_plc_rel" >&2
+                ) || exit 1
+                [ -s "$_plc_tmp/typelisp$_plc_ext" ] && [ -x "$_plc_tmp/typelisp$_plc_ext" ] || {
+                    echo "package-lock-test-controls compiler build emitted no executable" >&2
+                    exit 1
+                }
+                mv -- "$_plc_tmp/typelisp$_plc_ext" "$_plc_bin"
+            fi
+        ) || return 1
+    fi
+    printf '%s\n' "$_plc_bin"
+}
+
 # Kill the native writer while it still holds the OS guard. Probe readiness
 # lives outside the package and every invocation uses a fresh marker. The
 # writer blocks while the release file exists, so it is still running when
@@ -73,6 +148,7 @@ verify_package_edit_interruptions() {
     WORKDIR=$1
     edit_writer=$2
     edit_compiler=$3
+    edit_pause_compiler=${4:-$edit_compiler}
     edit_root="$WORKDIR/package space"
     case $(uname -s) in Linux*) edit_root="$WORKDIR/package café" ;; esac
     edit_new="$WORKDIR/new.pkg"
@@ -166,7 +242,7 @@ verify_package_edit_interruptions() {
     rm "$edit_root/typelisp.lock"
     rm -f "$edit_release.ready"; : >"$edit_release"
     TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="$(cc_native_path "$edit_release")" \
-        "$edit_compiler" build --locked --manifest-path "$edit_manifest" >"$WORKDIR/locked.out" 2>"$WORKDIR/locked.err" &
+        "$edit_pause_compiler" build --locked --manifest-path "$edit_manifest" >"$WORKDIR/locked.out" 2>"$WORKDIR/locked.err" &
     reader_pid=$!
     wait_for_package_lock_text "$edit_release.ready" ready "$reader_pid" locked
     winner_lock="$WORKDIR/winner.lock"
