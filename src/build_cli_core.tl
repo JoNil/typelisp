@@ -11424,13 +11424,11 @@
       "build: package emission requires checked frontend surface support")
     1))
 
-(define (build-package-dependency-catalog-finish [status : i64])
+(define (build-package-dependency-catalog-release [status : i64])
   (:cold) : i64
   (let
     [state : load.CompilerLoadSessionState
       (load.compiler-load-serial-test-session-state)]
-    (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
-      (& state))
     (match (load.compiler-load-session-state-dependency-catalog-release!
       (&mut state))
       [(Ok) status]
@@ -11442,6 +11440,12 @@
         (if (= status 0)
           1
           status)])))
+
+(define (build-package-dependency-catalog-finish [status : i64])
+  (:cold) : i64
+  (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
+    (& (load.compiler-load-serial-test-session-state)))
+  (build-package-dependency-catalog-release status))
 
 (define (build-package-worker-args-with-flag
   [paths : (& cli_option.CompilerInvocationPaths)]
@@ -11770,18 +11774,6 @@
               [(Err message)
                 (events.report-error message)
                 (return 1)])]
-          (for [i (iterator.range 1 (array-length inputs))]
-            (match (& (array-ref inputs i).value)
-              [(Admitted m)
-                (set!
-                  catalog-deps
-                  (load.compiler-pkg-dep-list-push
-                    (& catalog-deps)
-                    (load.CompilerPkgDep
-                      (string.copy (& m.name))
-                      (load.compiler-load-dirname (& (array-ref inputs i).path))
-                      (package_dep_core.package-dep-activation-default))))]
-              [_ unit]))
           (load.compiler-command-session-finish
             (load.compiler-command-session-enter-with-manifests
               (& config.graph-options.paths)
@@ -12256,24 +12248,21 @@
                       options
                       (& node.provenance))]
                   [catalog-deps : load.CompilerPkgDepList
-                    (build-package-graph-catalog-deps
-                      nodes
-                      (load.compiler-load-dirname (& manifest-path))
-                      (load.clone-compiler-pkg-dep-list
-                        (& manifest.deps.ordered)))]
+                    (load.clone-compiler-pkg-dep-list (& manifest.deps.ordered))]
                   [result : i64
-                    (build-package-emit-one-mode
-                      tools
-                      manifest-path
-                      manifest
-                      artifact
-                      options
-                      (build_run_core.source-tool-link-inputs-empty)
-                      catalog-deps
-                      (string.copy (& producer-identity))
-                      announce
-                      interface-only
-                      (ValidateAcquired))]
+                    (build-package-dependency-catalog-release
+                      (build-package-emit-one-mode
+                        tools
+                        manifest-path
+                        manifest
+                        artifact
+                        options
+                        (build_run_core.source-tool-link-inputs-empty)
+                        catalog-deps
+                        (string.copy (& producer-identity))
+                        announce
+                        interface-only
+                        (ValidateAcquired)))]
                   (events.set-cache-remote! (events.CacheRemote "" false))
                   result))])]
         (if (= node-status 0)
