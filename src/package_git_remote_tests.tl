@@ -2,7 +2,7 @@
 ;; security/normalization and optional subdir validation.
 (import package_git_remote as git_remote)
 (import stdlib.byte_buf)
-(import stdlib.string)
+(cfg test (import stdlib.string))
 (cfg test (import stdlib.test))
 
 (cfg
