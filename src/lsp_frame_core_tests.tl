@@ -4749,6 +4749,18 @@
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
 
+(cfg
+  test
+  (define (lsp-import-workspace [root : (& str)]) : lvf.LspServerState
+    (lsp.lsp-server-state-initialize-workspaces
+      (lsp.lsp-server-state-new)
+      (lsp.lsp-json-obj
+        "params"
+        (lsp.lsp-json-obj
+          "rootUri"
+          (JsonString (lsp.lsp-resolved-path-to-file-uri root))))
+      (& (lsp.lsp-default-compiler-options)))))
+
 (test
   lsp-import-refresh-completion-and-rename
   (compiler_load.compiler-load-session-cache-disable-for-test!)
@@ -4759,6 +4771,8 @@
     [root "target/lsp_import_edits"]
     [lib "target/lsp_import_edits/lib.tl"]
     [other "target/lsp_import_edits/other.tl"]
+    [added "target/lsp_import_edits/added.tl"]
+    [methods (array "textDocument/references" "textDocument/rename")]
     [caller "(import lib.*)\n(define (main) : i64 (bar))\n"]
     [uri (lsp.lsp-resolved-path-to-file-uri "target/lsp_import_edits/main.tl")]
     [source "(import lib)\n(define (main) : i64 (lib.bar))\n"]
@@ -4766,20 +4780,13 @@
       "(module lib)\n(defmacro (bar) : i64 `42)\n(define (barred) : i64 42)\n"]
     [updated
       "(module lib)\n  (define (bar) : i64 42) \n(define (barrel) : i64 42)\n"]
-    [state (lsp.lsp-server-state-new)]
-    (lsp-dep-view-test-mkdir root)
-    (lsp-dep-view-test-write lib initial)
-    (lsp-dep-view-test-write other caller)
-    (set!
-      state
-      (lsp.lsp-server-state-initialize-workspaces
-        state
-        (lsp.lsp-json-obj
-          "params"
-          (lsp.lsp-json-obj
-            "rootUri"
-            (JsonString (lsp.lsp-resolved-path-to-file-uri root))))
-        (& (lsp.lsp-default-compiler-options))))
+    [_setup : unit
+      (begin
+        (lsp-dep-view-test-mkdir root)
+        (fs.try-remove-file-if-exists added)
+        (lsp-dep-view-test-write lib initial)
+        (lsp-dep-view-test-write other caller))]
+    [state (lsp-import-workspace root)]
     (lsp-dep-view-test-write lib updated)
     (set!
       state
@@ -4811,6 +4818,7 @@
         (lsp-test-document-event "textDocument/didChange" uri source 2)
         transport
         job))
+    (fs.try-remove-file-if-exists other)
     (lsp-dep-view-test-write lib updated)
     (set!
       state
@@ -4828,6 +4836,7 @@
           (not (string.contains (& reply) "barred"))
           (not (string.contains (& reply) "macro from lib")))
         (io.panic "completion used old import declarations")))
+    (lsp-dep-view-test-write other caller)
     (set!
       state
       (lsp-test-deliver
@@ -4862,6 +4871,37 @@
           (= bytes (alloc.compiler-allocation-profile-arena-bump-bytes owner))
           (string.contains (& (lsp.lsp-frame-memory-copy-stdout)) "/other.tl"))
         (io.panic "unchanged import was rechecked or lost")))
+    (for [method (& methods)]
+      (lsp-dep-view-test-write added caller)
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-import-request uri (string.copy method) 27)
+          transport
+          job))
+      (let
+        [reply (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (and
+            (string.contains (& reply) "/other.tl")
+            (string.contains (& reply) "/added.tl"))
+          (io.panic "warm workspace missed a newly created caller")))
+      (fs.try-remove-file-if-exists added)
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-import-request uri "textDocument/rename" 27)
+          transport
+          job))
+      (let
+        [reply (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (and
+            (string.contains (& reply) "/other.tl")
+            (not (string.contains (& reply) "/added.tl")))
+          (io.panic "warm workspace retained a deleted caller"))))
     (for [present (iterator.range 0 2)]
       (if (= present 0)
         (begin
@@ -4890,6 +4930,102 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-import-preopen-completion
+    [before : (& str)]
+    [after : (& str)]
+    [overlay : (& str)]) : String
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [transport (arena.make)]
+      [job (tc.tc-job-state-new)]
+      [roots (lsp_svec.new)]
+      [root "target/lsp_import_local"]
+      [lib "target/lsp_import_local/lib.tl"]
+      [uri
+        (lsp.lsp-resolved-path-to-file-uri "target/lsp_import_local/main.tl")]
+      [source "(import lib)\n(define (main) : i64 (lib.bar))\n"]
+      [_setup : unit
+        (begin
+          (lsp-dep-view-test-mkdir root)
+          (lsp_svec.push-ref!
+            (&mut roots)
+            (lsp.lsp-normalized-absolute-path "target/lsp_import_fallback"))
+          (fs.try-remove-file-if-exists lib)
+          (unless (string.eq before "") (lsp-dep-view-test-write lib before)))]
+      [state (lsp-import-workspace root)]
+      (unless
+        (string.eq overlay "")
+        (let
+          [msg
+            (lsp-test-document-event
+              "textDocument/didOpen"
+              (lsp.lsp-resolved-path-to-file-uri lib)
+              overlay
+              9)]
+          (in-arena transport (lsp-test-install-message (& msg) transport))
+          (set! state (lsp-test-next state (& roots) job))))
+      (fs.try-remove-file-if-exists lib)
+      (unless (string.eq after "") (lsp-dep-view-test-write lib after))
+      (let
+        [msg (lsp-test-document-event "textDocument/didOpen" uri source 1)]
+        (in-arena transport (lsp-test-install-message (& msg) transport))
+        (set! state (lsp-test-next state (& roots) job)))
+      (let
+        [msg (lsp-import-request uri "textDocument/completion" 29)]
+        (in-arena transport (lsp-test-install-message (& msg) transport))
+        (set! state (lsp-test-next state (& roots) job)))
+      (let
+        [reply (lsp.lsp-frame-memory-copy-stdout)]
+        (fs.try-remove-file-if-exists lib)
+        (lsp.lsp-server-state-destroy! state)
+        (tc.tc-job-state-retire-owned-storage! job)
+        (lsp.lsp-frame-memory-reset!)
+        (arena.destroy-safe! transport)
+        (lsp.lsp-frame-fresh-session-reset!)
+        reply))))
+
+(test
+  lsp-import-refresh-preopen-fallback
+  (let
+    [lib "target/lsp_import_fallback/lib.tl"]
+    [original
+      "(module lib)\n(defmacro (bar) : i64 `42)\n(define (barred) : i64 42)\n"]
+    [local
+      "(module lib)\n  (define (bar) : i64 42) \n(define (barred) : i64 42)\n"]
+    [fallback
+      "(module lib)\n  (define (bar) : i64 42) \n(define (barrel) : i64 42)\n"]
+    (lsp-dep-view-test-mkdir "target/lsp_import_fallback")
+    (lsp-dep-view-test-write lib fallback)
+    (let
+      [deleted (lsp-import-preopen-completion original "" "")]
+      [fresh (lsp-import-preopen-completion "" "" "")]
+      (unless
+        (and
+          (string.eq (& deleted) (& fresh))
+          (string.contains (& fresh) "\"label\":\"barrel\"")
+          (not (string.contains (& fresh) "barred")))
+        (io.panic "deleted local import hid the fallback declarations")))
+    (let
+      [created (lsp-import-preopen-completion "" local "")]
+      [replaced (lsp-import-preopen-completion original local "")]
+      [fresh (lsp-import-preopen-completion local local "")]
+      [open (lsp-import-preopen-completion fallback "" original)]
+      (unless
+        (and
+          (string.eq (& created) (& fresh))
+          (string.eq (& replaced) (& fresh))
+          (string.contains (& fresh) "function from lib")
+          (string.contains (& open) "macro from lib")
+          (string.contains (& fresh) "barred")
+          (string.contains (& open) "barred")
+          (not (string.contains (& open) "barrel")))
+        (io.panic "the fallback displaced a local import or overlay")))
+    (fs.try-remove-file-if-exists lib)
+    unit))
 
 (test
   lsp-import-refresh-observed-bytes
