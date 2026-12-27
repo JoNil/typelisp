@@ -180,9 +180,6 @@
       (compiler-backend-emit-tail-mask-table-rodata-into target avx512-buf)
       avx512-buf)))
 
-(define (compiler-backend-frame-size [vars : i64]) : i64
-  (be_operand.compiler-backend-round-up-16 (* vars 8)))
-
 ;; Physical words of the lowered signature, including sret and both words of
 ;; register groups. Platform and Internal share positions; only positions 4/5
 ;; move from the incoming stack to registers, and later stack words shift.

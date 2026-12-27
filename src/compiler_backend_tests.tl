@@ -15654,34 +15654,23 @@ entry:
         (str_cat.str-cat "_entry:\n" moves "    jmp _tl_finish\n"))]
     [(Err _) false]))
 
-;; Under FPO the f64 params spill to rsp-relative slots (offsets differ by
-;; target), passed per call site.
-(define (compiler-backend-direct-tail-call-f64-keeps-spills?
-  [target : be_state.CompilerBackendTarget]
-  [slot0 : String]
-  [slot1 : String]) : bool
+;; Arguments that are already in their registers need no move: the jump is the
+;; whole function, so no float passes through the stack.
+(define (compiler-backend-direct-tail-call-f64-only-jumps?
+  [target : be_state.CompilerBackendTarget]) : bool
   (match (mir_text.emit-source-for-target
     (compiler-backend-direct-tail-call-f64-source)
     target)
     [(Ok asm)
-      (let
-        [body : String (compiler-backend-asm-function-body asm "_tl_stepf")]
-        (and
-          (asm-has? body "    jmp _tl_finishf\n")
-          (let
-            [needle
-              (str_cat.str-cat "    movsd %xmm0, " (str_cat.str-cat slot0 "\n"))]
-            (asm-has? body needle))
-          (let
-            [needle
-              (str_cat.str-cat "    movsd %xmm1, " (str_cat.str-cat slot1 "\n"))]
-            (asm-has? body needle))))]
+      (asm-has?
+        (compiler-backend-asm-function-body asm "_tl_stepf")
+        "_entry:\n    jmp _tl_finishf\n")]
     [(Err _) false]))
 
 (define (compiler-backend-direct-tail-call-stack-slot) : String
-  ;; Both words are read before either is written, and the frame is gone at the
-  ;; jump. Neither target reserves an Internal shadow.
-  "    movq 16(%rsp), %rax\n    movq 24(%rsp), %rbx\n.Lf1_entry:\n    movq %rbx, 16(%rsp)\n    movq %rax, 24(%rsp)\n    popq %rbx\n    jmp _tl_finishstack\n")
+  ;; Both words are read before either is written, and there is no frame.
+  ;; Neither target reserves an Internal shadow.
+  ".Lf1_entry:\n    movq 16(%rsp), %rax\n    movq 8(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq %rax, 8(%rsp)\n    jmp _tl_finishstack\n")
 
 (define (compiler-backend-direct-tail-call-stack-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -15705,12 +15694,8 @@ entry:
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_stepmixed")]
-        (and
-          (asm-has? body "    jmp _tl_finishmixed\n")
-          (asm-lacks? body "    call _tl_finishmixed\n" "    subq $8, %rsp\n")
-          ;; The stack word goes back to the slot it came from; neither target
-          ;; reserves a shadow.
-          (asm-has? body "    movq 8(%rsp), %rax\n" "    movq %rax, 8(%rsp)\n")))]
+        ;; Every argument, the stack words too, is already in its place.
+        (asm-has? body "_entry:\n    jmp _tl_finishmixed\n"))]
     [(Err _) false]))
 
 ;; Authored IR bypasses the lowering tail-call guard. Frame-address provenance
@@ -15898,14 +15883,10 @@ entry:
         (compiler-backend-direct-tail-call-nontrivial-source)
         (be_state.CompilerBackendTarget.Windows)
         "    movl $1, %eax\n    leaq (%rcx,%rax,1), %r10\n    movq %r10, %r11\n    movq %r11, %rcx\n")
-      (compiler-backend-direct-tail-call-f64-keeps-spills?
-        (be_state.CompilerBackendTarget.Linux)
-        "-16(%rsp)"
-        "-8(%rsp)")
-      (compiler-backend-direct-tail-call-f64-keeps-spills?
-        (be_state.CompilerBackendTarget.Windows)
-        "0(%rsp)"
-        "8(%rsp)"))))
+      (compiler-backend-direct-tail-call-f64-only-jumps?
+        (be_state.CompilerBackendTarget.Linux))
+      (compiler-backend-direct-tail-call-f64-only-jumps?
+        (be_state.CompilerBackendTarget.Windows)))))
 
 (define (compiler-backend-indirect-tail-call-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -16642,7 +16623,7 @@ entry:
         (asm-has? asm "    xgetbv\n")
         (asm-has? asm "    call *(%r11)\n")
         ;; The AVX2 variant writes no 256-bit register, so it owes no
-        ;; `vzeroupper` (compiler-backend-function-bool-vzeroupper-calls).
+        ;; `vzeroupper`.
         (not (asm-has? asm "    vzeroupper\n"))
         (asm-has? asm "main:\n")
         (asm-has?
@@ -23308,8 +23289,8 @@ entry:
               (asm-has?
                 body
                 "    subq $40, %rsp\n"
-                "    call ext_tail_c\n    addq $40, %rsp\n    popq %r12\n    popq %rbx\n    ret\n")
-              (asm-lacks? body "jmp ext_tail_c")
+                "    call ext_tail_c\n    addq $40, %rsp\n    ret\n")
+              (asm-lacks? body "jmp ext_tail_c" "pushq" "popq")
               (match (source_tests.assemble-for-target (& text) (Windows))
                 [(Ok obj)
                   (final_tests.coff-text-relocation-to? (& obj) "ext_tail_c")]
