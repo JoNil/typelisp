@@ -108,30 +108,17 @@
             config.options)]
         [path : String
           (build_cli_core.build-package-normalize-manifest-path manifest-path)]
-        (match (build_cli_core.build-package-resolve-manifest-deps
+        (match (build_cli_core.build-package-resolve-graph
           (&mut options.paths)
-          (string.copy (& path))
+          path
           (& manifest)
-          (package_dep_core.clone-package-dep-context (& config.context))
-          (target_cfg.clone-compiler-target-cfg (& options.target)))
+          config.context
+          (target_cfg.clone-compiler-target-cfg (& options.target))
+          false)
           [(Err failure)
             (build_cli_core.build-package-print-failure failure)
             1]
-          [(Ok resolved)
-            (match (build_cli_core.build-package-dependency-graph
-              (& options.paths)
-              path
-              (&
-                (build_run_core.source-tool-package-deps-view
-                  (& manifest.deps)
-                  (package_dep_core.clone-package-dep-context
-                    (& config.context))
-                  (target_cfg.clone-compiler-target-cfg (& options.target))))
-              (& resolved.deps))
-              [(Err failure)
-                (build_cli_core.build-package-print-failure failure)
-                1]
-              [(Ok _) 0])]))]))
+          [(Ok _ _) 0]))]))
 
 ;: Run `typelisp fetch` over arguments starting at `idx`.
 (define (fetch-run-from [idx : i64] [count : i64]) : i64

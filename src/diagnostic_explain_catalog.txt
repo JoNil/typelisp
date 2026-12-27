@@ -998,9 +998,8 @@ See also:
 E0404: package dependency violates policy
 
 Description:
-    A dependency declaration broke a package policy. Static libraries
-    cannot declare normal dependencies. A Git `rev` must be a full,
-    lowercase hexadecimal object ID of 40 or 64 digits. Under `--offline`,
+    A dependency declaration broke a package policy. A Git `rev` must be a
+    full, lowercase hexadecimal object ID of 40 or 64 digits. Under `--offline`,
     a tag or branch pin needs a matching typelisp.lock entry. Only the root
     package may set `stdlib-root`; a dependency that sets it is rejected.
 
@@ -1009,23 +1008,23 @@ Setup in an empty directory (shell):
     printf '%s\n' '(define (main) : i64 0)' > src/main.tl
     mkdir -p helper/src
     printf '%s\n' '(define (answer) : i64 42)' > helper/src/lib.tl
-    printf '%s\n' '(package (name "app") (version "1") (kind bin) (dependencies (helper "helper")))' > typelisp.pkg
+    printf '%s\n' '(package (name "helper") (version "1") (kind staticlib))' > helper/typelisp.pkg
 
 Minimal failing example:
-    printf '%s\n' '(package (name "helper") (version "1") (kind staticlib) (dependencies (core "../core")))' > helper/typelisp.pkg
+    printf '%s\n' '(package (name "app") (version "1") (kind bin) (dependencies (helper (github "org/helper" (rev "main")))))' > typelisp.pkg
     typelisp build --manifest-path typelisp.pkg
 
 Fix:
-    Remove the unused dependency from the static library. The application
-    declares the normal dependencies it uses directly.
+    Use a full lowercase hex commit ID with `rev`, use `(branch "main")`, or
+    point to a local path dependency.
 
 Corrected example:
-    printf '%s\n' '(package (name "helper") (version "1") (kind staticlib))' > helper/typelisp.pkg
+    printf '%s\n' '(package (name "app") (version "1") (kind bin) (dependencies (helper "helper")))' > typelisp.pkg
     typelisp build --manifest-path typelisp.pkg
 
 See also:
-    For a library, the source span points to its kind. The consuming
-    application's dependency declaration is in a different manifest.
+    Dependencies cannot set `stdlib-root`, and fetched dependencies cannot
+    declare raw linker arguments.
 E0405: invalid package dependency graph
 
 Description:

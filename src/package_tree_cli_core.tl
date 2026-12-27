@@ -251,7 +251,8 @@
               manifest-dir
               (& state.entries)
               (& dep.alias)
-              (& git))
+              (& git)
+              (& dep.activation))
               [(Ok row) row.commit]
               [(Err _) ""])
             (match (build.build-package-lock-matching-entry

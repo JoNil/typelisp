@@ -420,8 +420,8 @@ exit 29
 stdout empty
 stderr empty
 cwd -
-# A library package cannot declare normal dependencies: the parent archive is
-# not built and the child is not resolved.
+# A library package can declare normal staticlib dependencies, built in
+# topological post-order and linked transitively by the consuming binary.
 file libdep/root/typelisp.pkg
 (package
   (name "library_dependency_path_root")
@@ -431,7 +431,8 @@ file libdep/root/typelisp.pkg
     (layer "../layer")))
 end-file
 file libdep/root/src/main.tl
-(define (main) : i64 0)
+(import layer.src.lib as layer)
+(define (main) : i64 (layer.layer-answer))
 end-file
 file libdep/layer/typelisp.pkg
 (package
@@ -442,7 +443,8 @@ file libdep/layer/typelisp.pkg
     (runtime "../runtime")))
 end-file
 file libdep/layer/src/lib.tl
-(define (layer-answer) : i64 42)
+(import runtime.src.lib as rt)
+(define (layer-answer) : i64 (+ (rt.runtime-answer) 1))
 end-file
 file libdep/runtime/typelisp.pkg
 (package
@@ -451,18 +453,16 @@ file libdep/runtime/typelisp.pkg
   (kind staticlib))
 end-file
 file libdep/runtime/src/lib.tl
-(define (runtime-answer) : i64 42)
+(define (runtime-answer) : i64 41)
 end-file
 step selfhost-cli-package-library-dependency-path
 exec "{{root}}/target/release/typelisp{{exe}}" build --manifest-path "{{dir}}/libdep/root/typelisp.pkg" --target {{host-target}} --opt-level 0
-exit 1
+exit 0
+stderr empty
+exec "{{dir}}/libdep/root/target/dev/library_dependency_path_root{{exe}}"
+exit 42
 stdout empty
-stderr contains error[E0404]:
-stderr contains library package `path_layer` cannot declare normal dependency `runtime`
-stderr contains declare `runtime` directly in the consuming application
-stderr contains use `link` for native libraries
-test ! -d "{{dir}}/libdep/layer/target"
-test ! -d "{{dir}}/libdep/runtime/target"
+stderr empty
 
 # A locked, verified Git dependency builds with its remote offline.
 case gpf
@@ -1295,10 +1295,8 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 exit 1
 stdout empty
 stderr contains error[E0404]:
-stderr contains library package `remote_layer` cannot declare normal dependency `runtime`
-stderr contains declare `runtime` directly in the consuming application
+stderr contains manifest dependency `runtime` rev must be a full lowercase hexadecimal object ID
 stderr not-contains not-a-valid-lock
-stderr not-contains must-not-resolve
 sh CCV_entry=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print | head -n 1)
 test -z "{{entry}}"
 sh CCV_staged=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -print -quit)

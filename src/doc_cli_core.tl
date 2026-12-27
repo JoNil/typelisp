@@ -852,89 +852,86 @@
             out.sites
             (doc_html.DocDepSite aliases "" "" (doc_module_vec.new)))))
       (return (Ok out)))
-    (let
-      [resolved : compiler_load.CompilerPkgManifest
-        (match (build_cli_core.build-package-resolve-manifest-deps
-          (&mut cli-options.paths)
-          (string.copy (& manifest-path))
-          (& source-set.manifest)
-          (package_dep_core.PackageDepContext.NormalContext)
-          (target_cfg.clone-compiler-target-cfg (& config.values.target)))
-          [(Ok value) value]
-          [(Err failure) (return (Err (doc-report-build-failure failure)))])]
-      [graph : build_cli_core.BuildPackageGraph
-        (match (build_cli_core.build-package-dependency-graph
-          (& cli-options.paths)
-          (string.copy (& manifest-path))
-          (& declared)
-          (& resolved.deps))
-          [(Ok value) value]
-          [(Err failure) (return (Err (doc-report-build-failure failure)))])]
-      [nodes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-      (for [i (iterator.range 0 count)]
+    (match (build_cli_core.build-package-resolve-graph
+      (&mut cli-options.paths)
+      (string.copy (& manifest-path))
+      (& source-set.manifest)
+      (package_dep_core.PackageDepContext.NormalContext)
+      (target_cfg.clone-compiler-target-cfg (& config.values.target))
+      false)
+      [(Err failure) (return (Err (doc-report-build-failure failure)))]
+      [(Ok resolved graph)
         (let
-          [dep-manifest-path : String
-            (build_cli_core.build-package-dep-manifest-path
-              (& root-dir)
-              (&
-                (compiler_load.compiler-pkg-dep-list-at
-                  (& resolved.deps.ordered)
-                  i)))]
-          [node-index : i64 -1]
-          (for [j
-            (iterator.range
-              0
-              (build_cli_core.build-package-graph-node-vec-len (& graph.order)))]
+          [nodes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+          (for [i (iterator.range 0 count)]
             (let
-              [candidate : build_cli_core.BuildPackageGraphNode
-                (build_cli_core.build-package-graph-node-vec-at
-                  (& graph.order)
-                  j)]
-              (when
-                (string.eq (& candidate.manifest-path) (& dep-manifest-path))
-                (set! node-index j))))
-          (when
-            (< node-index 0)
-            (return
-              (Err
-                (doc-fail
+              [dep-manifest-path : String
+                (build_cli_core.build-package-dep-manifest-path
+                  (& root-dir)
                   (&
-                    (str_cat.str-cat
-                      "doc: dependency '"
+                    (compiler_load.compiler-pkg-dep-list-at
+                      (& resolved.deps.ordered)
+                      i)))]
+              [node-index : i64 -1]
+              (for [j
+                (iterator.range
+                  0
+                  (build_cli_core.build-package-graph-node-vec-len
+                    (& graph.order)))]
+                (let
+                  [candidate : build_cli_core.BuildPackageGraphNode
+                    (build_cli_core.build-package-graph-node-vec-at
+                      (& graph.order)
+                      j)]
+                  (when
+                    (string.eq
+                      (& candidate.manifest-path)
+                      (& dep-manifest-path))
+                    (set! node-index j))))
+              (when
+                (< node-index 0)
+                (return
+                  (Err
+                    (doc-fail
+                      (&
+                        (str_cat.str-cat
+                          "doc: dependency '"
+                          (compiler_load.compiler-pkg-dep-list-at
+                            (& declared.ordered)
+                            i).alias
+                          "' is missing from the resolved package graph\n"))
+                      1))))
+              (__tl_array-push! nodes node-index)))
+          (for [i (iterator.range 0 count)]
+            (let
+              [node-index : i64 (array-ref nodes i)]
+              [first : i64 count]
+              [aliases : doc_svec.Vec (doc_svec.new)]
+              (for [k (iterator.range 0 count)]
+                (when
+                  (= (array-ref nodes k) node-index)
+                  (when (< k first) (set! first k))
+                  (doc_svec.push-ref!
+                    (&mut aliases)
+                    (compiler_load.compiler-pkg-dep-list-at
+                      (& declared.ordered)
+                      k).alias)))
+              (when
+                (= first i)
+                (let
+                  [status : i64
+                    (doc-push-dep-site!
+                      (&mut out)
+                      (build_cli_core.build-package-graph-node-vec-at
+                        (& graph.order)
+                        node-index)
                       (compiler_load.compiler-pkg-dep-list-at
                         (& declared.ordered)
-                        i).alias
-                      "' is missing from the resolved package graph\n"))
-                  1))))
-          (__tl_array-push! nodes node-index)))
-      (for [i (iterator.range 0 count)]
-        (let
-          [node-index : i64 (array-ref nodes i)]
-          [first : i64 count]
-          [aliases : doc_svec.Vec (doc_svec.new)]
-          (for [k (iterator.range 0 count)]
-            (when
-              (= (array-ref nodes k) node-index)
-              (when (< k first) (set! first k))
-              (doc_svec.push-ref!
-                (&mut aliases)
-                (compiler_load.compiler-pkg-dep-list-at (& declared.ordered) k).alias)))
-          (when
-            (= first i)
-            (let
-              [status : i64
-                (doc-push-dep-site!
-                  (&mut out)
-                  (build_cli_core.build-package-graph-node-vec-at
-                    (& graph.order)
-                    node-index)
-                  (compiler_load.compiler-pkg-dep-list-at
-                    (& declared.ordered)
-                    i)
-                  aliases
-                  output-dir)]
-              (unless (= status 0) (return (Err status)))))))
-      (Ok out))))
+                        i)
+                      aliases
+                      output-dir)]
+                  (unless (= status 0) (return (Err status)))))))
+          (Ok out))])))
 
 ;; `--no-deps` drops the dependency sites an earlier run wrote under
 ;; `<output>/deps`. Only that physical directory below the output root is
@@ -1366,47 +1363,35 @@
         (& path)
         target)]
     ;; Doctests compile in the test-validation context.
-    [declared-deps : compiler_load.CompilerPkgDeps
-      (build_run_core.source-tool-package-deps-view
-        (& manifest.deps)
-        (package_dep_core.PackageDepContext.TestContext)
-        (build_run_core.source-tool-backend-target-cfg
-          (be_state.clone-compiler-backend-target (& target))))]
-    [resolved
-      (try
-        (build_cli_core.build-package-resolve-after-worker
-          paths
-          (string.copy (& path))
-          (compiler_load.clone-compiler-pkg-manifest (& manifest))
-          (package_dep_core.PackageDepContext.TestContext)
-          (build_run_core.source-tool-backend-target-cfg
-            (be_state.clone-compiler-backend-target (& target)))))]
-    [graph
-      (try
-        (build_cli_core.build-package-dependency-graph
-          paths
-          (string.copy (& path))
-          (& declared-deps)
-          (& resolved.deps)))]
-    [inputs
-      (build_cli_core.build-package-graph-manifest-inputs
-        (& path)
-        (& resolved)
-        (& graph.order))]
-    [dep-inputs
-      (try
-        (build_cli_core.build-package-graph-link-inputs
-          paths.force-dependency-source
-          false
-          graph.order
-          profile
-          target))]
-    (Ok
-      (build_run_core.source-tool-link-inputs-merge-with
-        manifest-inputs
-        dep-inputs)
-      resolved.deps
-      inputs)))
+    (match (build_cli_core.build-package-resolve-graph-after-worker
+      paths
+      (string.copy (& path))
+      (compiler_load.clone-compiler-pkg-manifest (& manifest))
+      (package_dep_core.PackageDepContext.TestContext)
+      (build_run_core.source-tool-backend-target-cfg
+        (be_state.clone-compiler-backend-target (& target))))
+      [(Err failure) (Err failure)]
+      [(Ok resolved graph)
+        (let
+          [inputs
+            (build_cli_core.build-package-graph-manifest-inputs
+              (& path)
+              (& resolved)
+              (& graph.order))]
+          [dep-inputs
+            (try
+              (build_cli_core.build-package-graph-link-inputs
+                paths.force-dependency-source
+                false
+                graph.order
+                profile
+                target))]
+          (Ok
+            (build_run_core.source-tool-link-inputs-merge-with
+              manifest-inputs
+              dep-inputs)
+            resolved.deps
+            inputs))])))
 
 ;; `typelisp test` package harnesses link the same inputs (#9744).
 (define (doc-test-package-link-inputs-for-test
