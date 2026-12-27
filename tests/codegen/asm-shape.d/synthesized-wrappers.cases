@@ -142,9 +142,16 @@ not-match ^[[:space:]]+call _tl_checked_dispatch_arm_da_fold$
 not-match ^[[:space:]]+jmp _tl_checked_dispatch_arm_da_fold$
 count = 8 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold$
 count >= 4 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
-count <= 6 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
 in asm
 match ^_tl_checked_dispatch_arm_da_fold:$
+
+# Checks whose index and length share registers share a cold abort call. On Win64
+# the parameter in %r8, which the call needs, leaves each check its own registers.
+case checked-dispatch-arm-shared-aborts
+source tests/integration/checked_dispatch_arm.tl
+target linux-x86_64
+in fn _tl_checked_dispatch_arm_da_dispatch
+count <= 6 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
 
 case checked-dispatch-arm-abort
 source tests/integration/checked_dispatch_arm_abort.tl
@@ -153,4 +160,3 @@ in fn _tl_checked_dispatch_arm_abort_da_dispatch
 not-match ^[[:space:]]+call _tl_checked_dispatch_arm_abort_da_fold$
 count = 8 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold$
 count >= 4 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
-count <= 6 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)

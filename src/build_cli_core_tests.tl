@@ -2271,7 +2271,8 @@
         (ast.AstExternLinkInput
           (Search)
           "sublib/target"
-          (ast.ast-source-span 1 1 1 1)))]
+          (ast.ast-source-span 1 1 1 1)
+          true))]
     [items : ast.AstExternLinkInputList
       (ast.AstExternLinkInputList items-arr 1)]
     [extern-err : String

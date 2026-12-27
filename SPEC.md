@@ -4072,11 +4072,13 @@ written there, then merges explicit CLI `--link-lib`, `--link-search`, and
 §4.6 states the order and which repeated values link once.
 
 When a package build has a fetched package, even an unused or test-only one, an
-`extern` that a macro makes outside the fetched packages may only have
-`:link-lib` rows, with the plain names a fetched package may use. Code of a
-fetched package can take part in any expansion, so the rule also refuses other
-rows that the package's own macros make. Write such an `extern` by hand, or put
-it in a local library package.
+`extern` that a macro makes outside the fetched packages may link plain library
+names with `:link-lib`, and may have `:link-search` or `:link-arg` rows only
+when the `extern` form, every macro in its expansion chain, and the row's string
+literal all originate as literal syntax outside every fetched package. Strings
+computed at compile time (including `expr-string`, `string-append`, and
+reflection), strings from fetched files, or rows without a known non-fetched
+source origin are refused.
 
 External calls and `extern` declarations use the metadata symbol without the
 `_tl_` TypeLisp function prefix. Symbol text is passed through the deterministic

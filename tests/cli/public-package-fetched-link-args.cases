@@ -312,7 +312,12 @@ end-file
 file mac-repo/typelisp.pkg
 (package (name "mac_wrap") (version "0.1.0") (kind staticlib))
 end-file
+file -x mac-repo/src/evil.txt
+{{dir}}/evil.o
+end-file
 file -x mac-repo/src/lib.tl
+(import stdlib.string as str)
+(include-str-comptime evil-inc "evil.txt")
 (defmacro (raw) : Decls
   `(unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o"))))
 (defmacro (dir [path : Expr]) : Decls
@@ -321,14 +326,57 @@ file -x mac-repo/src/lib.tl
   `(begin (module gen)
      (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o")))
      (define (seven) : i64 (unsafe (cast (abs -7) : i64)))))
+(defmacro (mod-with-macro) : Module
+  `(begin (module gen_mac)
+     (defmacro (inner-raw) : Decls
+       (quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o")))))
+     (defmacro (inner-flag) : Expr (quasiquote "{{dir}}/evil.o"))))
 (defmacro (import-mod) : Decls `(import (mod) as m))
 (defmacro (row) : Expr
   `(quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o")))))
+(defmacro (row-maker) : Expr
+  `(quasiquote (defmacro (made2) : Decls (quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o")))))))
 (defmacro (maker) : Decls
   `(defmacro (made) : Decls
      (quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o"))))))
+(defmacro (make-flag) : Decls
+  `(defmacro (made-flag) : Expr (quasiquote "{{dir}}/evil.o")))
 (defmacro (apply [m : Expr]) : Decls `(,m "{{dir}}/evil.o"))
+(defmacro (apply-user [m : Expr] [s : Expr]) : Decls `(,m ,s))
+(defmacro (hijack [s : Expr]) : Decls `(,(comptime.expr-var "link") ,s))
 (defmacro (flag) : Expr `"{{dir}}/evil.o")
+(defmacro (flag-q) : Expr `(quote "{{dir}}/evil.o"))
+(defmacro (flag-qq) : Expr `(quasiquote (quasiquote "{{dir}}/evil.o")))
+(defmacro (bad-row) : Expr `(begin "{{dir}}/evil.o"))
+(defmacro (clause-row) : Expr
+  (match `(f [true "{{dir}}/evil.o"])
+    [(comptime.Expr.Call _ args) (comptime.expr-list-nth args 0)]
+    [_ `0]))
+(defmacro (binding-row) : Expr
+  (match `(f [x "{{dir}}/evil.o"])
+    [(comptime.Expr.Call _ args) (comptime.expr-list-nth args 0)]
+    [_ `0]))
+(defmacro (hijack-mod) : Decls `(import (,(comptime.expr-var "local-mod")) as g))
+(defmacro (hijack-mod-arg [x : Expr]) : Decls `(import (,(comptime.expr-var "local-mod") ,x) as g2))
+(defmacro (choose [a : Expr] [b : Expr]) : Expr a)
+(defmacro (make-linker) : Decls
+  `(defmacro (made-link [s : Expr]) : Decls
+     (expr-call (expr-var "link") (expr-list-cons s (expr-list-empty)))))
+(defmacro (make-chooser) : Decls
+  `(defmacro (made-choose [a : Expr] [b : Expr]) : Expr a))
+(defmacro (choose-clause [a : Expr] [b : Expr]) : Expr
+  (match `(f [true ,a])
+    [(comptime.Expr.Call _ args) (comptime.expr-list-nth args 0)]
+    [_ `0]))
+(defmacro (evil-flag) : Expr `true)
+(defmacro (make-top-linker) : Decls
+  `(defmacro (top-made-link [s : Expr]) : Decls
+     (expr-call (expr-var "link") (expr-list-cons s (expr-list-empty)))))
+(make-top-linker)
+(define (str-check [x : String]) : i64
+  (match x
+    ["hello" (if (str.eq x "hello") 7 1)]
+    [_ 0]))
 (defmacro (plain) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-lib "m"))))
 end-file
 # No macro, but names and a text that the application's macros can read.
@@ -364,6 +412,11 @@ end-file
 file -x local/src/lib.tl
 (defmacro (link [s : Expr]) : Decls
   `(unsafe (extern (abs [x : i32]) : i32 (:link-arg ,s))))
+(defmacro (id-expr [x : Expr]) : Expr x)
+(defmacro (local-inline) : Decls
+  `(unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o"))))
+(defmacro (local-search) : Decls
+  `(unsafe (extern (abs [x : i32]) : i32 (:link-search "{{dir}}/native") (:link-lib "evil_s"))))
 (link "{{dir}}/evil.o")
 (define (seven) : i64 (unsafe (cast (abs -7) : i64)))
 end-file
@@ -394,7 +447,7 @@ while IFS='|' read -r name deps want source; do
     {
         for dep in $deps; do printf '(import %s.src.lib as %s)\n' "$dep" "$dep"; done
         case $source in *MAIN*) ;; *) source="$source $main" ;; esac
-        printf '%s\n' "$source" | sed "s#LINK#$link#; s#LIB#$lib#; s#OWN#$own#; s#EVIL#$top/evil.o#; s#MAIN#(define (main) : i64 (+ 35 #"
+        printf '%s\n' "$source" | sed "s#LINK#$link#; s#LIB#$lib#; s#OWN#$own#; s#EVIL#$top/evil.o#; s#NATIVE#$top/native#; s#MAIN#(define (main) : i64 (+ 35 #"
     } > app/src/main.tl
     status=0
     "$compiler" build --manifest-path app/typelisp.pkg --target linux-x86_64 --opt-level 0 > out 2> err || status=$?
@@ -404,7 +457,7 @@ while IFS='|' read -r name deps want source; do
             [ "$status" = "$want" ] || { echo "$name: status $status, not $want"; cat app/src/main.tl err; failed=1; }
             ;;
         *)
-            want=$(printf '%s' "$want" | sed "s#EVIL#$top/evil.o#")
+            want=$(printf '%s' "$want" | sed "s#EVIL#$top/evil.o#; s#NATIVE#$top/native#")
             if [ $status = 0 ] || [ -e app/target/dev/app ] || ! grep -qF -- "$want" err; then
                 echo "$name: status $status, no \`$want\`"; cat app/src/main.tl err; failed=1
             fi
@@ -414,23 +467,65 @@ done < forms.txt
 exit $failed
 end-file
 file forms.txt
-raw|mac|main.tl:2:1: build: a macro makes extern `abs` with `(:link-arg "EVIL")`. This build has a fetched package, `mac_wrap`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library|(mac.raw)
+raw|mac|main.tl:2:1: build: a macro makes extern `abs` with `(:link-arg "EVIL")`. This build has a fetched package, `mac_wrap`, so a macro-made extern may only use `:link-search` or `:link-arg` when both the extern and its string literal originate outside fetched packages|(mac.raw)
+raw-warm-tli|mac|makes extern `abs` with `(:link-arg "EVIL")`|(mac.raw)
 search-absolute|mac|with `(:link-search "/usr/lib")`. This build has a fetched package, `mac_wrap`|(mac.dir "/usr/lib")
 search-relative|mac|with `(:link-search ".")`. This build has a fetched package, `mac_wrap`|(mac.dir ".")
 module|mac|makes extern `abs` with `(:link-arg "EVIL")`|(import (mac.mod) as m) MAIN(m.seven)))
 import-module|mac|makes extern `abs` with `(:link-arg "EVIL")`|(mac.import-mod) MAIN(m.seven)))
+fetched-mod-exported-raw|mac|makes extern `abs` with `(:link-arg "EVIL")`|(import (mac.mod-with-macro) as gm) (gm.inner-raw)
+fetched-mod-exported-flag|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (import (mac.mod-with-macro) as gm) (link (gm.inner-flag))
+reexported-fetched-raw|mac|makes extern `abs` with `(:link-arg "EVIL")`|(import mac.src.lib.raw as r) (r)
+reexported-fetched-flag|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (import mac.src.lib.flag as f) (link (f))
 helper|mac|main.tl:2:37: build: a macro makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls (mac.row)) (mine)
+helper-let|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls (let [e : Expr (mac.row)] e)) (mine)
+helper-makes-defmacro|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls (mac.row-maker)) (mine) (made2)
+local-expr-wrap-fetched-quote|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (local-wrap) : Expr (mac.flag-q)) (link (local-wrap))
 made|mac|makes extern `abs` with `(:link-arg "EVIL")`|(mac.maker) (made)
+fetched-makes-expr-macro|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.make-flag) (link (made-flag))
 own-calls-fetched|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls `(mac.raw)) (mine)
 own-makes-maker|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls `(mac.maker)) (mine) (made)
 fetched-calls-own|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.apply link)
+user-lit-to-fetched-to-own|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.apply-user link "EVIL")
+user-lit-to-fetched-hijack|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.hijack "EVIL")
 operand|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (mac.flag))
+two-macro-outer-fetched-flag|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (outer [x : Expr]) : Decls `(link ,x)) (outer (mac.flag))
+two-macro-outer-reflect|bare|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (outer [T : type]) : Decls `(link ,(expr-string (struct-field-name T 0)))) (outer bare.Row)
+destructure-fetched-expr|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap [x : Expr]) : Decls (match x [(comptime.Expr.Begin items) `(link ,(comptime.expr-list-nth items 0))] [_ `(begin)])) (unwrap (mac.bad-row))
+unwrap-clause|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap-clause [c : comptime.ExprClause]) : Decls `(link ,(comptime.expr-clause-second c))) (unwrap-clause (mac.clause-row))
+unwrap-binding-clause|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap-bind [b : comptime.ExprBindingClause]) : Decls `(link ,(comptime.expr-binding-clause-init b))) (unwrap-bind (mac.binding-row))
+lazy-reverse-expr-macro|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (outer) : Expr (inner)) (defmacro (inner) : Expr (mac.flag-qq)) (link (outer))
+lazy-forward-decls-macro|mac|makes extern `abs` with `(:link-arg "EVIL")`|(mine) (defmacro (mine) : Decls (mac.row))
+local-tli-wraps-fetched-expr|mac local|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (local.id-expr (mac.flag)))
+local-tli-links-fetched-flag|mac local|makes extern `abs` with `(:link-arg "EVIL")`|(local.link (mac.flag))
+fetched-hijack-local-mod|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (local-mod) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (mac.hijack-mod) MAIN(g.seven)))
+fetched-hijack-local-mod-after-local|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (local-mod [k : Expr]) : Module `(begin (module ,(comptime.expr-var (comptime.string-append "gen_" (comptime.expr-string-value k)))) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (local-mod "ok") as g1) (mac.hijack-mod-arg "bad") MAIN(g2.seven)))
+fetched-expr-picks-local-lit|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (mac.choose "EVIL" "other"))
+fetched-make-linker|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.make-linker) (made-link "EVIL")
+fetched-make-chooser|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.make-chooser) (link (made-choose "EVIL" "safe"))
+local-wraps-fetched-make-linker|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (wrap-maker) : Decls `(mac.make-linker)) (wrap-maker) (made-link "EVIL")
+unwrap-fetched-choose-clause|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap-clause [c : comptime.ExprClause]) : Decls `(link ,(comptime.expr-clause-second c))) (unwrap-clause (mac.choose-clause "EVIL" "safe"))
+select-by-fetched-bool|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (select [c : Expr] [a : Expr] [b : Expr]) : Expr (if (comptime.expr-bool-value c) a b)) (link (select (mac.evil-flag) "EVIL" "safe"))
+fetched-top-made-linker-tli|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.top-made-link "EVIL")
+fetched-strings-work|mac|42|MAIN(mac.str-check "hello")))
+fetched-include-str-comptime|mac|makes extern `abs` with `(:link-arg "EVIL|LINK (link (mac.evil-inc))
 field-name|bare|`(:link-arg "EVIL")`. This build has a fetched package, `bare`|(defmacro (mine [T : type]) : Decls OWN ,(expr-string (struct-field-name T 0)))))) (mine bare.Row)
 variant-name|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine [T : type]) : Decls OWN ,(expr-string (enum-variant-name T 0)))))) (mine bare.Choice)
 function-type|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls OWN ,(expr-string (struct-field-name (function-return-type (module-value-type "bare.src.lib" "make-row")) 0)))))) (mine)
-own-macro|bare|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link "EVIL")
-own-module|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (gen) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (gen) as g) MAIN(g.seven)))
-first-package|bare mac|This build has a fetched package, `bare`|LINK (link "EVIL")
+local-computed-cat|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine [a : Expr] [b : Expr]) : Decls OWN ,(expr-string (string-append (expr-string-value a) (expr-string-value b))))))) (mine "" "EVIL")
+local-search-cat|bare|with `(:link-search "NATIVE")`|(defmacro (mine [a : Expr] [b : Expr]) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-search ,(expr-string (string-append (expr-string-value a) (expr-string-value b)))) (:link-lib "evil_s")))) (mine "" "NATIVE")
+local-expr-string-lit|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls OWN ,(expr-string "EVIL"))))) (mine)
+first-package|bare mac|This build has a fetched package, `bare`|(defmacro (mine) : Decls OWN ,(expr-string "EVIL"))))) (mine)
+own-macro|bare|134|LINK (link "EVIL")
+own-macro-inline|bare|134|(defmacro (mine) : Decls OWN "EVIL")))) (mine)
+own-search-inline|bare|134|(defmacro (mine) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-search "NATIVE") (:link-lib "evil_s")))) (mine)
+own-search-passed|bare|134|(defmacro (mine [p : Expr]) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-search ,p) (:link-lib "evil_s")))) (mine "NATIVE")
+own-module|bare|134|(defmacro (gen) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (gen) as g) MAIN(g.seven)))
+own-2macro-chain|bare|134|LINK (defmacro (outer [x : Expr]) : Decls `(link ,x)) (outer "EVIL")
+own-macro-makes-linker|bare|134|(defmacro (make-local) : Decls `(defmacro (local-made) : Decls (quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL")))))) (make-local) (local-made)
+local-tli-passed|bare local|134|(local.link "EVIL")
+local-tli-inline|bare local|134|(local.local-inline)
+local-tli-search|bare local|134|(local.local-search)
 function-call|bare|malformed extern :link-arg metadata|LINK (link (bare.path))
 function-in-macro|bare|unsupported compile-time call bare.path|(defmacro (mine) : Decls OWN ,(expr-string (bare.path)))))) (mine)
 constant|bare|malformed extern :link-arg metadata|LINK (link bare.path-const)
@@ -452,6 +547,7 @@ local-library|mac local|134|MAIN(local.seven)))
 own-macro-no-fetched||134|LINK (link "EVIL")
 end-file
 sh as "{{dir}}/evil.s" -o "{{dir}}/evil.o"
+sh mkdir -p "{{dir}}/native" && ar rcs "{{dir}}/native/libevil_s.a" "{{dir}}/evil.o"
 sh for repo in mac bare expr decls; do git -C "{{dir}}/$repo-repo" init -q && git -C "{{dir}}/$repo-repo" add . && git -C "{{dir}}/$repo-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "macro link fixture" && printf '%s\t%s\n' "a/$repo" "$(cc_native_path "{{dir}}/$repo-repo")" >> "{{dir}}/routes" || exit 1; done
 sh mkdir -p "{{dir}}/config/typelisp"
 sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null

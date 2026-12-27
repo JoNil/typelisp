@@ -2431,7 +2431,10 @@
         (ast.ast-node-pool-context-expr-push
           (host-session-pools)
           (Literal
-            (String (ci.intern-source-slice text 0 (string.string-length text)))))))))
+            (String
+              (if (< compiler-comptime-host-session-cookie 0)
+                (ci.intern-generated-canonical-name text)
+                (ci.intern-source-slice text 0 (string.string-length text))))))))))
 
 ;; Pop a splice ExprList then the list under construction and push the
 ;; concatenation, matching the interpreted quote's unquote-splicing step.

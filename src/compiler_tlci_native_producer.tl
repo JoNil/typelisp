@@ -1546,11 +1546,13 @@
                     (string.int->string value))
                   (native-op-spec "" "0"))]
               [(String sid)
-                (let
-                  [text : String (native-intern-str context sid)]
+                (if (ci.intern-compat-state-generated-id-active?
+                  (& context.intern-state)
+                  sid)
+                  (native-op-spec "" "0")
                   (native-text-op-spec
                     (tlci_core.tlci-host-callback-name expr-string)
-                    (& text)
+                    (& (native-intern-str context sid))
                     true))]
               [(Char c)
                 (native-op-spec

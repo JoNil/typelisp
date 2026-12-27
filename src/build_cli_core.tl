@@ -101,9 +101,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_typecheck_api as tc_api))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import compiler_typecheck_core as tc_core))
+(import compiler_typecheck_core as tc_core)
 (import sym_i64_env)
 
 ;; The package-build parser's result. `Source` only records that a source-file
@@ -2394,37 +2392,39 @@
         [admitted? : bool
           (match (& (array-ref items.slots i).kind)
             [(Lib) (build-package-native-library-name? (& text))]
-            [(Arg) false]
+            [(Arg) (and made? (array-ref items.slots i).source-literal?)]
             [(Search)
-              (if (or made? (string.eq (& member-local) ""))
-                false
-                (let
-                  [resolved-local : String
-                    (build_run_core.source-tool-link-resolve-search-path
-                      (& (load.compiler-load-dirname (& member-local)))
-                      (string.copy (& text)))]
-                  [paths : fs.FsStringVector (fs.string-vector-new)]
-                  (fs.string-vector-push!
-                    (&mut paths)
-                    (string.copy (& resolved-local)))
-                  (match (build-package-fetched-search-paths
-                    root
-                    subdir
-                    name
-                    (& key)
-                    (& paths))
-                    [(Ok _)
-                      (let
-                        [checkout-rel : String
-                          (fs.path-normalize
-                            (&
-                              (git_remote.entry-relative-path
-                                subdir
-                                (& resolved-local))))]
-                        (build-package-fetched-index-dir-tracked?
-                          index
-                          (& checkout-rel)))]
-                    [(Err _) false])))])]
+              (cond
+                [made? (array-ref items.slots i).source-literal?]
+                [(string.eq (& member-local) "") false]
+                [else
+                  (let
+                    [resolved-local : String
+                      (build_run_core.source-tool-link-resolve-search-path
+                        (& (load.compiler-load-dirname (& member-local)))
+                        (string.copy (& text)))]
+                    [paths : fs.FsStringVector (fs.string-vector-new)]
+                    (fs.string-vector-push!
+                      (&mut paths)
+                      (string.copy (& resolved-local)))
+                    (match (build-package-fetched-search-paths
+                      root
+                      subdir
+                      name
+                      (& key)
+                      (& paths))
+                      [(Ok _)
+                        (let
+                          [checkout-rel : String
+                            (fs.path-normalize
+                              (&
+                                (git_remote.entry-relative-path
+                                  subdir
+                                  (& resolved-local))))]
+                          (build-package-fetched-index-dir-tracked?
+                            index
+                            (& checkout-rel)))]
+                      [(Err _) false]))])])]
         (unless
           admitted?
           (return
@@ -2449,7 +2449,7 @@
                       text
                       "\")`. This build has a fetched package, `"
                       (string.copy name)
-                      "`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library")]
+                      "`, so a macro-made extern may only use `:link-search` or `:link-arg` when both the extern and its string literal originate outside fetched packages")]
                   [(string.eq key ":link-arg")
                     (build-package-fetched-raw-args-message
                       name
@@ -6218,7 +6218,9 @@
             eff-mod
             (ci.intern-compat-state-str context.intern-state name))]
         (when
-          (build-package-tlci-push-macro-name! out (& identity))
+          (and
+            (build-package-tlci-push-macro-name! out (& identity))
+            (not (tc_core.macro-expr-fetched? (& context.pools) body true)))
           (compiler_tlci_native_producer.tlci-native-macro-captures-push!
             captures
             (compiler_tlci_native_producer.TlciNativeMacroCapture
