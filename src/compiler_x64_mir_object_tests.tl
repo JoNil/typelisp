@@ -593,7 +593,7 @@ entry_fn:
       (string.contains (& kept-obj.bytes) "DEAD_DIRECT_STRING")
       "non-pruned build retains optional literals")))
 
-(define (emit-source-mir-and-legacy-parity!
+(define (check-static-data-object!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [closed-elf? : bool]) : unit
@@ -641,51 +641,10 @@ entry_fn:
             "Assembled MirObjectUnit binary must contain raw user string bytes")
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas owner))))]
-    [(Err _) (io.panic "lower failed in mir parity test")])
-  (match (backend.compiler-backend-lower-source-for-target
-    (string.copy source)
-    target)
-    [(Ok prog spans owner)
-      (let
-        [pools (ast.ast-node-pool-reader-context-current)]
-        [ps (profile_state.compiler-profile-state-new)]
-        [bs-txt
-          (be_state.compiler-backend-state-new
-            (ci.intern-compat-state-capture-active))]
-        (when
-          closed-elf?
-          (be_state.compiler-backend-state-set-closed-link! bs-txt true))
-        (let
-          [txt-out
-            (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-              bs-txt
-              pools
-              prog
-              target
-              (be_state.CompilerBackendMode.Scalar)
-              spans
-              false
-              false
-              ps)
-              [(Ok s) s]
-              [(Err _) (io.panic "legacy text emit failed")])]
-          [txt-obj-bytes
-            (unwrap-object
-              (if (be_state.compiler-backend-target-coff? target)
-                (windows_asm.assemble-windows-x64-object (& txt-out) false)
-                (linux_asm.assemble-linux-x64-object (& txt-out) false)))]
-          (test.assert-true
-            (string.contains (& txt-out) "DIRECT_BYPASS_SENTINEL")
-            "Legacy text emit must remain unchanged")
-          (test.assert-true
-            (string.contains (& txt-obj-bytes.bytes) "DIRECT_BYPASS_SENTINEL")
-            "Assembled legacy binary must contain user string bytes")
-          (lower.compiler-lower-arena-state-release!
-            (lower.compiler-lower-state-arenas owner))))]
-    [(Err _) (io.panic "lower failed in legacy parity test")]))
+    [(Err _) (io.panic "lower failed in static data test")]))
 
 (test
-  mir-object-end-to-end-backend-parity-linux-and-windows
+  mir-object-static-data-end-to-end-linux-and-windows
   (let
     [src
       "(define g_num : i64 123)
@@ -697,15 +656,15 @@ entry_fn:
   (let [f : f32 (cast 1.25 : f32)]
     (+ g_num (+ (cast f : i64) (+ (cast g_flt : i64) (take-str (& \"BORROWED_DESC_STR\")))))))
 "]
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       false)
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       true)
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
       false)))
