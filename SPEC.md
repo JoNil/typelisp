@@ -12246,6 +12246,7 @@ Commands:
   typelisp repl           Start minimal stdio REPL
   typelisp run            Compile, link, and run a source file or package
   typelisp test           Run or check inline tests
+  typelisp toolchain      Discover, store, inspect, and select toolchain profiles
 
 Global Options:
   --help, -h                     Show root or command help
@@ -12256,6 +12257,8 @@ Common Command Options:
   --backend-mode <mode>          scalar, sse2, avx2, or avx512
   --manifest-path <file>         Package manifest path
   --stdlib-root <dir>            Search root for stdlib/... imports
+  --sysroot <dir>                Require a prebuilt stdlib bundle under <dir>
+  --no-prebuilt-stdlib           Skip prebuilt stdlib discovery and use source
   --max-errors <n>               Errors reported per compiled root before
                                  stopping (1 to 1000000; default 50)
   --comptime-fuel <n>            Compile-time evaluation step budget per
@@ -12267,6 +12270,7 @@ Common Command Options:
 
 Environment:
   TYPELISP_STDLIB_ROOT           Optional fallback root before embedded stdlib
+  TYPELISP_SYSROOT               Prebuilt stdlib location (or none to disable)
   TYPELISP_BACKTRACE             off, short, or full for backtrace-enabled binaries
   TYPELISP_REMAP_PATH_PREFIX     FROM=TO mapping for debug and fatal-site paths
 
@@ -12279,9 +12283,10 @@ Selected Command Forms:
   typelisp run <file.tl> [--cfg <name>...] [-- <args>...]
   typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--offline|--frozen|--update-lock] [--cfg <name>...] [-- <args>...]
   typelisp fmt [<file.tl>...] [--check]
-  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
+  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
   typelisp test [<file.tl>] [--check]
-  typelisp inspect <file.tlci>
+  typelisp inspect (<file.tli|file.tlci> | sysroot [--sysroot <dir>] [--no-prebuilt-stdlib] [--target <target>])
+  typelisp toolchain (discover-linux | import-windows | discover-windows | show | select) [options]
 ```
 
 `typelisp <command> --help` is the source of truth for command-specific usage
@@ -12486,8 +12491,30 @@ check of the call agrees, with a machine-applicable edit that passes `r`),
 `redundant-import-alias`, `copy-on-update-struct`,
 `prefer-dynamic-array-literal`, and `single-element-array-cell`. Enabled rules
 are suppressible with `;; lint-allow: <rule-id>` or a project
-`(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
-recorded findings by a portable identity.
+`(lint (rule <rule-id> allow))`.
+
+Lint baselines record and check debt by a portable identity rather than source
+coordinates. `--generate-baseline <file>` writes a canonical JSONL baseline
+for the analyzed source set (failing without overwriting if any enabled
+finding is `forbid`, ambiguous, or unbaselineable, and rejecting
+`--baseline-ratchet`), while `--baseline <file>` checks current findings
+against an existing baseline. `--baseline-ratchet <report|stale>` reports
+stale baseline entries by default (`report`) or fails on them (`stale`).
+`--baseline-root <dir>` remaps input paths to canonical package-relative paths
+(defaulting to the manifest directory in package mode or the current directory
+for individual files), `--baseline-package <name>` sets the portable package
+identity (defaulting to the package name or `sources`), and repeatable
+`--baseline-generated <path>` marks checked-in package-relative sources as
+generated. `--check` is incompatible with an active CLI or manifest baseline
+in both `lint` and `config show --lint`. Under a baseline, allowed findings
+are excluded, warnings remain visible and succeed, matched `deny` findings are
+grandfathered, and new or ambiguous `deny` findings, any `forbid`, or stale
+entries under `--baseline-ratchet stale` fail: exit `0` passes, `1` reports a
+lint, policy, or ratchet failure, and `2` reports a baseline usage,
+validation, limit, read, or publication failure. See
+[docs/packages.md](docs/packages.md#explain-lint-configuration) for manifest
+`(baseline ...)` configuration.
+
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,
@@ -12543,8 +12570,11 @@ artifact selected by `typelisp.pkg`'s `kind` field and a metadata-only
 `<package-name>.tlci` image for macro-free packages, or a code-bearing host
 image with compiled supported transformer entries (templates, literals,
 computed ifs, folds) and explicit fallback shells for unsupported bodies in
-the same profile directory. `inspect` validates and
-renders `.tlci` files without executing or loading contained code.
+the same profile directory. `inspect` validates and renders `.tli` and `.tlci` files without executing or
+loading contained code; `inspect sysroot` validates and prints the resolved
+prebuilt stdlib sysroot for `--target` (honouring `--sysroot <dir>`,
+`--no-prebuilt-stdlib`, and `TYPELISP_SYSROOT`, where `none` disables
+discovery).
 
 TypeLisp's native build/run assembles ELF objects for Linux and COFF objects
 for Windows. Linux links with `ld`. Windows links with a COFF linker,
