@@ -184,16 +184,19 @@
     (let
       [lwin : String (string.replace (string.copy link-path) "/" "\\")]
       [twin : String (string.replace (string.copy target) "/" "\\")]
-      [cmd : String
+      [tail : process.ProcessStringList
+        (process.args-cons lwin (process.args-cons twin (process.args-empty)))]
+      [mk-args : process.ProcessStringList
         (if (= (string.string-length flag) 0)
-          (str_cat.str-cat "mklink \"" (& lwin) "\" \"" (& twin) "\"")
-          (str_cat.str-cat "mklink " flag " \"" (& lwin) "\" \"" (& twin) "\""))]
-      (match (process.output
-        (process.command
-          "cmd.exe"
-          (process.args-cons "/c" (process.args-cons cmd (process.args-empty)))))
-        [(OkProcessOutput out) (process.success? (& out))]
-        [(ErrProcessOutput _) false]))))
+          tail
+          (process.args-cons (string.copy flag) tail))]
+      (process.result-success?
+        (process.output
+          (process.command
+            "C:\\Windows\\System32\\cmd.exe"
+            (process.args-cons
+              "/D"
+              (process.args-cons "/C" (process.args-cons "mklink" mk-args)))))))))
 
 (test
   atomic-write-path-helpers
@@ -456,6 +459,11 @@
                   [(Committed) true]
                   [_ false])
                 "windows symlink commits")
+              (assert!
+                (match (fs.try-file-kind-no-follow (& link1))
+                  [(OkFsFileKind kind) (fs.file-kind-other? kind)]
+                  [(ErrFsFileKind _) false])
+                "windows symlink stays a symlink")
               (assert!
                 (string.eq (& (read-text (& real))) "sym-new\n")
                 "windows symlink target updated")
