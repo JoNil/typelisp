@@ -46,46 +46,62 @@
       (< (string.index-of-byte name 0 (cast '/' : u8)) 0)
       (< (string.index-of-byte name 0 (cast 92 : u8)) 0))))
 
-;: Join one child component beneath `dir` using the host path separator without
-;: treating a literal `\` in a Linux directory name as a separator.
+(cfg
+  (not windows)
+  (define (trim-slash [p : (& str)]) : String
+    (let
+      [n : i64 (string.string-length p)]
+      (while (and (> n 1) (= (string.string-ref p (- n 1)) '/'))
+        (-= n 1))
+      (string.substring p 0 n))))
+
+(define (inspect-root [dir : (& str)]) : rooted.Directory
+  (cfg
+    windows
+    (rooted.inspect-root dir)
+    (rooted.inspect-root (& (trim-slash dir)))))
+
 (define (join-child [dir : (& str)] [name : (& str)]) : String
+  (when (string.eq dir "") (return ""))
   (cfg
     windows
     (fs.path-join dir name)
-    (cat.str-cat (string.copy dir) "/" (string.copy name))))
+    (let
+      [b (trim-slash dir)]
+      (if (string.eq (& b) "/")
+        (cat.str-cat "/" (string.copy name))
+        (cat.str-cat b "/" (string.copy name))))))
 
 (cfg
   (not windows)
-  (define (last-slash [path : (& str)]) : i64
+  (define (last-slash [p : (& str)]) : i64
     (let
-      [i : i64 (- (string.string-length path) 1)]
-      (while (and (>= i 0) (!= (string.string-ref path i) '/'))
+      [i : i64 (- (string.string-length p) 1)]
+      (while (and (>= i 0) (!= (string.string-ref p i) '/'))
         (-= i 1))
       i)))
 
-;: Directory prefix of `path` using only the host's native path separator.
-(define (host-dirname [path : (& str)]) : String
+(define (host-dirname [p : (& str)]) : String
   (cfg
     windows
-    (fs.dirname path)
+    (fs.dirname p)
     (let
-      [last : i64 (last-slash path)]
+      [i : i64 (last-slash p)]
       (cond
-        [(< last 0) (string.copy ".")]
-        [(= last 0) (string.copy "/")]
-        [else (string.substring path 0 last)]))))
+        [(< i 0) (string.copy ".")]
+        [(= i 0) (string.copy "/")]
+        [else (trim-slash (& (string.substring p 0 i)))]))))
 
-;: Final component of `path` using only the host's native path separator.
-(define (host-basename [path : (& str)]) : String
+(define (host-basename [p : (& str)]) : String
   (cfg
     windows
-    (fs.basename path)
+    (fs.basename p)
     (let
-      [len : i64 (string.string-length path)]
-      [last : i64 (last-slash path)]
-      (if (< last 0)
-        (string.copy path)
-        (string.substring path (+ last 1) (- len (+ last 1)))))))
+      [n : i64 (string.string-length p)]
+      [i : i64 (last-slash p)]
+      (if (< i 0)
+        (string.copy p)
+        (string.substring p (+ i 1) (- n (+ i 1)))))))
 
 (defenum FileRead
   (FileBytes (__tl_dyn-array u8))
@@ -93,29 +109,18 @@
   (FileBad String)
   (FileFailed String))
 
-;: The bytes of the regular file `name` inside the open rooted directory `dir`
-;: of at most `limit` bytes.
-(define (read-small-in
-  [dir : (& rooted.Directory)]
-  [name : (& str)]
-  [limit : i64]) : FileRead
-  (let
-    [chunk (read-buffer limit)]
-    (read-child dir name (Keep limit) (&mut chunk))))
-
-(define (read-path-at [dir : (& str)] [name : (& str)] [mode : (ReadMode r)]) : FileRead
-  (unless (safe-component? name) (return (FileBad "unsafe record name")))
+(define (read-path-at [d : (& str)] [n : (& str)] [m : (ReadMode r)]) : FileRead
+  (unless (safe-component? n) (return (FileBad "unsafe record name")))
   (with
-    ([root (rooted.inspect-root dir) rooted.drop-directory])
-    (match (checked-outcome (rooted.directory-status (& root)))
+    ([root (inspect-root d) rooted.drop-directory])
+    (match (dir-outcome (& root))
       [(NotFound) (return (FileMissing))]
       [(Ok) unit]
       [_ (return (FileFailed "record cannot be inspected"))])
     (let
-      [chunk (read-buffer (read-limit mode))]
-      [result (read-child (& root) name mode (&mut chunk))]
+      [res (read-child (& root) n m)]
       (if (rooted.ok? (rooted.close-directory! (&mut root)))
-        result
+        res
         (FileFailed "record directory cannot be closed")))))
 
 (define (read-small [path : (& str)] [limit : i64]) : FileRead
@@ -138,30 +143,12 @@
   (Listed (__tl_dyn-array String))
   (Unlisted))
 
-;: List entry names through the open rooted directory `root` without closing it.
 (define (list-names [root : (& rooted.Directory)]) : Names
   (let
-    [listing (rooted.list-directory root 4194304 262144 rooted.continue-read)]
-    (if (and
-      (rooted.ok? listing.status.operation)
-      (rooted.ok? listing.status.close))
-      (Listed
-        (entry-names (& (fs.read-dir-split listing.names (cast 0 : char)))))
+    [l (rooted.list-directory root 4194304 262144 rooted.continue-read)]
+    (if (status-ok? l.status)
+      (Listed (entry-names (& (fs.read-dir-split l.names (cast 0 : char)))))
       (Unlisted))))
-
-(define (names-in [dir : (& str)]) : (__tl_dyn-array String)
-  (with
-    ([root (rooted.inspect-root dir) rooted.drop-directory])
-    (unless
-      (rooted.ok? (checked-outcome (rooted.directory-status (& root))))
-      (return (__tl_make-array String 0)))
-    (let
-      [listed (list-names (& root))]
-      (if (rooted.ok? (rooted.close-directory! (&mut root)))
-        (match listed
-          [(Listed names) names]
-          [_ (__tl_make-array String 0)])
-        (__tl_make-array String 0)))))
 
 (define (entry-names [entries : (& fs.FsStringVector)]) : (__tl_dyn-array
     String)
@@ -172,36 +159,27 @@
       (set! (array-ref out i) (fs.string-vector-get entries i "")))
     out))
 
-;: Unlink one non-directory entry (regular file, symlink, or Windows junction)
-;: relative to `parent`, succeeding when already absent.
-(define (remove-file-in! [parent : (& rooted.Directory)] [name : (& str)]) : bool
-  (unless (safe-component? name) (return false))
-  (match (checked-outcome
-    (rooted.unlink-entry! parent name rooted.never-cancelled))
+(define (ok-or-missing? [status : rooted.Status]) : bool
+  (match (checked-outcome status)
     [(or (Ok) (NotFound)) true]
     [_ false]))
 
-;: Unlink one non-directory entry `name` beneath the physical directory `dir`.
+(define (remove-file-in! [p : (& rooted.Directory)] [n : (& str)]) : bool
+  (and
+    (safe-component? n)
+    (ok-or-missing? (rooted.unlink-entry! p n rooted.never-cancelled))))
+
 (define (remove-file-at! [dir : (& str)] [name : (& str)]) : bool
   (unless (safe-component? name) (return false))
   (with
-    ([root (rooted.inspect-root dir) rooted.drop-directory])
-    (match (checked-outcome (rooted.directory-status (& root)))
-      [(NotFound) (return true)]
-      [(Ok) unit]
-      [_ (return false)])
-    (and
-      (remove-file-in! (& root) name)
-      (rooted.ok? (rooted.close-directory! (&mut root))))))
-
-;: Remove one empty physical directory relative to `parent`, succeeding when
-;: already absent.
-(define (remove-empty-dir-in! [parent : (& rooted.Directory)] [name : (& str)]) : bool
-  (unless (safe-component? name) (return false))
-  (match (checked-outcome
-    (rooted.remove-empty-directory! parent name rooted.never-cancelled))
-    [(or (Ok) (NotFound)) true]
-    [_ false]))
+    ([r (inspect-root dir) rooted.drop-directory])
+    (match (dir-outcome (& r))
+      [(NotFound) true]
+      [(Ok)
+        (and
+          (remove-file-in! (& r) name)
+          (rooted.ok? (rooted.close-directory! (&mut r))))]
+      [_ false])))
 
 ;; Transactions.
 ;: Test-only fault injection: the `step`th fault point fails, or with
@@ -268,21 +246,23 @@
     (all? [i (iterator.range 0 (byte_buf.len data))]
       (= (array-ref (deref held) i) (byte_buf.ref data i)))))
 
-(define (holds? [path : (& str)] [data : (& byte_buf.ByteBuf)]) : bool
-  (match (read-small path (byte_buf.len data))
+(define (holds-at? [d : (& str)] [n : (& str)] [data : (& byte_buf.ByteBuf)]) : bool
+  (match (read-path-at d n (Keep (byte_buf.len data)))
     [(FileBytes held) (same-bytes? (& held) data)]
     [_ false]))
 
-;: Write `data` to the new file `path`, flushed, closed and read back: "" or
-;: why not. The caller removes the file on failure.
+;: Write `data` to the new file `dir`/`name`, flushed, closed and read back:
+;: "" or why not. The caller removes the file on failure.
 (define (write-new!
   [txn : (&mut Txn)]
-  [path : (& str)]
+  [dir : (& str)]
+  [name : (& str)]
   [data : (& byte_buf.ByteBuf)]) : String
   (let
     [why : String (point! txn "stage create")]
+    [path : String (join-child dir name)]
     (unless (string.eq (& why) "") (return why))
-    (match (io.file-open path (OpenWriteCreateNew))
+    (match (io.file-open (& path) (OpenWriteCreateNew))
       [(ErrIoFile error) (io.error-message error)]
       [(OkIoFile handle)
         (set! why (point! txn "stage write"))
@@ -302,8 +282,8 @@
           [(OkIoUnit) unit])
         (when (string.eq (& why) "") (set! why (point! txn "stage verify")))
         (when
-          (and (string.eq (& why) "") (not (holds? path data)))
-          (set! why (cat.str-cat "staged bytes differ: " (string.copy path))))
+          (and (string.eq (& why) "") (not (holds-at? dir name data)))
+          (set! why (cat.str-cat "staged bytes differ: " path)))
         why])))
 
 ;: Atomically replace the file `name` in `dir` with `data` from a stage beside
@@ -314,22 +294,21 @@
   [name : (& str)]
   [data : (& byte_buf.ByteBuf)]) : String
   (unless (safe-component? name) (return "unsafe record name"))
+  (when (string.eq dir "") (return "cannot open store directory"))
   (let
-    [stage-leaf : String (stage-name txn name)]
-    [stage : String (join-child dir (& stage-leaf))]
-    [target : String (join-child dir name)]
-    [why : String (write-new! txn (& stage) data)]
+    [leaf : String (stage-name txn name)]
+    [why : String (write-new! txn dir (& leaf) data)]
     (when (string.eq (& why) "") (set! why (point! txn "rename")))
     (when
       (string.eq (& why) "")
-      (match (fs.try-atomic-replace (& stage) (& target))
+      (match (fs.try-atomic-replace
+        (& (join-child dir (& leaf)))
+        (& (join-child dir name)))
         [(ErrIoUnit error) (set! why (io.error-message error))]
         [(OkIoUnit) unit]))
     (when
       (not (or (string.eq (& why) "") txn.abandoned))
-      (let
-        [_ (remove-file-at! dir (& stage-leaf))]
-        unit))
+      (ignore (remove-file-at! dir (& leaf))))
     why))
 
 (defenum Locked
@@ -341,10 +320,10 @@
 (define (lock! [dir : (& str)] [name : (& str)] [wait? : bool]) : Locked
   (unless (safe-component? name) (return (LockFailed "unsafe lock name")))
   (with
-    ([root (rooted.inspect-root dir) rooted.drop-directory])
+    ([root (inspect-root dir) rooted.drop-directory])
     (unless
       (and
-        (rooted.ok? (checked-outcome (rooted.directory-status (& root))))
+        (rooted.ok? (dir-outcome (& root)))
         (rooted.ok? (rooted.close-directory! (&mut root))))
       (return (LockFailed "cannot open store directory"))))
   (let
@@ -386,83 +365,69 @@
   (Keep i64)
   (Verify (& r Binding)))
 
-(define (read-limit [mode : (ReadMode r)]) : i64
-  (match mode
-    [(Keep limit) limit]
-    [(Verify binding) binding.size]))
-
-(define (read-buffer [limit : i64]) : byte_buf.ByteBuf
-  (byte_buf.from-array
-    (__tl_make-array
-      u8
-      (if (< limit chunk-bytes)
-        (+ limit 1)
-        chunk-bytes))))
-
 (define (read-child
-  [dir : (& rooted.Directory)]
-  [name : (& str)]
-  [mode : (ReadMode r)]
-  [chunk : (&mut byte_buf.ByteBuf)]) : FileRead
-  (unless (safe-component? name) (return (FileBad "unsafe record name")))
+  [d : (& rooted.Directory)]
+  [nm : (& str)]
+  [m : (ReadMode r)]) : FileRead
+  (unless (safe-component? nm) (return (FileBad "unsafe record name")))
   (with
-    ([reader
-        (rooted.open-reader dir name rooted.continue-read)
-        rooted.drop-reader])
-    (match (checked-outcome (rooted.reader-status (& reader)))
+    ([r (rooted.open-reader d nm rooted.continue-read) rooted.drop-reader])
+    (match (checked-outcome (rooted.reader-status (& r)))
       [(NotFound) (return (FileMissing))]
       [(or (WrongKind) (UnsafeResolution))
         (return (FileBad "record is not a regular file"))]
       [(Ok) unit]
       [_ (return (FileFailed "record cannot be inspected"))])
     (let
-      [state (sha.new)]
+      [left
+        (match m
+          [(Keep lim) lim]
+          [(Verify b) b.size])]
+      [cap
+        (if (< left chunk-bytes)
+          (+ left 1)
+          chunk-bytes)]
+      [buf (byte_buf.from-array (__tl_make-array u8 cap))]
+      [st (sha.new)]
       [out (byte_buf.new)]
-      [remaining (read-limit mode)]
-      [capacity (byte_buf.len chunk)]
       (while true
         (match (rooted.read-into!
-          (&mut reader)
-          (byte_buf.as-mut-bytes chunk)
-          (if (< remaining capacity)
-            (+ remaining 1)
-            capacity)
+          (&mut r)
+          (byte_buf.as-mut-bytes (&mut buf))
+          (if (< left cap)
+            (+ left 1)
+            cap)
           rooted.continue-read)
           [(Err _) (return (FileFailed "record cannot be read"))]
           [(Ok n)
             (when (= n 0) (break))
-            (when
-              (> n remaining)
-              (return (FileBad "record exceeds its byte limit")))
-            (-= remaining n)
+            (when (> n left) (return (FileBad "record exceeds its byte limit")))
+            (-= left n)
             (let
-              [bytes (byte_buf.bytes-slice-view (byte_buf.as-bytes chunk) 0 n)]
-              (match mode
-                [(Keep _) (set! out (byte_buf.append-bytes out bytes))]
+              [b (byte_buf.bytes-slice-view (byte_buf.as-bytes (& buf)) 0 n)]
+              (match m
+                [(Keep _) (set! out (byte_buf.append-bytes out b))]
                 [(Verify _)
-                  (match (sha.update! (&mut state) bytes)
+                  (match (sha.update! (&mut st) b)
                     [(Sha256UpdateOk) unit]
                     [_ (return (FileFailed "digest overflow"))])]))]))
       (unless
-        (rooted.ok? (rooted.close-reader! (&mut reader)))
+        (rooted.ok? (rooted.close-reader! (&mut r)))
         (return (FileFailed "record cannot be closed")))
-      (match mode
+      (match m
         [(Keep _) (FileBytes (byte_buf.to-array out))]
-        [(Verify binding)
+        [(Verify b)
           (if (and
-            (= remaining 0)
-            (match (sha.finalize! (&mut state))
-              [(Sha256FinalizeOk digest)
-                (string.eq (& (sha.to-hex (& digest))) (& binding.digest))]
+            (= left 0)
+            (match (sha.finalize! (&mut st))
+              [(Sha256FinalizeOk dig)
+                (string.eq (& (sha.to-hex (& dig))) (& b.digest))]
               [_ false]))
             (FileBytes (__tl_make-array u8 0))
             (FileBad "component differs"))]))))
 
-(define (file-holds? [path : (& str)] [binding : (& Binding)]) : bool
-  (match (read-path-at
-    (& (host-dirname path))
-    (& (host-basename path))
-    (Verify binding))
+(define (file-holds? [p : (& str)] [b : (& Binding)]) : bool
+  (match (read-path-at (& (host-dirname p)) (& (host-basename p)) (Verify b))
     [(FileBytes _) true]
     [_ false]))
 
@@ -594,48 +559,54 @@
     [(or (Ok) (Closed)) status.operation]
     [_ rooted.CloseFailure]))
 
+(define (dir-outcome [dir : (& rooted.Directory)]) : rooted.Outcome
+  (checked-outcome (rooted.directory-status dir)))
+
+(define (status-ok? [status : rooted.Status]) : bool
+  (and (rooted.ok? status.operation) (rooted.ok? status.close)))
+
+(define (close-dir! [d : (&mut rooted.Directory)]) : unit
+  (let
+    [_ (rooted.close-directory! d)]
+    unit))
+
+(define (ignore [_ : bool]) : unit
+  unit)
+
 (defenum Generations
   (:cleanup drop-generations)
   (Opened rooted.Directory (:owned))
   (OpenFailed rooted.Outcome))
 
-;: Open `dir`, rejecting a final symlink/reparse point, and when `child` is
-;: non-empty open or create that physical child directory beneath `dir`.
 (define (open-generations [dir : (& str)] [child : (& str)] [create? : bool]) : Generations
   (let
-    [base (rooted.inspect-root dir)]
-    [base-ok (checked-outcome (rooted.directory-status (& base)))]
-    (unless
-      (rooted.ok? base-ok)
-      (rooted.drop-directory base)
-      (return (OpenFailed base-ok)))
-    (when (string.eq child "") (return (Opened base)))
-    (unless
-      (safe-component? child)
-      (rooted.drop-directory base)
-      (return (OpenFailed rooted.InvalidComponent)))
-    (let
-      [existing (rooted.reopen-directory (& base) child)]
-      [opened-dir
-        (if (and
-          create?
-          (match (checked-outcome (rooted.directory-status (& existing)))
-            [(NotFound) true]
-            [_ false]))
+    [base (inspect-root dir)]
+    [ok (dir-outcome (& base))]
+    (when (and (rooted.ok? ok) (string.eq child "")) (return (Opened base)))
+    (with
+      ([p base rooted.drop-directory])
+      (unless (rooted.ok? ok) (return (OpenFailed ok)))
+      (unless
+        (safe-component? child)
+        (return (OpenFailed rooted.InvalidComponent)))
+      (let
+        [d (rooted.reopen-directory (& p) child)]
+        [o
+          (match (dir-outcome (& d))
+            [(NotFound)
+              (if create?
+                (begin
+                  (rooted.drop-directory d)
+                  (rooted.create-directory (& p) child rooted.never-cancelled))
+                d)]
+            [_ d])]
+        [closed (rooted.close-directory! (&mut p))]
+        [r (checked-outcome (rooted.Status (dir-outcome (& o)) closed))]
+        (if (rooted.ok? r)
+          (Opened o)
           (begin
-            (rooted.drop-directory existing)
-            (rooted.create-directory (& base) child rooted.never-cancelled))
-          existing)]
-      [opened (checked-outcome (rooted.directory-status (& opened-dir)))]
-      [result
-        (checked-outcome
-          (rooted.Status opened (rooted.close-directory! (&mut base))))]
-      (rooted.drop-directory base)
-      (if (rooted.ok? result)
-        (Opened opened-dir)
-        (begin
-          (rooted.drop-directory opened-dir)
-          (OpenFailed result))))))
+            (rooted.drop-directory o)
+            (OpenFailed r)))))))
 
 (define (read-failure [outcome : rooted.Outcome] [why : String]) : GenerationRead
   (match outcome
@@ -647,125 +618,121 @@
   [dir : (& str)]
   [child : (& str)]
   [name : (& str)]
-  [members : (Members r)]) : GenerationRead
+  [m : (Members r)]) : GenerationRead
   (unless (safe-component? name) (return (Refused "unsafe generation name")))
   (with
-    ([root
+    ([r
         (match (open-generations dir child false)
           [(Opened d) d]
-          [(OpenFailed error)
-            (return (read-failure error "cannot open generations directory"))])
+          [(OpenFailed e)
+            (return (read-failure e "cannot open generations directory"))])
         rooted.drop-directory]
-      [entry (rooted.reopen-directory (& root) name) rooted.drop-directory])
+      [e (rooted.reopen-directory (& r) name) rooted.drop-directory])
     (let
-      [opened (checked-outcome (rooted.directory-status (& entry)))]
-      [result
-        (if (rooted.ok? opened)
-          (read-members (& root) name (& entry) members)
-          (read-failure opened "cannot open generation"))]
-      [closed (rooted.close-directory! (&mut entry))]
+      [o (dir-outcome (& e))]
+      [res
+        (if (rooted.ok? o)
+          (read-members (& r) name (& e) m)
+          (read-failure o "cannot open generation"))]
+      [c (rooted.close-directory! (&mut e))]
       (if (and
-        (rooted.ok? (rooted.close-directory! (&mut root)))
-        (or (not (rooted.ok? opened)) (rooted.ok? closed)))
-        result
+        (rooted.ok? (rooted.close-directory! (&mut r)))
+        (or (not (rooted.ok? o)) (rooted.ok? c)))
+        res
         (Refused "cannot close generation")))))
 
 (define (read-members
-  [root : (& rooted.Directory)]
-  [name : (& str)]
-  [dir : (& rooted.Directory)]
-  [members : (Members r)]) : GenerationRead
+  [r : (& rooted.Directory)]
+  [nm : (& str)]
+  [d : (& rooted.Directory)]
+  [m : (Members a)]) : GenerationRead
   (let
-    [count
-      (match members
-        [(Bound bindings) (array-length (deref bindings))]
-        [(Records names _) (length names)])]
-    [listing
-      (rooted.list-directory dir (* 256 count) count rooted.continue-read)]
+    [n
+      (match m
+        [(Bound bs) (array-length (deref bs))]
+        [(Records ns _) (length ns)])]
+    [l (rooted.list-directory d (* 256 n) n rooted.continue-read)]
     (unless
-      (and
-        (rooted.ok? listing.status.operation)
-        (rooted.ok? listing.status.close))
+      (status-ok? l.status)
       (return
-        (read-failure
-          (checked-outcome listing.status)
-          "cannot list exact generation")))
+        (read-failure (checked-outcome l.status) "cannot list exact generation")))
     (let
-      [actual
-        (entry-names (& (fs.read-dir-split listing.names (cast 0 : char))))]
-      [chunk (read-buffer chunk-bytes)]
-      [files (__tl_make-array (__tl_dyn-array u8) count)]
-      (for [entry (& actual)]
+      [act (entry-names (& (fs.read-dir-split l.names (cast 0 : char))))]
+      [out (__tl_make-array (__tl_dyn-array u8) n)]
+      (for [e (& act)]
         (unless
           (and
-            (safe-component? entry)
-            (any? [i (iterator.range 0 count)]
-              (string.eq entry (member-name members i))))
+            (safe-component? e)
+            (any? [i (iterator.range 0 n)]
+              (string.eq e (member-name m i))))
           (return (Refused "unexpected generation entry"))))
-      (for [i (iterator.range 0 count)]
+      (for [i (iterator.range 0 n)]
         (let
           [mode
-            (match members
-              [(Bound bindings) (Verify (& (array-ref (deref bindings) i)))]
-              [(Records _ limit) (Keep limit)])]
-          [file (member-name members i)]
+            (match m
+              [(Bound bs) (Verify (& (array-ref (deref bs) i)))]
+              [(Records _ lim) (Keep lim)])]
+          [f (member-name m i)]
           (unless
-            (any? [entry (& actual)]
-              (string.eq entry file))
-            (return (Incomplete (string.copy file))))
-          (match (read-child dir file mode (&mut chunk))
+            (any? [e (& act)]
+              (string.eq e f))
+            (return (Incomplete (string.copy f))))
+          (match (read-child d f mode)
             [(FileMissing) (return (NoGeneration))]
             [(or (FileFailed why) (FileBad why)) (return (Refused why))]
-            [(FileBytes bytes) (set! (array-ref files i) bytes)])))
-      (unless
-        (= count listing.count)
-        (return (Refused "cannot verify generation")))
+            [(FileBytes bs) (set! (array-ref out i) bs)])))
+      (unless (= n l.count) (return (Refused "cannot verify generation")))
       (let
-        [held (rooted.directory-at root name dir)]
-        (if (and (rooted.ok? held.operation) (rooted.ok? held.close))
-          (Verified files)
-          (read-failure (checked-outcome held) "cannot verify generation"))))))
+        [h (rooted.directory-at r nm d)]
+        (if (status-ok? h)
+          (Verified out)
+          (read-failure (checked-outcome h) "cannot verify generation"))))))
 
 (define (generation-holds?
-  [dir : (& str)]
-  [child : (& str)]
-  [bindings : (& (__tl_dyn-array Binding))]) : bool
-  (match (read-generation
-    dir
-    child
-    (& (generation-name bindings))
-    (Bound bindings))
+  [d : (& str)]
+  [c : (& str)]
+  [bs : (& (__tl_dyn-array Binding))]) : bool
+  (match (read-generation d c (& (generation-name bs)) (Bound bs))
     [(Verified _) true]
     [_ false]))
 
-;: Remove the flat directory `name` beneath `parent` and every safe non-directory
-;: entry in it. A non-directory or link at `name` is unlinked itself and never
-;: followed. Unsafe names or subdirectories inside leave the directory intact.
-(define (remove-generation-in!
-  [parent : (& p rooted.Directory)]
-  [name : (& n str)]) : bool
-  (unless (safe-component? name) (return false))
+(define (remove-entry-dir-in!
+  [p : (& a rooted.Directory)]
+  [n : (& b str)]
+  [clear : (-> (& rooted.Directory) bool)]) : bool
+  (unless (safe-component? n) (return false))
   (let
-    [ok : bool true]
+    [ok : bool false]
     (with
-      ([dir (rooted.reopen-directory parent name) rooted.drop-directory])
-      (match (checked-outcome (rooted.directory-status (& dir)))
+      ([d (rooted.reopen-directory p n) rooted.drop-directory])
+      (match (dir-outcome (& d))
         [(NotFound) (return true)]
-        [(or (WrongKind) (UnsafeResolution))
-          (return (remove-file-in! parent name))]
+        [(or (WrongKind) (UnsafeResolution)) (return (remove-file-in! p n))]
         [(Ok)
-          (match (list-names (& dir))
-            [(Unlisted) (set! ok false)]
-            [(Listed names)
-              (for [entry (& names)]
-                (unless
-                  (and (safe-component? entry) (remove-file-in! (& dir) entry))
-                  (set! ok false)))])
-          (unless
-            (rooted.ok? (rooted.close-directory! (&mut dir)))
-            (set! ok false))]
+          (set!
+            ok
+            (and (clear (& d)) (rooted.ok? (rooted.close-directory! (&mut d)))))]
         [_ (return false)]))
-    (and ok (remove-empty-dir-in! parent name))))
+    (and
+      ok
+      (ok-or-missing?
+        (rooted.remove-empty-directory! p n rooted.never-cancelled)))))
+
+(define (remove-generation-in! [p : (& a rooted.Directory)] [n : (& b str)]) : bool
+  (remove-entry-dir-in!
+    p
+    n
+    (lambda ([d : (& rooted.Directory)]) : bool
+      (match (list-names d)
+        [(Unlisted) false]
+        [(Listed ns)
+          (let
+            [ok : bool true]
+            (for [e (& ns)]
+              (unless
+                (and (safe-component? e) (remove-file-in! d e))
+                (set! ok false)))
+            ok)]))))
 
 ;: Create the new stage directory beneath `dir`/`child`, creating `child` too.
 (defenum Staged
@@ -786,9 +753,6 @@
   (Claimed Stage (:owned))
   (ClaimFailed String))
 
-(define stage-attempts : i64
-  64)
-
 (define (absent? [path : (& str)]) : bool
   (match (fs.try-file-kind-no-follow path)
     [(ErrFsFileKind (IoNotFound _)) true]
@@ -797,249 +761,208 @@
 (define (claim-stage! [txn : (&mut Txn)] [dir : (& str)] [child : (& str)]) : StageClaim
   (let
     [why : String (point! txn "generation stage")]
-    (unless (string.eq (& why) "") (return (ClaimFailed why)))
-    ;; A stage left in use (on Windows, one holding a running image) keeps
-    ;; its name until removable, and a later writer may reuse its process id.
-    (let
-      [parent : String
-        (if (string.eq child "")
-          (string.copy dir)
-          (join-child dir child))]
-      (with
-        ([root
-            (match (open-generations dir child true)
-              [(Opened d) d]
-              [_ (return (ClaimFailed "cannot open generations directory"))])
-            rooted.drop-directory])
-        (for [_ (iterator.range 0 stage-attempts)]
-          (let
-            [name (stage-name txn "")]
-            [rollback : rooted.Outcome rooted.Closed]
-            [claimed
-              (rooted.create-population-directory
-                (& root)
-                (& name)
-                (&mut rollback)
-                rooted.never-cancelled)]
-            (match (checked-outcome (rooted.directory-status (& claimed)))
-              [(Ok)
-                (let
-                  [path (join-child (& parent) (& name))]
-                  [stage
-                    (Stage
-                      (string.copy dir)
-                      (string.copy child)
-                      name
-                      path
-                      false
-                      claimed)]
-                  (when
-                    (rooted.ok? (rooted.close-directory! (&mut root)))
-                    (return (Claimed stage)))
-                  (let
-                    [_ (discard-stage! (&mut stage) remove-generation-in!)]
-                    (drop-stage stage)
-                    (return (ClaimFailed "cannot close generations directory"))))]
-              [(AlreadyExists) (rooted.drop-directory claimed)]
-              [_
-                (rooted.drop-directory claimed)
-                (return (ClaimFailed "cannot create generation stage"))]))))
-      (ClaimFailed
-        (cat.str-cat "no free stage name beneath " (string.copy (& parent)))))))
+    (unless (string.eq (& why) "") (return (ClaimFailed why))))
+  (let
+    [p
+      (if (string.eq child "")
+        (string.copy dir)
+        (join-child dir child))]
+    (with
+      ([r
+          (match (open-generations dir child true)
+            [(Opened d) d]
+            [_ (return (ClaimFailed "cannot open generations directory"))])
+          rooted.drop-directory])
+      (for [_ (iterator.range 0 64)]
+        (let
+          [n (stage-name txn "")]
+          [rb : rooted.Outcome rooted.Closed]
+          [d
+            (rooted.create-population-directory
+              (& r)
+              (& n)
+              (&mut rb)
+              rooted.never-cancelled)]
+          (match (dir-outcome (& d))
+            [(Ok)
+              (let
+                [path (join-child (& p) (& n))]
+                [st
+                  (Stage (string.copy dir) (string.copy child) n path false d)]
+                (when
+                  (rooted.ok? (rooted.close-directory! (&mut r)))
+                  (return (Claimed st)))
+                (ignore (discard-stage! (&mut st) remove-generation-in!))
+                (drop-stage st)
+                (return (ClaimFailed "cannot close generations directory")))]
+            [(AlreadyExists) (rooted.drop-directory d)]
+            [_
+              (rooted.drop-directory d)
+              (return (ClaimFailed "cannot create generation stage"))]))))
+    (ClaimFailed (cat.str-cat "no free stage name beneath " p))))
 
 (define (create-stage! [txn : (&mut Txn)] [dir : (& str)] [child : (& str)]) : Staged
   (match (claim-stage! txn dir child)
     [(ClaimFailed why) (StageFailed why)]
-    [(Claimed stage)
+    [(Claimed st)
       (let
-        [path (string.copy (& stage.path))]
-        [closed (rooted.close-directory! (&mut stage.directory))]
-        (drop-stage stage)
-        (if (rooted.ok? closed)
+        [path (string.copy (& st.path))]
+        [ok (rooted.ok? (rooted.close-directory! (&mut st.directory)))]
+        (drop-stage st)
+        (if ok
           (StageDir path)
           (StageFailed "cannot close generation stage")))]))
 
-(define (stage-at? [root : (& rooted.Directory)] [stage : (& Stage)]) : bool
+(define (stage-at? [r : (& rooted.Directory)] [st : (& Stage)]) : bool
   (and
-    (safe-component? (& stage.name))
-    (let
-      [held (rooted.directory-at root (& stage.name) (& stage.directory))]
-      (and (rooted.ok? held.operation) (rooted.ok? held.close)))))
+    (safe-component? (& st.name))
+    (status-ok? (rooted.directory-at r (& st.name) (& st.directory)))))
 
 (define (discard-stage!
-  [stage : (&mut Stage)]
-  [remove : (-> (& p rooted.Directory) (& n str) bool)]) : bool
-  (when stage.published? (return true))
+  [st : (&mut Stage)]
+  [rm : (-> (& p rooted.Directory) (& n str) bool)]) : bool
+  (when st.published? (return true))
   (with
-    ([root
-        (match (open-generations (& stage.parent) (& stage.child) false)
-          [(Opened dir) dir]
+    ([r
+        (match (open-generations (& st.parent) (& st.child) false)
+          [(Opened d) d]
           [_ (return false)])
         rooted.drop-directory])
     (and
-      (stage-at? (& root) stage)
-      (rooted.ok? (rooted.close-directory! (&mut stage.directory)))
-      (remove (& root) (& stage.name))
-      (rooted.ok? (rooted.close-directory! (&mut root))))))
+      (stage-at? (& r) st)
+      (rooted.ok? (rooted.close-directory! (&mut st.directory)))
+      (rm (& r) (& st.name))
+      (rooted.ok? (rooted.close-directory! (&mut r))))))
 
-(define (unlink-reparse-in! [root : (& rooted.Directory)] [name : (& str)]) : bool
-  (unless (safe-component? name) (return false))
+(define (unlink-reparse-in! [r : (& rooted.Directory)] [n : (& str)]) : bool
+  (unless
+    (and (safe-component? n) (rooted.ok? (rooted.publication-volume r)))
+    (return false))
   (with
-    ([dir (rooted.reopen-directory root name) rooted.drop-directory])
-    (match (checked-outcome (rooted.directory-status (& dir)))
-      [(UnsafeResolution) (remove-file-in! root name)]
+    ([d (rooted.reopen-directory r n) rooted.drop-directory])
+    (match (dir-outcome (& d))
+      [(UnsafeResolution) (remove-file-in! r n)]
       [_ false])))
 
-(define (finish-install! [stage : (&mut Stage)] [installed : rooted.Mutation]) : String
-  (unless (rooted.ok? installed.operation) (return "cannot publish generation"))
-  (set! stage.published? true)
+(define (finish-install! [st : (&mut Stage)] [m : rooted.Mutation]) : String
+  (unless (rooted.ok? m.operation) (return "cannot publish generation"))
+  (set! st.published? true)
   (if (and
-    (rooted.ok? (rooted.close-directory! (&mut stage.directory)))
-    (rooted.ok? installed.close))
+    (rooted.ok? (rooted.close-directory! (&mut st.directory)))
+    (rooted.ok? m.close))
     ""
     "cannot close published generation"))
 
 (define (install!
   [txn : (&mut Txn)]
-  [stage : (&mut Stage)]
+  [st : (&mut Stage)]
   [name : (& str)]
-  [remove : (-> (& p rooted.Directory) (& n str) bool)]) : String
+  [rm : (-> (& p rooted.Directory) (& n str) bool)]) : String
   (unless (safe-component? name) (return "unsafe generation name"))
   (let
     [why (point! txn "generation rename")]
-    (unless (string.eq (& why) "") (return why))
-    (with
-      ([root
-          (match (open-generations (& stage.parent) (& stage.child) false)
-            [(Opened dir) dir]
-            [_ (return "cannot open generations directory")])
-          rooted.drop-directory])
-      (unless
-        (stage-at? (& root) stage)
-        (return "cannot open generation stage"))
-      (let
-        [aside (stage-name txn "")]
-        [moved (rooted.quarantine-entry (& root) name (& aside))]
-        [ready?
-          (match (checked-outcome (rooted.Status moved.operation moved.close))
-            [(or (Ok) (NotFound)) true]
-            [(Unsupported)
-              (cfg
-                windows
-                (and
-                  (rooted.ok? moved.close)
-                  (unlink-reparse-in! (& root) name))
-                false)]
-            [_ false])]
-        [result
-          (if ready?
-            (let
-              [installed
-                (rooted.publish-directory!
-                  (& root)
-                  (& stage.name)
-                  (&mut stage.directory)
-                  (& root)
-                  name
-                  rooted.never-cancelled)]
-              (finish-install! stage installed))
-            "cannot set aside damaged generation")]
-        (when
-          (rooted.ok? moved.operation)
-          (if stage.published?
-            (let
-              [_ (remove (& root) (& aside))]
-              unit)
-            (let
-              [restored (rooted.quarantine-entry (& root) (& aside) name)]
-              (unless
-                (rooted.ok?
-                  (checked-outcome
-                    (rooted.Status restored.operation restored.close)))
-                (return "cannot restore displaced generation")))))
-        (if (rooted.ok? (rooted.close-directory! (&mut root)))
-          result
-          "cannot close generations directory")))))
+    (unless (string.eq (& why) "") (return why)))
+  (with
+    ([r
+        (match (open-generations (& st.parent) (& st.child) false)
+          [(Opened d) d]
+          [_ (return "cannot open generations directory")])
+        rooted.drop-directory])
+    (unless (stage-at? (& r) st) (return "cannot open generation stage"))
+    (let
+      [a (stage-name txn "")]
+      [m (rooted.quarantine-entry (& r) name (& a))]
+      [ready?
+        (match (checked-outcome (rooted.Status m.operation m.close))
+          [(or (Ok) (NotFound)) true]
+          [(Unsupported)
+            (cfg
+              windows
+              (and (rooted.ok? m.close) (unlink-reparse-in! (& r) name))
+              false)]
+          [_ false])]
+      [res
+        (if ready?
+          (finish-install!
+            st
+            (rooted.publish-directory!
+              (& r)
+              (& st.name)
+              (&mut st.directory)
+              (& r)
+              name
+              rooted.never-cancelled))
+          "cannot set aside damaged generation")]
+      (when
+        (rooted.ok? m.operation)
+        (if st.published?
+          (ignore (rm (& r) (& a)))
+          (let
+            [q (rooted.quarantine-entry (& r) (& a) name)]
+            (unless
+              (rooted.ok? (checked-outcome (rooted.Status q.operation q.close)))
+              (return "cannot restore displaced generation")))))
+      (if (rooted.ok? (rooted.close-directory! (&mut r)))
+        res
+        "cannot close generations directory"))))
 
-;: Remove every stage beneath `dir`/`child` and every record stage in `dir`
-;: matching `file-stage?`: under the lock, each is a killed writer's or holds
-;: a displaced file still in use, which stays until a later writer.
 (define (remove-stages!
   [dir : (& str)]
   [child : (& str)]
   [file-stage? : (-> (& str) bool)]
-  [remove : (-> (& p rooted.Directory) (& n str) bool)]) : unit
+  [rm : (-> (& p rooted.Directory) (& n str) bool)]) : unit
   (with
-    ([root (rooted.inspect-root dir) rooted.drop-directory])
-    (unless
-      (rooted.ok? (checked-outcome (rooted.directory-status (& root))))
-      (return unit))
-    (match (list-names (& root))
-      [(Listed files)
-        (for [name (& files)]
+    ([r (inspect-root dir) rooted.drop-directory])
+    (unless (rooted.ok? (dir-outcome (& r))) (return unit))
+    (match (list-names (& r))
+      [(Listed ns)
+        (for [n (& ns)]
           (when
-            (and (safe-component? name) (file-stage? name))
-            (let
-              [_ (remove-file-in! (& root) name)]
-              unit)))]
+            (and (safe-component? n) (file-stage? n))
+            (ignore (remove-file-in! (& r) n))))]
       [_ unit])
     (when
       (safe-component? child)
       (with
-        ([parent (rooted.reopen-directory (& root) child) rooted.drop-directory])
+        ([p (rooted.reopen-directory (& r) child) rooted.drop-directory])
         (when
-          (rooted.ok? (checked-outcome (rooted.directory-status (& parent))))
-          (match (list-names (& parent))
-            [(Listed stages)
-              (for [name (& stages)]
+          (rooted.ok? (dir-outcome (& p)))
+          (match (list-names (& p))
+            [(Listed ns)
+              (for [n (& ns)]
                 (when
                   (and
-                    (safe-component? name)
-                    (string.is-string-prefix-at name (& stage-infix) 0))
-                  (let
-                    [_ (remove (& parent) name)]
-                    unit)))]
+                    (safe-component? n)
+                    (string.is-string-prefix-at n (& stage-infix) 0))
+                  (ignore (rm (& p) n))))]
             [_ unit])
-          (let
-            [_ (rooted.close-directory! (&mut parent))]
-            unit))))
-    (let
-      [_ (rooted.close-directory! (&mut root))]
-      unit)))
+          (close-dir! (&mut p)))))
+    (close-dir! (&mut r))))
 
-;: Remove every generation beneath `dir`/`child` that `live` does not name.
-;: The caller passes only a complete live set: when any record cannot be read
-;: it skips this pass, since that record may name any generation.
 (define (collect!
-  [dir : (& str)]
+  [root : (& rooted.Directory)]
   [child : (& str)]
   [live : (& svec.Vec)]
-  [remove : (-> (& p rooted.Directory) (& n str) bool)]
+  [rm : (-> (& p rooted.Directory) (& n str) bool)]
   [only : (& str)]) : unit
+  (unless (safe-component? child) (return unit))
   (with
-    ([parent
-        (match (open-generations dir child false)
-          [(Opened d) d]
-          [_ (return unit)])
-        rooted.drop-directory])
+    ([p (rooted.reopen-directory root child) rooted.drop-directory])
+    (unless (rooted.ok? (dir-outcome (& p))) (return unit))
     (let
-      [names
+      [ns
         (if (string.eq only "")
-          (match (list-names (& parent))
-            [(Listed entries) entries]
+          (match (list-names (& p))
+            [(Listed es) es]
             [(Unlisted) (return unit)])
           (__tl_make-array (string.copy only)))]
-      (for [name (& names)]
+      (for [n (& ns)]
         (when
           (and
-            (safe-component? name)
-            (hex-digest? name)
+            (safe-component? n)
+            (hex-digest? n)
             (not
               (any? [i (iterator.range 0 (svec.len live))]
-                (string.eq (& (svec.get live i "")) name))))
-          (let
-            [_ (remove (& parent) name)]
-            unit))))
-    (let
-      [_ (rooted.close-directory! (&mut parent))]
-      unit)))
+                (string.eq (& (svec.get live i "")) n))))
+          (ignore (rm (& p) n)))))
+    (close-dir! (&mut p))))

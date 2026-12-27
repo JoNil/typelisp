@@ -64,7 +64,7 @@
   (when
     (= (fs.file-kind-status-no-follow path) fs.fs-file-kind-directory-code)
     (let
-      [names : (__tl_dyn-array String) (gen.names-in path)]
+      [names : (__tl_dyn-array String) (pgt.names-in path)]
       (for [name (& names)]
         (remove-tree (& (gen.join-child path name)))))
     (let
@@ -164,7 +164,7 @@
 ;: The names in `dir` in key order, joined by spaces: directory order varies
 ;: by host.
 (define (listing [dir : (& str)]) : String
-  (joined (& (gen.names-in dir))))
+  (joined (& (pgt.names-in dir))))
 
 (define (pair [first : (& str)] [second : (& str)]) : String
   (sorted (str_cat.str-cat (string.copy first) " " (string.copy second))))
@@ -1046,7 +1046,7 @@
     (test.assert-false (remove-gen! (& dir) (& id)) "linked store removal")
     (pgt.restore-link! (& dir) (& held))
     (test.assert-true
-      (gen.absent? (& (store.lock-path (& dir))))
+      (gen.absent? (& (gen.join-child (& dir) (& store.lock-name))))
       "no outside lock")
     (expect (& (loaded (& dir) (& a))) (& id) "restored store")
     (expect
@@ -1264,3 +1264,83 @@
           "clear selection in backslash root"))
       (remove-tree (& outside))
       (remove-tree (& base)))))
+
+(test
+  toolchain-store-handles-empty-and-trailing-slash-dirs
+  (let
+    [dir (temp-store)]
+    [slash-dir (str_cat.str-cat (string.copy (& dir)) "/")]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    ;; Empty dir must never escape to `/` or CWD.
+    (test.assert-true
+      (match (store.read-selection "" true)
+        [(SelectionBad _) true]
+        [_ false])
+      "read-selection rejects empty dir")
+    (expect
+      (& (store.observe-head "" (& a.id) (& a.mode)))
+      "?"
+      "observe-head empty dir")
+    (test.assert-true
+      (match (store.load "" (& a.id) (& a.mode) "")
+        [(Stale _) true]
+        [_ false])
+      "load rejects empty dir")
+    (expect-prefix
+      (& (result-text (& (store.clear-selection! "" true (gen.no-faults)))))
+      "failed: "
+      "clear-selection rejects empty dir")
+    ;; Trailing-slash dir works end to end without failing inspect-root or leaking stages.
+    (expect
+      (& (result-text (& (save (& slash-dir) (& a) "" (gen.no-faults)))))
+      "saved"
+      "save trailing slash")
+    (let
+      [id (loaded (& slash-dir) (& a))]
+      [obs (store.observe (& slash-dir))]
+      (expect
+        (& (store.observed-head (& obs) (& slash-dir) (& a.id) (& a.mode)))
+        (& id)
+        "observe trailing slash")
+      (expect
+        (& (store.observe-head (& slash-dir) (& a.id) (& a.mode)))
+        (& id)
+        "observe-head trailing slash")
+      (expect
+        (&
+          (result-text
+            (& (store.select! (& slash-dir) (& a.id) (& id) (gen.no-faults)))))
+        "saved"
+        "select trailing slash")
+      (test.assert-true
+        (match (store.read-selection (& slash-dir) true)
+          [(Selected sid sgen)
+            (and (string.eq (& sid) (& a.id)) (string.eq (& sgen) (& id)))]
+          [_ false])
+        "read-selection trailing slash")
+      (expect
+        (&
+          (result-text
+            (& (store.select! (& slash-dir) (& a.id) (& id) (gen.no-faults)))))
+        "unchanged"
+        "select unchanged trailing slash")
+      (expect
+        (&
+          (result-text
+            (& (store.clear-selection! (& slash-dir) true (gen.no-faults)))))
+        "saved"
+        "clear-selection trailing slash")
+      (store.collect! (& slash-dir) "")
+      (expect (& (loaded (& dir) (& a))) (& id) "live after collect"))
+    (let
+      [root-entries (pgt.names-in (& dir))]
+      [gen-entries (pgt.names-in (& (store.generations-dir (& dir))))]
+      (for [name (& root-entries)]
+        (test.assert-false
+          (string.contains name ".stage-")
+          "no leaked root stage"))
+      (for [name (& gen-entries)]
+        (test.assert-false
+          (string.contains name ".stage-")
+          "no leaked gen stage")))
+    (remove-tree (& dir))))

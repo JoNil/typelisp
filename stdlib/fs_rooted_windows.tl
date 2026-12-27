@@ -1609,7 +1609,7 @@
               [reject : Outcome
                 (match (unsafe
                   (entry-kind (deref entry.state).handle))
-                  [(KindUnknown result) result]
+                  [(KindUnknown r) r]
                   [(PlainDirectory)
                     (if directory
                       Ok
@@ -1641,17 +1641,6 @@
     [name : (& str)]
     [cancel : (-> bool)]) : Status
     (remove-entry! parent name false cancel)))
-
-;: Remove the one empty physical directory at `name` through one exact handle,
-;: without clearing children or following reparse points. A reparse point is
-;: UnsafeResolution and a non-directory file is WrongKind.
-(cfg
-  windows
-  (define (remove-empty-directory!
-    [parent : (& Directory)]
-    [name : (& str)]
-    [cancel : (-> bool)]) : Status
-    (remove-entry! parent name true cancel)))
 
 ;; FILE_FULL_DIR_INFO. Class 15 restarts a query, 14 continues it. A negative
 ;; offset requests a new page. Names borrow the page until the next query.

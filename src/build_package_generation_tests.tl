@@ -21,11 +21,25 @@
     [(OkIoString path) path]
     [(ErrIoString why) (io.panic (io.error-message why))]))
 
+(define (names-in [dir : (& str)]) : (__tl_dyn-array String)
+  (with
+    ([root (gen.inspect-root dir) rooted.drop-directory])
+    (unless
+      (rooted.ok? (gen.dir-outcome (& root)))
+      (return (__tl_make-array String 0)))
+    (let
+      [listed (gen.list-names (& root))]
+      (if (rooted.ok? (rooted.close-directory! (&mut root)))
+        (match listed
+          [(Listed names) names]
+          [_ (__tl_make-array String 0)])
+        (__tl_make-array String 0)))))
+
 (define (remove-tree [path : (& str)]) : unit
   (when
     (= (fs.file-kind-status-no-follow path) fs.fs-file-kind-directory-code)
     (let
-      [names : (__tl_dyn-array String) (gen.names-in path)]
+      [names : (__tl_dyn-array String) (names-in path)]
       (for [name (& names)]
         (remove-tree (& (gen.join-child path name)))))
     (let
@@ -300,8 +314,7 @@
 (define (generation-count [out : (& str)]) : i64
   (let
     [count : i64 0]
-    [names : (__tl_dyn-array String)
-      (gen.names-in (& (pg.generations-dir out)))]
+    [names : (__tl_dyn-array String) (names-in (& (pg.generations-dir out)))]
     (for [name (& names)]
       (when (gen.hex-digest? name) (+= count 1)))
     count))
@@ -309,8 +322,7 @@
 (define (stage-count [out : (& str)]) : i64
   (let
     [count : i64 0]
-    [names : (__tl_dyn-array String)
-      (gen.names-in (& (pg.generations-dir out)))]
+    [names : (__tl_dyn-array String) (names-in (& (pg.generations-dir out)))]
     (for [name (& names)]
       (when (string.is-string-prefix-at name ".stage-" 0) (+= count 1)))
     count))
@@ -975,3 +987,73 @@
     (& (pg.generations-dir "D:/pkg/target/dev"))
     "D:/pkg/target/dev/.generations"
     "package generations path"))
+
+(test
+  generation-empty-and-trailing-slash-dirs
+  (let
+    [out (temp-dir)]
+    [slash-out (str_cat.str-cat (string.copy (& out)) "/")]
+    [data (byte_buf.from-string "payload")]
+    [txn (gen.txn (gen.no-faults))]
+    [fail-txn (gen.txn (gen.Faults 5 false))]
+    ;; Empty dir never escapes to `/` or CWD.
+    (expect
+      (& (gen.join-child "" "selected-linux.selection"))
+      ""
+      "empty join-child")
+    (test.assert-false
+      (string.eq (& (gen.replace-file! (&mut txn) "" "rec" (& data))) "")
+      "replace-file rejects empty dir")
+    (test.assert-true
+      (match (gen.read-path-at "" "rec" (gen.Keep 64))
+        [(FileFailed _) true]
+        [_ false])
+      "read-path-at rejects empty dir")
+    (pg.collect! "")
+    ;; Linux join-child and host-dirname normalize trailing slashes.
+    (cfg
+      (not windows)
+      (begin
+        (expect
+          (& (gen.join-child "/tmp/out/" "foo"))
+          "/tmp/out/foo"
+          "trailing slash join")
+        (expect (& (gen.join-child "/" "foo")) "/foo" "root join")
+        (expect
+          (& (gen.host-dirname "/tmp/out//foo"))
+          "/tmp/out"
+          "double slash dirname"))
+      unit)
+    ;; Trailing-slash dir succeeds in replace-file! and cleans stages on fault.
+    (expect
+      (& (gen.replace-file! (&mut txn) (& slash-out) "rec" (& data)))
+      ""
+      "replace-file trailing slash")
+    (expect
+      (& (read-text (& (gen.join-child (& out) "rec"))))
+      "payload"
+      "replaced bytes")
+    (test.assert-false
+      (string.eq
+        (& (gen.replace-file! (&mut fail-txn) (& slash-out) "rec" (& data)))
+        "")
+      "injected rename fault")
+    (let
+      [entries (names-in (& out))]
+      (for [name (& entries)]
+        (test.assert-false
+          (string.contains name ".stage-")
+          "no leaked stage after fault in trailing-slash dir")))
+    ;; Package generation commit, freshness, and collect work with trailing-slash dir.
+    (expect
+      (& (commit-text (& (commit (& slash-out) "one" (gen.no-faults)))))
+      "committed"
+      "commit with trailing slash")
+    (let
+      [first (current (& out))]
+      (test.assert-true
+        (fresh? (& slash-out) (& first) "one")
+        "fresh trailing slash")
+      (pg.collect! (& slash-out))
+      (test.assert-true (fresh? (& out) (& first) "one") "live after collect"))
+    (remove-tree (& out))))

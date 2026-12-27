@@ -1002,7 +1002,9 @@
                 [population-code : i64 (population-tests (& root))]
                 (unless (= population-code 0) (return population-code)))
               (if (and
+                (rooted.ok? (rooted.publication-volume (& child)))
                 (rooted.ok? (rooted.close-directory! (&mut child)))
+                (closed? (rooted.publication-volume (& child)))
                 (closed? (rooted.close-directory! (&mut child))))
                 42
                 8))]
