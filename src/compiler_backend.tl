@@ -4441,40 +4441,16 @@ tl_shared_object_init:
                       (be_data.compiler-backend-shared-object-assembly
                         (text_buf.render final))
                       (Ok final))]
+                  ;; COFF retains its runtime fragments and unwind records.
                   [(and
                       (be_state.compiler-backend-state-closed-executable?
                         backend-state)
-                      (or
-                        (be_state.compiler-backend-target-elf? target)
-                        (be_state.compiler-backend-state-optimize-for-size?
-                          backend-state)))
+                      (be_state.compiler-backend-target-elf? target))
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
                         (compiler-backend-closed-executable-finish
                           backend-state
-                          target
-                          (& export-hashes)
-                          (text_buf.render final))))]
-                  [(and
-                      emit-entry
-                      (be_state.compiler-backend-state-tail-merging-enabled?
-                        backend-state)
-                      (not
-                        (be_state.compiler-backend-state-optimize-for-size?
-                          backend-state))
-                      (not
-                        (be_state.compiler-backend-state-debug-info?
-                          backend-state))
-                      (be_state.compiler-backend-state-emission-target-policy
-                        backend-state).windows)
-                    (Ok
-                      (text_buf.append
-                        (text_buf.empty)
-                        (compiler-backend-fold-closed-image
-                          backend-state
-                          target
-                          (& export-hashes)
                           (text_buf.render final))))]
                   [else (Ok final)]))]
             [(Err message)
@@ -4849,13 +4825,10 @@ tl_shared_object_init:
     [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
     [(Err diagnostic) (be_state.ResultCompilerBackend.Err diagnostic)]))
 
-;; Last, over the final bodies of a closed image: identical functions share
-;; one body (runtime_prune.fold-identical-functions).
-;; Typed MIR functions are encoded after the closed-image text passes, so
-;; they fold their identical bodies on their own (compiler_x64_mir_shrink), in
-;; every complete native link without debug info, -O1 included. First, in
-;; every compile, located abort calls share their argument staging through
-;; abort thunks (mir_shrink.outline-abort-thunks!).
+;; Last, over the final bodies: identical functions share one body
+;; (compiler_x64_mir_shrink) in every complete native link without debug info,
+;; -O1 included. First, in every compile, located abort calls share their
+;; argument staging through abort thunks (mir_shrink.outline-abort-thunks!).
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
   [export-hashes : (& (__tl_dyn-array i64))]
@@ -4904,20 +4877,6 @@ tl_shared_object_init:
             (mir_shrink.take-image-arg-entries! sink export-hashes))
           (mir_shrink.merge-tails! sink opt-size? false))))))
 
-(define (compiler-backend-fold-closed-image
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [export-hashes : (& (__tl_dyn-array i64))]
-  [asm : String]) : String
-  (if (and
-    (be_state.compiler-backend-state-closed-executable? backend-state)
-    (not (be_state.compiler-backend-state-debug-info? backend-state)))
-    (runtime_prune.fold-identical-functions
-      asm
-      export-hashes
-      (be_state.compiler-backend-target-coff? target))
-    asm))
-
 ;; The closed program is the whole text, so only now are helper fragments
 ;; known dead.
 ;; A program linked against a prebuilt stdlib archive is not the whole text:
@@ -4926,32 +4885,22 @@ tl_shared_object_init:
 ;; GC drops what no object references.
 (define (compiler-backend-closed-executable-finish
   [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [export-hashes : (& (__tl_dyn-array i64))]
   [asm : String]) : String
-  (let
-    [coff? : bool (be_state.compiler-backend-target-coff? target)]
-    ;; COFF retains its runtime fragments and unwind records here.
-    [kept : String
-      (if (or
-        coff?
-        (be_state.compiler-backend-state-archive-runtime? backend-state))
+  (if (be_state.compiler-backend-state-archive-runtime? backend-state)
+    asm
+    (let
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      ;; MIR functions reach helpers through object relocations, not text.
+      [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
+      [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (runtime_prune.prune-with-ranges!
         asm
-        (let
-          [sink-addr : i64
-            (be_state.compiler-backend-state-mir-data-sink-address
-              backend-state)]
-          ;; MIR functions reach helpers through object relocations, not text.
-          [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
-          [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-          [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-          (runtime_prune.prune-with-ranges!
-            asm
-            0
-            (&mut empty-starts)
-            (&mut empty-ends)
-            (& mir-roots))))]
-    (compiler-backend-fold-closed-image backend-state target export-hashes kept)))
+        0
+        (&mut empty-starts)
+        (&mut empty-ends)
+        (& mir-roots)))))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]
