@@ -2760,6 +2760,9 @@
 (define (compiler-parse-user-source-cfgs [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (sym_i64_env.sym-i64-bind-id cfgs compiler-parse-user-source-marker-id 1))
 
+(define (compiler-parse-fetched-source-cfgs [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (sym_i64_env.sym-i64-bind-id cfgs compiler-parse-user-source-marker-id 2))
+
 ;; The tokens of SRC. A file marked as user source may not write a private step
 ;; in any position: a macro can turn a mere symbol into the form.
 (define (compiler-parse-source-tokens
@@ -2767,28 +2770,27 @@
   [cfgs : sym_i64_env.SymI64Env]) : lexer.ResultSpannedTokens
   (let
     [toks (try (compiler-parse-spanned-result-with-cfg src cfgs))]
+    [kind
+      (compiler-parse-env-marker-value
+        cfgs
+        compiler-parse-user-source-marker-id)]
     (when
-      (=
-        (compiler-parse-env-marker-value
-          cfgs
-          compiler-parse-user-source-marker-id)
-        1)
+      (>= kind 1)
       (let
-        [intern-state : ci.InternCompatState
+        [st
           (compiler-parse-dispatch-intern-state
             (compiler-parse-dispatch-env-from-cfg cfgs))]
-        (for [spanned (& toks)]
-          (match (& spanned.tok)
+        (for [i (iterator.range 0 (array-length toks))]
+          (match (& (array-ref toks i).tok)
             [(Sym name)
               (let
-                [text : String
-                  (ci.intern-compat-state-id-str (& intern-state) name)]
+                [text (ci.intern-compat-state-id-str (& st) name)]
                 (when
                   (lexer.private-step? (& text))
                   (let
-                    [line : i64 (cast spanned.line : i64)]
-                    [col : i64 (cast spanned.col : i64)]
-                    [end-col : i64 (+ col (string.string-length text))]
+                    [line (cast (array-ref toks i).line : i64)]
+                    [col (cast (array-ref toks i).col : i64)]
+                    [end-col (+ col (string.string-length text))]
                     (return
                       (Err
                         (token.source-error-new
@@ -2798,6 +2800,16 @@
                             " is private to the standard library")
                           (token.source-span-new line col line end-col)
                           PrivateName))))))]
+            [(Str sid)
+              (when
+                (= kind 2)
+                (set!
+                  (array-ref toks i).tok
+                  (token.Token.Str
+                    (ci.intern-id-from-renderable
+                      (ci.intern-compat-state-generated-canonical-name
+                        (&mut st)
+                        (ci.intern-compat-state-id-str (& st) sid))))))]
             [_ unit]))))
     (Ok toks)))
 

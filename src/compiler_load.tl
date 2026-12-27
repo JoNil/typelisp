@@ -4066,12 +4066,9 @@
   (:cold) : bool
   (and
     (compiler-load-fetched-packages?)
-    (not (compiler-load-tli-stdlib-provider-path? path))
-    (not (compiler-load-embedded-stdlib-provenance-path? path))
+    (not (compiler-load-stdlib-provider-path? path))
     (or
-      (= (string.string-length path) 0)
-      (compiler-load-string-prefix-at? path "<" 0)
-      (compiler-load-string-prefix-at? path "tli:" 0)
+      (compiler-load-synthetic-provenance-path? path)
       (>=
         (compiler-load-fetched-source-index
           (&
@@ -24694,16 +24691,18 @@
   [state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (if (and
-    (not (compiler-load-synthetic-provenance-path? path))
-    (compiler-load-under-stdlib-root?
-      state
-      (&
-        (compiler-load-canonical-path-at
-          (& (compiler-load-session-invocation-paths-ref state).cwd)
-          path))))
-    cfgs
-    (parser.compiler-parse-user-source-cfgs cfgs)))
+  (if (compiler-load-synthetic-provenance-path? path)
+    (parser.compiler-parse-user-source-cfgs cfgs)
+    (let
+      [p (& (compiler-load-session-invocation-paths-ref state))]
+      [canon (compiler-load-canonical-path-at (& p.cwd) path)]
+      (cond
+        [(compiler-load-under-stdlib-root? state (& canon)) cfgs]
+        [(and
+            (> p.fetched-sources.indexes.len 0)
+            (>= (compiler-load-fetched-source-index p (& canon)) 0))
+          (parser.compiler-parse-fetched-source-cfgs cfgs)]
+        [else (parser.compiler-parse-user-source-cfgs cfgs)]))))
 
 ;: Parse the root SOURCE of a check. The session has noted its stdlib roots.
 (define (compiler-load-parse-root

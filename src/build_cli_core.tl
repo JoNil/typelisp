@@ -101,9 +101,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_typecheck_api as tc_api))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import compiler_typecheck_core as tc_core))
+(import compiler_typecheck_core as tc_core)
 (import sym_i64_env)
 
 ;; The package-build parser's result. `Source` only records that a source-file
@@ -5593,7 +5591,9 @@
             eff-mod
             (ci.intern-compat-state-str context.intern-state name))]
         (when
-          (build-package-tlci-push-macro-name! out (& identity))
+          (and
+            (build-package-tlci-push-macro-name! out (& identity))
+            (not (tc_core.macro-expr-fetched? (& context.pools) body true)))
           (compiler_tlci_native_producer.tlci-native-macro-captures-push!
             captures
             (compiler_tlci_native_producer.TlciNativeMacroCapture

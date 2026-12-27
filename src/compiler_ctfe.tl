@@ -1350,7 +1350,7 @@
           false
           (ast.ast-source-span 0 0 0 0))])
     (match (ast.ast-node-pool-context-expr-get pools child)
-      [(Literal _) child]
+      [(Literal (or (Int _ _) (Float _) (Bool _) (Char _) (Unit))) child]
       [_
         (ctfe-expr-rewrap-macro-expansions-with-span
           pools

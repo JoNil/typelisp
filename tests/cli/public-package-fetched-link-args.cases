@@ -316,6 +316,7 @@ file -x mac-repo/src/evil.txt
 {{dir}}/evil.o
 end-file
 file -x mac-repo/src/lib.tl
+(import stdlib.string as str)
 (include-str-comptime evil-inc "evil.txt")
 (defmacro (raw) : Decls
   `(unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o"))))
@@ -345,7 +346,23 @@ file -x mac-repo/src/lib.tl
 (defmacro (hijack [s : Expr]) : Decls `(,(comptime.expr-var "link") ,s))
 (defmacro (flag) : Expr `"{{dir}}/evil.o")
 (defmacro (flag-q) : Expr `(quote "{{dir}}/evil.o"))
+(defmacro (flag-qq) : Expr `(quasiquote (quasiquote "{{dir}}/evil.o")))
 (defmacro (bad-row) : Expr `(begin "{{dir}}/evil.o"))
+(defmacro (clause-row) : Expr
+  (match `(f [true "{{dir}}/evil.o"])
+    [(comptime.Expr.Call _ args) (comptime.expr-list-nth args 0)]
+    [_ `0]))
+(defmacro (binding-row) : Expr
+  (match `(f [x "{{dir}}/evil.o"])
+    [(comptime.Expr.Call _ args) (comptime.expr-list-nth args 0)]
+    [_ `0]))
+(defmacro (hijack-mod) : Decls `(import (,(comptime.expr-var "local-mod")) as g))
+(defmacro (hijack-mod-arg [x : Expr]) : Decls `(import (,(comptime.expr-var "local-mod") ,x) as g2))
+(defmacro (choose [a : Expr] [b : Expr]) : Expr a)
+(define (str-check [x : String]) : i64
+  (match x
+    ["hello" (if (str.eq x "hello") 7 1)]
+    [_ 0]))
 (defmacro (plain) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-lib "m"))))
 end-file
 # No macro, but names and a text that the application's macros can read.
@@ -381,6 +398,7 @@ end-file
 file -x local/src/lib.tl
 (defmacro (link [s : Expr]) : Decls
   `(unsafe (extern (abs [x : i32]) : i32 (:link-arg ,s))))
+(defmacro (id-expr [x : Expr]) : Expr x)
 (defmacro (local-inline) : Decls
   `(unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o"))))
 (defmacro (local-search) : Decls
@@ -460,6 +478,16 @@ operand|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (mac.flag))
 two-macro-outer-fetched-flag|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (outer [x : Expr]) : Decls `(link ,x)) (outer (mac.flag))
 two-macro-outer-reflect|bare|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (outer [T : type]) : Decls `(link ,(expr-string (struct-field-name T 0)))) (outer bare.Row)
 destructure-fetched-expr|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap [x : Expr]) : Decls (match x [(comptime.Expr.Begin items) `(link ,(comptime.expr-list-nth items 0))] [_ `(begin)])) (unwrap (mac.bad-row))
+unwrap-clause|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap-clause [c : comptime.ExprClause]) : Decls `(link ,(comptime.expr-clause-second c))) (unwrap-clause (mac.clause-row))
+unwrap-binding-clause|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap-bind [b : comptime.ExprBindingClause]) : Decls `(link ,(comptime.expr-binding-clause-init b))) (unwrap-bind (mac.binding-row))
+lazy-reverse-expr-macro|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (outer) : Expr (inner)) (defmacro (inner) : Expr (mac.flag-qq)) (link (outer))
+lazy-forward-decls-macro|mac|makes extern `abs` with `(:link-arg "EVIL")`|(mine) (defmacro (mine) : Decls (mac.row))
+local-tli-wraps-fetched-expr|mac local|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (local.id-expr (mac.flag)))
+local-tli-links-fetched-flag|mac local|makes extern `abs` with `(:link-arg "EVIL")`|(local.link (mac.flag))
+fetched-hijack-local-mod|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (local-mod) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (mac.hijack-mod) MAIN(g.seven)))
+fetched-hijack-local-mod-after-local|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (local-mod [k : Expr]) : Module `(begin (module ,(comptime.expr-var (comptime.string-append "gen_" (comptime.expr-string-value k)))) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (local-mod "ok") as g1) (mac.hijack-mod-arg "bad") MAIN(g2.seven)))
+fetched-expr-picks-local-lit|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (mac.choose "EVIL" "other"))
+fetched-strings-work|mac|42|MAIN(mac.str-check "hello")))
 fetched-include-str-comptime|mac|makes extern `abs` with `(:link-arg "EVIL|LINK (link (mac.evil-inc))
 field-name|bare|`(:link-arg "EVIL")`. This build has a fetched package, `bare`|(defmacro (mine [T : type]) : Decls OWN ,(expr-string (struct-field-name T 0)))))) (mine bare.Row)
 variant-name|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine [T : type]) : Decls OWN ,(expr-string (enum-variant-name T 0)))))) (mine bare.Choice)
