@@ -19,7 +19,6 @@
 ;;
 ;; This is a main-free core (like the other `*_cli_core.tl` modules): the entry
 ;; `compile-cli-run [count]` reads the filtered argv from the public dispatcher.
-(import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
@@ -1821,17 +1820,10 @@
   [entry-count : i64])
   (:cold) : unit
   (let
-    [backend-state : be_state.CompilerBackendState
-      (compiler_driver_core.compiler-driver-state-backend state)]
     [typecheck-state : tc_core.TcJobState
       (compiler_driver_core.compiler-driver-state-typecheck state)]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state typecheck-state)]
-    (be_operand.compiler-backend-state-slot-frame-cache-storage-ensure!
-      backend-state)
-    (be_operand.compiler-backend-state-immediate-cache-storage-ensure!
-      backend-state)
-    (be_facts.compiler-backend-state-slot-cache-reset! backend-state)
     (tc_core.tc-type-needs-resolution-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-size-cache-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-align-cache-storage-ensure-for-job! typecheck-state)

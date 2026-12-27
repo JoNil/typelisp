@@ -12,7 +12,6 @@
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_owned_view as owned_view)
-(import compiler_parallel_move as pmove)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
@@ -8627,35 +8626,38 @@
 
 (cfg
   test
-  (define (compiler-reg-register-id-range-roundtrips?
-    [reg-id : i64]
-    [end : i64]) : bool
-    (if (>= reg-id end)
-      true
-      (and
-        (=
-          (cabi.compiler-abi-register-id-from-spelling
-            (cabi.compiler-abi-register-spelling reg-id))
-          reg-id)
-        (compiler-reg-register-id-range-roundtrips? (+ reg-id 1) end)))))
+  (define (compiler-reg-register-range-spelled?
+    [base : i64]
+    [count : i64]
+    [prefix : (& str)]) : bool
+    (let
+      [ok : bool true]
+      (for [index (iterator.range 0 count)]
+        (unless
+          (string.eq
+            (cabi.compiler-abi-register-spelling (+ base index))
+            (str_cat.str-cat (string.copy prefix) (string.int->string index)))
+          (set! ok false)))
+      ok)))
 
 (cfg
   test
   (define (compiler-reg-canonical-register-ids-ok?) : bool
     (and
-      ;; Every canonical ID round-trips through the cold spelling boundary.
-      (compiler-reg-register-id-range-roundtrips?
-        cabi.compiler-reg-id-rax
-        (+ cabi.compiler-reg-id-r15 1))
-      (compiler-reg-register-id-range-roundtrips?
+      ;; Each register range has its own spellings; compiler_abi_tests reads
+      ;; the general-purpose ones back.
+      (compiler-reg-register-range-spelled?
         cabi.compiler-reg-id-xmm-base
-        (+ cabi.compiler-reg-id-xmm-base cabi.compiler-reg-id-family-count))
-      (compiler-reg-register-id-range-roundtrips?
+        cabi.compiler-reg-id-family-count
+        "%xmm")
+      (compiler-reg-register-range-spelled?
         cabi.compiler-reg-id-vec-base
-        (+ cabi.compiler-reg-id-vec-base cabi.compiler-reg-id-family-count))
-      (compiler-reg-register-id-range-roundtrips?
+        cabi.compiler-reg-id-family-count
+        "%vec")
+      (compiler-reg-register-range-spelled?
         cabi.compiler-reg-id-mask-base
-        (+ cabi.compiler-reg-id-mask-base cabi.compiler-reg-id-mask-count))
+        cabi.compiler-reg-id-mask-count
+        "%k")
       ;; Constructors reject values outside their compact domains.
       (= (cabi.compiler-abi-xmm-register-id -1) cabi.compiler-reg-id-invalid)
       (= (cabi.compiler-abi-xmm-register-id 32) cabi.compiler-reg-id-invalid)
@@ -8663,13 +8665,7 @@
       (= (cabi.compiler-abi-vector-register-id 32) cabi.compiler-reg-id-invalid)
       (= (cabi.compiler-abi-mask-register-id -1) cabi.compiler-reg-id-invalid)
       (= (cabi.compiler-abi-mask-register-id 8) cabi.compiler-reg-id-invalid)
-      ;; Width-specific vector spellings share ownership without losing class.
-      (=
-        (cabi.compiler-abi-register-id-from-spelling "%ymm31")
-        (cabi.compiler-abi-vector-register-id 31))
-      (=
-        (cabi.compiler-abi-register-id-from-spelling "%zmm31")
-        (cabi.compiler-abi-vector-register-id 31))
+      ;; Scalar and vector homes share ownership without losing class.
       (cabi.compiler-abi-registers-overlap?
         (cabi.compiler-abi-xmm-register-id 31)
         (cabi.compiler-abi-vector-register-id 31))
@@ -8746,17 +8742,11 @@
       [boundary-reuse : reg.CompilerRegIntervalSeq
         (compiler-reg-xmm-ownership-intervals 0 2 2 6)]
       (and
-        ;; AVX2/AVX-512 spellings and the width-neutral allocator home all own
-        ;; the same physical register as an f32/f64 scalar XMM spelling.
+        ;; The width-neutral vector home owns the same physical register as an
+        ;; f32/f64 scalar XMM home.
         (reg.compiler-reg-registers-overlap?
           (cabi.compiler-abi-xmm-register-id 6)
           (cabi.compiler-abi-vector-register-id 6))
-        (reg.compiler-reg-registers-overlap?
-          (cabi.compiler-abi-xmm-register-id 6)
-          (cabi.compiler-abi-register-id-from-spelling "%ymm6"))
-        (reg.compiler-reg-registers-overlap?
-          (cabi.compiler-abi-xmm-register-id 6)
-          (cabi.compiler-abi-register-id-from-spelling "%zmm6"))
         (not
           (reg.compiler-reg-registers-overlap?
             (cabi.compiler-abi-xmm-register-id 6)
@@ -8771,19 +8761,11 @@
           13)
         (=
           (reg.compiler-reg-xmm-family-index
-            (cabi.compiler-abi-register-id-from-spelling "%ymm13"))
-          13)
-        (=
-          (reg.compiler-reg-xmm-family-index
-            (cabi.compiler-abi-register-id-from-spelling "%zmm13"))
-          13)
-        (=
-          (reg.compiler-reg-xmm-family-index
             (cabi.compiler-abi-vector-register-id 13))
           13)
         (=
           (reg.compiler-reg-xmm-family-index
-            (cabi.compiler-abi-register-id-from-spelling "%xmm06"))
+            (cabi.compiler-abi-mask-register-id 6))
           -1)
         ;; Deliberate f32/f64-vs-vector collisions reject physical index 6 at
         ;; every emitted width and select the next vector home.
@@ -13791,7 +13773,6 @@
                     (compiler-reg-spill-coalesce-function))
                     [(Plan spill-assignments _ _ _ _ _)
                       (and
-                        (compiler-reg-move-list-parallel-decision-ok?)
                         (compiler-reg-same-location? chain-assignments 0 1)
                         (compiler-reg-same-location? chain-assignments 1 2)
                         (compiler-reg-same-location? phi-assignments 0 1)
@@ -18714,67 +18695,6 @@
 
 (define (compiler-reg-win64-callee-saved-xmm-registers) : reg.CompilerRegIdSeq
   (compiler-reg-callee-saved-xmm-registers-from-abi Windows 0))
-
-(define (compiler-reg-move-parallel-resource [var : i64]) : i64
-  (+ var 1))
-
-(define (compiler-reg-move-parallel-id [src : i64] [dst : i64]) : i64
-  (+ (* (+ src 1) 1000000) (+ dst 1)))
-
-(define (compiler-reg-move-parallel-edge [move : reg.CompilerRegMove]) : pmove.CompilerParallelMoveEdge
-  (ParallelMoveEdge
-    (compiler-reg-move-parallel-id move.src move.dst)
-    (compiler-reg-move-parallel-resource move.dst)
-    0
-    (compiler-reg-move-parallel-resource move.src)
-    0))
-
-(define (compiler-reg-move-list-parallel-edges [moves : reg.CompilerRegMoveSeq]) : pmove.CompilerParallelMoveEdgeSeq
-  (let
-    [slots : (__tl_dyn-array reg.CompilerRegMove) moves.slots]
-    [count : i64 moves.len]
-    [index : i64 (- count 1)]
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (pmove.compiler-parallel-move-edge-seq-with-capacity count)]
-    ;; The former loop consed each ascending move onto the head. Walk the
-    ;; dense source backward so decision order remains newest-first.
-    (while (>= index 0)
-      (pmove.compiler-parallel-move-edge-push!
-        (&mut edges)
-        (compiler-reg-move-parallel-edge (array-ref slots index)))
-      (-= index 1))
-    edges))
-
-(define (compiler-reg-move-list-parallel-decision
-  [moves : reg.CompilerRegMoveSeq]) : pmove.CompilerParallelMoveDecision
-  (let
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (compiler-reg-move-list-parallel-edges moves)]
-    (pmove.compiler-parallel-move-decision edges edges)))
-
-(define (compiler-reg-move-list-parallel-decision-ok?) : bool
-  (let
-    [chain : reg.CompilerRegMoveSeq
-      (reg.compiler-reg-move-seq-push
-        (reg.compiler-reg-move-seq-push
-          (reg.compiler-reg-move-seq-empty)
-          (reg.CompilerRegMove 1 2 false))
-        (reg.CompilerRegMove 0 1 false))]
-    [cycle : reg.CompilerRegMoveSeq
-      (reg.compiler-reg-move-seq-push
-        (reg.compiler-reg-move-seq-push
-          (reg.compiler-reg-move-seq-empty)
-          (reg.CompilerRegMove 1 0 false))
-        (reg.CompilerRegMove 0 1 false))]
-    (and
-      (match (compiler-reg-move-list-parallel-decision chain)
-        [(CompilerParallelMoveUnblocked id)
-          (= id (compiler-reg-move-parallel-id 1 2))]
-        [_ false])
-      (match (compiler-reg-move-list-parallel-decision cycle)
-        [(CompilerParallelMoveCycle id)
-          (= id (compiler-reg-move-parallel-id 0 1))]
-        [_ false]))))
 
 (define (compiler-reg-function-moves-with-destructive-and-casts
   [func : (& ir.CompilerIrFunction)]

@@ -3,7 +3,6 @@
 (import compiler_backend_state as be_state)
 (import build_run_core as build)
 (import compiler_backend as backend)
-(import compiler_backend_scalar as be_scalar)
 (import compiler_assemble_linux_x64 as asm)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.vector)
@@ -20,6 +19,21 @@
       "(define (dive [n : i64]) (:export-symbol \"stack_dive\") : i64\n  (let [child : i64 (dive (+ n 1))]\n    (+ child n)))\n(define (main) : i64 (+ (dive 1) 1))\n"]
     (io.write-file path (byte_buf.str-as-bytes (& source)))))
 
+;; `op` SPACE bytes on %rsp; nothing for a zero SPACE.
+(define (move-rsp [op : (& str)] [space : i64]) : String
+  (if (= space 0)
+    ""
+    (str_cat.str-cat "    " op " $" (string.int->string space) ", %rsp\n")))
+
+;; A function's entry allocation. Above one page the marker names it as such to
+;; the stack-probe expansion.
+(define (entry-sub [frame : i64]) : String
+  (str_cat.str-cat
+    (if (> frame 4096)
+      "# tl-stack-entry\n"
+      "")
+    (move-rsp "subq" frame)))
+
 (define (main) : i64
   (cond
     [(and
@@ -31,14 +45,11 @@
         [raw : String
           (str_cat.str-cat
             ".text\n.globl combo\n.type combo,@function\ncombo:\n"
-            (be_scalar.compiler-backend-emit-stack-sub
-              (be_state.compiler-backend-target-policy-new
-                (be_state.CompilerBackendTarget.Linux))
-              entry)
-            (be_operand.compiler-backend-emit-call-space-sub staging)
+            (entry-sub entry)
+            (move-rsp "subq" staging)
             "    movb $0, (%rsp)\n    incq body_count(%rip)\n"
-            (be_operand.compiler-backend-emit-call-space-add staging)
-            (be_operand.compiler-backend-emit-call-space-add entry)
+            (move-rsp "addq" staging)
+            (move-rsp "addq" entry)
             "    ret\n.size combo, .-combo\n")]
         [assembly : String
           (if (string.eq (io.arg 1) "combo-plain")
@@ -63,10 +74,7 @@
                 32768
                 4096))
               (be_operand.compiler-backend-emit-stack-probe size)
-              (be_scalar.compiler-backend-emit-stack-sub
-                (be_state.compiler-backend-target-policy-new
-                  (be_state.CompilerBackendTarget.Linux))
-                size)))]
+              (entry-sub size)))]
         (io.write-file (io.arg 3) (byte_buf.str-as-bytes (& assembly)))
         (match (asm.assemble-linux-x64 (& assembly))
           [(Ok bytes)

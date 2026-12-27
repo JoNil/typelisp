@@ -9,7 +9,6 @@
 (import compiler_diagnostic)
 (import compiler_abi)
 (import compiler_regalloc)
-(import compiler_liveness)
 (import compiler_profile_state as profile_state)
 (import stdlib.text_buf)
 (import stdlib.hashmap)
@@ -259,20 +258,6 @@
   ;; Return address plus the two saved GP registers precede the old home area.
   (+ plan.frame 24 (* position 8)))
 
-(define (compiler-backend-state-slot-cache-epoch-bump!
-  [state : be_state.CompilerBackendState]) : unit
-  (let
-    [data : (MutPtr be_state.CompilerBackendStateData)
-      (be_state.compiler-backend-state-ptr state)]
-    (unsafe
-      (set! (deref data).slot-cache-epoch (+ (deref data).slot-cache-epoch 1)))))
-
-(define (compiler-backend-state-slot-cache-reset!
-  [state : be_state.CompilerBackendState]) : unit
-  ;; Reset is intentionally epoch-only.  In particular, a fresh state reset
-  ;; must not create its lazy arena or any fixed-capacity arrays.
-  (compiler-backend-state-slot-cache-epoch-bump! state))
-
 (define (compiler-backend-export-symbol-head-char? [c : char]) : bool
   (or (and (>= c 'A') (<= c 'Z')) (and (>= c 'a') (<= c 'z')) (= c '_')))
 
@@ -416,40 +401,11 @@
 (define (compiler-backend-f32-sign-bit-label) : String
   ".L_tl_f32_sign_bit")
 
-(define (compiler-backend-state-set-emission-symbols!
-  [state : be_state.CompilerBackendState]
-  [symbols : be_state.CompilerBackendEmissionSymbols]) : unit
-  (unsafe
-    (set!
-      (deref (be_state.compiler-backend-state-ptr state)).emission-symbols
-      symbols)))
-
 (define (compiler-backend-compare-op?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
   (match op
     [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (BitTestEq) (BitTestNe)) true]
     [_ false]))
-
-(define (compiler-backend-copy-address [disp : i64] [reg : (& str)]) : String
-  (be_operand.compiler-backend-mem-base-address disp reg))
-
-(define (compiler-backend-call-arg-at
-  [args : (& args compiler_ir_types.CompilerIrCallArgs)]
-  [index : i64]) : compiler_ir_types.CompilerIrValue
-  (match args
-    [(Nil) (Unit)]
-    [(One value)
-      (if (= index 0)
-        value
-        (Unit))]
-    [(Two pair)
-      (if (= index 0)
-        pair.first
-        (if (= index 1)
-          pair.second
-          (Unit)))]
-    [(Array values) (array-ref values index)]
-    [(Sret sret) (array-ref sret.values index)]))
 
 (define (compiler-backend-param-type-list-from
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
@@ -465,10 +421,6 @@
 (define (compiler-backend-param-type-list
   [params : compiler_ir_types.CompilerIrParamSeq]) : compiler_ast_types.AstTypeList
   (compiler-backend-param-type-list-from params 0))
-
-(define (compiler-backend-type-list-count
-  [types : (& types compiler_ast_types.AstTypeList)]) : i64
-  (compiler_ast_types.ast-type-list-len (& types)))
 
 (define (compiler-backend-function-seq-count
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : i64
@@ -802,11 +754,6 @@
             inner)))]
     [_ 0]))
 
-(define (compiler-backend-abi-memory-size
-  [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]) : i64
-  (compiler-backend-abi-memory-size-ref type-segment-bases (& ty)))
-
 ;; Helpers the backend emits keep the platform contract whether or not the
 ;; program declares an extern alias for them. As for aliases, a function
 ;; definition of the same name takes precedence. Builtin ids name nothing in an
@@ -1002,9 +949,6 @@
           type-segment-bases
           profile-state
           backend-state)]
-      (compiler-backend-state-set-emission-symbols!
-        backend-state
-        (be_state.CompilerBackendEmissionSymbols.Program index))
       (let
         [tables (be_state.compiler-backend-program-tables index)]
         (for [slot (iterator.range 0 function-count)]
@@ -1073,182 +1017,6 @@
   [index : be_state.CompilerBackendProgramIndex]
   [ty : (& ty compiler_ast_types.AstType)]) : bool
   (> (compiler-backend-group-word-count-borrowed type-segment-bases index ty) 1))
-
-(define (compiler-backend-group-vars-enable!
-  [backend-state : be_state.CompilerBackendState]
-  [vars : compiler_liveness.CompilerLiveI64Set]
-  [addressable : compiler_liveness.CompilerLiveI64Set]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : unit
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    ;; Only group vars without an assigned physical location (`RegisterPair` or
-    ;; `SpillPair`) need slots in the fallback pair region below `frame-slots`.
-    ;; When stack coloring ran, every non-const-pack, non-register-pair group
-    ;; carries an explicit `SpillPair`, so `fallback-count` and
-    ;; `group-pair-reserve` are both 0.
-    [slot-vars : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-current-slot-vars)]
-    [rank-slots : i64
-      (let
-        [set-bits : i64
-          (*
-            (compiler_liveness.compiler-live-set-word-count vars)
-            (compiler_liveness.compiler-live-set-word-bits))]
-        (if (> set-bits slot-vars)
-          set-bits
-          slot-vars))]
-    [group-count : i64 (compiler_liveness.compiler-live-set-count vars)]
-    [empty-assignments? : bool
-      (compiler_regalloc.compiler-reg-assignment-table-empty? assignments)]
-    [fallback-count : i64
-      (if empty-assignments?
-        group-count
-        0)]
-    [fallback-addr-count : i64
-      (if empty-assignments?
-        (compiler_liveness.compiler-live-set-count addressable)
-        0)]
-    [_count-fallback : unit
-      (if (and (> group-count 0) (not empty-assignments?))
-        (for [var (iterator.range 0 rank-slots)]
-          (when
-            (and
-              (compiler_liveness.compiler-live-set-contains? vars var)
-              (match (compiler_regalloc.compiler-reg-assignment-table-lookup
-                assignments
-                var)
-                [(Some _) false]
-                [(No) true]))
-            (set! fallback-count (+ fallback-count 1))
-            (when
-              (compiler_liveness.compiler-live-set-contains? addressable var)
-              (set! fallback-addr-count (+ fallback-addr-count 1)))))
-        unit)]
-    [ranks : (__tl_dyn-array i64)
-      (if (> fallback-count 0)
-        (__tl_make-array i64 rank-slots)
-        (__tl_make-array i64 0))]
-    [ranked : i64 0]
-    [_ranks : unit
-      (if (> fallback-count 0)
-        (for [var (iterator.range 0 rank-slots)]
-          (if (and
-            (compiler_liveness.compiler-live-set-contains? vars var)
-            (or
-              empty-assignments?
-              (match (compiler_regalloc.compiler-reg-assignment-table-lookup
-                assignments
-                var)
-                [(Some _) false]
-                [(No) true])))
-            (begin
-              (set! (array-ref ranks var) ranked)
-              (set! ranked (+ ranked 1)))
-            (set! (array-ref ranks var) (- 0 1))))
-        unit)]
-    [_install : unit
-      (begin
-        (be_state.compiler-backend-function-state-set-i64-array!
-          function-state
-          be_state.compiler-backend-function-i64-array-group-ranks
-          ranks)
-        (be_state.compiler-backend-function-state-set-i64!
-          function-state
-          be_state.compiler-backend-function-i64-group-pair-reserve
-          (if (> fallback-addr-count 0)
-            (* 2 fallback-count)
-            fallback-count)))]
-    (be_state.compiler-backend-function-state-set-live-set!
-      function-state
-      be_state.compiler-backend-function-live-set-group-vars
-      vars)
-    (be_state.compiler-backend-function-state-set-live-set!
-      function-state
-      be_state.compiler-backend-function-live-set-addressable-group-vars
-      addressable)
-    (be_state.compiler-backend-function-state-set-bool!
-      function-state
-      be_state.compiler-backend-function-bool-group-vars-enabled
-      true)))
-
-(define (compiler-backend-const-pack-word
-  [backend-state : be_state.CompilerBackendState]
-  [var : i64]
-  [word-index : i64]) : compiler_ir_types.CompilerIrMaybeValue
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    [idx-arr : (__tl_dyn-array i64)
-      (be_state.compiler-backend-function-state-i64-array
-        function-state
-        be_state.compiler-backend-function-i64-array-const-pack-index)]
-    (if (and (>= var 0) (< var (array-length idx-arr)))
-      (let
-        [entry : i64 (array-ref idx-arr var)]
-        (if (>= entry 0)
-          (match (be_state.compiler-backend-function-state-const-packs-borrow
-            (& function-state)
-            entry)
-            [(Pack _ words _)
-              (Some
-                (deref
-                  (compiler_ir_types.compiler-ir-value-seq-borrow
-                    words
-                    word-index)))]
-            [_ (No)])
-          (No)))
-      (No))))
-
-(define (compiler-backend-group-vars-disable!
-  [backend-state : be_state.CompilerBackendState]) : unit
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    (be_state.compiler-backend-function-state-set-bool!
-      function-state
-      be_state.compiler-backend-function-bool-group-vars-enabled
-      false)
-    (be_state.compiler-backend-function-state-set-i64!
-      function-state
-      be_state.compiler-backend-function-i64-current-slot-vars
-      0)
-    (be_state.compiler-backend-function-state-set-i64-array!
-      function-state
-      be_state.compiler-backend-function-i64-array-const-pack-index
-      (__tl_make-array i64 0))
-    (be_state.compiler-backend-function-state-set-const-packs!
-      function-state
-      (compiler_ir_types.compiler-ir-instr-seq-empty))))
-
-(define (compiler-backend-current-slot-vars-set!
-  [backend-state : be_state.CompilerBackendState]
-  [vars : i64]) : unit
-  (be_state.compiler-backend-function-state-set-i64!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-current-slot-vars
-    vars))
-
-(define (compiler-backend-group-var?
-  [backend-state : be_state.CompilerBackendState]
-  [var : i64]) : bool
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    (and
-      (be_state.compiler-backend-function-state-bool?
-        function-state
-        be_state.compiler-backend-function-bool-group-vars-enabled)
-      (let
-        [function-state-live-set
-          (be_state.compiler-backend-function-state-live-set
-            function-state
-            be_state.compiler-backend-function-live-set-group-vars)]
-        (compiler_liveness.compiler-live-set-contains?
-          function-state-live-set
-          var)))))
 
 (define (compiler-backend-group-word-class-mask-borrowed
   [type-segment-bases : i64]
@@ -1846,36 +1614,6 @@
   [stack-idx : i64]) : i64
   (+ (compiler-backend-outgoing-shadow-space target convention) (* stack-idx 8)))
 
-;; The offset to store `bytes` of an outgoing argument at. A store past the
-;; reserved area would overwrite the caller's own frame, so it fails the compile.
-(define (compiler-backend-outgoing-stack-arg-store-offset
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [stack-idx : i64]
-  [bytes : i64]
-  [backend-state : be_state.CompilerBackendState]) : i64
-  (let
-    [offset : i64
-      (compiler-backend-outgoing-stack-arg-offset target convention stack-idx)]
-    [reserve : i64
-      (be_state.compiler-backend-function-scratch-i64
-        (be_state.compiler-backend-state-function-state backend-state)
-        be_state.compiler-backend-scratch-i64-outgoing-reserve)]
-    (when
-      (and (> reserve 0) (>= (+ offset bytes) reserve))
-      (io.panic "backend: stack argument outside the reserved outgoing area"))
-    offset))
-
-;; Byte offset from %rbp where the `stack-idx`-th INCOMING stack argument lives.
-;; Internal functions reserve no shadow space on either target, so the first
-;; stack arg sits at 16(%rbp) (saved %rbp + return address).
-(define (compiler-backend-incoming-stack-arg-offset
-  [target : be_state.CompilerBackendTarget]
-  [stack-idx : i64]) : i64
-  (+
-    (+ 16 (compiler-backend-outgoing-shadow-space target (Internal)))
-    (* stack-idx 8)))
-
 (define (compiler-backend-instr-seq-starts-with-phi?
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]) : bool
   (if (= (compiler_ir_types.compiler-ir-instr-seq-count instrs) 0)
@@ -1899,17 +1637,6 @@
                 (compiler-backend-instr-seq-starts-with-phi? instrs)
                 (be_state.compiler-backend-symbol-push! (&mut acc) label))]))])
     acc))
-
-(define (compiler-backend-function-state-install-phi-targets!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [targets : be_state.BackendSymbolSeq]) : unit
-  (be_state.compiler-backend-function-state-set-i64!
-    function-state
-    be_state.compiler-backend-function-i64-current-phi-target-count
-    targets.len)
-  (be_state.compiler-backend-function-state-set-phi-targets!
-    function-state
-    targets))
 
 (define (compiler-backend-atomic-call-name? [name : (& name str)]) : bool
   (or
@@ -2008,8 +1735,7 @@
 ;; Conservative x86-64 machine-code byte upper bound for emitting one function
 ;; with `-Os` 2-byte signed intra-function switch-table offsets (signed 16-bit
 ;; range ±32767 B). Staying at or below 24000 B leaves >8 KB headroom for
-;; prologue, epilogue, stack probe, cold stubs, emergency-scavenge restores,
-;; and block alignment.
+;; prologue, epilogue, stack probe, cold stubs and block alignment.
 (define compiler-backend-compact-switch-max-bytes : i64
   24000)
 
@@ -2018,9 +1744,8 @@
     (+ compiler-backend-compact-switch-max-bytes 1)
     (+ (* arg-count 36) 96)))
 
-;; Strict upper bound on unrolled `movups` stack-copy bytes emitted by
-;; `compiler-backend-emit-c-memory-stack-copy-chunks` for a SysV Memory-class
-;; aggregate argument of `size` bytes (~18 B per 16 B chunk + tail setup).
+;; Strict upper bound on the unrolled `movups` stack-copy bytes of a SysV
+;; Memory-class aggregate argument of `size` bytes (~18 B per 16 B chunk + tail setup).
 (define (compiler-backend-compact-switch-mem-copy-bytes [size : i64]) : i64
   (cond
     [(<= size 0) 0]
@@ -2563,22 +2288,15 @@
           index)
           [(Function name _ _ _ blocks _ cold?)
             (let
-              [function-state : be_state.CompilerBackendFunctionState
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)]
-              (compiler-backend-function-state-install-phi-targets!
-                function-state
+              [targets
                 (compiler-backend-phi-target-labels
                   blocks
-                  (be_state.compiler-backend-empty-label-seq)))
+                  (be_state.compiler-backend-empty-label-seq))]
               (match blocks
                 [(Array seq)
                   (let
                     [scope
                       (compiler-backend-function-label-scope program-index name)]
-                    [targets
-                      (be_state.compiler-backend-function-state-phi-targets
-                        function-state)]
                     [compact? : bool
                       (compiler-backend-compact-switch-blocks?
                         type-segment-bases
@@ -2640,17 +2358,6 @@
                                 (text_buf.append out section)
                                 (text_buf.render tables))))))))]))])))
     out))
-
-(define (compiler-backend-clear-function-owned-state!
-  [backend-state : be_state.CompilerBackendState]) : unit
-  (let
-    [function-state-address : i64
-      (unsafe
-        (deref (be_state.compiler-backend-state-view backend-state)).function-state-address)]
-    (when
-      (not (= function-state-address 0))
-      (be_state.compiler-backend-function-state-reset!
-        (be_state.CompilerBackendFunctionState function-state-address)))))
 
 (define (compiler-backend-emit-closure-descriptor-entry [name : String]) : String
   (str_cat.str-cat
@@ -3246,62 +2953,6 @@
   (match (compiler-backend-runtime-helper-owner-id name-id)
     [(Unknown) false]
     [_ true]))
-
-;; Argument register for call arg `idx` under the target's calling convention.
-;; System V (Linux) uses rdi/rsi/rdx/rcx/r8/r9;
-;; Windows x64 passes the first four integer/pointer args in rcx/rdx/r8/r9.
-(define (compiler-backend-target-arg-reg
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [idx : i64]) : be_state.ResultBackendReg
-  (be_state.compiler-backend-result-reg
-    (compiler_abi.compiler-abi-gp-arg-register
-      (be_state.compiler-backend-target-abi target)
-      convention
-      idx)
-    "backend: too many call args"))
-
-(define (compiler-backend-target-float-arg-reg
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [idx : i64]) : be_state.ResultBackendReg
-  (be_state.compiler-backend-result-reg
-    (compiler_abi.compiler-abi-float-arg-register
-      (be_state.compiler-backend-target-abi target)
-      convention
-      idx)
-    "backend: too many call args"))
-
-(define (compiler-backend-call-bank-index
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [bank-idx : i64]
-  [position : i64]) : i64
-  (if (compiler_abi.compiler-abi-arg-banks-independent?
-    (be_state.compiler-backend-target-abi target)
-    convention)
-    bank-idx
-    position))
-
-(define (compiler-backend-target-arg-reg-for-banks
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [int-idx : i64]
-  [position : i64]) : be_state.ResultBackendReg
-  (compiler-backend-target-arg-reg
-    target
-    convention
-    (compiler-backend-call-bank-index target convention int-idx position)))
-
-(define (compiler-backend-target-float-arg-reg-for-banks
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [float-idx : i64]
-  [position : i64]) : be_state.ResultBackendReg
-  (compiler-backend-target-float-arg-reg
-    target
-    convention
-    (compiler-backend-call-bank-index target convention float-idx position)))
 
 ;; Caller-reserved outgoing shadow space in bytes: none on System V or Windows
 ;; Internal calls, 32 on Windows Platform calls.

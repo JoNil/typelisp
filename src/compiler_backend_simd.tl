@@ -3,8 +3,6 @@
 (import stdlib.iterator)
 (import compiler_ir_types)
 (import compiler_ast_types)
-(import stdlib.hashmap)
-(import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 
 ;; The SIMD mode of a vector helper of `backend`, or `mode` for a scalar one.
 (define (compiler-backend-spmd-mode

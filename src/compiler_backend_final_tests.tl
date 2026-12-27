@@ -1,5 +1,4 @@
 (import compiler_backend as backend)
-(import compiler_backend_scalar as scalar)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_backend_state as state)
 (import compiler_backend_source_tests as source_tests)
@@ -515,13 +514,22 @@
         (+= i (+ 1 (layout.compiler-object-layout-u8-at obj (+ row 17))))))
     (= matches 1)))
 
+;; A Win64 frame allocation as the backend spells it: a page or more goes
+;; through the stack probe.
+(define (windows-stack-sub [frame : i64]) : String
+  (if (>= frame 4096)
+    (str_cat.str-cat
+      "    movl $"
+      (string.int->string frame)
+      ", %eax\n    callq __chkstk\n    subq %rax, %rsp\n")
+    (str_cat.str-cat "    subq $" (string.int->string frame) ", %rsp\n")))
+
 (define (coff-probe-unwind [frame : i64]) : String
   (let
-    [policy (state.compiler-backend-target-policy-new (Windows))]
     [text
       (str_cat.str-cat
         ".text\n.seh_proc bridge\nbridge:\n    pushq %rsi\n    .seh_pushreg %rsi\n    pushq %rdi\n    .seh_pushreg %rdi\n"
-        (scalar.compiler-backend-emit-stack-sub policy frame)
+        (windows-stack-sub frame)
         "    .seh_stackalloc "
         (string.int->string frame)
         "\n    .seh_endprologue\n    ret\n    .seh_endproc\n")]
