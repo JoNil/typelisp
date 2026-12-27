@@ -2428,13 +2428,9 @@
         index
         cbi.compiler-builtin-id-tl-region-mark)]
     [calls-region-reset : bool
-      (or
-        (compiler-backend-runtime-index-calls?
-          index
-          cbi.compiler-builtin-id-tl-region-reset)
-        (compiler-backend-runtime-index-calls?
-          index
-          cbi.compiler-builtin-id-tl-region-escape-reset))]
+      (compiler-backend-runtime-index-calls?
+        index
+        cbi.compiler-builtin-id-tl-region-reset)]
     [calls-profile-alloc-total : bool
       (compiler-backend-runtime-index-calls?
         index

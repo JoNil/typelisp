@@ -41,10 +41,12 @@
 ;#       (string.append (& prefix) (& suffix)))))
 ;# ```
 ;#
-;# `with-escape` rewinds its scratch arena on exit, except a `make-atomic` one,
-;# which other threads may be using: that keeps what the body allocated until it
-;# is destroyed, so a loop over it grows it on every pass. Pass a `make` arena or
-;# use `with-scratch` where the memory must be reclaimed.
+;# `with-escape` rewinds an ordinary non-aliased scratch arena on exit. When the
+;# passed arena is `make-atomic` or aliases the enclosing active arena,
+;# `with-escape` runs the body in a fresh thread-local scratch arena and
+;# destroys it on every exit after cloning the result into the enclosing arena,
+;# leaving pre-existing and concurrent atomic-arena allocations untouched while
+;# reclaiming body allocations on every pass.
 ;#
 ;# For one-shot scratch work, `with-scratch` creates and destroys the scratch
 ;# arena itself while cloning one supported result back into the enclosing

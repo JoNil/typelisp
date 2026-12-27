@@ -8257,13 +8257,16 @@ typecheck as bare `arena.Arena` or branded `(arena.Arena r)` from
 with `with-arena`. A raw `i64` does not satisfy this requirement.
 
 The body is a non-empty expression sequence evaluated with that arena as the
-active allocation target. On exit the active arena is switched back, the
-result is copied out, the scratch arena is rewound to its entry mark, and the
-active arena is restored. An atomic arena is not rewound, since other threads
-may allocate in it: what the body allocates there stays until the arena is
-destroyed or explicitly rewound, so a loop over one `arena.make-atomic` arena
-grows it on every pass. Use an `arena.make` arena or `with-scratch` where the
-memory must be reclaimed.
+active allocation target when it is a non-atomic arena distinct from the
+enclosing active arena; on exit the active arena is switched back, the result
+is copied out, the scratch arena is rewound to its entry mark, and the active
+arena is restored. When the passed arena is atomic (`arena.make-atomic`) or
+aliases the enclosing active arena, `with-escape` instead evaluates the body in
+a fresh thread-local one-shot scratch arena, clones the result into the
+enclosing active arena, and destroys that temporary scratch arena on every exit
+(normal or early exit). Pre-existing and concurrent allocations in an atomic
+arena are never rewound or touched, while body allocations are still reclaimed
+on every pass.
 
 **Clone-out:** the result of `with-escape` and `with-scratch` is copied out by
 ordinary code. When the body's type is Copy and not a function type, the
@@ -8292,9 +8295,10 @@ arenas and `with-scratch` for one-shot scratch work.
 **Scratch body region:** the checker assigns the body a fresh anonymous
 region scoped to the form, as it does for `with-arena`. This region has its own
 arena identity and ends on every exit after clone-out reads the body's value.
-The checker rejects subsequent use of a body allocation even when
-`with-escape` leaves an atomic arena's storage intact. On exit, `with-escape`
-rewinds an ordinary arena and `with-scratch` destroys its fresh arena.
+The checker rejects subsequent use of a body allocation on every exit. On exit,
+`with-escape` rewinds an ordinary non-aliased arena or destroys its temporary
+one-shot arena when the target is atomic or aliased, and `with-scratch`
+destroys its fresh arena.
 Body allocations carry that region, and the region checks reject (E0205)
 a body allocation that would outlive the form: stored into a binding, field or
 container declared outside the body or into a global, captured by a lambda,
