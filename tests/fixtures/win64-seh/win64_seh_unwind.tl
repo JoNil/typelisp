@@ -16,6 +16,9 @@
 ;; number of GP saves is not frame-pointer omitted), so its GP saves are the
 ;; `.seh_savereg` rows of #7564. `seh-victim-fpo` is the push-prologue control.
 ;; `seh-victim-anchored` reaches the probe through a biased %rbp-anchored frame.
+;; `seh-victim-value` and `seh-victim-extern-value` call through function values,
+;; whose entry forwards the call from a frame of its own when it passes a tuple
+;; by reference or needs the shadow space of a C function.
 (cfg windows (import stdlib.io))
 
 (cfg
@@ -73,6 +76,16 @@
   windows
   (unsafe
     (extern (seh-drive-anchored [x : i64]) : i64 (:symbol "tl_seh_drive_anchored"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (seh-drive-value [x : i64]) : i64 (:symbol "tl_seh_drive_value"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (seh-drive-extern-value [x : i64]) : i64 (:symbol "tl_seh_drive_extern_value"))))
 
 ;; The seed the driver loads into Windows register number REG (rbx 3, rbp 5,
 ;; rsi 6, rdi 7, r12..r15 12..15); XMM register N gets low 0x100 + N and high
@@ -193,7 +206,7 @@
         [frames : i64 0]
         [found : bool false]
         (seh-rtl-capture-context context)
-        (while (and (not found) (< frames 4) (seh-unwind-frame context scratch))
+        (while (and (not found) (< frames 8) (seh-unwind-frame context scratch))
           (set! frames (+ frames 1))
           (set! found (= (seh-read (+ context 0xf8)) (seh-driver-recorded 1))))
         (set!
@@ -307,11 +320,57 @@
           (+ x 11))]
       (+ (+ q.a q.b) (+ q.c q.d)))))
 
+;; The probe as a C function, taken as a function value. A module can't declare
+;; the symbol it exports, so the driver's `tl_seh_c_probe` jumps to it.
+(cfg
+  windows
+  (define (seh-probe-export [x : i64] [scale : f64])
+    (:export-symbol "tl_seh_probe") : i64
+    (+ 1 (seh-probe (* x (cast scale : i64))))))
+
+(cfg
+  windows
+  (extern (seh-c-probe [x : i64] [scale : f64]) : i64 (:symbol "tl_seh_c_probe")))
+
+(cfg
+  windows
+  (define (seh-tuple-probe [t : (Tuple i64 i64 i64)] [x : i64]) : i64
+    (+ (tuple-ref t 2) (seh-probe (+ x (tuple-ref t 0))))))
+
+(cfg
+  windows
+  (define (seh-call-tuple [f : (-> (Tuple i64 i64 i64) i64 i64)] [x : i64])
+    (:cold) : i64
+    (+ x (f (tuple x 2 3) x))))
+
+(cfg
+  windows
+  (define (seh-call-extern [f : (-> i64 f64 i64)] [x : i64])
+    (:cold) : i64
+    (+ x (f x 2.0))))
+
+(cfg
+  windows
+  (define (seh-victim-value [x : i64])
+    (:export-symbol "tl_seh_victim_value") : i64
+    (+ x (seh-call-tuple seh-tuple-probe (+ x 1)))))
+
+(cfg
+  windows
+  (define (seh-victim-extern-value [x : i64])
+    (:export-symbol "tl_seh_victim_extern_value") : i64
+    (+ x (seh-call-extern seh-c-probe (+ x 1)))))
+
 ;; The driver is the only caller; this table keeps every victim emitted.
 (cfg
   windows
-  (define seh-victims : (Array (-> i64 i64) 3)
-    (array seh-victim-framed seh-victim-fpo seh-victim-anchored)))
+  (define seh-victims : (Array (-> i64 i64) 5)
+    (array
+      seh-victim-framed
+      seh-victim-fpo
+      seh-victim-anchored
+      seh-victim-value
+      seh-victim-extern-value)))
 
 (cfg
   windows
@@ -322,7 +381,7 @@
 (cfg
   windows
   (define (seh-main) : i64
-    (if (> (array-length seh-victims) 3)
+    (if (> (array-length seh-victims) 5)
       1
       (unsafe
         (let
@@ -331,7 +390,17 @@
           [fpo : i64 (seh-run "fpo" (seh-drive-fpo 13))]
           [_reset-fpo : unit (set! seh-mismatch -1)]
           [anchored : i64 (seh-run "anchored" (seh-drive-anchored 17))]
-          (if (and (= framed 0) (= fpo 0) (= anchored 0))
+          [_reset-anchored : unit (set! seh-mismatch -1)]
+          [value : i64 (seh-run "value" (seh-drive-value 19))]
+          [_reset-value : unit (set! seh-mismatch -1)]
+          [extern-value : i64
+            (seh-run "extern-value" (seh-drive-extern-value 23))]
+          (if (and
+            (= framed 0)
+            (= fpo 0)
+            (= anchored 0)
+            (= value 0)
+            (= extern-value 0))
             0
             1))))))
 
