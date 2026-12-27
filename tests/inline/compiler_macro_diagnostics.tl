@@ -82,7 +82,7 @@
           "E0507"
           "comptime")
         (MacroDiagnosticCase
-          "(defmacro (many) : Expr (begin (pattern-list-bindings \"fuel\" 100001) (expr-int 0)))\n(define (main) : i64 (many))"
+          "(defmacro (many) : Expr (begin (pattern-list-bindings \"fuel\" 10000001) (expr-int 0)))\n(define (main) : i64 (many))"
           "E0507"
           "comptime")
         (MacroDiagnosticCase

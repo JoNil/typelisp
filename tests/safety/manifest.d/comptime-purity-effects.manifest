@@ -1,0 +1,7 @@
+# Safety corpus cases: pure user modules named io/fs/process/env and imports
+# aliased as io are accepted in comptime/macro contexts. Impure rejection cases
+# (which emit E0200) live in tests/cli/public-comptime-purity-effects.cases.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+comptime_purity_user_io_module_ok|check-ok|tests/safety/comptime_purity_effects/user_io_ok.tl|-|-
+comptime_purity_alias_io_ok|check-ok|tests/safety/comptime_purity_effects/alias_io_ok.tl|-|-
