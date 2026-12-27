@@ -2,7 +2,8 @@ do none
 target -
 opt -
 
-# Only the package-root fixture directory is reserved.
+# User test directories under tests/ are discovered unless marked with
+# .typelisp-test-fixture; nested src/tests/ belongs to package source discovery.
 case package-integration-fixture-discovery
 file typelisp.pkg
 (package (name "integration_discovery") (version "0.1.0") (kind "bin"))
@@ -10,40 +11,47 @@ end-file
 file src/main.tl
 (define (main) : i64 0)
 end-file
-file tests/fixtures/direct-object-compare/lib.tl
-(define (fixture-value) : i64 42)
+file src/tests/helper.tl
+(test nested-src-tests-helper
+  unit)
 end-file
-file tests/fixtures_extra/it.tl
+file tests/integration/app_test.tl
 (define (main) : i64 0)
 end-file
-file tests/nested/fixtures/it.tl
+file tests/safety/check_test.tl
 (define (main) : i64 0)
 end-file
-cwd {{dir}}
-step list
-run test --list --target {{host-target}}
-stdout contains fixtures_extra/it.tl
-stdout contains nested/fixtures/it.tl
-stdout not-contains direct-object-compare
-step check
-run test --check --target {{host-target}}
-stdout contains TypeLisp package test typecheck passed: 2 test(s) in 2 file(s)
-stdout not-contains direct-object-compare
-stderr empty
-step run
-run test --target {{host-target}}
-stdout contains TypeLisp package tests passed: 2 test(s) in 2 file(s)
-stdout not-contains direct-object-compare
-stderr empty
-
-file tests/diagnostics/it.tl
-(define (main) : i64 1)
+file tests/fixtures/case_test.tl
+(define (main) : i64 0)
 end-file
 file tests/custom-corpus/.typelisp-test-fixture
 marker
 end-file
 file tests/custom-corpus/nested/lib.tl
 (define (fixture-value) : i64 42)
+end-file
+cwd {{dir}}
+step list
+run test --list --target {{host-target}}
+stdout contains nested-src-tests-helper
+stdout contains tests/integration/app_test.tl
+stdout contains tests/safety/check_test.tl
+stdout contains tests/fixtures/case_test.tl
+stdout not-contains custom-corpus
+step check
+run test --check --target {{host-target}}
+stdout contains TypeLisp package test typecheck passed: 4 test(s) in 4 file(s)
+stdout not-contains custom-corpus
+stderr empty
+step run
+run test --target {{host-target}}
+stdout contains TypeLisp package tests passed: 4 test(s) in 4 file(s)
+stdout not-contains custom-corpus
+stderr contains test nested-src-tests-helper
+stderr contains ok nested-src-tests-helper
+
+file tests/diagnostics/it.tl
+(define (main) : i64 1)
 end-file
 step ordinary-diagnostics-suite-list
 run test --list --target {{host-target}}
