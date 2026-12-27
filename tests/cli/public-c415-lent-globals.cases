@@ -1215,8 +1215,8 @@ stderr contains error[E0222]
 cwd mid
 step library-dependency
 run build
-exit 1
-stderr contains error[E0404]
+exit 0
+stderr empty
 
 # Every form that writes or mutably borrows a global, or a part of one. Rows of
 # `forms`: number, verdict, kind of global, a write through the form, then the form as a

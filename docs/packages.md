@@ -601,12 +601,18 @@ remote.
 To enable Bash completion for these commands, run
 `source scripts/typelisp-cache-completion.sh` from the repository checkout.
 
-Normal TypeLisp package dependencies belong to executable roots. A `staticlib`
-must be free of normal dependencies: if it declares one, validation stops at
-the first such alias before resolving a local path or fetching a Git source.
-Move that dependency into the consuming `bin` manifest, combine the libraries,
-or use `(link ...)` when the input is a native library rather than a TypeLisp
-package. The compiler-owned standard library is not a package dependency.
+Both executables and `staticlib` packages may declare normal TypeLisp package
+dependencies, forming an acyclic DAG of `staticlib` dependencies. Each package
+may directly import only the dependency aliases declared in its own manifest;
+transitive `.tli` interfaces are loaded so public API types remain usable and
+identical across diamond paths, while direct imports of undeclared transitive
+dependencies are rejected. A dependency package's own `test-only` dependencies
+and private `typelisp.lock` are ignored when it is acquired: the root package's
+`typelisp.lock` owns pinned commits for the entire transitive graph. Every
+package name in the graph must resolve to a single source path/commit, and path
+dependencies inside a fetched package remain confined to that fetched checkout
+root and subject to fetched link rules at every depth. The compiler-owned
+standard library is not a package dependency.
 
 ### Test-only and target-specific dependencies
 
@@ -1005,8 +1011,9 @@ S-expression lockfile recording alias, normalized URL, pin, activation, and exac
 and a content-keyed package cache under `target/typelisp/cache/`. `--locked`
 requires matching lock entries and never rewrites the lockfile; `--update-lock`
 intentionally refreshes remote pins and commits only changed canonical bytes.
-The executable root owns every lock entry;
-a fetched or local library's own lockfile is never consulted.
+The root package owns every lock entry for the full transitive graph (using
+`<package>__<alias>` for transitive remote dependencies); a fetched or local
+library's own `typelisp.lock` is never consulted.
 
 Fetched packages are confined to their locked cache checkout. TypeLisp carries
 the remote provenance after resolution rewrites a dependency to a local cache
@@ -1049,13 +1056,16 @@ An external edit that races the final comparison and OS replacement requires
 coordination by the editor. The filesystem flushes staged files. Directory entries have no
 sudden-power-loss durability guarantee.
 
-Every dependency package must be a static library without normal
-dependencies. The graph is therefore exactly one level deep, with every
-normal edge and remote pin visible in the executable root manifest. Direct libraries may build
-concurrently where the host supports it. A package build holds its libraries' profile artifacts
-through catalog admission and linking. Inside a package build, an import
-whose leading segment is a dependency alias, such as `(import math.src.lib)`,
-resolves from that dependency root.
+Every dependency package must be a static library, and dependencies form an
+acyclic DAG built in topological post-order. Each package may import only the
+aliases declared in its own manifest; transitive interfaces load for public
+types and share one identity across diamond paths. Each package name in the
+graph must resolve to one source, and anything brought in by a fetched package
+remains confined to its checkout root and obeys fetched link rules at every
+depth. Ready libraries may build concurrently where the host supports it, and
+the root links deduplicated transitive archives and native link rows. Inside a
+package build, an import whose leading segment is a dependency alias, such as
+`(import math.src.lib)`, resolves from that dependency root.
 
 The optional `(link ...)` section declares native link inputs per target and is
 not a TypeLisp package edge, so it is valid in a `staticlib` manifest. A

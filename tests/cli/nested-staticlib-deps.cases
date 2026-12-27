@@ -1,0 +1,375 @@
+# End-to-end tests for nested (transitive) staticlib dependencies.
+do none
+target -
+opt -
+
+# 1) app -> A -> B (with B's type exposed in A's public API), ignoring A's
+#    test-only dependency and A's private typelisp.lock.
+# 2) app trying to import B directly without declaring B is rejected with a
+#    helpful diagnostic naming B.
+case nsd-chain
+file b/typelisp.pkg
+(package (name "pkg_b") (version "0.1.0") (kind staticlib))
+end-file
+file b/src/lib.tl
+(defstruct Token (value i64))
+(define (make-token [v : i64]) : Token (Token v))
+(define (token-value [t : Token]) : i64 t.value)
+end-file
+file a/typelisp.pkg
+(package
+  (name "pkg_a")
+  (version "0.1.0")
+  (kind staticlib)
+  (dependencies
+    (b "../b")
+    (unused_test "../does_not_exist" (context test))))
+end-file
+file a/typelisp.lock
+this-private-lock-must-be-ignored
+end-file
+file a/src/lib.tl
+(import b.src.lib as b)
+(define (make-wrapped [v : i64]) : b.Token (b.make-token (+ v 2)))
+(define (read-wrapped [t : b.Token]) : i64 (b.token-value t))
+end-file
+file app/typelisp.pkg
+(package
+  (name "chain_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (a "../a")))
+end-file
+file app/src/main.tl
+(import a.src.lib as a)
+(define (main) : i64
+  (let [tok (a.make-wrapped 40)]
+    (a.read-wrapped tok)))
+end-file
+step nsd-chain-ok
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+stderr empty
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr empty
+exec "{{dir}}/app/target/dev/chain_app{{exe}}"
+exit 42
+stdout empty
+stderr empty
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stderr empty
+exec "{{dir}}/app/target/dev/chain_app{{exe}}"
+exit 42
+stdout empty
+stderr empty
+file bad_app/typelisp.pkg
+(package
+  (name "direct_import_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (a "../a")))
+end-file
+file bad_app/src/main.tl
+(import a.src.lib as a)
+(import b.src.lib as b)
+(define (main) : i64 (a.read-wrapped (b.make-token 42)))
+end-file
+step nsd-direct-import-rejected
+exec "{{compiler}}" build --manifest-path "{{dir}}/bad_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains transitive dependency `b` is not declared in this package's manifest
+stderr contains add `b` to `dependencies` in typelisp.pkg
+exec "{{compiler}}" check --manifest-path "{{dir}}/bad_app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains transitive dependency `b` is not declared in this package's manifest
+
+# 3) Diamond app -> {A, B} -> D: one type from D stays identical along both
+#    paths (even when A and B use different aliases for D), and D's archive
+#    links once.
+case nsd-diamond
+file d/typelisp.pkg
+(package (name "pkg_d") (version "0.1.0") (kind staticlib))
+end-file
+file d/src/lib.tl
+(defstruct Handle (id i64))
+(define (new-handle [n : i64]) : Handle (Handle n))
+(define (handle-id [h : Handle]) : i64 h.id)
+end-file
+file a/typelisp.pkg
+(package
+  (name "diamond_a")
+  (version "0.1.0")
+  (kind staticlib)
+  (dependencies
+    (d_left "../d")))
+end-file
+file a/src/lib.tl
+(import d_left.src.lib as dl)
+(define (produce [n : i64]) : dl.Handle (dl.new-handle n))
+end-file
+file b/typelisp.pkg
+(package
+  (name "diamond_b")
+  (version "0.1.0")
+  (kind staticlib)
+  (dependencies
+    (d_right "../d")))
+end-file
+file b/src/lib.tl
+(import d_right.src.lib as dr)
+(define (consume [h : dr.Handle]) : i64 (* (dr.handle-id h) 2))
+end-file
+file app/typelisp.pkg
+(package
+  (name "diamond_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (a "../a")
+    (b "../b")))
+end-file
+file app/src/main.tl
+(import a.src.lib as a)
+(import b.src.lib as b)
+(define (main) : i64 (b.consume (a.produce 21)))
+end-file
+step nsd-diamond-run
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr empty
+exec "{{dir}}/app/target/dev/diamond_app{{exe}}"
+exit 42
+stdout empty
+stderr empty
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 0
+stderr empty
+exec "{{dir}}/app/target/dev/diamond_app{{exe}}"
+exit 42
+stdout empty
+stderr empty
+
+# 4) Cycle A -> B -> A is rejected with a diagnostic naming the cycle path.
+case nsd-cycle
+file a/typelisp.pkg
+(package (name "cyc_a") (version "0.1.0") (kind staticlib) (dependencies (b "../b")))
+end-file
+file a/src/lib.tl
+(define (fa) : i64 1)
+end-file
+file b/typelisp.pkg
+(package (name "cyc_b") (version "0.1.0") (kind staticlib) (dependencies (a "../a")))
+end-file
+file b/src/lib.tl
+(define (fb) : i64 2)
+end-file
+file app/typelisp.pkg
+(package (name "cyc_app") (version "0.1.0") (kind bin) (dependencies (a "../a")))
+end-file
+file app/src/main.tl
+(define (main) : i64 0)
+end-file
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains cyclic package dependency:
+stderr contains a/typelisp.pkg ->
+stderr contains b/typelisp.pkg ->
+
+# 5) Same package name reached at two different paths is rejected naming both.
+case nsd-dupname
+file d1/typelisp.pkg
+(package (name "shared_name") (version "0.1.0") (kind staticlib))
+end-file
+file d1/src/lib.tl
+(define (v1) : i64 1)
+end-file
+file d2/typelisp.pkg
+(package (name "shared_name") (version "0.1.0") (kind staticlib))
+end-file
+file d2/src/lib.tl
+(define (v2) : i64 2)
+end-file
+file a/typelisp.pkg
+(package (name "left_pkg") (version "0.1.0") (kind staticlib) (dependencies (d "../d1")))
+end-file
+file a/src/lib.tl
+(define (fa) : i64 1)
+end-file
+file b/typelisp.pkg
+(package (name "right_pkg") (version "0.1.0") (kind staticlib) (dependencies (d "../d2")))
+end-file
+file b/src/lib.tl
+(define (fb) : i64 2)
+end-file
+file app/typelisp.pkg
+(package (name "dup_app") (version "0.1.0") (kind bin) (dependencies (a "../a") (b "../b")))
+end-file
+file app/src/main.tl
+(define (main) : i64 0)
+end-file
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains package `shared_name` is reached at two different sources:
+stderr contains d1/typelisp.pkg
+stderr contains d2/typelisp.pkg
+
+# 6) Fetched package confinement & transitive fetched taint:
+#    - Confined local sub-dep inside the fetched checkout succeeds (and ignores
+#      private typelisp.lock, replays under --locked).
+#    - Escaping `../` sub-dep from a fetched package is rejected.
+#    - Confined local sub-dep with raw link args is rejected by fetched link rules.
+#    - Transitive dep setting stdlib-root is rejected with E0404.
+case nsd-git
+file ok_repo/typelisp.pkg
+(package (name "git_outer") (version "0.1.0") (kind staticlib) (dependencies (inner "sub")))
+end-file
+file ok_repo/typelisp.lock
+invalid-private-lock
+end-file
+file ok_repo/src/lib.tl
+(import inner.src.lib as inner)
+(define (answer) : i64 (+ (inner.base) 2))
+end-file
+file ok_repo/sub/typelisp.pkg
+(package (name "git_inner") (version "0.1.0") (kind staticlib))
+end-file
+file ok_repo/sub/src/lib.tl
+(define (base) : i64 40)
+end-file
+file esc_repo/typelisp.pkg
+(package (name "git_esc") (version "0.1.0") (kind staticlib) (dependencies (out "../outside")))
+end-file
+file esc_repo/src/lib.tl
+(define (x) : i64 0)
+end-file
+file link_repo/typelisp.pkg
+(package (name "git_link_outer") (version "0.1.0") (kind staticlib) (dependencies (inner "sub")))
+end-file
+file link_repo/src/lib.tl
+(define (x) : i64 0)
+end-file
+file link_repo/sub/typelisp.pkg
+(package (name "git_link_inner") (version "0.1.0") (kind staticlib) (link (args "-Wl,--as-needed")))
+end-file
+file link_repo/sub/src/lib.tl
+(define (y) : i64 0)
+end-file
+file stdlib_repo/typelisp.pkg
+(package (name "git_std_outer") (version "0.1.0") (kind staticlib) (dependencies (inner "sub")))
+end-file
+file stdlib_repo/src/lib.tl
+(define (x) : i64 0)
+end-file
+file stdlib_repo/sub/typelisp.pkg
+(package (name "git_std_inner") (version "0.1.0") (kind staticlib) (stdlib-root "custom"))
+end-file
+file stdlib_repo/sub/src/lib.tl
+(define (y) : i64 0)
+end-file
+sh git -C "{{dir}}/ok_repo" init -q && git -C "{{dir}}/ok_repo" add . && git -C "{{dir}}/ok_repo" -c user.name=t -c user.email=t@t commit -q -m ok
+sh CCV_ok=$(git -C "{{dir}}/ok_repo" rev-parse HEAD)
+sh git -C "{{dir}}/esc_repo" init -q && git -C "{{dir}}/esc_repo" add . && git -C "{{dir}}/esc_repo" -c user.name=t -c user.email=t@t commit -q -m esc
+sh CCV_esc=$(git -C "{{dir}}/esc_repo" rev-parse HEAD)
+sh git -C "{{dir}}/link_repo" init -q && git -C "{{dir}}/link_repo" add . && git -C "{{dir}}/link_repo" -c user.name=t -c user.email=t@t commit -q -m link
+sh CCV_link=$(git -C "{{dir}}/link_repo" rev-parse HEAD)
+sh git -C "{{dir}}/stdlib_repo" init -q && git -C "{{dir}}/stdlib_repo" add . && git -C "{{dir}}/stdlib_repo" -c user.name=t -c user.email=t@t commit -q -m stdlib
+sh CCV_std=$(git -C "{{dir}}/stdlib_repo" rev-parse HEAD)
+sh printf '%s\t%s\n' "f/ok" "$(cc_native_path "{{dir}}/ok_repo")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "f/esc" "$(cc_native_path "{{dir}}/esc_repo")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "f/link" "$(cc_native_path "{{dir}}/link_repo")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "f/std" "$(cc_native_path "{{dir}}/stdlib_repo")" >> "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file -x ok_app/typelisp.pkg
+(package (name "ok_app") (version "0.1.0") (kind bin) (dependencies (outer (github "f/ok" (rev "{{ok}}")))))
+end-file
+file ok_app/src/main.tl
+(import outer.src.lib as outer)
+(define (main) : i64 (outer.answer))
+end-file
+step nsd-git-confined-ok
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/ok_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr empty
+exec "{{dir}}/ok_app/target/dev/ok_app{{exe}}"
+exit 42
+stdout empty
+stderr empty
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --locked --offline --manifest-path "{{dir}}/ok_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+file -x esc_app/typelisp.pkg
+(package (name "esc_app") (version "0.1.0") (kind bin) (dependencies (outer (github "f/esc" (rev "{{esc}}")))))
+end-file
+file esc_app/src/main.tl
+(define (main) : i64 0)
+end-file
+step nsd-git-escape-rejected
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/esc_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0410]:
+stderr contains ../outside
+file -x link_app/typelisp.pkg
+(package (name "link_app") (version "0.1.0") (kind bin) (dependencies (outer (github "f/link" (rev "{{link}}")))))
+end-file
+file link_app/src/main.tl
+(define (main) : i64 0)
+end-file
+step nsd-git-fetched-link-rejected
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/link_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0404]:
+stderr contains raw linker arguments
+file -x std_app/typelisp.pkg
+(package (name "std_app") (version "0.1.0") (kind bin) (dependencies (outer (github "f/std" (rev "{{std}}")))))
+end-file
+file std_app/src/main.tl
+(define (main) : i64 0)
+end-file
+step nsd-git-stdlib-root-rejected
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/std_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0404]:
+stderr contains stdlib-root
+sh native_kill "{{server}}"
+
+# 7) Two libraries (one transitive, one direct) generating the same module
+#    keep existing loud rejection.
+case nsd-dupmod
+file c/typelisp.pkg
+(package (name "gen_c") (version "0.1.0") (kind staticlib))
+end-file
+file c/src/lib.tl
+(module shared_gen_mod)
+(define (from-c) : i64 10)
+end-file
+file a/typelisp.pkg
+(package (name "gen_a") (version "0.1.0") (kind staticlib) (dependencies (c "../c")))
+end-file
+file a/src/lib.tl
+(import c.src.lib as c)
+(define (va) : i64 (c.from-c))
+end-file
+file b/typelisp.pkg
+(package (name "gen_b") (version "0.1.0") (kind staticlib))
+end-file
+file b/src/lib.tl
+(module shared_gen_mod)
+(define (from-b) : i64 20)
+end-file
+file app/typelisp.pkg
+(package (name "dupmod_app") (version "0.1.0") (kind bin) (dependencies (a "../a") (b "../b")))
+end-file
+file app/src/main.tl
+(import a.src.lib as a)
+(import b.src.lib as b)
+(define (main) : i64 (+ (a.va) (b.from-b)))
+end-file
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains duplicate TLI module name: shared_gen_mod

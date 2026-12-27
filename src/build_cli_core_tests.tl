@@ -3,7 +3,6 @@
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import package_profile_core as pkg_profile)
-(import package_policy_core as pkg_policy)
 
 ;; build_cli_core_tests.tl - White-box tests for package builds: paths and
 ;; artifact status, assembly, preflight, the package graph and
@@ -553,46 +552,40 @@
           (load.compiler-pkg-dep-list-push
             (& (load.compiler-pkg-dep-list-empty))
             dep)]
-        [resolve-manifest : load.CompilerPkgManifest
-          (build-package-graph-test-manifest-with-deps
-            "layer"
-            (load.clone-compiler-pkg-dep-list (& deps)))]
         [graph-node : build.BuildPackageGraphNode
           (build.BuildPackageGraphNode
             "acquired/layer/typelisp.pkg"
+            (build-package-graph-test-manifest-with-deps
+              "layer"
+              (load.clone-compiler-pkg-dep-list (& deps)))
+            (Local)
+            true)]
+        [dup-node : build.BuildPackageGraphNode
+          (build.BuildPackageGraphNode
+            "other/layer/typelisp.pkg"
             (build-package-graph-test-manifest-with-deps "layer" deps)
             (Local)
             true)]
         [state : build.BuildPackageGraphState
-          (build.BuildPackageGraphState
-            (build_string_i64_map.with-capacity 4)
-            (build.build-package-graph-node-vec-with-capacity 4))]
-        [paths : cli_option.CompilerInvocationPaths
-          (cli_option.compiler-invocation-paths)]
-        [_locked : String
-          (pkg_policy.package-policy-option!
-            (&mut paths.package-policy)
-            "--locked")]
-        (and
-          (match (build.build-package-resolve-manifest-deps
-            (&mut paths)
-            "unreadable/typelisp.pkg"
-            (& resolve-manifest)
-            (package_dep_core.PackageDepContext.TestContext)
-            (target_cfg.CompilerTargetCfg.Linux))
-            [(Err (PackageFailure diag))
-              (string.eq
-                (compiler_diagnostic.compiler-diagnostic-message
-                  (& (deref diag)))
-                "build: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [_ false])
-          (match (build.build-package-graph-add-node graph-node state)
-            [(Err (PackageFailure diag))
-              (string.eq
-                (compiler_diagnostic.compiler-diagnostic-message
-                  (& (deref diag)))
-                "build: acquired manifest at acquired/layer/typelisp.pkg: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [_ false]))))
+          (build.build-package-graph-initial-state "root/typelisp.pkg")]
+        (match (build.build-package-graph-add-node graph-node state)
+          [(Err _) false]
+          [(Ok next)
+            (and
+              (= (build.build-package-graph-node-vec-len (& next.order)) 1)
+              (match (build.build-package-graph-add-node dup-node next)
+                [(Err (PackageFailure diag))
+                  (let
+                    [msg
+                      (compiler_diagnostic.compiler-diagnostic-message
+                        (& (deref diag)))]
+                    (and
+                      (string.contains
+                        (& msg)
+                        "package `layer` is reached at two different sources")
+                      (string.contains (& msg) "acquired/layer/typelisp.pkg")
+                      (string.contains (& msg) "other/layer/typelisp.pkg")))]
+                [_ false]))])))
     (io.panic "build package graph vector smoke failed")))
 
 (cfg
@@ -2363,7 +2356,7 @@
         "")
       (string.eq
         (build-package-dep-contexts-error "staticlib" "(core \"../core\")")
-        "library package `app` cannot declare normal dependency `core`; declare `core` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")
+        "")
       (string.eq
         (build-package-dep-contexts-error
           "bin"

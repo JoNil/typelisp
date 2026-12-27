@@ -4346,7 +4346,9 @@
             (& manifest.deps)
             (package_dep_core.clone-package-dep-context (& context))
             (target_cfg.clone-compiler-target-cfg (& target)))]
-        (if (source-tool-declares-remote? (& active.ordered))
+        (if (or
+          (source-tool-declares-remote? (& active.ordered))
+          (load.compiler-load-session-has-remote-dep?))
           (builder.fetched-deps
             (cli_option.clone-compiler-invocation-paths (& options.paths))
             (string.copy manifest-path)

@@ -93,10 +93,11 @@ exit 1
 stderr contains GitHub dependency `lib` refused to serve the requested revision
 stderr not-contains cannot read package manifest
 file -x nested/typelisp.pkg
-(package (name "lib") (version "1") (kind lib) (dependencies (other (github "a/lib" (rev "{{rev}}")))))
+(package (name "nested_lib") (version "1") (kind lib) (dependencies (other (github "a/lib" (rev "{{rev}}")))))
 end-file
 file nested/src/lib.tl
-(define (get) : i64 42)
+(import other.src.lib as other)
+(define (get) : i64 (other.get))
 end-file
 sh git -C "{{dir}}/nested" init -q && git -C "{{dir}}/nested" add . && git -C "{{dir}}/nested" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
 sh CCV_nested=$(git -C "{{dir}}/nested" rev-parse HEAD)
@@ -111,20 +112,16 @@ file outer/src/main.tl
 end-file
 step nested-check
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/outer/typelisp.pkg"
-exit 1
-stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+exit 0
 step nested-test
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/outer/typelisp.pkg"
-exit 1
-stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+exit 0
 step nested-lint
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" lint --manifest-path "{{native-dir}}/outer/typelisp.pkg"
-exit 1
-stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+exit 0
 step nested-expand
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" expand "{{native-dir}}/outer/src/main.tl" --manifest-path "{{native-dir}}/outer/typelisp.pkg"
-exit 1
-stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+exit 0
 
 # A command resolves a branch once: what its worker locked is what it loads,
 # also when the branch moved and `--update-lock` replaces the lock. The two

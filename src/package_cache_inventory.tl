@@ -464,6 +464,7 @@
       [actual-count : i64 0]
       [expected-count : i64 0]
       [tracked-target : bool false]
+      [has-pkg : bool false]
       [cursor : i64 index]
       [parent-length : i64
         (if root
@@ -525,6 +526,9 @@
                     (& entry.path)
                     false))))
             (when target (set! tracked-target true))
+            (when
+              (and (not directory) (string.eq name "typelisp.pkg"))
+              (set! has-pkg true))
             (+= cursor 1)
             (+= expected-count 1)
             (when
@@ -569,7 +573,7 @@
       (when
         (and
           cached
-          root
+          (or root has-pkg)
           (not tracked-target)
           (name_map.contains-borrowed? (& actual) "target"))
         (-= actual-count (try (package-inventory-output dir))))

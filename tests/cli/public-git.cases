@@ -770,8 +770,8 @@ end-file
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
-stderr contains library package `raw_library` cannot declare normal dependency `remote`
-stderr not-contains rev must be a full lowercase
+stderr contains error[E0404]:
+stderr contains manifest dependency `remote` rev must be a full lowercase hexadecimal object ID
 test ! -f "{{dir}}/git.log"
 test ! -d "{{dir}}/r/target"
 
