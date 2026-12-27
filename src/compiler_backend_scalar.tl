@@ -3141,31 +3141,7 @@
               (compiler-backend-record-dwarf-types! debug-sink (& graph))]
             [(None) unit])
           (return "")))))
-  (if (compiler-backend-dwarf-unit? target index)
-    (let
-      [types
-        (match (be_state.compiler-backend-state-debug-types
-          (be_state.CompilerBackendState index.backend-state.address))
-          [(Graph graph) (compiler-backend-dwarf-type-directives (& graph))]
-          [(None) ""])]
-      [main-file
-        (match (compiler_ir_types.compiler-source-spans-lookup-location
-          spans
-          (compiler_ir_types.compiler-ir-symbol-typed-id
-            cbi.compiler-builtin-id-fix-main))
-          [(Some (compiler_ir_types.CompilerSourceLocation path-id _))
-            (be_state.compiler-backend-debug-file-number index path-id)]
-          [(No) 0])]
-      (str_cat.str-cat
-        (mir_dbg.mir-debug-dwarf-macros)
-        "    .tl_dwarf_unit "
-        (string.int->string
-          (if (> main-file 0)
-            main-file
-            1))
-        "\n"
-        types))
-    ""))
+  "")
 
 (defstruct CompilerBackendDebugPosition
   (file i64)
@@ -3365,16 +3341,7 @@
               functions
               program-index))
           (return "")))))
-  (if (not
-    (be_state.compiler-backend-state-debug-info? program-index.backend-state))
-    ""
-    (if (be_state.compiler-backend-target-coff? target)
-      (str_cat.str-cat
-        "    .section .debug$S,\"dr\"\n    .long 4\n    .cv_stringtable\n"
-        (compiler-backend-debug-file-directives target span-index)
-        (compiler-backend-debug-cv-function-ids-from functions program-index 0)
-        "    .text\n")
-      (compiler-backend-debug-file-directives target span-index))))
+  "")
 
 (define (compiler-backend-debug-position
   [span-index : (& be_state.CompilerBackendSourceSpanIndex)]

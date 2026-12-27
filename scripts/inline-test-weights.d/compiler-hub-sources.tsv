@@ -25,7 +25,6 @@ src/config_cli_core.tl	1815
 src/lsp_frame_core_tests.tl	2603
 src/lsp_semantic_cache_tests.tl	2446
 src/test_cli_core_tests.tl	3473
-src/tests/backend_factored_addresses.tl	1154
 src/tests/c_function_pointer_host_externs.tl	1880
 src/tests/compile_cli_batch_vector_smoke.tl	1793
 src/tests/compiler_driver_state_smoke.tl	3434

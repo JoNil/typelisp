@@ -12,6 +12,7 @@
 (import compiler_backend_state as bs)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
+(import compiler_intern_state as cis)
 (import compiler_ir_types as ir)
 
 (defmacro (ir-ty [t : Expr]) : Expr
@@ -112,6 +113,8 @@
 ;; (32768), bit 16 = AVX-512 opmask (65536).
 (defstruct ScanInfo
   (ok bool)
+  ;; `at-instr` of the instruction that made `ok` false, 0 for none.
+  (bad i64)
   (var-refs (__tl_dyn-array bool))
   (var-written (__tl_dyn-array bool))
   (use-counts (__tl_dyn-array i64))
@@ -2336,7 +2339,8 @@
   [emit-entry : bool]
   [crt-entry : bool]) : unit
   (when
-    (and emit-entry tp.windows (not crt-entry))
+    ;; Only a Linux link enters through a C runtime.
+    (and emit-entry tp.windows)
     (let
       [s-argc : i64 (mo.mir-fn-builder-intern-sym! b ".L_tl_argc")]
       [s-argv : i64 (mo.mir-fn-builder-intern-sym! b ".L_tl_argv")]
@@ -2514,12 +2518,44 @@
 (define fb-lower-other : i64
   17)
 
+;; Reason `code` at instruction `ii` of block `bi`.
+(define (at-instr [code : i64] [bi : i64] [ii : i64]) : i64
+  (bit-or code (bit-or (shl (+ bi 1) 8) (shl ii 36))))
+
+;; The IR text of the instruction `code` names in `blocks`, or "".
+(define (refused-instr
+  [bases : i64]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [code : i64])
+  (:cold) : String
+  (let
+    [bi : i64 (- (bit-and (shr code 8) 0xfffffff) 1)]
+    [ii : i64 (shr code 36)]
+    (match blocks
+      [(Array seq)
+        (when
+          (and (>= bi 0) (< bi seq.len))
+          (match (& (array-ref seq.slots bi))
+            [(Block _ ins)
+              (when
+                (< ii ins.len)
+                (return
+                  (str.trim
+                    (&
+                      (ir.compiler-ir-instr-render
+                        (cis.InternStructuralSessionHandle 0)
+                        bases
+                        (& (array-ref ins.slots ii)))))))]))])
+    ""))
+
 (define (record-fallback!
   [st : bs.CompilerBackendState]
   [sym : (& str)]
-  [code : i64])
+  [code0 : i64]
+  [instr : (& str)])
   (:cold) : unit
   (let
+    [code : i64 (bit-and code0 255)]
     [sink : mo.MirDataSinkHandle
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))]
@@ -2540,7 +2576,8 @@
         [(= code fb-lower-frame-limit) "lower:frame-limit"]
         [(= code fb-lower-scratch-guard) "lower:scratch-guard"]
         [(= code fb-lower-compact-switch) "lower:compact-switch"]
-        [else "lower:other"]))))
+        [else "lower:other"])
+      instr)))
 
 ;; `vec-bytes` gets the vector width of a function with a vector instruction, if
 ;; MIR takes it.
@@ -2551,26 +2588,19 @@
   [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& fn ir.CompilerIrFunction)]
-  [sym : (& str)]
-  [emit-entry : bool]
-  [crt-entry : bool]
   [vw : i64]
   [vec-bytes : (&mut i64)]) : i64
   ;; Cheapest rejects first: id compares, then the instruction shape scan,
   ;; then per-instruction types and calls, and symbol-text scans last.
   (match func
     [(Function name params ret-ty vars raw-blocks fn-abi cold?)
-      (let
-        [main? : bool (main-fn? name sym)]
-        (when
-          (or
-            (< vars 0)
-            (bc.compiler-backend-tls-current-arena-call-id? name)
-            (cbi.compiler-builtin-backend-tl-alloc-id? name)
-            (= name cbi.compiler-builtin-id-tl-alloc-global)
-            ;; Only a Linux link enters through a C runtime.
-            (and main? tp.windows emit-entry crt-entry))
-          (return fb-precheck-header-abi)))
+      (when
+        (or
+          (< vars 0)
+          (bc.compiler-backend-tls-current-arena-call-id? name)
+          (cbi.compiler-builtin-backend-tl-alloc-id? name)
+          (= name cbi.compiler-builtin-id-tl-alloc-global))
+        (return fb-precheck-header-abi))
       (let
         [rt : i64 (ty-of bases pi ret-ty true)]
         [ret-unit : bool (!= (bit-and rt 128) 0)]
@@ -2631,10 +2661,10 @@
                                   (=
                                     (vty-bytes (vec-instr-ty instr width))
                                     width)))))
-                          (return fb-precheck-instr-shape))
+                          (return (at-instr fb-precheck-instr-shape b i)))
                         (unless
                           (instr-ok? bases tp st plan pi vars instr)
-                          (return fb-precheck-instr-ok)))))]))]))
+                          (return (at-instr fb-precheck-instr-ok b i))))))]))]))
       ;; The text backend takes a function of such a name for a vector helper. Only
       ;; hand-written IR gives one the ordinary ABI.
       (if (and
@@ -2996,6 +3026,15 @@
       true]
     [else (same-vreg? (array-ref vt d) t)]))
 
+;; What `vec-vars` returns when instruction `bad` (`at-instr`) breaks a class: the
+;; last of the `vars + 1` elements is `bad`.
+(define (vec-vars-failed [vars : i64] [bad : i64])
+  (:cold) : (__tl_dyn-array i64)
+  (let
+    [vt : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
+    (set! (array-ref vt vars) bad)
+    vt))
+
 ;; The vector type (`ty-vi`/`ty-vf`) of every var a vector instruction defines,
 ;; closed over var-to-var moves both ways (as the SIMD plan classes them);
 ;; empty when the function has no vector value, and `vars + 1` long when the
@@ -3020,6 +3059,7 @@
     [vt : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [any : bool (> va.width 0)]
     [ok : bool true]
+    [bad : i64 0]
     (for [p (it.range 0 (array-length va.params))]
       (match (& (array-ref params.slots p))
         [(Param _ _ pid) (set! (array-ref vt pid) (array-ref va.params p))]))
@@ -3064,10 +3104,14 @@
                   (and
                     (!= (array-ref ty-d 1) 0)
                     (vec-note! (&mut vt) (array-ref ty-d 0) (array-ref ty-d 1)))
-                  (set! ok false)))))]))
+                  (set! ok false)
+                  (set! bad (at-instr 0 bi i))))))]))
     (when
       (or (not any) (not ok))
-      (return (__tl_make-array i64 (pick ok 0 (+ vars 1)))))
+      (return
+        (if ok
+          (__tl_make-array i64 0)
+          (vec-vars-failed vars bad))))
     (let
       [changed : bool true]
       (while (and changed ok)
@@ -3085,7 +3129,9 @@
                         [c : i64 (array-ref vt src)]
                         (cond
                           [(same-vreg? a c) unit]
-                          [(and (!= a 0) (!= c 0)) (set! ok false)]
+                          [(and (!= a 0) (!= c 0))
+                            (set! ok false)
+                            (set! bad (at-instr 0 bi i))]
                           [(= a 0)
                             (set! (array-ref vt d) c)
                             (set! changed true)]
@@ -3104,11 +3150,12 @@
                 [instr (& (array-ref ins.slots i))]
                 (unless
                   (vec-slots-ok? (& vt) va.ret instr (&mut ids))
-                  (set! ok false))))])))
+                  (set! ok false)
+                  (set! bad (at-instr 0 bi i)))))])))
     (when ok (vec-non-nan! vars seq (&mut vt)))
     (if ok
       vt
-      (__tl_make-array i64 (+ vars 1)))))
+      (vec-vars-failed vars bad))))
 
 ;; Mark (`ty-vnn`) the float vector vars whose lanes are provably non-NaN, as
 ;; the text backend's non-NaN plan: a float op may then commute its operands
@@ -3350,7 +3397,12 @@
     [ppos : (__tl_dyn-array i64) (__tl_make-array i64 (* params.len 2))]
     [vt : (__tl_dyn-array i64) (vec-vars vars params va seq vw)]
     [vids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    [_vt-ok : unit (when (> (array-length vt) vars) (set! ok false))]
+    [bad : i64 0]
+    [_vt-ok : unit
+      (when
+        (> (array-length vt) vars)
+        (set! ok false)
+        (set! bad (array-ref vt vars)))]
     [in-stack : i64 (param-words bases tp.abi pi params va (&mut ppos))]
     [has-mem-param? : bool
       (any? [p (it.range 0 params.len)]
@@ -3925,7 +3977,8 @@
                     (&mut uses)
                     (& (array-ref instrs.slots ii))
                     (&mut vids))]
-                [_ unit]))
+                [_ unit])
+              (when (and (not ok) (= bad 0)) (set! bad (at-instr 0 bi ii))))
             (set! (array-ref phi-end bi) pe))]))
     ;; A `unit` parameter needs no home: what reads it passes 0.
     (for [p (it.range 0 params.len)]
@@ -3942,6 +3995,7 @@
       (set! ok false))
     (ScanInfo
       ok
+      bad
       refs
       written
       uses
@@ -5391,7 +5445,16 @@
                         [nsk : i64 (array-ref loc (+ bf 2))]
                         [nsv : i64 (array-ref loc (+ bf 3))]
                         (unless
-                          (emit-one-loc-move! b hk hv nsk nsv tmp2 em-step av)
+                          (emit-one-loc-move!
+                            b
+                            ;; `hk` is the width of what was there before.
+                            (array-ref loc bf)
+                            hv
+                            nsk
+                            nsv
+                            tmp2
+                            em-step
+                            av)
                           (return false))
                         (set! (array-ref loc (+ bf 2)) -1)
                         (-= rem 1)
@@ -22494,7 +22557,8 @@
   [dups0 : i64]
   [seen0 : i64]
   [seen1-in : i64]
-  [need-emerg : (&mut bool)]) : bool
+  [need-emerg : (&mut bool)]
+  [fail-reason : (&mut i64)]) : bool
   (let
     [dbi : i64 dbi0]
     [dlbl : i64 (blk-label seq dbi0)]
@@ -22631,6 +22695,7 @@
         (when
           (< nxt 0)
           (when (= ctx.emerg-off ctx.lane-off) (set! (deref need-emerg) true))
+          (set! (deref fail-reason) (at-instr fb-lower-scratch-guard dbi ii))
           (return false))
         (when
           (and dbg? o0? (> nxt (+ ii 1)))
@@ -23043,8 +23108,8 @@
                 (pick dup? 2 0)
                 bi
                 -1
-                need-emerg)
-              (set! (deref fail-reason) fb-lower-scratch-guard)
+                need-emerg
+                fail-reason)
               (return (None)))
             (compact-block-xmm!
               b
@@ -23154,8 +23219,8 @@
                       1
                       fb
                       t
-                      need-emerg)
-                    (set! (deref fail-reason) fb-lower-scratch-guard)
+                      need-emerg
+                      fail-reason)
                     (return (None))))))
             (compact-block-xmm!
               b
@@ -23437,6 +23502,20 @@
               (!= (array-ref s-uses c) (array-ref s-free c)))
             (set! (array-ref uses v) 2)))))))
 
+;; Record that typed MIR refuses function `sym` for `reason`, which may hold the
+;; position of an instruction in `blocks`.
+(define (refuse!
+  [bases : i64]
+  [st : bs.CompilerBackendState]
+  [sym : (& str)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [reason : i64])
+  (:cold) : opt64.Option
+  (let
+    [code : i64 (pick (= reason fb-ok) fb-lower-other reason)]
+    (record-fallback! st sym code (& (refused-instr bases blocks code)))
+    (None)))
+
 (define (lower-blocks-and-commit!
   [vw : i64]
   [bases : i64]
@@ -23470,8 +23549,7 @@
     [(Array seq)
       (when
         (<= seq.len 0)
-        (set! (deref fail-reason) fb-lower-empty-seq)
-        (return (None)))
+        (return (refuse! bases st sym use-blocks fb-lower-empty-seq)))
       (let
         [imem : String (bf.compiler-backend-inline-memory-helper pi fname)]
         ;; -O0 --debug: an ordinary function around the inline form, so that a
@@ -23545,8 +23623,13 @@
                 (dbg_params.new))]
             (unless
               scan.ok
-              (set! (deref fail-reason) fb-lower-scan-fail)
-              (return (None)))
+              (return
+                (refuse!
+                  bases
+                  st
+                  sym
+                  use-blocks
+                  (bit-or fb-lower-scan-fail scan.bad))))
             (for [v (it.range 0 use-vars)]
               (set! (array-ref regs v) reg-dead)
               (set! (array-ref remats v) (ir.CompilerIrValue.Unit))
@@ -23581,8 +23664,7 @@
                     (assign-o1! tp.abi params use-vars (& scan) (&mut regs))))]
               (when
                 (< used 0)
-                (set! (deref fail-reason) fb-lower-regalloc)
-                (return (None)))
+                (return (refuse! bases st sym use-blocks fb-lower-regalloc)))
               (when
                 (!= (bit-and used-xmm 0xc000) 0)
                 (home-adjacent-vectors! seq (& scan) (&mut regs)))
@@ -23932,8 +24014,8 @@
                               (<= (array-ref scan.addr-words v) 1)))))]
                     (when
                       (> sub-bytes 2147483640)
-                      (set! (deref fail-reason) fb-lower-frame-limit)
-                      (return (None)))
+                      (return
+                        (refuse! bases st sym use-blocks fb-lower-frame-limit)))
                     (for [v (it.range 0 use-vars)]
                       (if (>= (array-ref dparam v) 0)
                         (set!
@@ -24123,9 +24205,10 @@
                 (set! compact-table? false)]
               [(and need-emerg (< emerg-bytes (+ lane-buf 16)))
                 (+= emerg-bytes 16)]
-              [else (return (None))])
+              [else
+                (return (refuse! bases st sym use-blocks (deref fail-reason)))])
             (set! (deref fail-reason) fb-ok)))
-        (None))]))
+        (refuse! bases st sym use-blocks (deref fail-reason)))]))
 
 ;; Spill words relative to `bias` (the rsp displacement of local byte 0):
 ;; `cand` marks each 8-byte spill slot only lone words live in, none with its
@@ -24835,23 +24918,8 @@
                   scratch
                   (unsafe
                     (let
-                      [fsym : String
-                        (match wf
-                          [(Function n _ _ _ _ _ _)
-                            (bo.compiler-backend-function-symbol-index pi n)])]
                       [pre : i64
-                        (precheck?
-                          bases
-                          tp
-                          st
-                          plan
-                          pi
-                          wf
-                          (& fsym)
-                          emit-entry
-                          crt-entry
-                          vw
-                          (&mut fvw))]
+                        (precheck? bases tp st plan pi wf vw (&mut fvw))]
                       (if (= pre fb-ok)
                         (let
                           [p : O2Plan
@@ -24892,27 +24960,23 @@
           [fvw : i64 0]
           (when
             (and planned? (!= taken.fail-reason fb-ok))
-            (record-fallback! st (& sym) taken.fail-reason)
+            (record-fallback!
+              st
+              (& sym)
+              taken.fail-reason
+              (& (refused-instr bases orig-blocks taken.fail-reason)))
             (return (None)))
           (unless
             planned?
             (let
-              [pre : i64
-                (precheck?
-                  bases
-                  tp
-                  st
-                  plan
-                  pi
-                  func
-                  (& sym)
-                  emit-entry
-                  crt-entry
-                  vw
-                  (&mut fvw))]
+              [pre : i64 (precheck? bases tp st plan pi func vw (&mut fvw))]
               (when
                 (!= pre fb-ok)
-                (record-fallback! st (& sym) pre)
+                (record-fallback!
+                  st
+                  (& sym)
+                  pre
+                  (& (refused-instr bases orig-blocks pre)))
                 (return (None)))))
           (let
             [fail-reason : i64 fb-ok]
@@ -24939,7 +25003,7 @@
                       [else taken])]
                   (if (and vo2? (!= wp.fail-reason fb-ok))
                     (begin
-                      (set! fail-reason wp.fail-reason)
+                      (record-fallback! st (& sym) wp.fail-reason "")
                       (opt64.Option.None))
                     (match orig-blocks
                       [(Array seq)
@@ -25085,9 +25149,4 @@
                           (& wp.gep-disp)
                           (&mut fail-reason))])))))
               [(Some v) (Some v)]
-              [(None)
-                (record-fallback!
-                  st
-                  (& sym)
-                  (pick (!= fail-reason fb-ok) fail-reason fb-lower-other))
-                (None)])))])))
+              [(None) (None)])))])))

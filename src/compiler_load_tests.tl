@@ -4165,12 +4165,14 @@
       "expected `package` form, got `module`"
       1
       1)
-    (compiler-load-manifest-diagnostic-rejects?
+    (match (load.compiler-load-parse-manifest-diagnostic
       "pkg/typelisp.pkg"
-      "(package\n  (name \"wrapped\")\n  (version \"1\")\n  (kind \"staticlib\")\n  (dependencies\n    (runtime \"../runtime\")))"
-      "library package `wrapped` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries"
-      4
-      3)))
+      "(package\n  (name \"wrapped\")\n  (version \"1\")\n  (kind \"staticlib\")\n  (dependencies\n    (runtime \"../runtime\")))")
+      [(Ok manifest)
+        (and
+          (string.eq manifest.name "wrapped")
+          (= (load.compiler-pkg-deps-count (& manifest.deps)) 1))]
+      [(Err _) false])))
 
 (define (compiler-load-manifest-test-mkdir [path : String]) : bool
   (match (fs.try-mkdir-if-missing (& path))
@@ -4286,7 +4288,7 @@
         (CompilerPkgKindLib)
         "src/lib.tl"))))
 
-(define (compiler-load-manifest-infer-lib-dependency-rejects?) : bool
+(define (compiler-load-manifest-infer-lib-dependency-accepts?) : bool
   (let
     [root : String
       (compiler-load-manifest-test-root "compiler_load_pkg_lib_dependency")]
@@ -4298,9 +4300,10 @@
         "(package (name \"inferred_lib\") (version \"1\") (dependencies (runtime \"../runtime\")))"
         false
         true)
-      (compiler-load-manifest-path-rejects?
+      (compiler-load-manifest-path-kind-entry-is?
         manifest-path
-        "library package `inferred_lib` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries"))))
+        (CompilerPkgKindLib)
+        "src/lib.tl"))))
 
 (define (compiler-load-manifest-infer-ambiguous-ok?) : bool
   (let
@@ -4390,7 +4393,7 @@
   (and
     (compiler-load-manifest-infer-bin-only-ok?)
     (compiler-load-manifest-infer-lib-only-ok?)
-    (compiler-load-manifest-infer-lib-dependency-rejects?)
+    (compiler-load-manifest-infer-lib-dependency-accepts?)
     (compiler-load-manifest-infer-ambiguous-ok?)
     (compiler-load-manifest-infer-missing-ok?)
     (compiler-load-manifest-infer-explicit-ok?)
@@ -4482,12 +4485,14 @@
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math \"\")))"
       "manifest dependency `math` path must not be empty")
-    (compiler-load-manifest-rejects?
-      "(package (name \"layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime \"../runtime\")))"
-      "library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")
+    (match (load.compiler-load-parse-manifest-diagnostic
+      "layer/typelisp.pkg"
+      "(package (name \"layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime \"../runtime\")))")
+      [(Ok m) (= (load.compiler-pkg-deps-count (& m.deps)) 1)]
+      [(Err _) false])
     (compiler-load-manifest-rejects?
       "(package (name \"remote_layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime (github \"owner/runtime\" (rev \"abc\")))))"
-      "library package `remote_layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")))
+      "manifest dependency `runtime` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")))
 
 ;: True when a package link string vector is empty.
 (define (compiler-load-link-vec-empty? [vec : (& vec fs.FsStringVector)]) : bool

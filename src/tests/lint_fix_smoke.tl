@@ -5,8 +5,9 @@
 ;; whose fixed sources no longer check (also through an import of a fixed
 ;; file), or that trades a denied finding for another denied rule's, changes
 ;; no file. The same pair as a package's sources fixes alike. A write that
-;; fails after replacing the first file leaves both unchanged, and one that
-;; dies there is recovered by the next fix before it reads the files.
+;; fails before the first rename leaves both unchanged, and one that fails
+;; before the second rename leaves the first atomically updated and the second
+;; intact so a rerun finishes the remaining file cleanly.
 (import stdlib.iterator)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -27,7 +28,7 @@
 (import lint_core)
 (import lint_fix_plan_core as planner)
 (import lint_policy_core as lint_policy)
-(import rewrite_tx_core as rewrite_tx)
+(import atomic_write)
 
 (define (b-source) : String
   "(define (get [h : (& i64)]) : i64
@@ -123,7 +124,7 @@
 (define (run-fix-with
   [paths : (& lint_svec.Vec)]
   [dry-run : bool]
-  [fault : (-> i64 i64 rewrite_tx.Fault)]) : i64
+  [fault : (-> atomic_write.FaultStep i64 atomic_write.Fault)]) : i64
   (outcome-code
     (lint_driver.selfhost-lint-fix-run
       paths
@@ -134,17 +135,20 @@
       fault)))
 
 (define (run-fix [paths : (& lint_svec.Vec)] [dry-run : bool]) : i64
-  (run-fix-with paths dry-run rewrite_tx.no-faults))
+  (run-fix-with paths dry-run atomic_write.no-faults))
 
-;; `action` once the first file of the batch has been replaced.
-(define (after-first-replaced [action : rewrite_tx.Fault]) : (->
+;; Fail before atomic rename for candidate `target-index`.
+(define (fail-before-rename [target-index : i64]) : (->
+    atomic_write.FaultStep
     i64
-    i64
-    rewrite_tx.Fault)
-  (lambda ([step : i64] [index : i64]) : rewrite_tx.Fault
-    (if (and (= step rewrite_tx.step-replaced) (= index 0))
-      action
-      Continue)))
+    atomic_write.Fault)
+  (lambda ([step : atomic_write.FaultStep] [index : i64]) : atomic_write.Fault
+    (match step
+      [(BeforeRename)
+        (if (= index target-index)
+          (Fail "injected failure")
+          Continue)]
+      [_ Continue])))
 
 ;; A machine-applicable fix of `b` that replaces columns `start` to `end`
 ;; (exclusive) of `line` with `replacement`.
@@ -297,7 +301,7 @@
           (& (lint_driver.selfhost-lint-fix-file-scope (lint_svec.new)))
           (& (lint_driver.selfhost-lint-fix-cwd ""))
           (& invocation)
-          rewrite_tx.no-faults)))))
+          atomic_write.no-faults)))))
 
 (define (main) : i64
   (let
@@ -368,14 +372,14 @@
     [package-dry-ok : bool (unchanged? (& package))]
     [package-written : i64 (run-package false)]
     [atomic : lint_svec.Vec (fixture "atomic")]
-    ;; The write fails after `a` is replaced: both files keep their contents.
-    [rolled-back : i64
-      (run-fix-with (& atomic) false (after-first-replaced Fail))]
+    ;; Fault before `a` is renamed: both files keep their old contents.
+    [failed-first : i64 (run-fix-with (& atomic) false (fail-before-rename 0))]
     [atomic-ok : bool (unchanged? (& atomic))]
     [crash : lint_svec.Vec (fixture "crash")]
-    ;; The fix dies after `a` is replaced; the next fix recovers the old set
-    ;; before reading it, then fixes both files.
-    [crashed : i64 (run-fix-with (& crash) false (after-first-replaced Crash))]
+    ;; Fault before `b` is renamed: `a` has its exact new contents, `b` keeps
+    ;; its exact old contents, and a rerun fixes `b` cleanly.
+    [crashed : i64 (run-fix-with (& crash) false (fail-before-rename 1))]
+    [partial-ok : bool (holds? (& crash) (& (a-fixed)) (& (b-source)))]
     [rerun : i64 (run-fix (& crash) false)]
     (cond
       [(!= written 2) (+ 10 written)]
@@ -395,9 +399,10 @@
       [(not package-dry-ok) 200]
       [(!= package-written 0) (+ 210 package-written)]
       [(not (holds? (& package) (& (a-fixed)) (& (b-fixed)))) 220]
-      [(!= rolled-back 3) (+ 100 rolled-back)]
+      [(!= failed-first 3) (+ 100 failed-first)]
       [(not atomic-ok) 110]
       [(!= crashed 3) (+ 120 crashed)]
+      [(not partial-ok) 125]
       [(!= rerun 2) (+ 130 rerun)]
       [(not (holds? (& crash) (& (a-fixed)) (& (b-fixed)))) 140]
       [else 42])))

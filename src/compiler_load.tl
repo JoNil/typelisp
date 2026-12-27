@@ -3763,6 +3763,34 @@
   (clone-compiler-package-manifest-input
     (& (array-ref (compiler-load-session-data state).manifests index))))
 
+(define (compiler-load-session-has-remote-dep?) : bool
+  (let
+    [ms
+      (&
+        (compiler-load-session-data compiler-load-active-session-state).manifests)]
+    (for [i (iterator.range 1 (array-length ms))]
+      (match (& (array-ref ms i).value)
+        [(Admitted m)
+          (for [j
+            (iterator.range 0 (compiler-pkg-dep-list-count (& m.deps.ordered)))]
+            (let
+              [d (compiler-pkg-dep-list-at (& m.deps.ordered) j)]
+              (when (and (not d.activation.test-only) d.remote) (return true))))]
+        [_ unit]))
+    false))
+
+(define (compiler-load-session-set-graph-manifests!
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [manifests : (__tl_dyn-array CompilerPackageManifestInput)]) : unit
+  (let
+    [s (&mut (compiler-load-session-data compiler-load-active-session-state))]
+    (in-arena
+      s.owner-arena-handle
+      (set!
+        (array-ref s.invocation-paths 0)
+        (cli_option.clone-compiler-invocation-paths paths))
+      (set! s.manifests (compiler-load-clone-manifest-inputs (& manifests))))))
+
 (define (compiler-load-session-state-intern-state-ready?
   [state : (& CompilerLoadSessionState)]) : bool
   (array-ref (compiler-load-session-data state).intern-state-ready 0))
@@ -8489,6 +8517,25 @@
     module-path
     stdlib-roots))
 
+(define (compiler-load-transitive-dep-alias?
+  [st : (& CompilerLoadSessionState)]
+  [want : (& str)]) : bool
+  (let
+    [ms (& (compiler-load-session-data st).manifests)]
+    (for [i (iterator.range 1 (array-length ms))]
+      (match (& (array-ref ms i).value)
+        [(Admitted m)
+          (when
+            (and
+              (not
+                (string.eq (& (array-ref ms i).path) (& (array-ref ms 0).path)))
+              (or
+                (string.eq (& m.name) want)
+                (compiler-pkg-deps-alias-seen? (& m.deps) want)))
+            (return true))]
+        [_ unit]))
+    false))
+
 (define (compiler-load-resolve-package-module-import-with-state
   [state : (&mut CompilerLoadSessionState)]
   [module-name : (& str)]
@@ -8539,13 +8586,31 @@
             stdlib-roots)
           (match (compiler-load-pkg-dep-lookup deps first)
             [(CompilerLoadNoPath)
-              (compiler-load-resolve-package-local-module-path-with-state
-                state
-                (& importer-dir)
-                primary
-                fallback
-                (& module-path)
-                stdlib-roots)]
+              (let
+                [local
+                  (compiler-load-resolve-package-local-module-path-with-state
+                    state
+                    (& importer-dir)
+                    primary
+                    fallback
+                    (& module-path)
+                    stdlib-roots)]
+                (match (& local)
+                  [(Ok cand)
+                    (if (and
+                      (not (compiler-load-module-source-on-disk? state cand))
+                      (compiler-load-transitive-dep-alias? state (& first)))
+                      (Err
+                        (str_cat.str-cat
+                          "compiler-load: transitive dependency `"
+                          (string.copy (& first))
+                          "` is not declared in this package's manifest; add `"
+                          first
+                          "` to `dependencies` in typelisp.pkg to import `"
+                          (string.copy module-name)
+                          "` directly"))
+                      local)]
+                  [_ local]))]
             [(CompilerLoadSomePath dep-path)
               (if (compiler-load-git-dependency-path?
                 (& (string.copy dep-path)))
@@ -18804,7 +18869,7 @@
                     (compiler-load-join-root-path
                       dep-dir
                       (string.copy (& manifest.entry))))))
-              (& manifest.deps)
+              (& (compiler-pkg-deps-normal (& manifest.deps)))
               effective.cfgs
               true
               module-id-fallback
@@ -20837,6 +20902,26 @@
   [input : CompilerPackageManifestInput]) : unit
   (manifest_inputs.push-ref! (&mut inputs.items) input))
 
+(define (compiler-package-manifest-inputs-add-dep!
+  [inputs : (&mut CompilerPackageManifestInputs)]
+  [dep : CompilerPkgDep]) : unit
+  (let
+    [i (- (manifest_inputs.len (& inputs.items)) 1)]
+    [it
+      (clone-compiler-package-manifest-input
+        (& (array-ref inputs.items.slots i)))]
+    (match it.value
+      [(Admitted m)
+        (set!
+          m.deps
+          (compiler-pkg-deps-from-list
+            (compiler-pkg-dep-list-push (& m.deps.ordered) dep)))
+        (manifest_inputs.set-ref!
+          (&mut inputs.items)
+          i
+          (CompilerPackageManifestInput it.path (Admitted m)))]
+      [_ unit])))
+
 (define (compiler-package-manifest-input-array
   [inputs : (& CompilerPackageManifestInputs)]
   [path : (& str)]
@@ -20854,33 +20939,49 @@
           (& (array-ref inputs.items.slots index)))))
     out))
 
-;; Library packages are leaves. Remote dependencies first acquire a confined
-;; checkout through the lock resolver. Local source fallbacks can be admitted
-;; alongside the root before submitting any compiler work.
 (define (compiler-package-acquire-local-manifests
   [path : (& str)]
   [manifest : (& CompilerPkgManifest)]) : (__tl_dyn-array
     CompilerPackageManifestInput)
   (let
-    [directory : String (compiler-load-dirname path)]
-    [inputs : CompilerPackageManifestInputs
-      (compiler-package-manifest-inputs-empty)]
-    (for [index
-      (iterator.range 0 (compiler-pkg-dep-list-count (& manifest.deps.ordered)))]
+    [inputs (compiler-package-manifest-inputs-empty)]
+    [seen (load_path_map.with-capacity 16)]
+    [cur : i64 -1]
+    (load_path_map.insert-ref!
+      (&mut seen)
+      (compiler-load-canonical-path path)
+      1)
+    (while (< cur (manifest_inputs.len (& inputs.items)))
       (let
-        [dep : CompilerPkgDep
-          (compiler-pkg-dep-list-at (& manifest.deps.ordered) index)]
-        (unless
-          dep.remote
+        [cdir
+          (if (< cur 0)
+            (compiler-load-dirname path)
+            (compiler-load-dirname (& (array-ref inputs.items.slots cur).path)))]
+        [deps
+          (if (< cur 0)
+            (clone-compiler-pkg-dep-list (& manifest.deps.ordered))
+            (match (& (array-ref inputs.items.slots cur).value)
+              [(Admitted m) (clone-compiler-pkg-dep-list (& m.deps.ordered))]
+              [_ (compiler-pkg-dep-list-empty)]))]
+        (for [i (iterator.range 0 (compiler-pkg-dep-list-count (& deps)))]
           (let
-            [dep-path : String
-              (compiler-load-normalize-path
-                (compiler-load-join-root-path
-                  (compiler-load-join-root-path (& directory) dep.path)
-                  "typelisp.pkg"))]
-            (compiler-package-manifest-inputs-add!
-              (&mut inputs)
-              (compiler-load-capture-manifest-input (& dep-path) (& dep.alias)))))))
+            [dep (compiler-pkg-dep-list-at (& deps) i)]
+            (unless
+              (or (and (>= cur 0) dep.activation.test-only) dep.remote)
+              (let
+                [dp
+                  (compiler-load-normalize-path
+                    (compiler-load-join-root-path
+                      (compiler-load-join-root-path (& cdir) dep.path)
+                      "typelisp.pkg"))]
+                [cp (compiler-load-canonical-path (& dp))]
+                (unless
+                  (load_path_map.contains-borrowed? (& seen) (& cp))
+                  (load_path_map.insert-ref! (&mut seen) cp 1)
+                  (compiler-package-manifest-inputs-add!
+                    (&mut inputs)
+                    (compiler-load-capture-manifest-input (& dp) (& dep.alias)))))))))
+      (+= cur 1))
     (compiler-package-manifest-input-array (& inputs) path manifest)))
 
 ;: Parse result: the manifest or a legacy string diagnostic.
@@ -20912,13 +21013,6 @@
   (:must-use)
   (Ok CompilerPkgDeps)
   (Err (Box cdiag.CompilerDiagnostic)))
-
-;: First normal package dependency carried by a manifest, when present.
-;: The dedicated result keeps package-edge policy separate from native
-;: `(link ...)` metadata.
-(defenum CompilerPkgMaybeDependency
-  (NoDependency)
-  (Dependency CompilerPkgDep))
 
 ;: Count the dependencies in a parsed list.
 (define (compiler-pkg-dep-list-count [deps : (& deps CompilerPkgDepList)]) : i64
@@ -20988,21 +21082,6 @@
 (define (compiler-pkg-deps-count [deps : (& deps CompilerPkgDeps)]) : i64
   deps.ordered.len)
 
-;: Return the first normal dependency of a library package. Binary package
-;: dependencies and dependency-free libraries intentionally return none.
-(define (compiler-pkg-manifest-first-library-dependency
-  [manifest : (& manifest CompilerPkgManifest)]) : CompilerPkgMaybeDependency
-  (match manifest.kind
-    [(CompilerPkgKindBin) (NoDependency)]
-    [(CompilerPkgKindLib)
-      (let
-        [deps : (& manifest CompilerPkgDepList) (& manifest.deps.ordered)]
-        (for [index (iterator.range 0 (compiler-pkg-dep-list-count deps))]
-          (let
-            [dep : CompilerPkgDep (compiler-pkg-dep-list-at deps index)]
-            (unless dep.activation.test-only (return (Dependency dep)))))
-        (NoDependency))]))
-
 ;: The normal declarations of an acquired package. Its test-only
 ;: declarations belong to its own validation and never reach a consumer.
 (define (compiler-pkg-deps-normal [deps : (& CompilerPkgDeps)]) : CompilerPkgDeps
@@ -21044,21 +21123,6 @@
         "` at "
         (string.copy manifest-path)
         " sets `stdlib-root`; only the root package chooses the stdlib. Remove it, and set `stdlib-root` in the application's manifest or use `--stdlib-root`"))))
-
-;: Explain the dependency-free library invariant and its supported
-;: composition/native-link alternatives.
-(define (compiler-pkg-library-dependency-message
-  [package-name : String]
-  [alias : String])
-  (:cold) : String
-  (str_cat.str-cat
-    "library package `"
-    package-name
-    "` cannot declare normal dependency `"
-    (string.copy alias)
-    "`; declare `"
-    alias
-    "` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries"))
 
 (define (compiler-pkg-deps-alias-seen?
   [deps : (& CompilerPkgDeps)]
@@ -23599,12 +23663,6 @@
     (reader.spanned-sexpr-span form)
     message))
 
-(define (compiler-load-manifest-kind-span [form : reader.SpannedSexpr]) : token.SourceSpan
-  (match (compiler-load-manifest-find-field form "kind")
-    [(Field field) (reader.spanned-sexpr-span field)]
-    ;; An inferred kind applies to the package as a whole.
-    [(NoField) (reader.spanned-sexpr-span form)]))
-
 (define (compiler-load-manifest-rev-error
   [path : String]
   [alias : ci.InternSyntaxId]
@@ -23701,27 +23759,6 @@
         manifest)]
     [_ (Ok manifest)]))
 
-;: Enforce dependency-free library artifacts after kind inference and attach
-;: the diagnostic to the field that selects the library kind.
-(define (compiler-load-manifest-validate-library-dependencies
-  [path : String]
-  [form : reader.SpannedSexpr]
-  [manifest : CompilerPkgManifest]) : ResultCompilerPkgManifestDiagnostic
-  (match (compiler-pkg-manifest-first-library-dependency (& manifest))
-    [(NoDependency)
-      (compiler-load-manifest-validate-rev-fields
-        path
-        (reader.spanned-sexpr-drop form 1)
-        manifest)]
-    [(Dependency dep)
-      (Err
-        (box
-          (compiler-load-manifest-diagnostic-from-span
-            DependencyPolicy
-            path
-            (compiler-load-manifest-kind-span form)
-            (compiler-pkg-library-dependency-message manifest.name dep.alias))))]))
-
 (define (compiler-load-parse-manifest-form
   [path : String]
   [form : reader.SpannedSexpr]
@@ -23731,15 +23768,18 @@
     (if (and infer-kind (compiler-load-manifest-needs-kind-inference? form))
       (match (compiler-load-manifest-infer-kind-from-files (& path))
         [(Ok kind)
-          (compiler-load-manifest-validate-library-dependencies
+          (compiler-load-manifest-validate-rev-fields
             path
-            form
+            (reader.spanned-sexpr-drop form 1)
             (compiler-load-manifest-with-kind manifest kind))]
         [(Err message)
           (Err
             (box
               (compiler-load-manifest-validation-diagnostic path form message)))])
-      (compiler-load-manifest-validate-library-dependencies path form manifest))))
+      (compiler-load-manifest-validate-rev-fields
+        path
+        (reader.spanned-sexpr-drop form 1)
+        manifest))))
 
 (define (compiler-load-parse-manifest-source
   [path : String]

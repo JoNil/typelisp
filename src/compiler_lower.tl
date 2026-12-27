@@ -18112,7 +18112,9 @@
   ;; typecheck owner is retired.
   (if (and
     (= (tc_core.tc-inline-aggregate-layout-size layout) 16)
-    (tc_core.tc-inline-aggregate-layout-register-resident? layout))
+    (tc_core.tc-inline-aggregate-layout-register-resident-in?
+      type-segment-bases
+      layout))
     (set!
       index
       (ir.compiler-ir-representation-index-merge-group
@@ -18120,12 +18122,16 @@
         (ast.ast-nominal-name-id-key name)
         2
         (+
-          (if (lower-register-word-sse-type?
-            (& (lower-register-layout-word-type layout 0)))
+          (if (tc_core.tc-inline-aggregate-layout-word-sse-in?
+            type-segment-bases
+            layout
+            0)
             1
             0)
-          (if (lower-register-word-sse-type?
-            (& (lower-register-layout-word-type layout 1)))
+          (if (tc_core.tc-inline-aggregate-layout-word-sse-in?
+            type-segment-bases
+            layout
+            1)
             2
             0))))
     (set!

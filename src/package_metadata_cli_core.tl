@@ -218,6 +218,7 @@
     [edges : (& all (__tl_dyn-array tree.TreeEdge)) (tree_edges.slots all)]
     [state : build.BuildPackageGraphState
       (build.build-package-graph-initial-state root-path)]
+    (set! state.check-names false)
     (for [pass (iterator.range 0 2)]
       (for [index (iterator.range 0 (tree_edges.len all))]
         (let

@@ -286,6 +286,35 @@ exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
 exit 1
 stderr contains github address must be
 
+# Nested staticlib dependency: fetched `(git ... (subdir ...))` depending on
+# another `(git ... (subdir ...))` writes `<pkg>/<alias>` lock row and builds/runs.
+step nested-git-subdir-staticlib
+sh mkdir -p "{{dir}}/git/org/nested-mid/packages/mid/src"
+sh printf '(package (name "mid_lib") (version "1") (kind staticlib) (dependencies (leaf (git "%s/org/group/mono" (rev "%s") (subdir "packages/sublib")))))\n' "{{origin}}" "{{mono_rev}}" > "{{dir}}/git/org/nested-mid/packages/mid/typelisp.pkg"
+sh printf '(import leaf.src.lib as leaf)\n(define (mid-val) : i64 (+ (leaf.bonus) 10))\n' > "{{dir}}/git/org/nested-mid/packages/mid/src/lib.tl"
+sh git init -q --initial-branch=main "{{dir}}/git/org/nested-mid"
+sh git -C "{{dir}}/git/org/nested-mid" add -A && git -C "{{dir}}/git/org/nested-mid" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m init
+sh CCV_mid_rev=$(git -C "{{dir}}/git/org/nested-mid" rev-parse HEAD)
+
+file nested-app/src/main.tl
+(import mid.src.lib as mid)
+(define (main) : i64 (mid.mid-val))
+end-file
+file -x nested-app/typelisp.pkg
+(package (name "nested_app") (version "1") (kind bin)
+  (dependencies (mid (git "{{origin}}/org/nested-mid" (rev "{{mid_rev}}") (subdir "packages/mid")))))
+end-file
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" build --manifest-path "{{dir}}/nested-app/typelisp.pkg" --opt-level 0
+stderr empty
+in file {{dir}}/nested-app/typelisp.lock
+contains (alias "mid")
+contains (subdir "packages/mid")
+contains (alias "mid_lib/leaf")
+contains (subdir "packages/sublib")
+sh CCV_rc=0; "{{dir}}/nested-app/target/dev/nested_app{{exe}}" || CCV_rc=$?; test "$CCV_rc" = 17
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" build --manifest-path "{{dir}}/nested-app/typelisp.pkg" --frozen --opt-level 0
+stderr empty
+
 # Redirect refusal on general non-GitHub remote.
 step redirect-refusal
 file redir/src/main.tl
@@ -301,4 +330,4 @@ exit 1
 stderr contains refused a redirect
 sh rm -f "{{dir}}/GET"
 
-sh kill "{{server}}" && wait "{{server}}" || true
+sh native_kill "{{server}}"

@@ -593,7 +593,7 @@ entry_fn:
       (string.contains (& kept-obj.bytes) "DEAD_DIRECT_STRING")
       "non-pruned build retains optional literals")))
 
-(define (emit-source-mir-and-legacy-parity!
+(define (check-static-data-object!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [closed-elf? : bool]) : unit
@@ -641,51 +641,10 @@ entry_fn:
             "Assembled MirObjectUnit binary must contain raw user string bytes")
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas owner))))]
-    [(Err _) (io.panic "lower failed in mir parity test")])
-  (match (backend.compiler-backend-lower-source-for-target
-    (string.copy source)
-    target)
-    [(Ok prog spans owner)
-      (let
-        [pools (ast.ast-node-pool-reader-context-current)]
-        [ps (profile_state.compiler-profile-state-new)]
-        [bs-txt
-          (be_state.compiler-backend-state-new
-            (ci.intern-compat-state-capture-active))]
-        (when
-          closed-elf?
-          (be_state.compiler-backend-state-set-closed-link! bs-txt true))
-        (let
-          [txt-out
-            (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-              bs-txt
-              pools
-              prog
-              target
-              (be_state.CompilerBackendMode.Scalar)
-              spans
-              false
-              false
-              ps)
-              [(Ok s) s]
-              [(Err _) (io.panic "legacy text emit failed")])]
-          [txt-obj-bytes
-            (unwrap-object
-              (if (be_state.compiler-backend-target-coff? target)
-                (windows_asm.assemble-windows-x64-object (& txt-out) false)
-                (linux_asm.assemble-linux-x64-object (& txt-out) false)))]
-          (test.assert-true
-            (string.contains (& txt-out) "DIRECT_BYPASS_SENTINEL")
-            "Legacy text emit must remain unchanged")
-          (test.assert-true
-            (string.contains (& txt-obj-bytes.bytes) "DIRECT_BYPASS_SENTINEL")
-            "Assembled legacy binary must contain user string bytes")
-          (lower.compiler-lower-arena-state-release!
-            (lower.compiler-lower-state-arenas owner))))]
-    [(Err _) (io.panic "lower failed in legacy parity test")]))
+    [(Err _) (io.panic "lower failed in static data test")]))
 
 (test
-  mir-object-end-to-end-backend-parity-linux-and-windows
+  mir-object-static-data-end-to-end-linux-and-windows
   (let
     [src
       "(define g_num : i64 123)
@@ -697,15 +656,15 @@ entry_fn:
   (let [f : f32 (cast 1.25 : f32)]
     (+ g_num (+ (cast f : i64) (+ (cast g_flt : i64) (take-str (& \"BORROWED_DESC_STR\")))))))
 "]
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       false)
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       true)
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
       false)))
@@ -4148,7 +4107,8 @@ sib_empty_base:
           (mir_obj.mir-sink-record-fallback!
             sink
             "__tl_spmd_ret_uniform_block"
-            "precheck:sym-runtime"))
+            "precheck:sym-runtime"
+            "%2 = add %0, %1 : i64"))
         (let
           [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
           (set! ou.cold-text (not coff?))
@@ -4167,6 +4127,11 @@ sib_empty_base:
               (& (array-ref ou.fn-fallbacks.slots 0).reason)
               "precheck:sym-runtime")
             "fallback reason preserved")
+          (test.assert-true
+            (string.eq
+              (& (array-ref ou.fn-fallbacks.slots 0).instr)
+              "%2 = add %0, %1 : i64")
+            "refused instruction preserved")
           (test.assert-i64-eq
             (mir_obj.mir-fn-frame-bytes
               (& ou)
@@ -4228,7 +4193,7 @@ sib_empty_base:
                   (array-ref metrics.fn-code-bytes 4)))
               "total-code-bytes equals sum of per-function code bytes")))))))
 
-(define (check-wave-tiled-fallback-target!
+(define (check-wave-tiled-refusal!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]) : unit
   (match (backend.compiler-backend-lower-source-for-target
@@ -4243,78 +4208,32 @@ sib_empty_base:
             (ci.intern-compat-state-capture-active))]
         (be_state.compiler-backend-state-set-opt-level! bs 2)
         (be_state.compiler-backend-state-set-scalar-registers-enabled! bs true)
-        (let
-          [ou
-            (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-              bs
-              pools
-              prog
-              target
-              (be_state.CompilerBackendMode.Scalar)
-              spans
-              false
-              false
-              ps)
-              [(Ok u) u]
-              [(Err _) (io.panic "wave-tiled O2 MIR fallback test failed")])]
-          [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
-          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
-          [w0-idx : i64 -1]
-          [w1-idx : i64 -1]
-          (test.assert-true
-            (>= ou.fn-units.len 33)
-            "wave-tiled O2 MIR emitted >=33 non-fallback functions across B=32 boundary")
-          (test.assert-i64-eq
-            ou.fn-fallbacks.len
-            2
-            "wave-tiled O2 MIR recorded both sym-runtime fallbacks across waves")
-          (for [i (iterator.range 0 ou.fn-fallbacks.len)]
-            (let
-              [fb (& (array-ref ou.fn-fallbacks.slots i))]
-              (when
-                (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_wave0")
-                (set! w0-idx i))
-              (when
-                (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_wave1")
-                (set! w1-idx i))))
-          (test.assert-true
-            (>= w0-idx 0)
-            "wave 0 fallback entry found for __tl_spmd_ret_uniform_wave0")
-          (test.assert-true
-            (>= w1-idx 0)
-            "wave 1 fallback entry found for __tl_spmd_ret_uniform_wave1")
-          (test.assert-true
-            (string.eq
-              (& (array-ref ou.fn-fallbacks.slots w0-idx).reason)
-              "precheck:sym-runtime")
-            "wave 0 fallback recorded precheck:sym-runtime")
-          (test.assert-true
-            (string.eq
-              (& (array-ref ou.fn-fallbacks.slots w1-idx).reason)
-              "precheck:sym-runtime")
-            "wave 1 fallback recorded precheck:sym-runtime")
-          (test.assert-true
-            (string.contains (& ou.legacy-asm) "__tl_spmd_ret_uniform_wave0")
-            "__tl_spmd_ret_uniform_wave0 emitted in legacy-asm")
-          (test.assert-true
-            (string.contains (& ou.legacy-asm) "__tl_spmd_ret_uniform_wave1")
-            "__tl_spmd_ret_uniform_wave1 emitted in legacy-asm")
-          (test.assert-true
-            metrics.valid
-            "wave-tiled O2 MIR code-bytes inspection succeeds")
-          (test.assert-true
-            (> (string.string-length (& obj.bytes)) 0)
-            "wave-tiled O2 MIR object with fallbacks assembled cleanly")
-          (lower.compiler-lower-arena-state-release!
-            (lower.compiler-lower-state-arenas owner))))]
+        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          bs
+          pools
+          prog
+          target
+          (be_state.CompilerBackendMode.Scalar)
+          spans
+          false
+          false
+          ps)
+          [(Ok _) (io.panic "wave-tiled O2 MIR took a refused function")]
+          [(Err d)
+            (test.assert-true
+              (string.contains
+                (& (deref d).message)
+                "__tl_spmd_ret_uniform_wave1` (precheck:sym-runtime)")
+              "a refusal in the second wave ends the emission")])
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas owner)))]
     [(Err _) (io.panic "lower failed in wave-tiled fallback test")]))
 
 (test
-  mir-wave-tiled-fallback-reasons-linux-win64
+  mir-wave-tiled-refusal-linux-win64
   ;; Exercise wave-tiled O2 MIR (>32 IPRA-independent functions crossing B=32)
-  ;; when functions inside both wave 0 and wave 1 fail precheck (`sym-runtime`):
-  ;; each fallback must be recorded with its exact reason while surrounding
-  ;; wave-planned functions emit via MIR.
+  ;; when one inside wave 1 fails precheck (`sym-runtime`): the error names it,
+  ;; after a full wave of planned functions.
   (let
     [source : String
       (with-scratch
@@ -4325,7 +4244,6 @@ sib_empty_base:
               [s : String (string.int->string i)]
               [fname : String
                 (cond
-                  [(= i 5) "__tl_spmd_ret_uniform_wave0"]
                   [(= i 33) "__tl_spmd_ret_uniform_wave1"]
                   [else (str_cat.str-cat "wave_leaf_" (& s))])]
               (set!
@@ -4344,7 +4262,7 @@ sib_empty_base:
               "(define (wave_fb_caller [a : i64]) : i64\n  (let\n    [acc : i64 a]"))
           (for [i (iterator.range 0 34)]
             (when
-              (and (!= i 5) (!= i 33))
+              (!= i 33)
               (let
                 [s : String (string.int->string i)]
                 [fname : String (str_cat.str-cat "wave_leaf_" (& s))]
@@ -4370,7 +4288,7 @@ sib_empty_base:
             ;; unsafe: standalone lowering and emission use persistent interner/AST
             ;; arenas and clear transient globals before returning; per-target IR
             ;; and MIR allocations are released before `iter-arena` is destroyed.
-            (check-wave-tiled-fallback-target! (& source) target)))
+            (check-wave-tiled-refusal! (& source) target)))
         (arena.destroy-safe! iter-arena)))))
 
 (test

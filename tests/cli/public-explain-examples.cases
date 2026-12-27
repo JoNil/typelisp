@@ -74,6 +74,17 @@ stderr empty
 sh tr -d '\r' < "{{dir}}/raw-human" > "{{dir}}/human"
 same "{{dir}}/entry" "{{dir}}/human"
 
+# No program is known to reach E0726 (a function the compiler cannot lower), so
+# there is no example to replay: its entry asks for a bug report instead.
+case explain-compiler-bug
+each E0726
+cwd .
+run explain {{each}}
+exit 0
+stderr empty
+stdout contains This is a bug in
+stdout contains Please report it: include the program
+
 case explain-corpus-inventory
 cwd .
 run explain --list > "{{dir}}/registry"

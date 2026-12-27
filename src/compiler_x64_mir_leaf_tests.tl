@@ -2,7 +2,6 @@
 ;; end-to-end native execution parity tests for live typed x86-64 MIR leaf
 ;; functions (`compiler_x64_mir_leaf.tl`).
 (import compiler_abi as abi)
-(import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
 (import compiler_backend_program_data as data)
@@ -10,6 +9,7 @@
 (import compiler_backend_scalar as scalar)
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
+(import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
 (import compiler_ir_text as irt)
 (import compiler_ir_types as ir)
@@ -712,10 +712,9 @@
   mir-leaf-linux-elf64-and-windows-coff64-object-and-execution-parity
   (let
     [src (leaf-parity-program-source)]
-    ;; 1. Linux ELF64 MIR build vs legacy text-asm build + native execution parity.
+    ;; 1. Linux ELF64 build and native execution.
     (let
       [mir-elf-bytes : String ""]
-      [txt-elf-bytes : String ""]
       (match (backend.compiler-backend-lower-source-for-target
         (string.copy (& src))
         (be_state.CompilerBackendTarget.Linux))
@@ -795,58 +794,16 @@
                   (lower.compiler-lower-arena-state-release!
                     (lower.compiler-lower-state-arenas owner))))])]
         [(Err diag) (io.panic (deref diag).message)])
-      (match (backend.compiler-backend-lower-source-for-target
-        (string.copy (& src))
-        (be_state.CompilerBackendTarget.Linux))
-        [(Ok prog spans owner)
-          (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
-            [(Program opt-prog opt-spans)
-              (let
-                [pools (ast.ast-node-pool-reader-context-current)]
-                [ps (profile_state.compiler-profile-state-new)]
-                [bs-txt
-                  (be_state.compiler-backend-state-new
-                    (ci.intern-compat-state-capture-active))]
-                (be_state.compiler-backend-state-set-opt-level! bs-txt 2)
-                (be_state.compiler-backend-state-set-closed-link! bs-txt true)
-                (let
-                  [txt-out
-                    (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                      bs-txt
-                      pools
-                      opt-prog
-                      (be_state.CompilerBackendTarget.Linux)
-                      (be_state.CompilerBackendMode.Scalar)
-                      opt-spans
-                      true
-                      false
-                      ps)
-                      [(Ok s) s]
-                      [(Err _) (io.panic "linux legacy text emit failed")])]
-                  [assembled
-                    (unwrap-object
-                      (linux_asm.assemble-linux-x64-object (& txt-out) false))]
-                  (set! txt-elf-bytes assembled.bytes)
-                  (lower.compiler-lower-arena-state-release!
-                    (lower.compiler-lower-state-arenas owner))))])]
-        [(Err _) (io.panic "linux legacy lower failed")])
       ;; Link both ELF64 objects to native executables and assert identical exit codes.
       (let
         [_mk (fs.mkdir-status "target")]
         [_mk2 (fs.mkdir-status "target/exp")]
         [_mk3 (fs.mkdir-status "target/exp/c260-live-mir-leaf")]
         [mir-obj-path "target/exp/c260-live-mir-leaf/leaf_parity_mir.o"]
-        [txt-obj-path "target/exp/c260-live-mir-leaf/leaf_parity_txt.o"]
         [mir-bin "target/exp/c260-live-mir-leaf/leaf_parity_mir.bin"]
-        [txt-bin "target/exp/c260-live-mir-leaf/leaf_parity_txt.bin"]
         (match (io.try-write-file
           mir-obj-path
           (buf.str-as-bytes (& mir-elf-bytes)))
-          [(OkIoUnit) unit]
-          [(ErrIoUnit e) (io.panic (io.error-message e))])
-        (match (io.try-write-file
-          txt-obj-path
-          (buf.str-as-bytes (& txt-elf-bytes)))
           [(OkIoUnit) unit]
           [(ErrIoUnit e) (io.panic (io.error-message e))])
         (match (elf_link.link
@@ -857,28 +814,14 @@
           true)
           [(Linked) unit]
           [(Failed f) (io.panic f.message)])
-        (match (elf_link.link
-          txt-obj-path
-          ""
-          txt-bin
-          (elf_link.compiler-link-origins)
-          true)
-          [(Linked) unit]
-          [(Failed f) (io.panic f.message)])
         (when
           (cfg linux true false)
           (let
             [mir-rc (run-and-exit-code mir-bin)]
-            [txt-rc (run-and-exit-code txt-bin)]
-            (test.assert-i64-eq
-              mir-rc
-              txt-rc
-              "MIR native binary exit code must match legacy text-asm binary exit code")))
+            (test.assert-i64-eq mir-rc 77 "exit code at -O2")))
         (let
           [_rm1 (fs.remove-file-status mir-bin)]
-          [_rm2 (fs.remove-file-status txt-bin)]
           [_rm3 (fs.remove-file-status mir-obj-path)]
-          [_rm4 (fs.remove-file-status txt-obj-path)]
           unit)))
     ;; 2. Windows COFF64 MIR build (both default .text and COMDAT function-sections).
     (for [fn-sec (iterator.range 0 2)]
@@ -980,11 +923,10 @@
       (test.assert-true
         (> (string.string-length (& assembled.bytes)) 64)
         "1-block self-loop ELF64 object must assemble without OOB")))
-  ;; 2. End-to-end `-O1` MIR vs legacy parity + crypto MIR routing + narrow Cast->bool.
+  ;; 2. End-to-end `-O1` execution + crypto MIR routing + narrow Cast->bool.
   (let
     [src (leaf-parity-program-source)]
     [mir-elf-bytes : String ""]
-    [txt-elf-bytes : String ""]
     (match (backend.compiler-backend-lower-source-for-target
       (string.copy (& src))
       (be_state.CompilerBackendTarget.Linux))
@@ -1042,57 +984,15 @@
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))))])]
       [(Err diag) (io.panic (deref diag).message)])
-    (match (backend.compiler-backend-lower-source-for-target
-      (string.copy (& src))
-      (be_state.CompilerBackendTarget.Linux))
-      [(Ok prog spans owner)
-        (match (opt.optimize-program-with-spans-and-level (& prog) spans 1)
-          [(Program opt-prog opt-spans)
-            (let
-              [pools (ast.ast-node-pool-reader-context-current)]
-              [ps (profile_state.compiler-profile-state-new)]
-              [bs-txt
-                (be_state.compiler-backend-state-new
-                  (ci.intern-compat-state-capture-active))]
-              (be_state.compiler-backend-state-set-opt-level! bs-txt 1)
-              (be_state.compiler-backend-state-set-closed-link! bs-txt true)
-              (let
-                [txt-out
-                  (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                    bs-txt
-                    pools
-                    opt-prog
-                    (be_state.CompilerBackendTarget.Linux)
-                    (be_state.CompilerBackendMode.Scalar)
-                    opt-spans
-                    true
-                    false
-                    ps)
-                    [(Ok s) s]
-                    [(Err _) (io.panic "linux -O1 legacy text emit failed")])]
-                [assembled
-                  (unwrap-object
-                    (linux_asm.assemble-linux-x64-object (& txt-out) false))]
-                (set! txt-elf-bytes assembled.bytes)
-                (lower.compiler-lower-arena-state-release!
-                  (lower.compiler-lower-state-arenas owner))))])]
-      [(Err _) (io.panic "linux -O1 legacy lower failed")])
     (let
       [_mk (fs.mkdir-status "target")]
       [_mk2 (fs.mkdir-status "target/exp")]
       [_mk3 (fs.mkdir-status "target/exp/c260-live-mir-leaf")]
       [mir-obj-path "target/exp/c260-live-mir-leaf/leaf_o1_mir.o"]
-      [txt-obj-path "target/exp/c260-live-mir-leaf/leaf_o1_txt.o"]
       [mir-bin "target/exp/c260-live-mir-leaf/leaf_o1_mir.bin"]
-      [txt-bin "target/exp/c260-live-mir-leaf/leaf_o1_txt.bin"]
       (match (io.try-write-file
         mir-obj-path
         (buf.str-as-bytes (& mir-elf-bytes)))
-        [(OkIoUnit) unit]
-        [(ErrIoUnit e) (io.panic (io.error-message e))])
-      (match (io.try-write-file
-        txt-obj-path
-        (buf.str-as-bytes (& txt-elf-bytes)))
         [(OkIoUnit) unit]
         [(ErrIoUnit e) (io.panic (io.error-message e))])
       (match (elf_link.link
@@ -1103,28 +1003,14 @@
         true)
         [(Linked) unit]
         [(Failed f) (io.panic f.message)])
-      (match (elf_link.link
-        txt-obj-path
-        ""
-        txt-bin
-        (elf_link.compiler-link-origins)
-        true)
-        [(Linked) unit]
-        [(Failed f) (io.panic f.message)])
       (when
         (cfg linux true false)
         (let
           [mir-rc (run-and-exit-code mir-bin)]
-          [txt-rc (run-and-exit-code txt-bin)]
-          (test.assert-i64-eq
-            mir-rc
-            txt-rc
-            "-O1 MIR native binary exit code must match -O1 legacy binary exit code")))
+          (test.assert-i64-eq mir-rc 77 "exit code at -O1")))
       (let
         [_rm1 (fs.remove-file-status mir-bin)]
-        [_rm2 (fs.remove-file-status txt-bin)]
         [_rm3 (fs.remove-file-status mir-obj-path)]
-        [_rm4 (fs.remove-file-status txt-obj-path)]
         unit))))
 
 (test
@@ -1551,11 +1437,10 @@
       (shr (fx.mir-clobbers (& b) 0 b.instrs.len) 16)
       16
       "xorps %xmm4 must report xmm4 clobber bit"))
-  ;; End-to-end compile (Linux ELF64 + Windows COFF64) and execution parity vs legacy -O2.
+  ;; End-to-end compile (Linux ELF64 + Windows COFF64) and execution.
   (let
     [src (leaf-folding-program-source)]
     [mir-elf-bytes : String ""]
-    [txt-elf-bytes : String ""]
     (match (backend.compiler-backend-lower-source-for-target
       (string.copy (& src))
       (be_state.CompilerBackendTarget.Linux))
@@ -1625,41 +1510,6 @@
       [(Err diag) (io.panic (deref diag).message)])
     (match (backend.compiler-backend-lower-source-for-target
       (string.copy (& src))
-      (be_state.CompilerBackendTarget.Linux))
-      [(Ok prog spans owner)
-        (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
-          [(Program opt-prog opt-spans)
-            (let
-              [pools (ast.ast-node-pool-reader-context-current)]
-              [ps (profile_state.compiler-profile-state-new)]
-              [bs-txt
-                (be_state.compiler-backend-state-new
-                  (ci.intern-compat-state-capture-active))]
-              (be_state.compiler-backend-state-set-opt-level! bs-txt 2)
-              (be_state.compiler-backend-state-set-closed-link! bs-txt true)
-              (let
-                [txt-out
-                  (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                    bs-txt
-                    pools
-                    opt-prog
-                    (be_state.CompilerBackendTarget.Linux)
-                    (be_state.CompilerBackendMode.Scalar)
-                    opt-spans
-                    true
-                    false
-                    ps)
-                    [(Ok b) b]
-                    [(Err _) (io.panic "linux legacy folding emit failed")])]
-                [obj-txt
-                  (unwrap-object
-                    (linux_asm.assemble-linux-x64-object (& txt-out) false))]
-                (set! txt-elf-bytes obj-txt.bytes)
-                (lower.compiler-lower-arena-state-release!
-                  (lower.compiler-lower-state-arenas owner))))])]
-      [(Err diag) (io.panic (deref diag).message)])
-    (match (backend.compiler-backend-lower-source-for-target
-      (string.copy (& src))
       (be_state.CompilerBackendTarget.Windows))
       [(Ok prog spans owner)
         (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
@@ -1699,17 +1549,10 @@
       [_mk2 (fs.mkdir-status "target/exp")]
       [_mk3 (fs.mkdir-status "target/exp/c260-live-mir-leaf")]
       [mir-obj-path "target/exp/c260-live-mir-leaf/leaf_fold_mir.o"]
-      [txt-obj-path "target/exp/c260-live-mir-leaf/leaf_fold_txt.o"]
       [mir-bin "target/exp/c260-live-mir-leaf/leaf_fold_mir.bin"]
-      [txt-bin "target/exp/c260-live-mir-leaf/leaf_fold_txt.bin"]
       (match (io.try-write-file
         mir-obj-path
         (buf.str-as-bytes (& mir-elf-bytes)))
-        [(OkIoUnit) unit]
-        [(ErrIoUnit e) (io.panic (io.error-message e))])
-      (match (io.try-write-file
-        txt-obj-path
-        (buf.str-as-bytes (& txt-elf-bytes)))
         [(OkIoUnit) unit]
         [(ErrIoUnit e) (io.panic (io.error-message e))])
       (match (elf_link.link
@@ -1720,28 +1563,14 @@
         true)
         [(Linked) unit]
         [(Failed f) (io.panic f.message)])
-      (match (elf_link.link
-        txt-obj-path
-        ""
-        txt-bin
-        (elf_link.compiler-link-origins)
-        true)
-        [(Linked) unit]
-        [(Failed f) (io.panic f.message)])
       (when
         (cfg linux true false)
         (let
           [mir-rc (run-and-exit-code mir-bin)]
-          [txt-rc (run-and-exit-code txt-bin)]
-          (test.assert-i64-eq
-            mir-rc
-            txt-rc
-            "folded MIR binary exit code must match legacy -O2")))
+          (test.assert-i64-eq mir-rc 37 "exit code at -O2")))
       (let
         [_rm1 (fs.remove-file-status mir-bin)]
-        [_rm2 (fs.remove-file-status txt-bin)]
         [_rm3 (fs.remove-file-status mir-obj-path)]
-        [_rm4 (fs.remove-file-status txt-obj-path)]
         unit))))
 
 (test
@@ -1796,7 +1625,6 @@
     (for [opt-lvl (iterator.range 1 3)]
       (let
         [mir-elf-bytes : String ""]
-        [txt-elf-bytes : String ""]
         (match (backend.compiler-backend-lower-source-for-target
           (string.copy (& src))
           (be_state.CompilerBackendTarget.Linux))
@@ -1843,45 +1671,6 @@
                         9
                         "-O2 routes the framed, indirect-call functions and main through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
-                    (lower.compiler-lower-arena-state-release!
-                      (lower.compiler-lower-state-arenas owner))))])]
-          [(Err diag) (io.panic (deref diag).message)])
-        (match (backend.compiler-backend-lower-source-for-target
-          (string.copy (& src))
-          (be_state.CompilerBackendTarget.Linux))
-          [(Ok prog spans owner)
-            (match (opt.optimize-program-with-spans-and-level
-              (& prog)
-              spans
-              opt-lvl)
-              [(Program opt-prog opt-spans)
-                (let
-                  [pools (ast.ast-node-pool-reader-context-current)]
-                  [ps (profile_state.compiler-profile-state-new)]
-                  [bs-txt
-                    (be_state.compiler-backend-state-new
-                      (ci.intern-compat-state-capture-active))]
-                  (be_state.compiler-backend-state-set-opt-level!
-                    bs-txt
-                    opt-lvl)
-                  (let
-                    [txt-out
-                      (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                        bs-txt
-                        pools
-                        opt-prog
-                        (be_state.CompilerBackendTarget.Linux)
-                        (be_state.CompilerBackendMode.Scalar)
-                        opt-spans
-                        true
-                        false
-                        ps)
-                        [(Ok b) b]
-                        [(Err _) (io.panic "linux legacy framed emit failed")])]
-                    [obj-txt
-                      (unwrap-object
-                        (linux_asm.assemble-linux-x64-object (& txt-out) false))]
-                    (set! txt-elf-bytes obj-txt.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
           [(Err diag) (io.panic (deref diag).message)])
@@ -1943,17 +1732,10 @@
             [_mk2 (fs.mkdir-status "target/exp")]
             [_mk3 (fs.mkdir-status "target/exp/c288")]
             [mir-o "target/exp/c288/framed_mir.o"]
-            [txt-o "target/exp/c288/framed_txt.o"]
             [mir-bin "target/exp/c288/framed_mir.bin"]
-            [txt-bin "target/exp/c288/framed_txt.bin"]
             (match (io.try-write-file
               mir-o
               (buf.str-as-bytes (& mir-elf-bytes)))
-              [(OkIoUnit) unit]
-              [(ErrIoUnit e) (io.panic (io.error-message e))])
-            (match (io.try-write-file
-              txt-o
-              (buf.str-as-bytes (& txt-elf-bytes)))
               [(OkIoUnit) unit]
               [(ErrIoUnit e) (io.panic (io.error-message e))])
             (match (elf_link.link
@@ -1964,26 +1746,12 @@
               true)
               [(Linked) unit]
               [(Failed f) (io.panic f.message)])
-            (match (elf_link.link
-              txt-o
-              ""
-              txt-bin
-              (elf_link.compiler-link-origins)
-              true)
-              [(Linked) unit]
-              [(Failed f) (io.panic f.message)])
             (let
               [mir-rc (run-and-exit-code mir-bin)]
-              [txt-rc (run-and-exit-code txt-bin)]
-              (test.assert-i64-eq
-                mir-rc
-                txt-rc
-                "framed/calling MIR binary exit code must match legacy"))
+              (test.assert-i64-eq mir-rc 51 "exit code"))
             (let
               [_r1 (fs.remove-file-status mir-bin)]
-              [_r2 (fs.remove-file-status txt-bin)]
               [_r3 (fs.remove-file-status mir-o)]
-              [_r4 (fs.remove-file-status txt-o)]
               unit)))))))
 
 (defstruct MirFnShape
@@ -2315,13 +2083,8 @@
              127)))
 "))
 
-;; Build SRC at LVL through MIR (mir? true) or legacy text, link it, run it on
-;; Linux, and return the exit code with stderr appended after a `|`.
-(define (checked-ops-build-run
-  [src : (& str)]
-  [lvl : i64]
-  [mir? : bool]
-  [min-fns : i64]) : String
+;; Build SRC at LVL, link it, run it on Linux, and return the exit code with stderr appended after a `|`.
+(define (checked-ops-build-run [src : (& str)] [lvl : i64] [min-fns : i64]) : String
   (let
     [bytes : String ""]
     [fns : i64 0]
@@ -2339,49 +2102,29 @@
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! st lvl)
               (be_state.compiler-backend-state-set-closed-link! st true)
-              (if mir?
-                (let
-                  [u
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-                      st
-                      pools
-                      opt-prog
-                      (be_state.CompilerBackendTarget.Linux)
-                      (be_state.CompilerBackendMode.Scalar)
-                      opt-spans
-                      true
-                      false
-                      ps)
-                      [(Ok u) u]
-                      [(Err _) (io.panic "checked-ops mir emit failed")])]
-                  (set! fns (mir_obj.mir-object-unit-function-count (& u)))
-                  (set!
-                    bytes
-                    (unwrap-object
-                      (mir_obj.mir-object-unit-assemble (& u) false)).bytes))
-                (let
-                  [txt
-                    (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                      st
-                      pools
-                      opt-prog
-                      (be_state.CompilerBackendTarget.Linux)
-                      (be_state.CompilerBackendMode.Scalar)
-                      opt-spans
-                      true
-                      false
-                      ps)
-                      [(Ok s) s]
-                      [(Err _) (io.panic "checked-ops text emit failed")])]
-                  (set!
-                    bytes
-                    (unwrap-object
-                      (linux_asm.assemble-linux-x64-object (& txt) false)).bytes)))
+              (let
+                [u
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    st
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok u) u]
+                    [(Err _) (io.panic "checked-ops mir emit failed")])]
+                (set! fns (mir_obj.mir-object-unit-function-count (& u)))
+                (set!
+                  bytes
+                  (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes))
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner)))])]
       [(Err diag) (io.panic (deref diag).message)])
     (when
-      (and mir? (= lvl 1))
+      (= lvl 1)
       (test.assert-true
         (>= fns min-fns)
         "checked-op functions must route through -O1 MIR"))
@@ -2427,16 +2170,16 @@
       [src (checked-ops-program-source (= oob 1))]
       (for [opt-lvl (iterator.range 1 3)]
         (let
-          [mir-out (checked-ops-build-run (& src) opt-lvl true 4)]
-          [txt-out (checked-ops-build-run (& src) opt-lvl false 0)]
-          (test.assert-true
-            (string.eq (& mir-out) (& txt-out))
-            "MIR checked ops must match legacy exit code and abort diagnostics")
+          [mir-out (checked-ops-build-run (& src) opt-lvl 4)]
           (when
-            (and (= oob 1) (cfg linux true false))
+            (cfg linux true false)
             (test.assert-true
-              (string.eq (& mir-out) "148|")
-              "MIR out-of-bounds abort must pass (index 16, length 16)")))))
+              (string.eq
+                (& mir-out)
+                (if (= oob 1)
+                  "148|"
+                  "26|"))
+              "exit code; index 16 of 16 aborts")))))
     ;; Win64 COFF64 (plain and COMDAT function sections) must assemble.
     (for [fn-sec (iterator.range 0 2)]
       (match (backend.compiler-backend-lower-source-for-target
@@ -2567,11 +2310,10 @@
   mir-local-labels-stay-unique-after-block-compaction
   (let
     [src (local-label-program-source)]
-    [mir-out (checked-ops-build-run (& src) 1 true 4)]
-    [txt-out (checked-ops-build-run (& src) 1 false 0)]
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "-O1 MIR with many guarded divides must assemble and match legacy")))
+    [mir-out (checked-ops-build-run (& src) 1 4)]
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) "111|") "program exit code"))))
 
 (test
   mir-deferred-add-requires-a-64-bit-add
@@ -2748,7 +2490,7 @@
       (test.assert-i64-eq (cast l2.dst : i64) r15 "into %r15"))))
 
 ;; Unsigned constant divisors with bit 63 set take the hardware divide at -O1
-;; (no multiply-high magic exists for them), matching legacy results.
+;; (no multiply-high magic exists for them), with exact results.
 (test
   mir-unsigned-high-bit-constant-divmod-parity
   (let
@@ -2778,11 +2520,7 @@
         (+ (if (= (hb u 4) u) 1 0) (if (= (hb u 5) (cast 0 : u64)) 1 0))
         (+ (if (= (hb u 1) (cast 1 : u64)) 1 0) 37)))))
 "]
-    [mir-out (checked-ops-build-run (& src) 1 true 1)]
-    [txt-out (checked-ops-build-run (& src) 1 false 0)]
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "-O1 MIR high-bit unsigned divmod must match legacy")
+    [mir-out (checked-ops-build-run (& src) 1 1)]
     (when
       (cfg linux true false)
       (test.assert-true
@@ -3197,14 +2935,12 @@
           (* r 3)
           "constant remainder succeeds with a single scratch even when dividend is in %rax")))))
 
-;; Lower + optimize `src`, then emit it through the MIR object unit (`mir?`) or
-;; the legacy asm pipeline. Returns the object bytes; `fn-cnt` gets the number
-;; of MIR-emitted functions.
+;; Lower + optimize `src`, then emit it through the MIR object unit. Returns the
+;; object bytes; `fn-cnt` gets the number of functions.
 (define (mir-group-emit-object
   [src : (& str)]
   [target : be_state.CompilerBackendTarget]
   [opt-lvl : i64]
-  [mir? : bool]
   [fn-cnt : (&mut i64)]) : String
   (match (backend.compiler-backend-lower-source-for-target
     (string.copy src)
@@ -3224,42 +2960,24 @@
               (= opt-lvl 3))
             (let
               [bytes : String
-                (if mir?
-                  (let
-                    [u
-                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-                        bst
-                        pools
-                        opt-prog
-                        target
-                        (be_state.CompilerBackendMode.Scalar)
-                        opt-spans
-                        true
-                        false
-                        ps)
-                        [(Ok u) u]
-                        [(Err _) (io.panic "mir group emit failed")])]
-                    (set!
-                      (deref fn-cnt)
-                      (mir_obj.mir-object-unit-function-count (& u)))
-                    (unwrap-object
-                      (mir_obj.mir-object-unit-assemble (& u) false)).bytes)
-                  (let
-                    [txt
-                      (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                        bst
-                        pools
-                        opt-prog
-                        target
-                        (be_state.CompilerBackendMode.Scalar)
-                        opt-spans
-                        true
-                        false
-                        ps)
-                        [(Ok b) b]
-                        [(Err _) (io.panic "legacy group emit failed")])]
-                    (unwrap-object
-                      (linux_asm.assemble-linux-x64-object (& txt) false)).bytes))]
+                (let
+                  [u
+                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      bst
+                      pools
+                      opt-prog
+                      target
+                      (be_state.CompilerBackendMode.Scalar)
+                      opt-spans
+                      true
+                      false
+                      ps)
+                      [(Ok u) u]
+                      [(Err _) (io.panic "mir group emit failed")])]
+                  (set!
+                    (deref fn-cnt)
+                    (mir_obj.mir-object-unit-function-count (& u)))
+                  (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes)]
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner))
               bytes))])]
@@ -3326,14 +3044,12 @@
             (& src)
             (be_state.CompilerBackendTarget.Linux)
             opt-lvl
-            true
             (&mut cnt))]
         [_win : String
           (mir-group-emit-object
             (& src)
             (be_state.CompilerBackendTarget.Windows)
             opt-lvl
-            true
             (&mut wcnt))]
         (test.assert-true
           (or (> opt-lvl 1) (>= cnt 7))
@@ -3347,23 +3063,13 @@
             [_mk (fs.mkdir-status "target")]
             [_mk2 (fs.mkdir-status "target/exp")]
             [_mk3 (fs.mkdir-status "target/exp/c288")]
-            [txt-obj : String
-              (mir-group-emit-object
-                (& src)
-                (be_state.CompilerBackendTarget.Linux)
-                opt-lvl
-                false
-                (&mut wcnt))]
             (test.assert-i64-eq
               (mir-group-link-run
                 (& mir-obj)
                 "target/exp/c288/group_mir.o"
                 "target/exp/c288/group_mir.bin")
-              (mir-group-link-run
-                (& txt-obj)
-                "target/exp/c288/group_txt.o"
-                "target/exp/c288/group_txt.bin")
-              "two-word group MIR binary exit code must match legacy")))))))
+              204
+              "program exit code")))))))
 
 ;; A constant Pack whose group is address-taken must keep its slot: the
 ;; storage is read through the pointer, so it never rematerializes.
@@ -3470,14 +3176,12 @@
           (& src)
           (be_state.CompilerBackendTarget.Linux)
           opt-lvl
-          true
           (&mut cnt))]
       [_win : String
         (mir-group-emit-object
           (& src)
           (be_state.CompilerBackendTarget.Windows)
           opt-lvl
-          true
           (&mut wcnt))]
       (test.assert-true
         (or (> opt-lvl 1) (>= cnt 4))
@@ -3488,23 +3192,13 @@
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
           [_mk3 (fs.mkdir-status "target/exp/c288")]
-          [txt-obj : String
-            (mir-group-emit-object
-              (& src)
-              (be_state.CompilerBackendTarget.Linux)
-              opt-lvl
-              false
-              (&mut wcnt))]
           (test.assert-i64-eq
             (mir-group-link-run
               (& mir-obj)
               "target/exp/c288/review_mir.o"
               "target/exp/c288/review_mir.bin")
-            (mir-group-link-run
-              (& txt-obj)
-              "target/exp/c288/review_txt.o"
-              "target/exp/c288/review_txt.bin")
-            "review-case MIR binary exit code must match legacy"))))))
+            183
+            "program exit code"))))))
 
 ;; Group words past the Internal argument registers: SysV moves a straddling
 ;; Pair wholly onto the stack and backfills r9 with the next scalar, Win64
@@ -3551,14 +3245,12 @@
           (& src)
           (be_state.CompilerBackendTarget.Linux)
           opt-lvl
-          true
           (&mut cnt))]
       [_win : String
         (mir-group-emit-object
           (& src)
           (be_state.CompilerBackendTarget.Windows)
           opt-lvl
-          true
           (&mut wcnt))]
       (test.assert-true
         (or (> opt-lvl 1) (>= cnt 5))
@@ -3572,23 +3264,13 @@
           [_mk (fs.mkdir-status "target")]
           [_mk2 (fs.mkdir-status "target/exp")]
           [_mk3 (fs.mkdir-status "target/exp/c293")]
-          [txt-obj : String
-            (mir-group-emit-object
-              (& src)
-              (be_state.CompilerBackendTarget.Linux)
-              opt-lvl
-              false
-              (&mut wcnt))]
           (test.assert-i64-eq
             (mir-group-link-run
               (& mir-obj)
               "target/exp/c293/stack_mir.o"
               "target/exp/c293/stack_mir.bin")
-            (mir-group-link-run
-              (& txt-obj)
-              "target/exp/c293/stack_txt.o"
-              "target/exp/c293/stack_txt.bin")
-            "stack-passed group MIR binary exit code must match legacy"))))))
+            210
+            "program exit code"))))))
 
 ;; -Os and -O0 route framed and calling functions (groups included) through
 ;; MIR.
@@ -3614,14 +3296,12 @@
         (& src)
         (be_state.CompilerBackendTarget.Linux)
         3
-        true
         (&mut cnt-os))]
     [_obj-o0 : String
       (mir-group-emit-object
         (& src)
         (be_state.CompilerBackendTarget.Linux)
         0
-        true
         (&mut cnt-o0))]
     (test.assert-true (>= cnt-os 2) "-Os emits framed MIR functions")
     (test.assert-true (>= cnt-o0 2) "-O0 emits framed MIR functions")))
@@ -3759,7 +3439,6 @@
           src
           (be_state.CompilerBackendTarget.Windows)
           1
-          true
           (&mut cnt))]
       (test.assert-true (>= cnt 4) "Win64 loop functions route through MIR")
       (test.assert-true
@@ -3777,25 +3456,14 @@
             src
             (be_state.CompilerBackendTarget.Linux)
             1
-            true
-            (&mut cnt))]
-        [txt-obj : String
-          (mir-group-emit-object
-            src
-            (be_state.CompilerBackendTarget.Linux)
-            1
-            false
             (&mut cnt))]
         (test.assert-i64-eq
           (mir-group-link-run
             (& mir-obj)
             "target/exp/c293/layout_mir.o"
             "target/exp/c293/layout_mir.bin")
-          (mir-group-link-run
-            (& txt-obj)
-            "target/exp/c293/layout_txt.o"
-            "target/exp/c293/layout_txt.bin")
-          "rotated-loop MIR binary exit code must match legacy")))))
+          59
+          "program exit code")))))
 
 (test
   mir-block-layout-keeps-probe-loops-unrotated
@@ -3953,14 +3621,6 @@
     (let
       [mir-obj : String
         (assert-head-edges src (be_state.CompilerBackendTarget.Linux))]
-      [cnt : i64 0]
-      [txt-obj : String
-        (mir-group-emit-object
-          src
-          (be_state.CompilerBackendTarget.Linux)
-          2
-          false
-          (&mut cnt))]
       (when
         (cfg linux true false)
         (let
@@ -3972,11 +3632,8 @@
               (& mir-obj)
               "target/exp/c359/head_mir.o"
               "target/exp/c359/head_mir.bin")
-            (mir-group-link-run
-              (& txt-obj)
-              "target/exp/c359/head_txt.o"
-              "target/exp/c359/head_txt.bin")
-            "head-edge MIR binary exit code must match legacy"))))))
+            70
+            "program exit code"))))))
 
 ;; The blocks of a loop whose body (block 3) has no terminator and falls
 ;; through into its latch (block 4), or with `die?` ends in a `never` call; the entry jumps to the header (block 2),
@@ -4275,11 +3932,7 @@
   (for [die (iterator.range 0 2)]
     (let
       [src (noreturn-gep-alloc-program-source (= die 1))]
-      [mir-out (checked-ops-build-run (& src) 1 true 3)]
-      [txt-out (checked-ops-build-run (& src) 1 false 0)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "noreturn/gep/alloc MIR must match legacy exit code")
+      [mir-out (checked-ops-build-run (& src) 1 3)]
       (when
         (cfg linux true false)
         (test.assert-true
@@ -4611,6 +4264,7 @@
     [scan
       (mir_leaf.ScanInfo
         true
+        0
         (__tl_make-array bool 0)
         (__tl_make-array bool 0)
         (__tl_make-array i64 0)
@@ -5048,9 +4702,9 @@
     (test.assert-i64-eq o2.calls 1 "o2 merges identical unlocated abort guards")))
 
 (test
-  mir-tail-merge-runs-like-legacy
-  ;; Several framed returns that share result stores and epilogues run to
-  ;; the legacy exit code at -O1.
+  mir-tail-merge-runs
+  ;; Several framed returns that share result stores and epilogues, at
+  ;; -O1.
   (let
     [src
       "(defstruct Pair (a i64) (b i64))
@@ -5090,14 +4744,6 @@
             src
             (be_state.CompilerBackendTarget.Linux)
             1
-            true
-            (&mut cnt))]
-        [txt-obj : String
-          (mir-group-emit-object
-            src
-            (be_state.CompilerBackendTarget.Linux)
-            1
-            false
             (&mut cnt))]
         (test.assert-true (>= cnt 3) "the test functions route through MIR")
         (test.assert-i64-eq
@@ -5105,11 +4751,8 @@
             (& mir-obj)
             "target/exp/c293/tails_mir.o"
             "target/exp/c293/tails_mir.bin")
-          (mir-group-link-run
-            (& txt-obj)
-            "target/exp/c293/tails_txt.o"
-            "target/exp/c293/tails_txt.bin")
-          "tail-merged MIR binary exit code must match legacy")))))
+          126
+          "program exit code")))))
 
 ;; C293: the remaining common -O1 fallbacks: a Global branch condition,
 ;; unproven shift counts (guarded, also from a Global), String words to a
@@ -5199,7 +4842,7 @@
 "))
 
 (test
-  mir-coverage-tail-shapes-match-legacy
+  mir-coverage-tail-shapes-run
   (let
     [src0 (coverage-tail-program-source 0)]
     (match (backend.compiler-backend-lower-source-for-target
@@ -5269,17 +4912,13 @@
   (let
     ;; Mode 0 exits with the folded results; every other one aborts in a shift
     ;; guard whose handler exits with `count * 3 + width` (+ 100 if unsigned).
-    [codes : (Array i64 6) (array -1 61 6 131 152 3)]
+    [codes : (Array i64 6) (array 99 61 6 131 152 3)]
     (for [mode (iterator.range 0 6)]
       (let
         [src (coverage-tail-program-source mode)]
-        [mir-out (checked-ops-build-run (& src) 1 true 9)]
-        [txt-out (checked-ops-build-run (& src) 1 false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "coverage tail MIR must match legacy exit code")
+        [mir-out (checked-ops-build-run (& src) 1 9)]
         (when
-          (and (cfg linux true false) (> mode 0))
+          (cfg linux true false)
           (test.assert-true
             (string.is-string-prefix-at
               (& mir-out)
@@ -5288,7 +4927,7 @@
                   (string.int->string (array-ref codes mode))
                   "|"))
               0)
-            "a rejected count reaches the handler with its width and sign"))))))
+            "exit code; a rejected count reaches the handler with its width and sign"))))))
 
 (test
   mir-platform-call-passes-string-words
@@ -6218,6 +5857,70 @@ entry:
       [(Ok u) u]
       [(Err d) (io.panic (deref d).message)])))
 
+;; The internal error, notes and all, that ends the emission of a program with a
+;; function typed MIR refuses; "" when it takes them all.
+(define (ir-refusal
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]
+  [mode : be_state.CompilerBackendMode]) : String
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [prog (ir-text-program text false)]
+    (be_state.compiler-backend-state-set-opt-level! st lvl)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      st
+      (ast.ast-node-pool-reader-context-current)
+      prog
+      target
+      mode
+      (ir.compiler-source-spans-empty)
+      false
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok _) ""]
+      [(Err d)
+        (str_cat.str-cat
+          (cdiag.compiler-diagnostic-code-or-empty (& (deref d)))
+          " "
+          (cdiag.compiler-diagnostic-render (deref d)))])))
+
+;; Asserts that both targets refuse `text`'s function `name` for `reason` at every
+;; level.
+(define (assert-refused
+  [text : (& str)]
+  [mode : be_state.CompilerBackendMode]
+  [name : (& str)]
+  [reason : (& str)]
+  [instr : (& str)]) : unit
+  (for [k (iterator.range 0 8)]
+    (let
+      [got
+        (ir-refusal
+          text
+          (if (< k 4)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))
+          (% k 4)
+          mode)]
+      [want
+        (str_cat.str-cat
+          "E0726 :1:1: internal compiler error: no machine code for function `"
+          (string.copy name)
+          "` ("
+          (string.copy reason)
+          ")")]
+      (unless
+        (and
+          (string.contains (& got) (& want))
+          (string.contains (& got) instr)
+          (string.contains
+            (& got)
+            "note: this is a bug in the compiler, not in your program"))
+        (io.panic (str_cat.str-cat "expected " want ", got: " got))))))
+
 ;; The instructions of `needle` with opcode `op` and width `w`, or -1.
 (define (unit-fn-width-count
   [u : (& mir_obj.MirObjectUnit)]
@@ -7011,11 +6714,7 @@ entry:
     [src (stack-pair-source)]
     (for [lvl (iterator.range 1 3)]
       (let
-        [mir-out (checked-ops-build-run (& src) lvl true 7)]
-        [txt-out (checked-ops-build-run (& src) lvl false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "stack pairs must match the legacy exit code")
+        [mir-out (checked-ops-build-run (& src) lvl 7)]
         (when
           (cfg linux true false)
           (test.assert-true
@@ -7299,7 +6998,7 @@ entry:
     (test.assert-i64-eq (array-ref val rdx) rax "%rdx holds the old %rax")))
 
 (test
-  mir-call-result-pairs-run-like-legacy
+  mir-call-result-pairs-run
   (let
     [src
       "(defstruct Pair (x i64) (y i64))
@@ -7330,11 +7029,7 @@ entry:
 "]
     (for [lvl (iterator.range 1 3)]
       (let
-        [mir-out (checked-ops-build-run (& src) lvl true 12)]
-        [txt-out (checked-ops-build-run (& src) lvl false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "two-word call results must match the legacy exit code")
+        [mir-out (checked-ops-build-run (& src) lvl 12)]
         (when
           (cfg linux true false)
           (test.assert-true
@@ -7423,11 +7118,7 @@ entry:
 "]
     (for [lvl (iterator.range 1 3)]
       (let
-        [mir-out (checked-ops-build-run (& src) lvl true 4)]
-        [txt-out (checked-ops-build-run (& src) lvl false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "absolute addresses must match the legacy exit code")
+        [mir-out (checked-ops-build-run (& src) lvl 4)]
         (when
           (cfg linux true false)
           (test.assert-true
@@ -7961,7 +7652,7 @@ entry:
           "a copy thunk, called at another %rsp, takes the object in a register")))))
 
 (test
-  mir-frame-object-addresses-run-like-legacy
+  mir-frame-object-addresses-run
   ;; Addresses of frame objects that escape (stored, passed, in a Phi, in a
   ;; recursive chain), that are live across calls, that index a frame array,
   ;; and that feed a copy thunk, whose call moves %rsp.
@@ -8033,11 +7724,7 @@ entry:
 "]
     (for [lvl (iterator.range 1 3)]
       (let
-        [mir-out (checked-ops-build-run (& src) lvl true 11)]
-        [txt-out (checked-ops-build-run (& src) lvl false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "frame object addresses must match the legacy exit code")
+        [mir-out (checked-ops-build-run (& src) lvl 11)]
         (when
           (cfg linux true false)
           (test.assert-true
@@ -8070,11 +7757,7 @@ entry:
     [t : i64 (put (&mut a) 1 1 1 1)]
     (+ (* 10 t) (array-ref a 6))))
 "]
-    [mir-out (checked-ops-build-run (& src) 2 true 2)]
-    [txt-out (checked-ops-build-run (& src) 2 false 0)]
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "a spilled base with a folded index must match the legacy exit code")
+    [mir-out (checked-ops-build-run (& src) 2 2)]
     (when
       (cfg linux true false)
       (test.assert-true
@@ -8462,7 +8145,7 @@ out:
 ;; MIR callers that keep an argument over a call share the entry of a cold
 ;; callee, and each still passes its own value.
 (test
-  mir-cold-argument-entries-run-like-legacy
+  mir-cold-argument-entries-run
   (let
     [src
       "(define seen : i64 0)
@@ -8513,16 +8196,15 @@ out:
       (not (string.contains (& u.legacy-asm) "    call \"__tl_arg_entry:"))
       "only MIR callers take it")
     (let
-      [mir-out (checked-ops-build-run (& src) 2 true 2)]
-      [txt-out (checked-ops-build-run (& src) 2 false 0)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "entries must match the legacy exit code"))))
+      [mir-out (checked-ops-build-run (& src) 2 2)]
+      (when
+        (cfg linux true false)
+        (test.assert-true (string.eq (& mir-out) "50|") "program exit code")))))
 
 ;; `walk` calls itself through its entry, and `hook` holds its own address: the
 ;; entry lies ahead of the function, which starts where it did.
 (test
-  mir-warm-argument-entries-run-like-legacy
+  mir-warm-argument-entries-run
   (let
     [src
       "(define seen : i64 1)
@@ -8559,16 +8241,12 @@ out:
                 (+= calls 1)))))))
     (test.assert-i64-eq entries 1 "walk has an entry")
     (test.assert-i64-eq calls 2 "walk calls it")
-    (assert-runs-like-legacy (& src) "157|")))
+    (assert-exit-code (& src) "157|")))
 
-;; Build `src` at -O2 through MIR and through the text backend, and run both.
-(define (assert-runs-like-legacy [src : (& str)] [want : (& str)]) : unit
+;; Build `src` at -O2 and run it.
+(define (assert-exit-code [src : (& str)] [want : (& str)]) : unit
   (let
-    [mir-out (checked-ops-build-run src 2 true 0)]
-    [txt-out (checked-ops-build-run src 2 false 0)]
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "the program must match the legacy exit code")
+    [mir-out (checked-ops-build-run src 2 0)]
     (when
       (cfg linux true false)
       (test.assert-true (string.eq (& mir-out) want) "program exit code"))))
@@ -8576,7 +8254,7 @@ out:
 ;; Two arms of `route` end in the same call and go on to different blocks.
 (test
   mir-cold-arms-keep-the-block-they-go-on-to
-  (assert-runs-like-legacy
+  (assert-exit-code
     "(define seen : i64 0)
 (define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
 (define (route [a : i64] [b : i64]) (:cold) : i64
@@ -8610,7 +8288,7 @@ out:
     (test.assert-true
       (>= (unit-fn-frame (& u) "mix") 48)
       "the frame holds three pairs")
-    (assert-runs-like-legacy (& src) "188|")))
+    (assert-exit-code (& src) "188|")))
 
 ;; `left` and `right` have one body. Folding runs before argument entries, so the
 ;; folded twins stay interchangeable and neither takes an entry.
@@ -8657,11 +8335,11 @@ out:
       (array-ref lens 0)
       (array-ref lens 1)
       "the bodies match")
-    (assert-runs-like-legacy (& src) "20|")))
+    (assert-exit-code (& src) "20|")))
 
 ;; `busy` has more live values than registers: emergency scratch borrow routes
 ;; `busy` through MIR with a prologue-allocated save slot (no mid-body push/pop)
-;; and matches legacy execution on Linux and Win64.
+;; and runs right on Linux and Win64.
 (test
   mir-cold-function-without-free-scratch-stays-on-text
   (let
@@ -8711,7 +8389,7 @@ out:
                   (unit-fn-op-count (& u) "busy" mir_obj.mir-op-push-r)
                   "Win64 busy has zero mid-body pushes")))))
         (test.assert-true (>= (unit-fn-frame (& u) "fill") 0) "fill is on MIR")))
-    (assert-runs-like-legacy (& src) "126|")))
+    (assert-exit-code (& src) "126|")))
 
 ;; Both words of `p` are live while `e` to `g` add 64-bit immediates through a
 ;; scratch register: no word of `p` is one.
@@ -8729,7 +8407,7 @@ out:
     (+ (* p.y 5) (+ a (+ b (+ c (+ d (+ h (+ g (+ f (+ e p.x)))))))))))
 (define (main) : i64 (bit-and (+ (hold 1 2 3 4) (hold 5 6 7 8)) 127))
 "]
-    (assert-runs-like-legacy (& src) "22|")))
+    (assert-exit-code (& src) "22|")))
 
 ;; At -O2 `twofold` gives one register to values never live together: a register
 ;; stays busy while any value it holds is live.
@@ -8757,7 +8435,7 @@ out:
         (test.assert-true
           (>= (unit-fn-frame (& u) "twofold") 0)
           "twofold is on MIR")))
-    (assert-runs-like-legacy (& src) "96|")))
+    (assert-exit-code (& src) "96|")))
 
 ;; `/` holds %rax and %rdx and `shl` holds %rcx: none is scratch for them.
 ;; On Win64 `dvsh` stays on the text backend.
@@ -8781,7 +8459,7 @@ out:
           "dvsh")
         0)
       "dvsh is on MIR")
-    (assert-runs-like-legacy (& src) "1|")))
+    (assert-exit-code (& src) "1|")))
 
 ;; `shb` homes the value of `d` in %rcx while it shifts by `b`: %rcx waits in
 ;; a free register around the shift, before the division. `shc` gives the count
@@ -8813,7 +8491,7 @@ out:
             2)]
         (test.assert-true (>= (unit-fn-frame (& u) "shb") 0) "shb is on MIR")
         (test.assert-true (>= (unit-fn-frame (& u) "shc") 0) "shc is on MIR")))
-    (assert-runs-like-legacy (& src) "120|")))
+    (assert-exit-code (& src) "120|")))
 
 ;; Out of range, the count of `shb` aborts from %rcx after the value there has
 ;; moved out, before the shift: the stub exits with count plus width.
@@ -8840,7 +8518,7 @@ out:
           "shb")
         0)
       "shb is on MIR")
-    (assert-runs-like-legacy (& src) "134|")))
+    (assert-exit-code (& src) "134|")))
 
 (test
   mir-switch-in-a-loop-keeps-its-index
@@ -8873,11 +8551,10 @@ out:
 "]
     (for [lvl (iterator.range 1 3)]
       (let
-        [mir-out (checked-ops-build-run (& src) lvl true 3)]
-        [txt-out (checked-ops-build-run (& src) lvl false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "a switch in a loop must match the legacy exit code")))))
+        [mir-out (checked-ops-build-run (& src) lvl 3)]
+        (when
+          (cfg linux true false)
+          (test.assert-true (string.eq (& mir-out) "135|") "program exit code"))))))
 
 ;; A wide switch index is rebased in place unless a value read after the
 ;; switch shares its register: `cast_ix` and `param_ix` give theirs up, while
@@ -8914,7 +8591,7 @@ out:
             (unit-fn-width-count (& u) name mir_obj.mir-op-mov-rr 8)
             0
             "the index is rebased in its own register"))))
-    (assert-runs-like-legacy (& src) "65|")))
+    (assert-exit-code (& src) "65|")))
 
 ;; Prologues of the function named by `needle`, or 0 if one opens it. On Win64
 ;; one starts the unwind range, and no jump leaves that range.
@@ -9025,7 +8702,7 @@ out:
           (late-prologues (& u) "routed")
           0
           "one prologue cannot serve both calling arms")))
-    (assert-runs-like-legacy (& src) "37|")))
+    (assert-exit-code (& src) "37|")))
 
 ;; The prologue of `gate` heads the block both frameless arms jump to, which
 ;; only jumps on into its loop. A jump from an arm runs that prologue first.
@@ -9058,7 +8735,7 @@ out:
       (let
         [u (src-unit (& src) target 2)]
         (test.assert-i64-eq (late-prologues (& u) "gate") 1 "gate is wrapped")))
-    (assert-runs-like-legacy (& src) "2|")))
+    (assert-exit-code (& src) "2|")))
 
 (test
   mir-warm-frames-home-a-value-in-rbp
@@ -9138,7 +8815,7 @@ out:
         (test.assert-i64-eq saved 1 "%rbp is saved once")
         (test.assert-true (> reads 0) "%rbp holds a value across a call")
         (test.assert-i64-eq light 0 "a value read twice keeps its slot")))
-    (assert-runs-like-legacy (& src) "42|")))
+    (assert-exit-code (& src) "42|")))
 
 ;; Walk `needle` in order, with the %rsp offset of the frame address each
 ;; register and slot holds. `call seeD` must get the address of word D of the
@@ -10312,7 +9989,7 @@ other:
           (unit-fn-width-count (& u) "swapped" mir_obj.mir-op-mov-rr 8)
           2
           "each word moves once")))
-    (assert-runs-like-legacy (& src) "98|")))
+    (assert-exit-code (& src) "98|")))
 
 ;; A compare whose only use is the next instruction's Select keeps its flags:
 ;; each condition lowers to one direct `cmovcc`, and a zero arm moves instead
@@ -10378,7 +10055,7 @@ entry:
           "the zero arm keeps the compare flags")))))
 
 (test
-  mir-compare-select-signed-unsigned-eq-run-like-legacy
+  mir-compare-select-signed-unsigned-eq-run
   (let
     [src
       "(define (pick_lt [a : i64] [b : i64] [x : i64] [y : i64]) (:cold) : i64
@@ -10397,7 +10074,7 @@ entry:
     (set! s (+ s (pick_eq 7 8 50 60)))
     (% s 251)))
 "]
-    (assert-runs-like-legacy (& src) "210|")))
+    (assert-exit-code (& src) "210|")))
 
 (test
   mir-select-direct-cmov-shares-a-compare-operand
@@ -11455,7 +11132,7 @@ good:
           (unit-fn-op-count (& u) "mir_popcnt" mir_obj.mir-op-imul-rm-sym)
           1
           "tied wide multiply folds to imul-rm-sym")))
-    (assert-runs-like-legacy (& src) "0|")))
+    (assert-exit-code (& src) "0|")))
 
 ;; C346: `bump` adds to its field in place though the store forms the address
 ;; again; `keep` copies the call result back to %rax from nothing but the
@@ -11490,7 +11167,7 @@ good:
       (unit-fn-op-count (& u) "keep" mir_obj.mir-op-mov-rr)
       3
       "no copy back")
-    (assert-runs-like-legacy (& src) "9|")))
+    (assert-exit-code (& src) "9|")))
 
 ;; C346: `orin` reads its second word first and ors it into the first in place,
 ;; `addin` adds in place with the field as the right operand, and `spin` bumps
@@ -11540,7 +11217,7 @@ good:
       (unit-fn-op-count (& u) "spin" mir_obj.mir-op-alu-mi)
       1
       "the outer counter bumped in its slot")
-    (assert-runs-like-legacy (& src) "37|")))
+    (assert-exit-code (& src) "37|")))
 
 ;; C346: `((mask >> d) & 1)` compared to zero feeding a Branch/Select lowers
 ;; to `bt`; variable counts keep the shift-range guard.
@@ -11610,7 +11287,7 @@ good:
         (unit-fn-op-count (& u) name mir_obj.mir-op-cmp-ri)
         1
         (str_cat.str-cat "range guard kept: " (string.copy (& name)))))
-    (assert-runs-like-legacy (& src) "0|")))
+    (assert-exit-code (& src) "0|")))
 
 ;; Select consumers (the compare's mask is used only by the Select).
 (test
@@ -11869,7 +11546,7 @@ entry:
         (unit-fn-op-count (& u) name mir_obj.mir-op-shift-cl)
         0
         "narrow bit test has no %cl shift"))
-    (assert-runs-like-legacy (& src) "0|")))
+    (assert-exit-code (& src) "0|")))
 
 ;; C359: `ah_run` adds 1..3 to the index before its loads; the adds become
 ;; address displacements, so the registers the plan gave them stay free and
@@ -11917,7 +11594,7 @@ entry:
           (if win?
             "no argument copy (Win64)"
             "no argument copy")))))
-  (assert-runs-like-legacy
+  (assert-exit-code
     "(define toks : (Array i64 8) (array 3 5 7 11 13 17 19 23))
 (define (mix [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
   (- (* a b) (* c (+ d 1))))
@@ -11966,11 +11643,7 @@ entry:
     [wants (array "47|" "77|")]
     (for [k (iterator.range 0 2)]
       (let
-        [mir-out (ir-build-run (& text) (array-ref bodies k) true)]
-        [txt-out (ir-build-run (& text) (array-ref bodies k) false)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "the program must match the legacy exit code")
+        [mir-out (ir-build-run (& text) (array-ref bodies k))]
         (when
           (cfg linux true false)
           (test.assert-true
@@ -12013,11 +11686,7 @@ no:
       "one test")
     (for [k (iterator.range 0 2)]
       (let
-        [mir-out (ir-build-run (& text) (array-ref bodies k) true)]
-        [txt-out (ir-build-run (& text) (array-ref bodies k) false)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "the program must match the legacy exit code")
+        [mir-out (ir-build-run (& text) (array-ref bodies k))]
         (when
           (cfg linux true false)
           (test.assert-true
@@ -12063,17 +11732,13 @@ no:
       "the copy of the branch keeps its test")
     (for [k (iterator.range 0 2)]
       (let
-        [mir-out (ir-build-run (& text) (array-ref bodies k) true)]
-        [txt-out (ir-build-run (& text) (array-ref bodies k) false)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "the program must match the legacy exit code")
+        [mir-out (ir-build-run (& text) (array-ref bodies k))]
         (when
           (cfg linux true false)
           (test.assert-true
             (string.eq (& mir-out) (array-ref wants k))
             "program exit code")))))
-  (assert-runs-like-legacy
+  (assert-exit-code
     "(import stdlib.io as io)
 (define (pick-s [j : i64] [n : i64]) : i64
   (let [s : i64 (if (< j n) 10 (* j n))] (if (<= s 0) (+ s 3) (- s 7))))
@@ -12121,7 +11786,7 @@ entry:
                   (or (< ins.imm -2147483648) (> ins.imm 0xffffffff)))
                 (+= wide 1)))))))
     (test.assert-i64-eq wide 1 "one magic load"))
-  (assert-runs-like-legacy
+  (assert-exit-code
     "(define (mg [x : u64] [p : u64]) (:cold) : u64
   (let [h : u64 (% (+ (* x 131) p) 1000000007)]
     (set! h (% (+ (* h 131) p) 1000000007))
@@ -12474,7 +12139,7 @@ join:
       (unit-fn-op-count (& u) "_tail" mir_obj.mir-op-lea-idx)
       1
       "the argument is one lea")
-    (assert-runs-like-legacy (& src) "53|")))
+    (assert-exit-code (& src) "53|")))
 
 ;; Spilled bases and indexes reload into the access (`mix`); `shl x, 1` and
 ;; `add x, c` feed a next `add` as one `lea` (`pair`).
@@ -12511,7 +12176,7 @@ join:
       (unit-fn-op-count (& u) "_pair" mir_obj.mir-op-lea-idx)
       2
       "one lea per sum")
-    (assert-runs-like-legacy (& src) "48|")))
+    (assert-exit-code (& src) "48|")))
 
 ;; `rr_run` spills `p` and `i` across its call: the first access reloads them
 ;; into its own home and a scratch register, the second finds `i` still in the
@@ -12600,13 +12265,13 @@ entry:
                     (= ins.imm cmp-imm))
                   (+= reloads 1))))))))
     (test.assert-i64-eq reloads 1 "the stub reloads the compared length")
-    (assert-runs-like-legacy (& src) "122|")))
+    (assert-exit-code (& src) "122|")))
 
 ;; Build the functions of IR `text` and a `main` of one var running `body` at
-;; -O2 through MIR (mir? true) or the text backend, link them, run them on
-;; Linux, and return the exit code with stderr appended after a `|`. The entry
-;; is the front end's `main`, which the IR text reader cannot name.
-(define (ir-build-run [text : (& str)] [body : (& str)] [mir? : bool]) : String
+;; -O2, link them, run them on Linux, and return the exit code with stderr
+;; appended after a `|`. The entry is the front end's `main`, which the IR text
+;; reader cannot name.
+(define (ir-build-run [text : (& str)] [body : (& str)]) : String
   (let
     [prog
       (match (irt.program (string.copy text))
@@ -12642,33 +12307,19 @@ entry:
     (be_state.compiler-backend-state-set-closed-link! st true)
     (link-run-object
       (&
-        (if mir?
-          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-            st
-            pools
-            prog
-            (be_state.CompilerBackendTarget.Linux)
-            (be_state.CompilerBackendMode.Scalar)
-            spans
-            true
-            false
-            ps)
-            [(Ok u)
-              (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
-            [(Err d) (io.panic (deref d).message)])
-          (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-            st
-            pools
-            prog
-            (be_state.CompilerBackendTarget.Linux)
-            (be_state.CompilerBackendMode.Scalar)
-            spans
-            true
-            false
-            ps)
-            [(Ok s)
-              (unwrap-object (linux_asm.assemble-linux-x64-object (& s) false)).bytes]
-            [(Err d) (io.panic (deref d).message)]))))))
+        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          st
+          pools
+          prog
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendMode.Scalar)
+          spans
+          true
+          false
+          ps)
+          [(Ok u)
+            (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
+          [(Err d) (io.panic (deref d).message)])))))
 
 ;; Both wide operands of `mixwide` can start in their result registers while
 ;; x stays live. Subtraction keeps its order, the xor in `guards` overwrites
@@ -12724,7 +12375,7 @@ entry:
     (when
       (cfg linux true false)
       (test.assert-true
-        (string.eq (& (ir-build-run (& text) (& body) true)) "203|")
+        (string.eq (& (ir-build-run (& text) (& body))) "203|")
         "wide arithmetic, including tied and noncommutative operands"))))
 
 ;; `%3 = mul x, 2` is reassigned by the first sum, which the second reads, so
@@ -12741,11 +12392,7 @@ entry:
   return %7
 }"]
     [body "entry:\n  %0 = call f(5, 3) : i64\n  return %0"]
-    [mir-out (ir-build-run (& text) (& body) true)]
-    [txt-out (ir-build-run (& text) (& body) false)]
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "the program must match the legacy exit code")
+    [mir-out (ir-build-run (& text) (& body))]
     (when
       (cfg linux true false)
       (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))
@@ -12816,7 +12463,7 @@ entry:
     (when
       (cfg linux true false)
       (test.assert-true
-        (string.eq (& (ir-build-run (& text) (& body) true)) "43|")
+        (string.eq (& (ir-build-run (& text) (& body))) "43|")
         "program exit code"))))
 
 ;; A `bit_and` count mask whose every use is a shift of its width emits as a
@@ -12877,7 +12524,7 @@ entry:
       (unit-fn-width-count (& u) "mf_bt32" mir_obj.mir-op-bt 4)
       1
       "32-bit bt"))
-  (assert-runs-like-legacy
+  (assert-exit-code
     "(define (mf_shl [x : u64] [i : i64]) (:cold) : u64
   (shl x (cast (bit-and i 63) : u64)))
 (define (mf_shr32 [x : u32] [i : u32]) (:cold) : u32
@@ -13069,7 +12716,7 @@ entry:
     (when
       (cfg linux true false)
       (test.assert-true
-        (string.eq (& (ir-build-run (& text) (& body) true)) "15|")
+        (string.eq (& (ir-build-run (& text) (& body))) "15|")
         "fallthrough and alternate entry"))))
 
 ;; A compare right after `d = sub a, b` of its operands branches on the sub's
@@ -13161,7 +12808,7 @@ no:
       (unit-fn-op-count (& u) "fr_kept" mir_obj.mir-op-cmp-rr)
       1
       "a mul between keeps the compare"))
-  (assert-runs-like-legacy
+  (assert-exit-code
     "(define (fr_uge [a : u64] [b : u64]) (:cold) : u64
   (let [d : u64 (- a b)] (if (<= b a) d 7)))
 (define (fr_slt [a : i64] [b : i64]) (:cold) : i64
@@ -13397,7 +13044,7 @@ done:
       (unit-fn-op-count (& u) "nz_loop" mir_obj.mir-op-test-rr)
       1
       "entry tests n, duplicated compare uses SF"))
-  (assert-runs-like-legacy
+  (assert-exit-code
     "(define (flip [x : i64]) (:cold) : bool (>= (neg x) 0))
 (define (pick [x : i64] [y : i64]) (:cold) : i64 (if (!= (neg x) 0) y 0))
 (define (below [x : i64]) (:cold) : bool (< (- x 1) 0))
@@ -13577,7 +13224,7 @@ out:
       (unit-fn-op-count (& u) "_sum" mir_obj.mir-op-alu-rm)
       2
       "each xor reads its operand in memory")
-    (assert-runs-like-legacy (& src) "234|")))
+    (assert-exit-code (& src) "234|")))
 
 ;; A bool constant moved into the return register for a copied return needs
 ;; no `movzbl`: it fits in the low byte.
@@ -13610,16 +13257,12 @@ out:
   %5 = add %2, %4 : i64
   return %5"]
     [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
-    [mir-out (ir-build-run (& text) (& body) true)]
-    [txt-out (ir-build-run (& text) (& body) false)]
+    [mir-out (ir-build-run (& text) (& body))]
     (test.assert-true (>= (unit-fn-frame (& u) "flag") 0) "flag uses MIR")
     (test.assert-i64-eq
       (unit-fn-op-count (& u) "flag" mir_obj.mir-op-mov-zx)
       0
       "no movzbl")
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "the program must match the legacy exit code")
     (when
       (cfg linux true false)
       (test.assert-true (string.eq (& mir-out) "1|") "program exit code"))))
@@ -13663,16 +13306,12 @@ out:
 }"]
     [body "entry:\n  %0 = call hop(1, 9) : i64\n  return %0"]
     [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
-    [mir-out (ir-build-run (& text) (& body) true)]
-    [txt-out (ir-build-run (& text) (& body) false)]
+    [mir-out (ir-build-run (& text) (& body))]
     (test.assert-true (>= (unit-fn-frame (& u) "hop") 0) "hop uses MIR")
     (test.assert-i64-eq
       (unit-fn-op-count (& u) "hop" mir_obj.mir-op-mov-rr)
       1
       "the only copy is the result into %rax, not the index")
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "the program must match the legacy exit code")
     (when
       (cfg linux true false)
       (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))
@@ -13733,16 +13372,12 @@ b:
   %3 = add %0, %2 : i64
   return %3"]
     [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
-    [mir-out (ir-build-run (& text) (& body) true)]
-    [txt-out (ir-build-run (& text) (& body) false)]
+    [mir-out (ir-build-run (& text) (& body))]
     (test.assert-true (>= (unit-fn-frame (& u) "flip") 0) "flip uses MIR")
     (test.assert-i64-eq
       (unit-fn-op-count (& u) "flip" mir_obj.mir-op-alu-ri)
       0
       "no `xor $1` materialises a `not`")
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "the program must match the legacy exit code")
     (when
       (cfg linux true false)
       (test.assert-true (string.eq (& mir-out) "54|") "program exit code"))))
@@ -14586,11 +14221,7 @@ entry:
   %3 = add %0, %1 : i64
   %4 = add %3, %2 : i64
   return %4"]
-    [mir-out (ir-build-run (& run-text) (& run-body) true)]
-    [txt-out (ir-build-run (& run-text) (& run-body) false)]
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "const/GlobalAddr Gep must match legacy exit code")
+    [mir-out (ir-build-run (& run-text) (& run-body))]
     (when
       (cfg linux true false)
       (test.assert-true
@@ -14719,11 +14350,7 @@ join:
           (>= (unit-fn-op-count (& u) "sw_merge" mir_obj.mir-op-ret) 4)
           "sw_merge duplicates Phi merge + return join into switch edge tramps")))
     (let
-      [mir-out (ir-build-run (& text) (& body) true)]
-      [txt-out (ir-build-run (& text) (& body) false)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "switch join duplication must match legacy exit code")
+      [mir-out (ir-build-run (& text) (& body))]
       (when
         (cfg linux true false)
         (test.assert-true
@@ -14837,11 +14464,10 @@ done:
           (>= (unit-fn-frame (& u) "sw_sat_live") 0)
           "sw_sat_live emits via MIR")))
     (let
-      [mir-out (ir-build-run (& text) (& body) true)]
-      [txt-out (ir-build-run (& text) (& body) false)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "high-pressure switch must match legacy exit code"))))
+      [mir-out (ir-build-run (& text) (& body))]
+      (when
+        (cfg linux true false)
+        (test.assert-true (string.eq (& mir-out) "162|") "program exit code")))))
 
 ;; Win64 regression: compact 16-bit vs 32-bit switch table selection must use
 ;; the raw IR blocks (matching `compiler-backend-emit-switch-tables-functions-into`),
@@ -14984,7 +14610,7 @@ entry:
   %4 = load %1 : i64
   return %4
 }
-function @call_c_store_float(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64) -> i64 vars 6 {
+function @call_c_float(f=%0:(Ptr u8), dst=%1:(MutPtr i64), a=%2:i64) -> i64 vars 6 {
 entry:
   call_c_store* %0(%2) -> %1 [f64 @ 0]
   %3 = load %1 : i64
@@ -14998,6 +14624,7 @@ entry:
         (let
           [u (ir-exec-unit (& text) target opt-lvl)]
           [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+          [printed (mir_print.mir-object-unit-print-asm (& u))]
           (test.assert-true
             (> (string.string-length (& obj.bytes)) 0)
             "assembles")
@@ -15037,11 +14664,14 @@ entry:
               (unit-fn-op-count (& u) "call_c_store" mir_obj.mir-op-store-r)
               2)
             "call_c_store stores both GP return slots")
-          ;; Float C-ABI return slot must fall back cleanly to legacy.
           (test.assert-i64-eq
-            (unit-fn-frame (& u) "call_c_store_float")
-            -1
-            "call_c_store_float falls back to legacy")
+            (unit-fn-op-count (& u) "call_c_float" mir_obj.mir-op-call-r)
+            1
+            "call_c_float emits call-r")
+          (test.assert-i64-eq
+            (fn-asm-count (& printed) "call_c_float" "movsd %xmm0, 0(")
+            1
+            "call_c_float stores the float return slot")
           (when
             (be_state.compiler-backend-target-coff? target)
             (test.assert-true
@@ -15278,7 +14908,7 @@ entry:
                     last-op
                     mir_obj.mir-op-ud2
                     "Win64 -O2 body ending in noreturn panic call keeps trailing ud2"))))))))
-    (assert-runs-like-legacy (& src) "42|")))
+    (assert-exit-code (& src) "42|")))
 
 (test
   mir-fixed-zero-fill-linux-and-win64
@@ -15502,7 +15132,7 @@ entry:
                         fu.seh-push-count
                         pushes
                         "Win64 rep stosq adds zero mid-body pushes"))))))))))
-    (assert-runs-like-legacy (& src) "42|")))
+    (assert-exit-code (& src) "42|")))
 
 (test
   mir-inline-atomic-and-volatile-helpers-linux-and-win64
@@ -15701,7 +15331,7 @@ entry:
     ;; exercise(7): keep=17; c64: old64=12, cas-ok64=15, cas-fail64=20, vcur64=21 (sum=68);
     ;; c32: old32=10, cas-ok32=12, cas-fail32=18, vcur32=19 (sum=59) -> exercise=144.
     ;; main wrappers: a=9, b=8, c=9 (26) + d=9, e=8, f=9 (26) = 52; 144+52 = 196.
-    (assert-runs-like-legacy (& src) "196|")))
+    (assert-exit-code (& src) "196|")))
 
 ;; A vector SPMD helper's entry loads vectors from the block at %r10. Neither a
 ;; parameter homed in %r10 nor a stack-to-stack move that needs a scratch register
@@ -15927,7 +15557,7 @@ entry:
                     pushes
                     pops
                     "Win64 pressure pushes match pops"))))))))
-    (assert-runs-like-legacy (& src) "63|")))
+    (assert-exit-code (& src) "63|")))
 
 ;; S1e: fixed-size `tl_alloc` inside a loop routes through MIR fast-alloc bump
 ;; stub at both -O1 and -O2 on Linux and Win64, plus copy-thunk under pressure
@@ -15973,11 +15603,7 @@ entry:
             (>= (unit-fn-op-count (& u) "alloc_loop" mir_obj.mir-op-call-sym) 1)
             "alloc-loop emits fast-alloc bump stub call"))))
     (let
-      [mir-out (checked-ops-build-run (& src) 2 true 1)]
-      [txt-out (checked-ops-build-run (& src) 2 false 0)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "alloc-loop MIR matches legacy")
+      [mir-out (checked-ops-build-run (& src) 2 1)]
       (when
         (cfg linux true false)
         (test.assert-true
@@ -16020,7 +15646,7 @@ entry:
         (test.assert-true
           (>= (unit-fn-frame (& u) "copy_busy") 0)
           "copy-busy routes through MIR")))
-    (assert-runs-like-legacy (& src) "0|"))
+    (assert-exit-code (& src) "0|"))
   ;; Part C: literal/const `load-ptr!` (`I64`, `Function`, `GlobalAddr`, `String`, `Bytes`, `StrDesc`).
   (let
     [text
@@ -16222,11 +15848,7 @@ bad:
                     (>= saved-e2 1)
                     "ii must fall through t=0 and save a second borrow e2 on t=1"))))))))
     (let
-      [mir-out (ir-build-run (& text) (& body) true)]
-      [txt-out (ir-build-run (& text) (& body) false)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "emerg_retry MIR execution must match legacy (original e1 preserved)")
+      [mir-out (ir-build-run (& text) (& body))]
       (when
         (cfg linux true false)
         (test.assert-true
@@ -16381,7 +16003,7 @@ bad:
       (test.assert-true
         (string.contains (& obj.bytes) ".pdata")
         "Win64 COFF64 object carries .pdata for c-export wrappers"))
-    (assert-runs-like-legacy (& src) "71|")))
+    (assert-exit-code (& src) "71|")))
 
 ;; C371 S1f: `main` lowers via MIR with unit return -> xorl %eax, %eax,
 ;; argc/argv/envp capture, and runtime global initializers.
@@ -16406,7 +16028,7 @@ bad:
       (test.assert-true
         (not (string.contains (& ulin.legacy-asm) "\nmain:\n"))
         "Linux unit main bypasses legacy text"))
-    (assert-runs-like-legacy (& unit-src) "0|")
+    (assert-exit-code (& unit-src) "0|")
     (let
       [uwin (src-unit (& glob-src) (be_state.CompilerBackendTarget.Windows) 2)]
       [m (unit-find-fn (& uwin) "main")]
@@ -16434,21 +16056,7 @@ bad:
           (unit-fn-has-sym? (& ulcrt) m ".L_tl_argc")
           (unit-fn-has-sym? (& ulcrt) m ".L_tl_argv")
           (unit-fn-has-sym? (& ulcrt) m ".L_tl_envp"))
-        "Linux CRT MIR main captures argc, argv, and envp"))
-    (let
-      [uwcrt
-        (src-unit-with-crt
-          (& glob-src)
-          (be_state.CompilerBackendTarget.Windows)
-          2
-          true)]
-      (test.assert-i64-eq
-        (unit-find-fn (& uwcrt) "main")
-        -1
-        "Windows CRT main keeps legacy path for %gs:0x28 null-arena init")
-      (test.assert-true
-        (string.contains (& uwcrt.legacy-asm) "%gs:0x28")
-        "Windows CRT main retains %gs:0x28 null-arena init"))))
+        "Linux CRT MIR main captures argc, argv, and envp"))))
 
 ;; C371 S1f: end-to-end optional-runtime MIR pruning keeps live runtime helpers
 ;; in MIR and drops dead ones (and their abort rows) on both Linux & Windows.
@@ -16495,7 +16103,7 @@ bad:
           (unit-find-fn (& uuse) "tl_div_abort_at")
           -1
           "unused sibling optional tl_div_abort_at pruned from MIR")))
-    (assert-runs-like-legacy (& use-src) "30|")))
+    (assert-exit-code (& use-src) "30|")))
 
 ;; R1 finding 1: 7+ arg c-export stack-passed bool params disable `dparam` and
 ;; narrow spilled stack bools with 1-byte `mov-zx` + 8-byte store at -O1 and -O2.
@@ -16692,7 +16300,7 @@ bad:
           "save r10 + load + mov-zx 1 + store-r 8 + restore r10")))
     ;; dparam(false)=23, dparam(true)=12,
     ;; spill(false)=1+2+2+22=27, spill(true)=1+2+2+11=16 -> 23+12+27+16=78.
-    (assert-runs-like-legacy (& src) "78|")))
+    (assert-exit-code (& src) "78|")))
 
 ;; R1 finding 2: `: unit` `main` tail-calling an inline memory helper clears
 ;; `%rax` with a 4-byte `mov-ri 0` (`xorl %eax, %eax`) before returning.
@@ -16737,7 +16345,7 @@ bad:
         (test.assert-true
           zero-rax?
           "unit main tail-calling inline mem helper emits 4-byte mov-ri 0 to %rax")))
-    (assert-runs-like-legacy (& src) "0|")))
+    (assert-exit-code (& src) "0|")))
 
 ;; R1 finding 3: `pack-arg-home!` must not rehome a 2-word local with >1 def
 ;; (earlier Pack or Param) into call-arg regs, which would clobber live args.
@@ -16778,17 +16386,13 @@ entry:
   %3 = add %0, %2 : i64
   return %3"]
     [u (ir-exec-unit (& text) (be_state.CompilerBackendTarget.Linux) 2)]
-    [mir-out (ir-build-run (& text) (& body) true)]
-    [txt-out (ir-build-run (& text) (& body) false)]
+    [mir-out (ir-build-run (& text) (& body))]
     (test.assert-true
       (>= (unit-fn-frame (& u) "redef_local") 0)
       "redef_local uses MIR")
     (test.assert-true
       (>= (unit-fn-frame (& u) "redef_param") 0)
       "redef_param uses MIR")
-    (test.assert-true
-      (string.eq (& mir-out) (& txt-out))
-      "multi-def Pack+Call matches legacy exit code")
     (when
       (cfg linux true false)
       (test.assert-true
@@ -17211,7 +16815,7 @@ entry:
     (test.assert-true
       (>= (unit-fn-op-count (& u) "_slot40" mir_obj.mir-op-lea-idx) 1)
       "slot40 uses lea-idx for 5x factor")
-    (assert-runs-like-legacy (& src) "64|")))
+    (assert-exit-code (& src) "64|")))
 
 ;; Group A items 3, 4, 5, 6, 7, 8: cold divmod + warm high-bit u64, result-live
 ;; global RMW fold+reload, volatile-store indexed address, extended compact-block
@@ -17261,7 +16865,7 @@ entry:
     (test.assert-true
       (>= (unit-fn-op-count (& u) "_warm_hirem" mir_obj.mir-op-cmovcc) 1)
       "warm high-bit u64 rem emits cmovcc")
-    (assert-runs-like-legacy (& src) "16|"))
+    (assert-exit-code (& src) "16|"))
   ;; Item 4: result-live global RMW folds into alu-mr + reload.
   (let
     [src
@@ -17277,7 +16881,7 @@ entry:
       (unit-fn-op-count (& u) "_bump_and_use" mir_obj.mir-op-alu-mr)
       1
       "result-live global RMW emits folded memory-dest alu-mr")
-    (assert-runs-like-legacy (& src) "15|"))
+    (assert-exit-code (& src) "15|"))
   ;; Item 5: volatile-store indexed address emits store-r directly without lea.
   (let
     [src
@@ -17525,7 +17129,7 @@ b:
       (test.assert-true
         (and (>= ret-pos 0) (> call-pos ret-pos))
         "warm_dispatch sinks cold-callee arm behind hot return"))
-    (assert-runs-like-legacy (& src) "82|"))
+    (assert-exit-code (& src) "82|"))
   ;; Direct layout-blocks! test: sentinel arm inside a loop sinks behind the loop latch.
   (let
     [blks
@@ -18161,6 +17765,7 @@ entry:
     [scan : mir_leaf.ScanInfo
       (mir_leaf.ScanInfo
         true
+        0
         (__tl_make-array bool 0)
         (__tl_make-array bool 0)
         (__tl_make-array i64 0)
@@ -18302,11 +17907,10 @@ done:
     (when
       (cfg linux true false)
       (let
-        [mir-out (ir-build-run (& text) (& body) true)]
-        [txt-out (ir-build-run (& text) (& body) false)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "wide literal pool matches legacy execution")))))
+        [mir-out (ir-build-run (& text) (& body))]
+        (when
+          (cfg linux true false)
+          (test.assert-true (string.eq (& mir-out) "23|") "program exit code"))))))
 
 (test
   mir-scalar-fp-nan-u64-cast-bitlength-and-mixed-group-parity
@@ -18570,11 +18174,7 @@ entry:
       (>= (unit-fn-frame (& u) "crypto_addrof") 0)
       "crypto_addrof compiles through MIR at -O1")
     (let
-      [mir-out (checked-ops-build-run (& src) 1 true 0)]
-      [txt-out (checked-ops-build-run (& src) 1 false 0)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "crypto -O1 atomic pair and multi-word AddrOf match legacy execution")
+      [mir-out (checked-ops-build-run (& src) 1 0)]
       (when
         (cfg linux true false)
         (test.assert-true
@@ -18628,11 +18228,7 @@ entry:
       0
       "red-zone crypto -O1 atomic function must not call tl_copy_chunks_*")
     (let
-      [mir-out (checked-ops-build-run (& src) 1 true 0)]
-      [txt-out (checked-ops-build-run (& src) 1 false 0)]
-      (test.assert-true
-        (string.eq (& mir-out) (& txt-out))
-        "crypto -O1 atomic red-zone copy matches legacy execution")
+      [mir-out (checked-ops-build-run (& src) 1 0)]
       (when
         (cfg linux true false)
         (test.assert-true
@@ -18772,8 +18368,8 @@ entry:
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner)))])]
       [(Err d) (io.panic (deref d).message)])
-    ;; Execution parity against legacy on Linux (2 + 6 + 8 + 26 + 1 + 6 + 55 + 5 + 1 = 110).
-    (assert-runs-like-legacy (& src) "110|"))
+    ;; Exit code on Linux (2 + 6 + 8 + 26 + 1 + 6 + 55 + 5 + 1 = 110).
+    (assert-exit-code (& src) "110|"))
   ;; Direct IR tests for:
   ;; (a) 16B String global store (const Pack + param RegisterPair),
   ;; (b) inline aggregate global passed directly to `tl_memcpy` (no ptypes),
@@ -18898,11 +18494,7 @@ entry:
     (when
       (cfg linux true false)
       (let
-        [mir-out (ir-build-run (& ir-text) (& body) true)]
-        [txt-out (ir-build-run (& ir-text) (& body) false)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "group global Store + inline-agg tl_memcpy match legacy execution")
+        [mir-out (ir-build-run (& ir-text) (& body))]
         (test.assert-true
           (string.eq (& mir-out) "31|")
           "group global Store + inline-agg tl_memcpy produce exact sum 17+5+9=31")))))
@@ -18978,7 +18570,7 @@ entry:
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner)))])]
       [(Err d) (io.panic (deref d).message)])
-    (assert-runs-like-legacy (& src) "48|")))
+    (assert-exit-code (& src) "48|")))
 
 (test
   mir-pic-extern-fp-select-cmp-store-no-s1-clobber
@@ -19223,7 +18815,7 @@ bad:
     (when
       (cfg linux true false)
       (test.assert-true
-        (string.eq (& (ir-build-run (& text) (& body) true)) "42|")
+        (string.eq (& (ir-build-run (& text) (& body))) "42|")
         "0x80000000 and 0xffffffff both reach the sum with zero high bits"))))
 
 (test
@@ -19592,7 +19184,7 @@ bad:
       "mir-fp-x2g width-4 sets z32 and elides redundant 32-bit zero-extension")))
 
 (test
-  mir-leaf-route-metrics-and-fallback-reasons
+  mir-leaf-route-metrics
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [mixed-ir
@@ -19607,16 +19199,9 @@ entry:
   %1 = call ext_fn(%0) : i64
   %2 = add %1, 1 : i64
   return %2
-}
-function @__tl_spmd_ret_uniform_fb(a=%0:i64, b=%1:i64) -> i64 vars 4 {
-entry:
-  %2 = add %0, %1 : i64
-  return %2
 }"]
     ;; Verify both Linux ELF64 and Windows COFF64 at -O2: leaf_add and
-    ;; framed_caller take MIR with accurate frame/code bytes, while
-    ;; __tl_spmd_ret_uniform_fb triggers a real fallback recorded with
-    ;; `precheck:sym-runtime`.
+    ;; framed_caller have accurate frame/code bytes.
     (for [t (iterator.range 0 2)]
       (let
         [target
@@ -19627,7 +19212,6 @@ entry:
         [metrics (mir_obj.mir-object-unit-code-bytes (& u))]
         [leaf-idx : i64 -1]
         [framed-idx : i64 -1]
-        [fb-reason : String ""]
         (test.assert-true
           metrics.valid
           "MIR code-byte metrics succeed on Linux and Windows")
@@ -19656,48 +19240,53 @@ entry:
           "leaf_add has positive code bytes")
         (test.assert-true
           (> (array-ref metrics.fn-code-bytes framed-idx) 0)
-          "framed_caller has positive code bytes")
-        (test.assert-i64-eq
-          u.fn-fallbacks.len
-          1
-          "__tl_spmd_ret_uniform_fb records exactly one MIR fallback")
-        (for [i (iterator.range 0 u.fn-fallbacks.len)]
-          (let
-            [fb (& (array-ref u.fn-fallbacks.slots i))]
-            (when
-              (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
-              (set! fb-reason (string.copy (& fb.reason))))))
-        (test.assert-true
-          (string.eq (& fb-reason) "precheck:sym-runtime")
-          "__tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime")
-        (test.assert-true
-          (string.contains (& u.legacy-asm) "__tl_spmd_ret_uniform_fb")
-          "__tl_spmd_ret_uniform_fb is emitted in legacy-asm")))
-    ;; Verify -O0 lowers the calling function via MIR too: only
-    ;; __tl_spmd_ret_uniform_fb falls back, with `precheck:sym-runtime`.
-    (let
-      [u0 (ir-unit (& mixed-ir) (be_state.CompilerBackendTarget.Linux) 0 true)]
-      [framed-reason : String ""]
-      [runtime-reason : String ""]
-      (for [i (iterator.range 0 u0.fn-fallbacks.len)]
-        (let
-          [fb (& (array-ref u0.fn-fallbacks.slots i))]
-          (when
-            (string.contains (& fb.symbol) "framed_caller")
-            (set! framed-reason (string.copy (& fb.reason))))
-          (when
-            (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
-            (set! runtime-reason (string.copy (& fb.reason))))))
-      (test.assert-i64-eq
-        u0.fn-fallbacks.len
-        1
-        "-O0 records exactly one MIR fallback")
-      (test.assert-true
-        (string.eq (& framed-reason) "")
-        "-O0 framed_caller lowers via MIR")
-      (test.assert-true
-        (string.eq (& runtime-reason) "precheck:sym-runtime")
-        "-O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
+          "framed_caller has positive code bytes")))))
+
+;; What typed MIR refuses ends the emission with an internal error that names the
+;; function, the reason and the instruction. Only hand-written IR gets there.
+(test
+  mir-refusal-is-an-internal-error
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (assert-refused
+    "function @leaf_add(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i64
+  return %2
+}
+function @__tl_spmd_ret_uniform_fb(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i64
+  return %2
+}"
+    (be_state.CompilerBackendMode.Scalar)
+    "__tl_spmd_ret_uniform_fb"
+    "precheck:sym-runtime"
+    "")
+  ;; An empty block that a branch targets.
+  (assert-refused
+    "function @empty_target(x=%0:bool) -> i64 vars 2 {
+entry:
+  branch %0, hole, done
+hole:
+done:
+  return 1
+}"
+    (be_state.CompilerBackendMode.Scalar)
+    "empty_target"
+    "precheck:empty-or-phi"
+    "")
+  ;; A sum of lanes this narrow has no form.
+  (assert-refused
+    "function @narrow_sum(a=%0:i8) -> i8 vars 3 {
+entry:
+  %1 = splat %0 lanes 32 : i8
+  %2 = vector_reduce_sum %1 lanes 32 : i8
+  return %2
+}"
+    (be_state.CompilerBackendMode.Avx2)
+    "narrow_sum"
+    "precheck:instr-ok"
+    "note: refused instruction: %2 = vector_reduce_sum %1 lanes 32 : i8"))
 
 ;; Assemble a Linux IR unit at LVL with a `_tl_start` stub, verify print parity,
 ;; link, run, and return the process exit code.
@@ -20780,7 +20369,7 @@ entry:
           u.fn-fallbacks.len
           0
           "scratch-guard fixture lowers via MIR at -O2 on Linux and Windows")))
-    (assert-runs-like-legacy (& src) "71|")))
+    (assert-exit-code (& src) "71|")))
 
 ;; C392 residual: a dead Move to a Unit destination is a no-op, allowed by
 ;; precheck, skipped by the scan, and emitted as nothing by lowering.
@@ -20859,7 +20448,7 @@ _tl_start:
           u.fn-fallbacks.len
           0
           "function-descriptor Cast records no fallback")))
-    (assert-runs-like-legacy (& src) "42|")))
+    (assert-exit-code (& src) "42|")))
 
 ;; C392: non-crypto functions under `ctx.fsec?` (ELF --no-entry / library-object
 ;; and Windows open COFF) lower located bounds/div/shift/panic aborts (via
@@ -21210,8 +20799,8 @@ _tl_start:
             (& obj.bytes))
             [(Ok _) unit]
             [(Err msg) (io.panic msg)]))))
-    ;; Verify exact execution parity vs legacy on Linux (-O1 and -O2).
-    (assert-runs-like-legacy (& src) "91|"))
+    ;; The exit code on Linux.
+    (assert-exit-code (& src) "91|"))
   ;; Direct unit test of `emit-entry-moves-emerg!` for SysV private-memory
   ;; params: GP home (`leaq`), spilled home with free scratch, and spilled home
   ;; requiring `emerg-off` when all caller GP regs are busy.
@@ -22414,10 +22003,9 @@ entry:
       1
       "a float division keeps its divsd")))
 
-;; -O0 drops an empty block nothing names; one a branch targets falls back.
-;; Lowering ends every block, so only hand-written IR has such a target.
+;; -O0 drops an empty block nothing names.
 (test
-  mir-o0-drops-only-unreferenced-empty-blocks
+  mir-o0-drops-unreferenced-empty-blocks
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
@@ -22425,33 +22013,12 @@ entry:
 entry:
   return %0
 dead:
-}
-function @empty_target(x=%0:bool) -> i64 vars 2 {
-entry:
-  branch %0, hole, done
-hole:
-done:
-  return 1
 }"]
     [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
     [printed (mir_print.mir-object-unit-print-asm (& u))]
-    [target-reason : String ""]
-    (for [i (iterator.range 0 u.fn-fallbacks.len)]
-      (let
-        [fb (& (array-ref u.fn-fallbacks.slots i))]
-        (when
-          (string.contains (& fb.symbol) "empty_target")
-          (set! target-reason (string.copy (& fb.reason))))))
     (test.assert-true
       (>= (fn-asm-count (& printed) "empty_dead" "ret") 1)
-      "an unreferenced empty block is dropped and the function lowers via MIR")
-    (test.assert-i64-eq
-      u.fn-fallbacks.len
-      1
-      "only the targeted empty block falls back")
-    (test.assert-true
-      (string.eq (& target-reason) "precheck:empty-or-phi")
-      "an empty block a branch targets falls back with precheck:empty-or-phi")))
+      "an unreferenced empty block is dropped and the function lowers via MIR")))
 
 ;; Asserts that no function of `src` leaves typed MIR on either target at any
 ;; level.
@@ -22787,3 +22354,631 @@ offsets:
                 151
                 42)
               "each lane reads its word past the spilled index")))))))
+
+;; The bits of the `i`-th source lane of `spilled-scan-program`; for `bool` 0 or 1,
+;; and rarely the one that decides `op`.
+(define (scan-lane [op : (& str)] [i : i64]) : i64
+  (let
+    [h : i64 (% (* (+ i 3) 7919) 1009)]
+    (cond
+      [(string.eq op "any")
+        (if (= (% h 61) 0)
+          1
+          0)]
+      [(string.eq op "all")
+        (if (= (% h 61) 0)
+          0
+          1)]
+      [else (- h 500)])))
+
+(define (scan-step [op : (& str)] [a : i64] [b : i64]) : i64
+  (cond
+    [(string.eq op "sum") (+ a b)]
+    [(or (string.eq op "min") (string.eq op "all"))
+      (if (< a b)
+        a
+        b)]
+    [else
+      (if (> a b)
+        a
+        b)]))
+
+;; `n` vectors loaded from `src`, then scan `i` of vector `i` with the carry of
+;; vector `i + 1`, and only then the stores: the scans' results, then the vectors.
+;; All of them live at once, so most operands and results are in the frame.
+(define (spilled-scan-program
+  [ty : (& str)]
+  [op : (& str)]
+  [lanes : i64]
+  [n : i64]) : String
+  (let
+    [bool? : bool (string.eq ty "bool")]
+    [tail (str_cat.str-cat " lanes " (string.int->string lanes) " : " ty "\n")]
+    [mask
+      (if bool?
+        " mask %2"
+        "")]
+    [text
+      (str_cat.str-cat
+        "function @scans(dst=%0:(Ptr "
+        ty
+        "), src=%1:(Ptr "
+        ty
+        ")) -> i64 vars "
+        (string.int->string (+ 3 (* 2 n)))
+        " {\nentry:\n")]
+    (when
+      bool?
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %2 = tail_mask 0, "
+          (string.int->string lanes)
+          " lanes "
+          (string.int->string lanes)
+          "\n")))
+    (for [i (iterator.range 0 n)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %"
+          (string.int->string (+ 3 i))
+          (if bool?
+            " = predicated_load %1, "
+            " = vector_load %1, ")
+          (string.int->string (* i lanes))
+          (& mask)
+          (& tail))))
+    (for [i (iterator.range 0 n)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %"
+          (string.int->string (+ 3 (+ n i)))
+          " = vector_prefix_"
+          op
+          " %"
+          (string.int->string (+ 3 i))
+          ", carry %"
+          (string.int->string (+ 3 (% (+ i 1) n)))
+          (& tail))))
+    (for [i (iterator.range 0 (* 2 n))]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          (if bool?
+            "  predicated_store %0, "
+            "  vector_store %0, ")
+          (string.int->string (* i lanes))
+          ", %"
+          (string.int->string (+ 3 (% (+ i n) (* 2 n))))
+          (& mask)
+          (& tail))))
+    (str_cat.str-cat text "  return 0\n}")))
+
+;; Startup code that runs the program on its lanes and exits with 42 when it
+;; stored what a scalar loop computes.
+(define (spilled-scan-stub [op : (& str)] [size : i64] [lanes : i64] [n : i64]) : String
+  (let
+    [row
+      (cond
+        [(= size 8) "    .quad "]
+        [(= size 4) "    .long "]
+        [else "    .byte "])]
+    [src : String ""]
+    [want : String ""]
+    (for [i (iterator.range 0 (* n lanes))]
+      (set!
+        src
+        (str_cat.str-cat src (& row) (string.int->string (scan-lane op i)) "\n")))
+    (for [i (iterator.range 0 n)]
+      (let
+        [acc : i64 (scan-lane op (- (* (+ (% (+ i 1) n) 1) lanes) 1))]
+        (for [l (iterator.range 0 lanes)]
+          (set! acc (scan-step op acc (scan-lane op (+ (* i lanes) l))))
+          (set!
+            want
+            (str_cat.str-cat want (& row) (string.int->string acc) "\n")))))
+    (str_cat.str-cat
+      ".data\nscan_src:\n"
+      (& src)
+      "scan_want:\n"
+      (& want)
+      (& src)
+      "scan_dst:\n    .zero "
+      (string.int->string (* (* 2 size) (* n lanes)))
+      "\n.text
+.globl _tl_start
+_tl_start:
+    leaq scan_dst(%rip), %rdi
+    leaq scan_src(%rip), %rsi
+    call _tl_scans
+    leaq scan_dst(%rip), %rsi
+    leaq scan_want(%rip), %rdx
+    xorl %ecx, %ecx
+    movl $1, %edi
+scan_next:
+    movzbl (%rsi,%rcx,1), %eax
+    cmpb (%rdx,%rcx,1), %al
+    jne scan_exit
+    incq %rcx
+    cmpq $"
+      (string.int->string (* (* 2 size) (* n lanes)))
+      ", %rcx
+    jne scan_next
+    movl $42, %edi
+scan_exit:
+    movl $60, %eax
+    syscall
+")))
+
+;; What `trace-scans` knows of a register or slot: source vector `v` is `v`, and
+;; what came of reading `a` and then `b` is this.
+(define (scan-of [a : i64] [b : i64]) : i64
+  (+ 1000 (+ (* a 64) b)))
+
+(define (trace-key [operand : (& str)]) : String
+  (let
+    [brace : i64 (string.index-of-byte operand 0 (cast 123 : u8))]
+    [bare
+      (if (< brace 0)
+        (string.copy operand)
+        (string.substring operand 0 brace))]
+    (if (string.is-string-prefix-at (& bare) "%xmm" 0)
+      (str_cat.str-cat
+        "%zmm"
+        (string.substring (& bare) 4 (- (string.string-length (& bare)) 4)))
+      bare)))
+
+;; The displacement of `operand` over the vector size, or -1 when its base is not
+;; `base`.
+(define (trace-vector [operand : (& str)] [base : (& str)]) : i64
+  (let
+    [paren : i64 (string.index-of-byte operand 0 (cast 40 : u8))]
+    (cond
+      [(not (string.contains operand base)) -1]
+      [(= paren 0) 0]
+      [else (/ (string.>int (string.substring operand 0 paren)) 64)])))
+
+;; Follows each vector of `spilled-scan-program` through the registers and slots
+;; of its AVX-512 code. The stores that get the vector, or the scan of the two
+;; vectors, that the program names; every one of its `2 * n` when all is well.
+(define (trace-scans [printed : (& str)] [bool? : bool] [n : i64]) : i64
+  (let
+    [tags (str_i64_map.with-capacity 128)]
+    [prev : i64 -1]
+    [last : i64 -1]
+    [good : i64 0]
+    [pos : i64 0]
+    [size : i64 (string.string-length printed)]
+    (while (< pos size)
+      (let
+        [nl : i64 (string.index-of-byte printed pos (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            size
+            nl)]
+        [line : String
+          (string.trim (& (string.substring printed pos (- end pos))))]
+        [space : i64 (string.index-of-byte (& line) 0 (cast 32 : u8))]
+        (set! pos (+ end 1))
+        (when (< space 0) (continue))
+        (let
+          [op (string.substring (& line) 0 space)]
+          [operands : (Array String 4) (array "" "" "" "")]
+          [count : i64 0]
+          [at : i64 (+ space 1)]
+          (when
+            (not
+              (or
+                (string.contains (& line) "mm")
+                (or
+                  (string.contains (& line) "%k")
+                  (string.contains (& line) "%r"))))
+            (continue))
+          (while (and (< at (string.string-length (& line))) (< count 4))
+            (let
+              [comma : i64 (string.index-of-byte (& line) at (cast 44 : u8))]
+              [stop : i64
+                (if (< comma 0)
+                  (string.string-length (& line))
+                  comma)]
+              (set!
+                (array-ref operands count)
+                (string.trim (& (string.substring (& line) at (- stop at)))))
+              (+= count 1)
+              (set! at (+ stop 1))))
+          (when (< count 2) (continue))
+          (let
+            [dst (& (array-ref operands (- count 1)))]
+            [move? : bool
+              (or
+                (string.is-string-prefix-at (& op) "vmov" 0)
+                (or
+                  (string.is-string-prefix-at (& op) "kmov" 0)
+                  (string.eq (& op) "movq")))]
+            [tag : i64 -1]
+            [from : i64
+              (cond
+                [move? 0]
+                ;; A byte vector becomes a mask, and a mask a byte vector.
+                [(string.eq (& op) "vpcmpub") 2]
+                [else -1])]
+            (cond
+              [(>= from 0)
+                (let
+                  [src (& (array-ref operands from))]
+                  (set! tag (trace-vector src "(%rsi)"))
+                  (when
+                    (< tag 0)
+                    (set!
+                      tag
+                      (str_i64_map.get-value-or (& tags) (trace-key src) -1))))]
+              [(string.eq (& op) "vpabsb")
+                (let
+                  [open : i64 (string.index-of-byte dst 0 (cast 123 : u8))]
+                  [close : i64 (string.index-of-byte dst 0 (cast 125 : u8))]
+                  (set!
+                    tag
+                    (str_i64_map.get-value-or
+                      (& tags)
+                      (string.substring dst (+ open 1) (- (- close open) 1))
+                      -1)))]
+              ;; Zeros and ones, whatever the register had.
+              [(or
+                  (string.eq (& op) "vpxord")
+                  (or
+                    (string.eq (& op) "vpternlogd")
+                    (string.eq (& op) "kxnorw")))
+                unit]
+              [else
+                (for [k (iterator.range 0 count)]
+                  (when
+                    (or (< k (- count 1)) (= count 2))
+                    (let
+                      [t : i64
+                        (str_i64_map.get-value-or
+                          (& tags)
+                          (trace-key (& (array-ref operands k)))
+                          -1)]
+                      (when
+                        (and (and (>= t 0) (< t 1000)) (!= t last))
+                        (set! prev last)
+                        (set! last t)))))
+                (set! tag (scan-of prev last))])
+            (let
+              [slot : i64 (trace-vector dst "(%rdi)")]
+              (if (>= slot 0)
+                (when
+                  (=
+                    tag
+                    (cond
+                      [(>= slot n) (- slot n)]
+                      [bool? (scan-of slot (% (+ slot 1) n))]
+                      [else (scan-of (% (+ slot 1) n) slot)]))
+                  (+= good 1))
+                (str_i64_map.insert-or-update-ref!
+                  (&mut tags)
+                  (trace-key dst)
+                  tag)))))))
+    good))
+
+;; Whether `printed` loads a word of the frame into register `reg`.
+(define (reloads? [printed : (& str)] [reg : (& str)]) : bool
+  (or
+    (string.contains printed (str_cat.str-cat "(%rsp), " reg "\n"))
+    (string.contains printed (str_cat.str-cat "(%rbp), " reg "\n"))))
+
+;; A scan of a program is vector code only between a load and a store, with every
+;; register free. SSE2 has none, and no type has one but these.
+(test
+  mir-scans-read-spilled-operands
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [fns (__tl_make-array String 1)]
+    [names : (Array String 8)
+      (array "sum" "min" "max" "sum" "min" "max" "any" "all")]
+    (set! (array-ref fns 0) "_tl_scans")
+    (for [wide? (array false true)]
+      (for [k (iterator.range 0 8)]
+        (let
+          [op (& (array-ref names k))]
+          [bool? : bool (>= k 6)]
+          [size : i64 (cond [(< k 3) 8] [(< k 6) 4] [else 1])]
+          [ty (cond [(< k 3) "i64"] [(< k 6) "i32"] [else "bool"])]
+          [lanes : i64
+            (/
+              (if wide?
+                64
+                32)
+              size)]
+          [n : i64
+            (if (and wide? (not bool?))
+              40
+              20)]
+          [text (spilled-scan-program (& ty) op lanes n)]
+          [u
+            (ir-mode-unit
+              (& text)
+              (be_state.CompilerBackendTarget.Linux)
+              2
+              true
+              false
+              (if wide?
+                (be_state.CompilerBackendMode.Avx512)
+                (be_state.CompilerBackendMode.Avx2)))]
+          [printed (mir_print.mir-object-unit-print-asm (& u))]
+          [what (str_cat.str-cat (& ty) " " op)]
+          (test.assert-true
+            (if (and wide? bool?)
+              (and (reloads? (& printed) "%k7") (reloads? (& printed) "%k0"))
+              (and
+                (reloads?
+                  (& printed)
+                  (if wide?
+                    "%zmm14"
+                    "%ymm14"))
+                (reloads?
+                  (& printed)
+                  (if wide?
+                    "%zmm15"
+                    "%ymm15"))))
+            (str_cat.str-cat "source and carry come from the frame: " (& what)))
+          (when
+            wide?
+            (test.assert-i64-eq
+              (trace-scans (& printed) bool? n)
+              (* 2 n)
+              (str_cat.str-cat "every AVX-512 store has its scan: " (& what))))
+          (when
+            (if wide?
+              (cpu.runs-avx512?)
+              (cpu.runs-avx2?))
+            (test.assert-i64-eq
+              (run-unit-linux
+                "spilled_scans"
+                u
+                (& (spilled-scan-stub op size lanes n))
+                (& fns))
+              42
+              (str_cat.str-cat "the scans match a scalar loop: " (& what)))))))))
+
+;; Nine pairs of loop variables. On the back edge `s` takes `q` and `q` a constant.
+;; Every `q` is read in the loop and wants a register, so an `s` or two of them
+;; stay in the frame.
+(define (edge-pairs-program [want : i64]) : String
+  (let
+    [heads : String ""]
+    [reads : String ""]
+    [acc : i64 1]
+    [at : i64 40]
+    (for [j (iterator.range 0 9)]
+      (let
+        [q (string.int->string (+ 10 j))]
+        [s (string.int->string (+ 20 j))]
+        (set!
+          heads
+          (str_cat.str-cat
+            heads
+            (str_cat.str-cat
+              "  %"
+              (& q)
+              " = phi [%"
+              (string.int->string (+ 30 j))
+              ", entry], ["
+              (string.int->string (+ 201 j))
+              ", loop] : i64\n")
+            (str_cat.str-cat
+              "  %"
+              (& s)
+              " = phi [%0, entry], [%"
+              (& q)
+              ", loop] : i64\n")))
+        ;; acc = ((acc * 3 + q) ^ q) + s
+        (for [part (iterator.range 0 4)]
+          (set!
+            reads
+            (str_cat.str-cat
+              reads
+              "  %"
+              (string.int->string at)
+              (cond
+                [(= part 0) " = mul %"]
+                [(= part 2) " = bit_xor %"]
+                [else " = add %"])
+              (string.int->string acc)
+              ", "
+              (cond
+                [(= part 0) "3"]
+                [(= part 3) (str_cat.str-cat "%" (& s))]
+                [else (str_cat.str-cat "%" (& q))])
+              " : i64\n"))
+          (set! acc at)
+          (+= at 1))))
+    (let
+      [starts : String ""]
+      (for [j (iterator.range 0 9)]
+        (set!
+          starts
+          (str_cat.str-cat
+            starts
+            "  %"
+            (string.int->string (+ 30 j))
+            " = mul %0, "
+            (string.int->string (+ 11 (* 2 j)))
+            " : i64\n")))
+      (str_cat.str-cat
+        (str_cat.str-cat
+          "function @edges(x=%0:i64) -> i64 vars 90 {\nentry:\n"
+          (& starts)
+          "  jump loop\nloop:\n  %1 = phi [7, entry], [%")
+        (string.int->string acc)
+        ", loop] : i64\n  %2 = phi [3, entry], [%80, loop] : i64\n"
+        (& heads)
+        (& reads)
+        (str_cat.str-cat
+          "  %80 = sub %2, 1 : i64\n  %81 = gt %80, 0 : bool\n  branch %81, loop, done\ndone:\n  %82 = eq %"
+          (string.int->string acc)
+          ", "
+          (string.int->string want)
+          " : bool\n  branch %82, same, other\nsame:\n  return 42\nother:\n  return 1\n}")))))
+
+;; What the loop of `edge-pairs-program` computes from `x`.
+(define (edge-pairs-value [x : i64]) : i64
+  (let
+    [acc : i64 7]
+    [q : (Array i64 9) (make-array i64 9)]
+    [s : (Array i64 9) (make-array i64 9)]
+    (for [j (iterator.range 0 9)]
+      (set! (array-ref q j) (* x (+ 11 (* 2 j))))
+      (set! (array-ref s j) x))
+    (for [_ (iterator.range 0 3)]
+      (for [j (iterator.range 0 9)]
+        (set!
+          acc
+          (+
+            (bit-xor (+ (* acc 3) (array-ref q j)) (array-ref q j))
+            (array-ref s j)))
+        (set! (array-ref s j) (array-ref q j))
+        (set! (array-ref q j) (+ 201 j))))
+    acc))
+
+;; The registers `edges` stores to the frame and then sets to one of the loop's
+;; constants with no jump or label between.
+(define (saved-then-set [u : (& mir_obj.MirObjectUnit)]) : i64
+  (let
+    [stored : i64 0]
+    [n : i64 0]
+    (for [i (iterator.range 0 u.fn-instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (cond
+          [(and
+              (= op mir_obj.mir-op-store-r)
+              (= (cast ins.src1 : i64) mir_leaf.r-rsp))
+            (set! stored (bit-or stored (shl 1 (cast ins.src2 : i64))))]
+          [(and
+              (= op mir_obj.mir-op-mov-ri)
+              (and (> ins.imm 200) (< ins.imm 210)))
+            (when (!= (bit-and stored (shl 1 (cast ins.dst : i64))) 0) (+= n 1))]
+          [(or
+              (= op mir_obj.mir-op-label)
+              (or (= op mir_obj.mir-op-jcc) (= op mir_obj.mir-op-jmp)))
+            (set! stored 0)]
+          [else unit])))
+    n))
+
+(test
+  mir-edge-saves-a-register-before-its-constant
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text (edge-pairs-program (edge-pairs-value 5))]
+    [fns (__tl_make-array String 1)]
+    [linux (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [windows (ir-unit (& text) (be_state.CompilerBackendTarget.Windows) 2 true)]
+    (set! (array-ref fns 0) "_tl_edges")
+    (for [u (array (& linux) (& windows))]
+      (let
+        [printed (mir_print.mir-object-unit-print-asm (deref u))]
+        (test.assert-true
+          (> (saved-then-set (deref u)) 0)
+          "a slot takes a register that then gets a constant")
+        (for [reg
+          (array
+            "%rax"
+            "%rbx"
+            "%rcx"
+            "%rdx"
+            "%rsi"
+            "%rdi"
+            "%rbp"
+            "%r8"
+            "%r9"
+            "%r10"
+            "%r11"
+            "%r12"
+            "%r13"
+            "%r14"
+            "%r15")]
+          (test.assert-true
+            (> (fn-asm-count (& printed) "edges" reg) 0)
+            (str_cat.str-cat "the loop needs " reg)))))
+    (test.assert-i64-eq
+      (run-unit-linux
+        "edge_pairs"
+        linux
+        ".text
+.globl _tl_start
+_tl_start:
+    movl $5, %edi
+    call _tl_edges
+    movq %rax, %rdi
+    movl $60, %eax
+    syscall
+"
+        (& fns))
+      42
+      "the loop computes its value on Linux")
+    (test.assert-i64-eq
+      (run-unit-windows
+        "edge_pairs"
+        windows
+        ".text
+.globl _tl_start
+_tl_start:
+    subq $40, %rsp
+    movl $5, %ecx
+    call _tl_edges
+    addq $40, %rsp
+    ret
+")
+      42
+      "and on Windows")))
+
+;; As `run-unit-linux`, for a unit and startup code of the Windows target, which
+;; runs only there.
+(define (run-unit-windows
+  [stem : (& str)]
+  [unit0 : mir_obj.MirObjectUnit]
+  [stub : (& str)]) : i64
+  (let
+    [u : mir_obj.MirObjectUnit unit0]
+    [obj-path (str_cat.str-cat "target/exp/c392-fold-gep-tests/" stem ".obj")]
+    [bin-path (str_cat.str-cat "target/exp/c392-fold-gep-tests/" stem ".exe")]
+    [_mk1 (fs.mkdir-status "target")]
+    [_mk2 (fs.mkdir-status "target/exp")]
+    [_mk3 (fs.mkdir-status "target/exp/c392-fold-gep-tests")]
+    (set! u.legacy-asm (str_cat.str-cat (& u.legacy-asm) stub))
+    (let
+      [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+      (write-test-file (& obj-path) (buf.str-as-bytes (& assembled.bytes))))
+    (match (pe_link.link
+      (& obj-path)
+      (& (process.args-empty))
+      (& (process.args-empty))
+      (& (manifest.default))
+      false
+      false
+      (& bin-path)).result
+      [(Linked image)
+        (write-test-file (& bin-path) (buf.as-bytes (& image.bytes)))]
+      [(NeedsHost why) (io.panic why)]
+      [(Failed f) (io.panic f.message)])
+    (let
+      [code : i64
+        (if (cfg windows true false)
+          (run-and-exit-code (& bin-path))
+          42)]
+      [_rm1 (fs.remove-file-status (& bin-path))]
+      [_rm2 (fs.remove-file-status (& obj-path))]
+      code)))
+
+(define (write-test-file [path : (& str)] [bytes : (& bytes)]) : unit
+  (match (io.try-write-file path bytes)
+    [(OkIoUnit) unit]
+    [(ErrIoUnit e) (io.panic (io.error-message e))]))

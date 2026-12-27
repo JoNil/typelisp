@@ -3994,6 +3994,7 @@
                 "build: invalid worker manifest input kind")])
           (set! manifest.entry entry)
           (set! manifest.entry-boundary boundary)
+          (set! manifest.deps (load.compiler-pkg-deps-empty))
           (load.compiler-package-manifest-inputs-add!
             inputs
             (load.CompilerPackageManifestInput path (Admitted manifest)))])
@@ -4004,20 +4005,23 @@
   [args : process.ProcessStringList]
   [path : (& str)]
   [manifest : (& load.CompilerPkgManifest)]) : process.ProcessStringList
-  (source-tool-args-append
+  (source-tool-worker-append-resolved-deps
     (source-tool-args-append
       (source-tool-args-append
         (source-tool-args-append
           (source-tool-args-append
-            (source-tool-args-append args "--worker-manifest-input")
-            path)
-          (&
-            (match manifest.kind
-              [(CompilerPkgKindBin) "bin"]
-              [(CompilerPkgKindLib) "lib"])))
-        (& manifest.entry))
-      (& manifest.entry-boundary))
-    (& (string.int->string (string.string-length (& manifest.source-text))))))
+            (source-tool-args-append
+              (source-tool-args-append args "--worker-manifest-input")
+              path)
+            (&
+              (match manifest.kind
+                [(CompilerPkgKindBin) "bin"]
+                [(CompilerPkgKindLib) "lib"])))
+          (& manifest.entry))
+        (& manifest.entry-boundary))
+      (& (string.int->string (string.string-length (& manifest.source-text)))))
+    (& manifest.deps.ordered)
+    0))
 
 (defstruct SourceToolWorkerPayload
   (headers process.ProcessStringList)
@@ -4357,7 +4361,9 @@
             (& manifest.deps)
             (package_dep_core.clone-package-dep-context (& context))
             (target_cfg.clone-compiler-target-cfg (& target)))]
-        (if (source-tool-declares-remote? (& active.ordered))
+        (if (or
+          (source-tool-declares-remote? (& active.ordered))
+          (load.compiler-load-session-has-remote-dep?))
           (builder.fetched-deps
             (cli_option.clone-compiler-invocation-paths (& options.paths))
             (string.copy manifest-path)
@@ -4380,14 +4386,34 @@
     (match (& (array-ref manifests 0).value)
       [(Rejected _ _ _ _) unit]
       [(Admitted manifest)
-        (set!
-          options.stdlib-roots
-          (load.compiler-pkg-merge-stdlib-roots
-            (& manifest.settings)
-            (& (load.compiler-load-dirname (& (array-ref manifests 0).path)))
-            (load.compiler-pkg-graph-target (& manifest.settings) options)
-            (& options.stdlib-roots)
-            (& options.paths)))]))
+        (let
+          [target
+            (load.compiler-pkg-graph-target (& manifest.settings) options)]
+          (set!
+            options.stdlib-roots
+            (load.compiler-pkg-merge-stdlib-roots
+              (& manifest.settings)
+              (& (load.compiler-load-dirname (& (array-ref manifests 0).path)))
+              (target_cfg.clone-compiler-target-cfg (& target))
+              (& options.stdlib-roots)
+              (& options.paths)))
+          (for [i (iterator.range 1 (array-length manifests))]
+            (let
+              [it
+                (load.clone-compiler-package-manifest-input
+                  (& (array-ref manifests i)))]
+              (match it.value
+                [(Admitted m)
+                  (set!
+                    m.deps
+                    (source-tool-package-deps-view
+                      (& m.deps)
+                      (package_dep_core.PackageDepContext.TestContext)
+                      (target_cfg.clone-compiler-target-cfg (& target))))
+                  (set!
+                    (array-ref manifests i)
+                    (load.CompilerPackageManifestInput it.path (Admitted m)))]
+                [_ unit]))))]))
   (unless
     options.paths.sysroot.disabled
     (set!
