@@ -723,8 +723,10 @@
   ;; stands for the whole union or a node no call site typed.
   (plain-types i64_map.Map)
   (plain-calls (__tl_dyn-array indices.Vec))
-  ;; Per declaration: sync return origin (0 unknown, 1 static, 2 fresh).
-  (sync-return-origin (__tl_dyn-array i64)))
+  ;; Per declaration: sync return origin (0 unknown, 1 static, 2 fresh) and
+  ;; whether the declaration may transitively switch the active arena.
+  (sync-return-origin (__tl_dyn-array i64))
+  (sync-switches-arena (__tl_dyn-array bool)))
 
 (define (tli-extract-sync-return-flag [origin : i64])
   (:cold) : i64
@@ -732,10 +734,6 @@
     [(= origin 1) tli.tli-fn-sync-return-static]
     [(= origin 2) tli.tli-fn-sync-return-fresh]
     [else 0]))
-
-(define (tli-extract-sync-return-origins [ctx : tc.TcContext] [count : i64])
-  (:cold) : (__tl_dyn-array i64)
-  (tc.tc-sync-return-origins ctx count))
 
 ;; A declaration is impure on its own when comptime code may not run it: it is
 ;; unsafe or extern, or its body fails the comptime-purity walk.
@@ -963,36 +961,40 @@
                             (i64_map.insert-ref! (&mut children) key next))
                           (set! (array-ref sets index) next))
                         (set! (array-ref any index) 1))))))))
-          (TliExtractEffects
-            global-writes
-            writes-global
-            global-symbols
-            spawn-writes
-            spawn-reads
-            spawn-calls
-            (__tl_make-array spawn)
-            spawn-callbacks
-            routed-indirect
-            indirect
-            (effects.summary!
-              (&mut arena-graph)
-              (tc.tc-arena-store-global-key count))
-            (effects.summary!
-              (&mut arena-graph)
-              (tc.tc-arena-store-argument-key count))
-            (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
-            (effects.summary! (&mut graph) impure-key)
-            arena-graph
-            (tc.tc-fnflow-export ctx count)
-            any
-            sets
-            parent
-            bucket-of
-            calls
-            (tc.tc-call-flow-rows ctx count)
-            plain-types
-            plain-calls
-            (tli-extract-sync-return-origins ctx count)))))))
+          (let
+            [sync-batch : tc.TcSyncOriginBatch
+              (tc.tc-sync-return-origins ctx count)]
+            (TliExtractEffects
+              global-writes
+              writes-global
+              global-symbols
+              spawn-writes
+              spawn-reads
+              spawn-calls
+              (__tl_make-array spawn)
+              spawn-callbacks
+              routed-indirect
+              indirect
+              (effects.summary!
+                (&mut arena-graph)
+                (tc.tc-arena-store-global-key count))
+              (effects.summary!
+                (&mut arena-graph)
+                (tc.tc-arena-store-argument-key count))
+              (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
+              (effects.summary! (&mut graph) impure-key)
+              arena-graph
+              (tc.tc-fnflow-export ctx count)
+              any
+              sets
+              parent
+              bucket-of
+              calls
+              (tc.tc-call-flow-rows ctx count)
+              plain-types
+              plain-calls
+              sync-batch.origins
+              sync-batch.switches-arena)))))))
 
 ;; Per node of `graph`, the globals it reaches through key `base + global`:
 ;; writes at base 0, reads past `tc-global-effect-read-key`. Each entry packs
@@ -1686,8 +1688,12 @@
           tli.tli-fn-spawn-calls-any)
         (if comptime-only
           0
-          (tli-extract-sync-return-flag
-            (array-ref facts.sync-return-origin index))))
+          (+
+            (tli-extract-sync-return-flag
+              (array-ref facts.sync-return-origin index))
+            (tli-extract-flag
+              (array-ref facts.sync-switches-arena index)
+              tli.tli-fn-sync-switches-arena))))
       mask
       (tli-extract-finish-vector i64 extra)
       call-set
@@ -2017,9 +2023,12 @@
         [(Func _ result-id) (ast.ty-node-get result-id)]
         [_ (ast.AstType.Unit)])]
     [all-flags : i64 8]
-    [sync-origin : i64 3]
+    [sync-origin : i64 (array-ref facts.sync-return-origin index)]
+    [sync-switches? : bool (array-ref facts.sync-switches-arena index)]
     [sync-mask : i64
-      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+      (bit-or
+        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)
+        tli.tli-fn-sync-switches-arena)]
     [any-flags : i64
       (+
         (tli-extract-flag unsafe-decl 1)
@@ -2045,7 +2054,6 @@
         (if (< index 0)
           (begin
             (set! all-flags 0)
-            (set! sync-origin 0)
             (indices.push-ref! (&mut plain-calls-out) -1)
             (set!
               any-flags
@@ -2072,11 +2080,6 @@
                 must-use
                 false)]
             (set! all-flags (bit-and all-flags row.effect-flags))
-            (set!
-              sync-origin
-              (tc.tc-sync-origin-join
-                sync-origin
-                (array-ref facts.sync-return-origin index)))
             (set!
               any-flags
               (bit-or
@@ -2130,7 +2133,9 @@
     (tli.TliFnSummary
       (bit-or
         (bit-or any-flags all-flags)
-        (tli-extract-sync-return-flag sync-origin))
+        (+
+          (tli-extract-sync-return-flag sync-origin)
+          (tli-extract-flag sync-switches? tli.tli-fn-sync-switches-arena)))
       mask
       (tli-extract-finish-vector i64 extra)
       (if (or

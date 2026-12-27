@@ -2429,4 +2429,93 @@
             [_
               (test.assert-true
                 false
-                "skim accepted extern with sync return flag")]))))))
+                "skim accepted extern with sync return flag")]))))
+    ;; Arena-switch bit alone and with static bit round-trips on fn & dispatch.
+    (let
+      [sw-bundle : tli.TliBundle (tli-test-bundle false)]
+      [static-sw : i64
+        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-switches-arena)]
+      (set!
+        (array-ref (array-ref sw-bundle.modules 0).functions 0).is-extern
+        false)
+      (set!
+        (array-ref (array-ref sw-bundle.modules 0).functions 0).summary.effect-flags
+        static-sw)
+      (set!
+        (array-ref (array-ref sw-bundle.modules 0).dispatches 0).summary.effect-flags
+        tli.tli-fn-sync-switches-arena)
+      (let
+        [dec : tli.TliBundle
+          (tli-test-round-trip (& (codec.tli-encode-bundle (& sw-bundle))))]
+        (test.assert-i64-eq
+          (array-ref (array-ref dec.modules 0).functions 0).summary.effect-flags
+          static-sw
+          "static + switches-arena flags round-trip on fn")
+        (test.assert-i64-eq
+          (array-ref (array-ref dec.modules 0).dispatches 1).summary.effect-flags
+          tli.tli-fn-sync-switches-arena
+          "switches-arena flag round-trips on dispatch")))
+    ;; Fresh + switches-arena bits together must fail decode, skim, and dispatch.
+    (let
+      [fresh-sw : i64
+        (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
+      [bad-fn : tli.TliBundle (tli-test-bundle false)]
+      [bad-disp : tli.TliBundle (tli-test-bundle false)]
+      [bad-ext : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).is-extern
+        false)
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).summary.effect-flags
+        fresh-sw)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-fn))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_
+            (test.assert-true
+              false
+              "accepted fn with fresh + switches-arena bits")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted fn with fresh + switches-arena bits")])))
+      (set!
+        (array-ref (array-ref bad-disp.modules 0).dispatches 0).summary.effect-flags
+        fresh-sw)
+      (match (codec.tli-decode-bundle
+        (& (codec.tli-encode-bundle (& bad-disp))))
+        [(codec.TliBundleResult.Err err)
+          (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+        [_
+          (test.assert-true
+            false
+            "accepted dispatch with fresh + switches-arena bits")])
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).is-extern
+        true)
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-switches-arena)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-ext))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_
+            (test.assert-true false "accepted extern with switches-arena flag")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted extern with switches-arena flag")]))))))

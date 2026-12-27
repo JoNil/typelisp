@@ -2682,12 +2682,26 @@
         tli-error-flags
         "TLI sync return origin sets both static and fresh bits"))
     (when
+      (=
+        (bit-and
+          effect-flags
+          (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena))
+        (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin cannot be fresh when function may switch arenas"))
+    (when
       (and
         extern?
         (!=
           (bit-and
             effect-flags
-            (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+            (bit-or
+              (bit-or
+                tli.tli-fn-sync-return-static
+                tli.tli-fn-sync-return-fresh)
+              tli.tli-fn-sync-switches-arena))
           0))
       (tli-fail!
         rd
@@ -2803,6 +2817,9 @@
           (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback)]
         [sync-bits : i64
           (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+        [sync-fresh-switch : i64
+          (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
+        [sync-all : i64 (bit-or sync-bits tli.tli-fn-sync-switches-arena)]
         (when
           (= (bit-and flags sync-bits) sync-bits)
           (tli-fail!
@@ -2810,7 +2827,13 @@
             tli-error-flags
             "TLI sync return origin sets both static and fresh bits"))
         (when
-          (and (!= extern 0) (!= (bit-and flags sync-bits) 0))
+          (= (bit-and flags sync-fresh-switch) sync-fresh-switch)
+          (tli-fail!
+            rd
+            tli-error-flags
+            "TLI sync return origin cannot be fresh when function may switch arenas"))
+        (when
+          (and (!= extern 0) (!= (bit-and flags sync-all) 0))
           (tli-fail!
             rd
             tli-error-flags
@@ -3066,12 +3089,20 @@
             (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))]
     [sync-bits : i64
       (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+    [sync-fresh-switch : i64
+      (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
     (when
       (= (bit-and effect-flags sync-bits) sync-bits)
       (tli-fail!
         rd
         tli-error-flags
         "TLI sync return origin sets both static and fresh bits"))
+    (when
+      (= (bit-and effect-flags sync-fresh-switch) sync-fresh-switch)
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin cannot be fresh when function may switch arenas"))
     (tli.TliDispatchDecl
       name
       module-name

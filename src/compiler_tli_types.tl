@@ -293,8 +293,13 @@
 ;; active arena (sync return origin 2).
 (define tli-fn-sync-return-fresh : i64
   1048576)
+
+;; The function may transitively switch the active arena (or invoke an indirect
+;; or foreign callee that could).
+(define tli-fn-sync-switches-arena : i64
+  2097152)
 (define tli-fn-effect-flags-mask : i64
-  2097151)
+  4194303)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
