@@ -65750,6 +65750,15 @@
   [last : i64]
   [var : i64]
   [fuel : i64]) : i64
+  (opt-loop-resolve-copy instrs phi-count last var fuel false))
+
+(define (opt-loop-resolve-copy
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [last : i64]
+  [var : i64]
+  [fuel : i64]
+  [address? : bool]) : i64
   (if (<= fuel 0)
     var
     (let
@@ -65759,8 +65768,16 @@
         var
         (match (ir.compiler-ir-instr-seq-borrow instrs def-index)
           [(Mov _ (Var src-id) ty)
-            (if (ir.ir-type-ref-int64? ty)
-              (opt-unroll-resolve-copy instrs phi-count last src-id (- fuel 1))
+            (if (if address?
+              (opt-licm-data-pointer-type? ty)
+              (ir.ir-type-ref-int64? ty))
+              (opt-loop-resolve-copy
+                instrs
+                phi-count
+                last
+                src-id
+                (- fuel 1)
+                address?)
               var)]
           [_ var])))))
 
@@ -70958,6 +70975,14 @@
   [ty : ir.CompilerIrType]) : bool
   (not (opt-dce-binop-traps? op rhs ty)))
 
+(define (opt-loop-call-base-var
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [last : i64]
+  [base : (& ir.CompilerIrValue)]) : i64
+  (match base
+    [(Var id) (opt-loop-resolve-copy instrs 0 last id 16 true)]
+    [_ -1]))
+
 ;; Locate `ptr-var`'s defining `gep base, iphi` and check that it steps by the
 ;; fill's eight bytes and that the base is loop-invariant (defined outside).
 (define (opt-fill-call-gep-of
@@ -70974,11 +70999,7 @@
           (match offset
             [(Var offset-var)
               (let
-                [base-var : i64 (opt-loop-call-value-var base)]
-                [resolved-base : i64
-                  (if (>= base-var 0)
-                    (opt-unroll-resolve-copy instrs 0 last base-var 16)
-                    base-var)]
+                [resolved-base : i64 (opt-loop-call-base-var instrs last base)]
                 (if (and
                   (= offset-var iphi)
                   (opt-affine-64bit-type? (& (ir-ty elem-ty)))
@@ -71595,11 +71616,7 @@
           (return
             (let
               [defs : OptVarSet (opt-unroll-block-defs (& instrs.slots) 0 last)]
-              [base-var : i64 (opt-loop-call-value-var base)]
-              [resolved-base : i64
-                (if (>= base-var 0)
-                  (opt-unroll-resolve-copy instrs 0 last base-var 16)
-                  base-var)]
+              [resolved-base : i64 (opt-loop-call-base-var instrs last base)]
               (and
                 (= (opt-copy-call-elem-width (& (ir-ty elem-ty))) width)
                 (opt-loop-value-fixed?
