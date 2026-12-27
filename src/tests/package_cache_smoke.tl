@@ -1016,11 +1016,11 @@
       [(ErrIoStringVector error) (io.panic (& (io.error-message error)))])))
 
 (define (large-cancel [at : writer.Poll]) : bool
-  (cfg
-    linux
-    (when
-      (= at (writer.Advanced))
-      (+= large-fd-polls 1)
+  (when
+    (= at (writer.Advanced))
+    (+= large-fd-polls 1)
+    (cfg
+      linux
       (when
         (= (% large-fd-polls 256) 0)
         (let
@@ -1146,10 +1146,13 @@
                 (writer.Options false))
                 [(Ok inventory) inventory]
                 [_ (io.panic "large checkout materialization failed")])]
+            (transaction-require
+              (> large-fd-polls 4096)
+              "large checkout did not advance past 4096 entries")
             (cfg
               linux
               (transaction-require
-                (and (> large-fd-polls 4096) (<= large-fd-max-delta 16))
+                (<= large-fd-max-delta 16)
                 "large checkout open descriptors exceeded O(depth)"))
             (let
               [error
