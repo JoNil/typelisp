@@ -11317,13 +11317,19 @@ result. The safe source form for this pattern is:
       (string.int->string 42))))
 ```
 
-`with-escape` evaluates the arena expression in the current arena, records
-the enclosing active arena, switches to the scratch arena, marks it,
+`with-escape` evaluates the arena expression in the current arena and records
+the enclosing active arena. When the target arena is non-atomic and distinct
+from the enclosing active arena, it switches to the scratch arena, marks it,
 evaluates the body, switches back to the enclosing arena, copies the result
-out (clone-out, section 5.16), rewinds the scratch arena to the entry mark
-unless it is atomic, and restores the enclosing active arena. The form is intended for
-first-class scratch arenas; it is not a lexical lifetime binder, and lexical
-region cleanup remains the job of `with-arena`.
+out (clone-out, section 5.16), rewinds the scratch arena to the entry mark,
+and restores the enclosing active arena. When the target arena is atomic
+(`arena.make-atomic`) or aliases the enclosing active arena, it instead
+evaluates the body in a fresh thread-local one-shot scratch arena, clones the
+result into the enclosing arena, and destroys that temporary scratch arena on
+every exit (normal or early exit), keeping pre-existing and concurrent
+atomic-arena allocations untouched while reclaiming body allocations on every
+pass. The form is intended for first-class scratch arenas; it is not a lexical
+lifetime binder, and lexical region cleanup remains the job of `with-arena`.
 
 #### One-shot scratch arena escape — `with-scratch`
 

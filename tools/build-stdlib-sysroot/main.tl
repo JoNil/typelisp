@@ -139,16 +139,15 @@
           [row
             (match line
               [(or "tl_arena_current:" "tl_arena_set:" "tl_region_mark:"
-                   "tl_region_reset:" "tl_region_escape_reset:" "tl_alloc:"
-                   "tl_alloc_tail:" "tl_alloc_aligned:" "tl_alloc_zeroed:"
-                   "tl_alloc_global:" "tl_array_zero:")
+                   "tl_region_reset:" "tl_alloc:" "tl_alloc_tail:"
+                   "tl_alloc_aligned:" "tl_alloc_zeroed:" "tl_alloc_global:"
+                   "tl_array_zero:")
                 (let
                   [name (string.slice (& line) 0 (- n 1))]
                   (str_cat.str-cat (windows-host-entry (& name)) ".L_" line))]
               ["    call tl_alloc" "    call .L_tl_alloc"]
               ["    jmp tl_alloc" "    jmp .L_tl_alloc"]
               ["    call tl_array_zero" "    call .L_tl_array_zero"]
-              ["    jz tl_region_reset" "    jz .L_tl_region_reset"]
               ["    movq %rdi, %rax" "    pushq %rdi\n    .seh_pushreg %rdi"]
               ["    movq %rsi, %r10"
                 "    pushq %rsi\n    .seh_pushreg %rsi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue"]
