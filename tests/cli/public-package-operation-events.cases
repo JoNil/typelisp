@@ -250,10 +250,27 @@ not-contains fetch-stage0
 in file {{dir}}/parent/with spaces/LICENSE
 contains SPDX-License-Identifier: 0BSD
 step license-spdx-variants
-run new mit_app --license MIT
+run new mit_app --license MIT --ci github
 in file {{dir}}/mit_app/LICENSE
 contains SPDX-License-Identifier: MIT
 contains Permission is hereby granted, free of charge
+in file {{dir}}/mit_app/.github/workflows/typelisp.yml
+contains typelisp check
+contains typelisp test
+contains typelisp fmt --check
+contains typelisp lint --check
+contains typelisp build
+not-contains JoNil/typelisp
+not-contains target/toolchain
+cwd mit_app
+run check
+run test
+stdout contains 1 test(s)
+run fmt --check
+run lint --check
+run build
+test -s "{{dir}}/mit_app/target/dev/mit_app{{exe}}"
+cwd .
 run new apache_app --license Apache-2.0
 in file {{dir}}/apache_app/LICENSE
 contains SPDX-License-Identifier: Apache-2.0
