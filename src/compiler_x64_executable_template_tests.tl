@@ -250,9 +250,9 @@
             (+= reset-variants 1)
             (test.assert-true
               (and
-                (string.eq row.entry-anchor "tl_region_escape_reset")
-                (string.eq row.interior-anchors "tl_region_reset"))
-              "both implicit and explicit reset entries are anchored"))
+                (string.eq row.entry-anchor "tl_region_reset")
+                (string.eq row.interior-anchors ""))
+              "region reset entry is anchored"))
           (if (>= row.expected-rendered-size 0)
             (begin
               (+= pinned-payloads 1)
@@ -271,15 +271,13 @@
         reset-variants
         16
         "all Linux and Windows region reset variants")
-      ;; Each reset variant starts with the atomic guard's branch and return
-      ;; (B and R), adding two events and four transcript bytes per variant.
       (test.assert-i64-eq
         event-count
-        4620
+        4588
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        26420
+        26356
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads

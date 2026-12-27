@@ -21896,9 +21896,6 @@ entry:
         "tl_arena_make"))
     (compiler-backend-runtime-helper-inventory-core-symbol-ok?
       plan
-      "tl_region_escape_reset")
-    (compiler-backend-runtime-helper-inventory-core-symbol-ok?
-      plan
       "tl_arena_make_small")
     (be_state.backend-and4
       (compiler-backend-runtime-helper-inventory-core-symbol-ok?
@@ -22529,7 +22526,6 @@ entry:
       (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_region_mark")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_region_reset"))
-    (compiler-backend-runtime-global-symbol-ok? asm "tl_region_escape_reset")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc_aligned")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_mem_fill8")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_mem_copy_fwd")
@@ -22542,7 +22538,7 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 31)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
@@ -22553,7 +22549,7 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 32)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 31)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
     (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
@@ -22573,33 +22569,25 @@ entry:
       (if (be_facts.compiler-backend-target-windows? target)
         15
         11))
-    ;; tl_region_escape_reset reads the current arena once, then skips the
-    ;; ordinary reset when the atomic flag is set.
     (if (be_facts.compiler-backend-target-windows? target)
       (and
-        (asm-has?
-          asm
-          "tl_region_escape_reset:\n    movq %gs:0x28, %rax\n    testb $1, 48(%rax)\n    jz tl_region_reset\n    ret\n")
         ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
         ;; the current arena once; the remaining reads are the allocator/region
         ;; paths.
-        (= (backend.compiler-backend-string-count asm "%gs:0x28") 26)
+        (= (backend.compiler-backend-string-count asm "%gs:0x28") 25)
         (=
           (backend.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
           0))
       (and
-        (asm-has?
-          asm
-          "tl_region_escape_reset:\n    movq %fs:tl_current_arena@tpoff, %r8\n    testb $1, 48(%r8)\n    jz tl_region_reset\n    ret\n")
         (=
           (backend.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
           ;; tl_alloc_zeroed reads it for its bump and again after the CAS path,
           ;; and tl_alloc_tail once.
-          24)
+          23)
         (= (backend.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
