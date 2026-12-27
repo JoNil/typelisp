@@ -24409,11 +24409,11 @@ entry:
             "Win64 Pair live across Platform extern call must keep CSR GP-pair and its unwind record")
           (test.assert-true
             (and
-              (asm-has? fn-tail "subq $40, %rsp")
+              (asm-has? fn-tail "    pushq %r15\n    subq $32, %rsp\n")
               (compiler-backend-win64-row-describes?
                 (& asm)
                 "_tl_w64_tail"
-                "    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n")
+                "    .byte 1, 6, 2, 0\n    .byte 6, 50    # UWOP_ALLOC_SMALL 32\n    .byte 2, 240    # UWOP_PUSH_NONVOL %r15\n")
               (or (asm-has? fn-tail "jmp *(") (asm-has? fn-tail "call *(")))
             "Win64 indirect tail call carrying Pair must emit valid SEH and closure dispatch")
           (test.assert-true

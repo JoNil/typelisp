@@ -363,8 +363,7 @@
               tsb
               func
               ti
-              (& (ir.compiler-ir-representation-index-empty))
-              abi)]
+              (& (ir.compiler-ir-representation-index-empty)))]
           [prep : reg.CompilerRegPlanPrepared
             (reg.compiler-reg-plan-prepared-empty)]
           [scan : reg.CompilerRegPlanScan
@@ -7013,46 +7012,36 @@
             (& (reg.compiler-reg-assignment-lookup assignments 2))
             (cabi.compiler-abi-xmm-register-id 2)))])))
 
+;; Every argument keeps a register, not only a float that arrives where the call
+;; wants it.
+(cfg
+  test
+  (define (compiler-reg-mixed-float-call-args-ok?
+    [target-abi : cabi.CompilerRegTargetAbi]) : bool
+    (match (compiler-reg-plan-function-scalar-for-abi
+      target-abi
+      (& (compiler-reg-mixed-float-call-arg-function)))
+      [(Plan assignments ineligible _ _ _ _)
+        (begin
+          (for [v (iterator.range 0 4)]
+            (when
+              (or
+                (live.compiler-live-set-contains? ineligible v)
+                (not
+                  (compiler-reg-location-any-register?
+                    (reg.compiler-reg-assignment-lookup assignments v))))
+              (return false)))
+          true)])))
+
 (cfg
   test
   (define (compiler-reg-scalar-mixed-float-call-args-ok?) : bool
-    (match (compiler-reg-plan-function-scalar-for-abi
-      Linux
-      (& (compiler-reg-mixed-float-call-arg-function)))
-      [(Plan assignments ineligible _ _ _ _)
-        (and
-          (live.compiler-live-set-contains? ineligible 0)
-          (not (live.compiler-live-set-contains? ineligible 1))
-          (not (live.compiler-live-set-contains? ineligible 2))
-          (not (live.compiler-live-set-contains? ineligible 3))
-          (compiler-reg-unassigned? assignments 0)
-          (and
-            (compiler-reg-unassigned? assignments 1)
-            (compiler-reg-unassigned? assignments 2))
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 3))
-            (cabi.compiler-abi-xmm-register-id 2)))])))
+    (compiler-reg-mixed-float-call-args-ok? Linux)))
 
 (cfg
   test
   (define (compiler-reg-scalar-win64-mixed-float-call-args-ok?) : bool
-    (match (compiler-reg-plan-function-scalar-for-abi
-      Windows
-      (& (compiler-reg-mixed-float-call-arg-function)))
-      [(Plan assignments ineligible _ _ _ _)
-        (and
-          (live.compiler-live-set-contains? ineligible 0)
-          (not (live.compiler-live-set-contains? ineligible 1))
-          (not (live.compiler-live-set-contains? ineligible 2))
-          (not (live.compiler-live-set-contains? ineligible 3))
-          (compiler-reg-unassigned? assignments 0)
-          (compiler-reg-unassigned? assignments 1)
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 2))
-            (cabi.compiler-abi-xmm-register-id 2))
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 3))
-            (cabi.compiler-abi-xmm-register-id 3)))])))
+    (compiler-reg-mixed-float-call-args-ok? Windows)))
 
 (cfg
   test
@@ -12104,10 +12093,10 @@
     [(Plan assignments ineligible _ _ _ _)
       (and
         (not (live.compiler-live-set-contains? ineligible 0))
-        (compiler-reg-unassigned? assignments 0)
-        (reg.compiler-reg-location-register?
-          (& (reg.compiler-reg-assignment-lookup assignments 2))
-          (cabi.compiler-abi-xmm-register-id 2)))]))
+        (compiler-reg-location-any-register?
+          (reg.compiler-reg-assignment-lookup assignments 0))
+        (compiler-reg-location-any-register?
+          (reg.compiler-reg-assignment-lookup assignments 2)))]))
 
 (define (compiler-reg-ineligible-ok?) : bool
   (match (compiler-reg-plan-function (compiler-reg-ineligible-function))
@@ -12199,10 +12188,11 @@
           (& (reg.compiler-reg-assignment-lookup assignments 2))
           cabi.compiler-reg-id-rdx))]))
 
-(define (compiler-reg-scalar-win64-indirect-call-arg-cap-ok?) : bool
+(define (compiler-reg-scalar-win64-indirect-call-args-ok?) : bool
   (let
     [ok : bool true]
-    ;; The hidden closure environment consumes one of six Internal positions.
+    ;; The hidden closure environment takes one of six Internal positions, so
+    ;; the last of six arguments goes on the stack.
     (for [count (iterator.range 4 7)]
       (match (compiler-reg-plan-function-scalar-for-abi
         Windows
@@ -12212,9 +12202,7 @@
           (for [i (iterator.range 1 (+ count 1))]
             (set!
               ok
-              (and
-                ok
-                (= (live.compiler-live-set-contains? ineligible i) (= count 6)))))]))
+              (and ok (not (live.compiler-live-set-contains? ineligible i)))))]))
     ok))
 
 (define (compiler-reg-scalar-function-intervals-ok?) : bool
@@ -14097,6 +14085,7 @@
                     [(No) false])
                   "stack tail forwarders preserve the ordinary-call register homes"))])]))))
 
+;; A tail call of `count` arguments, the first of them a value.
 (define (compiler-reg-tail-overflow-function [count : i64]) : ir.CompilerIrFunction
   (let
     [args : String "%0"]
@@ -14114,23 +14103,60 @@
          }"))))
 
 (test
-  regalloc-tail-stack-overflow-boundary
+  regalloc-any-number-of-arguments-may-have-registers
   (for [abi (iterator.range 0 2)]
     (let
       [target : cabi.CompilerRegTargetAbi
         (if (= abi 0)
           (Linux)
           (Windows))]
-      [limit : i64
-        (* 2 (cabi.compiler-abi-gp-arg-register-count target (Internal)))]
-      (for [extra (iterator.range 0 2)]
+      (for [count (iterator.range 1 30)]
         (match (compiler-reg-plan-function-scalar-for-abi
           target
-          (& (compiler-reg-tail-overflow-function (+ limit extra))))
+          (& (compiler-reg-tail-overflow-function count)))
           [(Plan _ blocked _ _ _ _)
             (test.assert-true
-              (= (live.compiler-live-set-contains? blocked 0) (= extra 1))
-              "the tail GP overflow limit includes its boundary and rejects the next argument")])))))
+              (not (live.compiler-live-set-contains? blocked 0))
+              "an argument of a wide call may have a register")])))))
+
+(test
+  regalloc-only-groups-and-callees-of-calls-stay-in-memory
+  ;; %0 is a group, %1 a callee, %2 to %5 are integers and floats.
+  (for [call
+    (array
+      "%6 = call use(%5, %0, %3, %2, %4) : i64"
+      "%6 = call* %1(%5, %0, %3, %2, %4) : i64"
+      "%6 = call_c* %1(%5, %0, %3, %2, %4) : i64")]
+    (let
+      [indirect? : bool (string.contains call "%1")]
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @kinds(s=%0:String, p=%1:i64, a=%2:i64, x=%3:f64, b=%4:i64, y=%5:f32) -> i64 vars 7 {
+             entry:
+               "
+            call
+            "
+               return %6
+             }"))]
+      [types : reg.CompilerRegVarTypes
+        (compiler-reg-function-var-types (& func))]
+      [memory
+        (reg.compiler-reg-ineligible-vars-non-params
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& func)
+          types
+          (& (ir.compiler-ir-representation-index-empty)))]
+      (test.assert-true
+        (live.compiler-live-set-contains? memory 0)
+        "the words of a group stay in memory")
+      (test.assert-true
+        (= (live.compiler-live-set-contains? memory 1) indirect?)
+        "a callee stays in memory")
+      (for [v (iterator.range 2 6)]
+        (test.assert-true
+          (not (live.compiler-live-set-contains? memory v))
+          "integer and float arguments may have registers")))))
 
 (test
   regalloc-computed-tail-stack-arguments
@@ -14150,59 +14176,38 @@
       (match (compiler-reg-plan-function-scalar-for-abi target (& func))
         [(Plan _ blocked _ _ _ _)
           (test.assert-true
-            (and
-              (live.compiler-live-set-contains? blocked 0)
-              (live.compiler-live-set-contains? blocked 1))
-            "computed tail arguments retain the existing pressure restrictions")]))))
+            (not
+              (or
+                (live.compiler-live-set-contains? blocked 0)
+                (live.compiler-live-set-contains? blocked 1)))
+            "computed arguments may have registers when others go on the stack")]))))
 
-(define (compiler-reg-call-arg-stack-home?
-  [home : reg.CompilerRegMaybeLocation]) : bool
-  (match home
-    [(No) true]
-    [(Some location)
-      (match location
-        [(Spill _) true]
-        [_ false])]))
-
+;; Two parameters trade places through phis and are the arguments of a tail
+;; call: they stay in the registers they arrive in, also when more arguments
+;; go on the stack (tests/integration/tail_param_phi_swap.tl runs it).
 (define (compiler-reg-coalesced-tail-args-pins-ok?
   [target-abi : cabi.CompilerRegTargetAbi]
   [first : i64]
   [second : i64]) : bool
-  (match (compiler-reg-plan-function-scalar-for-abi
-    target-abi
-    (& (compiler-reg-coalesced-tail-args-function "%4, %3, 0, 1, 2, 3, 4")))
-    [(Plan blocked _ _ _ _ _)
-      (match (compiler-reg-plan-function-scalar-for-abi
-        target-abi
-        (& (compiler-reg-coalesced-tail-args-function "%4, %3")))
-        [(Plan parallel _ _ _ _ _)
+  (for [wide? (array false true)]
+    (match (compiler-reg-plan-function-scalar-for-abi
+      target-abi
+      (&
+        (compiler-reg-coalesced-tail-args-function
+          (if wide?
+            "%4, %3, 0, 1, 2, 3, 4"
+            "%4, %3"))))
+      [(Plan homes _ _ _ _ _)
+        (unless
           (and
-            ;; Overflow in a branching function retains argument exclusions:
-            ;; the blocked phi arguments live in frame slots. They are
-            ;; memory-rule values and stay out of their source parameters'
-            ;; coalesce classes, so each phi copies its parameter into the
-            ;; argument's slot before the tail call is marshalled, and
-            ;; marshalling reads only those slots. The parameters may keep
-            ;; their pins (tests/integration/tail_param_phi_swap.tl).
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 3))
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 4))
-            ;; The unrelated selector retains its existing ABI-specific home.
-            (match (reg.compiler-reg-assignment-lookup blocked 2)
-              [(Some left)
-                (match (reg.compiler-reg-assignment-lookup parallel 2)
-                  [(Some right)
-                    (reg.compiler-reg-location-eq? (& left) (& right))]
-                  [(No) false])]
-              [(No) false])
-            ;; A supported parallel shuffle retains its incoming-register pins.
             (reg.compiler-reg-location-register?
-              (& (reg.compiler-reg-assignment-lookup parallel 0))
+              (& (reg.compiler-reg-assignment-lookup homes 0))
               first)
             (reg.compiler-reg-location-register?
-              (& (reg.compiler-reg-assignment-lookup parallel 1))
-              second))])]))
+              (& (reg.compiler-reg-assignment-lookup homes 1))
+              second))
+          (return false))]))
+  true)
 
 (define (compiler-reg-tail-call-clobber-ok?) : bool
   (and
@@ -14224,7 +14229,7 @@
   regalloc-coalesced-call-argument-pins
   (test.assert-true
     (compiler-reg-tail-call-clobber-ok?)
-    "coalesced call-argument blockers revoke ABI pins on both targets without disabling parallel shuffles"))
+    "arguments that trade places keep the registers they arrive in"))
 
 ;; ---------------------------------------------------------------------------
 ;; Runtime aborts are not clobber points.
@@ -17698,7 +17703,7 @@
     (compiler-reg-scalar-handle-call-arg-ok?)
     (compiler-reg-scalar-indirect-call-arg-ok?)
     (compiler-reg-scalar-c-abi-store-result-call-arg-ok?)
-    (compiler-reg-scalar-win64-indirect-call-arg-cap-ok?)
+    (compiler-reg-scalar-win64-indirect-call-args-ok?)
     (cfg test (compiler-reg-scalar-linux-param-registers-ok?) true)
     (cfg test (compiler-reg-scalar-windows-param-registers-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-ok?) true)
@@ -21319,9 +21324,7 @@
                       (& instrs)
                       (live.compiler-live-set-empty)
                       types
-                      (& (ir.compiler-ir-representation-index-empty))
-                      (Linux)
-                      true)]
+                      (& (ir.compiler-ir-representation-index-empty)))]
                   (and
                     (live.compiler-live-set-contains? out 0)
                     (= (live.compiler-live-set-contains? out 2) scalar-blocked?)))])])])))
