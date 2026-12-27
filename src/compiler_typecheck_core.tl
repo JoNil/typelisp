@@ -124206,17 +124206,13 @@
     (let
       [state (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
       [data (tc-macro-call-site-state-data state)]
-      [display (macro-decl-name-display macro-name-id module-id)]
       (in-arena
         (unsafe
           (arena.from-raw-handle data.fixed-storage-arena))
         (tc_i64_i64_map.insert-ref!
           (&mut data.definition-paths)
-          (ci.intern display)
+          (ci.intern (macro-decl-name-display macro-name-id module-id))
           path-id)
-        ;; Hash-table growth must remain owned by the job state. Indexing also
-        ;; runs inside per-declaration generations, which are destroyed after
-        ;; each splice; retaining their current arena would leave stale slots.
         (tc-macro-call-site-state-data-set! state data)))))
 
 (define (macro-definition-path-note-decl!
@@ -124225,25 +124221,29 @@
   [decl : (& ast.AstDecl)]
   [path : (& str)]) : unit
   (match decl
-    [(DefMacro _ name _ _ body-id)
+    [(DefMacro _ name _ ret body-id)
       (let
-        [spanned-inner (tc-context-span-wrapper-inner (& ctx) body-id)]
+        [inner (tc-context-span-wrapper-inner (& ctx) body-id)]
         [origin-id : i64
           (match (tc-context-expr-get
             ctx
-            (if (>= spanned-inner 0)
-              spanned-inner
+            (if (>= inner 0)
+              inner
               body-id))
-            [(MacroExpansion _ provenance-id _)
-              (macro-expansion-origin-path-id provenance-id)]
+            [(MacroExpansion _ prov _) (macro-expansion-origin-path-id prov)]
             [_ -1])]
         (macro-definition-path-note-id!
           ctx
           module-id
           name
-          (if (< origin-id 0)
-            (ci.intern-borrowed path)
-            origin-id)))]
+          (if (and
+            (>= origin-id 0)
+            (or
+              (tc-macro-result-decls? (& ret))
+              (tc-macro-result-module? (& ret))
+              (macro-origin-path-fetched? origin-id)))
+            origin-id
+            (ci.intern-borrowed path))))]
     [(Unsafe inner) (macro-definition-path-note-decl! ctx module-id inner path)]
     [_ unit]))
 
