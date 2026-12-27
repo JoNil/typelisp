@@ -790,9 +790,18 @@
   ;; Nonzero when `--verify-ir` is active: normalizer-produced ownership bodies
   ;; run full structural `ownership-validate` instead of the O(1) header guard.
   (verify-ir i64)
+  ;; Nonzero while expanding macros for test discovery before harness assembly;
+  ;; defers `.tli` interface projection until the harness check/lower pass.
+  (defer-interface-projection i64)
   (builtin-name-filter-address i64)
   ;; Per-evaluation compile-time fuel budget (`--comptime-fuel`).
-  (comptime-fuel i64))
+  (comptime-fuel i64)
+  ;; Lazily allocated `svec.Vec` of declaration paths that emitted an
+  ;; `AstDecl.Test` during the most recent macro expansion of this job,
+  ;; owned by `expanded-test-paths-arena` so repeated clears release all memory
+  ;; without growing `owner-arena`.
+  (expanded-test-paths-arena i64)
+  (expanded-test-paths-address i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1102,7 +1111,10 @@
           -1
           0
           0
-          (ctfe_support.ctfe-fuel-limit)))
+          0
+          (ctfe_support.ctfe-fuel-limit)
+          0
+          0))
       (TcJobState
         (cast
           (unsafe
@@ -1276,11 +1288,96 @@
       1
       0)))
 
+(define (tc-job-state-defer-interface-projection? [state : TcJobState]) : bool
+  (!= (tc-job-state-field state defer-interface-projection i64) 0))
+
+(define (tc-job-state-set-defer-interface-projection!
+  [state : TcJobState]
+  [value : bool]) : unit
+  (tc-job-state-set-field!
+    state
+    defer-interface-projection
+    (if value
+      1
+      0)))
+
 (define (tc-job-state-comptime-fuel [state : TcJobState]) : i64
   (tc-job-state-field state comptime-fuel i64))
 
 (define (tc-job-state-set-comptime-fuel! [state : TcJobState] [fuel : i64]) : unit
   (tc-job-state-set-field! state comptime-fuel fuel))
+
+(define (tc-job-state-clear-expanded-test-paths! [state : TcJobState]) : unit
+  (let
+    [storage : i64 (tc-job-state-field state expanded-test-paths-arena i64)]
+    (when
+      (> storage 0)
+      (tc-job-state-set-field! state expanded-test-paths-arena 0)
+      (tc-job-state-set-field! state expanded-test-paths-address 0)
+      (unsafe
+        (arena.tl_arena_destroy storage)))))
+
+(define (tc-job-state-note-expanded-test-path!
+  [state : TcJobState]
+  [path : (& str)]) : unit
+  (when (= (string.string-length path) 0) (return unit))
+  (let
+    [storage : i64 (tc-job-state-field state expanded-test-paths-arena i64)]
+    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (when
+      (<= storage 0)
+      (set! storage (arena.tl_arena_make_small))
+      (tc-job-state-set-field! state expanded-test-paths-arena storage))
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle storage))
+      (when
+        (<= addr 0)
+        (let
+          [cell : (__tl_dyn-array svec.Vec) (__tl_make-array svec.Vec 1)]
+          (set! (array-ref cell 0) (svec.new))
+          (set!
+            addr
+            (cast
+              (unsafe
+                (ptr->int (ptr-cast (__tl_array-data cell) : (Ptr svec.Vec))))
+              : i64))
+          (tc-job-state-set-field! state expanded-test-paths-address addr)))
+      (let
+        [ptr : (MutPtr svec.Vec)
+          (unsafe
+            (int->ptr (cast addr : u64) : (MutPtr svec.Vec)))]
+        [vec : svec.Vec
+          (unsafe
+            (ptr-read (ptr-cast ptr : (Ptr svec.Vec))))]
+        [count : i64 (svec.len (& vec))]
+        (for [index (iterator.range 0 count)]
+          (when (string.eq (& (svec.get (& vec) index "")) path) (return unit)))
+        (svec.push-ref! (&mut vec) (string.copy path))
+        (unsafe
+          (ptr-write! ptr vec))))))
+
+(define (tc-job-state-expanded-test-path-count [state : TcJobState]) : i64
+  (let
+    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (if (<= addr 0)
+      0
+      (let
+        [vec : svec.Vec
+          (unsafe
+            (ptr-read (int->ptr (cast addr : u64) : (Ptr svec.Vec))))]
+        (svec.len (& vec))))))
+
+(define (tc-job-state-expanded-test-path-at [state : TcJobState] [index : i64]) : String
+  (let
+    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (if (<= addr 0)
+      ""
+      (let
+        [vec : svec.Vec
+          (unsafe
+            (ptr-read (int->ptr (cast addr : u64) : (Ptr svec.Vec))))]
+        (svec.get (& vec) index "")))))
 
 (defstruct TcTliReplayScope
   (decls (Ptr ast.AstDeclList))
@@ -3265,9 +3362,17 @@
           (set! (deref data).active-key-id -1)]
         [(Some generator item _ key)
           (set! (deref data).active-editable false)
+          ;; Keep `active-generator-id` in the source table so it matches
+          ;; `macro-definition-path-id` keys, while keeping generated item/key
+          ;; spellings in the canonical generated table so discovery expansion
+          ;; does not promote a generated declaration name into source names.
           (set! (deref data).active-generator-id (ci.intern-borrowed generator))
-          (set! (deref data).active-item-id (ci.intern-borrowed item))
-          (set! (deref data).active-key-id (ci.intern-borrowed key))]))))
+          (set!
+            (deref data).active-item-id
+            (ci.intern-generated-canonical-name (string.copy item)))
+          (set!
+            (deref data).active-key-id
+            (ci.intern-generated-canonical-name (string.copy key)))]))))
 
 (define (tc-macro-call-site-state-active-decl [state : TcMacroCallSiteState]) : TcMacroCallSiteActiveDecl
   (let
@@ -3482,6 +3587,7 @@
     (tc-global-call-effects-finish! job)
     (tc-job-state-release-selected-file-storage! job)
     (tc-job-state-reset-advisories! job)
+    (tc-job-state-clear-expanded-test-paths! job)
     (tc-type-walk-table-release! job)
     (tc-job-state-release-scratch-arenas! job)
     (tc-checked-let-binding-facts-finish!
@@ -50871,6 +50977,8 @@
         [storage : i64
           (unsafe
             (deref data).arena)]
+        (unsafe
+          (set! (array-ref (deref data).origins 0) 0))
         (when
           (> storage 0)
           (in-arena
@@ -53207,12 +53315,21 @@
 (define (tc-nominal-owner-cache-reset-for-state! [state : TcNominalCacheState]) : unit
   (let
     [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
+    [handles : (MutPtr TcTypeHandleCacheStateData)
+      (tc-type-handle-cache-state-ptr
+        (unsafe
+          (deref data).type-handles))]
     (unsafe
       (for [index (iterator.range 0 8)]
         (set! (array-ref (deref data).owner-handles index) -1)
         (set! (array-ref (deref data).owner-names index) ""))
       (set! (deref data).type-name-valid false)
-      (set! (deref data).type-name-key -1))))
+      (set! (deref data).type-name-key -1)
+      ;; Invalidate the direct-mapped symbol-handle cache on symbol-table
+      ;; boundaries so a new `CompilerSymbols` allocated at a reused scratch
+      ;; arena address with the same type count cannot alias stale handles.
+      (set! (deref handles).symbols-owner 0)
+      (set! (deref handles).symbols-generation -1))))
 
 (define (tc-nominal-owner-cache-reset-for-job! [state : TcJobState]) : unit
   (tc-nominal-owner-cache-reset-for-state! (tc-job-state-nominal-cache state)))
@@ -74006,8 +74123,7 @@
     (= name cbi.compiler-builtin-id-tl-tls-current-arena-store)
     (= name cbi.compiler-builtin-id-tl-arena-set)
     (= name cbi.compiler-builtin-id-tl-arena-destroy)
-    (= name cbi.compiler-builtin-id-tl-region-reset)
-    (= name cbi.compiler-builtin-id-tl-region-escape-reset)))
+    (= name cbi.compiler-builtin-id-tl-region-reset)))
 
 ;; Whether a `with` resource cleanup expression `callee` may switch or
 ;; invalidate the active arena when invoked at scope exit. Fails closed on
@@ -121364,7 +121480,11 @@
   (output? bool)
   ;; A Decls or Module output: a definition-site binding of a bare name wins
   ;; only when the definition module binds it bare.
-  (generated? bool))
+  (generated? bool)
+  ;; True while walking top-level declaration positions in Decls/Module output
+  ;; (root, `begin`, `module`, `cfg`, `unsafe`), so `(test name ...)` keeps its
+  ;; declaration name unrenamed without affecting expression calls `(test x)`.
+  (decl-position? bool))
 
 (defmacro (macro-hygiene-expr-push [env : Expr] [node : Expr]) : Expr
   `(ast.ast-node-pool-context-expr-push (__tl-project-field ,env pools) ,node))
@@ -126657,7 +126777,7 @@
           origin-path-id
           macro-name-id
           span))]
-    [(Test name expr-id metadata test-span)
+    [(Test name expr-id metadata _test-span)
       (Test
         name
         (macro-expansion-wrap-expr-id
@@ -126667,7 +126787,7 @@
           macro-name-id
           span)
         (ast.clone-ast-test-metadata metadata)
-        test-span)]
+        span)]
     [(Unsafe inner)
       (Unsafe
         (box
@@ -129874,35 +129994,6 @@
     (token.SourceSpan 1 1 1 1)
     origin))
 
-(define (macro-decl-test-form? [form : reader.SpannedSexpr]) : bool
-  (match (reader.spanned-sexpr-view form)
-    [(List (slice) _) false]
-    [(List (slice (Sym head _) & _) _)
-      (let
-        [raw : i64 (ci.intern-syntax-id-value head)]
-        [tag : i64 (parser.compiler-parse-default-dispatch-tag-id raw)]
-        (cond
-          [(= tag (parser.compiler-parse-tag-decl-test)) true]
-          [(or
-              (= tag (parser.compiler-parse-tag-expr-begin))
-              (= tag (parser.compiler-parse-tag-expr-unsafe))
-              (= tag (parser.compiler-parse-tag-decl-module))
-              (= raw (cbi.compiler-builtin-ctfe "cfg")))
-            (macro-decl-test-form?
-              (reader.spanned-sexpr-drop
-                form
-                (if (= tag (parser.compiler-parse-tag-decl-module))
-                  2
-                  (if (= raw (cbi.compiler-builtin-ctfe "cfg"))
-                    2
-                    1))))]
-          [else false]))]
-    [(List (slice first & _) _)
-      (or
-        (macro-decl-test-form? first)
-        (macro-decl-test-form? (reader.spanned-sexpr-drop form 1)))]
-    [_ false]))
-
 (define (macro-parse-decls-from-one-expr-id
   [owner : (& owner MacroSexprOwner)]
   [dispatch : sym_i64_env.SymI64Env]
@@ -129912,15 +130003,6 @@
     [mark : i64 (reader.sp-node-pool-len)]
     (match (macro-expr-id-to-spanned-sexpr owner expr-id origin)
       [(Ok form)
-        (when
-          (macro-decl-test-form? form)
-          (reader.sp-node-pool-truncate! mark)
-          (return
-            (Err
-              (macro-diag-box
-                (MacroOutput)
-                origin
-                "typecheck: macro output cannot declare a test"))))
         (let
           [pools : ast.AstNodePoolContext
             (ast.ast-node-pool-context-capture-active)]
@@ -131273,7 +131355,7 @@
 (define (macro-hygiene-env-empty
   [state : TcMacroState]
   [pools : ast.AstNodePoolContext]) : MacroHygieneEnv
-  (MacroHygieneEnv -1 state pools false false false))
+  (MacroHygieneEnv -1 state pools false false false false))
 
 (define (macro-hygiene-env-head [env : MacroHygieneEnv]) : i64
   env.head)
@@ -131427,7 +131509,8 @@
       env.pools
       env.operand?
       env.output?
-      env.generated?)))
+      env.generated?
+      env.decl-position?)))
 
 (define (macro-hygiene-env-lookup [env : MacroHygieneEnv] [name-id : i64]) : MacroMaybeHygieneName
   (let
@@ -134355,13 +134438,21 @@
         (unsafe
           (deref data).macro-walk-child-ids.len)]
       [changed? : bool false]
+      [child-env : MacroHygieneEnv
+        (let
+          [next : MacroHygieneEnv env]
+          (match (& expr)
+            [(or (Begin _) (Unsafe _)) next]
+            [_
+              (set! next.decl-position? false)
+              next]))]
       [i : i64 start]
       (while (< i end)
         (let
           [child : i64
             (ast.ast-expr-list-get (& (macro-walk-child-ids data)) i -1)]
           [next : i64
-            (macro-hygiene-expr expr-bases child env macro-name depth)]
+            (macro-hygiene-expr expr-bases child child-env macro-name depth)]
           (when
             (!= next child)
             (ast.ast-expr-list-set! (&mut (macro-walk-child-ids data)) i next)
@@ -134484,42 +134575,110 @@
               renamed-head
               (match plain-func
                 [(Var name-id)
-                  (if (=
-                    (tc-hygiene-template-source-id-or
-                      (macro-hygiene-env-structural-session env)
-                      name-id
-                      name-id)
-                    cbi.compiler-builtin-id-fix-module)
-                    (let
-                      [exprs : ast.AstExprList args]
-                      [out : ast.AstExprList
-                        (ast.ast-expr-list-with-capacity exprs.len)]
-                      (for [index (iterator.range 0 exprs.len)]
-                        (ast.ast-expr-list-push
-                          (&mut out)
-                          (if (= index 0)
-                            (ast.ast-expr-list-get (& exprs) index 0)
-                            (macro-hygiene-expr
-                              expr-bases
-                              (ast.ast-expr-list-get (& exprs) index 0)
-                              env
-                              macro-name
-                              depth))))
-                      out)
-                    (macro-hygiene-call-args
-                      expr-bases
-                      renamed-head
-                      args
-                      call-env
-                      macro-name
-                      depth))]
+                  (let
+                    [source-head-id : i64
+                      (tc-hygiene-template-source-id-or
+                        (macro-hygiene-env-structural-session env)
+                        name-id
+                        name-id)]
+                    [head-tag : i64
+                      (parser.compiler-parse-default-dispatch-tag-id
+                        source-head-id)]
+                    (cond
+                      [(= source-head-id cbi.compiler-builtin-id-fix-module)
+                        (let
+                          [exprs : ast.AstExprList args]
+                          [out : ast.AstExprList
+                            (ast.ast-expr-list-with-capacity exprs.len)]
+                          (for [index (iterator.range 0 exprs.len)]
+                            (ast.ast-expr-list-push
+                              (&mut out)
+                              (if (= index 0)
+                                (ast.ast-expr-list-get (& exprs) index 0)
+                                (macro-hygiene-expr
+                                  expr-bases
+                                  (ast.ast-expr-list-get (& exprs) index 0)
+                                  env
+                                  macro-name
+                                  depth))))
+                          out)]
+                      [(and
+                          env.decl-position?
+                          (= head-tag (parser.compiler-parse-tag-decl-test)))
+                        (let
+                          [exprs : ast.AstExprList args]
+                          [body-env : MacroHygieneEnv call-env]
+                          [out : ast.AstExprList
+                            (ast.ast-expr-list-with-capacity exprs.len)]
+                          (set! body-env.decl-position? false)
+                          (for [index (iterator.range 0 exprs.len)]
+                            (ast.ast-expr-list-push
+                              (&mut out)
+                              (if (= index 0)
+                                (ast.ast-expr-list-get (& exprs) index 0)
+                                (macro-hygiene-expr
+                                  expr-bases
+                                  (ast.ast-expr-list-get (& exprs) index 0)
+                                  body-env
+                                  macro-name
+                                  depth))))
+                          out)]
+                      [(and
+                          env.decl-position?
+                          (= source-head-id (cbi.compiler-builtin-ctfe "begin")))
+                        (macro-hygiene-call-args
+                          expr-bases
+                          renamed-head
+                          args
+                          call-env
+                          macro-name
+                          depth)]
+                      [(and
+                          env.decl-position?
+                          (=
+                            (cis.intern-expression-name-fallback-id
+                              (macro-hygiene-env-structural-session env)
+                              source-head-id)
+                            (cbi.compiler-builtin-ctfe "cfg")))
+                        (let
+                          [exprs : ast.AstExprList args]
+                          [pred-env : MacroHygieneEnv call-env]
+                          [out : ast.AstExprList
+                            (ast.ast-expr-list-with-capacity exprs.len)]
+                          (set! pred-env.decl-position? false)
+                          (for [index (iterator.range 0 exprs.len)]
+                            (ast.ast-expr-list-push
+                              (&mut out)
+                              (macro-hygiene-expr
+                                expr-bases
+                                (ast.ast-expr-list-get (& exprs) index 0)
+                                (if (= index 0)
+                                  pred-env
+                                  call-env)
+                                macro-name
+                                depth)))
+                          out)]
+                      [else
+                        (let
+                          [arg-env : MacroHygieneEnv call-env]
+                          (set! arg-env.decl-position? false)
+                          (macro-hygiene-call-args
+                            expr-bases
+                            renamed-head
+                            args
+                            arg-env
+                            macro-name
+                            depth))]))]
                 [_
-                  (macro-hygiene-expr-list
-                    expr-bases
-                    args
-                    call-env
-                    macro-name
-                    depth)])))]
+                  (let
+                    [arg-env : MacroHygieneEnv call-env]
+                    (set! arg-env.decl-position? false)
+                    (macro-hygiene-expr-list
+                      expr-bases
+                      args
+                      arg-env
+                      macro-name
+                      depth))])))]
         [(or (FixedMakeArray ty-id len-box) (MakeArray ty-id len-box)
              (MakeArrayUninit ty-id len-box))
           (let
@@ -147817,6 +147976,10 @@
                                                 (set! root-env.output? output?)]
                                               [_generated : unit
                                                 (set! root-env.generated? true)]
+                                              [_decl-position : unit
+                                                (set!
+                                                  root-env.decl-position?
+                                                  true)]
                                               [param-env : MacroHygieneEnv
                                                 (macro-hygiene-output-macro-param-env
                                                   (& params)
@@ -153357,7 +153520,9 @@
   [result : ResultMacroExpand]) : ResultMacroExpand
   (let
     [addr : i64 (tc-job-state-tli-facts-ptr job)]
-    (when (= addr 0) (return result))
+    (when
+      (or (= addr 0) (tc-job-state-defer-interface-projection? job))
+      (return result))
     (let
       [facts : tli_hydrate.TliHydratedFacts
         (unsafe
@@ -153529,6 +153694,23 @@
     (tc-type-walk-restore! binding)
     result))
 
+(define (tc-record-expanded-test-paths!
+  [job-state : TcJobState]
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]) : unit
+  (match program
+    [(ast.AstProgram.Program decls-box)
+      (let
+        [count : i64 (ast.ast-decl-list-len decls-box)]
+        (for [index (iterator.range 0 count)]
+          (match (ast.ast-decl-unwrapped-ref
+            (ast.ast-decl-list-ref-borrowed decls-box index))
+            [(ast.AstDecl.Test _ _ _ _)
+              (tc-job-state-note-expanded-test-path!
+                job-state
+                (& (ast.ast-decl-path-list-get paths index "")))]
+            [_ unit])))]))
+
 (define (macro-expand-program-bound
   [load-state : (&mut cload.CompilerLoadSessionState)]
   [program : ast.AstProgram]
@@ -153544,6 +153726,7 @@
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [phase-result : ResultMacroExpand
       (begin
+        (tc-job-state-clear-expanded-test-paths! job-state)
         (cfg
           compile-profile
           (compiler-tc-macro-lifetime-start! job-state pools))
@@ -153840,6 +154023,10 @@
                     pools
                     "macro.lower-handoff"))
                 (Err diag))])))]
+    (match (& phase-result)
+      [(Ok expanded expanded-paths)
+        (tc-record-expanded-test-paths! job-state expanded expanded-paths)]
+      [(Err _) unit])
     (unsafe
       (ast.ast-pool-selection-restore! saved-selection))
     phase-result))
@@ -163048,7 +163235,9 @@
       (tc-module-decl-index-release! macro-state)
       (if preserve-lazy-imports
         unit
-        (tc-lazy-import-stubs-reset-for-job! job-state))
+        (begin
+          (tc-lazy-import-stubs-reset-for-job! job-state)
+          (tc-job-state-clear-expanded-test-paths! job-state)))
       (tc-job-state-set-opaque-program! job-state 0)
       (tc-reset-shared-macro-and-job-caches! job-state macro-state))))
 

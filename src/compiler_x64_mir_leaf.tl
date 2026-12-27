@@ -2690,11 +2690,7 @@
   [pi : bs.CompilerBackendProgramIndex]
   [name : i64]
   [st : i64]) : i64
-  (when
-    (and
-      (bc.compiler-backend-tls-current-arena-call-id? name)
-      (not (bo.compiler-backend-index-function-defines? pi name)))
-    (return 0))
+  (when (bc.compiler-backend-inline-arena-tls? name pi) (return 0))
   ;; The program declares no extern for an implicit runtime abort, whose
   ;; provider still follows the platform contract.
   (call-out-bytes-from
@@ -11946,10 +11942,7 @@
       (return true))
     (let
       [zf-count : i64 (fixed-zero-fill-count plan pi name args)]
-      [tls-extern? : bool
-        (and
-          (bc.compiler-backend-tls-current-arena-call-id? name)
-          (not (bo.compiler-backend-index-function-defines? pi name)))]
+      [tls-extern? : bool (bc.compiler-backend-inline-arena-tls? name pi)]
       [imem : String
         (if (or (> zf-count 0) tls-extern?)
           ""
