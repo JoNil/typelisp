@@ -2,12 +2,16 @@
 ;# (#7508). A row names a logical root id and a normalized relative path;
 ;# machine-local `ToolchainRootBindings` map each id to an absolute root that
 ;# never enters canonical profile bytes. Every use opens the bound root, walks
-;# the path one component at a time through retained directory capabilities
-;# (no symlink, junction, mount or `..` escape and no whole-path fallback),
-;# snapshots the acquired regular file, streams it through one reusable buffer
-;# into SHA-256 to a confirmed end of file, and compares shape, size and
-;# digest. The file must keep its identity and length through the read, and on
-;# Linux its name must still resolve to it afterward. The result is a typed
+;# the path one component at a time through retained directory descriptors (no
+;# lexical `..`, empty or NUL components), snapshots the acquired regular
+;# file, streams it through one reusable buffer into SHA-256 to a confirmed end
+;# of file, and compares shape, size and digest. On Linux symlinks are followed
+;# with kernel-bounded depth (both relative links inside the root and links to
+;# elsewhere on the host, such as alternatives or merged-usr layouts), while
+;# dangling links, symlink loops, non-regular nodes (FIFOs, sockets, devices,
+;# directories where a file is expected), non-directories where a directory is
+;# expected, and files changed during read/hash are rejected. On Windows every
+;# component continues to use the no-follow rooted walk. The result is a typed
 ;# inventory, or the first failing row named by logical root and relative
 ;# path: local roots never appear in a diagnostic.
 ;#
@@ -23,7 +27,7 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat)
-(cfg (not windows) (import stdlib.fs_rooted_linux as lx))
+(cfg (not windows) (import stdlib.io))
 (cfg windows (import stdlib.fs_rooted_windows as wx))
 
 (define bindings-version : u32
@@ -80,9 +84,10 @@
   (head (Array u8 20))
   (head-length i64))
 
-;: `EscapesRoot` is a symlinked leaf or a mount crossing; `UnexpectedNode` a
-;: FIFO, device or directory where a file is declared, or a path component
-;: that is not a real directory, a symlinked one included.
+;: `EscapesRoot` is a symlink loop (or mount crossing / Windows symlinked
+;: leaf); `UnexpectedNode` a FIFO, device, socket, setuid/setgid/sticky file,
+;: or directory where a file is declared, or a path component that is not a
+;: directory (on Windows, a symlinked one included).
 (defenum RevalidateReason
   (UnsupportedBindings)
   (InvalidBinding)
@@ -303,23 +308,232 @@
 
 (cfg
   (not windows)
-  (define (linux-reason [result : lx.FsLinuxRootedResult]) : RevalidateReason
-    (match result
-      [(lx.LinuxRootedNotFound) (MissingFile)]
-      [(or (lx.LinuxRootedUnsafeResolution) (lx.LinuxRootedCrossDevice))
-        (EscapesRoot)]
-      [(or (lx.LinuxRootedWrongKind) (lx.LinuxRootedUnsupported))
-        (UnexpectedNode)]
-      [(lx.LinuxRootedInvalidComponent) (InvalidPath)]
-      [(or (lx.LinuxRootedIdentityChanged) (lx.LinuxRootedSourceChanged)
-           (lx.LinuxRootedLengthMismatch))
-        (ChangedDuringUse)]
-      [_ (ReadFailed)])))
+  (define linux-syscall-read : i64
+    0))
+(cfg
+  (not windows)
+  (define linux-syscall-close : i64
+    3))
+(cfg
+  (not windows)
+  (define linux-syscall-fstat : i64
+    5))
+(cfg
+  (not windows)
+  (define linux-syscall-openat : i64
+    257))
+(cfg
+  (not windows)
+  (define linux-at-fdcwd : i64
+    -100))
+(cfg
+  (not windows)
+  (define linux-o-noctty : i64
+    256))
+(cfg
+  (not windows)
+  (define linux-o-nonblock : i64
+    2048))
+(cfg
+  (not windows)
+  (define linux-o-directory : i64
+    65536))
+(cfg
+  (not windows)
+  (define linux-o-cloexec : i64
+    524288))
+(cfg
+  (not windows)
+  (define linux-o-path : i64
+    2097152))
+(cfg
+  (not windows)
+  (define linux-dir-open-flags : i64
+    (bit-or linux-o-directory linux-o-cloexec)))
+(cfg
+  (not windows)
+  (define linux-path-open-flags : i64
+    (bit-or linux-o-path linux-o-cloexec)))
+(cfg
+  (not windows)
+  (define linux-file-open-flags : i64
+    (bit-or linux-o-nonblock (bit-or linux-o-noctty linux-o-cloexec))))
+(cfg
+  (not windows)
+  (define linux-stat-kind-mask : i64
+    61440))
+(cfg
+  (not windows)
+  (define linux-stat-regular-mode : i64
+    32768))
+(cfg
+  (not windows)
+  (define linux-stat-directory-mode : i64
+    16384))
+(cfg
+  (not windows)
+  (define linux-special-mode-mask : i64
+    3584))
+(cfg
+  (not windows)
+  (define linux-component-max-bytes : i64
+    255))
+
+(cfg
+  (not windows)
+  (defstruct LinuxStat
+    (status i64)
+    (device u64)
+    (inode u64)
+    (links u64)
+    (owner u32)
+    (group u32)
+    (mode i64)
+    (size i64)))
+
+(cfg
+  (not windows)
+  (define (linux-errno-reason [raw : i64]) : RevalidateReason
+    (let
+      [code : i64
+        (if (< raw 0)
+          (- 0 raw)
+          raw)]
+      (cond
+        [(= code 2) (MissingFile)]
+        [(or (= code 18) (= code 40)) (EscapesRoot)]
+        [(or
+            (= code 6)
+            (= code 20)
+            (= code 21)
+            (= code 22)
+            (= code 38)
+            (= code 95))
+          (UnexpectedNode)]
+        [(= code 36) (InvalidPath)]
+        [else (ReadFailed)]))))
+
+(cfg
+  (not windows)
+  (define (linux-component-valid? [name : (& str)]) : bool
+    (let
+      [len : i64 (string.string-length name)]
+      (and
+        (> len 0)
+        (<= len linux-component-max-bytes)
+        (< (string.index-of-byte name 0 (cast 0 : u8)) 0)
+        (< (string.index-of-byte name 0 (cast '/' : u8)) 0)
+        (not (string.eq name "."))
+        (not (string.eq name ".."))))))
+
+(cfg
+  (not windows)
+  (define (linux-close-once [fd : i64]) : unit
+    (unsafe
+      (let
+        [_ (syscall linux-syscall-close fd)]
+        unit))))
+
+(cfg
+  (not windows)
+  (define (linux-openat [dir : i64] [path : (& str)] [flags : i64]) : i64
+    (let
+      [cpath : (__tl_dyn-array u8) (io.c-string path)]
+      [raw : i64 -4]
+      (while (= raw -4)
+        (set!
+          raw
+          (unsafe
+            (syscall
+              linux-syscall-openat
+              dir
+              (io.linux-ptr-arg (ptr-cast (__tl_array-data cpath) : (Ptr u8)))
+              flags
+              0))))
+      raw)))
+
+(cfg
+  (not windows)
+  (define (linux-fstat [fd : i64]) : LinuxStat
+    (let
+      [buf : (Array u8 160) (make-array u8 160)]
+      [statbuf : (MutPtr u8)
+        (unsafe
+          (__tl_array-data buf))]
+      [raw : i64 -4]
+      (while (= raw -4)
+        (set!
+          raw
+          (unsafe
+            (syscall
+              linux-syscall-fstat
+              fd
+              (io.linux-ptr-arg (ptr-cast statbuf : (Ptr u8)))))))
+      (if (< raw 0)
+        (LinuxStat
+          raw
+          (cast 0 : u64)
+          (cast 0 : u64)
+          (cast 0 : u64)
+          (cast 0 : u32)
+          (cast 0 : u32)
+          0
+          0)
+        (unsafe
+          (LinuxStat
+            0
+            (ptr-read (ptr-cast (ptr-offset statbuf 0) : (Ptr u64)))
+            (ptr-read (ptr-cast (ptr-offset statbuf 8) : (Ptr u64)))
+            (ptr-read (ptr-cast (ptr-offset statbuf 16) : (Ptr u64)))
+            (ptr-read (ptr-cast (ptr-offset statbuf 28) : (Ptr u32)))
+            (ptr-read (ptr-cast (ptr-offset statbuf 32) : (Ptr u32)))
+            (cast
+              (ptr-read (ptr-cast (ptr-offset statbuf 24) : (Ptr u32)))
+              : i64)
+            (ptr-read (ptr-cast (ptr-offset statbuf 48) : (Ptr i64)))))))))
+
+(cfg
+  (not windows)
+  (define (same-linux-stat? [a : (& LinuxStat)] [b : (& LinuxStat)]) : bool
+    (and
+      (= a.status 0)
+      (= b.status 0)
+      (= a.device b.device)
+      (= a.inode b.inode)
+      (= a.links b.links)
+      (= a.owner b.owner)
+      (= a.group b.group)
+      (= a.mode b.mode)
+      (= a.size b.size))))
+
+(cfg
+  (not windows)
+  (define (regular-linux-stat? [st : (& LinuxStat)]) : bool
+    (and
+      (= (bit-and st.mode linux-stat-kind-mask) linux-stat-regular-mode)
+      (= (bit-and st.mode linux-special-mode-mask) 0))))
+
+(cfg
+  (not windows)
+  (define (linux-read-once [fd : i64] [buffer : (&mut bytes)] [count : i64]) : i64
+    (let
+      [raw : i64 -4]
+      (while (= raw -4)
+        (set!
+          raw
+          (unsafe
+            (syscall
+              linux-syscall-read
+              fd
+              (io.linux-ptr-arg
+                (ptr-cast (byte_buf.bytes-mut-data buffer) : (Ptr u8)))
+              count))))
+      raw)))
 
 (cfg
   (not windows)
   (define (stream-linux!
-    [file : (&mut f lx.FsLinuxRootedReadFile)]
+    [fd : i64]
     [buffer : (&mut bytes)]
     [hash? : bool]
     [limit : i64]) : Acquired
@@ -329,139 +543,97 @@
       (set! observed.hashed hash?)
       (while (not (stream-done? (& observed) limit))
         (let
-          [read : lx.FsLinuxRootedReadIntoResult
-            (lx.linux-rooted-read-file-into!
-              file
-              buffer
-              (request (& observed))
-              lx.linux-rooted-never-cancelled)]
-          [operation : lx.FsLinuxRootedResult
-            (lx.linux-rooted-read-into-operation (& read))]
+          [count : i64 (linux-read-once fd buffer (request (& observed)))]
           (cond
-            [(not (lx.linux-rooted-result-ok? operation))
-              (return (AcquireFailed (linux-reason operation)))]
-            [(lx.linux-rooted-read-into-eof? (& read)) (break)]
-            [(not
-                (absorb!
-                  (&mut observed)
-                  (&mut state)
-                  buffer
-                  (lx.linux-rooted-read-into-count (& read))))
+            [(< count 0) (return (AcquireFailed (linux-errno-reason count)))]
+            [(= count 0) (break)]
+            [(not (absorb! (&mut observed) (&mut state) buffer count))
               (return (AcquireFailed (ReadFailed)))]
             [else unit])))
       (if (finish-hash! (&mut observed) (&mut state))
         (AcquiredFile observed)
         (AcquireFailed (ReadFailed))))))
 
-;; Acquire the leaf beneath `dir`, read it, and check that the same file kept
-;; its snapshot through the read and still holds its name afterward.
+;; Probe `name` beneath `dir` with `O_PATH` (follows symlinks with bounded
+;; depth without opening FIFOs, sockets or devices).
+(cfg
+  (not windows)
+  (define (linux-probe-leaf [dir : i64] [name : (& str)]) : LinuxStat
+    (let
+      [fd : i64 (linux-openat dir name linux-path-open-flags)]
+      (when
+        (< fd 0)
+        (return
+          (LinuxStat
+            fd
+            (cast 0 : u64)
+            (cast 0 : u64)
+            (cast 0 : u64)
+            (cast 0 : u32)
+            (cast 0 : u32)
+            0
+            0)))
+      (let
+        [st : LinuxStat (linux-fstat fd)]
+        (linux-close-once fd)
+        st))))
+
+;; Acquire the leaf beneath `dir`, following symlinks with kernel-bounded
+;; depth. Probe with `O_PATH` first so devices/FIFOs/sockets are rejected
+;; without opening them, then open with `O_NONBLOCK | O_NOCTTY`, stream, and
+;; verify that the same regular file kept its snapshot and still holds `name`.
 (cfg
   (not windows)
   (define (read-leaf-linux
-    [dir : (& d lx.FsLinuxRootedDirectory)]
+    [dir : i64]
     [name : (& str)]
     [buffer : (&mut bytes)]
     [hash? : bool]
     [limit : i64]) : Acquired
-    (with
-      ([file
-          (lx.linux-rooted-reopen-file dir name lx.linux-rooted-never-cancelled)
-          lx.cleanup-linux-rooted-read-file])
-      (let
-        [opened : lx.FsLinuxRootedResult
-          (lx.linux-rooted-read-file-result (& file))]
-        (unless
-          (lx.linux-rooted-result-ok? opened)
-          (return (AcquireFailed (linux-reason opened))))
-        (let
-          [before : lx.FsLinuxRootedSourceSnapshot
-            (lx.linux-rooted-read-file-source-snapshot
-              (& file)
-              lx.linux-rooted-never-cancelled)]
-          [length : i64 (lx.linux-rooted-source-length (& before))]
-          (unless
-            (lx.linux-rooted-result-ok?
-              (lx.linux-rooted-source-result (& before)))
-            (return
-              (AcquireFailed
-                (linux-reason (lx.linux-rooted-source-result (& before))))))
-          (when (> length limit) (return (AcquiredFile (oversize length))))
-          (match (stream-linux! (&mut file) buffer hash? limit)
-            [(AcquireFailed why) (AcquireFailed why)]
-            [(AcquiredFile observed)
-              (let
-                [after : lx.FsLinuxRootedSourceSnapshot
-                  (lx.linux-rooted-read-file-source-snapshot
-                    (& file)
-                    lx.linux-rooted-never-cancelled)]
-                [named : lx.FsLinuxRootedFinishResult
-                  (lx.linux-rooted-source-revalidate
-                    dir
-                    name
-                    (& before)
-                    lx.linux-rooted-never-cancelled)]
-                (cond
-                  [(or
-                      (not
-                        (lx.linux-rooted-result-ok?
-                          (lx.linux-rooted-source-compare (& before) (& after))))
-                      (not (lx.linux-rooted-result-ok? named.operation))
-                      (and observed.hashed (!= observed.size length)))
-                    (AcquireFailed (ChangedDuringUse))]
-                  [else
-                    (set! observed.size length)
-                    (AcquiredFile observed)]))]))))))
-
-(cfg
-  (not windows)
-  (define (acquire
-    [dir : (& d lx.FsLinuxRootedDirectory)]
-    [relative : (& str)]
-    [start : i64]
-    [buffer : (&mut bytes)]
-    [hash? : bool]
-    [limit : i64]
-    [leaf-directory? : bool]) : Acquired
+    (unless
+      (linux-component-valid? name)
+      (return (AcquireFailed (InvalidPath))))
     (let
-      [found : i64 (string.index-of-byte relative start (cast '/' : u8))]
-      [end : i64
-        (if (and (< found 0) leaf-directory?)
-          (string.string-length relative)
-          found)]
-      (if (< end 0)
-        (read-leaf-linux
-          dir
-          (&
-            (string.substring
-              relative
-              start
-              (- (string.string-length relative) start)))
-          buffer
-          hash?
-          limit)
-        (with
-          ([child
-              (lx.linux-rooted-reopen-directory
-                dir
-                (& (string.substring relative start (- end start)))
-                lx.linux-rooted-never-cancelled)
-              lx.cleanup-linux-rooted-directory])
-          (let
-            [opened : lx.FsLinuxRootedResult
-              (lx.linux-rooted-directory-result (& child))]
+      [probe : LinuxStat (linux-probe-leaf dir name)]
+      (when
+        (< probe.status 0)
+        (return (AcquireFailed (linux-errno-reason probe.status))))
+      (unless
+        (regular-linux-stat? (& probe))
+        (return (AcquireFailed (UnexpectedNode))))
+      (when (> probe.size limit) (return (AcquiredFile (oversize probe.size))))
+      (let
+        [fd : i64 (linux-openat dir name linux-file-open-flags)]
+        (when (< fd 0) (return (AcquireFailed (linux-errno-reason fd))))
+        (let
+          [before : LinuxStat (linux-fstat fd)]
+          [result : Acquired
             (cond
-              [(not (lx.linux-rooted-result-ok? opened))
-                (AcquireFailed (linux-reason opened))]
-              [(< found 0) (AcquiredFile (empty-observation))]
+              [(< before.status 0)
+                (AcquireFailed (linux-errno-reason before.status))]
+              [(not (regular-linux-stat? (& before)))
+                (AcquireFailed (UnexpectedNode))]
+              [(not (same-linux-stat? (& probe) (& before)))
+                (AcquireFailed (ChangedDuringUse))]
+              [(> before.size limit) (AcquiredFile (oversize before.size))]
               [else
-                (acquire
-                  (& child)
-                  relative
-                  (+ end 1)
-                  buffer
-                  hash?
-                  limit
-                  leaf-directory?)])))))))
+                (match (stream-linux! fd buffer hash? limit)
+                  [(AcquireFailed why) (AcquireFailed why)]
+                  [(AcquiredFile observed)
+                    (let
+                      [after : LinuxStat (linux-fstat fd)]
+                      [named : LinuxStat (linux-probe-leaf dir name)]
+                      (cond
+                        [(or
+                            (not (same-linux-stat? (& before) (& after)))
+                            (not (same-linux-stat? (& before) (& named)))
+                            (and observed.hashed (!= observed.size before.size)))
+                          (AcquireFailed (ChangedDuringUse))]
+                        [else
+                          (set! observed.size before.size)
+                          (AcquiredFile observed)]))])])]
+          (linux-close-once fd)
+          result)))))
 
 (cfg
   (not windows)
@@ -472,18 +644,64 @@
     [hash? : bool]
     [limit : i64]
     [leaf-directory? : bool]) : Acquired
-    (with
-      ([dir
-          (lx.linux-rooted-open-root root lx.linux-rooted-never-cancelled)
-          lx.cleanup-linux-rooted-directory])
-      (cond
-        [(not
-            (lx.linux-rooted-result-ok?
-              (lx.linux-rooted-directory-result (& dir))))
-          (AcquireFailed (RootUnavailable))]
-        [(= (string.string-length relative) 0)
-          (AcquiredFile (empty-observation))]
-        [else (acquire (& dir) relative 0 buffer hash? limit leaf-directory?)]))))
+    (when
+      (or
+        (= (string.string-length root) 0)
+        (>= (string.index-of-byte root 0 (cast 0 : u8)) 0))
+      (return (AcquireFailed (RootUnavailable))))
+    (let
+      [cur : i64 (linux-openat linux-at-fdcwd root linux-dir-open-flags)]
+      (when (< cur 0) (return (AcquireFailed (RootUnavailable))))
+      (let
+        [root-stat : LinuxStat (linux-fstat cur)]
+        (when
+          (or
+            (< root-stat.status 0)
+            (!=
+              (bit-and root-stat.mode linux-stat-kind-mask)
+              linux-stat-directory-mode))
+          (linux-close-once cur)
+          (return (AcquireFailed (RootUnavailable)))))
+      (let
+        [total-len : i64 (string.string-length relative)]
+        [start : i64 0]
+        (when
+          (= total-len 0)
+          (linux-close-once cur)
+          (return (AcquiredFile (empty-observation))))
+        (while true
+          (let
+            [found : i64 (string.index-of-byte relative start (cast '/' : u8))]
+            [leaf? : bool (< found 0)]
+            [end : i64
+              (if leaf?
+                total-len
+                found)]
+            [part : String (string.substring relative start (- end start))]
+            (if (and leaf? (not leaf-directory?))
+              (let
+                [res : Acquired
+                  (read-leaf-linux cur (& part) buffer hash? limit)]
+                (linux-close-once cur)
+                (return res))
+              (begin
+                (unless
+                  (linux-component-valid? (& part))
+                  (linux-close-once cur)
+                  (return (AcquireFailed (InvalidPath))))
+                (let
+                  [next : i64 (linux-openat cur (& part) linux-dir-open-flags)]
+                  (linux-close-once cur)
+                  (when
+                    (< next 0)
+                    (return (AcquireFailed (linux-errno-reason next))))
+                  (when
+                    leaf?
+                    (linux-close-once next)
+                    (return (AcquiredFile (empty-observation))))
+                  (set! cur next)
+                  (set! start (+ end 1)))))))
+        (AcquireFailed (ReadFailed))))))
 
 (cfg
   windows
