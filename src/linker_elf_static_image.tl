@@ -400,6 +400,16 @@
   [manifest : (& bytes)]
   [profile : (& bytes)]
   [compact? : bool]) : ResultImage
+  (let
+    [out (try (render-unsealed! g entry-name policy compact?))]
+    (try (build_id.seal-semantic! (&mut out) policy manifest profile))
+    (Ok out)))
+
+(define (render-unsealed!
+  [g : (&mut g graph.Graph)]
+  [entry-name : (& str)]
+  [policy : build_id.Policy]
+  [compact? : bool]) : ResultImage
   (match policy
     [(build_id.Required kind)
       (unless
@@ -422,6 +432,4 @@
       [metadata : tables.Tables (try (tables.build g (& p)))]
       [out : (__tl_dyn-array u8) (try (emit g (& p) (& metadata)))]
       (try (verify.structure (& out) (& p)))
-      ;; The descriptor stays zero until the complete image has been checked.
-      (try (build_id.seal-semantic! (&mut out) policy manifest profile))
       (Ok out))))

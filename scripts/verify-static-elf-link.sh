@@ -109,6 +109,11 @@ semantic_transcript() {
     zero_descriptor "$1" "$descriptor"
 }
 
+fast_id() {
+    semantic_transcript "$@" > "$RUN/transcript"
+    "$RUN/build-id-reference" "$RUN/transcript"
+}
+
 verify_note() {
     section=$(readelf -WS "$1" | awk '
         /[.]note[.]gnu[.]build-id/ {
@@ -128,16 +133,17 @@ verify_note() {
     fi
     test "$((0x${section% *}))" = "$((descriptor - 16))"
     test "$((0x${section#* }))" = 48
-    expected=$(semantic_transcript "$@" | sha256sum | cut -d' ' -f1)
+    expected=$(fast_id "$@")
     test "$expected" = "$(readelf -n "$1" | awk '/Build ID:/ {print $NF}')"
     if command -v llvm-readelf >/dev/null 2>&1; then
         test "$expected" = "$(llvm-readelf --notes "$1" | awk '/Build ID:/ {print $NF}')"
     fi
 }
 
+"$TL" build tools/elf-static-oracle/build_id_reference.tl --stdlib-root stdlib -o "$RUN/build-id-reference"
 "$TL" build tools/elf-static-oracle/main.tl --stdlib-root tools/linker-bench --stdlib-root src --stdlib-root stdlib -o "$RUN/driver"
 if ! command -v llvm-readelf >/dev/null 2>&1; then
-    echo 'LLVM note reader unavailable; GNU and independent SHA-256 oracles still run.'
+    echo 'LLVM note reader unavailable; GNU and independent build ID oracles still run.'
 fi
 mkdir "$RUN/id-fixtures"
 "$RUN/driver" --build-id-fixtures "$RUN/id-fixtures"
@@ -450,6 +456,25 @@ grep -Fq 'main at tests/integration/fatal_backtrace.tl:28:3' "$RUN/internal.fram
 mkdir "$RUN/strip"
 "$RUN/driver" --benchmark-frames "$RUN/strip/manifest" "$RUN/strip/profile" "$RUN/bt.o"
 cmp "$RUN/direct.profile" "$RUN/strip/profile"
+denied "$RUN/static-elf" -S --build-id=fast "$RUN/bt.o" -o "$RUN/bt.fast"
+cmp "$RUN/bt.internal" "$RUN/bt.fast"
+denied "$RUN/static-elf" -S --build-id=sha256 "$RUN/bt.o" -o "$RUN/bt.sha"
+denied "$RUN/static-elf" -S --build-id=sha256 --phase-profile "$RUN/bt.o" -o "$RUN/bt.sha-profiled" 2>"$RUN/sha.phases"
+denied "$RUN/static-elf" -S --build-id=sha256 --link-explain "$RUN/sha.explain" "$RUN/bt.o" -o "$RUN/bt.sha-explained"
+cmp "$RUN/bt.sha" "$RUN/bt.sha-profiled"
+cmp "$RUN/bt.sha" "$RUN/bt.sha-explained"
+descriptor=$(note_descriptor "$RUN/bt.sha")
+semantic_transcript "$RUN/bt.sha" "$RUN/strip/manifest" "$RUN/strip/profile" > "$RUN/transcript"
+test "$(sha256sum "$RUN/transcript" | cut -d' ' -f1)" = "$(readelf -n "$RUN/bt.sha" | awk '/Build ID:/ {print $NF}')"
+zero_descriptor "$RUN/bt.sha" "$descriptor" > "$RUN/sha.normalized"
+zero_descriptor "$RUN/bt.fast" "$(note_descriptor "$RUN/bt.fast")" > "$RUN/fast.normalized"
+cmp "$RUN/sha.normalized" "$RUN/fast.normalized"
+for style in fast sha256; do
+    capture "$RUN/rejected" "$RUN/static-elf" -r "--build-id=$style" "$RUN/bt.o" -o "$RUN/rel.o"
+    test "$(cat "$RUN/rejected.status")" = 2
+    grep -Fq -- '-r takes no --build-id' "$RUN/rejected.err"
+    test ! -e "$RUN/rel.o"
+done
 for binary in "$RUN/bt.internal" "$RUN/bt.full" "$RUN/dwarf/0.elf" "$RUN/dwarf/2.elf"; do
     frame_dir="$RUN/dwarf"
     if test "$binary" = "$RUN/bt.internal"; then frame_dir="$RUN/strip"; fi
@@ -470,7 +495,8 @@ done
 # Independently check the changed image against the stored whole-file digest.
 changed="$RUN/dwarf/changed.elf"
 descriptor=$(note_descriptor "$changed")
-test "$(semantic_transcript "$changed" "$RUN/dwarf/manifest" "$RUN/dwarf/profile" | sha256sum | cut -d' ' -f1)" != \
+changed_id=$(fast_id "$changed" "$RUN/dwarf/manifest" "$RUN/dwarf/profile")
+test "$changed_id" != \
     "$(readelf -n "$changed" | awk '/Build ID:/ {print $NF}')"
 cp "$RUN/bt.internal" "$RUN/bt.previous"
 reject_backtrace() {
