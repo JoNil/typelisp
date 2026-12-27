@@ -7522,6 +7522,40 @@ ok:
                 "%rsp is no index register"))))))
     low))
 
+;; `stacked` receives as many stack words as `ct` takes for its struct, so only
+;; the declared struct forbids the jump: copying it there first would overwrite
+;; `%x`, `%y` and `%z`, which are still to be read.
+(test
+  mir-c-tail-call-refuses-a-struct-in-memory
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ct symbol \"ct\" : (-> Words24 i64 i64 i64 i64) abi c
+extern @plain symbol \"plain\" : (-> i64 i64 i64 i64 i64) abi c
+function @stacked(p=%0:(Ptr i64), b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
+entry:
+  tailcall ct(%0, 24, unit, %6, %7, %8) : i64
+}
+function @words(p=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
+entry:
+  tailcall plain(%0, %6, %7, %8) : i64
+}"]
+    (for [lvl (iterator.range 0 3)]
+      (let
+        [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) lvl true)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "stacked" mir_obj.mir-op-jmp-sym)
+          0
+          "a struct argument in memory needs a call")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "stacked" mir_obj.mir-op-call-sym)
+          1
+          "a struct argument in memory needs a call")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "words" mir_obj.mir-op-jmp-sym)
+          1
+          "words alone allow the jump")))))
+
 (test
   mir-frame-object-addresses-need-no-slot
   ;; Every value of these functions spills (a call, and no register parameter

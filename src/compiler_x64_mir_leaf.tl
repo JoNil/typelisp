@@ -2693,21 +2693,18 @@
       [(Some _ (Bool)) false]
       [(Some _ _) true]
       [(No) false])
-    (all? [i (it.range 0 ac)]
-      (and
-        (= (private-mem-arg-size bases true true ptypes i) 0)
-        (or
-          (>= i ptypes.len)
-          (not
-            (grp?
-              (ty-of
-                bases
-                pi
-                (&
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (array-ref ptypes.slots i)))
-                false))))))))
+    (not
+      (bf.compiler-backend-extern-call-info-memory-args?
+        (bo.compiler-backend-index-extern-call-info pi name)))
+    (all? [i (it.range 0 (pick (< ac ptypes.len) ac ptypes.len))]
+      (not
+        (grp?
+          (ty-of
+            bases
+            pi
+            (&
+              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i)))
+            false))))))
 
 (define (direct-tail-ok?
   [bases : i64]
