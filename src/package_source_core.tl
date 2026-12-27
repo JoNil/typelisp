@@ -439,11 +439,14 @@
   ;; confined on its own, tracked sources are read against their inventory
   ;; blob IDs, and native search paths may not name `target/`. A nested `.git`
   ;; or `target` remains subject to the audit.
-  (if (and
-    (string.eq relative "")
-    (or
-      (string.eq name ".git")
-      (cache_inventory.package-inventory-build-output? (& name))))
+  (if (or
+    (and (string.eq relative "") (string.eq name ".git"))
+    (and
+      (cache_inventory.package-inventory-build-output? (& name))
+      (or
+        (string.eq relative "")
+        (package-source-dir-has-manifest?
+          (package-source-root-join checkout-root (string.copy relative))))))
     (Ok (string.copy checkout-root))
     (let
       [child-relative : String (package-source-relative-join relative name)]

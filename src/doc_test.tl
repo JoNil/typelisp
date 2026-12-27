@@ -1782,10 +1782,7 @@
               (string.copy manifest-dir)
               (string.copy dep-path))))]
       (when
-        (and
-          (not
-            (compiler_load.compiler-load-github-dependency-path? (& dep-path)))
-          (doc-test-path-under-root? path dep-root))
+        (and (not dep.remote) (doc-test-path-under-root? path dep-root))
         (return true))))
   false)
 

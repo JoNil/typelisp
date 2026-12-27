@@ -247,22 +247,22 @@
       (gh.git-http-drop-step step)
       (Err "ref listing cancelled"))))
 
-;; The repository a GitHub REMOTE names, or its path under MIRROR. The
-;; manifest loader admits only `https://github.com/` remotes here.
+;; The repository REMOTE names, or a GitHub remote's path under MIRROR.
+;; Non-GitHub remotes connect directly to their normalized origin.
 (define (repository-target [remote : (& str)] [mirror : (& str)]) : String
   (let
     [start
       (- (string.string-length (& git_remote.package-dep-github-prefix)) 1)]
     (cond
-      [(not (git_remote.github-remote? remote)) ""]
-      [(string.eq mirror "") (string.copy remote)]
-      [else
+      [(not (git_remote.git-remote? remote)) ""]
+      [(and (git_remote.github-remote? remote) (not (string.eq mirror "")))
         (str_cat.str-cat
           (string.copy mirror)
           (string.substring
             remote
             start
-            (- (string.string-length remote) start)))])))
+            (- (string.string-length remote) start)))]
+      [else (string.copy remote)])))
 
 (define (ref-name [tag? : bool] [value : (& str)]) : String
   (string.concat3-borrowed
@@ -823,3 +823,75 @@
             failed)))
       "checkout cancelled"
       "a stop before the deadline reported a timeout")))
+
+(test
+  package-git-refs-general-remote-targets
+  (let
+    [snapshot : SystemDns (package-git-refs-test-unavailable)]
+    ;; GitHub mirror applies to GitHub remotes only.
+    (test.assert-string-eq
+      (& (repository-target "https://github.com/a/b.git" "http://127.0.0.1:9"))
+      "http://127.0.0.1:9/a/b.git"
+      "GitHub mirror must rewrite github.com remotes")
+    (test.assert-string-eq
+      (&
+        (repository-target
+          "https://git.example.test:8443/team/lib.git"
+          "http://127.0.0.1:9"))
+      "https://git.example.test:8443/team/lib.git"
+      "GitHub mirror must not rewrite non-GitHub remotes")
+    (test.assert-string-eq
+      (& (repository-target "http://127.0.0.1:8080/team/lib.git" ""))
+      "http://127.0.0.1:8080/team/lib.git"
+      "loopback IPv4 http remote must be accepted")
+    (test.assert-string-eq
+      (& (repository-target "http://[::1]:8080/team/lib.git" ""))
+      "http://[::1]:8080/team/lib.git"
+      "loopback IPv6 http remote must be accepted")
+    (test.assert-string-eq
+      (& (repository-target "http://localhost:8080/team/lib.git" ""))
+      "http://localhost:8080/team/lib.git"
+      "loopback localhost http remote must be accepted")
+    ;; Reject non-loopback http://, credentials, and unnormalized URLs.
+    (test.assert-string-eq
+      (& (repository-target "http://git.example.test/team/lib.git" ""))
+      ""
+      "non-loopback http remote must be rejected")
+    (test.assert-string-eq
+      (&
+        (repository-target "https://user:pass@git.example.test/team/lib.git" ""))
+      ""
+      "credentialed remote must be rejected")
+    (test.assert-string-eq
+      (& (repository-target "https://GIT.EXAMPLE.TEST/team/lib.git" ""))
+      ""
+      "unnormalized uppercase host must be rejected")
+    ;; Direct loopback IP skips system resolver; non-GitHub DNS host consults it.
+    (test.assert-true
+      (!=
+        (match (resolve
+          (& snapshot)
+          "http://127.0.0.1:1/team/lib.git"
+          ""
+          false
+          "main"
+          (lambda () : bool
+            false))
+          [(Ok _) "ok"]
+          [(Err message) message])
+        "could not load the system resolver")
+      "direct IPv4 loopback remote consulted the system resolver")
+    (test.assert-string-eq
+      (&
+        (match (resolve
+          (& snapshot)
+          "https://git.example.test:8443/team/lib.git"
+          ""
+          false
+          "main"
+          (lambda () : bool
+            false))
+          [(Ok _) "ok"]
+          [(Err message) message]))
+      "could not load the system resolver"
+      "non-GitHub HTTPS host did not consult the system resolver")))

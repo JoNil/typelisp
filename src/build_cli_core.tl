@@ -166,8 +166,8 @@
 
 (defenum BuildPackageSourceProvenance
   (Local)
-  ;; Declared alias, locked physical checkout root, and its event redaction policy.
-  (Fetched String String events.CacheRemote))
+  ;; Declared alias, locked physical checkout root, optional subdir, and its event redaction policy.
+  (Fetched String String String events.CacheRemote))
 
 (defstruct BuildPackageGraphNode
   (manifest-path String)
@@ -279,7 +279,8 @@
 (defstruct BuildGitDependency
   (remote String)
   (pin-kind String)
-  (pin-value String))
+  (pin-value String)
+  (subdir String))
 
 (defstruct BuildResolvedGitDependency
   (dep-root String)
@@ -442,7 +443,7 @@
       (let
         [out : lint_config.ResolvedLintConfig config]
         (match provenance
-          [(Fetched _ _ _)
+          [(Fetched _ _ _ _)
             (match out.baseline.mode
               [(Generate)
                 (set!
@@ -937,7 +938,7 @@
         (str_cat.str-cat
           "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
-            --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
+            --locked --update-lock --resolved-dep <alias> <path> <context> <targets> <remote> <subdir> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
             --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
             --worker-tools <linker> <cc> <cwd> <as-origin> <link-origin> <cc-origin>
@@ -1120,6 +1121,8 @@
               (load.CompilerPkgDep
                 (cli_option.cli-args-value-at (& args) 1)
                 (cli_option.cli-args-value-at (& args) 2)
+                (cli_option.cli-args-value-at (& args) 6)
+                (string.eq (& (cli_option.cli-args-value-at (& args) 5)) "1")
                 (match (package_dep_core.package-dep-activation-from-names
                   (& (cli_option.cli-args-value-at (& args) 3))
                   (& (cli_option.cli-args-value-at (& args) 4)))
@@ -1637,6 +1640,22 @@
       (build-package-dep-root manifest-dir dep)
       "typelisp.pkg")))
 
+(define (build-package-checkout-root
+  [package-root : (& str)]
+  [subdir : (& str)])
+  (:cold) : String
+  (let
+    [current : String (fs.path-normalize package-root)]
+    (when (string.eq subdir "") (return current))
+    (let
+      [n : i64 (string.string-length subdir)]
+      [depth : i64 1]
+      (for [i (iterator.range 0 n)]
+        (when (= (string.string-ref subdir i) '/') (+= depth 1)))
+      (for [_ (iterator.range 0 depth)]
+        (set! current (fs.dirname (& current))))
+      (load.compiler-load-normalize-path current))))
+
 (define (build-package-cache-remote [path : (& str)] [checkout : (& str)])
   (:cold) : events.CacheRemote
   (unless (events.machine?) (return (events.CacheRemote "" false)))
@@ -1648,19 +1667,23 @@
       (and
         (> hash 0)
         (not (string.contains (string.substring-view path 0 hash) "?"))
-        (git_remote.github-remote? (& (git_remote.github-remote path hash)))))))
+        (match (git_remote.git-remote-from-location path hash)
+          [(Ok _) true]
+          [(Err _) false])))))
 
 (define (build-package-dep-provenance
   [manifest-dir : (& str)]
   [declared : load.CompilerPkgDep]
   [resolved : (& load.CompilerPkgDep)])
   (:cold) : BuildPackageSourceProvenance
-  (if (load.compiler-load-github-dependency-path? (& declared.path))
+  (if declared.remote
     (let
-      [checkout : String (build-package-dep-root manifest-dir resolved)]
+      [package-root : String (build-package-dep-root manifest-dir resolved)]
+      [checkout : String
+        (build-package-checkout-root (& package-root) (& declared.subdir))]
       [remote : events.CacheRemote
         (build-package-cache-remote (& declared.path) (& checkout))]
-      (Fetched declared.alias checkout remote))
+      (Fetched declared.alias checkout (string.copy (& declared.subdir)) remote))
     (Local)))
 
 (define (build-package-checkout-result
@@ -1672,12 +1695,56 @@
     [(Err message)
       (Err (build-package-failure CacheIntegrity (string.copy root) message))]))
 
+(define (build-package-check-edit-guard-absent [root : (& str)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [guard (package_lock_core.package-edit-guard-name root)]
+    [locks (fs.dirname (& guard))]
+    [tool-dir (fs.dirname (& locks))]
+    ;; A checkout cannot enroll a reader in edit recovery. Its derived
+    ;; target/ may contain arbitrary nodes. Check each guard ancestor
+    ;; before probing a child, including Windows reparse points.
+    (for [member
+      (array
+        (tuple (package_lock_core.package-edit-area root) false)
+        (tuple (fs.dirname (& tool-dir)) true)
+        (tuple tool-dir true)
+        (tuple locks true)
+        (tuple (string.copy (& guard)) false)
+        (tuple (package_lock_core.package-edit-claim (& guard)) false))]
+      (let
+        [path (tuple-ref member 0)]
+        [directory (tuple-ref member 1)]
+        (match (fs.try-file-kind-no-follow (& path))
+          [(OkFsFileKind kind)
+            (unless
+              (and directory (fs.file-kind-directory? kind))
+              (return
+                (Err
+                  (build-package-failure
+                    CacheIntegrity
+                    (string.copy root)
+                    (if directory
+                      "build: fetched package edit guard path is not a physical directory"
+                      "build: fetched checkout contains package edit state")))))]
+          [(ErrFsFileKind error)
+            (match (& error)
+              [(IoNotFound _) (when directory (return (Ok "")))]
+              [_
+                (return
+                  (Err
+                    (build-package-failure
+                      CacheIntegrity
+                      (string.copy root)
+                      (io.error-message error))))])])))
+    (Ok "")))
+
 (define (build-package-validate-fetched-checkout-before-manifest
   [provenance : (& BuildPackageSourceProvenance)])
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
-    [(Fetched alias checkout-root _)
+    [(Fetched alias checkout-root subdir _)
       (let
         [_
           (try
@@ -1686,53 +1753,17 @@
               (package_source_core.package-source-confined-existing-file
                 (string.copy alias)
                 "manifest"
-                "typelisp.pkg"
+                (git_remote.manifest-relative-path (& subdir))
                 (string.copy (& checkout-root)))))]
-        [guard (package_lock_core.package-edit-guard-name (& checkout-root))]
-        [locks (fs.dirname (& guard))]
-        [tool-dir (fs.dirname (& locks))]
-        ;; A checkout cannot enroll a reader in edit recovery. Its derived
-        ;; target/ may contain arbitrary nodes. Check each guard ancestor
-        ;; before probing a child, including Windows reparse points.
-        (for [member
-          (array
-            (tuple
-              (package_lock_core.package-edit-area (& checkout-root))
-              false)
-            (tuple (fs.dirname (& tool-dir)) true)
-            (tuple tool-dir true)
-            (tuple locks true)
-            (tuple (string.copy (& guard)) false)
-            (tuple (package_lock_core.package-edit-claim (& guard)) false))]
-          (let
-            [path (tuple-ref member 0)]
-            [directory (tuple-ref member 1)]
-            (match (fs.try-file-kind-no-follow (& path))
-              [(OkFsFileKind kind)
-                (unless
-                  (and directory (fs.file-kind-directory? kind))
-                  (return
-                    (Err
-                      (build-package-failure
-                        CacheIntegrity
-                        (string.copy (& checkout-root))
-                        (if directory
-                          "build: fetched package edit guard path is not a physical directory"
-                          "build: fetched checkout contains package edit state")))))]
-              [(ErrFsFileKind error)
-                (match (& error)
-                  [(IoNotFound _) (when directory (return (Ok "")))]
-                  [_
-                    (return
-                      (Err
-                        (build-package-failure
-                          CacheIntegrity
-                          (string.copy (& checkout-root))
-                          (io.error-message error))))])])))
-        (Ok ""))]))
+        [_ (try (build-package-check-edit-guard-absent (& checkout-root)))]
+        (if (string.eq (& subdir) "")
+          (Ok "")
+          (build-package-check-edit-guard-absent
+            (& (fs.path-join (& checkout-root) (& subdir))))))]))
 
 (define (build-package-fetched-search-paths
   [root : (& str)]
+  [subdir : (& str)]
   [name : (& str)]
   [field : (& str)]
   [paths : (& fs.FsStringVector)])
@@ -1740,9 +1771,14 @@
   (for [index (iterator.range 0 (fs.string-vector-len paths))]
     (let
       [path : String (fs.string-vector-get paths index "")]
-      [normalized : String (fs.path-normalize (& path))]
+      [local-norm : String (fs.path-normalize (& path))]
+      [checkout-rel : String
+        (fs.path-normalize (& (git_remote.entry-relative-path subdir (& path))))]
       (unless
-        (cache_inventory.package-inventory-native-search-path? (& normalized))
+        (and
+          (cache_inventory.package-inventory-native-search-path? (& local-norm))
+          (cache_inventory.package-inventory-native-search-path?
+            (& checkout-rel)))
         (return
           (Err
             (build-package-failure
@@ -1764,13 +1800,13 @@
               (package_source_core.package-source-confined-existing-path
                 (string.copy name)
                 (string.copy field)
-                (string.copy (& path))
+                (string.copy (& checkout-rel))
                 (string.copy root)
                 (Directory))))]
         (unless
           (package_source_core.package-source-fetched-directory-spelling?
             root
-            (& normalized))
+            (& checkout-rel))
           (return
             (Err
               (build-package-failure
@@ -1812,6 +1848,7 @@
 
 (define (build-package-fetched-link-set
   [root : (& str)]
+  [subdir : (& str)]
   [name : (& str)]
   [prefix : (& str)]
   [set : (& load.CompilerPkgLinkSet)])
@@ -1822,7 +1859,7 @@
       (Err
         (build-package-failure
           DependencyPolicy
-          (fs.path-join root "typelisp.pkg")
+          (fs.path-join root (& (git_remote.manifest-relative-path subdir)))
           (build-package-fetched-raw-args-message
             name
             (str_cat.str-cat-scoped
@@ -1849,12 +1886,14 @@
                 "`")))))))
   (build-package-fetched-search-paths
     root
+    subdir
     name
     (& (str_cat.str-cat-scoped prefix "search-paths"))
     (& set.search-paths)))
 
 (define (build-package-fetched-files
   [root : (& str)]
+  [subdir : (& str)]
   [name : (& str)]
   [field : (& str)]
   [paths : (& fs.FsStringVector)])
@@ -1862,9 +1901,14 @@
   (for [index (iterator.range 0 (fs.string-vector-len paths))]
     (let
       [path : String (fs.string-vector-get paths index "")]
-      [normalized : String (fs.path-normalize (& path))]
+      [local-norm : String (fs.path-normalize (& path))]
+      [checkout-rel : String
+        (fs.path-normalize (& (git_remote.entry-relative-path subdir (& path))))]
       (unless
-        (cache_inventory.package-inventory-native-search-path? (& normalized))
+        (and
+          (cache_inventory.package-inventory-native-search-path? (& local-norm))
+          (cache_inventory.package-inventory-native-search-path?
+            (& checkout-rel)))
         (return
           (Err
             (build-package-failure
@@ -1886,7 +1930,7 @@
               (package_source_core.package-source-confined-existing-path
                 (string.copy name)
                 (string.copy field)
-                (string.copy (& path))
+                (string.copy (& checkout-rel))
                 (string.copy root)
                 (package_source_core.PackageSourceConfinedPathKind.File))))]
         unit)))
@@ -1894,6 +1938,7 @@
 
 (define (build-package-validate-fetched-native-link
   [root : (& str)]
+  [subdir : (& str)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : ResultBuildPackageString
   (let
@@ -1901,6 +1946,7 @@
       (try
         (build-package-fetched-link-set
           root
+          subdir
           (& manifest.name)
           ""
           (& manifest.link.all)))]
@@ -1908,6 +1954,7 @@
       (try
         (build-package-fetched-link-set
           root
+          subdir
           (& manifest.name)
           "linux-"
           (& manifest.link.linux)))]
@@ -1915,6 +1962,7 @@
       (try
         (build-package-fetched-link-set
           root
+          subdir
           (& manifest.name)
           "windows-"
           (& manifest.link.windows)))]
@@ -1922,6 +1970,7 @@
       (try
         (build-package-fetched-files
           root
+          subdir
           (& manifest.name)
           "windows-resources"
           (& manifest.link.windows-resources)))]
@@ -1934,6 +1983,7 @@
             (string.copy (& manifest.link.windows-manifest.path)))
           (build-package-fetched-files
             root
+            subdir
             (& manifest.name)
             "windows-manifest"
             (& paths)))]
@@ -1966,29 +2016,93 @@
         "build: cannot authenticate fetched manifest "
         (string.copy path)))))
 
+;; Locate the nearest tracked `typelisp.pkg` for MEMBER inside a fetched
+;; checkout (walking up from MEMBER, falling back to root or the first tracked
+;; `typelisp.pkg` in the checkout inventory).
+(define (build-package-fetched-manifest-rel
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [member : (& str)])
+  (:cold) : String
+  (when
+    (> (string.string-length member) 0)
+    (let
+      [dir : String (load.compiler-load-dirname (string.copy member))]
+      (while true
+        (let
+          [n : i64 (string.string-length (& dir))]
+          [trimmed : String
+            (if (and (> n 0) (= (string.string-ref (& dir) (- n 1)) '/'))
+              (string.substring (& dir) 0 (- n 1))
+              (string.copy (& dir)))]
+          [candidate : String (git_remote.manifest-relative-path (& trimmed))]
+          (match (package_cache_core.package-source-index-member
+            index
+            (& candidate))
+            [(Tracked _) (return candidate)]
+            [_ unit])
+          (when (string.eq (& trimmed) "") (break))
+          (set! dir (load.compiler-load-dirname trimmed))))))
+  (match (package_cache_core.package-source-index-member index "typelisp.pkg")
+    [(Tracked _) (return "typelisp.pkg")]
+    [_ unit])
+  (match (package_cache_core.package-cache-read-proof-file
+    (& index.root)
+    (& cache_inventory.package-cache-inventory-name))
+    [(Ok encoded)
+      (match (inventory_codec.git-inventory-decode (& encoded))
+        [(Ok records)
+          (for [i (iterator.range 0 (array-length records.entries))]
+            (let
+              [entry (& (array-ref records.entries i))]
+              [n (string.string-length (& entry.path))]
+              (when
+                (and
+                  (match (& entry.kind)
+                    [(Directory) false]
+                    [(or (Regular) (Executable)) true])
+                  (or
+                    (string.eq (& entry.path) "typelisp.pkg")
+                    (and
+                      (> n 13)
+                      (string.is-string-prefix-at
+                        (& entry.path)
+                        "/typelisp.pkg"
+                        (- n 13)))))
+                (return (string.copy (& entry.path))))))]
+        [(Err _) unit])]
+    [(Err _) unit])
+  "typelisp.pkg")
+
 ;; Extern link metadata from a fetched dependency's sources follows the same
 ;; policy as its manifest `(link ...)`: no raw arguments, plain library names
 ;; and search paths confined to the checkout inventory.
-;; The checkout's package name, read and authenticated once per checkout.
+;; The checkout's package name, read and authenticated from its manifest.
 (define (build-package-fetched-checkout-name
   [index : (& package_cache_core.PackageSourceIndex)]
+  [member : (& str)]
   [names : (&mut cli_svec.Vec)]
   [slot : i64])
   (:cold) : ResultBuildPackageString
   (let
-    [cached : String (cli_svec.get names slot "")]
-    (when (> (string.string-length (& cached)) 0) (return (Ok cached)))
+    [manifest-rel : String (build-package-fetched-manifest-rel index member)]
+    (when
+      (string.eq (& manifest-rel) "typelisp.pkg")
+      (let
+        [cached : String (cli_svec.get names slot "")]
+        (when (> (string.string-length (& cached)) 0) (return (Ok cached)))))
     (match (build-package-read-fetched-manifest
-      (& (fs.path-join (& index.root) "typelisp.pkg"))
+      (& (fs.path-join (& index.root) (& manifest-rel)))
       (&
         (match (package_cache_core.package-source-index-member
           index
-          "typelisp.pkg")
+          (& manifest-rel))
           [(Tracked id) id]
           [_ ""]))
       (& index.root))
       [(Ok manifest)
-        (cli_svec.set-ref! names slot (string.copy (& manifest.name)))
+        (when
+          (string.eq (& manifest-rel) "typelisp.pkg")
+          (cli_svec.set-ref! names slot (string.copy (& manifest.name))))
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
@@ -2028,6 +2142,7 @@
                   (string.copy (& text))))
               (match (build-package-fetched-search-paths
                 root
+                ""
                 name
                 (& key)
                 (& paths))
@@ -2134,6 +2249,15 @@
                             (array-ref
                               invocation.fetched-sources.indexes.slots
                               checkout).root))]
+                      [start : i64
+                        (if (< own 0)
+                          (string.string-length (& canonical))
+                          (+ (string.string-length (& root)) 1))]
+                      [member : String
+                        (string.substring
+                          (& canonical)
+                          start
+                          (- (string.string-length (& canonical)) start))]
                       [name : String
                         (try
                           (build-package-fetched-checkout-name
@@ -2141,22 +2265,16 @@
                               (array-ref
                                 invocation.fetched-sources.indexes.slots
                                 checkout))
+                            (& member)
                             (&mut names)
                             checkout))]
-                      [start : i64
-                        (if (< own 0)
-                          (string.string-length (& canonical))
-                          (+ (string.string-length (& root)) 1))]
                       [_
                         (try
                           (build-package-fetched-extern-links
                             (& root)
                             (& name)
                             (& path)
-                            (string.substring-view
-                              (& canonical)
-                              start
-                              (- (string.string-length (& canonical)) start))
+                            (& member)
                             (ast.ast-extern-metadata-symbol
                               (& (deref metadata)))
                             items))]
@@ -2231,30 +2349,37 @@
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
   [root : (& str)]
+  [subdir : (& str)]
   [inventory : (& inventory_codec.GitCheckoutInventory)])
   (:cold) : ResultBuildPackageString
-  (match (build-package-read-fetched-manifest
-    (& (fs.path-join root "typelisp.pkg"))
-    (& (inventory_codec.git-inventory-file-id inventory "typelisp.pkg"))
-    alias)
-    [(Ok manifest)
-      (when
-        (string.eq
-          (inventory_codec.git-inventory-file-id inventory (& manifest.entry))
-          "")
-        (return
-          (Err
-            (build-package-failure
-              CacheIntegrity
-              (string.copy root)
-              (str_cat.str-cat-scoped
-                "build: fetched package `"
-                manifest.name
-                "` field `entry` path `"
-                manifest.entry
-                "` does not name a committed file in the checkout inventory")))))
-      (build-package-validate-fetched-native-link root (& manifest))]
-    [(Err failure) (Err failure)]))
+  (let
+    [manifest-rel : String (git_remote.manifest-relative-path subdir)]
+    (match (build-package-read-fetched-manifest
+      (& (fs.path-join root (& manifest-rel)))
+      (& (inventory_codec.git-inventory-file-id inventory (& manifest-rel)))
+      alias)
+      [(Ok manifest)
+        (let
+          [entry-rel : String
+            (fs.path-normalize
+              (& (git_remote.entry-relative-path subdir (& manifest.entry))))]
+          (when
+            (string.eq
+              (inventory_codec.git-inventory-file-id inventory (& entry-rel))
+              "")
+            (return
+              (Err
+                (build-package-failure
+                  CacheIntegrity
+                  (string.copy root)
+                  (str_cat.str-cat-scoped
+                    "build: fetched package `"
+                    manifest.name
+                    "` field `entry` path `"
+                    manifest.entry
+                    "` does not name a committed file in the checkout inventory"))))))
+        (build-package-validate-fetched-native-link root subdir (& manifest))]
+      [(Err failure) (Err failure)])))
 
 (define (build-package-validate-fetched-checkout
   [provenance : (& BuildPackageSourceProvenance)]
@@ -2263,7 +2388,7 @@
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
-    [(Fetched _ checkout-root _)
+    [(Fetched _ checkout-root subdir _)
       (let
         [_
           (try
@@ -2272,7 +2397,7 @@
               (package_source_core.package-source-confined-existing-file
                 (string.copy (& manifest.name))
                 "entry"
-                (string.copy (& manifest.entry))
+                (git_remote.entry-relative-path (& subdir) (& manifest.entry))
                 (string.copy (& checkout-root)))))]
         (if audit
           (build-package-checkout-result
@@ -2300,13 +2425,22 @@
 (define (build-parse-git-dependency
   [manifest-dir : (& str)]
   [alias : String]
-  [path : String])
+  [path : String]
+  [subdir : String])
   (:cold) : ResultBuildGitDependency
+  (unless
+    (or (string.eq (& subdir) "") (git_remote.valid-subdir? (& subdir)))
+    (return
+      (Err
+        (build-package-failure
+          DependencyGraph
+          (string.copy manifest-dir)
+          (build-git-dep-error alias "has invalid subdir")))))
   (match (package_dep_core.package-dep-source-from-location (& path))
     [(Ok (PackageDepGit git))
       (if (load.compiler-load-github-pin-kind-valid?
         (string.copy (& git.pin-kind)))
-        (Ok (BuildGitDependency git.remote git.pin-kind git.pin-value))
+        (Ok (BuildGitDependency git.remote git.pin-kind git.pin-value subdir))
         (Err
           (build-package-failure
             DependencyGraph
@@ -2449,6 +2583,7 @@
           (package_lock_core.package-lock-pin-kind-copy (& entry.pin-kind))
           kind)
         (string.eq (& entry.pin-value) (& dep.pin-value))
+        (string.eq (& entry.subdir) (& dep.subdir))
         (or
           (not (build-git-dep-rev? dep))
           (string.eq (& entry.commit) (& dep.pin-value))))]))
@@ -2524,6 +2659,7 @@
         (string.copy (& dep.remote))
         kind
         (string.copy (& dep.pin-value))
+        (string.copy (& dep.subdir))
         activation
         commit))))
 
@@ -2531,7 +2667,11 @@
   [dep : (& dep BuildGitDependency)]
   [commit : String])
   (:cold) : BuildGitDependency
-  (BuildGitDependency (string.copy (& dep.remote)) "rev" commit))
+  (BuildGitDependency
+    (string.copy (& dep.remote))
+    "rev"
+    commit
+    (string.copy (& dep.subdir))))
 
 (define (build-process-output-detail [output : process.ProcessOutput])
   (:cold) : String
@@ -2816,6 +2956,7 @@
 
 (define (build-package-cache-create-proof
   [alias : (& alias str)]
+  [subdir : (& str)]
   [attempt : (&mut stage cache_tx.Stage)]
   [key : (& key package_cache_core.PackageCacheKey)]
   [checkout : (& BuildPackageCheckout)]
@@ -2856,7 +2997,7 @@
                   (& failure.path))))))]
       [(Ok _) unit])
     (unless
-      (package_cache_core.package-cache-manifest-regular? stage)
+      (package_cache_core.package-cache-manifest-regular? stage subdir)
       (return
         (Err
           (build-package-failure
@@ -2864,9 +3005,13 @@
             (string.copy stage)
             (build-git-dep-error
               alias
-              "fetched package is missing typelisp.pkg")))))
+              (str_cat.str-cat-scoped
+                "fetched package is missing "
+                (git_remote.manifest-relative-path subdir)))))))
     (let
-      [_ (try (build-package-validate-fetched-manifest alias stage inventory))]
+      [_
+        (try
+          (build-package-validate-fetched-manifest alias stage subdir inventory))]
       [problem
         (cache_tx.write-proofs!
           attempt
@@ -2994,9 +3139,15 @@
   [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [entry : (& str)]
+  [subdir : (& str)]
   [proof : (& package_cache_core.PackageVerifiedInventory)]
   [cancel : (-> cache_tx.Checkpoint bool)]) : ResultBuildPackageCheckpoint
-  (try (build-package-validate-fetched-manifest alias entry (& proof.records)))
+  (try
+    (build-package-validate-fetched-manifest
+      alias
+      entry
+      subdir
+      (& proof.records)))
   (try (build-package-cache-checkpoint cancel cache_tx.ReuseWinner alias entry))
   (build-package-cache-record-proof
     sources
@@ -3020,21 +3171,6 @@
           (Unavailable message)
           (Invalid message)))]
     [(Ok proof) (Admitted proof)]))
-
-(define (build-package-cache-admission-error
-  [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)]
-  [checkout : (cache_inventory.Checkout dir)]) : cache_tx.Admission
-  (match (build-package-cache-inventory-admission entry key checkout)
-    [(Invalid reason) (Invalid reason)]
-    [(Unavailable reason) (Unavailable reason)]
-    [(Admitted proof)
-      (match (build-package-validate-fetched-manifest
-        ""
-        entry
-        (& proof.records))
-        [(Err failure) (Unavailable (build-package-render-failure failure))]
-        [(Ok _) (Admitted proof)])]))
 
 (define (build-package-cache-complete-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3119,6 +3255,7 @@
                 attempt
                 alias
                 (& entry)
+                (& dep.subdir)
                 (& proof)
                 cancel))
             (return (Ok commit))]
@@ -3131,6 +3268,7 @@
           (try
             (build-package-cache-create-proof
               alias
+              (& dep.subdir)
               stage
               (& key)
               (& checkout)
@@ -3144,8 +3282,14 @@
           (& component)
           (& key)
           cancel
-          build-package-cache-admission-error)
+          build-package-cache-inventory-admission)
           [(Ok published)
+            (try
+              (build-package-validate-fetched-manifest
+                alias
+                (& entry)
+                (& dep.subdir)
+                (& published.proof.records)))
             (build-package-cache-record-proof
               sources
               attempt
@@ -3575,6 +3719,7 @@
               attempt
               alias
               (& entry)
+              (& dep.subdir)
               (& proof)
               fetch.cancel))
           (Ok (string.copy expected))]
@@ -3887,6 +4032,13 @@
           (BuildPackageCacheSource
             cache_tx.never-cancelled
             build-package-cache-checkout)))]
+    [dep-root : String
+      (if (string.eq (& dep.subdir) "")
+        checkout.path
+        (load.compiler-load-normalize-path
+          (load.compiler-load-join-root-path
+            checkout.path
+            (string.copy (& dep.subdir)))))]
     (package_lock_core.package-lock-event!
       (& (build-package-lock-path (string.copy manifest-dir)))
       alias
@@ -3894,7 +4046,7 @@
     (set!
       row.activation
       (package_dep_core.clone-package-dep-activation activation))
-    (Ok (BuildResolvedGitDependency checkout.path row))))
+    (Ok (BuildResolvedGitDependency dep-root row))))
 
 (define (build-resolve-github-dependency-without-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3921,6 +4073,13 @@
           (BuildPackageCacheSource
             cache_tx.never-cancelled
             build-package-cache-checkout)))]
+    [dep-root : String
+      (if (string.eq (& dep.subdir) "")
+        checkout.path
+        (load.compiler-load-normalize-path
+          (load.compiler-load-join-root-path
+            checkout.path
+            (string.copy (& dep.subdir)))))]
     [entry
       (try
         (build-package-lock-entry
@@ -3929,7 +4088,7 @@
           (& dep)
           (package_dep_core.clone-package-dep-activation activation)
           checkout.commit))]
-    (Ok (BuildResolvedGitDependency checkout.path entry))))
+    (Ok (BuildResolvedGitDependency dep-root entry))))
 
 (define (build-resolve-github-dependency
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3995,15 +4154,20 @@
     [activation : package_dep_core.PackageDepActivation
       (package_dep_core.clone-package-dep-activation (& dep.activation))]
     [path : String dep.path]
+    [subdir : String dep.subdir]
     [alias : String dep.alias]
-    [path-for-kind : String (string.copy (& path))]
-    (if (load.compiler-load-github-dependency-path? (& path-for-kind))
+    (if dep.remote
       (let
         [parse-alias : String
           (string.substring alias 0 (string.string-length alias))]
         [parse-path : String (string.copy (& path))]
         [git-dep
-          (try (build-parse-git-dependency manifest-dir parse-alias parse-path))]
+          (try
+            (build-parse-git-dependency
+              manifest-dir
+              parse-alias
+              parse-path
+              (string.copy (& subdir))))]
         [resolved
           (try
             (build-resolve-github-dependency
@@ -4019,10 +4183,14 @@
             (load.CompilerPkgDep
               alias
               resolved.dep-root
+              subdir
+              false
               (package_dep_core.clone-package-dep-activation (& activation)))
             (Some resolved.lock-entry))))
       (Ok
-        (BuildResolvedPkgDep (load.CompilerPkgDep alias path activation) (No))))))
+        (BuildResolvedPkgDep
+          (load.CompilerPkgDep alias path subdir false activation)
+          (No))))))
 
 (define (build-package-lock-entry-list-add
   [entries : package_lock_entry_vec.Vec]
@@ -4059,14 +4227,15 @@
       (let
         [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
         (when
-          (load.compiler-load-github-dependency-path? (& dep.path))
+          dep.remote
           (let
             [git-dep
               (try
                 (build-parse-git-dependency
                   manifest-dir
                   (string.copy (& dep.alias))
-                  (string.copy (& dep.path))))]
+                  (string.copy (& dep.path))
+                  (string.copy (& dep.subdir))))]
             [entry
               (try
                 (build-package-require-lock-entry
@@ -4175,7 +4344,7 @@
         [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
         (when
           (and
-            (load.compiler-load-github-dependency-path? (& dep.path))
+            dep.remote
             (not
               (build-package-dep-active?
                 (& dep)
@@ -4187,7 +4356,8 @@
                 (build-parse-git-dependency
                   manifest-dir
                   (string.copy (& dep.alias))
-                  (string.copy (& dep.path))))]
+                  (string.copy (& dep.path))
+                  (string.copy (& dep.subdir))))]
             [commit : String
               (if (build-git-dep-rev? (& git-dep))
                 (string.copy (& git-dep.pin-value))
@@ -4543,7 +4713,7 @@
         [(OutsideCheckout)
           (match provenance
             [(Local) (return (build-load-manifest (string.copy path)))]
-            [(Fetched _ _ _) ""])]
+            [(Fetched _ _ _ _) ""])]
         [(Untracked) ""])]
     (build-package-read-fetched-manifest path (& id) alias)))
 
@@ -5063,9 +5233,10 @@
           (or node.production (not production-only?))
           (match (& node.provenance)
             [(Local) unit]
-            [(Fetched _ checkout-root _)
+            [(Fetched _ checkout-root subdir _)
               (match (build-package-validate-fetched-native-link
                 checkout-root
+                subdir
                 (& node.manifest))
                 [(Err failure) (return (Err failure))]
                 [(Ok _) unit])])
@@ -5199,6 +5370,8 @@
               (load.CompilerPkgDep
                 node.manifest.name
                 root
+                ""
+                false
                 (package_dep_core.package-dep-activation-default)))))))
     deps))
 
@@ -11512,7 +11685,7 @@
         (build_run_core.source-tool-worker-append-tools args tools)
         proofs))
     (match provenance
-      [(Fetched _ _ remote)
+      [(Fetched _ _ _ remote)
         (set! args (build-package-worker-append-cache-remote args remote))]
       [(Local) unit])
     (set! args (build-package-worker-append-lint args artifact))
@@ -12085,7 +12258,7 @@
                     (& (load.compiler-load-dirname (& manifest-path)))
                     options)]
                 (match (& node.provenance)
-                  [(Fetched _ _ remote)
+                  [(Fetched _ _ _ remote)
                     (events.set-cache-remote!
                       (events.CacheRemote
                         (string.copy (& remote.component))

@@ -19,6 +19,7 @@
 (import compiler_load as load)
 (import package_cache_core as cache)
 (import package_dep_core)
+(import package_git_remote as git_remote)
 (import package_lock_core as lock)
 (import compiler_target_cfg_core as target_cfg)
 (import stdlib.fs)
@@ -36,6 +37,7 @@
   (package String)
   (source String)
   (remote String)
+  (subdir String)
   (identity String)
   (commit String)
   (status String)
@@ -132,10 +134,21 @@
   [alias : (& str)]
   [source : String]
   [remote : String]
+  [subdir : String]
   [identity : String]
   [commit : String]
   [status : String]) : TreeEdge
-  (TreeEdge (string.copy alias) "" "" source remote identity commit status ""))
+  (TreeEdge
+    (string.copy alias)
+    ""
+    ""
+    source
+    remote
+    subdir
+    identity
+    commit
+    status
+    ""))
 
 ;; Read an active dependency's manifest for its package name. A missing file
 ;; stays an unresolved record; an invalid one reports its diagnostic.
@@ -169,6 +182,7 @@
       (tree-edge
         (& dep.alias)
         (str_cat.str-cat "(path " (events.quoted-text (& dep.path)) ")")
+        ""
         ""
         (string.copy (& manifest-path))
         ""
@@ -213,7 +227,7 @@
             (load.compiler-load-normalize-path
               (load.compiler-load-join-root-path
                 (load.compiler-load-normalize-path (& entry))
-                "typelisp.pkg")))
+                (git_remote.manifest-relative-path (& edge.subdir)))))
           failed)]
       [(Miss _) (set! edge.status "unresolved: not in the package cache")]
       [(PartialOrCorrupt _ _)
@@ -230,13 +244,15 @@
   (match (build.build-parse-git-dependency
     manifest-dir
     (string.copy (& dep.alias))
-    (string.copy (& dep.path)))
+    (string.copy (& dep.path))
+    (string.copy (& dep.subdir)))
     [(Err failure)
       (build.build-package-print-failure failure)
       (set! (deref failed) true)
       (tree-edge
         (& dep.alias)
         (str_cat.str-cat "(git " (events.quoted-text (& dep.path)) ")")
+        ""
         ""
         ;; No physical identity; the alias keeps it selectable and unique.
         (str_cat.str-cat "invalid:" (string.copy (& dep.alias)))
@@ -261,7 +277,7 @@
               [(Some row) row.commit]
               [(No) ""]))]
         ;; A `rev` pin is its own commit, locked or not.
-        [identity : String
+        [base-identity : String
           (cond
             [(not (string.eq (& commit) ""))
               (str_cat.str-cat
@@ -280,9 +296,12 @@
                 (string.copy (& git.pin-kind))
                 "="
                 (string.copy (& git.pin-value)))])]
-        [edge : TreeEdge
-          (tree-edge
-            (& dep.alias)
+        [identity : String
+          (if (string.eq (& git.subdir) "")
+            base-identity
+            (str_cat.str-cat base-identity "/" (string.copy (& git.subdir))))]
+        [source : String
+          (if (string.eq (& git.subdir) "")
             (str_cat.str-cat
               "(git "
               (events.quoted-text (& git.remote))
@@ -291,7 +310,22 @@
               " "
               (events.quoted-text (& git.pin-value))
               ")")
+            (str_cat.str-cat
+              "(git "
+              (events.quoted-text (& git.remote))
+              " "
+              (string.copy (& git.pin-kind))
+              " "
+              (events.quoted-text (& git.pin-value))
+              " (subdir "
+              (events.quoted-text (& git.subdir))
+              "))"))]
+        [edge : TreeEdge
+          (tree-edge
+            (& dep.alias)
+            source
             (string.copy (& git.remote))
+            (string.copy (& git.subdir))
             identity
             commit
             omission)]
@@ -326,7 +360,7 @@
             (str_cat.str-cat "omitted: " reason))]
         (tree_edges.push-ref!
           (&mut out)
-          (if (load.compiler-load-github-dependency-path? (& dep.path))
+          (if dep.remote
             (tree-remote-edge manifest-dir state (& dep) omission failed)
             (tree-local-edge manifest-dir (& dep) omission failed))))
       (+= index 1))
@@ -384,7 +418,10 @@
                   quoted))]
             [(and
                 (not (string.eq (& edge.remote) ""))
-                (string.eq (& other.remote) (& edge.remote)))
+                (string.eq (& other.remote) (& edge.remote))
+                (or
+                  (string.eq (& edge.subdir) (& other.subdir))
+                  (not (string.eq (& edge.commit) (& other.commit)))))
               (set!
                 note
                 (str_cat.str-cat

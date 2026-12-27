@@ -294,7 +294,7 @@
   (:cold) : String
   (unless
     (cache.package-cache-valid-key? key)
-    (return "invalid GitHub cache identity"))
+    (return "invalid Git cache identity"))
   (let
     [commit
       (write-proof!

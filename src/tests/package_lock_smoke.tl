@@ -565,3 +565,40 @@
 (test
   package-lock-stage-failure-keeps-first-error
   (package-lock-stage-failed-test))
+
+(test
+  package-lock-optional-subdir-and-general-url
+  (let
+    [source : String
+      "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test:8443/team/mono.git\") (pin (branch \"main\")) (subdir \"packages/sublib\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"]
+    [expected : String
+      "(typelisp-lock\n  (version \"v2\")\n  (dependencies\n    (dependency\n      (alias \"sub\")\n      (url \"https://git.example.test:8443/team/mono.git\")\n      (pin (branch \"main\"))\n      (subdir \"packages/sublib\")\n      (context normal)\n      (targets all)\n      (commit \"1111111111111111111111111111111111111111\"))\n  ))\n"]
+    (unless
+      (and
+        (match (package_lock_core.package-lock-parse (& source))
+          [(Err _) false]
+          [(Ok lock)
+            (and
+              (string.eq
+                (package_lock_core.package-lock-emit (& lock))
+                expected)
+              (match (package_lock_core.package-lock-entry-list-lookup
+                (& lock.entries)
+                "sub")
+                [(No) false]
+                [(Some entry)
+                  (and
+                    (string.eq
+                      (& entry.url)
+                      "https://git.example.test:8443/team/mono.git")
+                    (string.eq (& entry.subdir) "packages/sublib"))]))])
+        (package-lock-parse-rejects?
+          "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test/team/mono.git\") (pin (branch \"main\")) (subdir \"../escape\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"
+          "package-lock: dependency subdir must be a clean relative POSIX path")
+        (package-lock-parse-rejects?
+          "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test/team/mono.git\") (pin (branch \"main\")) (subdir \"\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"
+          "package-lock: dependency subdir must be a clean relative POSIX path")
+        (package-lock-parse-rejects?
+          "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"sub\") (url \"https://git.example.test/team/mono.git\") (pin (branch \"main\")) (subdir \"a\") (subdir \"b\") (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))"
+          "package-lock: duplicate dependency field `subdir`"))
+      (io.panic "package-lock: optional subdir round-trip or validation failed"))))

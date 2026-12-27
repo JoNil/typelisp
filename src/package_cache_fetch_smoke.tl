@@ -335,7 +335,8 @@
       (build.BuildGitDependency
         (string.copy (& fixture-remote))
         mode
-        (string.copy (& fixture-commit)))]
+        (string.copy (& fixture-commit))
+        "")]
     [fetch-policy : policy.PackagePolicy (policy.package-policy-default)]
     [_applied : String
       (if (string.eq flag "")
@@ -512,6 +513,7 @@
     (print-stage-error
       (build.build-package-fetched-search-paths
         (& stage)
+        ""
         "pkg"
         "search-paths"
         (& paths))

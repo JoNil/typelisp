@@ -1,0 +1,221 @@
+# End-to-end tests for general non-GitHub `(git "URL" ...)` remotes and
+# optional `(subdir "P")` on both `(git ...)` and `(github ...)` dependencies.
+do none
+target -
+opt -
+case ggh
+sh mkdir -p "{{dir}}/git/team/lib/src" "{{dir}}/git/org/group/mono/packages/sublib/src" "{{dir}}/git/org/group/mono/packages/other/src" "{{dir}}/config/typelisp"
+# Repo 1: root-level library served at /team/lib.git
+sh printf '(package (name "team_lib") (version "1") (kind staticlib))\n' > "{{dir}}/git/team/lib/typelisp.pkg"
+sh printf '(define (answer) : i64 42)\n' > "{{dir}}/git/team/lib/src/lib.tl"
+sh git init -q --initial-branch=main "{{dir}}/git/team/lib"
+sh git -C "{{dir}}/git/team/lib" add -A && git -C "{{dir}}/git/team/lib" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m init
+sh CCV_root_rev=$(git -C "{{dir}}/git/team/lib" rev-parse HEAD)
+
+# Repo 2: monorepo with NO root typelisp.pkg, only packages/sublib and packages/other
+sh printf '(package (name "sub_lib") (version "1") (kind staticlib))\n' > "{{dir}}/git/org/group/mono/packages/sublib/typelisp.pkg"
+sh printf '(define (bonus) : i64 7)\n' > "{{dir}}/git/org/group/mono/packages/sublib/src/lib.tl"
+sh printf '(package (name "other_lib") (version "1") (kind staticlib))\n' > "{{dir}}/git/org/group/mono/packages/other/typelisp.pkg"
+sh printf '(define (extra) : i64 1)\n' > "{{dir}}/git/org/group/mono/packages/other/src/lib.tl"
+sh git init -q --initial-branch=main "{{dir}}/git/org/group/mono"
+sh git -C "{{dir}}/git/org/group/mono" add -A && git -C "{{dir}}/git/org/group/mono" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m init
+sh CCV_mono_rev=$(git -C "{{dir}}/git/org/group/mono" rev-parse HEAD)
+
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+sh CCV_origin=$(cat "{{dir}}/origin")
+sh CCV_mono_entry="{{dir}}/app/target/typelisp/cache/packages/v2/git/$(printf '%s/org/group/mono.git#%s' "{{origin}}" "{{mono_rev}}" | sha256sum | cut -d ' ' -f1)"
+
+file app/src/main.tl
+(import team.src.lib as team)
+(import sub.src.lib as sub)
+(define (main) : i64
+  (+ (team.answer) (sub.bonus)))
+end-file
+
+# Direct loopback non-GitHub URLs (without any github-refs-origin mirror!) at
+# repo root and inside a monorepo subdir without a root typelisp.pkg.
+step fetch-lock-build-run
+file -x app/typelisp.pkg
+(package
+  (name "general_git_app")
+  (version "1")
+  (kind bin)
+  (dependencies
+    (team (git "{{origin}}/team/lib" (rev "{{root_rev}}")))
+    (sub (git "{{origin}}/org/group/mono/" (branch "main") (subdir "packages/sublib")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg"
+stderr empty
+in file {{dir}}/app/typelisp.lock
+contains (version "v2")
+contains (url "{{origin}}/team/lib.git")
+contains (url "{{origin}}/org/group/mono.git")
+contains (subdir "packages/sublib")
+contains (commit "{{root_rev}}")
+contains (commit "{{mono_rev}}")
+sh test "$(grep -c '(subdir ' "{{dir}}/app/typelisp.lock")" = 1
+
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" tree --manifest-path "{{dir}}/app/typelisp.pkg"
+stderr empty
+stdout contains team -> team_lib 1 (git "{{origin}}/team/lib.git" rev "{{root_rev}}") locked {{root_rev}}  active
+stdout contains sub -> sub_lib 1 (git "{{origin}}/org/group/mono.git" branch "main" (subdir "packages/sublib")) locked {{mono_rev}}  active
+
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" metadata --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/meta.json"
+stderr empty
+sh jq -e '.schema_version == 1 and ([.packages[] | select(.name == "team_lib") | .availability] == ["available"]) and ([.packages[] | select(.name == "sub_lib") | .availability] == ["available"]) and ([.packages[] | select(.name == "sub_lib") | .manifest | endswith("/packages/sublib/typelisp.pkg")] == [true])' "{{dir}}/meta.json" > /dev/null
+
+exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --locked --opt-level 0
+stderr empty
+sh CCV_rc=0; "{{dir}}/app/target/dev/general_git_app{{exe}}" || CCV_rc=$?; test "$CCV_rc" = 49
+
+# Warm build, check (via dependency worker), & cache verify must accept the
+# derived packages/sublib/target/ output directory created by building the subdir dependency.
+step warm-and-cache-verify
+exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --frozen --opt-level 0
+stderr empty
+exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --frozen
+stderr empty
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" cache verify --manifest-path "{{dir}}/app/typelisp.pkg"
+stderr empty
+stdout contains [integrity verified
+
+# Confinement: tampering with a file or planting an untracked file inside the
+# subdir checkout must fail cache verification on --frozen build.
+step subdir-confinement
+sh printf '(define (extra) : i64 0)\n' > "{{mono_entry}}/packages/sublib/src/extra.tl"
+exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --frozen --opt-level 0
+exit 1
+stderr contains error[E0410]:
+stderr contains unexpected checkout entries
+sh rm "{{mono_entry}}/packages/sublib/src/extra.tl"
+
+# Changing subdir makes the lock stale under --locked.
+step stale-subdir-lock
+file -x app/typelisp.pkg
+(package
+  (name "general_git_app")
+  (version "1")
+  (kind bin)
+  (dependencies
+    (team (git "{{origin}}/team/lib" (rev "{{root_rev}}")))
+    (sub (git "{{origin}}/org/group/mono" (branch "main") (subdir "packages/other")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg" --locked
+exit 1
+stderr contains error[E0407]:
+
+# Optional (subdir "P") on (github "owner/repo" ...) works end-to-end too.
+step github-subdir
+sh printf 'org/mono\t%s\n' "$(cc_native_path "{{dir}}/git/org/group/mono")" > "{{dir}}/routes"
+file ghapp/src/main.tl
+(import sub.src.lib as sub)
+(define (main) : i64
+  (sub.extra))
+end-file
+file -x ghapp/typelisp.pkg
+(package
+  (name "gh_subdir_app")
+  (version "1")
+  (kind bin)
+  (dependencies
+    (sub (github "org/mono" (rev "{{mono_rev}}") (subdir "packages/other")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/ghapp/typelisp.pkg"
+stderr empty
+in file {{dir}}/ghapp/typelisp.lock
+contains (url "https://github.com/org/mono.git")
+contains (subdir "packages/other")
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/ghapp/typelisp.pkg" --frozen --opt-level 0
+stderr empty
+sh CCV_rc=0; "{{dir}}/ghapp/target/dev/gh_subdir_app{{exe}}" || CCV_rc=$?; test "$CCV_rc" = 1
+
+# Non-GitHub HTTPS remote with uppercase host, explicit non-default port, query,
+# and subdir normalizes cleanly in lock/tree/metadata.
+step https-port-normalization
+file norm/src/main.tl
+(define (main) : i64 0)
+end-file
+file -x norm/typelisp.pkg
+(package
+  (name "norm_app")
+  (version "1")
+  (kind bin)
+  (dependencies
+    (ext (git "https://Git.Example.Test:8443/team/lib?q=drop#frag" (rev "{{root_rev}}") (subdir "packages/sublib")) (context test))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/norm/typelisp.pkg"
+stderr empty
+in file {{dir}}/norm/typelisp.lock
+contains (url "https://git.example.test:8443/team/lib.git")
+contains (subdir "packages/sublib")
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" tree --dependency-context normal --manifest-path "{{dir}}/norm/typelisp.pkg"
+stderr empty
+stdout contains (git "https://git.example.test:8443/team/lib.git" rev "{{root_rev}}" (subdir "packages/sublib"))
+
+# Security rejections: credentials, non-loopback http://, .. in URL/subdir,
+# full URL in (github ...), and HTTP redirects.
+step security-rejections
+file bad/src/main.tl
+(define (main) : i64 0)
+end-file
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "https://user:topsecret@git.example.test/team/lib.git" (rev "{{root_rev}}")))))
+end-file
+exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains remote URL must not contain credentials
+exec "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/bad/typelisp.pkg" > "{{dir}}/cred-events"
+exit 1
+sh jq -es 'any(.[]; .kind == "diagnostic" and (.message | contains("remote URL must not contain credentials")) and (.message | contains("topsecret") | not)) and .[-1].exit_code == 1' "{{dir}}/cred-events" > /dev/null
+
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "http://git.example.test/team/lib.git" (rev "{{root_rev}}")))))
+end-file
+exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains remote URL must use https://
+
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "https://git.example.test/team/../lib.git" (rev "{{root_rev}}")))))
+end-file
+exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains remote URL path must be non-empty
+
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "https://git.example.test/team/lib.git" (rev "{{root_rev}}") (subdir "../escape")))))
+end-file
+exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains subdir must be a clean relative POSIX path
+
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (github "https://git.example.test/team/lib.git" (rev "{{root_rev}}")))))
+end-file
+exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains github address must be
+
+# Redirect refusal on general non-GitHub remote.
+step redirect-refusal
+file redir/src/main.tl
+(define (main) : i64 0)
+end-file
+file -x redir/typelisp.pkg
+(package (name "redir") (version "1") (kind bin)
+  (dependencies (d (git "{{origin}}/team/lib.git" (rev "{{root_rev}}")))))
+end-file
+sh printf 'HTTP/1.1 302 Found\r\nLocation: http://evil.example/team/lib.git\r\nContent-Length: 0\r\n\r\n' > "{{dir}}/GET"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/redir/typelisp.pkg"
+exit 1
+stderr contains refused a redirect
+sh rm -f "{{dir}}/GET"
+
+sh kill "{{server}}" && wait "{{server}}" || true

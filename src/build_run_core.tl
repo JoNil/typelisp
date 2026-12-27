@@ -3523,17 +3523,23 @@
           (source-tool-args-append
             (source-tool-args-append
               (source-tool-args-append
-                (source-tool-args-append args "--resolved-dep")
-                (& dep.alias))
-              (& dep.path))
-            (&
-              (package_dep_core.package-dep-context-name
-                (if dep.activation.test-only
-                  (package_dep_core.PackageDepContext.TestContext)
-                  (package_dep_core.PackageDepContext.NormalContext)))))
-          (&
-            (package_dep_core.package-dep-targets-name
-              (& dep.activation.targets))))
+                (source-tool-args-append
+                  (source-tool-args-append
+                    (source-tool-args-append args "--resolved-dep")
+                    (& dep.alias))
+                  (& dep.path))
+                (&
+                  (package_dep_core.package-dep-context-name
+                    (if dep.activation.test-only
+                      (package_dep_core.PackageDepContext.TestContext)
+                      (package_dep_core.PackageDepContext.NormalContext)))))
+              (&
+                (package_dep_core.package-dep-targets-name
+                  (& dep.activation.targets))))
+            (if dep.remote
+              "1"
+              "0"))
+          (& dep.subdir))
         deps
         (+ index 1)))))
 
@@ -4317,9 +4323,7 @@
   (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
     (let
       [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
-      (when
-        (load.compiler-load-github-dependency-path? (& dep.path))
-        (return true))))
+      (when dep.remote (return true))))
   false)
 
 ;; Build the active dependencies of MANIFEST in the worker, and return them.

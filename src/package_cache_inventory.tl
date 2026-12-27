@@ -427,6 +427,35 @@
       (return (Err (package-inventory-mismatch "close failed" display true))))
     (Ok (tuple listing.names listing.count))))
 
+;; Whether RELATIVE is a committed package root in INVENTORY (the checkout root
+;; or any subdirectory containing a tracked non-directory `typelisp.pkg`).
+(define (package-inventory-has-manifest?
+  [inventory : (& owner inv.GitCheckoutInventory)]
+  [relative : (& str)]
+  [index : i64]
+  [root : bool])
+  (:cold) : bool
+  (when root (return true))
+  (let
+    [prefix : String (str_cat.str-cat-scoped (string.copy relative) "/")]
+    [manifest : String
+      (str_cat.str-cat-scoped (string.copy relative) "/typelisp.pkg")]
+    [cursor : i64 index]
+    (while (< cursor (array-length inventory.entries))
+      (let
+        [entry : (& owner inv.GitInventoryEntry)
+          (& (array-ref inventory.entries cursor))]
+        (unless
+          (string.is-string-prefix-at (& entry.path) (& prefix) 0)
+          (break))
+        (when
+          (and
+            (string.eq (& entry.path) (& manifest))
+            (!= (inv.git-inventory-kind-tag (& entry.kind)) 1))
+          (return true))
+        (+= cursor 1))))
+  false)
+
 ;; The decoder has already checked parent relationships and canonical order.
 ;; Each frame enumerates actual names byte-for-byte, then consumes exactly its
 ;; immediate children plus their subtrees. Only verified direct children enter
@@ -449,6 +478,8 @@
         [(Cached) true]
         [_ false])]
     [root : bool (= depth 0)]
+    [package-dir : bool
+      (package-inventory-has-manifest? inventory relative index root)]
     [display : String (package-inventory-directory-kind relative root)]
     [listing
       (try (package-inventory-list dir (& display) walk.remaining cancel))]
@@ -505,7 +536,7 @@
                 (- (string.string-length (& entry.path)) (+ parent-length 1)))]
             [directory : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 1)]
             [target : bool
-              (and cached root (package-inventory-build-output? name))]
+              (and cached package-dir (package-inventory-build-output? name))]
             (unless
               (and
                 (name_map.contains-borrowed? (& actual) name)
@@ -566,7 +597,7 @@
       (when
         (and
           cached
-          root
+          package-dir
           (not tracked-target)
           (name_map.contains-borrowed? (& actual) "target"))
         (-= actual-count (try (package-inventory-output dir))))

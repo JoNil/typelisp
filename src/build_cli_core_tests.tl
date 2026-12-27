@@ -461,10 +461,14 @@
                 (load.CompilerPkgDep
                   "first-a"
                   "first"
+                  ""
+                  false
                   (package_dep_core.package-dep-activation-default))))
             (load.CompilerPkgDep
               "first-b"
               "first/."
+              ""
+              false
               (package_dep_core.package-dep-activation-default)))]
         [merged-catalog-deps : load.CompilerPkgDepList
           (build.build-package-graph-catalog-deps
@@ -504,6 +508,8 @@
           (load.CompilerPkgDep
             "dep"
             "../dep"
+            ""
+            false
             (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
@@ -548,6 +554,8 @@
           (load.CompilerPkgDep
             "runtime"
             "../runtime"
+            ""
+            false
             (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
@@ -1373,11 +1381,15 @@
         (load.CompilerPkgDep
           "remote"
           "target/typelisp/git-deps/remote"
+          ""
+          false
           (package_dep_core.package-dep-activation-default))]
       [local : load.CompilerPkgDep
         (load.CompilerPkgDep
           "local"
           "../local"
+          ""
+          false
           (package_dep_core.package-dep-activation-default))]
       [deps : load.CompilerPkgDepList
         (load.compiler-pkg-dep-list-push
@@ -1401,10 +1413,14 @@
         (build_run_core.source-tool-args-append
           (build_run_core.source-tool-args-append
             (build_run_core.source-tool-args-append
-              expected1
-              "target/typelisp/git-deps/remote")
-            "normal")
-          "all")]
+              (build_run_core.source-tool-args-append
+                (build_run_core.source-tool-args-append
+                  expected1
+                  "target/typelisp/git-deps/remote")
+                "normal")
+              "all")
+            "0")
+          "")]
       [expected3 : process.ProcessStringList
         (build_run_core.source-tool-args-append expected2 "--resolved-dep")]
       [expected4 : process.ProcessStringList
@@ -1412,9 +1428,13 @@
       [expected : process.ProcessStringList
         (build_run_core.source-tool-args-append
           (build_run_core.source-tool-args-append
-            (build_run_core.source-tool-args-append expected4 "../local")
-            "normal")
-          "all")]
+            (build_run_core.source-tool-args-append
+              (build_run_core.source-tool-args-append
+                (build_run_core.source-tool-args-append expected4 "../local")
+                "normal")
+              "all")
+            "0")
+          "")]
       (build_run_tests.source-tool-string-list-eq? actual expected))
     (io.panic "build package worker resolved deps args smoke failed")))
 
@@ -1644,7 +1664,7 @@
         (build-package-graph-test-link-set "" "" "")
         (fs.string-vector-new)
         (load.compiler-pkg-windows-manifest-unset))
-      (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))))
+      (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))))
 
 ;; A direct dependency's `(link ...)` section reaches the binary's link (#6982):
 ;; archives, then libraries and search paths merged once across wrappers, raw
@@ -2227,15 +2247,15 @@
     [all : String
       (build-package-graph-test-args-error
         0
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [linux : String
       (build-package-graph-test-args-error
         1
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [windows : String
       (build-package-graph-test-args-error
         2
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [local : String (build-package-graph-test-args-error 0 (Local))]
     [policy : String
       "; only the root package and local path dependencies may pass raw linker arguments"]
@@ -2429,6 +2449,30 @@
             (string.eq git.pin-kind "rev")
             (string.eq git.pin-value "0123"))]
         [_ false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://Git.Example.Test:8443/team/kit?q=1#tag=v1.0")
+        [(Ok (PackageDepGit git))
+          (and
+            (string.eq git.remote "https://git.example.test:8443/team/kit.git")
+            (string.eq git.pin-kind "tag")
+            (string.eq git.pin-value "v1.0"))]
+        [_ false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://127.0.0.1:8080/team/kit#branch=main")
+        [(Ok (PackageDepGit git))
+          (and
+            (string.eq git.remote "http://127.0.0.1:8080/team/kit.git")
+            (string.eq git.pin-kind "branch")
+            (string.eq git.pin-value "main"))]
+        [_ false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://git.example.test/team/kit.git#rev=0123")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://user:pass@git.example.test/team/kit.git#rev=0123")
+        [(Err _) true]
+        [(Ok _) false])
       (match (package_dep_core.package-dep-source-from-location "../kit")
         [(Ok (PackageDepPath path)) (string.eq path "../kit")]
         [_ false])
@@ -2459,16 +2503,22 @@
               (load.CompilerPkgDep
                 "core"
                 "https://github.com/o/core.git#rev=1111111111111111111111111111111111111111"
+                ""
+                true
                 (package_dep_core.package-dep-activation-default))))
           (load.CompilerPkgDep
             "kit"
             "https://github.com/o/kit.git#tag=v1"
+            ""
+            true
             (package_dep_core.PackageDepActivation
               true
               (package_dep_core.PackageDepTargets.AllTargets)))))
       (load.CompilerPkgDep
         "winx"
         "https://github.com/o/winx.git#branch=main"
+        ""
+        true
         (package_dep_core.PackageDepActivation
           true
           (package_dep_core.PackageDepTargets.WindowsTarget))))))
