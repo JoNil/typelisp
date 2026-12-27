@@ -2692,23 +2692,35 @@
 
 (test
   test-cli-jobs-values-and-effective-bound
-  (unless
-    (and
-      (= (tltest.tltest-parse-jobs "auto") -1)
-      (= (tltest.tltest-parse-jobs "64") 64)
-      (= (tltest.tltest-parse-jobs "65") 0)
-      (= (tltest.tltest-parse-jobs "0") 0)
-      (= (tltest.tltest-parse-jobs "+2") 0)
-      (= (tltest.tltest-parse-jobs "-2") 0)
-      (= (tltest.tltest-parse-jobs "1.5") 0)
-      (= (tltest.tltest-parse-jobs "18446744073709551618") 0)
-      (= (tltest.tltest-effective-jobs 0 42 32 4) 1)
-      (= (tltest.tltest-effective-jobs 64 1 32 4) 1)
-      (= (tltest.tltest-effective-jobs -1 42 32 4) 4)
-      (= (tltest.tltest-effective-jobs -1 42 2 4) 2)
-      (= (tltest.tltest-effective-jobs -1 1 32 4) 1)
-      (= (tltest.tltest-effective-jobs -1 0 32 4) 0))
-    (io.panic "test CLI jobs bound or parsing mismatch")))
+  (let
+    [linux-limits : tltest.TlTestStageLimits
+      (tltest.tltest-stage-limits-v1 (Linux))]
+    [windows-limits : tltest.TlTestStageLimits
+      (tltest.tltest-stage-limits-v1 (Windows))]
+    (unless
+      (and
+        (= (tltest.tltest-parse-jobs "auto") -1)
+        (= (tltest.tltest-parse-jobs "64") 64)
+        (= (tltest.tltest-parse-jobs "65") 0)
+        (= (tltest.tltest-parse-jobs "0") 0)
+        (= (tltest.tltest-parse-jobs "+2") 0)
+        (= (tltest.tltest-parse-jobs "-2") 0)
+        (= (tltest.tltest-parse-jobs "1.5") 0)
+        (= (tltest.tltest-parse-jobs "18446744073709551618") 0)
+        (= linux-limits.auto-jobs 4)
+        (= windows-limits.auto-jobs linux-limits.auto-jobs)
+        (> windows-limits.auto-jobs 1)
+        (= (tltest.tltest-effective-jobs 0 42 32 4) 1)
+        (= (tltest.tltest-effective-jobs 64 1 32 4) 1)
+        (= (tltest.tltest-effective-jobs -1 42 32 4) 4)
+        (= (tltest.tltest-effective-jobs -1 42 2 4) 2)
+        (= (tltest.tltest-effective-jobs -1 1 32 4) 1)
+        (= (tltest.tltest-effective-jobs -1 0 32 4) 0)
+        (> (tltest.tltest-effective-jobs -1 42 8 windows-limits.auto-jobs) 1)
+        (=
+          (tltest.tltest-effective-jobs -1 42 8 windows-limits.auto-jobs)
+          (tltest.tltest-effective-jobs -1 42 8 linux-limits.auto-jobs)))
+      (io.panic "test CLI jobs bound or parsing mismatch"))))
 
 (test
   test-cli-staging-count-and-byte-boundaries

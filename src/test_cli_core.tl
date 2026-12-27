@@ -5290,7 +5290,7 @@
 (define (tltest-stage-limits-v1 [target : be_state.CompilerBackendTarget]) : TlTestStageLimits
   (match target
     [(Linux) (TlTestStageLimits 2048 2147483648 4)]
-    [(Windows) (TlTestStageLimits 2048 1073741824 1)]))
+    [(Windows) (TlTestStageLimits 2048 1073741824 4)]))
 
 (define (tltest-effective-jobs
   [requested : i64]
