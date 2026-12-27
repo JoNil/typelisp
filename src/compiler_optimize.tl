@@ -67312,6 +67312,13 @@
           [loop (& counter.loop)]
           [mode : i64 (counted.self-loop-mode (counted.loop-order loop))]
           (opt-unroll-trace-dir! mode)
+          (unless
+            (and
+              (ir.ir-type-ref-int64? (& counter.iphi-ty))
+              (if (ir.ir-type-unsigned-int? (counted.loop-order-type loop))
+                (ir.ir-type-ref-u64? (& counter.ity))
+                (opt-i64-type? (& counter.ity))))
+            (return (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))))
           (opt-unroll-shape-finish
             (OptUnrollShapeCtx
               blocks

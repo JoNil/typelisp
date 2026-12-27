@@ -8,6 +8,7 @@
 (cfg test (import compiler_allocation_profile as allocation_profile))
 (cfg test (import stdlib.profile))
 (import compiler_ir_types as ir)
+(import compiler_ir_exec as exec)
 (import compiler_ir_return_storage as return_storage)
 (import compiler_ir_text as irt)
 
@@ -47615,6 +47616,120 @@ exit:
     "sub %2, 1 : i64"
     "ge %4, %1"
     "bound-not-invariant"))
+
+(define (opt-test-unroll-latch
+  [ty : (& str)]
+  [limit : (& str)]
+  [body : (& str)]) : unit
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [cell (exec.exec-new)]
+    [x (&mut (array-ref cell 0))]
+    [types (array "i64" "u64")]
+    (for [order-ty (& types)]
+      (match (irt.program
+        (str_cat.str-cat
+          "function @latch() -> "
+          ty
+          " vars 5 {
+entry:
+  %0 = mov "
+          limit
+          " : "
+          order-ty
+          "
+  jump body
+body:
+  "
+          body
+          " : "
+          order-ty
+          "
+  branch %4, body, exit
+exit:
+  return %2
+}"))
+        [(Program globals functions externs _)
+          (let
+            [input (ir.compiler-ir-function-seq-borrow (& functions) 0)]
+            (match (opt.opt-verify-function input)
+              [(Err message) (test.assert-true false message)]
+              [(Ok) unit])
+            (exec.program! x bases (& globals) (& functions) (& externs))
+            (let
+              [out
+                (opt.opt-unroll-function
+                  bases
+                  input
+                  (& opt-test-representations))]
+              (match (opt.opt-verify-function (& out))
+                [(Err message) (test.assert-true false message)]
+                [(Ok) unit])
+              (test.assert-string-eq
+                (exec.pass! x bases "unroll" (& out))
+                ""
+                (string.copy body))
+              (test.assert-i64-eq
+                x.unknown
+                0
+                "the interpreter can compare both results")
+              (test.assert-true
+                (=
+                  (opt-unr-has-block?
+                    (opt.opt-function-blocks out)
+                    "body__unroll_guard")
+                  (string.eq ty order-ty))
+                (string.copy body))))]))
+    (opt.compiler-opt-debug-leave! debug)))
+
+(test
+  unroll-self-loop-latch-types
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%2, body] : i64
+     %2 = add %1, 1 : i64
+     %4 = lt %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%2, body] : i64
+     %2 = add %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%3, body] : u64
+     %2 = add %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "u64"
+    "-9223372036854775708"
+    "%1 = phi [9223372036854775805, entry], [%2, body] : u64
+     %2 = add %1, 1 : u64
+     %3 = mov %2 : i64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = le %0, %3")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = lt %0, %2"))
 
 (define (opt-test-self-loop-select-bound
   [update : String]
