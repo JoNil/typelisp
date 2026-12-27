@@ -26,3 +26,5 @@ sync_return_origin_with_cleanup_lambda_reject|check-fail|tests/safety/sync_retur
 sync_return_origin_borrow_temp_cleanup_helper_reject|check-fail|tests/safety/sync_return_origin_borrow_temp_cleanup_helper_reject.tl|-|owner proof for every reachable allocation
 sync_return_origin_borrow_temp_cleanup_in_arena_reject|check-fail|tests/safety/sync_return_origin_borrow_temp_cleanup_in_arena_reject.tl|-|owner proof for every reachable allocation
 sync_return_origin_dotted_field_reject|check-fail|tests/safety/sync_return_origin_dotted_field_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_borrow_temp_shared_variant_reject|check-fail|tests/safety/sync_return_origin_borrow_temp_shared_variant_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_shared_variant_payload_reject|check-fail|tests/safety/sync_return_origin_shared_variant_payload_reject.tl|-|owner proof for every reachable allocation

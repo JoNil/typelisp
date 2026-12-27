@@ -73939,12 +73939,27 @@
         (csym.compiler-symbols-missing-handle)
         (let
           [direct : i64 (tc-callee-symbol-handle ctx name)]
-          (if (or
-            (csym.compiler-symbols-handle-found? direct)
-            (>= name (ci.intern-capacity))
-            (not (tc-bare-variant-name-id? name)))
-            direct
-            (tc-bare-variant-visible-handle ctx name)))))))
+          (cond
+            [(and
+                (csym.compiler-symbols-handle-found? direct)
+                (=
+                  (csym.compiler-symbol-handle-kind direct)
+                  (csym.compiler-symbol-kind-enum-variant)))
+              (let
+                [vh : i64 (tc-expression-variant-handle ctx name -1)]
+                (if (and
+                  (csym.compiler-symbols-handle-found? vh)
+                  (=
+                    (csym.compiler-symbol-handle-kind vh)
+                    (csym.compiler-symbol-kind-enum-variant)))
+                  vh
+                  (csym.compiler-symbols-missing-handle)))]
+            [(or
+                (csym.compiler-symbols-handle-found? direct)
+                (>= name (ci.intern-capacity))
+                (not (tc-bare-variant-name-id? name)))
+              direct]
+            [else (tc-bare-variant-visible-handle ctx name)]))))))
 
 ;; Runtime extern symbols known not to switch or destroy the active arena.
 (define (tc-sync-safe-runtime-extern-symbol? [sym : (& sym str)]) : bool
@@ -74150,6 +74165,23 @@
       (tc-context-restore-provider! owner prev-provider prev-prov-id)]
     res))
 
+;; Whether enum variant spelling `name` may belong to a cleanup-owning enum.
+;; Uses `tc-expression-variant-handle` so ambiguous bare variant names fail
+;; closed instead of picking the first-declared flat symbol alias.
+(define (tc-sync-variant-name-reaches-cleanup? [ctx : TcContext] [name : i64]) : bool
+  (let
+    [vh : i64 (tc-expression-variant-handle ctx name -1)]
+    (if (and
+      (csym.compiler-symbols-handle-found? vh)
+      (=
+        (csym.compiler-symbol-handle-kind vh)
+        (csym.compiler-symbol-kind-enum-variant)))
+      (tc-sync-decl-reaches-cleanup?
+        ctx
+        (csym.compiler-registry-handle-owner-index vh)
+        0)
+      true)))
+
 ;; Whether borrowing `id` (`(& id)` / `(&mut id)`) may materialize a temporary
 ;; value carrying a `:cleanup` obligation whose disposer runs at the end of the
 ;; enclosing call/statement. Places (locals, globals, projections) return false;
@@ -74191,25 +74223,11 @@
                       (= kind (csym.compiler-symbol-kind-extern)))
                     false]
                   [(= kind (csym.compiler-symbol-kind-enum-variant))
-                    (tc-sync-decl-reaches-cleanup?
-                      ctx
-                      (csym.compiler-registry-handle-owner-index handle)
-                      0)]
+                    (tc-sync-variant-name-reaches-cleanup? ctx name)]
                   [else true]))
               (if (not (tc-borrow-variant-candidate? ctx name))
                 false
-                (let
-                  [vh : i64 (tc-expression-variant-handle ctx name -1)]
-                  (if (and
-                    (csym.compiler-symbols-handle-found? vh)
-                    (=
-                      (csym.compiler-symbol-handle-kind vh)
-                      (csym.compiler-symbol-kind-enum-variant)))
-                    (tc-sync-decl-reaches-cleanup?
-                      ctx
-                      (csym.compiler-registry-handle-owner-index vh)
-                      0)
-                    true))))))]
+                (tc-sync-variant-name-reaches-cleanup? ctx name)))))]
       [(or (Tuple items) (Array items) (DynArray items))
         (for [i (iterator.range 0 items.len)]
           (when
@@ -74260,10 +74278,7 @@
                         (csym.compiler-symbol-handle-index handle)
                         0)]
                     [(= kind (csym.compiler-symbol-kind-enum-variant))
-                      (tc-sync-decl-reaches-cleanup?
-                        ctx
-                        (csym.compiler-registry-handle-owner-index handle)
-                        0)]
+                      (tc-sync-variant-name-reaches-cleanup? ctx name)]
                     [else true]))
                 (cond
                   [(or
@@ -74271,18 +74286,7 @@
                       (= name cbi.compiler-builtin-id-string-concat))
                     false]
                   [(>= leading 0)
-                    (let
-                      [vh : i64 (tc-expression-variant-handle ctx name -1)]
-                      (if (and
-                        (csym.compiler-symbols-handle-found? vh)
-                        (=
-                          (csym.compiler-symbol-handle-kind vh)
-                          (csym.compiler-symbol-kind-enum-variant)))
-                        (tc-sync-decl-reaches-cleanup?
-                          ctx
-                          (csym.compiler-registry-handle-owner-index vh)
-                          0)
-                        true))]
+                    (tc-sync-variant-name-reaches-cleanup? ctx name)]
                   [else true])))))]
       [_ true])))
 
