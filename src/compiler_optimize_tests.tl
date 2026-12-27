@@ -77269,6 +77269,78 @@ return 0" true)
     42
     "global-cell entry-load + rewrite with store/call/address-taken exclusions and idempotence"))
 
+(define (opt-loop-call-moved-base? [fill? : bool] [pointers? : bool]) : bool
+  (let
+    [text : String
+      (string.replace
+        "function @moved_base(src=%0:(Ptr i64), bound=%1:i64, dst=%2:(MutPtr i64)) -> i64 vars 12 {
+         entry:
+           jump loop__bce_guard
+         loop__bce_guard:
+           %3 = lt 0, %1 : i64
+           branch %3, loop__bce_fast, exit
+         loop__bce_fast:
+           %4 = phi [0, loop__bce_guard], [%8, loop__bce_fast] : i64
+           %10 = mov %2 : (MutPtr i64)
+           %7 = gep %10, %4 : i64
+           BODY
+           %8 = add %4, 1 : i64
+           %9 = lt %8, %1 : i64
+           branch %9, loop__bce_fast, exit
+         exit:
+           return 0
+         }"
+        "BODY"
+        (if fill?
+          "store_ptr %7, 17 : i64"
+          "%11 = mov %0 : (Ptr i64)
+           %5 = gep %11, %4 : i64
+           %6 = load %5 : i64
+           store_ptr %7, %6 : i64"))]
+    (unless
+      pointers?
+      (while (string.contains (& text) "(Ptr i64)")
+        (set! text (string.replace text "(Ptr i64)" "u64")))
+      (while (string.contains (& text) "(MutPtr i64)")
+        (set! text (string.replace text "(MutPtr i64)" "u64"))))
+    (let
+      [source : ir.CompilerIrFunction (irt.func text)]
+      [out : ir.CompilerIrFunction
+        (if fill?
+          (opt-fill-call-function (& source))
+          (opt-copy-call-function (& source)))]
+      (test.assert-true (opt-gm-verified? (& source)) "valid moved-base loop")
+      (and
+        (opt-gm-verified? (& out))
+        (opt-cc-test-loop-ends-in-jump? (& out))
+        (if fill?
+          (opt-fc-test-loop-has-call? (& out) 3)
+          (opt-cc-test-loop-has-call8? (& out) 6))))))
+
+(test
+  fill-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? true true)
+    "fill through a copied MutPtr"))
+
+(test
+  copy-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? false true)
+    "copy through copied pointers"))
+
+(test
+  fill-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? true false)
+    "fill through a copied u64"))
+
+(test
+  copy-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? false false)
+    "copy through copied u64 addresses"))
+
 (test
   fill-call-constant-fill
   (test.assert-i64-eq
