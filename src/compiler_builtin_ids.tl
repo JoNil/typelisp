@@ -77,10 +77,6 @@
           (id compiler-builtin-id-tl-alloc-global 324 "tl_alloc_global")
           (id compiler-builtin-id-tl-region-mark 1 "tl_region_mark")
           (id compiler-builtin-id-tl-region-reset 2 "tl_region_reset")
-          (id
-            compiler-builtin-id-tl-region-escape-reset
-            331
-            "tl_region_escape_reset")
           (id compiler-builtin-id-tl-arena-make 3 "tl_arena_make")
           (id compiler-builtin-id-tl-arena-make-small 310 "tl_arena_make_small")
           (id compiler-builtin-id-tl-arena-make-atomic 4 "tl_arena_make_atomic")
@@ -1935,7 +1931,6 @@
   (or
     (= name-id compiler-builtin-id-tl-thread-local-word-addr)
     (= name-id compiler-builtin-id-tl-linux-clone)
-    (= name-id compiler-builtin-id-tl-region-escape-reset)
     (compiler-builtin-id-any4?
       name-id
       compiler-builtin-id-tl-alloc
@@ -2085,9 +2080,7 @@
 
 (define (compiler-builtin-backend-tl-region-reset-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
-  (or
-    (= name-id compiler-builtin-id-tl-region-reset)
-    (= name-id compiler-builtin-id-tl-region-escape-reset)))
+  (= name-id compiler-builtin-id-tl-region-reset))
 
 (define (compiler-builtin-backend-tl-oob-abort-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)

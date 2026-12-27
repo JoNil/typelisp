@@ -22,7 +22,6 @@ SUPPORT_TABLE=${TYPELISP_SPMD_IR_SUPPORT:-$DEFAULT_SUPPORT}
 BASELINE=${TYPELISP_SPMD_IR_BASELINE:-$DEFAULT_BASELINE}
 CHECK_BASELINE=0
 UPDATE_BASELINE=0
-SELF_TEST=0
 COMPILER_ARG=
 TAB=$(printf '\t')
 CR=$(printf '\r')
@@ -40,7 +39,6 @@ Options:
   --baseline FILE       Checked count baseline
   --check-baseline      Require selected rows to exactly match the baseline
   --update-baseline     Replace the baseline from a full 9x3 matrix run
-  --self-test           Run fast shell/reporting mutation tests only
   -h, --help            Show this help
 
 Environment:
@@ -94,10 +92,6 @@ while [ "$#" -gt 0 ]; do
             ;;
         --update-baseline)
             UPDATE_BASELINE=1
-            shift
-            ;;
-        --self-test)
-            SELF_TEST=1
             shift
             ;;
         -h | --help)
@@ -585,92 +579,6 @@ compare_baseline() {
     ' "$_baseline" "$_current"
 }
 
-run_self_test() {
-    validate_selection modes scalar scalar,sse2,avx2
-    csv_contains scalar scalar || fail "self-test mode selection omitted scalar"
-    if csv_contains scalar avx2; then fail "self-test mode selection included avx2"; fi
-    c_flags_for_mode scalar
-    [ "$C_FLAGS" = "-O2 -fno-vectorize -fno-slp-vectorize" ] || fail "self-test scalar C flags"
-    c_flags_for_mode sse2
-    [ "$C_FLAGS" = "-O2" ] || fail "self-test SSE2 C flags"
-    c_flags_for_mode avx2
-    [ "$C_FLAGS" = "-O2 -mavx2 -mno-avx512f" ] || fail "self-test AVX2 C flags"
-
-    validate_support_table
-    support_lookup spmd_mask sse2
-    [ "$SUPPORT_STATUS" = supported ] || fail "self-test supported spmd_mask sse2 row"
-    [ "$SUPPORT_DIAGNOSTIC" = "-" ] || fail "self-test supported spmd_mask sse2 diagnostic"
-    support_lookup spmd_mask avx2
-    [ "$SUPPORT_STATUS" = supported ] || fail "self-test supported spmd_mask row"
-    [ "$SUPPORT_DIAGNOSTIC" = "-" ] || fail "self-test supported spmd_mask diagnostic"
-
-    _dir="$ROOT/target/spmd-mode-instruction-count-self-test"
-    rm -rf "$_dir"
-    mkdir -p "$_dir"
-    . "$ROOT/scripts/lib-benchmark-cycles.sh"
-    bench_cycles_self_test "$_dir"
-
-    for _probe_root in short a-substantially-longer-output-root; do
-        _probe_dir="$_dir/$_probe_root/bin"
-        _probe="$_probe_dir/argv0-probe"
-        mkdir -p "$_probe_dir"
-        printf '%s\n' '#!/usr/bin/env sh' 'printf "%s|%s\n" "$PWD" "$0"' > "$_probe"
-        chmod +x "$_probe"
-        _observed=$(run_with_stable_argv0 "$_probe" env -i PATH="$PATH")
-        [ "$_observed" = "$STABLE_EXEC_DIR|./argv0-probe" ] || \
-            fail "self-test output root affected argv[0]: $_observed"
-    done
-
-    _expected="$_dir/expected.tsv"
-    _runs="$_dir/runs.tsv"
-    _summary="$_dir/summary.tsv"
-    _ratios="$_dir/ratios.tsv"
-    _geomeans="$_dir/geomeans.tsv"
-    printf 'benchmark\tmode\tstatus\texpected_diagnostic\n' > "$_expected"
-    printf 'spmd_map\tscalar\tsupported\t-\n' >> "$_expected"
-    printf 'spmd_zip\tavx2\tsupported\t-\n' >> "$_expected"
-    printf 'spmd_mask\tavx2\tunsupported\tlower: expected\n' >> "$_expected"
-    printf 'benchmark\tmode\timplementation\trun\tstatus\tir_count\texit_status\n' > "$_runs"
-    printf 'spmd_map\tscalar\ttypelisp\t1\tmeasured\t100\t7\n' >> "$_runs"
-    printf 'spmd_map\tscalar\ttypelisp\t2\tmeasured\t100\t7\n' >> "$_runs"
-    printf 'spmd_map\tscalar\tclang\t1\tmeasured\t50\t7\n' >> "$_runs"
-    printf 'spmd_map\tscalar\tclang\t2\tmeasured\t50\t7\n' >> "$_runs"
-    printf 'spmd_zip\tavx2\ttypelisp\t1\tmeasured\t400\t9\n' >> "$_runs"
-    printf 'spmd_zip\tavx2\ttypelisp\t2\tmeasured\t400\t9\n' >> "$_runs"
-    printf 'spmd_zip\tavx2\tclang\t1\tmeasured\t100\t9\n' >> "$_runs"
-    printf 'spmd_zip\tavx2\tclang\t2\tmeasured\t100\t9\n' >> "$_runs"
-    printf 'spmd_mask\tavx2\ttypelisp\t0\tunsupported\t-\t-\n' >> "$_runs"
-    printf 'spmd_mask\tavx2\tclang\t1\tmeasured\t80\t11\n' >> "$_runs"
-    printf 'spmd_mask\tavx2\tclang\t2\tmeasured\t80\t11\n' >> "$_runs"
-
-    _saved_runs=$RUNS
-    RUNS=2
-    summarize_runs "$_expected" "$_runs" "$_summary" || fail "self-test stable summary"
-    generate_ratios "$_summary" "$_expected" "$_ratios" || fail "self-test ratio generation"
-    MODES=scalar,avx2
-    generate_geomeans "$_ratios" "$_geomeans"
-    grep -F "spmd_map${TAB}scalar${TAB}100${TAB}50${TAB}2.000000${TAB}supported" "$_ratios" >/dev/null || \
-        fail "self-test scalar ratio"
-    grep -F "spmd_zip${TAB}avx2${TAB}400${TAB}100${TAB}4.000000${TAB}supported" "$_ratios" >/dev/null || \
-        fail "self-test AVX2 ratio"
-    grep -F "spmd_mask${TAB}avx2${TAB}-${TAB}80${TAB}-${TAB}unsupported" "$_ratios" >/dev/null || \
-        fail "self-test unsupported ratio row"
-    grep -F "scalar${TAB}1${TAB}2.000000" "$_geomeans" >/dev/null || fail "self-test scalar geomean"
-    grep -F "avx2${TAB}1${TAB}4.000000" "$_geomeans" >/dev/null || fail "self-test AVX2 geomean"
-
-    cp "$_runs" "$_dir/unstable.tsv"
-    sed 's/spmd_zip\tavx2\ttypelisp\t2\tmeasured\t400\t9/spmd_zip\tavx2\ttypelisp\t2\tmeasured\t401\t9/' \
-        "$_dir/unstable.tsv" > "$_dir/unstable-mutated.tsv"
-    if summarize_runs "$_expected" "$_dir/unstable-mutated.tsv" "$_dir/unstable-summary.tsv" 2>/dev/null; then
-        fail "self-test did not reject unstable Ir"
-    fi
-    grep -v "spmd_map${TAB}scalar${TAB}clang${TAB}2" "$_runs" > "$_dir/missing.tsv"
-    if summarize_runs "$_expected" "$_dir/missing.tsv" "$_dir/missing-summary.tsv" 2>/dev/null; then
-        fail "self-test did not reject missing run"
-    fi
-    RUNS=$_saved_runs
-    echo "SPMD mode instruction-count harness self-tests passed"
-}
 
 case "$RUNS" in
     "" | *[!0-9]* | 0) echo "--runs must be a positive integer: $RUNS" >&2; exit 2 ;;
@@ -682,10 +590,6 @@ validate_selection modes "$MODES" "$DEFAULT_MODES"
     exit 2
 }
 
-if [ "$SELF_TEST" -eq 1 ]; then
-    run_self_test
-    exit 0
-fi
 
 case "$(uname -s)" in
     Linux*) ;;

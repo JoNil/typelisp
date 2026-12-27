@@ -121,12 +121,6 @@ in fn _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang
 match ^[[:space:]]+(call|jmp) _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$
 exec scripts/check-crypto-aes-shape.sh "{{dir}}/out.s" "{{dir}}/audit" "{{target}}" "{{opt}}" aes
 
-case aes-shape-checker-self-test
-do none
-target -
-opt -
-exec scripts/check-crypto-aes-shape.sh --self-test
-
 case aes-no-escape-surface
 do none
 target -

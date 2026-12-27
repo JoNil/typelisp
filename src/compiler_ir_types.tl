@@ -1,7 +1,6 @@
 ;; compiler_ir_types.tl - Self-hosted compiler IR model.
 ;;
 ;; Shared IR and its supporting closure stay independent of consuming layers.
-;; See docs/compiler-core-ir-dependencies.md and its required dependency guard.
 (import stdlib.iterator)
 (import stdlib.clone)
 (import stdlib.string)
@@ -10813,6 +10812,7 @@
     (>= name 0)
     (or
       (compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
+      (= name cbi.compiler-builtin-id-tl-alloc-aligned)
       (= name cbi.compiler-builtin-id-tl-int-to-string)
       (= name cbi.compiler-builtin-id-tl-substring)
       (= name cbi.compiler-builtin-id-tl-string-concat)
@@ -10820,7 +10820,6 @@
       (= name cbi.compiler-builtin-id-tl-string-concat4)
       (= name cbi.compiler-builtin-id-tl-string-concat5)
       (= name cbi.compiler-builtin-id-tl-region-reset)
-      (= name cbi.compiler-builtin-id-tl-region-escape-reset)
       (= name cbi.compiler-builtin-id-tl-array-zero)
       (= name cbi.compiler-builtin-id-tl-mem-fill8)
       (= name cbi.compiler-builtin-id-tl-flush-stdout-label))))

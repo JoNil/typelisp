@@ -1333,35 +1333,43 @@
               storage
               (& ty))
             0)]
-        (if (and zeroed? (not library?))
+        [use-common? : bool
+          (and
+            zeroed?
+            (not library?)
+            (or (be_state.compiler-backend-target-elf? target) (<= align 8)))]
+        (if use-common?
           (Ok
             (str_cat.str-cat
               visibility
               (compiler-backend-emit-runtime-global target symbol size align)))
           (let
+            [non-lib-bss? : bool (and zeroed? (not library?))]
             [section : String
-              (if library?
-                (match target
-                  [(Linux)
-                    (cond
-                      [zeroed?
-                        (be_operand.compiler-backend-elf-symbol-section
-                          ".bss"
-                          (& symbol)
-                          "\"aw\",@nobits")]
-                      [else
-                        (be_operand.compiler-backend-elf-symbol-section
-                          ".data"
-                          (& symbol)
-                          "\"aw\",@progbits")])]
-                  [(Windows)
-                    (str_cat.str-cat
+              (cond
+                [library?
+                  (match target
+                    [(Linux)
                       (cond
-                        [zeroed? ".section .bss,\"bw\",one_only,"]
-                        [else ".section .data,\"dw\",one_only,"])
-                      symbol
-                      "\n")])
-                "")]
+                        [zeroed?
+                          (be_operand.compiler-backend-elf-symbol-section
+                            ".bss"
+                            (& symbol)
+                            "\"aw\",@nobits")]
+                        [else
+                          (be_operand.compiler-backend-elf-symbol-section
+                            ".data"
+                            (& symbol)
+                            "\"aw\",@progbits")])]
+                    [(Windows)
+                      (str_cat.str-cat
+                        (cond
+                          [zeroed? ".section .bss,\"bw\",one_only,"]
+                          [else ".section .data,\"dw\",one_only,"])
+                        symbol
+                        "\n")])]
+                [non-lib-bss? ".section .bss,\"bw\"\n"]
+                [else ""])]
             [value-asm
               (try
                 (if zeroed?
@@ -1378,7 +1386,7 @@
             (Ok
               (str_cat.str-cat
                 section
-                (if library?
+                (if (or library? (> align 8))
                   (str_cat.str-cat
                     "    .balign "
                     (string.int->string align)
@@ -1387,7 +1395,10 @@
                 visibility
                 symbol
                 ":\n"
-                value-asm)))))]))
+                value-asm
+                (if non-lib-bss?
+                  ".data\n"
+                  ""))))))]))
 
 (define (compiler-backend-emit-globals-buffer-from
   [type-segment-bases : i64]
@@ -1791,7 +1802,9 @@
                   ty)
                 0)]
             [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
-            (if (and zeroed? (not library?))
+            [use-common? : bool
+              (and zeroed? (not library?) (or elf? (<= align 8)))]
+            (if use-common?
               (begin
                 (mir_obj.mir-data-sink-push-global! sink (& symbol))
                 (mir_obj.mir-data-sink-push-common! sink (& symbol) size align)
@@ -1804,29 +1817,34 @@
                     0
                     item-start)))
               (let
+                [non-lib-bss? : bool (and zeroed? (not library?))]
                 [section : mir_obj.MirSectionSpec
-                  (if library?
-                    (if elf?
-                      (cond
-                        [zeroed?
-                          (mir_obj.MirSectionSpec.ElfSectionedBss
-                            (string.copy (& symbol)))]
-                        [else
-                          (mir_obj.MirSectionSpec.ElfSectionedData
-                            (string.copy (& symbol)))])
-                      (cond
-                        [zeroed?
-                          (mir_obj.MirSectionSpec.CoffComdatBss
-                            (string.copy (& symbol)))]
-                        [else
-                          (mir_obj.MirSectionSpec.CoffComdatData
-                            (string.copy (& symbol)))]))
-                    (mir_obj.MirSectionSpec.Data))]
-                (if library?
-                  (mir_obj.mir-data-sink-push-align! sink align)
-                  (when
-                    (mir_obj.mir-data-sink-take-default-data-global-first! sink)
-                    (mir_obj.mir-data-sink-push-align! sink 8)))
+                  (cond
+                    [library?
+                      (if elf?
+                        (cond
+                          [zeroed?
+                            (mir_obj.MirSectionSpec.ElfSectionedBss
+                              (string.copy (& symbol)))]
+                          [else
+                            (mir_obj.MirSectionSpec.ElfSectionedData
+                              (string.copy (& symbol)))])
+                        (cond
+                          [zeroed?
+                            (mir_obj.MirSectionSpec.CoffComdatBss
+                              (string.copy (& symbol)))]
+                          [else
+                            (mir_obj.MirSectionSpec.CoffComdatData
+                              (string.copy (& symbol)))]))]
+                    [non-lib-bss? (mir_obj.MirSectionSpec.Bss)]
+                    [else (mir_obj.MirSectionSpec.Data)])]
+                (cond
+                  [(or library? non-lib-bss?)
+                    (mir_obj.mir-data-sink-push-align! sink align)]
+                  [(mir_obj.mir-data-sink-take-default-data-global-first! sink)
+                    (mir_obj.mir-data-sink-push-align! sink align)]
+                  [(> align 8) (mir_obj.mir-data-sink-push-align! sink align)]
+                  [else unit])
                 (mir_obj.mir-data-sink-push-global! sink (& symbol))
                 (mir_obj.mir-data-sink-push-label! sink (& symbol))
                 (if zeroed?
@@ -2428,13 +2446,9 @@
         index
         cbi.compiler-builtin-id-tl-region-mark)]
     [calls-region-reset : bool
-      (or
-        (compiler-backend-runtime-index-calls?
-          index
-          cbi.compiler-builtin-id-tl-region-reset)
-        (compiler-backend-runtime-index-calls?
-          index
-          cbi.compiler-builtin-id-tl-region-escape-reset))]
+      (compiler-backend-runtime-index-calls?
+        index
+        cbi.compiler-builtin-id-tl-region-reset)]
     [calls-profile-alloc-total : bool
       (compiler-backend-runtime-index-calls?
         index

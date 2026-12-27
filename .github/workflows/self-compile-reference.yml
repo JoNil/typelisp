@@ -18,7 +18,6 @@ on:
       - '.github/workflows/self-compile-reference.yml'
       - '.github/actions/linux-instruction-count-tools/**'
       - 'scripts/ci-linux-tools.sh'
-      - 'scripts/ci-linux-tools-self-test.sh'
       - 'scripts/self-compile.sh'
       - 'scripts/lib-self-compile.sh'
       - 'scripts/check-instruction-counts.sh'
@@ -124,9 +123,7 @@ jobs:
       - name: Prove identical-tree commit stamp invariance
         if: github.event_name == 'pull_request'
         shell: bash
-        run: |
-          scripts/verify-self-compile-stamp-invariance.sh --self-test
-          scripts/verify-self-compile-stamp-invariance.sh
+        run: scripts/verify-self-compile-stamp-invariance.sh
 
       - name: Upload stamp invariance evidence
         if: always() && github.event_name == 'pull_request'

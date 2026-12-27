@@ -9718,8 +9718,7 @@
         (match (ir.compiler-ir-block-seq-borrow seq 0)
           [(ir.CompilerIrBlock.Block _ instrs)
             (compiler-lower-c-callee-snapshot-instrs-ok? instrs)])
-        false)]
-    [_ false]))
+        false)]))
 
 (define (compiler-lower-c-callee-snapshot-ok?) : bool
   (match (lower-test-functions
@@ -10198,10 +10197,7 @@
     [(Some functions)
       (and
         (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-        (> (lower-test-functions-call-count functions "tl_region_reset") 0)
-        (=
-          (lower-test-functions-call-count functions "tl_region_escape_reset")
-          0))]
+        (> (lower-test-functions-call-count functions "tl_region_reset") 0))]
     [_ false]))
 
 (define (compiler-lower-with-arena-source [src : String]) : String
@@ -10294,9 +10290,10 @@
   (and
     (>= (lower-test-functions-call-count functions "tl_arena_current") 3)
     (>= (lower-test-functions-call-count functions "tl_arena_set") 4)
+    (>= (lower-test-functions-call-count functions "tl_arena_make_small") 1)
+    (>= (lower-test-functions-call-count functions "tl_arena_destroy") 1)
     (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 1)
-    (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
+    (= (lower-test-functions-call-count functions "tl_region_reset") 1)))
 
 (define (compiler-lower-with-escape-arena-shape-ok? [src : String]) : bool
   (match (lower-test-functions (lower.lower-compiler-source src))
@@ -10467,7 +10464,6 @@
     (>= (lower-test-functions-call-count functions "tl_arena_make") 1)
     (>= (lower-test-functions-call-count functions "tl_arena_destroy") 1)
     (= (lower-test-functions-call-count functions "tl_region_mark") 0)
-    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 0)
     (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
 
 (define (compiler-lower-with-scratch-arena-shape-ok? [src : String]) : bool

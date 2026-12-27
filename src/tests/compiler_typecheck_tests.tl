@@ -1640,17 +1640,33 @@
   (:align 8)
   (x unit))"
       "typecheck: repr c struct Empty declares (:align 8) but its fields occupy 0 bytes")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-ok?
       "(defstruct Wide
   (:repr c)
   (:align 16)
-  (x i64))"
-      "typecheck: repr c struct Wide declares (:align 16); storage cannot yet place values aligned above 8")
-    (compiler-typecheck-error-ok?
-      "(defstruct Wide
+  (x i64))")
+    (compiler-typecheck-ok? "(defstruct Wide
   (:repr c)
-  (x u8 (:align 32)))"
-      "typecheck: repr c struct Wide field x declares (:align 32); storage cannot yet place values aligned above 8")
+  (x u8 (:align 32)))")
+    (compiler-typecheck-ok?
+      "(defstruct PageAligned
+  (:align 4096)
+  (tag u8)
+  (payload i64 (:align 64)))")
+    (compiler-typecheck-error-ok?
+      "(defstruct OrdinaryWeak
+  (:align 4)
+  (x i64))"
+      "typecheck: struct OrdinaryWeak declares (:align 4) below the alignment its fields require, 8")
+    (compiler-typecheck-error-ok?
+      "(defstruct OrdinaryWeakField
+  (x i64 (:align 4)))"
+      "typecheck: struct OrdinaryWeakField field x declares (:align 4) below its type's natural alignment 8")
+    (compiler-typecheck-error-ok?
+      "(defstruct OrdinaryEmpty
+  (:align 16)
+  (x unit))"
+      "typecheck: struct OrdinaryEmpty declares (:align 16) but its fields occupy 0 bytes")
     (compiler-typecheck-error-location-ok?
       "(define (f) : i64 1)
 (defstruct Weak
@@ -9519,7 +9535,46 @@
 (define (helper) : String (raw-read))
 (defmacro (bad) : Expr (helper))
 (define (main) : i64 0)"
-      "typecheck: comptime purity rejects extern reference raw-read; reference path: bad -> helper -> raw-read")))
+      "typecheck: comptime purity rejects extern reference raw-read; reference path: bad -> helper -> raw-read")
+    (compiler-typecheck-error-ok?
+      "(define counter : i64 0)
+(defmacro (bad) : Expr (begin (set! counter 1) (expr-int 0)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global counter; reference path: bad -> counter")
+    (compiler-typecheck-error-ok?
+      "(define counter : i64 0)
+(define (bump) : i64 (begin (set! counter (+ counter 1)) counter))
+(defmacro (bad) : Expr (expr-int (bump)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global counter; reference path: bad -> bump -> counter")
+    (compiler-typecheck-error-ok?
+      "(define counter : i64 0)
+(define (bump!) : unit (set! counter (+ counter 1)))
+(define (read-counter) : i64 counter)
+(defmacro (bad) : Expr (expr-int (read-counter)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global counter; reference path: bad -> read-counter -> counter")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i64 (comptime (if false (unsafe 1) 2)))"
+      "typecheck: comptime purity rejects unsafe block; reference path: comptime -> unsafe")
+    (compiler-typecheck-error-ok?
+      "(define items : (__tl_dyn-array i64) (__tl_make-array i64 1))
+(define live : (__tl_dyn-array bool) (__tl_make-array true))
+(defmacro (bad) : Expr (let [_ : (Tuple bool i64) (__tl_array-take! items live 0)] (expr-int 0)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global items; reference path: bad -> items")
+    (compiler-typecheck-error-ok?
+      "(define items : (__tl_dyn-array i64) (__tl_make-array i64 1))
+(define live : (__tl_dyn-array bool) (__tl_make-array true))
+(define (take-one) : i64 (tuple-ref (__tl_array-take! items live 0) 1))
+(define (read-live) : bool (array-ref live 0))
+(defmacro (bad) : Expr (if (read-live) (expr-int 1) (expr-int 0)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global live; reference path: bad -> read-live -> live")
+    (compiler-typecheck-error-ok?
+      "(extern (raw-tick) : i64)
+(define (main) : i64 (let [f : (-> i64) raw-tick] (comptime (if false (f) 2))))"
+      "typecheck: comptime purity rejects runtime local f; reference path: comptime -> f")))
 
 ;; --- macro expansion phase --------------------------------------------------
 ;; A macro call in an evaluated position is expanded before typechecking; the
