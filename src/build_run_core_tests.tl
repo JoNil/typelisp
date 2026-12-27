@@ -564,7 +564,7 @@
         (test.assert-true
           (string.eq
             (& why)
-            "Error: cannot archive: more than 8192 archive members")
+            "Error: cannot archive: more than 65535 archive members")
           why)])))
 
 ;; Both targets assemble package and module archives in process with identical

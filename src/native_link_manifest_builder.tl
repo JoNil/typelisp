@@ -27,7 +27,7 @@
 
 (define (event-builder [capacity : i64]) : NativeEventBuilder
   (let
-    [valid : bool (and (>= capacity 0) (<= capacity 65536))]
+    [valid : bool (and (>= capacity 0) (<= capacity 131072))]
     (NativeEventBuilder
       (__tl_make-array
         n.NativeLinkEvent
@@ -38,7 +38,7 @@
       valid
       (if valid
         ""
-        "builder capacity must be between zero and 65536"))))
+        "builder capacity must be between zero and 131072"))))
 
 (define (append!
   [builder : (&mut b NativeEventBuilder)]

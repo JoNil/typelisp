@@ -249,7 +249,7 @@
         (not events.ok)
         (= events.count 1)
         (not (builder.event-builder -1).ok)
-        (not (builder.event-builder 65537).ok)))
+        (not (builder.event-builder 131073).ok)))
     "native-link-builder-capacity-is-latched"))
 
 (test
