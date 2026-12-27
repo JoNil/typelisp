@@ -27462,18 +27462,21 @@
                 sink)]
             [(or (ast.AstExpr.BoxTake receiver) (ast.AstExpr.BoxGet receiver))
               (let
-                [projection-query? : bool
+                [deref-tuple-query? : bool
                   (and
                     (tc-selected-query? (& sink))
                     (match (tc-context-expr-get
                       ctx
                       (tc-context-peel-span-wrappers (& ctx) receiver))
-                      [(or (ast.AstExpr.TupleRef _ _)
-                           (ast.AstExpr.ArrayRef _ _))
-                        true]
+                      [(ast.AstExpr.TupleRef tuple _)
+                        (match (tc-context-expr-get
+                          ctx
+                          (tc-context-peel-span-wrappers (& ctx) tuple))
+                          [(ast.AstExpr.BoxTake _) true]
+                          [_ false])]
                       [_ false]))]
                 [r
-                  (if projection-query?
+                  (if deref-tuple-query?
                     (tc-selected-place-unrepresented
                       (tc-selected-query-id
                         ctx
