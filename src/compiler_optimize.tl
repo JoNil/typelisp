@@ -13840,6 +13840,8 @@
 ;; above a value's own width are unspecified. A type code is `lanes * 256 + tag`,
 ;; without lanes for a scalar, with an `ast.AstType` tag plus 64 for a register
 ;; pair, or a tag below. Tag 0, an i64, is also an address.
+(define opt-vty-unit : i64
+  15)
 (define opt-vty-word : i64
   60)
 (define opt-vty-mask : i64
@@ -13868,6 +13870,7 @@
     [8 -1]
     [9 -2]
     [10 -3]
+    [15 -8]
     [(or 20 21 27 28 29 30) -6]
     [60 -7]
     [61 -5]
@@ -13901,8 +13904,8 @@
   (when (< code 0) (return (string.copy "nothing")))
   (let
     [kind : i64 (opt-vty-kind code)]
-    [names : (Array String 7)
-      (array "word" "aggregate" "mask" "pair" "bool" "f32" "f64")]
+    [names : (Array String 8)
+      (array "unit" "word" "aggregate" "mask" "pair" "bool" "f32" "f64")]
     (str_cat.str-cat
       (string.int->string
         (if (< code 256)
@@ -13911,7 +13914,7 @@
       " x "
       (if (> kind 0)
         (str_cat.str-cat "i" (string.int->string kind))
-        (string.copy (& (array-ref names (+ kind 7))))))))
+        (string.copy (& (array-ref names (+ kind (array-length names)))))))))
 
 (define (opt-vty-of [bases : i64] [ty : (& ast.AstType)]) : i64
   (match ty
@@ -14132,6 +14135,14 @@
                 (opt-vty-name defined)
                 " but read as "
                 (opt-vty-name stated))))))]
+    [(Unit)
+      (unless
+        (or (= stated opt-vty-unit) (= stated opt-vty-unjudged))
+        (return
+          (Err
+            (str_cat.str-cat
+              "optimizer verify: operand unit is read as "
+              (opt-vty-name stated)))))]
     [_ unit])
   (Ok))
 
@@ -14158,6 +14169,16 @@
               opt-vty-unjudged)]
           ;; Shuffle selectors have the backend's own lane type.
           [(or (VectorShuffle _) (SpmdCall _)) opt-vty-unjudged]
+          [(VectorPrefix p)
+            (match role
+              [(Scalar)
+                (match (& p.op)
+                  [(or (Sum) (SplatLast))
+                    (match (& p.carry)
+                      [(Unit) opt-vty-unit]
+                      [_ own])]
+                  [_ own])]
+              [_ own])]
           ;; Apart from their lanes these read an index.
           [(or (GatherLoad _) (PredicatedLoad _) (VectorStore _)
                (PredicatedStore _))
@@ -14166,10 +14187,19 @@
               [_ own])]
           [_ own])])))
 
-;; Every variable operand of `instr` against its definition.
+(defmacro (opt-verify-typed-use
+  [types : Expr]
+  [instr : Expr]
+  [role : Expr]
+  [value : Expr]) : unit
+  `(try
+    (opt-verify-operand-type ,types (opt-vty-stated ,types ,instr ,role) ,value)))
+
+(defmacro (opt-verify-unjudged-args [_args : Expr ...]) : unit
+  'unit)
+
 (define (opt-verify-instr-types
   [types : (& OptOperandTypes)]
-  [uses : (&mut uses ir.CompilerIrUseList)]
   [instr : (& ir.CompilerIrInstr)]) : ResultCompilerOptimizeVerify
   (match instr
     [(BinOp _ op lhs rhs ty)
@@ -14217,22 +14247,23 @@
     [(or (StorePtr ptr value ty) (StoreOwned ptr value ty))
       (try (opt-verify-operand-type types 0 ptr))
       (opt-verify-operand-type types (opt-vty-of types.bases ty) value)]
+    [(MaskBinOp _ _ a b _)
+      (let
+        [own : i64 (opt-vty-own types.bases instr)]
+        (try (opt-verify-operand-type types own a))
+        (opt-verify-operand-type types own b))]
+    [(or (MaskNot _ value _) (MaskReduce _ _ value _)
+         (VectorReduce _ _ value _ _))
+      (opt-verify-operand-type types (opt-vty-own types.bases instr) value)]
     ;; A call does not carry its parameter types.
     [(or (Call _ _ _ _) (TailCall _ _ _) (Syscall _ _)) (Ok)]
     [_
-      (set! uses.len 0)
-      (ir.compiler-ir-instr-uses-into! instr uses)
-      (for [index (iterator.range 0 uses.len)]
-        (let
-          [use : ir.CompilerIrUse (array-ref uses.slots index)]
-          (match use.kind
-            [(VarUse)
-              (try
-                (opt-verify-operand-type
-                  types
-                  (opt-vty-stated types instr use.role)
-                  (& (Var use.id))))]
-            [_ unit])))
+      (ir.compiler-ir-instr-visit-complex-uses
+        instr
+        opt-verify-typed-use
+        opt-verify-unjudged-args
+        types
+        instr)
       (Ok)]))
 
 ;; Every operand of `func`, whose variables are in its frame, against its
@@ -14244,7 +14275,6 @@
   (unless compiler-opt-debug-verify-ir (return (Ok)))
   (let
     [types : OptOperandTypes (opt-operand-types-build bases func)]
-    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (when (> (string.string-length types.clash) 0) (return (Err types.clash)))
     (match (opt-function-blocks func)
       [(Array seq)
@@ -14254,7 +14284,6 @@
               (for [index (iterator.range 0 instrs.len)]
                 (match (opt-verify-instr-types
                   (& types)
-                  (&mut uses)
                   (ir.compiler-ir-instr-seq-borrow instrs index))
                   [(Ok) unit]
                   [(Err reason)

@@ -113098,6 +113098,86 @@ return %3"]
       (str_cat.str-cat "`" body "` gave: " (& got)))))
 
 (test
+  operand-types-distinguish-an-absent-prefix-carry
+  (opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i64
+%1 = vector_prefix_sum %0, carry unit lanes 4 : i64
+%2 = vector_prefix_splat_last %1, carry unit lanes 4 : i64
+%3 = vector_prefix_sum %0, carry %2 lanes 4 : i64
+return 0"
+    "")
+  (opt-operand-type-expect
+    ""
+    "%0 = vector_prefix_sum unit, carry unit lanes 4 : i64
+return 0"
+    "operand unit is read as 4 x i64")
+  (opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i64
+%1 = vector_prefix_min %0, carry unit lanes 4 : i64
+return 0"
+    "operand unit is read as 4 x i64"))
+
+(test
+  operand-types-reject-unit-literal-in-compare
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = lt %0, unit : i64
+return 0"
+    "operand unit is read as 1 x i64"))
+
+(test
+  operand-types-reject-unit-variable-in-compare
+  (opt-operand-type-expect
+    "p0=%0:unit"
+    "%1 = lt 0, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64"))
+
+(test
+  operand-types-check-unit-uses
+  (opt-operand-type-expect "p0=%0:i64" "%1 = lt 0, %0 : i64
+return 0" "")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = lt 0, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:bool"
+    "%1 = select %0, unit, 1 lanes 0 : i64
+return %1"
+    "operand unit is read as 1 x i64")
+  (opt-operand-type-expect
+    ""
+    "jump done
+done:
+%0 = phi [unit, entry] : i64
+return %0"
+    "operand unit is read as 1 x i64")
+  (opt-operand-type-expect "" "return unit" "operand unit is read as 1 x i64")
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t(p0=%0:unit, p1=%1:bool, f=%2:(-> unit unit)) -> unit vars 7 {
+entry:
+  %3 = mov unit : unit
+  branch %1, a, b
+a:
+  %4 = call work(%0, %3) : unit
+  jump done
+b:
+  %5 = call* %2(unit) : unit
+  jump done
+done:
+  %6 = phi [%4, a], [unit, b] : unit
+  return %6
+}")]
+    [got : String (opt-operand-type-verdict (& func) false)]
+    (test.assert-true (string.eq got "") got)))
+
+(test
   operand-types-match-their-definitions
   ;; integer width
   (opt-operand-type-expect "p0=%0:i64" "%1 = add %0, 1 : i64
