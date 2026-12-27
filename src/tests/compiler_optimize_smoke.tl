@@ -4144,6 +4144,67 @@
           8)
         "the update must be in the latch even at matching instruction positions"))))
 
+(define (smoke-lftr-descriptor? [bound : (& str)] [seed : (& str)]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @walk(xs=%0:(__tl_dyn-array i64)) -> i64 vars 15 {
+           guard:
+             %1 = gep %0, 8 : u8
+             %2 = mov %1 : i64
+             %3 = load %2 : u64
+             %4 = "
+          bound
+          "
+             %5 = gep %0, 0 : i64
+             %6 = load %5 : (ElemPtr 8)
+             %7 = "
+          seed
+          "
+             %8 = gep %7, 2 : i64
+             %9 = lt 0, %4 : i64
+             branch %9, entry, skip
+           skip:
+             return 0
+           entry:
+             jump loop
+           loop:
+             %10 = phi [0, entry], [%12, loop] : i64
+             %11 = phi [%8, entry], [%13, loop] : i64
+             %12 = add %10, 1 : i64
+             %13 = gep %11, 1 : i64
+             %14 = lt %12, %4 : i64
+             branch %14, loop, done
+           done:
+             return %11
+         }"))]
+    [_ (smoke-assert-verified (& func))]
+    [out (smoke-lftr func)]
+    (smoke-assert-verified (& out))
+    (= (opt.opt-function-frame (& out)) 18)))
+
+(test
+  lftr-descriptor-loads
+  (test.assert-true
+    (smoke-lftr-descriptor? "cast %3 : u64 to i64" "mov %6 : i64")
+    "copies and casts preserve the length and data pointer")
+  (test.assert-false
+    (smoke-lftr-descriptor? "load %3 : i64" "mov %6 : i64")
+    "loading through the length does not yield the length")
+  (test.assert-false
+    (smoke-lftr-descriptor? "cast %3 : u64 to i64" "load %6 : i64")
+    "an array element is not its data pointer")
+  (test.assert-false
+    (smoke-lftr-descriptor? "load %2 : u8" "mov %6 : i64")
+    "one byte of the length cannot prove the bound")
+  (test.assert-false
+    (smoke-lftr-descriptor? "cast %3 : u64 to i64" "load %5 : u8")
+    "one byte of the data pointer cannot prove the stride")
+  (test.assert-false
+    (smoke-lftr-descriptor? "mov %1 : i64" "mov %6 : i64")
+    "the length slot address is not its value"))
+
 (test lftr (smoke-require-42 (ot.compiler-optimize-lftr-self-test)))
 
 (test lftr-sum (smoke-require-42 (ot.compiler-optimize-lftr-sum-self-test)))

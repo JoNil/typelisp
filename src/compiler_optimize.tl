@@ -41668,21 +41668,35 @@
   [headers : (& headers OptLoadHeaderSet)]
   [var : i64]
   [word : i64]) : i64
-  (match (opt-loop-original-def entry (opt-loop-resolve entry var))
-    [(No) -1]
-    [(Some _ instr)
-      (match instr
-        ;; a load's address is the gep of the descriptor slot
-        [(Load _ (Var slot) _) (opt-lftr-descriptor-of entry headers slot word)]
-        [(Gep _ (Var owner) offset ty)
-          (if (and
-            (opt-load-header-var? headers owner)
+  (let
+    [value
+      (match (opt-loop-original-def entry (opt-loop-resolve entry var))
+        [(Some _ instr) instr]
+        [(No) (return -1)])]
+    [slot
+      (match value
+        [(Load _ (Var addr) ty)
+          (unless
             (if (= word 0)
-              (opt-i64-zero? (& offset))
-              (opt-bounds-ir-length-slot? (& offset) ty)))
-            (opt-loop-resolve entry owner)
-            -1)]
-        [_ -1])]))
+              (opt-licm-data-pointer-type? ty)
+              (ir.ir-type-ref-int64? ty))
+            (return -1))
+          addr]
+        [_ (return -1)])]
+    [address
+      (match (opt-loop-original-def entry (opt-loop-resolve entry slot))
+        [(Some _ instr) instr]
+        [(No) (return -1)])]
+    (match address
+      [(Gep _ (Var owner) offset ty)
+        (if (and
+          (opt-load-header-var? headers owner)
+          (if (= word 0)
+            (opt-i64-zero? (& offset))
+            (opt-bounds-ir-length-slot? (& offset) ty)))
+          (opt-loop-resolve entry owner)
+          -1)]
+      [_ -1])))
 
 ;; Is `bound` the length of the very array that `data` points into?
 (define (opt-lftr-walked-length?
@@ -41705,6 +41719,7 @@
     [owner : i64
       (opt-lftr-descriptor-of entry headers (opt-loop-call-value-var bound) 1)]
     [base : i64 data]
+    (when (< owner 0) (return false))
     (for [_ (iterator.range 0 16)]
       (match (opt-loop-original-def entry (opt-loop-resolve entry base))
         [(Some _ instr)
@@ -41712,7 +41727,7 @@
             [(Gep _ (Var next) _ _) (set! base next)]
             [_ (break)])]
         [(No) (break)]))
-    (and (>= owner 0) (= owner (opt-lftr-descriptor-of entry headers base 0)))))
+    (= owner (opt-lftr-descriptor-of entry headers base 0))))
 
 ;; Can the partner reach the end value only after D = bound - seed steps, for
 ;; every value the pair may hold on entry? With S = 2^k * odd an earlier match
