@@ -3319,9 +3319,7 @@
   [name : (& str)]
   [start : i64]
   [limit : i64]) : bool
-  (let
-    [found : i64 (lint-source-find-name-from source name start)]
-    (and (>= found 0) (< found limit))))
+  (>= (lint-source-find-name-from source name start limit) 0))
 
 (define (lint-import-span-has-explicit-alias?
   [source : (& source str)]
@@ -5755,17 +5753,26 @@
 (define (lint-source-find-name-from
   [source : (& source str)]
   [name : (& name str)]
-  [idx : i64]) : i64
+  [idx : i64]
+  [limit : i64]) : i64
   (let
     [source-len : i64 (string.string-length source)]
+    [empty : bool (= (string.string-length name) 0)]
+    [first : char
+      (if empty
+        ' '
+        (string.string-ref name 0))]
     [found : i64 (- 0 1)]
     [i : i64 idx]
-    (while (and (< found 0) (< i source-len))
+    (while (and (< found 0) (< i source-len) (< i limit))
       (let
         [skipped : i64 (lint-source-trivia-end source i source-len)]
         (cond
           [(> skipped i) (set! i skipped)]
-          [(lint-source-name-at? source i name) (set! found i)]
+          [(and
+              (or empty (= first (string.string-ref source i)))
+              (lint-source-name-at? source i name))
+            (set! found i)]
           [else (+= i 1)])))
     found))
 
@@ -5814,7 +5821,12 @@
   [cursor : i64]
   [fallback : ast.AstSourceSpan]) : LintSourceNameSpan
   (let
-    [found : i64 (lint-source-find-name-from source name cursor)]
+    [found : i64
+      (lint-source-find-name-from
+        source
+        name
+        cursor
+        (string.string-length source))]
     [width : i64 (string.string-length name)]
     (if (< found 0)
       (LintSourceNameSpan fallback cursor)
@@ -5828,9 +5840,9 @@
   [cursor : i64]
   [limit : i64]) : LintSourceNameSpan
   (let
-    [found : i64 (lint-source-find-name-from source name cursor)]
+    [found : i64 (lint-source-find-name-from source name cursor limit)]
     [width : i64 (string.string-length name)]
-    (if (or (< found 0) (>= found limit))
+    (if (< found 0)
       (LintSourceNameSpan (lint-no-span) cursor)
       (LintSourceNameSpan
         (lint-source-index-span found width (lint-no-span))
@@ -8028,7 +8040,9 @@
     [(Spanned inner inner-span)
       (lint-unused-variable-expr inner state inner-span)]
     [(Var name)
-      (lint-unused-unsafe-note-value-name! state (ci.intern-str name))
+      (when
+        (>= (lint-unused-unsafe-block-top-index) 0)
+        (lint-unused-unsafe-note-value-name! state (ci.intern-str name)))
       (lint-unused-variable-read-var-id state name)]
     [(Set target value)
       ;; Symbol targets store their name directly. A projection uses its base;
@@ -8038,7 +8052,9 @@
         (lint-unused-variable-read-dotted-base state (ci.intern-str target))
         span)]
     [(Call func args)
-      (lint-unused-unsafe-note-call-target! state (ast.ast-node-get func))
+      (when
+        (>= (lint-unused-unsafe-block-top-index) 0)
+        (lint-unused-unsafe-note-call-target! state (ast.ast-node-get func)))
       (lint-unused-variable-expr-list
         args
         (lint-unused-variable-expr func state span))]
