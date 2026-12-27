@@ -351,7 +351,14 @@
   [value : (& ir.CompilerIrValue)]) : bool
   (match value
     [(I64 _) true]
-    [(Var id) (or (< id 0) (< (block-def-index (& instrs.slots) 0 last id) 0))]
+    [(Var id)
+      (or
+        (< id 0)
+        (all? [at (iterator.range 0 last)]
+          (!=
+            (ir.compiler-ir-instr-dst
+              (ir.compiler-ir-instr-seq-borrow instrs at))
+            id)))]
     [_ false]))
 
 (define (loop-phi-entry [inputs : (& ir.CompilerIrPhiInputSeq)] [latch : i64]) : i64

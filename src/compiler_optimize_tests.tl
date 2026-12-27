@@ -47616,6 +47616,60 @@ exit:
     "ge %4, %1"
     "bound-not-invariant"))
 
+(define (opt-test-self-loop-select-bound
+  [update : String]
+  [compare : String]
+  [unroll? : bool]) : unit
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @select_bound(flag=%0:bool) -> i64 vars 7 {
+entry:
+  %1 = select %0, 100, 20 lanes 0 : i64
+  jump body
+body:
+  %2 = phi [0, entry], [%3, body] : i64
+  %3 = "
+          update
+          " : i64
+  %4 = lt %3, 25 : i64
+  %5 = select %4, 100, 20 lanes 0 : i64
+  %6 = "
+          compare
+          " : i64
+  branch %6, body, exit
+exit:
+  return %3
+}"))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& input))))
+      "valid loop before unrolling")
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      (match (opt.opt-verify-function (& out))
+        [(Err message) (test.assert-true false message)]
+        [(Ok) unit])
+      (test.assert-true
+        (=
+          (opt-unr-has-block?
+            (opt.opt-function-blocks out)
+            "body__unroll_guard")
+          unroll?)
+        "only a select defined outside the loop can feed the guard"))))
+
+(test
+  unroll-self-loop-select-bound
+  (opt-test-self-loop-select-bound "add %2, 1" "lt %3, %1" true)
+  (opt-test-self-loop-select-bound "sub %2, 1" "lt %1, %3" true)
+  (opt-test-self-loop-select-bound "add %2, 1" "lt %3, %5" false)
+  (opt-test-self-loop-select-bound "sub %2, 1" "lt %5, %3" false)
+  (opt-test-self-loop-select-bound "sub %2, 1" "le %5, %3" false))
+
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%3 = phi [%2, entry], [%9, body] : i64")
