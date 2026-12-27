@@ -133,7 +133,7 @@ count = 16 ^[[:space:]]+(andq|orq|xorq|addq) \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a
 not-match ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r
 narrow ranges:^_tl_alu_mem_operand_tie_fold_words:$~^[[:space:]]+ret$
 count <= 4 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
-count >= 2 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
+count >= 1 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
 
 # ...and load sinking gets the same fold for one nested expression.
 case alu-mem-operand-sink
@@ -143,4 +143,4 @@ count = 16 ^[[:space:]]+(andq|orq|xorq) \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9
 not-match ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r
 narrow ranges:^_tl_alu_mem_operand_tie_fold_nested:$~^[[:space:]]+ret$
 count <= 4 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
-count >= 2 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
+count >= 1 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$

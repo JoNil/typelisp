@@ -1,0 +1,10 @@
+# A parameter that stays in %r8 survives shifts, divides, narrow casts, probed
+# frames, calls and vector helper calls.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2
+do build-run
+
+case param-home-r8
+source tests/integration/param_home_r8.tl
+exit 42

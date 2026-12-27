@@ -8,4 +8,5 @@ c449_live_floats|all|0,1,2|tests/integration/c449_live_floats.tl|0|0 differ\n|-|
 c449_memory_compares|all|0,1,2|tests/integration/c449_memory_compares.tl|0|0 differ\n|-|-|-
 c449_entry_params|all|0,1,2|tests/integration/c449_entry_params.tl|42|-|-|-|-
 c449_memory_params|all|0,1,2|tests/integration/c449_memory_params.tl|42|-|-|-|-
+param_home_r8|all|0,1,2|tests/integration/param_home_r8.tl|42|-|-|-|-
 c449_edge_moves|all|0,1,2|tests/integration/c449_edge_moves.tl|0|0 differ\n|-|-|-

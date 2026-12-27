@@ -6772,10 +6772,7 @@
         int-idx
         position)]
     [reg : i64 (cabi.compiler-abi-gp-arg-register-id target-abi (Internal) idx)]
-    ;; %r8 is the backend's integer scratch register on both ABIs.
-    (if (or
-      (= reg cabi.compiler-reg-id-invalid)
-      (= reg cabi.compiler-reg-id-r8))
+    (if (= reg cabi.compiler-reg-id-invalid)
       No
       (Some reg))))
 
@@ -30733,11 +30730,11 @@
     [else cabi.compiler-reg-id-rbx]))
 
 ;; Caller-saved pair candidates derived from the target Internal ABI:
-;;  * Linux Internal: {r8, r9} (highest arg regs; rax/rdx/rcx have fixed roles,
-;;    r10/r11 are fixed scratch).
+;;  * Linux Internal: {r8, r9} (highest arg regs; rax/rdx/rcx have fixed roles).
 ;;  * Win64 Internal: {rsi, rdi} first (args 4-5, untouched by Win64 Platform
-;;    calls and free of fixed-scratch roles), then {r9, r8} for non-param locals
-;;    (params exclude r8 to match compiler-reg-param-int-reg's fixed-scratch rule).
+;;    calls), then {r9, r8} for non-param locals.
+;; A parameter pair gets no candidate here on Linux and none with r8 on Win64:
+;; offering them made the benchmarks longer.
 (define (compiler-reg-group-pair-caller-saved-count
   [target-abi : cabi.CompilerRegTargetAbi]
   [has-param? : bool]) : i64

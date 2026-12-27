@@ -10018,7 +10018,7 @@ entry:
         (and
           (asm-has? dies "    subq $3, %rcx\n" "    jmp *%rcx\n")
           (asm-lacks? dies "    movq %rcx, ")
-          (asm-has? live "    movq %rcx, %rsi\n    subq $3, %rsi\n")
+          (asm-has? live "    movq %rcx, %rax\n    subq $3, %rax\n")
           (asm-lacks? live "    subq $3, %rcx\n" "    jmp *%rcx\n")))]
     [(Err _) false]))
 
