@@ -2339,7 +2339,8 @@
   [emit-entry : bool]
   [crt-entry : bool]) : unit
   (when
-    (and emit-entry tp.windows (not crt-entry))
+    ;; Only a Linux link enters through a C runtime.
+    (and emit-entry tp.windows)
     (let
       [s-argc : i64 (mo.mir-fn-builder-intern-sym! b ".L_tl_argc")]
       [s-argv : i64 (mo.mir-fn-builder-intern-sym! b ".L_tl_argv")]
@@ -2587,26 +2588,19 @@
   [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& fn ir.CompilerIrFunction)]
-  [sym : (& str)]
-  [emit-entry : bool]
-  [crt-entry : bool]
   [vw : i64]
   [vec-bytes : (&mut i64)]) : i64
   ;; Cheapest rejects first: id compares, then the instruction shape scan,
   ;; then per-instruction types and calls, and symbol-text scans last.
   (match func
     [(Function name params ret-ty vars raw-blocks fn-abi cold?)
-      (let
-        [main? : bool (main-fn? name sym)]
-        (when
-          (or
-            (< vars 0)
-            (bc.compiler-backend-tls-current-arena-call-id? name)
-            (cbi.compiler-builtin-backend-tl-alloc-id? name)
-            (= name cbi.compiler-builtin-id-tl-alloc-global)
-            ;; Only a Linux link enters through a C runtime.
-            (and main? tp.windows emit-entry crt-entry))
-          (return fb-precheck-header-abi)))
+      (when
+        (or
+          (< vars 0)
+          (bc.compiler-backend-tls-current-arena-call-id? name)
+          (cbi.compiler-builtin-backend-tl-alloc-id? name)
+          (= name cbi.compiler-builtin-id-tl-alloc-global))
+        (return fb-precheck-header-abi))
       (let
         [rt : i64 (ty-of bases pi ret-ty true)]
         [ret-unit : bool (!= (bit-and rt 128) 0)]
@@ -24924,23 +24918,8 @@
                   scratch
                   (unsafe
                     (let
-                      [fsym : String
-                        (match wf
-                          [(Function n _ _ _ _ _ _)
-                            (bo.compiler-backend-function-symbol-index pi n)])]
                       [pre : i64
-                        (precheck?
-                          bases
-                          tp
-                          st
-                          plan
-                          pi
-                          wf
-                          (& fsym)
-                          emit-entry
-                          crt-entry
-                          vw
-                          (&mut fvw))]
+                        (precheck? bases tp st plan pi wf vw (&mut fvw))]
                       (if (= pre fb-ok)
                         (let
                           [p : O2Plan
@@ -24990,19 +24969,7 @@
           (unless
             planned?
             (let
-              [pre : i64
-                (precheck?
-                  bases
-                  tp
-                  st
-                  plan
-                  pi
-                  func
-                  (& sym)
-                  emit-entry
-                  crt-entry
-                  vw
-                  (&mut fvw))]
+              [pre : i64 (precheck? bases tp st plan pi func vw (&mut fvw))]
               (when
                 (!= pre fb-ok)
                 (record-fallback!

@@ -24572,103 +24572,26 @@
                           backend-state).linux-syscall)
                       (compiler_ir_types.compiler-ir-blocks-have-syscall?
                         (& body)))]
-                  [emitted
-                    (begin
-                      (when
-                        streaming?
-                        (compiler-backend-assembly-stream-begin-raw!
-                          backend-state
-                          stream))
-                      (cfg
-                        compile-profile
-                        (be_state.compiler-backend-profile-detail-start
-                          program-index.profile-state))
-                      (cond
-                        ;; MIR refuses a raw syscall for another target.
-                        [syscall?
-                          (be_state.ResultCompilerBackend.Err
-                            (compiler-backend-syscall-target-diagnostic))]
-                        ;; Only an emission without a sink, which no compiler
-                        ;; route is, still takes the text generator.
-                        [mir-leaf-active?
-                          (be_state.ResultCompilerBackend.Err
-                            (compiler-backend-mir-refusal-diagnostic
-                              type-segment-bases
-                              backend-state
-                              spans
-                              span-index
-                              func
-                              (& body)))]
-                        [else
-                          (compiler-backend-emit-function-escaping
-                            type-segment-bases
-                            target
-                            (match func
-                              [(Function _ _ _ _ _ abi _)
-                                (be_simd.compiler-backend-function-mode
-                                  mode
-                                  abi
-                                  (& body))])
-                            func
-                            body
-                            functions
-                            globals
-                            externs
-                            plan
-                            program-index
-                            spans
-                            span-index
-                            emit-entry
-                            crt-entry
-                            scratch)]))]
-                  (cfg
-                    compile-profile
-                    (be_state.compiler-backend-profile-detail-finish
-                      program-index.profile-state
-                      "function"
-                      (be_state.compiler-backend-profile-function-name
+                  ;; MIR refuses a raw syscall for another target.
+                  [refusal : (Box compiler_diagnostic.CompilerDiagnostic)
+                    (if syscall?
+                      (compiler-backend-syscall-target-diagnostic)
+                      (compiler-backend-mir-refusal-diagnostic
+                        type-segment-bases
                         backend-state
-                        func)))
-                  (match emitted
-                    [(Ok head)
-                      (if streaming?
-                        (begin
-                          (compiler-backend-assembly-stream-process-string!
-                            head
-                            backend-state
-                            stream)
-                          (compiler-backend-assembly-stream-rewind-raw! stream)
-                          (unsafe
-                            (arena.set! caller-arena))
-                          unit)
-                        (begin
-                          (when
-                            scc-needs-scan?
-                            (unsafe
-                              (in-arena
-                                (arena.from-raw-handle ipra-arena-handle)
-                                (x64_ipra.mir-ipra-scan-text!
-                                  (&mut scc-acc)
-                                  (& head)
-                                  (array-ref scc-plan.has-tail-indirect index)
-                                  backend-state
-                                  (& (array-ref sym-to-fn-cell 0))
-                                  (__tl_array-data scc-plan.scc-id)
-                                  si
-                                  (__tl_array-data emitted-known)
-                                  (__tl_array-data emitted-gp)
-                                  (__tl_array-data emitted-xmm)))))
-                          (set! buf (text_buf.append buf head))))]
-                    [(Err message)
-                      (when
-                        streaming?
-                        (be_state.compiler-backend-stream-set-ipra-fold-ctx!
-                          stream
-                          0)
-                        (unsafe
-                          (arena.set! caller-arena)))
-                      (arena.destroy-safe! wave-arena)
-                      (return (Err message))]))))
+                        spans
+                        span-index
+                        func
+                        (& body)))]
+                  (when
+                    streaming?
+                    (be_state.compiler-backend-stream-set-ipra-fold-ctx!
+                      stream
+                      0)
+                    (unsafe
+                      (arena.set! caller-arena)))
+                  (arena.destroy-safe! wave-arena)
+                  (return (Err refusal)))))
             (when
               (and (not streaming?) scc-needs-scan?)
               (compiler-backend-ipra-record-scc!
@@ -24754,15 +24677,9 @@
         target
         program-index
         functions)
-        (if (mir_leaf.mir-leaf-active? program-index.backend-state)
-          (begin
-            (mir_leaf.mir-emit-c-entry-shared! program-index.backend-state)
-            buf)
-          (text_buf.append
-            buf
-            (be_scalar.compiler-backend-emit-c-entry-shared
-              (be_state.compiler-backend-state-debug-info?
-                program-index.backend-state))))
+        (begin
+          (mir_leaf.mir-emit-c-entry-shared! program-index.backend-state)
+          buf)
         buf)]
     [scratch : arena.Arena (arena.make)]
     [ipra-arena : arena.Arena (arena.make)]
@@ -25722,33 +25639,6 @@ tl_shared_object_init:
         calls
         "    addq $8, %rsp\n    popq %rdi\n    popq %rsi\n    ret\n    .seh_endproc\n")]))
 
-;; Emit a full program for `target`. Windows x64 has ABI-correct user function
-;; entry/calls and target-specific runtime helpers.
-;; Backend entry points come in two flavors: the original
-;;
-;; program-only variants (kept for existing call sites and smoke tests) supply
-;;
-;; an empty provenance table, so backend diagnostics fall back to `path:1:1`;
-;;
-;; the `-with-spans` variants thread the lowering provenance side table so
-;;
-;; backend errors report the offending function's real source location.
-(define (compiler-backend-emit-program-for-target
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-program-target-with-mode
-    program
-    target
-    (Scalar)
-    (compiler_ir_types.compiler-source-spans-empty)
-    true))
-
-(define (compiler-backend-emit-program-linux
-  [program : compiler_ir_types.CompilerIrProgram]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-program-for-target
-    program
-    (be_state.CompilerBackendTarget.Linux)))
-
 (define (compiler-backend-uses-raw-thread-init?
   [name : i64]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -26531,14 +26421,7 @@ tl_shared_object_init:
                             collections
                             emit-entry
                             crt-entry)]
-                        (if (!=
-                          (be_state.compiler-backend-state-mir-data-sink-address
-                            backend-state)
-                          0)
-                          emitted
-                          (be_data.compiler-backend-shared-object-unstreamed
-                            backend-state
-                            emitted))))]
+                        emitted))]
                   [(Err message)
                     (begin
                       (cfg
@@ -27052,53 +26935,6 @@ tl_shared_object_init:
         crt-entry
         profile-state))))
 
-(define (compiler-backend-emit-program-target-with-mode
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]) : be_state.ResultCompilerBackend
-  (let
-    [buf
-      (try
-        (compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          (be_state.compiler-backend-state-new
-            (ci.intern-compat-state-capture-active))
-          (compiler_ast_types.ast-node-pool-reader-type-segment-bases)
-          program
-          target
-          mode
-          spans
-          emit-entry
-          false
-          (profile_state.compiler-profile-state-new)))]
-    (Ok (text_buf.render buf))))
-
-(define (compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackend
-  (let
-    [buf
-      (try
-        (compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
-          backend-state
-          pools
-          program
-          target
-          mode
-          spans
-          emit-entry
-          crt-entry
-          profile-state))]
-    (Ok (text_buf.render buf))))
-
 (define (compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -27585,40 +27421,6 @@ tl_shared_object_init:
       "<source>"
       src
       (& request))))
-
-(define (compiler-backend-emit-source [src : String]) : be_state.ResultCompilerBackend
-  (match (compiler_lower.lower-compiler-source src)
-    [(Ok program spans lower-state)
-      (let
-        [result : be_state.ResultCompilerBackend
-          (compiler-backend-emit-program-target-with-mode
-            program
-            (be_state.CompilerBackendTarget.Linux)
-            (Scalar)
-            spans
-            true)]
-        (compiler_lower.compiler-lower-arena-state-release!
-          (compiler_lower.compiler-lower-state-arenas lower-state))
-        result)]
-    [(Err diag) (Err diag)]))
-
-(define (compiler-backend-emit-source-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-lower-source-for-target src target)
-    [(Ok program spans lower-state)
-      (let
-        [result : be_state.ResultCompilerBackend
-          (compiler-backend-emit-program-target-with-mode
-            program
-            target
-            (Scalar)
-            spans
-            true)]
-        (compiler_lower.compiler-lower-arena-state-release!
-          (compiler_lower.compiler-lower-state-arenas lower-state))
-        result)]
-    [(Err diag) (Err diag)]))
 
 (define (compiler-backend-string-count
   [text : (& text str)]
