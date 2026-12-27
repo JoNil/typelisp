@@ -3166,8 +3166,7 @@
               (array-ref out (+ (+ note-start 16) i))
               (sha256.digest-byte (& digest) i)))
           (Ok)]
-        [(sha256.Sha256FinalizeErr _)
-          (Err "cannot hash SHA-256 ELF build ID")]))))
+        [(sha256.Sha256FinalizeErr _) (Err "cannot hash SHA-256 ELF build ID")]))))
 
 (define (needed-names [selection : (& r select.DsoSelection)]) : (__tl_dyn-array
     String)

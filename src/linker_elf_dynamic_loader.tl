@@ -410,10 +410,7 @@
                     runpath
                     (if (= (string.string-length (& runpath)) 0)
                       (string.copy (& path.relative))
-                      (cat.str-cat
-                        runpath
-                        ":"
-                        (string.copy (& path.relative))))))
+                      (cat.str-cat runpath ":" (string.copy (& path.relative))))))
                 (match (runpath-entry (& semantic.profile) path)
                   [(Ok entry)
                     (set!

@@ -128,11 +128,137 @@
 (define (native-link-shared-object? [value : (& str)]) : bool
   (string.contains (str_cat.str-cat value ".") ".so."))
 
+;; Advance the tracked raw-arg toggle state for one `RawArg` value. Returns
+;; true when the argument changes a stateful switch or opens/closes a group,
+;; so repeated switches (e.g. toggling `--as-needed` or `-Bstatic`) and
+;; multiple balanced groups are retained in order.
+(define (raw-arg-state-step!
+  [value : (& str)]
+  [as-needed : (&mut bool)]
+  [static-only : (&mut bool)]
+  [gc-sections : (&mut bool)]
+  [new-dtags : (&mut bool)]
+  [export-dynamic : (&mut bool)]
+  [build-id : (&mut i64)]) : bool
+  (when
+    (string.eq value "-rdynamic")
+    (if (not (deref export-dynamic))
+      (begin
+        (set! (deref export-dynamic) true)
+        (return true))
+      (return false)))
+  (unless (string.is-string-prefix-at value "-Wl," 0) (return false))
+  (let
+    [n : i64 (string.string-length value)]
+    [start : i64 4]
+    [changed : bool false]
+    [skip-next : bool false]
+    (while (<= start n)
+      (let
+        [end : i64 start]
+        (while (and
+          (< end n)
+          (not (string.char-eq (string.string-ref value end) ',')))
+          (+= end 1))
+        (let
+          [tok (string.slice-view value start (- end start))]
+          (if skip-next
+            (set! skip-next false)
+            (cond
+              [(or
+                  (string.eq tok "-L")
+                  (string.eq tok "--library-path")
+                  (string.eq tok "-l")
+                  (string.eq tok "--library")
+                  (string.eq tok "-rpath")
+                  (string.eq tok "--rpath")
+                  (string.eq tok "-R")
+                  (string.eq tok "-z"))
+                (set! skip-next true)]
+              [(string.eq tok "--as-needed")
+                (unless
+                  (deref as-needed)
+                  (set! (deref as-needed) true)
+                  (set! changed true))]
+              [(string.eq tok "--no-as-needed")
+                (when
+                  (deref as-needed)
+                  (set! (deref as-needed) false)
+                  (set! changed true))]
+              [(string.eq tok "-Bstatic")
+                (unless
+                  (deref static-only)
+                  (set! (deref static-only) true)
+                  (set! changed true))]
+              [(string.eq tok "-Bdynamic")
+                (when
+                  (deref static-only)
+                  (set! (deref static-only) false)
+                  (set! changed true))]
+              [(string.eq tok "--gc-sections")
+                (unless
+                  (deref gc-sections)
+                  (set! (deref gc-sections) true)
+                  (set! changed true))]
+              [(string.eq tok "--no-gc-sections")
+                (when
+                  (deref gc-sections)
+                  (set! (deref gc-sections) false)
+                  (set! changed true))]
+              [(string.eq tok "--enable-new-dtags")
+                (unless
+                  (deref new-dtags)
+                  (set! (deref new-dtags) true)
+                  (set! changed true))]
+              [(string.eq tok "--disable-new-dtags")
+                (when
+                  (deref new-dtags)
+                  (set! (deref new-dtags) false)
+                  (set! changed true))]
+              [(or (string.eq tok "--export-dynamic") (string.eq tok "-E"))
+                (unless
+                  (deref export-dynamic)
+                  (set! (deref export-dynamic) true)
+                  (set! changed true))]
+              [(string.eq tok "--no-export-dynamic")
+                (when
+                  (deref export-dynamic)
+                  (set! (deref export-dynamic) false)
+                  (set! changed true))]
+              [(or
+                  (string.eq tok "--build-id")
+                  (string.eq tok "--build-id=sha1"))
+                (when
+                  (!= (deref build-id) 1)
+                  (set! (deref build-id) 1)
+                  (set! changed true))]
+              [(string.eq tok "--build-id=sha256")
+                (when
+                  (!= (deref build-id) 2)
+                  (set! (deref build-id) 2)
+                  (set! changed true))]
+              [(string.eq tok "--build-id=none")
+                (when
+                  (!= (deref build-id) 0)
+                  (set! (deref build-id) 0)
+                  (set! changed true))]
+              [(or
+                  (string.eq tok "--start-group")
+                  (string.eq tok "--end-group")
+                  (string.eq tok "-(")
+                  (string.eq tok "-)"))
+                (set! changed true)]
+              [else unit])))
+        (set! start (+ end 1))))
+    changed))
+
 ;; The rows of `facts` in `order` that link. A repeated library, search path or
 ;; archive links once, at its first place, as does a raw argument repeated in
-;; its scope: another scope's copy may be half of a pair. `--as-needed` holds
-;; for the inputs after it, so a switch of it always stays, and a library or
-;; shared object so far linked only as needed links again where it is not.
+;; its scope: another scope's copy may be half of a pair. Stateful switches
+;; (`--as-needed`, `-Bstatic`, `--gc-sections`, `--enable-new-dtags`,
+;; `--export-dynamic`, `--build-id`) stay where they change state, group
+;; delimiters stay, and a library or shared object so far linked only as
+;; needed links again where it is not.
 (define (native-link-linked
   [facts : (& NativeLinkFacts)]
   [order : (& ints.Vec)]) : NativeLinkFacts
@@ -141,6 +267,11 @@
     [seen : value_set.Set (value_set.new)]
     [optional : value_set.Set (value_set.new)]
     [as-needed : bool false]
+    [static-only : bool false]
+    [gc-sections : bool false]
+    [new-dtags : bool true]
+    [export-dynamic : bool false]
+    [build-id : i64 0]
     (for [i (iterator.range 0 order.len)]
       (let
         [fact (native-link-facts-ref facts (array-ref order.slots i))]
@@ -163,18 +294,20 @@
         [switch? : bool
           (and
             raw?
-            (string.eq
+            (raw-arg-state-step!
               value
-              (if as-needed
-                "-Wl,--no-as-needed"
-                "-Wl,--as-needed")))]
+              (&mut as-needed)
+              (&mut static-only)
+              (&mut gc-sections)
+              (&mut new-dtags)
+              (&mut export-dynamic)
+              (&mut build-id)))]
         [again? : bool
           (or
             switch?
             (and
               (not as-needed)
               (value_set.contains-borrowed? (& optional) (& key))))]
-        (when switch? (set! as-needed (not as-needed)))
         (when again? (value_set.remove-borrowed! optional (& key)))
         (when
           (and
