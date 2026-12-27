@@ -2626,32 +2626,38 @@
     [(Some name-id) (Some (spec_ci.intern-str name-id))]
     [(None) (None)]))
 
+(define (gen-struct-repr-aligns-eq?
+  [a-align : i64]
+  [a-fields : (& ast.AstFieldAligns)]
+  [b-align : i64]
+  [b-fields : (& ast.AstFieldAligns)]) : bool
+  (let
+    [len : i64 (ast.ast-field-aligns-len a-fields)]
+    (unless
+      (and (= a-align b-align) (= len (ast.ast-field-aligns-len b-fields)))
+      (return false))
+    (for [index (iterator.range 0 len)]
+      (unless
+        (=
+          (ast.ast-field-aligns-ref a-fields index)
+          (ast.ast-field-aligns-ref b-fields index))
+        (return false))
+      unit)
+    true))
+
 (define (gen-struct-repr-eq?
   [a : (& ast.AstStructRepr)]
   [b : (& ast.AstStructRepr)]) : bool
   (match (ast.ast-struct-repr-value-ref a)
-    [(Default)
+    [(Default a-align a-fields)
       (match (ast.ast-struct-repr-value-ref b)
-        [(Default) true]
+        [(Default b-align b-fields)
+          (gen-struct-repr-aligns-eq? a-align a-fields b-align b-fields)]
         [_ false])]
     [(C a-align a-fields)
       (match (ast.ast-struct-repr-value-ref b)
         [(C b-align b-fields)
-          (let
-            [len : i64 (ast.ast-field-aligns-len a-fields)]
-            (unless
-              (and
-                (= a-align b-align)
-                (= len (ast.ast-field-aligns-len b-fields)))
-              (return false))
-            (for [index (iterator.range 0 len)]
-              (unless
-                (=
-                  (ast.ast-field-aligns-ref a-fields index)
-                  (ast.ast-field-aligns-ref b-fields index))
-                (return false))
-              unit)
-            true)]
+          (gen-struct-repr-aligns-eq? a-align a-fields b-align b-fields)]
         [_ false])]))
 
 (define (gen-variant-payload-cleanup-list-eq?

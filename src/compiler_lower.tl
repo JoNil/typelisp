@@ -3037,7 +3037,7 @@
 ;; once the arguments are evaluated (constructors take only `Given`).
 (defenum LowerSlotDest
   (Given ir.CompilerIrValue)
-  (NewBox i64 ast.AstType))
+  (NewBox i64 i64 ast.AstType))
 
 ;; A call or constructor lowered into a result slot. `Stored` carries the
 ;; pointer to the result (the slot itself, by the result-slot ABI); `No` hands
@@ -6807,6 +6807,10 @@
 (define (lower-tl-alloc-symbol) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-alloc)
+
+(define (lower-tl-alloc-aligned-symbol) : i64
+  (cbi.compiler-builtin-refresh!)
+  cbi.compiler-builtin-id-tl-alloc-aligned)
 
 (define (lower-tl-alloc-tail-symbol) : i64
   (cbi.compiler-builtin-refresh!)
@@ -18242,16 +18246,33 @@
       (set! cursor (+ offset (lower-type-size ctx resolved)))))
   cursor)
 
+(define (lower-type-list-align
+  [ctx : tc_core.TcContext]
+  [types : (& types ast.AstTypeList)]) : i64
+  (let
+    [align : i64 1]
+    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+      (let
+        [ty : ast.AstType
+          (tc_core.tc-context-type-get
+            ctx
+            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
+        [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
+        [elem-align : i64 (lower-type-align ctx resolved)]
+        (when (> elem-align align) (set! align elem-align))))
+    align))
+
 (define (lower-type-list-storage-size
   [ctx : tc_core.TcContext]
   [types : (& ast.AstTypeList)]) : i64
   (let
     [extent : i64 (lower-type-list-extent ctx types 0)]
+    [align : i64 (tc_core.tc-max-i64 8 (lower-type-list-align ctx types))]
     (lower-align-up
       (if (= extent 0)
         1
         extent)
-      8)))
+      align)))
 
 (define (lower-struct-fields-at-handle
   [ctx : tc_core.TcContext]
@@ -18327,6 +18348,53 @@
         (Var var-id)
         (deref ty))]))
 
+(define (lower-reserve-heap-storage-aligned
+  [state : LowerState]
+  [size : i64]
+  [align : i64]
+  [ty : (& ty ast.AstType)]
+  [allocator : i64]) : LowerExpr
+  (if (> align 8)
+    (match (lower-state-alloc-var state)
+      [(Alloc allocated var-id)
+        (Expr
+          (lower-state-emit
+            allocated
+            (ir.ir-call
+              var-id
+              (lower-tl-alloc-aligned-symbol)
+              (ir.compiler-ir-call-args-from-seq
+                (& (ir.compiler-ir-value-seq2 (I64 size) (I64 align))))
+              (deref ty)))
+          (Var var-id)
+          (deref ty))])
+    (lower-reserve-heap-storage state size ty allocator)))
+
+(define (lower-emit-heap-alloc-bytes
+  [state : LowerState]
+  [byte-count : ir.CompilerIrValue]
+  [align : i64]
+  [result-ty : ast.AstType]) : LowerExpr
+  (match (lower-state-alloc-var state)
+    [(Alloc allocated var-id)
+      (Expr
+        (lower-state-emit
+          allocated
+          (if (> align 8)
+            (ir.ir-call
+              var-id
+              (lower-tl-alloc-aligned-symbol)
+              (ir.compiler-ir-call-args-from-seq
+                (& (ir.compiler-ir-value-seq2 byte-count (I64 align))))
+              result-ty)
+            (ir.ir-call
+              var-id
+              (lower-tl-alloc-symbol)
+              (One byte-count)
+              result-ty)))
+        (Var var-id)
+        result-ty)]))
+
 ;; A stack object alone must fit a 16-byte-aligned signed i64 frame.
 ;; Keep the object's own extent word-aligned, including the addressable
 ;; placeholder for a zero-sized value. A negative count signals overflow.
@@ -18376,6 +18444,56 @@
         (lower-err
           "lower: inline storage exceeds the aligned native stack frame size range"))
       (Ok (lower-reserve-inline-words state slots ty)))))
+
+;; Reserve `size` bytes of inline stack storage aligned to `align` (power of
+;; two, 1..4096). For `align <= 8`, the 8-byte-aligned stack frame already
+;; guarantees alignment. For `align > 8`, over-allocate `size + (align - 8)`
+;; bytes and mask `(raw + (align - 1)) & (-align)` so static SEH unwind stays
+;; untouched on both Linux and Windows.
+(define (lower-reserve-inline-storage-aligned
+  [state : LowerState]
+  [size : i64]
+  [align : i64]
+  [ty : (& ty ast.AstType)]) : ResultLowerExpr
+  (if (<= align 8)
+    (lower-reserve-inline-storage state size ty)
+    (let
+      [padded-size : i64 (tc_core.tc-inline-layout-add size (- align 8))]
+      [slots : i64
+        (if (< padded-size 0)
+          -1
+          (lower-inline-storage-slot-count padded-size))]
+      (if (< slots 0)
+        (Err
+          (lower-err
+            "lower: inline storage exceeds the aligned native stack frame size range"))
+        (match (lower-reserve-inline-words state slots ty)
+          [(Expr raw-state raw-ptr _)
+            (match (lower-emit-binop-borrowed
+              raw-state
+              Add
+              (& raw-ptr)
+              (& (I64 (- align 1)))
+              (& (U64)))
+              [(Expr add-state padded-ptr _)
+                (match (lower-emit-binop-borrowed
+                  add-state
+                  BitAnd
+                  (& padded-ptr)
+                  (& (I64 (- 0 align)))
+                  (& (U64)))
+                  [(Expr mask-state aligned-ptr _)
+                    (Ok
+                      (Expr
+                        (match (& aligned-ptr)
+                          [(Var aligned-var)
+                            (lower-state-storage-root-note!
+                              mask-state
+                              aligned-var
+                              lower-storage-kind-fresh)]
+                          [_ mask-state])
+                        aligned-ptr
+                        (deref ty)))])])])))))
 
 (define (lower-gep-byte
   [state : LowerState]
@@ -19576,7 +19694,12 @@
   [ty : (& ast.AstType)]) : ResultLowerExpr
   (match (lower-inline-aggregate-copy-size ctx ty)
     [(Ok size)
-      (match (try (lower-reserve-inline-storage state size ty))
+      (match (try
+        (lower-reserve-inline-storage-aligned
+          state
+          size
+          (lower-type-align ctx ty)
+          ty))
         [(Expr copy-state copy-value _)
           (Ok
             (Expr
@@ -21001,7 +21124,9 @@
         [(Str) (ast.AstType.String)]
         [_ resolved-raw])]
     [size : i64 (lower-type-size ctx resolved)]
-    (match (try (lower-reserve-inline-storage state size (& resolved)))
+    [align : i64 (lower-type-align ctx (& resolved))]
+    (match (try
+      (lower-reserve-inline-storage-aligned state size align (& resolved)))
       [(Expr base-state base _)
         (Ok
           (lower-borrow-store-copy
@@ -22496,7 +22621,9 @@
   [resolved : ast.AstType]) : ResultLowerExpr
   (let
     [size : i64 (lower-type-size ctx (& resolved))]
-    (match (try (lower-reserve-inline-storage state size (& resolved)))
+    [align : i64 (lower-type-align ctx (& resolved))]
+    (match (try
+      (lower-reserve-inline-storage-aligned state size align (& resolved)))
       [(LowerExpr.Expr slot-state slot _)
         (match (lower-gep-byte slot-state base offset)
           [(LowerExpr.Expr src-state src _)
@@ -23563,12 +23690,14 @@
         (not (lower-type-register-resident? ctx ty)))
         (let
           [size : i64 (lower-type-size ctx ty)]
+          [align : i64 (lower-type-align ctx ty)]
           (match (try
-            (lower-reserve-inline-storage
+            (lower-reserve-inline-storage-aligned
               load-state
               (if (= size 0)
                 1
                 size)
+              align
               ty))
             [(LowerExpr.Expr copy-state copy-value _)
               (ResultLowerExpr.Ok
@@ -24434,6 +24563,7 @@
         [(Expr ptr-state old-buf _)
           (let
             [elem-size : i64 (lower-type-size ctx elem-ty)]
+            [elem-align : i64 (lower-type-align ctx (& elem-ty))]
             (match (if (= elem-size 0)
               (Expr ptr-state (I64 1) (I64))
               (lower-emit-binop-borrowed
@@ -24443,23 +24573,25 @@
                 (& (I64 elem-size))
                 (& (I64))))
               [(Expr byte-state byte-count _)
-                (match (lower-state-alloc-var byte-state)
-                  [(Alloc buf-alloc buf-var)
+                (match (lower-emit-heap-alloc-bytes
+                  byte-state
+                  byte-count
+                  elem-align
+                  (U64))
+                  [(Expr alloc-state (Var buf-var) _)
                     (lower-capture-snapshot-dynarray-finish
                       ctx
-                      (lower-state-emit
-                        buf-alloc
-                        (ir.ir-call
-                          buf-var
-                          (lower-tl-alloc-symbol)
-                          (One byte-count)
-                          (U64)))
+                      alloc-state
                       old-buf
                       len
                       elem-ty
                       elem-size
                       buf-var
-                      result-ty)])]))])]))
+                      result-ty)]
+                  [_
+                    (Err
+                      (lower-err
+                        "lower: capture snapshot array alloc did not produce var"))])]))])]))
 
 ;; Deep copy of a tuple or fixed array into fresh heap storage for the snapshot
 ;; a capturing lambda takes of a captured value.
@@ -24537,10 +24669,11 @@
   [value : ir.CompilerIrValue]
   [elem-tys : ast.AstTypeList]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-reserve-heap-storage
+  (match (lower-reserve-heap-storage-aligned
     state
-    (lower-type-list-storage-size scope.ctx elem-tys)
-    result-ty
+    (lower-type-list-storage-size scope.ctx (& elem-tys))
+    (lower-type-list-align scope.ctx (& elem-tys))
+    (& result-ty)
     (lower-tl-alloc-symbol))
     [(Expr dst-state dst _)
       (let
@@ -24611,10 +24744,12 @@
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
     [elem-size : i64 (lower-type-size scope.ctx elem-ty)]
-    (match (lower-reserve-heap-storage
+    [elem-align : i64 (lower-type-align scope.ctx (& elem-ty))]
+    (match (lower-reserve-heap-storage-aligned
       state
       (lower-fixed-array-storage-size scope.ctx elem-ty count)
-      result-ty
+      elem-align
+      (& result-ty)
       (lower-tl-alloc-symbol))
       [(Expr dst-state dst _)
         (let
@@ -24743,7 +24878,7 @@
                   (tc_core.tc-inline-aggregate-layout-handle-ref
                     (& layout-handle))]
                 (match layout
-                  [(Struct size _ _)
+                  [(Struct size align _)
                     (let
                       [owner-scope : LowerExprScope
                         (LowerExprScope owner-ctx scope.env scope.type-env)]
@@ -24753,10 +24888,11 @@
                             1
                             size)
                           8)]
-                      (match (lower-reserve-heap-storage
+                      (match (lower-reserve-heap-storage-aligned
                         state
                         storage-size
-                        result-ty
+                        align
+                        (& result-ty)
                         (lower-tl-alloc-symbol))
                         [(Expr dst-state dst _)
                           (let
@@ -24924,7 +25060,7 @@
           [(Ok layout-handle)
             (match (tc_core.tc-inline-aggregate-layout-handle-ref
               (& layout-handle))
-              [(Enum size _ layout-variants)
+              [(Enum size align layout-variants)
                 (let
                   [owner-scope : LowerExprScope
                     (LowerExprScope owner-ctx scope.env scope.type-env)]
@@ -24934,10 +25070,11 @@
                         1
                         size)
                       8)]
-                  (match (lower-reserve-heap-storage
+                  (match (lower-reserve-heap-storage-aligned
                     state
                     storage-size
-                    result-ty
+                    align
+                    (& result-ty)
                     (lower-tl-alloc-symbol))
                     [(Expr dst-state dst _)
                       (match (lower-load-at-offset dst-state value 0 (& (I64)))
@@ -30384,7 +30521,12 @@
                       (lower-register-word-type ctx struct-ty 0))
                       [(Expr word-state word-value _)
                         (Ok (Expr word-state word-value struct-ty))])]))
-              (match (try (lower-reserve-inline-storage state size struct-ty))
+              (match (try
+                (lower-reserve-inline-storage-aligned
+                  state
+                  size
+                  (tc_core.tc-inline-aggregate-layout-align layout)
+                  (& struct-ty)))
                 [(Expr base-state base _)
                   (let
                     [done-state
@@ -30516,7 +30658,7 @@
         [layout
           (tc_core.tc-inline-aggregate-layout-handle-ref (& layout-handle))]
         (match layout
-          [(Enum size _ _)
+          [(Enum size align _)
             (if (tc_core.tc-inline-aggregate-layout-register-resident? layout)
               (if (= size 16)
                 (lower-construct-enum-register-group
@@ -30531,7 +30673,12 @@
                     state
                     (I64 (csym.compiler-registry-handle-child-index handle))
                     enum-ty)))
-              (match (try (lower-reserve-inline-storage state size enum-ty))
+              (match (try
+                (lower-reserve-inline-storage-aligned
+                  state
+                  size
+                  align
+                  (& enum-ty)))
                 [(Expr base-state base _)
                   (let
                     [done-state
@@ -30928,7 +31075,8 @@
   [ty : (& ty ast.AstType)]) : ResultLowerExpr
   (let
     [size : i64 (lower-type-size ctx ty)]
-    (match (try (lower-reserve-inline-storage state size ty))
+    [align : i64 (lower-type-align ctx ty)]
+    (match (try (lower-reserve-inline-storage-aligned state size align ty))
       [(Expr reserved base array-ty)
         (let
           [slots : i64 (lower-inline-storage-slot-count size)]
@@ -35207,6 +35355,7 @@
               inner-ty
               (LowerSlotDest.NewBox
                 (lower-type-size scope.ctx inner-ty)
+                (lower-type-align scope.ctx inner-ty)
                 (deref result-ty))
               inner-id)]
           [_ (LowerSlotStore.No state)]))
@@ -35263,10 +35412,11 @@
   [inner-value : ir.CompilerIrValue]
   [inner-ty : ast.AstType]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-reserve-heap-storage
+  (match (lower-reserve-heap-storage-aligned
     state
     (lower-type-size ctx inner-ty)
-    result-ty
+    (lower-type-align ctx (& inner-ty))
+    (& result-ty)
     (lower-tl-alloc-symbol))
     [(LowerExpr.Expr base-state base _)
       ;; A register-resident inner value is a word; store it
@@ -35474,12 +35624,15 @@
       ;; A tuple literal is an ordinary inline value, like a fixed-array
       ;; literal: constructing or returning one never allocates (#7070).
       (match (try
-        (lower-reserve-inline-storage
+        (lower-reserve-inline-storage-aligned
           state
           (lower-type-list-storage-size
             scope.ctx
             (& (tc_core.tc-context-type-list scope.ctx elem-tys)))
-          result-ty))
+          (lower-type-list-align
+            scope.ctx
+            (& (tc_core.tc-context-type-list scope.ctx elem-tys)))
+          (& result-ty)))
         [(Expr base-state base _)
           (let
             [final-state
@@ -35618,7 +35771,13 @@
             [ty (tc_core.tc-context-type-get scope.ctx elem-ty)]
             (lower-type-size scope.ctx ty))]
         [storage-size : i64 (lower-type-size scope.ctx result-ty)]
-        (match (try (lower-reserve-inline-storage state storage-size result-ty))
+        [storage-align : i64 (lower-type-align scope.ctx (& resolved-elem))]
+        (match (try
+          (lower-reserve-inline-storage-aligned
+            state
+            storage-size
+            storage-align
+            (& result-ty)))
           [(Expr base-state base _)
             (let
               [final-state
@@ -35657,6 +35816,7 @@
             scope.ctx
             (tc_core.tc-context-type-get scope.ctx elem-ty))]
         [elem-size : i64 (lower-type-size scope.ctx resolved-elem)]
+        [elem-align : i64 (lower-type-align scope.ctx (& resolved-elem))]
         [count : i64 (tc_core.tc-expr-list-len values)]
         [byte-count : ir.CompilerIrValue (I64 (* count elem-size))]
         [arr-ty : ast.AstType (ast.ast-ty-dyn-array (& resolved-elem))]
@@ -35667,17 +35827,9 @@
             (I64 0)
             (I64 0)
             elem-size)
-          (match (lower-state-alloc-var state)
-            [(Alloc buf-alloc buf-var)
+          (match (lower-emit-heap-alloc-bytes state byte-count elem-align (U64))
+            [(Expr alloc-state buf-val _)
               (let
-                [alloc-state : LowerState
-                  (lower-state-emit
-                    buf-alloc
-                    (ir.ir-call
-                      buf-var
-                      (lower-tl-alloc-symbol)
-                      (One byte-count)
-                      (U64)))]
                 [final-state : LowerState
                   (try
                     (lower-array-literal-store-elems
@@ -35688,13 +35840,13 @@
                         elem-size
                         true)
                       alloc-state
-                      (& (Var buf-var))
+                      (& buf-val)
                       values
                       resolved-elem))]
                 (lower-make-array-store-fat-value
                   final-state
                   arr-ty
-                  (Var buf-var)
+                  buf-val
                   (I64 count)
                   elem-size))])))]
     [_
@@ -37114,42 +37266,46 @@
   [allow-sret? : bool]
   [allow-byref? : bool]) : LowerCAbiAggregate
   (match layout
-    [(Struct size _ fields)
-      (if (lower-mode-windows-c-abi? mode)
-        (lower-c-abi-win64-aggregate-class
-          mode
-          resolved
-          size
-          (lower-c-abi-register-aggregate-fields-ok? ctx mode fields)
-          allow-sret?
-          allow-byref?)
-        (lower-c-abi-sysv-register-aggregate
-          ctx
-          mode
-          resolved
-          size
-          fields
-          allow-sret?))]
-    [(Enum size _ variants)
-      (if (lower-mode-windows-c-abi? mode)
-        ;; Model the default enum layout as a synthetic C aggregate:
-        ;; int64 tag at offset 0 plus the max-sized payload union at offset 8.
-        (lower-c-abi-win64-aggregate-class
-          mode
-          resolved
-          size
-          (tc_core.tc-inline-enum-layout-tag-only? size variants)
-          allow-sret?
-          allow-byref?)
-        (if (lower-mode-linux-c-abi? mode)
-          (lower-c-abi-sysv-register-enum-aggregate
+    [(Struct size align fields)
+      (if (> align 8)
+        (Unsupported (lower-c-abi-unsupported-message mode resolved))
+        (if (lower-mode-windows-c-abi? mode)
+          (lower-c-abi-win64-aggregate-class
+            mode
+            resolved
+            size
+            (lower-c-abi-register-aggregate-fields-ok? ctx mode fields)
+            allow-sret?
+            allow-byref?)
+          (lower-c-abi-sysv-register-aggregate
             ctx
             mode
             resolved
             size
-            variants
-            allow-sret?)
-          (Unsupported (lower-c-abi-unsupported-message mode resolved))))]))
+            fields
+            allow-sret?)))]
+    [(Enum size align variants)
+      (if (> align 8)
+        (Unsupported (lower-c-abi-unsupported-message mode resolved))
+        (if (lower-mode-windows-c-abi? mode)
+          ;; Model the default enum layout as a synthetic C aggregate:
+          ;; int64 tag at offset 0 plus the max-sized payload union at offset 8.
+          (lower-c-abi-win64-aggregate-class
+            mode
+            resolved
+            size
+            (tc_core.tc-inline-enum-layout-tag-only? size variants)
+            allow-sret?
+            allow-byref?)
+          (if (lower-mode-linux-c-abi? mode)
+            (lower-c-abi-sysv-register-enum-aggregate
+              ctx
+              mode
+              resolved
+              size
+              variants
+              allow-sret?)
+            (Unsupported (lower-c-abi-unsupported-message mode resolved)))))]))
 
 (define (lower-c-abi-aggregate-class-for-nominal
   [ctx : tc_core.TcContext]
@@ -37334,6 +37490,7 @@
                 (Ok (Expr state (Var var-id) (deref source-ty)))]
               [(or (Integer _ _) (Register _ _))
                 (lower-abi-materialize-registers
+                  ctx
                   state
                   (Var var-id)
                   (deref source-ty)
@@ -37601,7 +37758,12 @@
                       (U64)))
                   (Var 0)
                   result-ty))])
-          (match (try (lower-reserve-inline-storage state size (& result-ty)))
+          (match (try
+            (lower-reserve-inline-storage-aligned
+              state
+              size
+              (lower-type-align ctx (& result-ty))
+              (& result-ty)))
             [(Expr slot-state slot-ptr _)
               (let
                 [sret-pointer : ir.CompilerIrValue slot-ptr]
@@ -38391,13 +38553,23 @@
       [(or (Tuple _) (Array _ _))
         (match (lower-inline-aggregate-type-layout-borrowed ctx (& resolved))
           [(Ok info)
-            (lower-internal-aggregate-class-from-size
-              ctx
-              mode
-              resolved
-              (tc_core.tc-layout-info-size info)
-              allow-return?
-              allow-byref?)]
+            (let
+              [size : i64 (tc_core.tc-layout-info-size info)]
+              [align : i64 (tc_core.tc-layout-info-align info)]
+              (if (> align 8)
+                (cond
+                  [allow-return? (Sret size)]
+                  [allow-byref? (ByRef size)]
+                  [else
+                    (Unsupported
+                      (lower-internal-abi-unsupported-message mode resolved))])
+                (lower-internal-aggregate-class-from-size
+                  ctx
+                  mode
+                  resolved
+                  size
+                  allow-return?
+                  allow-byref?)))]
           [(Err _)
             (Unsupported (lower-internal-abi-unsupported-message mode resolved))])]
       [_ (No)])))
@@ -39074,11 +39246,11 @@
             call-value
             scalar-ty
             result-ty))
-        (lower-abi-materialize-registers state call-value result-ty (& abi)))]
+        (lower-abi-materialize-registers ctx state call-value result-ty (& abi)))]
     [(Register _ _)
       (if (lower-type-register-resident? ctx result-ty)
         (Ok (Expr state call-value result-ty))
-        (lower-abi-materialize-registers state call-value result-ty (& abi)))]
+        (lower-abi-materialize-registers ctx state call-value result-ty (& abi)))]
     [(or (ByRef _) (Memory _))
       (Err
         (lower-err-at-id
@@ -39314,7 +39486,12 @@
       ;; assignment, so a later execution of this call never overwrites a
       ;; result that is still live. The result materialization reads the value
       ;; back through `base` using `result-ty` explicitly.
-      (match (try (lower-reserve-inline-storage state size result-ty))
+      (match (try
+        (lower-reserve-inline-storage-aligned
+          state
+          size
+          (lower-type-align ctx (& result-ty))
+          (& result-ty)))
         [(Expr base-state base _)
           (match (lower-state-alloc-var base-state)
             [(Alloc allocated var-id)
@@ -39353,7 +39530,12 @@
   [result-ty : ast.AstType]
   [size : i64]
   [origin : i64]) : ResultLowerExpr
-  (match (try (lower-reserve-inline-storage state size result-ty))
+  (match (try
+    (lower-reserve-inline-storage-aligned
+      state
+      size
+      (lower-type-align ctx (& result-ty))
+      (& result-ty)))
     [(Expr slot-state slot-ptr _)
       (match (if (lower-internal-structural-type? ctx (& result-ty))
         (lower-cast-value slot-state (& slot-ptr) (& result-ty) (U64))
@@ -39459,7 +39641,12 @@
               (lower-state-emit allocated (Mov var-id value physical-ty))
               (ir.compiler-ir-value-seq1 (Var var-id)))]))]
     [(ByRef size)
-      (match (try (lower-reserve-inline-storage state size source-ty))
+      (match (try
+        (lower-reserve-inline-storage-aligned
+          state
+          size
+          (lower-type-align ctx source-ty)
+          source-ty))
         [(Expr copy-state copy-ptr _)
           (let
             [copied : LowerState
@@ -39531,63 +39718,72 @@
 ;; C and internal register arguments and returns share the same conversion
 ;; back to a memory-backed value. Only write the bytes owned by each slot.
 (define (lower-abi-materialize-registers
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [ty : ast.AstType]
   [classification : (& LowerCAbiAggregate)]) : ResultLowerExpr
-  (match classification
-    [(Integer scalar-ty size)
-      (match (try (lower-reserve-inline-storage state size ty))
-        [(Expr allocated base _)
-          (Ok
-            (Expr
-              (lower-abi-store-slot allocated base 0 size value scalar-ty)
-              base
-              ty))])]
-    [(Register slots size)
-      (match (try (lower-reserve-inline-storage state size ty))
-        [(Expr allocated base _)
-          (match (lower-c-abi-slot-list-ref slots 0)
-            [(Slot first-ty first-offset)
-              (if (= (lower-c-abi-slot-list-count slots) 1)
-                (Ok
-                  (Expr
-                    (lower-abi-store-slot
-                      allocated
+  (let
+    [align : i64 (lower-type-align ctx (& ty))]
+    (match classification
+      [(Integer scalar-ty size)
+        (match (try
+          (lower-reserve-inline-storage-aligned state size align (& ty)))
+          [(Expr allocated base _)
+            (Ok
+              (Expr
+                (lower-abi-store-slot allocated base 0 size value scalar-ty)
+                base
+                ty))])]
+      [(Register slots size)
+        (match (try
+          (lower-reserve-inline-storage-aligned state size align (& ty)))
+          [(Expr allocated base _)
+            (match (lower-c-abi-slot-list-ref slots 0)
+              [(Slot first-ty first-offset)
+                (if (= (lower-c-abi-slot-list-count slots) 1)
+                  (Ok
+                    (Expr
+                      (lower-abi-store-slot
+                        allocated
+                        base
+                        first-offset
+                        size
+                        value
+                        first-ty)
                       base
-                      first-offset
-                      size
-                      value
-                      first-ty)
-                    base
-                    ty))
-                (match (lower-c-abi-slot-list-ref slots 1)
-                  [(Slot second-ty second-offset)
-                    (match (lower-emit-word allocated (& value) 0 (& first-ty))
-                      [(Expr s0 v0 _)
-                        (match (lower-emit-word s0 value 1 (& second-ty))
-                          [(Expr s1 v1 _)
-                            (let
-                              [stored
-                                (lower-abi-store-slot
-                                  s1
-                                  base
-                                  first-offset
-                                  size
-                                  v0
-                                  first-ty)]
-                              (Ok
-                                (Expr
+                      ty))
+                  (match (lower-c-abi-slot-list-ref slots 1)
+                    [(Slot second-ty second-offset)
+                      (match (lower-emit-word
+                        allocated
+                        (& value)
+                        0
+                        (& first-ty))
+                        [(Expr s0 v0 _)
+                          (match (lower-emit-word s0 value 1 (& second-ty))
+                            [(Expr s1 v1 _)
+                              (let
+                                [stored
                                   (lower-abi-store-slot
-                                    stored
+                                    s1
                                     base
-                                    second-offset
+                                    first-offset
                                     size
-                                    v1
-                                    second-ty)
-                                  base
-                                  ty)))])])]))])])]
-    [_ (Err (lower-err "lower: expected a register aggregate"))]))
+                                    v0
+                                    first-ty)]
+                                (Ok
+                                  (Expr
+                                    (lower-abi-store-slot
+                                      stored
+                                      base
+                                      second-offset
+                                      size
+                                      v1
+                                      second-ty)
+                                    base
+                                    ty)))])])]))])])]
+      [_ (Err (lower-err "lower: expected a register aggregate"))])))
 
 (define (lower-internal-call-values
   [ctx : tc_core.TcContext]
@@ -39645,6 +39841,7 @@
                         physical-ret)
                       origin)]
                   (lower-abi-materialize-registers
+                    ctx
                     call-state
                     (Var call-var)
                     result-ty
@@ -43414,6 +43611,7 @@
   [state : LowerState]
   [len-i64 : ir.CompilerIrValue]
   [elem-size : i64]
+  [elem-align : i64]
   [uninit? : bool]) : ResultLowerExpr
   (match (lower-emit-binop-borrowed
     state
@@ -43422,27 +43620,21 @@
     (& (I64 elem-size))
     (& (I64)))
     [(Expr byte-state byte-count _)
-      (match (lower-state-alloc-var byte-state)
-        [(Alloc buf-alloc buf-var)
-          (let
-            [alloc-state : LowerState
-              (lower-state-emit
-                buf-alloc
-                (ir.ir-call
-                  buf-var
-                  (lower-tl-alloc-symbol)
-                  (One byte-count)
-                  (U64)))]
-            (if uninit?
-              (Ok (Expr alloc-state (Var buf-var) (U64)))
-              (match (try
-                (lower-runtime-call-values
-                  alloc-state
-                  (lower-tl-array-zero-symbol)
-                  (ir.compiler-ir-value-seq2 (Var buf-var) byte-count)
-                  (& (Unit))))
-                [(Expr done-state _ _)
-                  (Ok (Expr done-state (Var buf-var) (U64)))])))])]))
+      (match (lower-emit-heap-alloc-bytes
+        byte-state
+        byte-count
+        elem-align
+        (U64))
+        [(Expr alloc-state buf-val _)
+          (if uninit?
+            (Ok (Expr alloc-state buf-val (U64)))
+            (match (try
+              (lower-runtime-call-values
+                alloc-state
+                (lower-tl-array-zero-symbol)
+                (ir.compiler-ir-value-seq2 buf-val byte-count)
+                (& (Unit))))
+              [(Expr done-state _ _) (Ok (Expr done-state buf-val (U64)))]))])]))
 
 (define (lower-fresh-label-id [state : LowerState] [prefix : String]) : i64
   (match (lower-state-fresh-label state prefix)
@@ -43452,7 +43644,8 @@
   [state : LowerState]
   [arr-ty : ast.AstType]
   [len-i64 : ir.CompilerIrValue]
-  [elem-size : i64]) : ResultLowerExpr
+  [elem-size : i64]
+  [elem-align : i64]) : ResultLowerExpr
   (match (try (lower-reserve-inline-storage state 16 arr-ty))
     [(Expr s0 arr-value _)
       (let
@@ -43485,6 +43678,7 @@
             (lower-state-finish-block empty-end alloc-label)
             len-i64
             elem-size
+            elem-align
             true))
           [(Expr alloc-state buf-val _)
             (Ok
@@ -43507,13 +43701,16 @@
   [arr-ty : ast.AstType]
   [len-i64 : ir.CompilerIrValue]
   [elem-size : i64]
+  [elem-align : i64]
   [uninit? : bool]) : ResultLowerExpr
   (cond
     [(= elem-size 0)
       (lower-make-array-store-fat-value state arr-ty (I64 0) len-i64 elem-size)]
-    [uninit? (lower-make-array-alloc-uninit state arr-ty len-i64 elem-size)]
+    [uninit?
+      (lower-make-array-alloc-uninit state arr-ty len-i64 elem-size elem-align)]
     [else
-      (match (try (lower-make-array-alloc-bytes state len-i64 elem-size false))
+      (match (try
+        (lower-make-array-alloc-bytes state len-i64 elem-size elem-align false))
         [(Expr zero-state buf-val _)
           (lower-make-array-store-fat-value
             zero-state
@@ -43536,6 +43733,7 @@
       [(Expr len-state len-i64 _)
         (let
           [elem-size : i64 (lower-type-size ctx resolved-elem)]
+          [elem-align : i64 (lower-type-align ctx (& resolved-elem))]
           [arr-ty : ast.AstType (ast.ast-ty-dyn-array (& resolved-elem))]
           (if (or
             (match (ast.ast-expr-unspan-owned len-expr)
@@ -43594,6 +43792,7 @@
                 arr-ty
                 len-i64
                 elem-size
+                elem-align
                 uninit?))))])))
 
 (define (lower-make-array
@@ -43867,10 +44066,10 @@
                                 "lower: __tl_array-take! index must be integer"))
                               [(Expr index-state index-value index-ty)
                                 (let
+                                  [elem-align : i64
+                                    (lower-type-align scope.ctx (& elem-ir-ty))]
                                   [elem-offset : i64
-                                    (lower-align-up
-                                      1
-                                      (lower-type-align scope.ctx elem-ir-ty))]
+                                    (lower-align-up 1 elem-align)]
                                   [result-storage-size : i64
                                     (lower-type-list-storage-size
                                       scope.ctx
@@ -43881,10 +44080,11 @@
                                             (ast.ast-type-cons
                                               (& elem-ir-ty)
                                               (& (ast.ast-type-list-new)))))))]
-                                  (match (lower-reserve-heap-storage
+                                  (match (lower-reserve-heap-storage-aligned
                                     index-state
                                     result-storage-size
-                                    result-ty
+                                    elem-align
+                                    (& result-ty)
                                     (lower-tl-alloc-symbol))
                                     [(Expr result-state result-base _)
                                       (lower-array-take-after-result-flag
@@ -47082,46 +47282,45 @@
             [(Label store-label-state store-label)
               (match (lower-state-alloc-var store-label-state)
                 [(Alloc buf-alloc buf-var)
-                  (match (lower-state-alloc-var
-                    (lower-state-finish-block
-                      (lower-state-emit
+                  (let
+                    [elem-align : i64 (lower-type-align ctx (& elem-ty))]
+                    (match (lower-emit-heap-alloc-bytes
+                      (lower-state-finish-block
                         (lower-state-emit
+                          (lower-state-emit
+                            (lower-state-finish-block
+                              (lower-state-emit
+                                buf-alloc
+                                (Branch at-tail extend-label copy-label))
+                              extend-label)
+                            (Mov buf-var old-buf (U64)))
+                          (Jump store-label))
+                        copy-label)
+                      new-bytes
+                      elem-align
+                      (U64))
+                      [(Expr alloc-state fresh-val _)
+                        (lower-array-push-finish
+                          ctx
                           (lower-state-finish-block
                             (lower-state-emit
-                              buf-alloc
-                              (Branch at-tail extend-label copy-label))
-                            extend-label)
-                          (Mov buf-var old-buf (U64)))
-                        (Jump store-label))
-                      copy-label))
-                    [(Alloc fresh-alloc fresh-var)
-                      (lower-array-push-finish
-                        ctx
-                        (lower-state-finish-block
-                          (lower-state-emit
-                            (lower-state-emit
-                              (lower-array-push-copy-loop
-                                ctx
-                                (lower-state-emit
-                                  fresh-alloc
-                                  (ir.ir-call
-                                    fresh-var
-                                    (lower-tl-alloc-symbol)
-                                    (One new-bytes)
-                                    (U64)))
-                                old-buf
-                                (& (Var fresh-var))
-                                (& old-len)
-                                (& elem-ty))
-                              (Mov buf-var (Var fresh-var) (U64)))
-                            (Jump store-label))
-                          store-label)
-                        arr-value
-                        (& old-len)
-                        (Var buf-var)
-                        new-len
-                        (& elem-ty)
-                        value-ir)])])])])]))
+                              (lower-state-emit
+                                (lower-array-push-copy-loop
+                                  ctx
+                                  alloc-state
+                                  old-buf
+                                  (& fresh-val)
+                                  (& old-len)
+                                  (& elem-ty))
+                                (Mov buf-var fresh-val (U64)))
+                              (Jump store-label))
+                            store-label)
+                          arr-value
+                          (& old-len)
+                          (Var buf-var)
+                          new-len
+                          (& elem-ty)
+                          value-ir)]))])])])]))
 
 (define (lower-array-push-after-max-check
   [ctx : tc_core.TcContext]
@@ -74411,8 +74610,13 @@
 (define (lower-slot-dest-value [state : LowerState] [slot : LowerSlotDest]) : LowerExpr
   (match slot
     [(LowerSlotDest.Given dst) (LowerExpr.Expr state dst (ast.AstType.U64))]
-    [(LowerSlotDest.NewBox size box-ty)
-      (lower-reserve-heap-storage state size (& box-ty) (lower-tl-alloc-symbol))]))
+    [(LowerSlotDest.NewBox size align box-ty)
+      (lower-reserve-heap-storage-aligned
+        state
+        size
+        align
+        (& box-ty)
+        (lower-tl-alloc-symbol))]))
 
 (define (lower-direct-call-into-slot
   [scope : LowerExprScope]
@@ -74551,7 +74755,7 @@
             [(ResultLowerState.Ok done-state)
               (LowerSlotStore.Stored done-state dst)]
             [(ResultLowerState.Err message) (LowerSlotStore.Err message)])]
-        [(LowerSlotDest.NewBox _ _) (LowerSlotStore.No state)])
+        [(LowerSlotDest.NewBox _ _ _) (LowerSlotStore.No state)])
       (let
         [struct-handle : i64
           (lower-struct-constructor-handle-id-or
@@ -74582,7 +74786,7 @@
                 [(ResultLowerState.Ok done-state)
                   (LowerSlotStore.Stored done-state dst)]
                 [(ResultLowerState.Err message) (LowerSlotStore.Err message)])]
-            [(LowerSlotDest.NewBox _ _) (LowerSlotStore.No state)])
+            [(LowerSlotDest.NewBox _ _ _) (LowerSlotStore.No state)])
           (lower-direct-call-into-slot
             scope
             state
@@ -76106,6 +76310,7 @@
   (match classification
     [(or (Integer _ _) (Register _ _))
       (lower-abi-materialize-registers
+        ctx
         state
         physical
         source-ty

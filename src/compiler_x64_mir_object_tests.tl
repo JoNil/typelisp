@@ -5104,3 +5104,51 @@ sib_empty_base:
     (test.assert-true
       failed
       "mir-data-sink-detach-and-finish must propagate the Err diagnostic")))
+
+;; Over-aligned non-library globals on Windows COFF emit `.data` and `.bss`
+;; with `.balign 64` / `.balign 4096` and encode matching COFF section
+;; alignment flags, matching the legacy assembly path byte for byte.
+(test
+  mir-data-sink-coff-overaligned-data-and-bss
+  (let
+    [coff-sink (mir_obj.mir-data-sink-new true false)]
+    (let
+      [u1 (mir_obj.mir-data-sink-begin-unit coff-sink)]
+      (mir_obj.mir-data-sink-push-align! coff-sink 64)
+      (mir_obj.mir-data-sink-push-global! coff-sink "aligned_data_64")
+      (mir_obj.mir-data-sink-push-label! coff-sink "aligned_data_64")
+      (mir_obj.mir-data-sink-push-zero! coff-sink 64)
+      (let
+        [sec (mir_obj.MirSectionSpec.Data)]
+        (mir_obj.mir-data-sink-end-unit! coff-sink (& sec) 0 u1)))
+    (let
+      [u2 (mir_obj.mir-data-sink-begin-unit coff-sink)]
+      (mir_obj.mir-data-sink-push-align! coff-sink 4096)
+      (mir_obj.mir-data-sink-push-global! coff-sink "aligned_bss_4096")
+      (mir_obj.mir-data-sink-push-label! coff-sink "aligned_bss_4096")
+      (mir_obj.mir-data-sink-push-zero! coff-sink 4096)
+      (let
+        [sec (mir_obj.MirSectionSpec.Bss)]
+        (mir_obj.mir-data-sink-end-unit! coff-sink (& sec) 0 u2)))
+    (let
+      [coff-unit (mir_obj.mir-data-sink-finish coff-sink (text_buf.empty))]
+      [coff-legacy
+        ".data
+    .balign 64
+    .globl aligned_data_64
+aligned_data_64:
+    .zero 64
+.section .bss,\"bw\"
+    .balign 4096
+    .globl aligned_bss_4096
+aligned_bss_4096:
+    .zero 4096
+"]
+      [direct
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& coff-unit) true))]
+      [legacy
+        (unwrap-object
+          (windows_asm.assemble-windows-x64-object (& coff-legacy) true))]
+      (test.assert-true
+        (string.eq (& direct.bytes) (& legacy.bytes))
+        "COFF over-aligned .data (64) and .bss (4096) match legacy assembly"))))

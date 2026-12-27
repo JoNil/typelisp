@@ -7173,7 +7173,7 @@
     [(None)
       (cond
         [(string.eq name "type-cleanup-owning?") (Ok (Bool false))]
-        ;; Only a `(:repr c)` struct can declare an alignment.
+        ;; Non-struct types cannot declare an alignment.
         [(string.eq name "type-declared-align") (Ok (I64 0))]
         [(string.eq name "type-cleanup-function")
           (ctfe-reflection-requires name "cleanup-owning type")]

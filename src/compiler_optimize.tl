@@ -13245,6 +13245,72 @@
                       proof
                       (& (deref payload).on-false)
                       (- fuel 1)))]
+                [(BinOp _ (BitAnd) lhs rhs ty)
+                  (if (not (ir.ir-type-ref-u64? (& (ir.ir-type-unpack ty))))
+                    false
+                    (let
+                      [mask : i64
+                        (match rhs
+                          [(I64 m) m]
+                          [_
+                            (match lhs
+                              [(I64 m) m]
+                              [_ 0])])]
+                      [align : i64
+                        (if (< mask 0)
+                          (- 0 mask)
+                          0)]
+                      [padded : i64
+                        (match rhs
+                          [(I64 _)
+                            (match lhs
+                              [(Var v) v]
+                              [_ -1])]
+                          [_
+                            (match lhs
+                              [(I64 _)
+                                (match rhs
+                                  [(Var v) v]
+                                  [_ -1])]
+                              [_ -1])])]
+                      (if (and
+                        (>= align 16)
+                        (<= align 4096)
+                        (= (bit-and align (- align 1)) 0)
+                        (>= padded 0))
+                        (match (opt-verify-definition defs proof.body padded)
+                          [(Some pad-instr)
+                            (match pad-instr
+                              [(BinOp _ (Add) alhs arhs aty)
+                                (if (not
+                                  (ir.ir-type-ref-u64?
+                                    (& (ir.ir-type-unpack aty))))
+                                  false
+                                  (let
+                                    [need : i64 (- align 1)]
+                                    (match arhs
+                                      [(I64 k)
+                                        (and
+                                          (= k need)
+                                          (opt-verify-sret-storage-pointer?
+                                            defs
+                                            proof
+                                            alhs
+                                            (- fuel 1)))]
+                                      [_
+                                        (match alhs
+                                          [(I64 k)
+                                            (and
+                                              (= k need)
+                                              (opt-verify-sret-storage-pointer?
+                                                defs
+                                                proof
+                                                arhs
+                                                (- fuel 1)))]
+                                          [_ false])])))]
+                              [_ false])]
+                          [_ false])
+                        false)))]
                 [_ false])]
             [_ false])]
         (set!
@@ -16016,6 +16082,7 @@
                                           (&mut budget))
                                           [(return_storage.StorageRange.Range
                                               root
+                                              _
                                               _)
                                             (= root (- 0 (+ hidden 1)))]
                                           [_ false])]
