@@ -406,21 +406,33 @@
       (rooted.ok? (rooted.directory-status (& dir)).operation)
       (return 95))
     (unless (no-write (& dir)) (return 96))
-    (let
-      [wrong (rooted.unlink-entry! parent "rmcheck" rooted.never-cancelled)]
-      (unless
+    (unless (rooted.ok? (rooted.close-directory! (&mut dir))) (return 103)))
+  ;; Release the create-directory handle first: on Windows it holds DELETE,
+  ;; which conflicts with the non-delete-sharing open used by entry removal.
+  (let
+    [wrong (rooted.unlink-entry! parent "rmcheck" rooted.never-cancelled)]
+    (unless
+      (and
         (match wrong.operation
           [(WrongKind) true]
           [_ false])
-        (return 97)))
-    (let
-      [not-empty
-        (rooted.remove-empty-directory! parent "rmcheck" rooted.never-cancelled)]
-      (unless
+        (cfg windows (rooted.ok? wrong.close) (closed? wrong.close)))
+      (return 97)))
+  (let
+    [not-empty
+      (rooted.remove-empty-directory! parent "rmcheck" rooted.never-cancelled)]
+    (unless
+      (and
         (match not-empty.operation
           [(IoFailure) true]
           [_ false])
-        (return 98)))
+        (cfg windows (rooted.ok? not-empty.close) (closed? not-empty.close)))
+      (return 98)))
+  (with
+    ([dir (rooted.reopen-directory parent "rmcheck") rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& dir)).operation)
+      (return 95))
     (let
       [wrong-file
         (rooted.remove-empty-directory! (& dir) "early" rooted.never-cancelled)]
