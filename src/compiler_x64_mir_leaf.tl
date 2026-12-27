@@ -18603,7 +18603,7 @@
                   (bs.compiler-backend-state-metrics st)
                   (bs.compiler-backend-state-advisory-sink st)))])]
         [no-orig : regalloc.CompilerRegColorOrigins
-          (regalloc.compiler-reg-color-origins 0 0)]
+          (regalloc.compiler-reg-color-origins vars 0)]
         (O2Plan
           fb-ok
           (ir.clone-compiler-ir-block-list blks)
