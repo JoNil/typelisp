@@ -456,8 +456,9 @@
   ;; Every store of a key into a slot resets its facts, so a fact is only ever
   ;; read beside the key and stamp it was classified under.
   (move-kinds-address i64)
-  (symbols-owner i64)
-  (symbols-generation i64))
+  (stamp csym.CompilerTypeMapStamp)
+  (intern-generation i64)
+  (pool-revision i64))
 
 (defstruct TcTypeHandleCacheState
   (address i64))
@@ -2586,9 +2587,7 @@
             (let
               [cell : (__tl_dyn-array TcTypeHandleCacheStateData)
                 (__tl_make-array TcTypeHandleCacheStateData 1)]
-              (set!
-                (array-ref cell 0)
-                (TcTypeHandleCacheStateData owner 0 0 0 -1 -1))
+              (set! (array-ref cell 0).owner-arena owner)
               (TcTypeHandleCacheState
                 (cast
                   (unsafe
@@ -3524,6 +3523,7 @@
 ;; not tear down caller-owned inlay or retained-let-fact generations active for
 ;; the whole request. The explicit compiler file reset releases both.
 (define (tc-job-state-reset-derived-caches! [state : TcJobState]) : unit
+  (tc-type-handle-cache-reset! (tc-job-state-nominal-cache state))
   (tc-global-call-effects-finish! state)
   (tc-source-key-cache-state-reset! (tc-job-state-source-key-cache state))
   (tc-topenv-membership-state-reset! (tc-job-state-topenv-membership state))
@@ -53315,21 +53315,12 @@
 (define (tc-nominal-owner-cache-reset-for-state! [state : TcNominalCacheState]) : unit
   (let
     [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
-    [handles : (MutPtr TcTypeHandleCacheStateData)
-      (tc-type-handle-cache-state-ptr
-        (unsafe
-          (deref data).type-handles))]
     (unsafe
       (for [index (iterator.range 0 8)]
         (set! (array-ref (deref data).owner-handles index) -1)
         (set! (array-ref (deref data).owner-names index) ""))
       (set! (deref data).type-name-valid false)
-      (set! (deref data).type-name-key -1)
-      ;; Invalidate the direct-mapped symbol-handle cache on symbol-table
-      ;; boundaries so a new `CompilerSymbols` allocated at a reused scratch
-      ;; arena address with the same type count cannot alias stale handles.
-      (set! (deref handles).symbols-owner 0)
-      (set! (deref handles).symbols-generation -1))))
+      (set! (deref data).type-name-key -1))))
 
 (define (tc-nominal-owner-cache-reset-for-job! [state : TcJobState]) : unit
   (tc-nominal-owner-cache-reset-for-state! (tc-job-state-nominal-cache state)))
@@ -53368,25 +53359,9 @@
 (define tc-type-handle-cache-capacity : i64
   16384)
 
-(defmacro (tc-type-handle-cache-field [state : Expr] [field : Expr] [_T : type]) : Expr
-  `(unsafe
-    (ptr-read
-      (ptr-cast
-        (ptr-offset
-          (int->ptr
-            (cast ,(comptime.expr-struct-get state "address") : u64)
-            : (Ptr u8))
-          (comptime (offset-of (type TcTypeHandleCacheStateData) ,field)))
-        : (Ptr ,_T)))))
-
 (define (tc-nominal-cache-type-handles [state : TcNominalCacheState]) : TcTypeHandleCacheState
   (unsafe
-    (ptr-read
-      (ptr-cast
-        (ptr-offset
-          (int->ptr (cast state.address : u64) : (Ptr u8))
-          (comptime (offset-of (type TcNominalCacheStateData) type-handles)))
-        : (Ptr TcTypeHandleCacheState)))))
+    (deref (tc-nominal-cache-state-ptr state)).type-handles))
 
 (defmacro (tc-type-handle-cache-slot [key : Expr]) : Expr
   `(let
@@ -53432,65 +53407,99 @@
   (tc-type-handle-cache-storage-ensure!
     (tc-nominal-cache-type-handles (tc-job-state-nominal-cache state))))
 
-;; Symbol construction is append-only, but an addition may retain the same
-;; backing allocation. Rebind on either the owner pointer or map generation;
-;; clearing the direct map also prevents stale entries if a job later returns
-;; to a previously observed table stamp.
-(define (tc-type-handle-cache-rebind-and-probe!
-  [state : TcTypeHandleCacheState]
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [lookup-id : i64]
-  [key : i64]) : i64
-  (tc-type-handle-cache-storage-ensure! state)
-  (unsafe
-    (let
-      [stamp : csym.CompilerSymbolsMapStamp
-        (csym.compiler-symbols-type-map-stamp symbols)]
-      [data : (MutPtr TcTypeHandleCacheStateData)
-        (tc-type-handle-cache-state-ptr state)]
-      (begin
-        (tc-type-handle-cache-clear-keys! (deref data).keys-address)
-        (set! (deref data).symbols-owner stamp.owner)
-        (set! (deref data).symbols-generation stamp.generation)
-        (cfg
-          compile-profile
-          (begin
-            (counters.bump! tc-profile-type-handle-cache-misses)
-            (counters.bump! tc-profile-type-handle-symbol-probes)))
-        (tc-type-handle-cache-probe-and-store! state symbols lookup-id key)))))
+(define (tc-type-handle-cache-reset! [state : TcNominalCacheState]) : unit
+  (let
+    [data
+      (tc-type-handle-cache-state-ptr (tc-nominal-cache-type-handles state))]
+    (unsafe
+      (set! (deref data).pool-revision 0))))
+
+(define (tc-nominal-caches-reset! [state : TcNominalCacheState]) : unit
+  (tc-nominal-owner-cache-reset-for-state! state)
+  (tc-type-handle-cache-reset! state))
+
+(define (tc-type-handle-cache-current?
+  [data : (MutPtr TcTypeHandleCacheStateData)]
+  [symbols : (& csym.CompilerSymbols)]) : bool
+  (let
+    [stamp
+      (unsafe
+        (deref data).stamp)]
+    (unsafe
+      (and
+        (> (deref data).pool-revision 0)
+        (csym.compiler-symbols-type-map-current? symbols (& stamp))
+        (= (deref data).intern-generation (ci.intern-generation))
+        (=
+          (deref data).pool-revision
+          (ast.ast-node-pool-reader-type-live-revision))))))
 
 (define (tc-type-handle-cache-probe-and-store!
   [state : TcTypeHandleCacheState]
-  [symbols : (& symbols csym.CompilerSymbols)]
+  [symbols : (& csym.CompilerSymbols)]
   [lookup-id : i64]
-  [key : i64]) : i64
+  [bound? : bool]) : i64
+  (cfg
+    compile-profile
+    (begin
+      (counters.bump! tc-profile-type-handle-cache-misses)
+      (counters.bump! tc-profile-type-handle-symbol-probes)))
   (let
-    [handle : i64
+    [handle
       (csym.compiler-symbols-lookup-type-id-or
         symbols
         lookup-id
         (csym.compiler-symbols-missing-handle))]
-    [slot : i64 (tc-type-handle-cache-slot key)]
-    [keys : (MutPtr i64)
-      (unsafe
-        (int->ptr
-          (cast (tc-type-handle-cache-field state keys-address i64) : u64)
-          : (MutPtr i64)))]
-    [handles : (MutPtr i64)
-      (unsafe
-        (int->ptr
-          (cast (tc-type-handle-cache-field state handles-address i64) : u64)
-          : (MutPtr i64)))]
-    [move-kinds : (MutPtr i64)
-      (unsafe
-        (int->ptr
-          (cast (tc-type-handle-cache-field state move-kinds-address i64) : u64)
-          : (MutPtr i64)))]
+    [data (tc-type-handle-cache-state-ptr state)]
+    [slot (tc-type-handle-cache-slot lookup-id)]
+    (when (= lookup-id -1) (return handle))
     (unsafe
-      (ptr-write! (ptr-offset keys slot) key)
-      (ptr-write! (ptr-offset handles slot) handle)
-      (ptr-write! (ptr-offset move-kinds slot) 0))
+      (unless
+        bound?
+        (let
+          [stamp (csym.compiler-symbols-type-map-stamp symbols)]
+          (when
+            (or
+              (= stamp.identity.owner (cast 0 : u64))
+              (= stamp.identity.revision (cast 0 : u64)))
+            (return handle))
+          (tc-type-handle-cache-storage-ensure! state)
+          (tc-type-handle-cache-clear-keys! (deref data).keys-address)
+          (set! (deref data).stamp stamp)
+          (set! (deref data).intern-generation (ci.intern-generation))
+          (set!
+            (deref data).pool-revision
+            (ast.ast-node-pool-reader-type-live-revision))))
+      (ptr-write!
+        (ptr-offset
+          (int->ptr (cast (deref data).keys-address : u64) : (MutPtr i64))
+          slot)
+        lookup-id)
+      (ptr-write!
+        (ptr-offset
+          (int->ptr (cast (deref data).handles-address : u64) : (MutPtr i64))
+          slot)
+        handle)
+      (ptr-write!
+        (ptr-offset
+          (int->ptr (cast (deref data).move-kinds-address : u64) : (MutPtr i64))
+          slot)
+        0))
     handle))
+
+(define (tc-type-handle-cache-key?
+  [data : (MutPtr TcTypeHandleCacheStateData)]
+  [slot : i64]
+  [key : i64]) : bool
+  (unsafe
+    (and
+      (!= key -1)
+      (=
+        (ptr-read
+          (ptr-offset
+            (int->ptr (cast (deref data).keys-address : u64) : (Ptr i64))
+            slot))
+        key))))
 
 ;; The move-kind lane of LOOKUP-ID's slot while the cache is bound to SYMBOLS'
 ;; stamp and the slot still holds LOOKUP-ID; otherwise 0 (unknown).
@@ -53499,28 +53508,15 @@
   [symbols : (& symbols csym.CompilerSymbols)]
   [lookup-id : i64]) : u64
   (let
-    [state : TcTypeHandleCacheState
-      (tc-nominal-cache-type-handles nominal-state)]
-    [stamp : csym.CompilerSymbolsMapStamp
-      (csym.compiler-symbols-type-map-stamp symbols)]
-    [slot : i64 (tc-type-handle-cache-slot lookup-id)]
+    [data
+      (tc-type-handle-cache-state-ptr
+        (tc-nominal-cache-type-handles nominal-state))]
+    [slot (tc-type-handle-cache-slot lookup-id)]
     (if (and
-      (= (tc-type-handle-cache-field state symbols-owner i64) stamp.owner)
-      (=
-        (tc-type-handle-cache-field state symbols-generation i64)
-        stamp.generation)
-      (=
-        (unsafe
-          (ptr-read
-            (ptr-offset
-              (int->ptr
-                (cast (tc-type-handle-cache-field state keys-address i64) : u64)
-                : (Ptr i64))
-              slot)))
-        lookup-id))
-      (+
-        (cast (tc-type-handle-cache-field state move-kinds-address i64) : u64)
-        (cast (* slot 8) : u64))
+      (tc-type-handle-cache-current? data symbols)
+      (tc-type-handle-cache-key? data slot lookup-id))
+      (unsafe
+        (+ (cast (deref data).move-kinds-address : u64) (cast (* slot 8) : u64)))
       (cast 0 : u64))))
 
 (define (tc-type-handle-cache-bits
@@ -53579,53 +53575,20 @@
   [symbols : (& symbols csym.CompilerSymbols)]
   [lookup-id : i64]) : i64
   (let
-    [state : TcTypeHandleCacheState
-      (tc-nominal-cache-type-handles nominal-state)]
-    [stamp : csym.CompilerSymbolsMapStamp
-      (csym.compiler-symbols-type-map-stamp symbols)]
-    ;; Cache the caller's exact identity. The backing symbol probe performs
-    ;; nominal-name normalization on a miss; hits therefore avoid that generic
-    ;; normalization call while aliases with distinct source IDs remain exact.
-    [key : i64 lookup-id]
-    [bound? : bool
-      (and
-        (= (tc-type-handle-cache-field state symbols-owner i64) stamp.owner)
-        (=
-          (tc-type-handle-cache-field state symbols-generation i64)
-          stamp.generation))]
-    (if bound?
-      (let
-        [slot : i64 (tc-type-handle-cache-slot key)]
-        [keys : (Ptr i64)
-          (unsafe
-            (int->ptr
-              (cast (tc-type-handle-cache-field state keys-address i64) : u64)
-              : (Ptr i64)))]
-        [handles : (Ptr i64)
-          (unsafe
-            (int->ptr
-              (cast
-                (tc-type-handle-cache-field state handles-address i64)
-                : u64)
-              : (Ptr i64)))]
-        (if (=
-          (unsafe
-            (ptr-read (ptr-offset keys slot)))
-          key)
-          (begin
-            (cfg
-              compile-profile
-              (counters.bump! tc-profile-type-handle-cache-hits))
-            (unsafe
-              (ptr-read (ptr-offset handles slot))))
-          (begin
-            (cfg
-              compile-profile
-              (begin
-                (counters.bump! tc-profile-type-handle-cache-misses)
-                (counters.bump! tc-profile-type-handle-symbol-probes)))
-            (tc-type-handle-cache-probe-and-store! state symbols lookup-id key))))
-      (tc-type-handle-cache-rebind-and-probe! state symbols lookup-id key))))
+    [state (tc-nominal-cache-type-handles nominal-state)]
+    [data (tc-type-handle-cache-state-ptr state)]
+    [bound? (tc-type-handle-cache-current? data symbols)]
+    [slot (tc-type-handle-cache-slot lookup-id)]
+    (when
+      (and bound? (tc-type-handle-cache-key? data slot lookup-id))
+      (cfg compile-profile (counters.bump! tc-profile-type-handle-cache-hits))
+      (unsafe
+        (return
+          (ptr-read
+            (ptr-offset
+              (int->ptr (cast (deref data).handles-address : u64) : (Ptr i64))
+              slot)))))
+    (tc-type-handle-cache-probe-and-store! state symbols lookup-id bound?)))
 
 (defmacro (tc-type-handle-lookup-id
   [nominal-state : Expr]
@@ -56644,7 +56607,8 @@
   [ctx : TcContext]
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]) : ResultTcSourcePolicyDiagnostic
-  (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
+  (tc-nominal-caches-reset!
+    (tc-job-state-nominal-cache (tc-context-job-state ctx)))
   (match program
     [(Program decls-box)
       (let
@@ -63197,7 +63161,8 @@
   [ctx : TcContext]
   [program : (& ast.AstProgram)]
   [expanding : bool]) : ResultTcEnv
-  (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
+  (tc-nominal-caches-reset!
+    (tc-job-state-nominal-cache (tc-context-job-state ctx)))
   (tc-unqualified-import-ambiguity-reset!)
   ;; A whole-program rebuild replaces the active declaration view. Rebuild
   ;; the compact value-signature index from that same view so declarations
@@ -90253,6 +90218,7 @@
   (tc-inline-aggregate-scalar-cached ctx name-id 0 2))
 
 (define (tc-agg-caches-reset-for-job! [job-state : TcJobState]) : unit
+  (tc-type-handle-cache-reset! (tc-job-state-nominal-cache job-state))
   (let
     [address : i64 (tc-job-state-agg-layout-cache-address job-state)]
     (when
@@ -123943,7 +123909,7 @@
   (macro-generated-decls-memo-reset! state)
   (tc-macro-helper-env-cache-reset! state)
   (tc-macro-module-env-cache-clear! state)
-  (tc-nominal-owner-cache-reset-for-state! (tc-macro-state-nominal-cache state))
+  (tc-nominal-caches-reset! (tc-macro-state-nominal-cache state))
   (macro-alias-derived-cache-reset-for-state! state)
   (tc-hygiene-module-env-cache-release! state))
 
@@ -162985,7 +162951,7 @@
         session.table-id
         session.reset-generation
         (cload.compiler-load-session-state-intern-floor-value load-state))))
-  (tc-nominal-owner-cache-reset-for-job! body-state.job-state)
+  (tc-nominal-caches-reset! (tc-job-state-nominal-cache body-state.job-state))
   (macro-provider-caches-reset! (tc-job-state-macro-state body-state.job-state))
   (tc-install-pools! pools)
   (match (csym.build-compiler-symbols-diagnostic-with-paths program (& paths))
