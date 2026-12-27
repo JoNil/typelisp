@@ -48,7 +48,6 @@
   (Label String)
   (Alias String String i64)
   (Global String)
-  (TypeObject String)
   (Common String i64 i64)
   (Bytes i64 i64)
   (Zero i64)
@@ -297,8 +296,6 @@
   18)
 (define mir-fp-vzeroupper : i64
   19)
-(define mir-fp-subop-count : i64
-  20)
 
 ;; `flags` of `mir-fp-load`, `mir-fp-store`, `mir-fp-mov` and `mir-fp-x2g` selecting the
 ;; whole 128-bit register: width 4 is the float domain (`movups`/`movaps`),
@@ -783,16 +780,6 @@
     (in-arena
       home
       (mir-data-sink-push-item-in-home! ptr (Global (string.copy name))))))
-
-(define (mir-data-sink-push-type-object!
-  [handle : MirDataSinkHandle]
-  [name : (& str)]) : unit
-  (let
-    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
-    [home : arena.Arena (mir-data-sink-home-arena ptr)]
-    (in-arena
-      home
-      (mir-data-sink-push-item-in-home! ptr (TypeObject (string.copy name))))))
 
 (define (mir-data-sink-push-common!
   [handle : MirDataSinkHandle]
@@ -2456,9 +2443,6 @@
     (mir_i64s.new)
     (mir_dbg.mir-debug-unit-empty)))
 
-(define (mir-object-unit-function-count [object-unit : (& MirObjectUnit)]) : i64
-  object-unit.fn-units.len)
-
 (define (from-legacy-target
   [target : be_state.CompilerBackendTarget]
   [legacy-asm : String]) : MirObjectUnit
@@ -2563,11 +2547,6 @@
             [id : i64 (sym.named! (&mut image.table) name)]
             (when (< id 0) (return (Err "invalid symbol name")))
             (sym.set-symbol-global! (&mut image.table) id))]
-        [(TypeObject name)
-          (let
-            [id : i64 (sym.named! (&mut image.table) name)]
-            (when (< id 0) (return (Err "invalid symbol name")))
-            (sym.set-symbol-type! (&mut image.table) id 1))]
         [(Common name size alignment)
           (let
             [id : i64 (sym.named! (&mut image.table) name)]
@@ -5239,26 +5218,6 @@
                 fn-starts
                 fn-ends))))))
     (Ok unit)))
-
-(define (mir-emit-all-functions!
-  [image : (&mut img asm.Image)]
-  [unwind-state : (&mut unwind.Unwind)]
-  [debug : (&mut dbg.Debug)]
-  [codeview : (&mut cv.Debug)]
-  [object-unit : (& u MirObjectUnit)]) : asm.Status
-  (let
-    [empty-starts : (__tl_dyn-array sym.Position)
-      (__tl_make-array sym.Position 0)]
-    [empty-ends : (__tl_dyn-array sym.Position)
-      (__tl_make-array sym.Position 0)]
-    (mir-emit-all-functions-tracked!
-      image
-      unwind-state
-      debug
-      codeview
-      object-unit
-      (&mut empty-starts)
-      (&mut empty-ends))))
 
 (define (mir-object-new-reader [object-unit : (& MirObjectUnit)]) : reader.Reader
   (if object-unit.coff

@@ -1190,10 +1190,6 @@ tl_alloc_zeroed:
         body))
     ""))
 
-(define (compiler-backend-runtime-functions
-  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String
-  (compiler-backend-runtime-functions-for-executable features false false))
-
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
   [closed : bool]

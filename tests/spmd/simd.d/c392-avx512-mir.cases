@@ -3,7 +3,7 @@
 # i64x8 lane compares into opmasks (`vpcmpq $0`) combined with `kandq`,
 # selects as an opmask-merged `vmovdqu64`, the tail mask built in an opmask
 # from the byte table (`pmovmskb` + `kmovw`), zero-masked loads and sqrt and
-# opmask-merged stores. As the text backend, no `vzeroupper`.
+# opmask-merged stores. No `vzeroupper`.
 target -
 
 case c392-avx512-mir-shape

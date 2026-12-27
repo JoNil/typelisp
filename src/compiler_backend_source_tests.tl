@@ -1,6 +1,6 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
-(import compiler_backend as backend)
+(import compiler_backend_test_support as test_support)
 (import tests.backend_mir_text as mir_text)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
@@ -254,7 +254,7 @@
         false))))
 
 (define (in-session-library-entry-ok? [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-lower-source-for-target-in-session
+  (match (test_support.compiler-backend-lower-source-for-target-in-session
     "(module library-entries)
 (define (entry [value : i64]) : i64 value)"
     target)
@@ -319,14 +319,14 @@
         (and
           ok
           (release-result
-            (backend.compiler-backend-lower-source-for-target-in-session
+            (test_support.compiler-backend-lower-source-for-target-in-session
               (string.copy (& payload-source))
               (Linux)))))
       (set!
         ok
         (and
           ok
-          (match (backend.compiler-backend-lower-source-for-target-in-session
+          (match (test_support.compiler-backend-lower-source-for-target-in-session
             "(import stdlib.string as item)
 (define (main) : i64 (item.absent))"
             (Windows))

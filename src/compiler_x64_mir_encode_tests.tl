@@ -43,7 +43,7 @@
   [scratch : arena.Arena]
   [accepted : (&mut i64)]) : String
   (let
-    [line : String (mir_print.mir-instr-format-placeholder (& ins))]
+    [line : String (mir_print.format-non-layout-instr (& ins) "sym" 0)]
     ;; A form the printer cannot spell must not encode either.
     (when
       (= (string.string-length (& line)) 0)
@@ -151,7 +151,7 @@
               [(= opcode mir_obj.mir-op-muldiv) 5]
               [(= opcode mir_obj.mir-op-sys) 3]
               [(= opcode mir_obj.mir-op-atomic) 4]
-              [(= opcode mir_obj.mir-op-fp) mir_obj.mir-fp-subop-count]
+              [(= opcode mir_obj.mir-op-fp) (+ mir_obj.mir-fp-vzeroupper 1)]
               [(or
                   (= opcode mir_obj.mir-op-shift-imm)
                   (= opcode mir_obj.mir-op-shift-cl))
@@ -534,7 +534,7 @@
         (mir_obj.MirInstr
           op
           8
-          (cast mir_obj.mir-fp-subop-count : u8)
+          (cast (+ mir_obj.mir-fp-vzeroupper 1) : u8)
           0
           1
           no-reg
@@ -1277,7 +1277,7 @@
             [else 156]))]
       (test.assert-true (< named.row 512) "a row number fits 9 bits")
       (test.assert-string-eq
-        (mir_print.mir-instr-format-placeholder (& ins))
+        (mir_print.format-non-layout-instr (& ins) "sym" 0)
         named.text
         "spelling")
       (test.assert-string-eq (direct-hex ins) named.bytes named.text)))

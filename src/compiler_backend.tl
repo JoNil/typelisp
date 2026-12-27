@@ -276,17 +276,6 @@
     be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
     false))
 
-(define (compiler-backend-append-located-instr
-  [buf : text_buf.TextBuf]
-  [location : String]
-  [head : String]
-  [backend-state : be_state.CompilerBackendState]) : text_buf.TextBuf
-  ;; A .loc/.cv_loc directive is metadata, not an instruction. Keep the
-  ;; emergency save/restore pending until the executable head is appended.
-  (text_buf.append
-    (text_buf.append buf location)
-    (be_scalar.compiler-backend-emergency-wrap head backend-state)))
-
 (define (compiler-backend-emit-private-memory-param-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [all-params : (& compiler_ir_types.CompilerIrParamSeq)]
@@ -1203,8 +1192,8 @@
       (& (array-ref compiler-backend-cold-callees 0)))))
 
 ;; ============================================================================
-;; Bottom-up IPRA: Tarjan SCC emission order + 100%-sound final-text
-;; physical GP/XMM clobber scanner + caller-side arg/ret/staging mask builder.
+;; Bottom-up IPRA: callees are emitted before their callers (Tarjan's order of
+;; call cycles), so a call can use the registers its callee really changes.
 ;; ============================================================================
 (defstruct CompilerBackendIpraSccPlan
   (order (__tl_dyn-array i64))
@@ -1213,8 +1202,7 @@
   (scc-max-callee (__tl_dyn-array i64))
   (scc-count i64)
   (scc-id (__tl_dyn-array i64))
-  (has-caller (__tl_dyn-array bool))
-  (has-tail-indirect (__tl_dyn-array bool)))
+  (has-caller (__tl_dyn-array bool)))
 
 (define (compiler-backend-ipra-build-scc
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : CompilerBackendIpraSccPlan
@@ -1228,7 +1216,6 @@
         (__tl_make-array i64 0)
         0
         (__tl_make-array i64 0)
-        (__tl_make-array bool 0)
         (__tl_make-array bool 0))
       (let
         [name-to-idx : backend_label_i64_map.Map
@@ -1237,7 +1224,6 @@
               8
               n))]
         [has-caller : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [has-tail-indirect : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [fn-cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [last-seen : (__tl_dyn-array i64) (__tl_make-array i64 n)]
         [edge-bucket : (__tl_dyn-array i64) (__tl_make-array i64 n)]
@@ -1324,10 +1310,6 @@
                                               [(or (array-ref fn-cold v) bc?) 0]
                                               [bl? 2]
                                               [else 1]))))]
-                                    [(TailCallIndirect _ _ _)
-                                      (set!
-                                        (array-ref has-tail-indirect u)
-                                        true)]
                                     [_ unit])))])))])])
               (unsafe
                 (arena.rewind mark))
@@ -1473,8 +1455,7 @@
                 scc-max-callee
                 scc-count
                 scc-id
-                has-caller
-                has-tail-indirect))))))))
+                has-caller))))))))
 
 (define (compiler-backend-ipra-callee-eligible?
   [backend-state : be_state.CompilerBackendState]
@@ -1912,7 +1893,6 @@
           (__tl_make-array i64 0)
           0
           (__tl_make-array i64 0)
-          (__tl_make-array bool 0)
           (__tl_make-array bool 0)))]
     [sym-to-fn-cell : (__tl_dyn-array backend_string_i64_map.Map)
       (unsafe
@@ -1982,7 +1962,7 @@
       (if ipra-enabled?
         scc-plan.scc-count
         fn-count)]
-    [scc-needs-scan : (__tl_dyn-array bool)
+    [scc-needs-summary : (__tl_dyn-array bool)
       (unsafe
         (in-arena
           (arena.from-raw-handle ipra-arena-handle)
@@ -2049,13 +2029,11 @@
         (unsafe
           (in-arena
             (arena.from-raw-handle ipra-arena-handle)
-            (x64_ipra.mir-ipra-stream-fold-ctx-new
-              (__tl_array-data scc-needs-scan)
+            (x64_ipra.mir-ipra-context-new
               (__tl_array-data scc-gp)
               (__tl_array-data scc-xmm)
               (__tl_array-data scc-fail)
               (__tl_array-data fn-seen)
-              (__tl_array-data scc-plan.has-tail-indirect)
               (__tl_array-data sym-to-fn-cell)
               (__tl_array-data scc-plan.scc-id)
               (__tl_array-data emitted-known)
@@ -2082,7 +2060,7 @@
       (let
         [wave-phase : arena.ArenaPhase (arena.phase wave-arena)]
         [batch-s-hi : i64 (+ batch-s-lo 1)]
-        [batch-any-needs-scan? : bool false]
+        [batch-any-needs-summary? : bool false]
         ;; Extend the batch across consecutive SCCs while each added SCC has no
         ;; direct call edge into [batch-s-lo .. batch-s-hi) (sv < batch-s-lo
         ;; since Tarjan outputs callees before callers).
@@ -2092,7 +2070,9 @@
               (-
                 (array-ref scc-plan.scc-ends batch-s-lo)
                 (array-ref scc-plan.scc-starts batch-s-lo))]
-            (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))
+            (set!
+              batch-any-needs-summary?
+              (array-ref scc-needs-summary batch-s-lo))
             (while (and
               (< batch-s-hi scc-total)
               (< (array-ref scc-plan.scc-max-callee batch-s-hi) batch-s-lo))
@@ -2105,22 +2085,15 @@
                   (begin
                     (+= batch-fns next-fns)
                     (when
-                      (array-ref scc-needs-scan batch-s-hi)
-                      (set! batch-any-needs-scan? true))
+                      (array-ref scc-needs-summary batch-s-hi)
+                      (set! batch-any-needs-summary? true))
                     (+= batch-s-hi 1))
-                  (break))))
-            (when
-              (and streaming? batch-any-needs-scan?)
-              (x64_ipra.mir-ipra-stream-fold-ctx-set-batch!
-                ipra-ctx-addr
-                batch-s-lo
-                batch-s-hi)
-              (be_state.compiler-backend-stream-set-ipra-fold-ctx!
-                stream
-                ipra-ctx-addr)))
+                  (break)))))
           (when
             ipra-enabled?
-            (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))))
+            (set!
+              batch-any-needs-summary?
+              (array-ref scc-needs-summary batch-s-lo))))
         (for [si (iterator.range batch-s-lo batch-s-hi)]
           (let
             [s-lo : i64
@@ -2131,8 +2104,8 @@
               (if ipra-enabled?
                 (array-ref scc-plan.scc-ends si)
                 (+ si 1))]
-            [scc-needs-scan? : bool
-              (and ipra-enabled? (array-ref scc-needs-scan si))]
+            [scc-needs-summary? : bool
+              (and ipra-enabled? (array-ref scc-needs-summary si))]
             [scc-acc : x64_ipra.MirIpraClobberAcc
               (x64_ipra.MirIpraClobberAcc 0 0 false)]
             (for [pos (iterator.range s-lo s-hi)]
@@ -2174,7 +2147,7 @@
                     span-index)
                     [(Some clobber)
                       (when
-                        scc-needs-scan?
+                        scc-needs-summary?
                         (let
                           [gp : i64 (bit-and clobber 0xffff)]
                           [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
@@ -2217,15 +2190,12 @@
                         func))]
                   (when
                     streaming?
-                    (be_state.compiler-backend-stream-set-ipra-fold-ctx!
-                      stream
-                      0)
                     (unsafe
                       (arena.set! caller-arena)))
                   (arena.destroy-safe! wave-arena)
                   (return (Err refusal)))))
             (when
-              (and (not streaming?) scc-needs-scan?)
+              (and (not streaming?) scc-needs-summary?)
               (compiler-backend-ipra-record-scc!
                 type-segment-bases
                 target
@@ -2248,12 +2218,10 @@
         (arena.rewind-safe! wave-phase)
         (set! wave.hi 0)
         (when
-          (and ipra-enabled? streaming? batch-any-needs-scan?)
-          (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-          (be_state.compiler-backend-stream-set-ipra-fold-ctx! stream 0)
+          (and ipra-enabled? streaming? batch-any-needs-summary?)
           (for [si (iterator.range batch-s-lo batch-s-hi)]
             (when
-              (array-ref scc-needs-scan si)
+              (array-ref scc-needs-summary si)
               (let
                 [s-lo : i64 (array-ref scc-plan.scc-starts si)]
                 [s-hi : i64 (array-ref scc-plan.scc-ends si)]
@@ -4138,11 +4106,6 @@ tl_shared_object_init:
             (be_peephole.compiler-backend-expand-stack-probes
               (text_buf.render group)
               policy.linux))))]
-    [ipra-ctx : i64 (be_state.compiler-backend-stream-ipra-fold-ctx stream)]
-    [_ipra : unit
-      (when
-        (!= ipra-ctx 0)
-        (x64_ipra.mir-ipra-fold-text! ipra-ctx (& kept) backend-state))]
     [finished : text_buf.TextBuf
       (unsafe
         (in-arena
@@ -5019,60 +4982,6 @@ tl_shared_object_init:
         [(be_state.CompilerBackendTarget.Windows)
           (compiler_lower.CompilerLowerMode.WindowsScalar)])]))
 
-(define (compiler-backend-lower-source-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
-  (when
-    (compiler_lower.lower-resetting-entry-in-live-session?)
-    (return
-      (compiler_lower.lower-resetting-entry-live-session-error
-        "compiler-backend-lower-source-for-target"
-        "<source>")))
-  (let
-    [request : compiler_lower.CompilerLowerRequest
-      (compiler_lower.compiler-lower-request
-        (compiler-backend-lower-mode-for-target target (Scalar)))]
-    (set! request.executable true)
-    (compiler_lower.lower-compiler-source-with-request
-      "<source>"
-      src
-      (& request))))
-
-;; Additive jobs share the enclosing node/name owners and use private import
-;; and typecheck request state; they never reset the enclosing session.
-(define (compiler-backend-lower-source-for-target-in-session
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
-  (let
-    [request : compiler_lower.CompilerLowerRequest
-      (compiler_lower.compiler-lower-request
-        (compiler-backend-lower-mode-for-target target (Scalar)))]
-    (set! request.in-session true)
-    (set! request.executable true)
-    (compiler_lower.lower-compiler-source-with-request
-      "<source>"
-      src
-      (& request))))
-
-(define (compiler-backend-string-count
-  [text : (& text str)]
-  [needle : (& needle str)]) : i64
-  (let
-    [text-len : i64 (string.string-length text)]
-    [needle-len : i64 (string.string-length needle)]
-    (if (= needle-len 0)
-      0
-      (let
-        [i : i64 0]
-        [count : i64 0]
-        (while (<= (+ i needle-len) text-len)
-          (if (be_operand.compiler-backend-string-prefix-at? text needle i)
-            (begin
-              (+= count 1)
-              (+= i needle-len))
-            (+= i 1)))
-        count))))
-
 (define compiler-backend-pic-asm-prefix : String
   ".text\n.L_tl_pic_image_base:\n")
 
@@ -5417,70 +5326,3 @@ tl_shared_object_init:
       (Err
         (box
           (compiler_diagnostic.compiler-diagnostic-internal-at-start message)))]))
-
-(define (compiler-backend-runtime-helper-program) : compiler_ir_types.CompilerIrProgram
-  (Program
-    (compiler_ir_types.compiler-ir-global-seq-empty)
-    (compiler_ir_types.compiler-ir-function-seq-prepend
-      (Function
-        cbi.compiler-builtin-id-fix-main
-        (compiler_ir_types.compiler-ir-param-seq-empty)
-        (I64)
-        4
-        (compiler_ir_types.compiler-ir-blocks
-          (compiler_ir_types.CompilerIrBlock.Block
-            (compiler_ir_types.compiler-ir-label "entry")
-            (compiler_ir_types.compiler-ir-instr-seq4
-              (compiler_ir_types.ir-call
-                0
-                cbi.compiler-builtin-id-tl-alloc
-                (One (I64 8))
-                (I64))
-              (compiler_ir_types.ir-call
-                1
-                cbi.compiler-builtin-id-tl-substring
-                (compiler_ir_types.compiler-ir-call-args-from-seq
-                  (&
-                    (compiler_ir_types.compiler-ir-value-seq3
-                      (I64 0)
-                      (I64 0)
-                      (I64 0))))
-                (I64))
-              (compiler_ir_types.ir-call
-                2
-                cbi.compiler-builtin-id-tl-string-concat
-                (compiler_ir_types.compiler-ir-call-args-from-seq
-                  (&
-                    (compiler_ir_types.compiler-ir-value-seq4
-                      (I64 0)
-                      (I64 0)
-                      (I64 0)
-                      (I64 0))))
-                (I64))
-              (Return (Some (I64 42))))))
-        Ordinary
-        false)
-      (compiler_ir_types.compiler-ir-function-seq-empty))
-    (compiler_ir_types.compiler-ir-extern-seq4
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-alloc
-        "tl_alloc"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-substring
-        "tl_substring"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-string-concat
-        "tl_string_concat"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-int-to-string
-        "tl_int_to_string"
-        (String)))
-    (compiler_ir_types.CompilerIrReturnStorageAuthority.None)))
-
-(define (compiler-backend-test-get-compiler-backend-rsp-rebase-no-push) : (__tl_dyn-array
-    String)
-  (unsafe
-    (ptr-read (ptr-addr-of be_peephole.compiler-backend-rsp-rebase-no-push))))

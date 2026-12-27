@@ -466,8 +466,7 @@
 (define (inside-epilogue? [instrs : (& mir_instrs.Vec)] [lo : i64] [k : i64]) : bool
   (and (> k lo) (epilogue-op? (array-ref instrs.slots (- k 1)))))
 
-;; Cross-function identical tails (the size-mode legacy text pass
-;; compiler-backend-outline-tails!, ELF only when `cross-fn?` is true): a block
+;; Cross-function identical tails (ELF only when `cross-fn?` is true): a block
 ;; ending in `ret` or a tail `jmp` jumps into the first earlier block with the
 ;; same straight-line suffix of at least `tail-min-bytes` encoded bytes. A trie
 ;; keyed by (parent node, token) remembers the instruction that first reached
@@ -748,11 +747,6 @@
                   (!= (fx.mir-instr-index (& ins)) mir_obj.mir-no-reg))
                 (< (mir_obj.mir-instr-disp ins) 0)
                 (> (mir_obj.mir-instr-disp ins) 2147483639)))))))))
-
-(define (outline-unit?
-  [instrs : (& mir_instrs.Vec)]
-  [fu : (& mir_obj.MirFunctionUnit)]) : bool
-  (outline-unit-check? instrs fu false false))
 
 ;; First block of an aligned ELF framed region (`(8*pushes + sub) % 16 == 8`),
 ;; or -1 for a frameless or unaligned leaf. `prolog-start-b` receives the block

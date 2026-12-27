@@ -5,9 +5,9 @@
 ;; fallthrough-suppressed and its phi-edge copies coalesce away. The then
 ;; block's terminator therefore used to emit `jmp merge` immediately before
 ;; `else:` `merge:` -- a jump to the very next instruction, retired on every
-;; taken iteration. `compiler-backend-jump-target-is-fallthrough?` only
-;; recognizes the IMMEDIATELY next block, so it cannot see through the empty
-;; else block; the assembled-body peephole can.
+;; taken iteration. A test for a jump to the next block only recognizes the
+;; IMMEDIATELY next block, so it cannot see through the empty else block; the
+;; assembled-body peephole can.
 ;;
 ;; The two probes pin both directions of the rule. Never-taken self-recursion
 ;; blocks inlining so the named bodies survive for the gate to inspect; tailrec

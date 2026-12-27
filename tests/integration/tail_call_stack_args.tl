@@ -1,7 +1,6 @@
 ;; Regression: Windows tail-call outgoing stack-argument frame reservation.
 ;;
-;; `compiler-backend-instr-outgoing-stack-space` and
-;; `compiler-backend-instr-needs-outgoing-space?` must account for
+;; The outgoing stack-argument area must account for
 ;; `CompilerIrInstr.TailCall`, not just `CompilerIrInstr.Call`/`CompilerIrInstr.CallIndirect`.
 ;;
 ;; A tail-recursive function with more than four parameters passes its later

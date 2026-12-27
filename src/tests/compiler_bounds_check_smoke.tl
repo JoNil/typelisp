@@ -6,7 +6,7 @@
 ;; it from the runtime prelude. The function is not an entry point (it takes
 ;; parameters), so the program emits as library code with no entry (#7071).
 (import compiler_backend_operands as be_operand)
-(import compiler_backend)
+(import compiler_backend_test_support as test_support)
 (import tests.backend_mir_text as mir_text)
 (import compiler_optimize)
 (import compiler_ir_types as ir)
@@ -74,7 +74,7 @@
     [(Ok asm)
       (let
         [symbol-count : i64
-          (compiler_backend.compiler-backend-string-count asm "tl_oob_abort")]
+          (test_support.compiler-backend-string-count asm "tl_oob_abort")]
         [defines-abort : bool
           (be_operand.compiler-backend-string-contains? asm "tl_oob_abort:\n")]
         (if (not (= symbol-count 1))

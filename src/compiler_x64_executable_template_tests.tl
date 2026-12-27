@@ -80,9 +80,15 @@
             ;; arena sanitizer entry.
             95)]
         [linux : String
-          (runtime_linux.compiler-backend-runtime-functions (& features))]
+          (runtime_linux.compiler-backend-runtime-functions-for-executable
+            (& features)
+            false
+            false)]
         [windows : String
-          (runtime_windows.compiler-backend-runtime-functions (& features))]
+          (runtime_windows.compiler-backend-runtime-functions-for-executable
+            (& features)
+            false
+            true)]
         ;; Each call above passes the exact registered payload identity for
         ;; its target/profile/debug combination before reaching these checks.
         (test.assert-true
@@ -154,9 +160,15 @@
         extra-features
         63)]
     [linux : String
-      (runtime_linux.compiler-backend-runtime-functions (& features))]
+      (runtime_linux.compiler-backend-runtime-functions-for-executable
+        (& features)
+        false
+        false)]
     [windows : String
-      (runtime_windows.compiler-backend-runtime-functions (& features))]
+      (runtime_windows.compiler-backend-runtime-functions-for-executable
+        (& features)
+        false
+        true)]
     (test.assert-true
       (and
         (string.contains

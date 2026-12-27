@@ -549,10 +549,10 @@
           0)]
       ;; A register-group arg occupies two ABI word positions and, when it does
       ;; not fit in the required register banks, two stack slots -- mirror exactly
-      ;; what emit-call-args does so the reserved frame space matches. That
-      ;; includes Windows: emit-call-args groups on BOTH targets (indexing by
-      ;; `position` there), so counting a Windows group arg as one scalar slot
-      ;; made tail-call stack accounting diverge from emission.
+      ;; what the argument moves do so the reserved frame space matches. That
+      ;; includes Windows: they group on BOTH targets (indexing by `position`
+      ;; there), so counting a Windows group arg as one scalar slot made
+      ;; tail-call stack accounting diverge from emission.
       (cond
         [(and
             (be_state.compiler-backend-target-sysv-aggregates?
@@ -2479,8 +2479,8 @@
 ;;      last.
 ;; `area` names where the stack arguments go. For a direct tail call that is
 ;; the caller's incoming area: a parameter still read from that area is one no
-;; store of this call changes (compiler-backend-direct-stack-param-tail-clobbers!),
-;; so the order of these stores never matters to a source.
+;; store of this call changes, so the order of these stores never matters to a
+;; source.
 (define (compiler-backend-emit-call-args-parallel-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [area : CompilerBackendStackArgArea]
@@ -3886,9 +3886,8 @@
 
 ;; A late TotalEnumSwitch trap block (`call tl_oob_abort; jmp self`) is never
 ;; referenced in emitted code once every switch targeting it omits the default
-;; range check (`compiler-backend-total-switch?`). Skipping it avoids emitting
-;; dead unreachable stubs and spurious `tl_oob_abort` references in standalone
-;; library objects.
+;; range check. Skipping it avoids emitting dead unreachable stubs and spurious
+;; `tl_oob_abort` references in standalone library objects.
 (define (compiler-backend-dead-total-switch-trap-block?
   [blocks : (& blocks compiler_ir_types.CompilerIrBlockSeq)]
   [block-index : i64]

@@ -5,6 +5,7 @@
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
 (import compiler_backend_state as be_state)
+(import compiler_backend_test_support as test_support)
 (import compiler_intern as ci)
 (import compiler_ir_types as ir)
 (import compiler_lower as lower)
@@ -120,7 +121,7 @@
 (define (emit-source-for-target
   [src : String]
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (match (backend.compiler-backend-lower-source-for-target src target)
+  (match (test_support.compiler-backend-lower-source-for-target src target)
     [(Ok program spans lower-state)
       (let
         [result : be_state.ResultCompilerBackend

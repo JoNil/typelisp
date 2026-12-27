@@ -225,27 +225,6 @@
             tail))
         tail))))
 
-(define (compiler-backend-emit-save-win64-xmm-callee-regs
-  [target : be_state.CompilerBackendTarget]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [frame : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (if (>
-    (compiler_abi.compiler-abi-callee-saved-xmm-register-count
-      (be_state.compiler-backend-target-abi target)
-      (Internal))
-    0)
-    (compiler-backend-emit-win64-xmm-callee-regs-at
-      assignments
-      vars
-      frame
-      0
-      1
-      true
-      backend-state)
-    ""))
-
 (define (compiler-backend-emit-windows-seh-prologue-tail
   [target : be_state.CompilerBackendTarget]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -296,9 +275,8 @@
         target-policy.linux)
         "    .cfi_def_cfa_register %rbp\n"
         "")
-      ;; A described prologue names no frame register (see
-      ;; compiler-backend-windows-framed-describe-saves?) and leaves its end
-      ;; marker to compiler-backend-windows-framed-save-splice.
+      ;; A prologue that describes its saves names no frame register and leaves
+      ;; its end marker to the code that adds those saves.
       (if describe-saves
         ""
         (compiler-backend-emit-windows-seh-set-rbp target))
@@ -3497,8 +3475,8 @@
 
 ;; The emission's thunk text, in registration order, as a run of leaf
 ;; functions in the ordinary executable section. Debug/backtrace emissions
-;; never register a thunk (`compiler-backend-copy-thunk-applies?`), so no
-;; `.cfi` or backtrace row describes code whose crash site has no source line.
+;; never register a thunk, so no `.cfi` or backtrace row describes code whose
+;; crash site has no source line.
 (define (compiler-backend-copy-thunk-text
   [program-index : be_state.CompilerBackendProgramIndex]) : String
   (if (<=

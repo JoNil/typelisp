@@ -144,13 +144,25 @@
     [windows-full-data : String
       (runtime_windows.compiler-backend-runtime-data (& full) false)]
     [linux-min-functions : String
-      (runtime_linux.compiler-backend-runtime-functions (& minimal))]
+      (runtime_linux.compiler-backend-runtime-functions-for-executable
+        (& minimal)
+        false
+        false)]
     [windows-min-functions : String
-      (runtime_windows.compiler-backend-runtime-functions (& minimal))]
+      (runtime_windows.compiler-backend-runtime-functions-for-executable
+        (& minimal)
+        false
+        true)]
     [linux-full-functions : String
-      (runtime_linux.compiler-backend-runtime-functions (& full))]
+      (runtime_linux.compiler-backend-runtime-functions-for-executable
+        (& full)
+        false
+        false)]
     [windows-full-functions : String
-      (runtime_windows.compiler-backend-runtime-functions (& full))]
+      (runtime_windows.compiler-backend-runtime-functions-for-executable
+        (& full)
+        false
+        true)]
     [linux-externs : String
       (runtime_linux.compiler-backend-runtime-externs (& full))]
     [windows-min-externs : String

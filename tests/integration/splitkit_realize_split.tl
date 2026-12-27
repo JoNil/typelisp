@@ -4,9 +4,9 @@
 ;;
 ;; Under `--cfg splitkit-stress` (budget>0) the greedy splits a spilled
 ;; call-spanning value at its call boundaries and the M3 realization pass
-;; (compiler-reg-splitkit-rewrite-blocks) homes a call-free post-call sub-range in
-;; a register: it reloads the value from its slot ONCE at the sub-range entry,
-;; remaps the sub-range reads (the whole coalesce class) to that register, and
+;; homes a call-free post-call sub-range in a register: it reloads the value
+;; from its slot ONCE at the sub-range entry, remaps the sub-range reads (the
+;; whole coalesce class) to that register, and
 ;; -- since the value is not redefined here -- inserts NO write-back.
 ;;
 ;; SHAPE: eight values a..h are computed before a loop and used INSIDE it, both

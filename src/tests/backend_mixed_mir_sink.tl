@@ -6,7 +6,6 @@
 (import compiler_ir_text as irt)
 (import compiler_ir_types as ir)
 (import compiler_profile_state as profile)
-(import compiler_x64_mir_object as mir)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -58,7 +57,7 @@ entry:
       [(Ok u)
         (test.assert-true
           (and
-            (= (mir.mir-object-unit-function-count (& u)) 2)
+            (= u.fn-units.len 2)
             (not (string.contains (& u.legacy-asm) "_tl_direct:"))
             (string.contains (& u.legacy-asm) "_tl_start:")
             (string.contains (& u.legacy-asm) "    call main\n"))

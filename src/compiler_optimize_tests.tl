@@ -4423,8 +4423,8 @@
 ;; 401. A correct clone answers with the callee's location under the caller's
 ;; key; attributing it to the site would answer 401/12/5, and dropping the path
 ;; would answer 0 -- which is what the backend's abort-site install reads as
-;; "no location" (compiler-backend-runtime-abort-site-install! requires a
-;; positive path id), degrading `tl_oob_abort_at` to the bare `tl_oob_abort`.
+;; "no location" (a location needs a positive path id), degrading
+;; `tl_oob_abort_at` to the bare `tl_oob_abort`.
 (define (opt-inline-mb-bounds-located-spans
   [symbols : OptInlineMultiTestSymbols]
   [debug? : bool]) : ir.CompilerSourceSpans
@@ -78714,10 +78714,10 @@ return 0" true)
       "the signed guard selects only the safe arm and removes the invalid load")))
 
 ;; Comparison folds reproduce the backend's comparison of the operand type
-;; (compiler-backend-binop-operand-ty / compiler-backend-type-size): enum tags
-;; and pointers are signed 64-bit words, Region/Invalidate wrappers compare at
-;; the inner width and signedness, and a legacy Bool-typed comparison
-;; reads the lhs value's type.
+;; (compiler-backend-type-size gives the width): enum tags and pointers are
+;; signed 64-bit words, Region/Invalidate wrappers compare at the inner width
+;; and signedness, and a legacy Bool-typed comparison reads the lhs value's
+;; type.
 (define (opt-test-compare-tag) : ast.AstType
   (Enum (opt-test-symbol "OptTestCompareTag")))
 
@@ -79905,7 +79905,7 @@ return 0" true)
 ;; at most the plan's width, which is at most 63, so the mask changes no value --
 ;; it changes what the backend can prove, which is that this shift cannot be out
 ;; of range. That is what lets the lowering drop the shift-count guard in front
-;; of `bt` (compiler-backend-bit-test-masked-count-match).
+;; of `bt`.
 (define (opt-bit-test-shape-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [base : i64]

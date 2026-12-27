@@ -226,13 +226,13 @@
 ;; (n = 0 keeps the stage-2 single-bias formulas byte-identical.)
 ;; Soundness of the line classification: the ONLY emitters that reference the
 ;; callee-save slots (offset -(8*(slot-vars+idx+1)), idx in the plan-saved set)
-;; are emit-save-callee-reg / emit-restore-callee-reg / the pop-run leaq --
-;; group word1 slots start at frame-slots+1 (above every reserved CSR slot) and
-;; emergency slots sit below frame-slots-emergency-max, so a saved-CSR-slot
-;; offset is unambiguous. Any OTHER line shape referencing one fails the audit
-;; (keep-rbp fallback on the ORIGINAL text stays correct: mov saves intact).
-;; Win64 uses the same conversion, with every prologue push described by
-;; `.seh_pushreg` and no `.seh_setframe`. Both Internal save maps use slots
+;; are the callee save, the callee restore and the pop-run leaq -- group word1
+;; slots start at frame-slots+1 (above every reserved CSR slot) and emergency
+;; slots sit below frame-slots-emergency-max, so a saved-CSR-slot offset is
+;; unambiguous. Any OTHER line shape referencing one fails the audit (keep-rbp
+;; fallback on the ORIGINAL text stays correct: mov saves intact). Win64 uses
+;; the same conversion, with every prologue push described by `.seh_pushreg`
+;; and no `.seh_setframe`. Both Internal save maps use slots
 ;; 0..4 = r12..r15,rbx and 5 = rbp. "" = not saved.
 (define (compiler-backend-rsp-rebase-make-push-regs) : (__tl_dyn-array String)
   (let
@@ -281,8 +281,7 @@
 ;;     would sit. (SIMD staging is a frame region, so it is one of those
 ;;     slots, #7497.) Instead of refusing those functions the slot region is
 ;;     anchored `guard` bytes LOWER, `guard` being the deepest dip the body
-;;     reaches (compiler-backend-text-max-rsp-dip runs the rebase audit's own
-;;     delta walk over the final text). Every transient
+;;     reaches. Every transient
 ;;     push then lands strictly ABOVE every slot -- and still READS the slots it
 ;;     stages from correctly, because the rebase re-biases each reference by the
 ;;     running delta. This is the "push above the red-zone slots" resolution of

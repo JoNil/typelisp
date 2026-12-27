@@ -1,6 +1,6 @@
 ;; compiler_backend_runtime_fixture.tl - emit runtime-helper backend fixture assembly.
-(import compiler_backend)
 (import compiler_backend_state as be_state)
+(import compiler_backend_test_support as test_support)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as diagnostic)
 (import stdlib.byte_buf)
@@ -12,10 +12,10 @@
   (cond
     [(string.eq target-name "linux-x86_64")
       (mir_text.emit-program-linux
-        (compiler_backend.compiler-backend-runtime-helper-program))]
+        (test_support.compiler-backend-runtime-helper-program))]
     [(string.eq target-name "windows-x86_64")
       (mir_text.emit-program-for-target
-        (compiler_backend.compiler-backend-runtime-helper-program)
+        (test_support.compiler-backend-runtime-helper-program)
         (Windows))]
     [else
       (Err
