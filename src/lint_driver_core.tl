@@ -45,9 +45,8 @@
 (import compiler_source_overlay as source_overlay)
 (import format_rules)
 (import format_cli_core)
-(import rewrite_tx_core as rewrite_tx)
-(import rewrite_tx_publish)
-(import (vector.vector rewrite_tx.Candidate core) as lint_cvec)
+(import atomic_write)
+(import (vector.vector atomic_write.Candidate core) as lint_cvec)
 (import unified_diff_core as unified_diff)
 (import compiler_ctfe as ctfe)
 (import lint_manual_result)
@@ -5691,7 +5690,7 @@
               (& fix)
               (& (selfhost-lint-fix-cwd (& cli-options.paths.cwd)))
               (& invocation)
-              rewrite_tx.no-faults)
+              atomic_write.no-faults)
               [(FixFailed) (return 1)]
               [(FixWouldChange) (return 1)]
               [_ (when (selfhost-lint-fix-dry-run? (& fix)) (return 0))])])]
@@ -6484,7 +6483,7 @@
   [scope : (& SelfhostLintFixScope)]
   [cwd : (& str)]
   [invocation : (& SelfhostLintInvocation)]
-  [fault : (-> i64 i64 rewrite_tx.Fault)]) : SelfhostLintFixOutcome
+  [fault : (-> atomic_write.FaultStep i64 atomic_write.Fault)]) : SelfhostLintFixOutcome
   (for [index (iterator.range 0 (lint_svec.len paths))]
     (when
       (!= (array-ref files.slots index).status 0)
@@ -6551,56 +6550,35 @@
     (for [index (iterator.range 0 (lint_svec.len (& changes.paths)))]
       (lint_cvec.push-ref!
         (&mut candidates)
-        (rewrite_tx.Candidate
+        (atomic_write.Candidate
           (lint_svec.get (& changes.paths) index "")
           (lint_svec.get (& changes.originals) index "")
           (lint_svec.get (& changes.candidates) index ""))))
     candidates))
 
-;; Whether the changed files could be published as one rewrite transaction,
-;; observed without writing anything.
+;; Whether the changed files could be published without writing anything.
 (define (selfhost-lint-fix-preflight? [changes : (& SelfhostLintFixChanges)]) : bool
   (let
     [candidates : lint_cvec.Vec (selfhost-lint-fix-candidates changes)]
-    (match (rewrite_tx_publish.rooted (&mut candidates))
-      [(Err path)
-        (format_cli_core.fmt-report
-          true
-          (str_cat.str-cat
-            "lint: cannot rewrite "
-            (& path)
-            ": unsupported path"))
-        false]
-      [(Ok parts)
-        (let
-          [outcome : rewrite_tx.Outcome
-            (match (rewrite_tx.plan (& candidates))
-              [(Err why) why]
-              [(Ok checked)
-                (rewrite_tx_publish.preflight
-                  (& parts.root)
-                  (& checked)
-                  (& candidates))])]
-          (match (& outcome)
-            [(Ready) true]
-            [_
-              (format_cli_core.fmt-report
-                true
-                (rewrite_tx_publish.message "lint" (& parts.root) (& outcome)))
-              false]))])))
+    (match (atomic_write.preflight
+      "lint"
+      (& candidates)
+      format_cli_core.fmt-report)
+      [(Ready) true]
+      [(Unchanged) true]
+      [_ false])))
 
-;; Publish every changed file through one rewrite transaction, as `fmt` does:
-;; a crash or failure leaves either all old or all new contents, and a file
-;; edited since it was read is reported as stale with nothing written. `fault`
-;; injects rewrite failures for tests.
+;; Publish every changed file via crash-safe per-file atomic replacement, as
+;; `fmt` does: a file edited since it was read is reported as stale without
+;; overwriting it. `fault` injects rewrite failures for tests.
 (define (selfhost-lint-fix-publish
   [changes : (& SelfhostLintFixChanges)]
-  [fault : (-> i64 i64 rewrite_tx.Fault)]) : SelfhostLintFixOutcome
+  [fault : (-> atomic_write.FaultStep i64 atomic_write.Fault)]) : SelfhostLintFixOutcome
   (let
     [candidates : lint_cvec.Vec (selfhost-lint-fix-candidates changes)]
-    (if (match (rewrite_tx_publish.publish
+    (if (match (atomic_write.publish
       "lint"
-      (&mut candidates)
+      (& candidates)
       fault
       format_cli_core.fmt-report)
       [(Committed) true]
@@ -6634,21 +6612,10 @@
   [fix : (& SelfhostLintFix)]
   [cwd : (& str)]
   [invocation : (& SelfhostLintInvocation)]
-  [fault : (-> i64 i64 rewrite_tx.Fault)]) : SelfhostLintFixOutcome
+  [fault : (-> atomic_write.FaultStep i64 atomic_write.Fault)]) : SelfhostLintFixOutcome
   (let
     [paths : lint_svec.Vec (selfhost-lint-fix-unique-paths input-paths)]
     [sources : lint_svec.Vec (lint_svec.new)]
-    ;; Finish a rewrite an earlier fix left interrupted before reading
-    ;; anything, whichever of its files still change now.
-    (unless
-      (selfhost-lint-fix-dry-run? fix)
-      (match (rewrite_tx_publish.recover-inputs
-        "lint"
-        (& paths)
-        format_cli_core.fmt-report)
-        [(Unchanged) unit]
-        [(Recovered) unit]
-        [_ (return FixFailed)]))
     (for [path-at (iterator.range 0 (lint_svec.len (& paths)))]
       (let
         [path : String (lint_svec.get (& paths) path-at "")]
@@ -6739,7 +6706,7 @@
                     (& fix)
                     (& (selfhost-lint-fix-cwd (& options.paths.cwd)))
                     (& invocation)
-                    rewrite_tx.no-faults)])
+                    atomic_write.no-faults)])
                 ;; A dry run that would change a file exits 1, like `fmt
                 ;; --check`. A failed fix and any dry run end without linting,
                 ;; so they never write or judge a baseline; a published or
