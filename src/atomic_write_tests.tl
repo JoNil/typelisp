@@ -1,7 +1,7 @@
 ;; atomic_write_tests.tl - Inline unit tests for crash-safe atomic file
 ;; replacement on Linux and Windows.
 (import atomic_write as aw)
-(import host_fs_link)
+(cfg (not windows) (import host_fs_link))
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -370,11 +370,11 @@
     (let
       [real : String (child (& sub) "real.tl")]
       [link1 : String (child (& root) "link1.tl")]
-      [link2 : String (child (& root) "link2.tl")]
       (write-text! (& real) "sym-old\n")
       (cfg
         (not windows)
-        (begin
+        (let
+          [link2 : String (child (& root) "link2.tl")]
           (make-symlink! "sub/real.tl" (& link1))
           (make-symlink! "link1.tl" (& link2))
           ;; Multi-hop symlink updates target and both symlinks stay symlinks.
