@@ -113138,6 +113138,33 @@ dead:
       got)))
 
 (test
+  operand-types-after-empty-array-bounds-check
+  (opt-operand-type-expect
+    "i=%0:i64"
+    "bounds_check %0, 0 message \"empty\"
+%1 = gep unit, %0 : i64
+%2 = load %1 : i64
+return %2"
+    "")
+  (opt-operand-type-expect
+    "i=%0:i64"
+    "bounds_check %0, 1 message \"nonempty\"
+%1 = gep unit, %0 : i64
+return 0"
+    "operand unit is read as 1 x i64")
+  (opt-operand-type-expect
+    ""
+    "bounds_check unit, 0 message \"empty\"
+return 0"
+    "operand unit is read as 1 x i64")
+  (opt-operand-type-expect
+    "i=%0:i32"
+    "bounds_check 0, 0 message \"empty\"
+%1 = gep unit, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64"))
+
+(test
   operand-types-distinguish-an-absent-prefix-carry
   (opt-operand-type-expect
     ""

@@ -14204,7 +14204,7 @@
   'unit)
 
 (define (opt-verify-instr-types
-  [types : (& OptOperandTypes)]
+  [types : (&mut OptOperandTypes)]
   [instr : (& ir.CompilerIrInstr)]) : ResultCompilerOptimizeVerify
   (match instr
     [(BinOp _ op lhs rhs ty)
@@ -14245,6 +14245,10 @@
       (opt-verify-operand-type types 10 value)]
     [(Word _ value _ _) (opt-verify-operand-type types 64 value)]
     [(Return (Some value)) (opt-verify-operand-type types types.result value)]
+    [(BoundsCheck index (I64 0) _)
+      (try (opt-verify-operand-type types 0 index))
+      (set! types.reachable? false)
+      (Ok)]
     ;; An address, an index or a length.
     [(or (Gep _ a b _) (CopyBytes a b _) (BoundsCheck a b _)
          (VectorLoad _ a b _ _) (TailMask _ a b _) (CpuId _ a b _))
@@ -14291,7 +14295,7 @@
               (set! types.reachable? (array-ref cfg.reachable block))
               (for [index (iterator.range 0 instrs.len)]
                 (match (opt-verify-instr-types
-                  (& types)
+                  (&mut types)
                   (ir.compiler-ir-instr-seq-borrow instrs index))
                   [(Ok) unit]
                   [(Err reason)
