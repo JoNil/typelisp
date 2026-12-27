@@ -12551,22 +12551,27 @@
         (ast.ast-source-span-start-col (deref span))))
     -1))
 
-(define (abort-site-val
+(define (abort-site-val!
+  [sites : (&mut lmap.Map)]
+  [key : i64]
   [spans : (& ir.CompilerSourceSpans)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [linked? : bool]
   [fname : i64]
   [ins : (& ir.CompilerIrInstr)]) : i64
   (match (if linked?
-    (ir.compiler-source-spans-instr-entries-lookup-location
+    (ir.compiler-source-spans-instr-entries-lookup-site
       ispans
       (ir.compiler-ir-symbol-typed-id fname)
       ins)
-    (ir.compiler-source-spans-lookup-instr-location
+    (ir.compiler-source-spans-lookup-instr-site
       spans
       (ir.compiler-ir-symbol-typed-id fname)
       ins))
     [(Some loc) (abort-location-val loc.path-id (& loc.span))]
+    [(UnsignedIndex loc)
+      (lmap.insert-ref! sites (bit-not key) 1)
+      (abort-location-val loc.path-id (& loc.span))]
     [(No) -1]))
 
 ;; Append the record of the bounds check `label` to `earlier`.
@@ -12575,6 +12580,7 @@
   [fname : i64]
   [label : i64]
   [key : i64]
+  [sites : (&mut lmap.Map)]
   [earlier : (&mut earlier_checks.Vec)]) : unit
   (let
     [record (ir.compiler-source-spans-record ispans fname label)]
@@ -12586,7 +12592,10 @@
           (EarlierCheck
             key
             (cast entry.offset : i64)
-            (abort-location-val entry.path-id (& entry.span))))))))
+            (abort-location-val entry.path-id (& entry.span))))
+        (when
+          entry.unsigned-index?
+          (lmap.insert-ref! sites (* -2 earlier.len) 1))))))
 
 (define (abort-sites!
   [bases : i64]
@@ -12665,17 +12674,38 @@
                             ispan-head))
                         (set! loaded? true))
                       (if ispans-ready?
-                        (abort-site-val spans ispans linked? fname ins)
-                        (abort-site-val spans (& lazy-ispans) linked? fname ins))))]
+                        (abort-site-val!
+                          (&mut m)
+                          key
+                          spans
+                          ispans
+                          linked?
+                          fname
+                          ins)
+                        (abort-site-val!
+                          (&mut m)
+                          key
+                          spans
+                          (& lazy-ispans)
+                          linked?
+                          fname
+                          ins))))]
                 (match ins
                   [(BoundsCheck _ _ label)
                     (if ispans-ready?
-                      (note-earlier-checks! ispans fname label key earlier)
+                      (note-earlier-checks!
+                        ispans
+                        fname
+                        label
+                        key
+                        (&mut m)
+                        earlier)
                       (note-earlier-checks!
                         (& lazy-ispans)
                         fname
                         label
                         key
+                        (&mut m)
                         earlier))]
                   [_ unit])
                 ;; The located lookup reserves its own home area. A plain
@@ -12877,12 +12907,16 @@
   [tr : PhiTramp]) : bool
   (when
     (> tr.earlier 0)
-    (emit-abort-call!
-      b
-      ctx
-      pi
-      (array-ref ctx.earlier.slots (- tr.earlier 1)).site
-      1)
+    (let
+      [check (& (array-ref ctx.earlier.slots (- tr.earlier 1)))]
+      (when
+        (>= check.site 0)
+        (mir-mov-ri!
+          b
+          4
+          (abi.compiler-abi-gp-arg-register-id fa (Platform) 3)
+          (pick (lmap.contains? (& ctx.sites) (* -2 tr.earlier)) 1 0)))
+      (emit-abort-call! b ctx pi check.site 1))
     (return true))
   (match (& (array-ref seq.slots tr.from-lbl))
     [(Block _ instrs)
@@ -13022,7 +13056,14 @@
               (extend! b r1 r1 dt)
               (extend! b r2 r2 dt)
               (mov! b mo.mir-op-mov-ri 8 r3 0 0 (pick (= (ty-s dt) 0) 1 0))))
-          (when rerun? (emit-earlier-checks! b ctx tramps tr earlier r1 r2)))
+          (when rerun? (emit-earlier-checks! b ctx tramps tr earlier r1 r2))
+          (when
+            (and (= kind 1) (>= site 0))
+            (mir-mov-ri!
+              b
+              4
+              (abi.compiler-abi-gp-arg-register-id fa (Platform) 3)
+              (pick (lmap.contains? (& ctx.sites) (bit-not key)) 1 0))))
         (emit-abort-call-entry! b ctx pi site kind (& call-override))
         true)]))
 

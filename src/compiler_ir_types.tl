@@ -11039,26 +11039,28 @@
   (id i64)
   (path-id i64)
   (span ast.AstSourceSpan)
-  (kind i32)
+  (kind i16)
+  (unsigned-index? bool)
   (offset i32))
 
 ;; `kind` values of the key variants.
-(define (compiler-source-spans-instr-kind-value) : i32
-  (cast 0 : i32))
+(define (compiler-source-spans-instr-kind-value) : i16
+  (cast 0 : i16))
 
-(define (compiler-source-spans-instr-kind-store) : i32
-  (cast 1 : i32))
+(define (compiler-source-spans-instr-kind-store) : i16
+  (cast 1 : i16))
 
-(define (compiler-source-spans-instr-kind-bounds) : i32
-  (cast 2 : i32))
+(define (compiler-source-spans-instr-kind-bounds) : i16
+  (cast 2 : i16))
 
-(define (compiler-source-spans-instr-kind-earlier) : i32
-  (cast 3 : i32))
+(define (compiler-source-spans-instr-kind-earlier) : i16
+  (cast 3 : i16))
 
 (define (compiler-source-spans-instr-entry
   [key : CompilerSourceSpansInstrKey]
   [path-id : i64]
-  [span : ast.AstSourceSpan]) : CompilerSourceSpansInstrEntry
+  [span : ast.AstSourceSpan]
+  [unsigned-index? : bool]) : CompilerSourceSpansInstrEntry
   (match key
     [(Value function id)
       (CompilerSourceSpansInstrEntry
@@ -11067,6 +11069,7 @@
         path-id
         span
         (compiler-source-spans-instr-kind-value)
+        false
         (cast 0 : i32))]
     [(Store function id)
       (CompilerSourceSpansInstrEntry
@@ -11075,6 +11078,7 @@
         path-id
         span
         (compiler-source-spans-instr-kind-store)
+        false
         (cast 0 : i32))]
     [(Bounds function id)
       (CompilerSourceSpansInstrEntry
@@ -11083,7 +11087,18 @@
         path-id
         span
         (compiler-source-spans-instr-kind-bounds)
+        unsigned-index?
         (cast 0 : i32))]))
+
+(defenum CompilerInstrSite
+  (No)
+  (Some CompilerSourceLocation)
+  (UnsignedIndex CompilerSourceLocation))
+
+(define (compiler-instr-site-unsigned? [site : (& CompilerInstrSite)]) : bool
+  (match site
+    [(UnsignedIndex _) true]
+    [_ false]))
 
 (defstruct CompilerSourceSpansInstrEntryList
   (slots (__tl_dyn-array CompilerSourceSpansInstrEntry))
@@ -11458,7 +11473,7 @@
 (define (compiler-source-spans-instr-bucket
   [function : i64]
   [id : i64]
-  [kind : i32]
+  [kind : i16]
   [next-base : i64]) : i64
   (let
     [mixed : u64 (+ (cast function : u64) (* 1000003 (cast id : u64)))]
@@ -11619,7 +11634,7 @@
   [entries : (& entries CompilerSourceSpansInstrEntryList)]
   [function : i64]
   [id : i64]
-  [kind : i32]) : CompilerMaybeSourceLocation
+  [kind : i16]) : CompilerInstrSite
   (let
     [next-base : i64
       (- (array-length entries.index) (array-length entries.slots))]
@@ -11643,11 +11658,15 @@
               (= entry.id id)
               (= entry.function.value function)
               (= entry.kind kind))
-            (return
-              (Some
+            (let
+              [loc
                 (CompilerSourceLocation
                   entry.path-id
-                  (clone-ast-source-span (& entry.span))))))))
+                  (clone-ast-source-span (& entry.span)))]
+              (return
+                (if entry.unsigned-index?
+                  (UnsignedIndex loc)
+                  (Some loc)))))))
       (set!
         slot
         (if indexed?
@@ -11657,7 +11676,7 @@
 
 (define (compiler-source-spans-instr-entry-list-lookup
   [entries : (& CompilerSourceSpansInstrEntryList)]
-  [key : CompilerSourceSpansInstrKey]) : CompilerMaybeSourceLocation
+  [key : CompilerSourceSpansInstrKey]) : CompilerInstrSite
   (match key
     [(Value function id)
       (compiler-source-spans-instr-entry-list-lookup-fields
@@ -11749,7 +11768,8 @@
   [spans : (MutPtr CompilerSourceSpans)]
   [key : CompilerSourceSpansInstrKey]
   [path-id : i64]
-  [span : ast.AstSourceSpan]) : unit
+  [span : ast.AstSourceSpan]
+  [unsigned-index? : bool]) : unit
   (unsafe
     (let
       [view : (MutPtr CompilerSourceSpansView)
@@ -11758,7 +11778,7 @@
         (deref view).instr-entries
         (compiler-source-spans-instr-entry-list-append
           (deref view).instr-entries
-          (compiler-source-spans-instr-entry key path-id span)))
+          (compiler-source-spans-instr-entry key path-id span unsigned-index?)))
       (set! (deref view).instr-count (+ (deref view).instr-count 1)))))
 
 (define (compiler-source-spans-insert-instr-entry-located
@@ -11766,15 +11786,25 @@
   [key : CompilerSourceSpansInstrKey]
   [path-id : i64]
   [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (match spans
-    [(Spans entries instr-entries instr-count spmd)
-      (Spans
-        entries
-        (compiler-source-spans-instr-entry-list-append
-          instr-entries
-          (compiler-source-spans-instr-entry key path-id span))
-        (+ instr-count 1)
-        spmd)]))
+  (compiler-source-spans-insert-site
+    spans
+    key
+    (Some (CompilerSourceLocation path-id span))))
+
+(define (compiler-source-spans-insert-site
+  [spans : CompilerSourceSpans]
+  [key : CompilerSourceSpansInstrKey]
+  [site : CompilerInstrSite]) : CompilerSourceSpans
+  (match (& site)
+    [(No) spans]
+    [(or (Some loc) (UnsignedIndex loc))
+      (compiler-source-spans-append-instr-entry
+        spans
+        (compiler-source-spans-instr-entry
+          key
+          loc.path-id
+          loc.span
+          (compiler-instr-site-unsigned? (& site))))]))
 
 (define (clone-compiler-source-spans-instr-entry
   [entry : (& CompilerSourceSpansInstrEntry)]) : CompilerSourceSpansInstrEntry
@@ -11784,6 +11814,7 @@
     entry.path-id
     (clone-ast-source-span (& entry.span))
     entry.kind
+    entry.unsigned-index?
     entry.offset))
 
 (define (compiler-source-spans-append-instr-entry
@@ -11803,17 +11834,18 @@
   [function : CompilerIrSymbolId]
   [label : i64]
   [offset : i64]
-  [location : CompilerMaybeSourceLocation]) : CompilerSourceSpans
-  (match location
-    [(Some (CompilerSourceLocation path-id span))
+  [location : CompilerInstrSite]) : CompilerSourceSpans
+  (match (& location)
+    [(or (Some loc) (UnsignedIndex loc))
       (compiler-source-spans-append-instr-entry
         spans
         (CompilerSourceSpansInstrEntry
           function
           label
-          path-id
-          span
+          loc.path-id
+          loc.span
           (compiler-source-spans-instr-kind-earlier)
+          (compiler-instr-site-unsigned? (& location))
           (cast offset : i32)))]
     ;; The earlier check still has to run: it aborts without a location.
     [(No)
@@ -11960,7 +11992,7 @@
 (define (compiler-source-spans-lookup-bounds-location
   [spans : (& CompilerSourceSpans)]
   [function : CompilerIrSymbolId]
-  [label : i64]) : CompilerMaybeSourceLocation
+  [label : i64]) : CompilerInstrSite
   (match spans
     [(Spans _ entries _ _)
       (compiler-source-spans-lookup-bounds entries function label)]))
@@ -12010,16 +12042,12 @@
       (match (& (deref spans))
         [(Spans _ entries _ _)
           (compiler-source-spans-instr-entry-list-lookup entries source)])]
-    (match location
-      [(Some (CompilerSourceLocation path-id span))
-        (set!
-          (deref spans)
-          (compiler-source-spans-insert-instr-entry-located
-            (replace! (deref spans) (compiler-source-spans-empty))
-            target
-            path-id
-            span))]
-      [(No) unit])))
+    (set!
+      (deref spans)
+      (compiler-source-spans-insert-site
+        (replace! (deref spans) (compiler-source-spans-empty))
+        target
+        location))))
 
 (defenum CompilerSourceSpansMaybeInstrKey
   (No)
@@ -12120,11 +12148,12 @@
   [instr-entries : (& CompilerSourceSpansInstrEntryList)]
   [function : CompilerIrSymbolId]
   [ok-label : i64]
-  [fuel : i64]) : CompilerMaybeSourceLocation
+  [fuel : i64]) : CompilerInstrSite
   (match (compiler-source-spans-instr-entry-list-lookup
     instr-entries
     (Bounds function ok-label))
     [(Some found) (Some found)]
+    [(UnsignedIndex found) (UnsignedIndex found)]
     [(No)
       (if (<= fuel 0)
         (No)
@@ -12152,7 +12181,7 @@
 (define (compiler-source-spans-lookup-bounds
   [instr-entries : (& CompilerSourceSpansInstrEntryList)]
   [function : CompilerIrSymbolId]
-  [ok-label : i64]) : CompilerMaybeSourceLocation
+  [ok-label : i64]) : CompilerInstrSite
   ;; An empty table can never answer. Skip decoding clone-label suffixes.
   (if (= instr-entries.len 0)
     (No)
@@ -12162,23 +12191,23 @@
       ok-label
       8)))
 
-(define (compiler-source-spans-lookup-instr-location
+(define (compiler-source-spans-lookup-instr-site
   [spans : (& CompilerSourceSpans)]
   [function : CompilerIrSymbolId]
-  [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
+  [instr : (& CompilerIrInstr)]) : CompilerInstrSite
   (match spans
     [(Spans _ instr-entries _ _)
-      (compiler-source-spans-instr-entries-lookup-location
+      (compiler-source-spans-instr-entries-lookup-site
         instr-entries
         function
         instr)]))
 
 ;; `instr`'s location in one instruction entry list (the program's, or one
 ;; function's indexed list).
-(define (compiler-source-spans-instr-entries-lookup-location
+(define (compiler-source-spans-instr-entries-lookup-site
   [instr-entries : (& CompilerSourceSpansInstrEntryList)]
   [function : CompilerIrSymbolId]
-  [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
+  [instr : (& CompilerIrInstr)]) : CompilerInstrSite
   (if (= instr-entries.len 0)
     (No)
     (match instr
@@ -12200,6 +12229,28 @@
               function.value
               dst
               (compiler-source-spans-instr-kind-value))))])))
+
+(define (compiler-source-spans-instr-entries-lookup-location
+  [entries : (& CompilerSourceSpansInstrEntryList)]
+  [function : CompilerIrSymbolId]
+  [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
+  (match (compiler-source-spans-instr-entries-lookup-site
+    entries
+    function
+    instr)
+    [(No) (No)]
+    [(or (Some loc) (UnsignedIndex loc)) (Some loc)]))
+
+(define (compiler-source-spans-lookup-instr-location
+  [spans : (& CompilerSourceSpans)]
+  [function : CompilerIrSymbolId]
+  [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
+  (match spans
+    [(Spans _ entries _ _)
+      (compiler-source-spans-instr-entries-lookup-location
+        entries
+        function
+        instr)]))
 
 (define (compiler-source-spans-count [spans : (& CompilerSourceSpans)]) : i64
   (match spans
