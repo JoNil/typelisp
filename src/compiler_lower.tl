@@ -6828,11 +6828,6 @@
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-region-reset)
 
-;; Rewinds the current arena unless it is atomic, which `with-escape` keeps.
-(define (lower-tl-region-escape-reset-symbol) : i64
-  (cbi.compiler-builtin-refresh!)
-  cbi.compiler-builtin-id-tl-region-escape-reset)
-
 (define (lower-tl-region-mark-symbol) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-region-mark)
@@ -6860,6 +6855,10 @@
 (define (lower-tl-arena-make-symbol) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-arena-make)
+
+(define (lower-tl-arena-make-small-symbol) : i64
+  (cbi.compiler-builtin-refresh!)
+  cbi.compiler-builtin-id-tl-arena-make-small)
 
 (define (lower-tl-arena-destroy-symbol) : i64
   (cbi.compiler-builtin-refresh!)
@@ -26427,7 +26426,7 @@
                           normal-entry
                           env
                           mark-name
-                          (lower-tl-region-escape-reset-symbol)))]
+                          (lower-tl-region-reset-symbol)))]
                     [normal-done : LowerState
                       (try
                         (lower-emit-arena-restore normal-rewound env saved-name))]
@@ -49775,7 +49774,7 @@
                                   (match (try
                                     (lower-runtime-call-values
                                       restore-scratch-state
-                                      (lower-tl-region-escape-reset-symbol)
+                                      (lower-tl-region-reset-symbol)
                                       (ir.compiler-ir-value-seq1 (Var mark-var))
                                       (& (Unit))))
                                     [(Expr rewind-state _ _) rewind-state])])]
@@ -49793,7 +49792,7 @@
                   (match (try
                     (lower-runtime-call-values
                       restore-scratch-state
-                      (lower-tl-region-escape-reset-symbol)
+                      (lower-tl-region-reset-symbol)
                       (ir.compiler-ir-value-seq1 (Var mark-var))
                       (& (Unit))))
                     [(Expr rewind-state _ _) rewind-state])])])]
@@ -49952,9 +49951,86 @@
                       escaped-ty)])])]
           [_ (Err (lower-err "lower: missing scratch head arena"))])])))
 
-;; Enter `with-escape` after switching to `scratch`: compare its canonical root
-;; against `enclosing-var`, and when they alias (#10923), allocate a fresh
-;; one-shot scratch arena so clone-out into `enclosing-var` is never rewound.
+;; Check whether the canonical `with-escape` arena handle needs a fresh
+;; thread-local one-shot scratch arena: either it aliases `enclosing-var`
+;; (#10923) or its header flags word at offset +48 has bit 0 (atomic) set
+;; (#13079). Branches to `alias-label` when one-shot scratch is required and
+;; to `normal-label` otherwise.
+(define (lower-with-escape-branch-mode
+  [state : LowerState]
+  [canonical-value : ir.CompilerIrValue]
+  [enclosing-var : i64]
+  [alias-label : i64]
+  [normal-label : i64]) : LowerState
+  (match (lower-emit-binop
+    state
+    ir.CompilerIrBinOp.Eq
+    canonical-value
+    (ir.CompilerIrValue.Var enclosing-var)
+    (ast.AstType.I64))
+    [(Expr eq-state eq-value _)
+      (match (lower-state-fresh-label eq-state "escape_entry_check_null")
+        [(Label check-null-label-state check-null-label)
+          (match (lower-state-fresh-label
+            check-null-label-state
+            "escape_entry_check_atomic")
+            [(Label check-atomic-label-state check-atomic-label)
+              (let
+                [check-null-entry : LowerState
+                  (lower-state-finish-block
+                    (lower-state-emit
+                      check-atomic-label-state
+                      (Branch eq-value alias-label check-null-label))
+                    check-null-label)]
+                (match (lower-emit-binop
+                  check-null-entry
+                  ir.CompilerIrBinOp.Eq
+                  canonical-value
+                  (ir.CompilerIrValue.I64 0)
+                  (ast.AstType.I64))
+                  [(Expr null-state is-null-value _)
+                    (let
+                      [check-atomic-entry : LowerState
+                        (lower-state-finish-block
+                          (lower-state-emit
+                            null-state
+                            (Branch
+                              is-null-value
+                              normal-label
+                              check-atomic-label))
+                          check-atomic-label)]
+                      (match (lower-load-at-offset
+                        check-atomic-entry
+                        (& canonical-value)
+                        48
+                        (& (ast.AstType.I64)))
+                        [(Expr flags-state flags-value _)
+                          (match (lower-emit-binop
+                            flags-state
+                            ir.CompilerIrBinOp.BitAnd
+                            flags-value
+                            (ir.CompilerIrValue.I64 1)
+                            (ast.AstType.I64))
+                            [(Expr bit-state bit-value _)
+                              (match (lower-emit-binop
+                                bit-state
+                                ir.CompilerIrBinOp.Ne
+                                bit-value
+                                (ir.CompilerIrValue.I64 0)
+                                (ast.AstType.I64))
+                                [(Expr atomic-state is-atomic-value _)
+                                  (lower-state-emit
+                                    atomic-state
+                                    (Branch
+                                      is-atomic-value
+                                      alias-label
+                                      normal-label))])])]))]))])])]))
+
+;; Enter `with-escape` after switching to `scratch`: when `scratch` aliases
+;; `enclosing-var` (#10923) or is atomic (#13079), allocate a fresh one-shot
+;; thread-local scratch arena (`tl_arena_make_small`) so clone-out into
+;; `enclosing-var` is never rewound, pre-existing and concurrent atomic-arena
+;; allocations stay untouched, and body allocations are reclaimed on every exit.
 (define (lower-with-escape-enter
   [scope : LowerExprScope]
   [state : LowerState]
@@ -49972,105 +50048,109 @@
           (& (I64))))]
     (match canonical
       [(Expr canonical-state canonical-value _)
-        (match (lower-state-alloc-var canonical-state)
-          [(LowerAlloc.Alloc eq-alloc alias-var)
-            (let
-              [eq-state : LowerState
-                (lower-state-emit
-                  eq-alloc
-                  (ir.ir-binop
-                    alias-var
-                    ir.CompilerIrBinOp.Eq
-                    canonical-value
-                    (ir.CompilerIrValue.Var enclosing-var)
-                    (ast.AstType.I64)))]
-              (match (lower-state-fresh-label eq-state "escape_entry_alias")
-                [(Label alias-label-state alias-label)
-                  (match (lower-state-fresh-label
-                    alias-label-state
-                    "escape_entry_normal")
-                    [(Label normal-label-state normal-label)
-                      (match (lower-state-fresh-label
-                        normal-label-state
-                        "escape_entry_merge")
-                        [(Label labels-state merge-label)
+        (match (lower-state-fresh-label canonical-state "escape_entry_alias")
+          [(Label alias-label-state alias-label)
+            (match (lower-state-fresh-label
+              alias-label-state
+              "escape_entry_normal")
+              [(Label normal-label-state normal-label)
+                (match (lower-state-fresh-label
+                  normal-label-state
+                  "escape_entry_merge")
+                  [(Label labels-state merge-label)
+                    (let
+                      [branched-state : LowerState
+                        (lower-with-escape-branch-mode
+                          labels-state
+                          canonical-value
+                          enclosing-var
+                          alias-label
+                          normal-label)]
+                      [normal-entry : LowerState
+                        (lower-state-finish-block branched-state normal-label)]
+                      [normal-mark : LowerExpr
+                        (try
+                          (lower-runtime-call-values
+                            normal-entry
+                            (lower-tl-region-mark-symbol)
+                            (ir.compiler-ir-value-seq-empty)
+                            (& (U64))))]
+                      (match normal-mark
+                        [(Expr normal-mark-state normal-mark-val _)
                           (let
-                            [normal-entry : LowerState
+                            [normal-end-label : i64
+                              (lower-state-current-label normal-mark-state)]
+                            [alias-entry : LowerState
                               (lower-state-finish-block
                                 (lower-state-emit
-                                  labels-state
-                                  (Branch
-                                    (Var alias-var)
-                                    alias-label
-                                    normal-label))
-                                normal-label)]
-                            [normal-mark : LowerExpr
+                                  normal-mark-state
+                                  (Jump merge-label))
+                                alias-label)]
+                            [temp-made : LowerExpr
                               (try
                                 (lower-runtime-call-values
-                                  normal-entry
-                                  (lower-tl-region-mark-symbol)
+                                  alias-entry
+                                  (lower-tl-arena-make-small-symbol)
                                   (ir.compiler-ir-value-seq-empty)
-                                  (& (U64))))]
-                            (match normal-mark
-                              [(Expr normal-mark-state normal-mark-val _)
+                                  (& (I64))))]
+                            (match temp-made
+                              [(Expr temp-state temp-value _)
                                 (let
-                                  [alias-entry : LowerState
-                                    (lower-state-finish-block
-                                      (lower-state-emit
-                                        normal-mark-state
-                                        (Jump merge-label))
-                                      alias-label)]
-                                  [temp-made : LowerExpr
+                                  [set-temp : LowerExpr
                                     (try
                                       (lower-runtime-call-values
-                                        alias-entry
-                                        (lower-tl-arena-make-symbol)
-                                        (ir.compiler-ir-value-seq-empty)
-                                        (& (I64))))]
-                                  (match temp-made
-                                    [(Expr temp-state temp-value _)
+                                        temp-state
+                                        (lower-tl-arena-set-symbol)
+                                        (ir.compiler-ir-value-seq1 temp-value)
+                                        (& (Unit))))]
+                                  (match set-temp
+                                    [(Expr set-temp-state _ _)
                                       (let
-                                        [set-temp : LowerExpr
-                                          (try
-                                            (lower-runtime-call-values
-                                              temp-state
-                                              (lower-tl-arena-set-symbol)
-                                              (ir.compiler-ir-value-seq1
-                                                temp-value)
-                                              (& (Unit))))]
-                                        (match set-temp
-                                          [(Expr set-temp-state _ _)
-                                            (let
-                                              [merge-entry : LowerState
-                                                (lower-state-finish-block
-                                                  (lower-state-emit
-                                                    set-temp-state
-                                                    (Jump merge-label))
-                                                  merge-label)]
-                                              (match (lower-store-value-phi
-                                                merge-entry
-                                                normal-mark-val
-                                                normal-label
-                                                (ir.CompilerIrValue.I64 0)
-                                                alias-label
-                                                (& (ast.AstType.U64)))
-                                                [(Expr
-                                                    mark-state
-                                                    (Var mark-var)
-                                                    _)
-                                                  (lower-with-scratch-or-escape-body
-                                                    scope
-                                                    mark-state
-                                                    enclosing-var
-                                                    mark-var
-                                                    alias-var
-                                                    body
-                                                    step
-                                                    expected-ty)]
-                                                [_
-                                                  (Err
-                                                    (lower-err
-                                                      "lower: missing escape arena mark"))]))]))]))]))])])]))])])))
+                                        [alias-end-label : i64
+                                          (lower-state-current-label
+                                            set-temp-state)]
+                                        [merge-entry : LowerState
+                                          (lower-state-finish-block
+                                            (lower-state-emit
+                                              set-temp-state
+                                              (Jump merge-label))
+                                            merge-label)]
+                                        (match (lower-store-value-phi
+                                          merge-entry
+                                          normal-mark-val
+                                          normal-end-label
+                                          (ir.CompilerIrValue.I64 0)
+                                          alias-end-label
+                                          (& (ast.AstType.U64)))
+                                          [(Expr mark-state (Var mark-var) _)
+                                            (match (lower-store-value-phi
+                                              mark-state
+                                              (ir.CompilerIrValue.Bool false)
+                                              normal-end-label
+                                              (ir.CompilerIrValue.Bool true)
+                                              alias-end-label
+                                              (& (ast.AstType.Bool)))
+                                              [(Expr
+                                                  one-shot-state
+                                                  (Var one-shot-var)
+                                                  _)
+                                                (lower-with-scratch-or-escape-body
+                                                  scope
+                                                  one-shot-state
+                                                  enclosing-var
+                                                  mark-var
+                                                  one-shot-var
+                                                  body
+                                                  step
+                                                  expected-ty)]
+                                              [_
+                                                (Err
+                                                  (lower-err
+                                                    "lower: missing escape arena mode"))])]
+                                          [_
+                                            (Err
+                                              (lower-err
+                                                "lower: missing escape arena mark"))]))]))]))]))])])])])))
 
 (define (lower-with-escape
   [scope : LowerExprScope]

@@ -56676,6 +56676,7 @@ exit:
     [conflict-reason : i64
       (opt.opt-loop-preheaders-header-reason
         (& conflict-input)
+        (& (opt.opt-cfg-index-build (& conflict-input)))
         (ir.compiler-ir-label "loop")
         (opt-preheader-two-entry-outside))]
     [conflict-blocks : ir.CompilerIrBlockList
@@ -56733,6 +56734,7 @@ exit:
     [agree-reason : i64
       (opt.opt-loop-preheaders-header-reason
         (& agree-input)
+        (& (opt.opt-cfg-index-build (& agree-input)))
         (ir.compiler-ir-label "loop")
         (opt-preheader-two-entry-outside))]
     [agree-blocks : ir.CompilerIrBlockList
@@ -56899,6 +56901,194 @@ exit:
                 [_ false])
               "agreeing header phi reads constant 10 directly from loop__preheader")])]
       [(No) (test.assert-true false "loop header block must exist")])))
+
+(define (opt-check-preheaders [source : String] [result : String]) : unit
+  (let
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [input (irt.func source)]
+    [expected (irt.func result)]
+    [borrowed (opt-loop-preheaders-function (& input))]
+    [context
+      (opt.opt-cfg-context-build-borrowed (opt.opt-function-blocks (& input)))]
+    (opt-assert-verdict (& input) "preheader input verifies")
+    (opt-assert-verdict (& borrowed) "synthesized preheaders verify")
+    (test.assert-true
+      (opt.opt-function-eq bases (& borrowed) (& expected))
+      "borrowed preheader synthesis matches the expected CFG and frame")
+    (match (opt.opt-loop-preheaders-function-with-context-result
+      context
+      true
+      input)
+      [(Result next fresh)
+        (test.assert-true
+          (opt.opt-function-eq bases (& next) (& expected))
+          "consuming preheader synthesis matches the expected CFG and frame")
+        (match (opt.opt-loop-preheaders-function-with-context-result
+          fresh
+          true
+          next)
+          [(Result twice _)
+            (test.assert-true
+              (opt.opt-function-eq bases (& twice) (& expected))
+              "the returned CFG recognizes all synthesized preheaders")])])))
+
+(test
+  preheaders-shared-edges-and-phi-order
+  (opt-check-preheaders
+    "function @shared(x=%0:i64, c=%1:bool) -> i64 vars 4 {
+     entry:
+       branch %1, left, right
+     left:
+       switch %0 base 0 [0:first, 1:second, 2:first] default second : i64
+     right:
+       branch %1, second, first
+     first:
+       %2 = phi [1, left], [2, right], [3, back1] : i64
+       branch %1, back1, first__preheader
+     second:
+       %3 = phi [4, left], [5, right], [6, back2] : i64
+       branch %1, back2, first__preheader
+     back2:
+       jump second
+     back1:
+       jump first
+     first__preheader:
+       return 0
+     }"
+    "function @shared(x=%0:i64, c=%1:bool) -> i64 vars 6 {
+     entry:
+       branch %1, left, right
+     left:
+       switch %0 base 0 [0:first__preheader1, 1:second__preheader, 2:first__preheader1] default second__preheader : i64
+     right:
+       branch %1, second__preheader, first__preheader1
+     first__preheader1:
+       %5 = phi [1, left], [2, right] : i64
+       jump first
+     first:
+       %2 = phi [%5, first__preheader1], [3, back1] : i64
+       branch %1, back1, first__preheader
+     second__preheader:
+       %4 = phi [4, left], [5, right] : i64
+       jump second
+     second:
+       %3 = phi [%4, second__preheader], [6, back2] : i64
+       branch %1, back2, first__preheader
+     back2:
+       jump second
+     back1:
+       jump first
+     first__preheader:
+       return 0
+     }"))
+
+(test
+  preheaders-nested-fallthrough-and-multiple-latches
+  (opt-check-preheaders
+    "function @nested(c=%0:bool) -> i64 vars 5 {
+     entry:
+       branch %0, outer, side
+     side:
+       %1 = mov 2 : i64
+     outer:
+       %2 = phi [1, entry], [%1, side], [4, latch] : i64
+       branch %0, inner, exit
+     back:
+       %3 = add %2, 1 : i64
+     inner:
+       %4 = phi [%2, outer], [%3, back], [0, inner] : i64
+       switch %4 base 0 [0:inner, 1:back] default latch : i64
+     latch:
+       jump outer
+     exit:
+       return %2
+     }"
+    "function @nested(c=%0:bool) -> i64 vars 6 {
+     entry:
+       branch %0, outer__preheader, side
+     side:
+       %1 = mov 2 : i64
+       jump outer__preheader
+     outer__preheader:
+       %5 = phi [1, entry], [%1, side] : i64
+       jump outer
+     outer:
+       %2 = phi [%5, outer__preheader], [4, latch] : i64
+       branch %0, inner__preheader, exit
+     back:
+       %3 = add %2, 1 : i64
+       jump inner
+     inner__preheader:
+       jump inner
+     inner:
+       %4 = phi [%2, inner__preheader], [%3, back], [0, inner] : i64
+       switch %4 base 0 [0:inner, 1:back] default latch : i64
+     latch:
+       jump outer
+     exit:
+       return %2
+     }"))
+
+(test
+  preheaders-mixed-switch-and-unreachable-fallthrough
+  (opt-check-preheaders
+    "function @mixed(x=%0:i64, c=%1:bool) -> i64 vars 3 {
+     entry:
+       branch %1, first, exit
+     dead:
+       %2 = mov 1 : i64
+     first:
+       switch %0 base 0 [0:first, 1:second, 2:first] default second : i64
+     second:
+       branch %1, second, exit
+     exit:
+       return 0
+     }"
+    "function @mixed(x=%0:i64, c=%1:bool) -> i64 vars 3 {
+     entry:
+       branch %1, first__preheader, exit
+     dead:
+       %2 = mov 1 : i64
+       jump first
+     first__preheader:
+       jump first
+     first:
+       switch %0 base 0 [0:first, 1:second__preheader, 2:first] default second__preheader : i64
+     second__preheader:
+       jump second
+     second:
+       branch %1, second, exit
+     exit:
+       return 0
+     }"))
+
+(test
+  preheaders-entry-and-self-edges
+  (opt-check-preheaders
+    "function @entry_loop(c=%0:bool) -> i64 vars 1 {
+     entry:
+       branch %0, entry, loop
+     loop:
+       branch %0, loop, tail
+     tail:
+       branch %0, tail, exit
+     exit:
+       return 0
+     }"
+    "function @entry_loop(c=%0:bool) -> i64 vars 1 {
+     entry:
+       branch %0, entry, loop__preheader
+     loop__preheader:
+       jump loop
+     loop:
+       branch %0, loop, tail__preheader
+     tail__preheader:
+       jump tail
+     tail:
+       branch %0, tail, exit
+     exit:
+       return 0
+     }"))
 
 (test
   preheader-synthesis-refuses-remainder-and-simd-tail-header-phis
@@ -101920,22 +102110,26 @@ i0.cont:
   [outside : opt.OptLabelSet]
   [preheader : i64]) : ir.CompilerIrBlockList
   (let
-    [frame : i64 (opt-loop-preheaders-initial-frame (& blocks))]
-    (opt.opt-loop-preheaders-apply-with-frame
-      blocks
-      header
+    [frame (opt-loop-preheaders-initial-frame (& blocks))]
+    [ctx (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [batch (opt.opt-loop-preheaders-empty)]
+    (opt.opt-loop-preheaders-add!
+      (&mut batch)
+      (& ctx.doms)
+      (opt.opt-global-block-id (& ctx.doms) header)
       outside
-      preheader
-      frame).blocks))
+      preheader)
+    (opt.opt-loop-preheaders-apply blocks (& ctx.doms) (& batch) frame).blocks))
 
 (define (opt-loop-preheaders-blocks [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
-    [frame : i64 (opt-loop-preheaders-initial-frame blocks)]
-    (opt.opt-loop-preheaders-rounds
-      (ir.clone-compiler-ir-block-list blocks)
-      frame
-      (+ 1 (ir.compiler-ir-block-list-count blocks))
-      false).blocks))
+    [frame (opt-loop-preheaders-initial-frame blocks)]
+    [ctx (opt.opt-cfg-context-build-borrowed blocks)]
+    [batch (opt.opt-loop-preheaders-plans blocks (& ctx))]
+    [copy (ir.clone-compiler-ir-block-list blocks)]
+    (if (= (array-length batch.headers) 0)
+      copy
+      (opt.opt-loop-preheaders-apply copy (& ctx.doms) (& batch) frame).blocks)))
 
 (define (opt-loop-preheaders-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func

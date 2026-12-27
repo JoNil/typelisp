@@ -8268,13 +8268,16 @@ typecheck as bare `arena.Arena` or branded `(arena.Arena r)` from
 with `with-arena`. A raw `i64` does not satisfy this requirement.
 
 The body is a non-empty expression sequence evaluated with that arena as the
-active allocation target. On exit the active arena is switched back, the
-result is copied out, the scratch arena is rewound to its entry mark, and the
-active arena is restored. An atomic arena is not rewound, since other threads
-may allocate in it: what the body allocates there stays until the arena is
-destroyed or explicitly rewound, so a loop over one `arena.make-atomic` arena
-grows it on every pass. Use an `arena.make` arena or `with-scratch` where the
-memory must be reclaimed.
+active allocation target when it is a non-atomic arena distinct from the
+enclosing active arena; on exit the active arena is switched back, the result
+is copied out, the scratch arena is rewound to its entry mark, and the active
+arena is restored. When the passed arena is atomic (`arena.make-atomic`) or
+aliases the enclosing active arena, `with-escape` instead evaluates the body in
+a fresh thread-local one-shot scratch arena, clones the result into the
+enclosing active arena, and destroys that temporary scratch arena on every exit
+(normal or early exit). Pre-existing and concurrent allocations in an atomic
+arena are never rewound or touched, while body allocations are still reclaimed
+on every pass.
 
 **Clone-out:** the result of `with-escape` and `with-scratch` is copied out by
 ordinary code. When the body's type is Copy and not a function type, the
@@ -8303,9 +8306,10 @@ arenas and `with-scratch` for one-shot scratch work.
 **Scratch body region:** the checker assigns the body a fresh anonymous
 region scoped to the form, as it does for `with-arena`. This region has its own
 arena identity and ends on every exit after clone-out reads the body's value.
-The checker rejects subsequent use of a body allocation even when
-`with-escape` leaves an atomic arena's storage intact. On exit, `with-escape`
-rewinds an ordinary arena and `with-scratch` destroys its fresh arena.
+The checker rejects subsequent use of a body allocation on every exit. On exit,
+`with-escape` rewinds an ordinary non-aliased arena or destroys its temporary
+one-shot arena when the target is atomic or aliased, and `with-scratch`
+destroys its fresh arena.
 Body allocations carry that region, and the region checks reject (E0205)
 a body allocation that would outlive the form: stored into a binding, field or
 container declared outside the body or into a global, captured by a lambda,
@@ -10954,9 +10958,10 @@ allocated. The value is one of:
 - a value a checked store handed back: a `recv` result, the payload a `SendErr`
   returns, or the result of `replace!`;
 - a fresh allocation in the arena of a local `arena.make-atomic` owner: inside
-  `(in-arena owner ...)`, a call to a `stdlib.string` allocator (`append`, the
-  `concat` family, `int->string`) or to a function whose body ends in such a
-  call, a string literal, or another such function.
+  `(in-arena owner ...)`, a call to a function whose return-origin summary
+  proves that every exit path produces static text or a fresh allocation in the
+  caller's active arena (including `stdlib.string` allocators and user-defined
+  helpers that construct or delegate to them across all exit paths).
 
 The value may pass through `let` and by-value `match` binders that are bound
 once and never assigned, replaced or borrowed mutably. Aggregates, projections
@@ -11324,13 +11329,19 @@ result. The safe source form for this pattern is:
       (string.int->string 42))))
 ```
 
-`with-escape` evaluates the arena expression in the current arena, records
-the enclosing active arena, switches to the scratch arena, marks it,
+`with-escape` evaluates the arena expression in the current arena and records
+the enclosing active arena. When the target arena is non-atomic and distinct
+from the enclosing active arena, it switches to the scratch arena, marks it,
 evaluates the body, switches back to the enclosing arena, copies the result
-out (clone-out, section 5.16), rewinds the scratch arena to the entry mark
-unless it is atomic, and restores the enclosing active arena. The form is intended for
-first-class scratch arenas; it is not a lexical lifetime binder, and lexical
-region cleanup remains the job of `with-arena`.
+out (clone-out, section 5.16), rewinds the scratch arena to the entry mark,
+and restores the enclosing active arena. When the target arena is atomic
+(`arena.make-atomic`) or aliases the enclosing active arena, it instead
+evaluates the body in a fresh thread-local one-shot scratch arena, clones the
+result into the enclosing arena, and destroys that temporary scratch arena on
+every exit (normal or early exit), keeping pre-existing and concurrent
+atomic-arena allocations untouched while reclaiming body allocations on every
+pass. The form is intended for first-class scratch arenas; it is not a lexical
+lifetime binder, and lexical region cleanup remains the job of `with-arena`.
 
 #### One-shot scratch arena escape — `with-scratch`
 
@@ -12242,6 +12253,7 @@ Commands:
   typelisp repl           Start minimal stdio REPL
   typelisp run            Compile, link, and run a source file or package
   typelisp test           Run or check inline tests
+  typelisp toolchain      Discover, store, inspect, and select toolchain profiles
 
 Global Options:
   --help, -h                     Show root or command help
@@ -12252,6 +12264,8 @@ Common Command Options:
   --backend-mode <mode>          scalar, sse2, avx2, or avx512
   --manifest-path <file>         Package manifest path
   --stdlib-root <dir>            Search root for stdlib/... imports
+  --sysroot <dir>                Require a prebuilt stdlib bundle under <dir>
+  --no-prebuilt-stdlib           Skip prebuilt stdlib discovery and use source
   --max-errors <n>               Errors reported per compiled root before
                                  stopping (1 to 1000000; default 50)
   --comptime-fuel <n>            Compile-time evaluation step budget per
@@ -12263,6 +12277,7 @@ Common Command Options:
 
 Environment:
   TYPELISP_STDLIB_ROOT           Optional fallback root before embedded stdlib
+  TYPELISP_SYSROOT               Prebuilt stdlib location (or none to disable)
   TYPELISP_BACKTRACE             off, short, or full for backtrace-enabled binaries
   TYPELISP_REMAP_PATH_PREFIX     FROM=TO mapping for debug and fatal-site paths
 
@@ -12275,9 +12290,10 @@ Selected Command Forms:
   typelisp run <file.tl> [--cfg <name>...] [-- <args>...]
   typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--offline|--frozen|--update-lock] [--cfg <name>...] [-- <args>...]
   typelisp fmt [<file.tl>...] [--check]
-  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
+  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
   typelisp test [<file.tl>] [--check]
-  typelisp inspect <file.tlci>
+  typelisp inspect (<file.tli|file.tlci> | sysroot [--sysroot <dir>] [--no-prebuilt-stdlib] [--target <target>])
+  typelisp toolchain (discover-linux | import-windows | discover-windows | show | select) [options]
 ```
 
 `typelisp <command> --help` is the source of truth for command-specific usage
@@ -12482,8 +12498,30 @@ check of the call agrees, with a machine-applicable edit that passes `r`),
 `redundant-import-alias`, `copy-on-update-struct`,
 `prefer-dynamic-array-literal`, and `single-element-array-cell`. Enabled rules
 are suppressible with `;; lint-allow: <rule-id>` or a project
-`(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
-recorded findings by a portable identity.
+`(lint (rule <rule-id> allow))`.
+
+Lint baselines record and check debt by a portable identity rather than source
+coordinates. `--generate-baseline <file>` writes a canonical JSONL baseline
+for the analyzed source set (failing without overwriting if any enabled
+finding is `forbid`, ambiguous, or unbaselineable, and rejecting
+`--baseline-ratchet`), while `--baseline <file>` checks current findings
+against an existing baseline. `--baseline-ratchet <report|stale>` reports
+stale baseline entries by default (`report`) or fails on them (`stale`).
+`--baseline-root <dir>` remaps input paths to canonical package-relative paths
+(defaulting to the manifest directory in package mode or the current directory
+for individual files), `--baseline-package <name>` sets the portable package
+identity (defaulting to the package name or `sources`), and repeatable
+`--baseline-generated <path>` marks checked-in package-relative sources as
+generated. `--check` is incompatible with an active CLI or manifest baseline
+in both `lint` and `config show --lint`. Under a baseline, allowed findings
+are excluded, warnings remain visible and succeed, matched `deny` findings are
+grandfathered, and new or ambiguous `deny` findings, any `forbid`, or stale
+entries under `--baseline-ratchet stale` fail: exit `0` passes, `1` reports a
+lint, policy, or ratchet failure, and `2` reports a baseline usage,
+validation, limit, read, or publication failure. See
+[docs/packages.md](docs/packages.md#explain-lint-configuration) for manifest
+`(baseline ...)` configuration.
+
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,
@@ -12539,8 +12577,11 @@ artifact selected by `typelisp.pkg`'s `kind` field and a metadata-only
 `<package-name>.tlci` image for macro-free packages, or a code-bearing host
 image with compiled supported transformer entries (templates, literals,
 computed ifs, folds) and explicit fallback shells for unsupported bodies in
-the same profile directory. `inspect` validates and
-renders `.tlci` files without executing or loading contained code.
+the same profile directory. `inspect` validates and renders `.tli` and `.tlci` files without executing or
+loading contained code; `inspect sysroot` validates and prints the resolved
+prebuilt stdlib sysroot for `--target` (honouring `--sysroot <dir>`,
+`--no-prebuilt-stdlib`, and `TYPELISP_SYSROOT`, where `none` disables
+discovery).
 
 TypeLisp's native build/run assembles ELF objects for Linux and COFF objects
 for Windows. Linux links with `ld`. Windows links with a COFF linker,
