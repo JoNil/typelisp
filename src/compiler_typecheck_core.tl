@@ -53501,19 +53501,25 @@
             slot))
         key))))
 
-;; The move-kind lane of LOOKUP-ID's slot while the cache is bound to SYMBOLS'
-;; stamp and the slot still holds LOOKUP-ID; otherwise 0 (unknown).
-(define (tc-type-handle-cache-move-kind-address
+(define (tc-type-handle-cache-fact-address
   [nominal-state : TcNominalCacheState]
   [symbols : (& symbols csym.CompilerSymbols)]
+  [pools : (& ast.AstNodePoolContext)]
   [lookup-id : i64]) : u64
   (let
     [data
       (tc-type-handle-cache-state-ptr
         (tc-nominal-cache-type-handles nominal-state))]
+    [revision
+      (unsafe
+        (deref data).pool-revision)]
     [slot (tc-type-handle-cache-slot lookup-id)]
     (if (and
       (tc-type-handle-cache-current? data symbols)
+      (= revision (ast.ast-node-pool-context-type-live-revision pools))
+      (=
+        revision
+        (ast.ast-type-pool-cursor-live-revision ast.ty-node-pool-revision-cell))
       (tc-type-handle-cache-key? data slot lookup-id))
       (unsafe
         (+ (cast (deref data).move-kinds-address : u64) (cast (* slot 8) : u64)))
@@ -53522,11 +53528,12 @@
 (define (tc-type-handle-cache-bits
   [nominal-state : TcNominalCacheState]
   [symbols : (& symbols csym.CompilerSymbols)]
+  [pools : (& ast.AstNodePoolContext)]
   [lookup-id : i64]
   [mask : i64]) : i64
   (let
     [address : u64
-      (tc-type-handle-cache-move-kind-address nominal-state symbols lookup-id)]
+      (tc-type-handle-cache-fact-address nominal-state symbols pools lookup-id)]
     (if (= address (cast 0 : u64))
       0
       (bit-and
@@ -53537,12 +53544,13 @@
 (define (tc-type-handle-cache-bits-set!
   [nominal-state : TcNominalCacheState]
   [symbols : (& symbols csym.CompilerSymbols)]
+  [pools : (& ast.AstNodePoolContext)]
   [lookup-id : i64]
   [keep-mask : i64]
   [bits : i64]) : unit
   (let
     [address : u64
-      (tc-type-handle-cache-move-kind-address nominal-state symbols lookup-id)]
+      (tc-type-handle-cache-fact-address nominal-state symbols pools lookup-id)]
     (if (= address (cast 0 : u64))
       unit
       (unsafe
@@ -53555,17 +53563,20 @@
 (define (tc-type-handle-cache-move-kind
   [nominal-state : TcNominalCacheState]
   [symbols : (& symbols csym.CompilerSymbols)]
+  [pools : (& ast.AstNodePoolContext)]
   [lookup-id : i64]) : i64
-  (tc-type-handle-cache-bits nominal-state symbols lookup-id 3))
+  (tc-type-handle-cache-bits nominal-state symbols pools lookup-id 3))
 
 (define (tc-type-handle-cache-move-kind-set!
   [nominal-state : TcNominalCacheState]
   [symbols : (& symbols csym.CompilerSymbols)]
+  [pools : (& ast.AstNodePoolContext)]
   [lookup-id : i64]
   [kind : i64]) : unit
   (tc-type-handle-cache-bits-set!
     nominal-state
     symbols
+    pools
     lookup-id
     (bit-not 3)
     kind))
@@ -53792,7 +53803,13 @@
   (let
     [cache : TcNominalCacheState
       (tc-job-state-nominal-cache (tc-context-job-state ctx))]
-    [cached : i64 (tc-type-handle-cache-bits cache symbols name-id 3072)]
+    [cached : i64
+      (tc-type-handle-cache-bits
+        cache
+        symbols
+        (tc-context-pools-ref (& ctx))
+        name-id
+        3072)]
     (if (!= cached 0)
       (= cached 1024)
       (let
@@ -53811,6 +53828,7 @@
         (tc-type-handle-cache-bits-set!
           cache
           symbols
+          (tc-context-pools-ref (& ctx))
           name-id
           (bit-not 3072)
           (if (= matches 1)
@@ -59475,6 +59493,7 @@
             (tc-type-handle-cache-move-kind
               nominal-state
               (tc-context-symbols-ref (& ctx))
+              (tc-context-pools-ref (& ctx))
               name-id)
             0)]
         (cond
@@ -59592,6 +59611,7 @@
                 (tc-type-handle-cache-move-kind-set!
                   nominal-state
                   (tc-context-symbols-ref (& ctx))
+                  (tc-context-pools-ref (& ctx))
                   name-id
                   (match kind
                     [(Copyable) 1]
@@ -59733,6 +59753,7 @@
       (tc-type-handle-cache-bits
         nominal-state
         (tc-context-symbols-ref (& ctx))
+        (tc-context-pools-ref (& ctx))
         name-id
         12)]
     (cond
@@ -59820,6 +59841,7 @@
             (tc-type-handle-cache-bits-set!
               nominal-state
               (tc-context-symbols-ref (& ctx))
+              (tc-context-pools-ref (& ctx))
               name-id
               (bit-not 12)
               (if answer
@@ -100352,6 +100374,7 @@
       (tc-type-handle-cache-bits-set!
         nominal-state
         (tc-context-symbols-ref (& ctx))
+        (tc-context-pools-ref (& ctx))
         name-id
         (bit-not 192)
         (if answer
@@ -100376,6 +100399,7 @@
         (tc-type-handle-cache-bits
           nominal-state
           (tc-context-symbols-ref (& ctx))
+          (tc-context-pools-ref (& ctx))
           name-id
           192)
         0)]
@@ -107059,6 +107083,7 @@
       (tc-type-handle-cache-bits
         (tc-job-state-nominal-cache (tc-context-job-state ctx))
         (tc-context-symbols-ref (& ctx))
+        (tc-context-pools-ref (& ctx))
         name-id
         48)]
     (cond
@@ -107145,6 +107170,7 @@
     (tc-type-handle-cache-bits-set!
       nominal-state
       (tc-context-symbols-ref (& ctx))
+      (tc-context-pools-ref (& ctx))
       name-id
       (bit-not 48)
       fact)))

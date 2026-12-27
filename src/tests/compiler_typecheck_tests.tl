@@ -4993,6 +4993,7 @@
   (tc_core.tc-type-handle-cache-move-kind
     (tc_core.tc-job-state-nominal-cache (tc_core.tc-context-job-state ctx))
     (tc_core.tc-context-symbols-ref (& ctx))
+    (tc_core.tc-context-pools-ref (& ctx))
     (ci.intern name)))
 
 ;; A top-level nominal kind is memoized beside its type-handle slot; one reached
