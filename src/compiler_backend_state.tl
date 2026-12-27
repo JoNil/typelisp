@@ -1071,7 +1071,7 @@
 
 ;; A closed executable image also keeps one `.text`: there the compiler owns
 ;; the whole text and folds identical functions into one body
-;; (runtime_prune.fold-identical-functions), which only ordinary `.text` can
+;; (mir_shrink.fold-identical-functions!), which only ordinary `.text` can
 ;; share.
 (define (compiler-backend-state-set-function-sections!
   [state : CompilerBackendState]

@@ -297,6 +297,10 @@
 (define mir-fp-vzeroupper : i64
   19)
 
+;; One past the last sub-op.
+(define mir-fp-count : i64
+  20)
+
 ;; `flags` of `mir-fp-load`, `mir-fp-store`, `mir-fp-mov` and `mir-fp-x2g` selecting the
 ;; whole 128-bit register: width 4 is the float domain (`movups`/`movaps`),
 ;; width 8 the integer domain (`movdqu`/`movdqa`).

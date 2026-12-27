@@ -151,7 +151,7 @@
               [(= opcode mir_obj.mir-op-muldiv) 5]
               [(= opcode mir_obj.mir-op-sys) 3]
               [(= opcode mir_obj.mir-op-atomic) 4]
-              [(= opcode mir_obj.mir-op-fp) (+ mir_obj.mir-fp-vzeroupper 1)]
+              [(= opcode mir_obj.mir-op-fp) mir_obj.mir-fp-count]
               [(or
                   (= opcode mir_obj.mir-op-shift-imm)
                   (= opcode mir_obj.mir-op-shift-cl))
@@ -534,7 +534,7 @@
         (mir_obj.MirInstr
           op
           8
-          (cast (+ mir_obj.mir-fp-vzeroupper 1) : u8)
+          (cast mir_obj.mir-fp-count : u8)
           0
           1
           no-reg
