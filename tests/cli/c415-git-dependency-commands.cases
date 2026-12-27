@@ -125,6 +125,7 @@ step nested-expand
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" expand "{{native-dir}}/outer/src/main.tl" --manifest-path "{{native-dir}}/outer/typelisp.pkg"
 exit 1
 stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+sh native_kill "{{server}}"
 
 # A command resolves a branch once: what its worker locked is what it loads,
 # also when the branch moved and `--update-lock` replaces the lock. The two
@@ -242,6 +243,7 @@ step moved-doc-test
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" doc --test --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
 exit 0
 sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+sh native_kill "{{server}}"
 
 case c415-git-dependency-configured-cache
 file lib/typelisp.pkg
@@ -282,6 +284,7 @@ step configured-run
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 42
 test ! -e "{{dir}}/app/target/typelisp/cache"
+sh native_kill "{{server}}"
 
 # No server runs here. A git dependency that the command does not use is not
 # looked up, and no lock appears. A failure to find one keeps its code in JSON.
