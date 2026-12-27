@@ -421,3 +421,18 @@ for fixture in debug structs; do
     "$WORK/dwarf-inventory" "$WORK/sections" | tee "$WORK/$fixture.scanner.txt"
     grep -q '^units=1 ' "$WORK/$fixture.scanner.txt" || fail "TypeLisp DWARF scanner did not find one unit for $fixture"
 done
+
+for route in prebuilt source; do
+    set --
+    if [ "$route" = source ]; then set -- --no-prebuilt-stdlib; fi
+    exe="$WORK/thread-$route"
+    "$COMPILER" build tests/integration/fatal_backtrace_thread.tl --debug --opt-level 0 "$@" -o "$exe"
+    gdb -nx -q -batch -ex 'break fatal_backtrace_thread.tl:6' -ex run -ex 'info args' -ex bt \
+        -ex 'frame 2' -ex 'info line' "$exe" > "$exe.gdb" 2>&1
+    grep -q '^value = 42$' "$exe.gdb" || fail_with "$exe.gdb" "lost worker argument"
+    grep -q '^#0 .*backtrace-worker-leaf .*fatal_backtrace_thread.tl:6' "$exe.gdb" || fail_with "$exe.gdb" "lost leaf line"
+    grep -q '^#1 .*backtrace-worker .*fatal_backtrace_thread.tl:10' "$exe.gdb" || fail_with "$exe.gdb" "lost caller line"
+    grep -Eq '^#2 .*linux[-_]child[-_]main' "$exe.gdb" || fail_with "$exe.gdb" "lost stdlib thread frame"
+done
+grep -Eq '^Line [0-9]+ of ".*stdlib/thread.tl"' "$WORK/thread-source.gdb" ||
+    fail_with "$WORK/thread-source.gdb" "forcing source did not restore thread source lines"

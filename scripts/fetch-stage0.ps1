@@ -51,6 +51,13 @@ if ($IsWindowsHost) {
 $SysrootTliAsset = "typelisp-stdlib-$SysrootTriple.tli"
 $SysrootLibAsset = "libstdlib-$SysrootTriple.a"
 $SysrootSizeLibAsset = "libstdlib-s-$SysrootTriple.a"
+$SysrootDebugTliAsset = "typelisp-stdlib-d-$SysrootTriple.tli"
+$SysrootDebugLibAsset = "libstdlib-d-$SysrootTriple.a"
+$OptionalSysroot = @{
+    $SysrootSizeLibAsset = "libstdlib-s.a"
+    $SysrootDebugLibAsset = "libstdlib-d.a"
+    $SysrootDebugTliAsset = "stdlib-d.tli"
+}
 
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $OutputDirPath = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
@@ -467,7 +474,7 @@ try {
     $script:AssetTmp = $null
     $script:SysrootTliTmp = $null
     $script:SysrootLibTmp = $null
-    $script:SysrootSizeLibTmp = $null
+    $script:SysrootExtra = @{}
     $script:ReleaseUnavailable = $false
     $script:ChecksumMismatch = $false
     $script:AuthFailure = $false
@@ -577,7 +584,7 @@ try {
         $script:AssetTmp = $null
         $script:SysrootTliTmp = $null
         $script:SysrootLibTmp = $null
-        $script:SysrootSizeLibTmp = $null
+        $script:SysrootExtra = @{}
         $script:ReleaseUnavailable = $false
         $script:ChecksumMismatch = $false
         $script:AuthFailure = $false
@@ -662,25 +669,29 @@ try {
             Verify-OptionalAssetSum -AssetName $SysrootLibAsset -AssetPath $CandidateLib -HaveSums $HaveSums
             $script:SysrootTliTmp = $CandidateTli
             $script:SysrootLibTmp = $CandidateLib
-            # Releases that predate the -Os archive do not list it. One that
-            # lists it must serve it: a pair without it is half-published.
-            $SizeLibPat = [regex]::Escape($SysrootSizeLibAsset)
-            if ($HaveSums -and (Select-String -LiteralPath $SumsTmp -Pattern "^\s*[0-9A-Fa-f]{64}\s+$SizeLibPat\s*$" -Quiet)) {
-                $CandidateSizeLib = Try-DownloadOptionalAsset -AssetName $SysrootSizeLibAsset
-                if (-not $CandidateSizeLib) {
-                    $script:ChecksumMismatch = $true
-                    throw "SHA256SUMS lists $SysrootSizeLibAsset, which is not visible yet"
+            foreach ($Extra in $OptionalSysroot.Keys) {
+                $Pattern = [regex]::Escape($Extra)
+                if ($HaveSums -and (Select-String -LiteralPath $SumsTmp -Pattern "^\s*[0-9A-Fa-f]{64}\s+$Pattern\s*$" -Quiet)) {
+                    $Candidate = Try-DownloadOptionalAsset -AssetName $Extra
+                    if (-not $Candidate) {
+                        $script:ChecksumMismatch = $true
+                        throw "SHA256SUMS lists $Extra, which is not visible yet"
+                    }
+                    Verify-OptionalAssetSum -AssetName $Extra -AssetPath $Candidate -HaveSums $HaveSums
+                    $script:SysrootExtra[$Extra] = $Candidate
                 }
-                Verify-OptionalAssetSum -AssetName $SysrootSizeLibAsset -AssetPath $CandidateSizeLib -HaveSums $HaveSums
-                $script:SysrootSizeLibTmp = $CandidateSizeLib
+            }
+            if ($script:SysrootExtra.ContainsKey($SysrootDebugTliAsset) -ne $script:SysrootExtra.ContainsKey($SysrootDebugLibAsset)) {
+                $script:ChecksumMismatch = $true
+                throw "incomplete debug sysroot in SHA256SUMS"
             }
         } elseif (-not $CandidateTli -and -not $CandidateLib) {
             if ($HaveSums) {
                 $TliPat = [regex]::Escape($SysrootTliAsset)
                 $LibPat = [regex]::Escape($SysrootLibAsset)
-                $SizeLibPat = [regex]::Escape($SysrootSizeLibAsset)
+                $ExtraPat = ($OptionalSysroot.Keys | ForEach-Object { [regex]::Escape($_) }) -join "|"
                 $ExpectedSysroot = Get-Content -LiteralPath $SumsTmp |
-                    Where-Object { $_ -match "^\s*[0-9A-Fa-f]{64}\s+($TliPat|$LibPat|$SizeLibPat)\s*$" } |
+                    Where-Object { $_ -match "^\s*[0-9A-Fa-f]{64}\s+($TliPat|$LibPat|$ExtraPat)\s*$" } |
                     Select-Object -First 1
                 if ($ExpectedSysroot) {
                     $script:ChecksumMismatch = $true
@@ -826,17 +837,18 @@ try {
         New-Item -ItemType Directory -Path $SysrootDir -Force -Confirm:$false | Out-Null
         [System.IO.File]::Move($script:SysrootTliTmp, (Join-Path $SysrootDir "stdlib.tli"), $true)
         [System.IO.File]::Move($script:SysrootLibTmp, (Join-Path $SysrootDir "libstdlib.a"), $true)
-        $SizeLibDest = Join-Path $SysrootDir "libstdlib-s.a"
-        if ($script:SysrootSizeLibTmp) {
-            [System.IO.File]::Move($script:SysrootSizeLibTmp, $SizeLibDest, $true)
-        } else {
-            Remove-Item -LiteralPath $SizeLibDest -Force -ErrorAction SilentlyContinue
-        }
         Write-Host "[stage0] installed sysroot in $SysrootDir"
     } else {
         Remove-Item -LiteralPath (Join-Path $SysrootDir "stdlib.tli") -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $SysrootDir "libstdlib.a") -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path $SysrootDir "libstdlib-s.a") -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($Extra in $OptionalSysroot.Keys) {
+        $ExtraDest = Join-Path $SysrootDir $OptionalSysroot[$Extra]
+        if ($script:SysrootExtra.ContainsKey($Extra)) {
+            [System.IO.File]::Move($script:SysrootExtra[$Extra], $ExtraDest, $true)
+        } else {
+            Remove-Item -LiteralPath $ExtraDest -Force -ErrorAction SilentlyContinue
+        }
     }
 
     Write-Host "[stage0] installed $Dest"

@@ -1110,6 +1110,7 @@
       target
       roots
       cfgs
+      cfgs
       (cfg_core.compiler-cfg-snapshot-to-env
         (& package-run.check-config.graph.cfgs))
       (& package-run.check-config.graph.roots)

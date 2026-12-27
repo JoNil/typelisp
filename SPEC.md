@@ -12617,6 +12617,14 @@ prebuilt stdlib sysroot for `--target` (honouring `--sysroot <dir>`,
 `--no-prebuilt-stdlib`, and `TYPELISP_SYSROOT`, where `none` disables
 discovery).
 
+For `build` and `run` with `--debug`, a matching `stdlib-d.tli` and
+`libstdlib-d.a` supply the implicit prelude, `stdlib.io`, `stdlib.thread` and
+their dependencies at every optimization level. Other modules load from
+source. Older sysroots without the debug pair use source for debug builds.
+On Linux these prebuilt modules retain unwind frames and symbolized fatal
+backtraces. Use `--no-prebuilt-stdlib` to step through their source and
+inspect their arguments in GDB.
+
 TypeLisp's native build/run assembles ELF objects for Linux and COFF objects
 for Windows. Linux links with `ld`. Windows links with a COFF linker,
 uses the freestanding `_tl_start` entry, and emits a console `.exe`.

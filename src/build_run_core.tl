@@ -878,6 +878,11 @@
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
       (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
     [_strict : unit (set! scope.state.sysroot-strict strict)]
+    [_
+      (set!
+        scope.state.debug-stdlib
+        (load.compiler-load-session-state-debug-info?
+          (& scope.state.load-session)))]
     [ir-report? : bool
       (>
         (string.string-length

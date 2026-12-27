@@ -71,6 +71,11 @@
       "libstdlib-s.a"
       "libstdlib.a")))
 
+(define (tli-sysroot-debug-present? [dir : (& str)]) : bool
+  (or
+    (tli-sysroot-target-present? (& (fs.path-join dir "stdlib-d.tli")))
+    (tli-sysroot-target-present? (& (fs.path-join dir "libstdlib-d.a")))))
+
 (define (tli-sysroot-file-exists? [path : (& str)]) : bool
   (match (fs.try-file-kind path)
     [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
@@ -563,7 +568,8 @@
   [require-archive : bool]
   [override-checked : bool]
   [strict : bool]
-  [check-cfg : bool]) : TliSysrootOpenCatalog
+  [check-cfg : bool]
+  [debug-link? : bool]) : TliSysrootOpenCatalog
   (cfg (not embedded-stdlib-tlci) (return Inactive))
   (when options.disabled (return Inactive))
   ;; Settle every sysroot-independent fallback before discovery: discovery
@@ -584,8 +590,15 @@
     [(Found dir)
       (let
         [explicit? : bool (tli-sysroot-options-explicit? options)]
-        [bundle-path : String (tli-sysroot-bundle-path (& dir))]
-        [archive-path : String (tli-sysroot-archive-path (& dir) opt-level)]
+        [debug? (and debug-link? (tli-sysroot-debug-present? (& dir)))]
+        [bundle-path
+          (if debug?
+            (fs.path-join (& dir) "stdlib-d.tli")
+            (tli-sysroot-bundle-path (& dir)))]
+        [archive-path
+          (if debug?
+            (fs.path-join (& dir) "libstdlib-d.a")
+            (tli-sysroot-archive-path (& dir) opt-level))]
         [triple : String (tli-sysroot-target-triple target)]
         (unless
           strict
@@ -684,7 +697,7 @@
 ;; sysroot).
 (define (tli-sysroot-open-catalog
   [options : (& cli.TliSysrootOptions)]
-  [_entry-path : (& str)]
+  [debug-link? : bool]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -705,7 +718,8 @@
       require-archive
       false
       strict
-      true)))
+      true
+      debug-link?)))
 
 (define (tli-batch-catalog-entry-matches?
   [entry : (& TliBatchCatalogEntry)]
@@ -809,7 +823,8 @@
               require-archive
               true
               false
-              true))]
+              true
+              false))]
         [outcome : TliBatchCatalogOutcome
           (match opened
             [(Inactive) TliBatchCatalogOutcome.Inactive]
@@ -1223,10 +1238,11 @@
 ;; leave the session without one when prebuilt stdlib is inactive.
 (define (tli-open-catalog-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [entry-path : (& str)]
+  [debug-link? : bool]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
+  [extra-cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
   [require-archive : bool]
   [strict : bool]) : ResultTliCatalogOpen
@@ -1237,7 +1253,7 @@
     load-state
     stdlib-roots)
   (when
-    (and tli-batch-cache-enabled (not strict))
+    (and tli-batch-cache-enabled (not strict) (not debug-link?))
     (let
       [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
       [slot : i64
@@ -1295,7 +1311,10 @@
               [(or (Err msg) (InvalidSysroot msg))
                 (ResultTliCatalogOpen.Err msg)]
               [(Ok)
-                (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]))))))
+                (tli-open-extra-tli-bundles-for-session!
+                  load-state
+                  target
+                  extra-cfgs)]))))))
   (let
     [enclosing : i64 (arena.tl_arena_current)]
     [tli-arena : i64 (arena.tl_arena_make)]
@@ -1308,7 +1327,7 @@
           (&
             (compiler_load.compiler-load-session-state-sysroot-options
               load-state))
-          entry-path
+          debug-link?
           target
           stdlib-roots
           cfgs
@@ -1327,12 +1346,12 @@
             archive-path
             catalog
             cfgs)
-          (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+          (tli-open-extra-tli-bundles-for-session! load-state target extra-cfgs)]
         [(Inactive)
           (unsafe
             ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
             (arena.tl_arena_destroy tli-arena))
-          (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+          (tli-open-extra-tli-bundles-for-session! load-state target extra-cfgs)]
         [(InvalidSysroot message)
           (let
             [owned-message : String (string.copy (& message))]
@@ -1950,11 +1969,15 @@
       (target_cfg.clone-compiler-target-cfg (& root.target)))
       [(Found dir)
         (when
-          (and
-            (tli-sysroot-file-exists? (& (tli-sysroot-bundle-path (& dir))))
+          (if (and root.debug (tli-sysroot-debug-present? (& dir)))
             (not
               (tli-sysroot-file-exists?
-                (& (tli-sysroot-archive-path (& dir) root.opt-level)))))
+                (& (fs.path-join (& dir) "libstdlib-d.a"))))
+            (and
+              (tli-sysroot-file-exists? (& (tli-sysroot-bundle-path (& dir))))
+              (not
+                (tli-sysroot-file-exists?
+                  (& (tli-sysroot-archive-path (& dir) root.opt-level))))))
           (set! options.disabled true))]
       [(or (Disabled) (Missing)) unit])))
 
@@ -2185,6 +2208,7 @@
     false
     true
     true
+    false
     false)
     [(InvalidSysroot message) (string.copy (& message))]
     [_ ""]))
@@ -2224,6 +2248,30 @@
                   (string.eq (& error-message) "")
                   (io.print-error error-message)
                   (return 1))))
+            (when
+              (tli-sysroot-debug-present? (& sysroot-dir))
+              (let
+                [bundle (fs.path-join (& sysroot-dir) "stdlib-d.tli")]
+                [archive (fs.path-join (& sysroot-dir) "libstdlib-d.a")]
+                (match (tli-sysroot-directory
+                  (& bundle)
+                  (& triple)
+                  tli_codec.TliTrust.Verify)
+                  [(Err error)
+                    (io.print-error
+                      (str_cat.str-cat "inspect: " bundle ": " error "\n"))
+                    (return 1)]
+                  [(Ok debug)
+                    (let
+                      [message
+                        (tli-verify-archive-identity
+                          (& bundle)
+                          (& archive)
+                          (& debug.content-sha256))]
+                      (unless
+                        (string.eq message "")
+                        (io.print-error message)
+                        (return 1)))])))
             (tli-inspect-render-directory (& directory)))])]))
 
 (define (tli-inspect-sysroot [idx : i64] [count : i64]) : i64

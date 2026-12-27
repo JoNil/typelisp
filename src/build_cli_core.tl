@@ -11304,11 +11304,18 @@
     (let
       [cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))]
+      [stdlib-cfgs : sym_i64_env.SymI64Env
+        (if request.root-debug
+          (cfg_core.compiler-cfg-enable cfgs "compiler-backtrace")
+          (cfg_core.compiler-cfg-remove-id
+            cfgs
+            (ci.intern "compiler-backtrace")))]
       [is-lib : bool
         (build-package-kind-lib?
           (load.clone-compiler-pkg-kind (& request.kind)))]
       [req-target : be_state.CompilerBackendTarget
         (be_state.clone-compiler-backend-target (& request.target))]
+      (set! scope.state.debug-stdlib request.root-debug)
       (match (compiler_driver_core.compiler-driver-package-runtime-open-tli!
         (& scope)
         (& request.entry-path)
@@ -11316,6 +11323,7 @@
         (& request.manifest.deps)
         req-target
         (& request.resolved.stdlib-bindings)
+        stdlib-cfgs
         cfgs
         (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
         (& request.graph-roots)
@@ -11349,11 +11357,9 @@
             request.emit-entry
             load-cfgs
             ;; Its stdlib providers read the graph root's debug (#11970).
-            (if request.root-debug
-              (cfg_core.compiler-cfg-enable load-cfgs "compiler-backtrace")
-              (cfg_core.compiler-cfg-remove-id
-                load-cfgs
-                (ci.intern "compiler-backtrace"))))]
+            (compiler_check_core.compiler-check-observer-cfgs
+              (& session.state)
+              stdlib-cfgs))]
         [stdlib-ids : cli_svec.Vec (cli_svec.new)]
         [input-transcript : String
           (if capture-inputs
