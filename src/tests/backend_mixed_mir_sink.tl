@@ -10,29 +10,20 @@
 (import stdlib.string)
 (import stdlib.test)
 
-;; The direct leaf goes to the object. A runtime-reserved SPMD symbol falls back
-;; to text, which reaches the output exactly as the legacy emitter wrote it.
+;; Every function goes to the object, the executable tail to its text.
 (test
-  backend-mixed-mir-sink-keeps-fallback-text
+  backend-mir-sink-keeps-tail-text
   (builtins.compiler-builtin-initialize-for-parse!)
   (let
     [bs
       (state.compiler-backend-state-new
         (intern.intern-compat-state-capture-active))]
-    [functions (ir.compiler-ir-function-builder-with-capacity 3)]
+    [functions (ir.compiler-ir-function-builder-with-capacity 2)]
     (ir.compiler-ir-function-builder-push!
       (&mut functions)
       (irt.func "function @direct() -> i64 vars 0 {
 entry:
   return 7
-}"))
-    (ir.compiler-ir-function-builder-push!
-      (&mut functions)
-      (irt.func
-        "function @__tl_spmd_ret_uniform___tl_spmd_pkg_count() -> i64 vars 1 {
-entry:
-  %0 = bitcast float-bits:4607182418800017408 : f64 to i64
-  return %0
 }"))
     ;; Entry validation requires the parser's builtin ID for main.
     (ir.compiler-ir-function-builder-push!
@@ -71,14 +62,5 @@ entry:
             (not (string.contains (& u.legacy-asm) "_tl_direct:"))
             (string.contains (& u.legacy-asm) "_tl_start:")
             (string.contains (& u.legacy-asm) "    call main\n"))
-          "the executable tail calls main alongside a direct MIR leaf")
-        (test.assert-true
-          (and
-            (string.contains
-              (& u.legacy-asm)
-              "_tl___tl_spmd_ret_uniform___tl_spmd_pkg_count:")
-            (string.contains
-              (& u.legacy-asm)
-              "    ret\n    .size _tl___tl_spmd_ret_uniform___tl_spmd_pkg_count"))
-          "the mixed sink keeps the fallback's legacy text")]
+          "the executable tail calls main alongside a direct MIR leaf")]
       [(Err _) (test.assert-true false "mixed MIR emission failed")])))

@@ -10,6 +10,7 @@
 (import compiler_backend_scalar as scalar)
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
+(import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
 (import compiler_ir_text as irt)
 (import compiler_ir_types as ir)
@@ -4611,6 +4612,7 @@
     [scan
       (mir_leaf.ScanInfo
         true
+        0
         (__tl_make-array bool 0)
         (__tl_make-array bool 0)
         (__tl_make-array i64 0)
@@ -6217,6 +6219,70 @@ entry:
       (profile_state.compiler-profile-state-new))
       [(Ok u) u]
       [(Err d) (io.panic (deref d).message)])))
+
+;; The internal error, notes and all, that ends the emission of a program with a
+;; function typed MIR refuses; "" when it takes them all.
+(define (ir-refusal
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]
+  [mode : be_state.CompilerBackendMode]) : String
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [prog (ir-text-program text false)]
+    (be_state.compiler-backend-state-set-opt-level! st lvl)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      st
+      (ast.ast-node-pool-reader-context-current)
+      prog
+      target
+      mode
+      (ir.compiler-source-spans-empty)
+      false
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok _) ""]
+      [(Err d)
+        (str_cat.str-cat
+          (cdiag.compiler-diagnostic-code-or-empty (& (deref d)))
+          " "
+          (cdiag.compiler-diagnostic-render (deref d)))])))
+
+;; Asserts that both targets refuse `text`'s function `name` for `reason` at every
+;; level.
+(define (assert-refused
+  [text : (& str)]
+  [mode : be_state.CompilerBackendMode]
+  [name : (& str)]
+  [reason : (& str)]
+  [instr : (& str)]) : unit
+  (for [k (iterator.range 0 8)]
+    (let
+      [got
+        (ir-refusal
+          text
+          (if (< k 4)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))
+          (% k 4)
+          mode)]
+      [want
+        (str_cat.str-cat
+          "E0726 :1:1: internal compiler error: no machine code for function `"
+          (string.copy name)
+          "` ("
+          (string.copy reason)
+          ")")]
+      (unless
+        (and
+          (string.contains (& got) (& want))
+          (string.contains (& got) instr)
+          (string.contains
+            (& got)
+            "note: this is a bug in the compiler, not in your program"))
+        (io.panic (str_cat.str-cat "expected " want ", got: " got))))))
 
 ;; The instructions of `needle` with opcode `op` and width `w`, or -1.
 (define (unit-fn-width-count
@@ -16434,21 +16500,7 @@ bad:
           (unit-fn-has-sym? (& ulcrt) m ".L_tl_argc")
           (unit-fn-has-sym? (& ulcrt) m ".L_tl_argv")
           (unit-fn-has-sym? (& ulcrt) m ".L_tl_envp"))
-        "Linux CRT MIR main captures argc, argv, and envp"))
-    (let
-      [uwcrt
-        (src-unit-with-crt
-          (& glob-src)
-          (be_state.CompilerBackendTarget.Windows)
-          2
-          true)]
-      (test.assert-i64-eq
-        (unit-find-fn (& uwcrt) "main")
-        -1
-        "Windows CRT main keeps legacy path for %gs:0x28 null-arena init")
-      (test.assert-true
-        (string.contains (& uwcrt.legacy-asm) "%gs:0x28")
-        "Windows CRT main retains %gs:0x28 null-arena init"))))
+        "Linux CRT MIR main captures argc, argv, and envp"))))
 
 ;; C371 S1f: end-to-end optional-runtime MIR pruning keeps live runtime helpers
 ;; in MIR and drops dead ones (and their abort rows) on both Linux & Windows.
@@ -18161,6 +18213,7 @@ entry:
     [scan : mir_leaf.ScanInfo
       (mir_leaf.ScanInfo
         true
+        0
         (__tl_make-array bool 0)
         (__tl_make-array bool 0)
         (__tl_make-array i64 0)
@@ -19592,7 +19645,7 @@ bad:
       "mir-fp-x2g width-4 sets z32 and elides redundant 32-bit zero-extension")))
 
 (test
-  mir-leaf-route-metrics-and-fallback-reasons
+  mir-leaf-route-metrics
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [mixed-ir
@@ -19607,16 +19660,9 @@ entry:
   %1 = call ext_fn(%0) : i64
   %2 = add %1, 1 : i64
   return %2
-}
-function @__tl_spmd_ret_uniform_fb(a=%0:i64, b=%1:i64) -> i64 vars 4 {
-entry:
-  %2 = add %0, %1 : i64
-  return %2
 }"]
     ;; Verify both Linux ELF64 and Windows COFF64 at -O2: leaf_add and
-    ;; framed_caller take MIR with accurate frame/code bytes, while
-    ;; __tl_spmd_ret_uniform_fb triggers a real fallback recorded with
-    ;; `precheck:sym-runtime`.
+    ;; framed_caller have accurate frame/code bytes.
     (for [t (iterator.range 0 2)]
       (let
         [target
@@ -19627,7 +19673,6 @@ entry:
         [metrics (mir_obj.mir-object-unit-code-bytes (& u))]
         [leaf-idx : i64 -1]
         [framed-idx : i64 -1]
-        [fb-reason : String ""]
         (test.assert-true
           metrics.valid
           "MIR code-byte metrics succeed on Linux and Windows")
@@ -19656,48 +19701,53 @@ entry:
           "leaf_add has positive code bytes")
         (test.assert-true
           (> (array-ref metrics.fn-code-bytes framed-idx) 0)
-          "framed_caller has positive code bytes")
-        (test.assert-i64-eq
-          u.fn-fallbacks.len
-          1
-          "__tl_spmd_ret_uniform_fb records exactly one MIR fallback")
-        (for [i (iterator.range 0 u.fn-fallbacks.len)]
-          (let
-            [fb (& (array-ref u.fn-fallbacks.slots i))]
-            (when
-              (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
-              (set! fb-reason (string.copy (& fb.reason))))))
-        (test.assert-true
-          (string.eq (& fb-reason) "precheck:sym-runtime")
-          "__tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime")
-        (test.assert-true
-          (string.contains (& u.legacy-asm) "__tl_spmd_ret_uniform_fb")
-          "__tl_spmd_ret_uniform_fb is emitted in legacy-asm")))
-    ;; Verify -O0 lowers the calling function via MIR too: only
-    ;; __tl_spmd_ret_uniform_fb falls back, with `precheck:sym-runtime`.
-    (let
-      [u0 (ir-unit (& mixed-ir) (be_state.CompilerBackendTarget.Linux) 0 true)]
-      [framed-reason : String ""]
-      [runtime-reason : String ""]
-      (for [i (iterator.range 0 u0.fn-fallbacks.len)]
-        (let
-          [fb (& (array-ref u0.fn-fallbacks.slots i))]
-          (when
-            (string.contains (& fb.symbol) "framed_caller")
-            (set! framed-reason (string.copy (& fb.reason))))
-          (when
-            (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
-            (set! runtime-reason (string.copy (& fb.reason))))))
-      (test.assert-i64-eq
-        u0.fn-fallbacks.len
-        1
-        "-O0 records exactly one MIR fallback")
-      (test.assert-true
-        (string.eq (& framed-reason) "")
-        "-O0 framed_caller lowers via MIR")
-      (test.assert-true
-        (string.eq (& runtime-reason) "precheck:sym-runtime")
-        "-O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
+          "framed_caller has positive code bytes")))))
+
+;; What typed MIR refuses ends the emission with an internal error that names the
+;; function, the reason and the instruction. Only hand-written IR gets there.
+(test
+  mir-refusal-is-an-internal-error
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (assert-refused
+    "function @leaf_add(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i64
+  return %2
+}
+function @__tl_spmd_ret_uniform_fb(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i64
+  return %2
+}"
+    (be_state.CompilerBackendMode.Scalar)
+    "__tl_spmd_ret_uniform_fb"
+    "precheck:sym-runtime"
+    "")
+  ;; An empty block that a branch targets.
+  (assert-refused
+    "function @empty_target(x=%0:bool) -> i64 vars 2 {
+entry:
+  branch %0, hole, done
+hole:
+done:
+  return 1
+}"
+    (be_state.CompilerBackendMode.Scalar)
+    "empty_target"
+    "precheck:empty-or-phi"
+    "")
+  ;; A sum of lanes this narrow has no form.
+  (assert-refused
+    "function @narrow_sum(a=%0:i8) -> i8 vars 3 {
+entry:
+  %1 = splat %0 lanes 32 : i8
+  %2 = vector_reduce_sum %1 lanes 32 : i8
+  return %2
+}"
+    (be_state.CompilerBackendMode.Avx2)
+    "narrow_sum"
+    "precheck:instr-ok"
+    "note: refused instruction: %2 = vector_reduce_sum %1 lanes 32 : i8"))
 
 ;; Assemble a Linux IR unit at LVL with a `_tl_start` stub, verify print parity,
 ;; link, run, and return the process exit code.
@@ -22417,7 +22467,7 @@ entry:
 ;; -O0 drops an empty block nothing names; one a branch targets falls back.
 ;; Lowering ends every block, so only hand-written IR has such a target.
 (test
-  mir-o0-drops-only-unreferenced-empty-blocks
+  mir-o0-drops-unreferenced-empty-blocks
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
@@ -22425,33 +22475,12 @@ entry:
 entry:
   return %0
 dead:
-}
-function @empty_target(x=%0:bool) -> i64 vars 2 {
-entry:
-  branch %0, hole, done
-hole:
-done:
-  return 1
 }"]
     [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
     [printed (mir_print.mir-object-unit-print-asm (& u))]
-    [target-reason : String ""]
-    (for [i (iterator.range 0 u.fn-fallbacks.len)]
-      (let
-        [fb (& (array-ref u.fn-fallbacks.slots i))]
-        (when
-          (string.contains (& fb.symbol) "empty_target")
-          (set! target-reason (string.copy (& fb.reason))))))
     (test.assert-true
       (>= (fn-asm-count (& printed) "empty_dead" "ret") 1)
-      "an unreferenced empty block is dropped and the function lowers via MIR")
-    (test.assert-i64-eq
-      u.fn-fallbacks.len
-      1
-      "only the targeted empty block falls back")
-    (test.assert-true
-      (string.eq (& target-reason) "precheck:empty-or-phi")
-      "an empty block a branch targets falls back with precheck:empty-or-phi")))
+      "an unreferenced empty block is dropped and the function lowers via MIR")))
 
 ;; Asserts that no function of `src` leaves typed MIR on either target at any
 ;; level.

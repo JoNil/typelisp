@@ -88459,10 +88459,18 @@
           (tc-inline-field-layout-offset field)
           (tc-inline-field-layout-list-offset-id-at fields name-id (+ index 1)))))))
 
-(define (tc-register-field-class [ty : (& ty ast.AstType)] [offset : i64]) : i64
+;; The register checks below read type ids from the table `bases`: a layout can
+;; outlive the time its table is the installed one.
+(define (tc-register-field-class
+  [bases : i64]
+  [ty : (& ty ast.AstType)]
+  [offset : i64]) : i64
   (match ty
     [(or (Region _ inner) (Invalidate _ inner))
-      (tc-register-field-class (& (ast.ty-node-get inner)) offset)]
+      (tc-register-field-class
+        bases
+        (& (ast.ast-type-segment-bases-get bases inner))
+        offset)]
     [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (Bool) (Char) (Ptr _)
          (MutPtr _))
       0]
@@ -88476,8 +88484,12 @@
         2)]
     [_ 2]))
 
-(define (tc-register-field-size [ty : ast.AstType]) : i64
-  (match (tc-type-strip-region ty)
+(define (tc-register-field-size [bases : i64] [ty : (& ast.AstType)]) : i64
+  (match ty
+    [(or (Region _ inner) (Invalidate _ inner))
+      (tc-register-field-size
+        bases
+        (& (ast.ast-type-segment-bases-get bases inner)))]
     [(or (I64) (U64) (F64) (Ptr _) (MutPtr _)) 8]
     [(or (I32) (U32) (F32)) 4]
     [(or (I16) (U16)) 2]
@@ -88485,6 +88497,7 @@
     [_ 8]))
 
 (define (tc-inline-fields-word-register-class-at
+  [bases : i64]
   [fields : (& fields TcInlineFieldLayoutList)]
   [word-index : i64]
   [found : i64]
@@ -88498,36 +88511,41 @@
         [field : TcInlineFieldLayout field]
         [offset : i64 (tc-inline-field-layout-offset field)]
         [size : i64
-          (tc-register-field-size (tc-inline-field-layout-type field))]
+          (tc-register-field-size bases (& (tc-inline-field-layout-type field)))]
         [word-base : i64 (* word-index 8)]
         (and (< offset (+ word-base 8)) (> (+ offset size) word-base)))
         (let
           [class : i64
             (tc-register-field-class
+              bases
               (& (tc-inline-field-layout-type field))
               (tc-inline-field-layout-offset field))]
           (cond
             [(= class 2) 2]
             [(= found -1)
               (tc-inline-fields-word-register-class-at
+                bases
                 fields
                 word-index
                 class
                 (+ index 1))]
             [(= found class)
               (tc-inline-fields-word-register-class-at
+                bases
                 fields
                 word-index
                 found
                 (+ index 1))]
             [else 2]))
         (tc-inline-fields-word-register-class-at
+          bases
           fields
           word-index
           found
           (+ index 1))))))
 
 (define (tc-inline-payloads-register-class-at
+  [bases : i64]
   [payloads : (& payloads TcInlinePayloadLayoutList)]
   [found : i64]
   [index : i64]) : i64
@@ -88539,16 +88557,26 @@
           [payload : TcInlinePayloadLayout
             (tc-inline-payload-layout-list-ref payloads index)]
           (match payload
-            [(Payload _ ty offset) (tc-register-field-class (& ty) offset)]))]
+            [(Payload _ ty offset)
+              (tc-register-field-class bases (& ty) offset)]))]
       (cond
         [(= class 2) 2]
         [(= found -1)
-          (tc-inline-payloads-register-class-at payloads class (+ index 1))]
+          (tc-inline-payloads-register-class-at
+            bases
+            payloads
+            class
+            (+ index 1))]
         [(= found class)
-          (tc-inline-payloads-register-class-at payloads found (+ index 1))]
+          (tc-inline-payloads-register-class-at
+            bases
+            payloads
+            found
+            (+ index 1))]
         [else 2]))))
 
 (define (tc-inline-enum-register-payload-class-at
+  [bases : i64]
   [variants : (& variants TcInlineVariantLayoutList)]
   [found : i64]
   [index : i64]) : i64
@@ -88557,21 +88585,25 @@
     (match (tc-inline-variant-layout-list-ref variants index)
       [(Variant _ _ _ payloads)
         (let
-          [class : i64 (tc-inline-payloads-register-class-at payloads -1 0)]
+          [class : i64
+            (tc-inline-payloads-register-class-at bases payloads -1 0)]
           (cond
             [(= class 2) 2]
             [(= class -1)
               (tc-inline-enum-register-payload-class-at
+                bases
                 variants
                 found
                 (+ index 1))]
             [(= found -1)
               (tc-inline-enum-register-payload-class-at
+                bases
                 variants
                 class
                 (+ index 1))]
             [(= found class)
               (tc-inline-enum-register-payload-class-at
+                bases
                 variants
                 found
                 (+ index 1))]
@@ -90265,6 +90297,27 @@
 ;; depend on the prior handle-identity behavior.
 (define (tc-inline-aggregate-layout-register-resident?
   [layout : (& layout TcInlineAggregateLayout)]) : bool
+  (tc-inline-aggregate-layout-register-resident-in?
+    ast.ty-node-pool-segment-bases
+    layout))
+
+;; Whether word `word` of a register-resident layout is an SSE eightbyte.
+(define (tc-inline-aggregate-layout-word-sse-in?
+  [bases : i64]
+  [layout : (& layout TcInlineAggregateLayout)]
+  [word : i64]) : bool
+  (match layout
+    [(Struct _ _ fields)
+      (= (tc-inline-fields-word-register-class-at bases fields word -1 0) 1)]
+    ;; Word 0 of an enum is its tag.
+    [(Enum _ _ variants)
+      (and
+        (= word 1)
+        (= (tc-inline-enum-register-payload-class-at bases variants -1 0) 1))]))
+
+(define (tc-inline-aggregate-layout-register-resident-in?
+  [bases : i64]
+  [layout : (& layout TcInlineAggregateLayout)]) : bool
   (match layout
     [(Struct size align fields)
       ;; An integer-class struct of 1 word (8 B) or 2 words (16 B) whose
@@ -90276,8 +90329,8 @@
       ;; their inline/global/stack storage honors their declared alignment.
       (if (and (<= align 8) (or (= size 8) (= size 16)))
         (and
-          (< (tc-inline-fields-word-register-class-at fields 0 -1 0) 2)
-          (< (tc-inline-fields-word-register-class-at fields 1 -1 0) 2))
+          (< (tc-inline-fields-word-register-class-at bases fields 0 -1 0) 2)
+          (< (tc-inline-fields-word-register-class-at bases fields 1 -1 0) 2))
         false)]
     ;; An enum is register-resident at 1 word (size 8 -- necessarily
     ;; nullary, the tag word) or 2 words (size 16 -- tag in word0, a single
@@ -90285,7 +90338,7 @@
     ;; unsupported aggregate-payload enums keep the memory path.
     [(Enum size align variants)
       (if (and (<= align 8) (or (= size 8) (= size 16)))
-        (< (tc-inline-enum-register-payload-class-at variants -1 0) 2)
+        (< (tc-inline-enum-register-payload-class-at bases variants -1 0) 2)
         false)]))
 
 (define (tc-name-register-resident-id? [ctx : TcContext] [name-id : i64]) : bool
