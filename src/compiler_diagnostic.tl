@@ -445,7 +445,8 @@
   [kind : token.SourceErrorKind]) : CompilerParseKind
   (match kind
     [(TokenError) MalformedToken]
-    [(DelimiterError) UnbalancedDelimiter]))
+    [(DelimiterError) UnbalancedDelimiter]
+    [(PrivateName) MalformedForm]))
 
 ;; Whether `code` is a parse code.
 (define (compiler-diagnostic-parse-code? [code : (& code str)]) : bool
@@ -1900,6 +1901,12 @@
 ;; The accepted `--max-errors` range; there is deliberately no unlimited value.
 (define compiler-error-budget-max : i64
   1000000)
+(define compiler-comptime-fuel-default : i64
+  10000000)
+
+;; The accepted `--comptime-fuel` range; there is deliberately no unlimited value.
+(define compiler-comptime-fuel-max : i64
+  1000000000)
 
 ;; One compiled root's error budget. The cell lives with its compiler job:
 ;; `limit` is the job's configured `--max-errors`, and each root starts again

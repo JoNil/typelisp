@@ -18,6 +18,7 @@
 (import compiler_check_core as check)
 (import lint_driver_core_tests as driver_tests)
 (import lint_core)
+(import lint_policy_core as lint_policy)
 (import lint_fix_plan_core as planner)
 (import compiler_diagnostic as diag)
 
@@ -930,13 +931,34 @@
         179]
       [else 42])))
 
+(define (lint-driver-smoke-raw-arena-op-count-with-policy
+  [path : String]
+  [source : String]
+  [policy : (& lint_policy.LintPolicyResolution)]) : i64
+  (let
+    [findings
+      (driver_tests.selfhost-lint-source-with-roots-and-policy
+        (& path)
+        (& source)
+        (lint_svec.new)
+        policy)]
+    [result
+      (lint_driver.selfhost-lint-compose-source (& source) findings policy)]
+    [count : i64 0]
+    (for [i (iterator.range 0 result.len)]
+      (when
+        (string.eq
+          (& (array-ref result.items i).finding.rule-id)
+          (lint_core.lint-rule-raw-arena-op-id))
+        (+= count 1)))
+    count))
+
 (define (lint-driver-smoke-raw-arena-op-count [path : String] [source : String]) : i64
   (let
-    [arg
-      (driver_tests.selfhost-lint-source-with-roots path source (lint_svec.new))]
-    (driver_tests.selfhost-lint-findings-rule-count
-      arg
-      (lint_core.lint-rule-raw-arena-op-id))))
+    [policy
+      (driver_tests.selfhost-lint-policy-with-rule-warn
+        (lint_core.lint-rule-raw-arena-op-id))]
+    (lint-driver-smoke-raw-arena-op-count-with-policy path source (& policy))))
 
 (define (lint-driver-smoke-raw-arena-op-self-test) : i64
   (let
@@ -952,17 +974,22 @@
     (arena.set! handle)
     (arena.destroy handle)
     (arena.rewind handle)))"]
+    [default-inv : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [default-count : i64
+      (lint-driver-smoke-raw-arena-op-count-with-policy
+        "src/new_module.tl"
+        (string.copy source)
+        (& default-inv.policy))]
     [ordinary-count : i64
       (lint-driver-smoke-raw-arena-op-count
         "src/new_module.tl"
         (string.copy source))]
-    [absolute-allowlisted-count : i64
+    [lex-path-count : i64
+      (lint-driver-smoke-raw-arena-op-count "src/lex.tl" (string.copy source))]
+    [windows-path-count : i64
       (lint-driver-smoke-raw-arena-op-count
         "C:\\checkout\\src\\compiler_ast_types.tl"
-        (string.copy source))]
-    [similar-path-count : i64
-      (lint-driver-smoke-raw-arena-op-count
-        "src/not_compiler_ast_types.tl"
         source)]
     [text-count : i64
       (lint-driver-smoke-raw-arena-op-count
@@ -976,9 +1003,10 @@
   ;; lint-allow: raw-arena-op
   (arena.tl_arena_set handle))")]
     (cond
+      [(!= default-count 0) 179]
       [(!= ordinary-count 9) 180]
-      [(!= absolute-allowlisted-count 0) 181]
-      [(!= similar-path-count 9) 182]
+      [(!= lex-path-count 9) 181]
+      [(!= windows-path-count 9) 182]
       [(!= text-count 0) 183]
       [(!= suppressed-count 0) 184]
       [(not
@@ -2287,13 +2315,18 @@
 (define (lint-driver-smoke-boolean-fix-plan-with
   [source : String]
   [policy : planner.LintFixPolicy]) : planner.LintFixPlan
-  (lint-driver-smoke-fix-plan
-    (string.copy (& source))
-    (driver_tests.selfhost-lint-source-with-roots
-      "fix.tl"
+  (let
+    [lint-policy
+      (driver_tests.selfhost-lint-policy-with-rule-warn
+        (lint_core.lint-rule-noncanonical-boolean-expression-id))]
+    (lint-driver-smoke-fix-plan
       (string.copy (& source))
-      (lint_svec.new))
-    policy))
+      (driver_tests.selfhost-lint-source-with-roots-and-policy
+        "fix.tl"
+        (string.copy (& source))
+        (lint_svec.new)
+        (& lint-policy))
+      policy)))
 
 ;; Plan the fixes of `findings` over `source` as `fix.tl` that `policy` admits.
 (define (lint-driver-smoke-fix-plan
@@ -2511,18 +2544,18 @@
       (= value 7))))
 
 ;; The redundant-reborrow findings of `source` from the full checked lint
-;; path.
-(define (lint-driver-smoke-reborrow-findings [source : String]) : lint_core.LintFindings
+;; path under `invocation`.
+(define (lint-driver-smoke-reborrow-findings-with
+  [source : String]
+  [invocation : (& lint_driver.SelfhostLintInvocation)]) : lint_core.LintFindings
   (let
-    [invocation : lint_driver.SelfhostLintInvocation
-      (lint_driver.selfhost-lint-default-invocation true)]
     [found : lint_core.LintFindings
       (match (lint_driver.selfhost-lint-source-findings
         "fix.tl"
         source
         (& (lint_svec.new))
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
-        (lint_driver.selfhost-lint-language-cfgs (& invocation))
+        (lint_driver.selfhost-lint-language-cfgs invocation)
         (& invocation.policy)
         0)
         [(Ok findings) findings]
@@ -2539,6 +2572,15 @@
             (lint_core.lint-rule-redundant-reborrow-id))
           (set! kept (lint_core.lint-findings-add finding kept)))))
     kept))
+
+;; The redundant-reborrow findings of `source` with redundant-reborrow opted in.
+(define (lint-driver-smoke-reborrow-findings [source : String]) : lint_core.LintFindings
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (driver_tests.selfhost-lint-invocation-with-rule-warn
+        true
+        (lint_core.lint-rule-redundant-reborrow-id))]
+    (lint-driver-smoke-reborrow-findings-with source (& invocation))))
 
 (define (lint-driver-smoke-reborrow-checks? [source : String]) : bool
   (let
@@ -2617,6 +2659,12 @@
 ;; that spells one does not count). The fix round-trips.
 (define (lint-driver-smoke-reborrow-self-test) : i64
   (let
+    [default-inv : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [default-findings : lint_core.LintFindings
+      (lint-driver-smoke-reborrow-findings-with
+        (lint-driver-smoke-reborrow-source)
+        (& default-inv))]
     [summary : String
       (lint-driver-smoke-reborrow-summary (lint-driver-smoke-reborrow-source))]
     [expected : String
@@ -2641,6 +2689,7 @@
           (string.copy (& (array-ref applied.slots 0).source)))
         "")]
     (cond
+      [(!= default-findings.len 0) 239]
       [(not (string.eq (& summary) (& expected)))
         (io.print-error summary)
         240]
@@ -2662,19 +2711,34 @@
         245]
       [else 42])))
 
-;; The default-on rules report exactly the core spellings, render the
-;; replacement, and offer one edit only when no comment is replaced.
+;; `identical-if-branches` stays default-on while `noncanonical-boolean-expression`
+;; is opt-in: silent by default and active when enabled via policy.
 (define (lint-driver-smoke-boolean-if-self-test) : i64
   (let
-    [default : String
+    [default-summary : String
       (lint-driver-smoke-boolean-if-summary
         (driver_tests.selfhost-lint-source-with-roots
           "lint_driver_smoke_test.tl"
           (lint-driver-smoke-boolean-if-source)
           (lint_svec.new)))]
+    [opt-in-policy
+      (driver_tests.selfhost-lint-policy-with-rule-warn
+        (lint_core.lint-rule-noncanonical-boolean-expression-id))]
+    [opt-in-summary : String
+      (lint-driver-smoke-boolean-if-summary
+        (driver_tests.selfhost-lint-source-with-roots-and-policy
+          "lint_driver_smoke_test.tl"
+          (lint-driver-smoke-boolean-if-source)
+          (lint_svec.new)
+          (& opt-in-policy)))]
     (cond
-      [(not (lint-driver-smoke-boolean-if-summary-ok? (& default)))
-        (io.print-error default)
+      [(or
+        (string.contains (& default-summary) "noncanonical-boolean-expression")
+        (not (string.contains (& default-summary) "identical-if-branches")))
+        (io.print-error default-summary)
+        209]
+      [(not (lint-driver-smoke-boolean-if-summary-ok? (& opt-in-summary)))
+        (io.print-error opt-in-summary)
         210]
       [(not (lint-driver-smoke-boolean-fix-round-trip-ok?)) 213]
       [(not (lint-driver-smoke-boolean-fix-char-literals-ok?)) 214]

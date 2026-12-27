@@ -16,11 +16,13 @@
 (import native_link_manifest_types as n)
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.hashmap)
 (import stdlib.iterator)
 (import stdlib.math)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.vector)
+(import (hashmap.hashmap String i64) as root_map)
 (import (vector.vector n.NativeRootBinding core) as bindings)
 (import (vector.vector i64 core) as ints)
 
@@ -28,7 +30,7 @@
 (define max-rows : i64
   2048)
 (define max-members : i64
-  8192)
+  65535)
 
 ;: The longest value of one row, and of all rows with what declares them.
 (define max-value-bytes : i64
@@ -36,11 +38,17 @@
 (define max-total-bytes : i64
   1048576)
 
-;; Room for any facts within these limits: the validator's three scans of the
-;; roots compare at most 3 * 2048 * 5 MiB, half of `max-work`.
+;; Room for any facts within these limits, including `max-members` archive
+;; members (one event and one root per member plus controls) and the
+;; validator's root scans. `max-nodes` and `max-string-bytes` match the 16 GiB
+;; retained cap (`16 GiB / 4096` and `16 GiB / 256`).
 (define (lower-limits) : core.NativeLinkLimits
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
+    (set! limits.max-events 69632)
+    (set! limits.wire.max-bytes 134217728)
+    (set! limits.wire.max-string-bytes 67108864)
+    (set! limits.wire.max-nodes 4194304)
     (set! limits.wire.max-work 68719476736)
     (set! limits.wire.max-retained-bytes 17179869184)
     limits))
@@ -133,7 +141,10 @@
   ;; The root package's directory, or the entry file's.
   (root String)
   (events builder.NativeEventBuilder)
-  (roots bindings.Vec))
+  (roots bindings.Vec)
+  (host-roots root_map.Map)
+  (id-counts root_map.Map)
+  (used-ids root_map.Map))
 
 ;; `path` normalized by the target's rules, with a `/` after each name, or ""
 ;; for ".". A byte an id does not keep, `:` and `_` are `_<code>_`, so distinct
@@ -254,25 +265,58 @@
 ;; empty name in `::`.
 (define (bind-root! [l : (&mut Lowering)] [id : (& str)] [host : (& str)]) : String
   (let
-    [name : String (string.copy id)]
-    [copy : String (str_cat.str-cat id "::")]
-    [copies : i64 1]
-    (for [root (& l.roots)]
-      (when
-        (or
-          (string.eq (& root.root-id) id)
-          (string.is-string-prefix-at (& root.root-id) (& copy) 0))
-        (when
-          (string.eq (& root.host-path) host)
-          (return (string.copy (& root.root-id))))
-        (+= copies 1)))
+    [host-key : String
+      (str_cat.str-cat
+        (string.int->string (string.string-length id))
+        ":"
+        id
+        "|"
+        host)]
+    [existing : i64
+      (root_map.lookup-value-or
+        (root_map.get-borrowed (& l.host-roots) (& host-key))
+        -1)]
     (when
-      (> copies 1)
-      (set! name (str_cat.str-cat copy (string.int->string copies))))
-    (bindings.push-ref!
-      (&mut l.roots)
-      (n.NativeRootBinding (string.copy (& name)) (string.copy host)))
-    name))
+      (>= existing 0)
+      (return (string.copy (& (array-ref l.roots.slots existing).root-id))))
+    (let
+      [copies : i64
+        (+
+          (root_map.lookup-value-or
+            (root_map.get-borrowed (& l.id-counts) id)
+            0)
+          1)]
+      [name : String
+        (if (= copies 1)
+          (string.copy id)
+          (str_cat.str-cat id "::" (string.int->string copies)))]
+      (while (>=
+        (root_map.lookup-value-or
+          (root_map.get-borrowed (& l.used-ids) (& name))
+          -1)
+        0)
+        (+= copies 1)
+        (set! name (str_cat.str-cat id "::" (string.int->string copies))))
+      (let
+        [index : i64 l.roots.len]
+        (bindings.push-ref!
+          (&mut l.roots)
+          (n.NativeRootBinding (string.copy (& name)) (string.copy host)))
+        (root_map.insert-ref! (&mut l.host-roots) host-key index)
+        (when
+          (not (string.eq (& name) id))
+          (root_map.insert-ref!
+            (&mut l.host-roots)
+            (str_cat.str-cat
+              (string.int->string (string.string-length (& name)))
+              ":"
+              (& name)
+              "|"
+              host)
+            index))
+        (root_map.insert-ref! (&mut l.id-counts) (string.copy id) copies)
+        (root_map.insert-ref! (&mut l.used-ids) (string.copy (& name)) index)
+        name))))
 
 (define (place-file!
   [l : (&mut Lowering)]
@@ -468,7 +512,9 @@
     [rows : i64 (nlf.native-link-facts-len facts)]
     [windows? : bool (= (core.target-index (& profile.target)) 1)]
     [group? : bool (and (> rows 0) (not windows?))]
-    (when (> count max-members) (return (Err "more than 8192 archive members")))
+    (when
+      (> count max-members)
+      (return (Err "more than 65535 archive members")))
     (when
       (> rows max-rows)
       (return (Err "a native link takes at most 2048 inputs")))
@@ -478,8 +524,16 @@
           windows?
           (directory windows? (& facts.root-path))
           (builder.event-builder
-            (+ count rows (array-length profile.inputs) 18))
-          (bindings.new))]
+            (+
+              count
+              (if link?
+                (+ rows (array-length profile.inputs))
+                0)
+              18))
+          (bindings.new)
+          (root_map.new)
+          (root_map.new)
+          (root_map.new))]
       (when link? (append-profile-inputs! (&mut l) (& profile) true))
       (for [i (iterator.range 0 count)]
         (let

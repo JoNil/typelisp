@@ -382,8 +382,7 @@
     (with
       ([stage
           (rooted.create-directory (& root) "stage" rooted.never-cancelled)
-          rooted.drop-directory]
-        [pins (materialize.new-identities) materialize.drop-identities])
+          rooted.drop-directory])
       (fixture.require
         (rooted.ok? (rooted.directory-status (& stage)).operation)
         "create stage")
@@ -400,7 +399,7 @@
             report
             limits
             (materialize.Options false)
-            (materialize.Target (& stage) (&mut pins))
+            (& stage)
             cancel
             suite.record)]
         (fixture.require

@@ -651,7 +651,7 @@
 (define (tltest-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
      --check --list --filter <substring> --exact <name> --include-ignored
      --include-slow --shuffle --seed <u64> --backend-mode <mode>
      --manifest-path <file> --batch <file> --combined --prefix-cache-stats
@@ -822,6 +822,7 @@
           (string.eq (& why) "")
           (cli_option.cli-args-fail! (&mut args) why))))
     (driver.compiler-driver-use-error-limit! options.paths.max-errors)
+    (driver.compiler-driver-use-comptime-fuel! options.paths.comptime-fuel)
     (when
       (and
         invocation.execution.in-process
@@ -2366,6 +2367,98 @@
         [(Decls kept kept-paths) (Ok (ast.ast-program kept) kept-paths)])]
     [(Err diag) (Err diag)]))
 
+;; True when DECL is a declaration-emitting or module-emitting macro call
+;; whose expansion may introduce top-level `test` declarations.
+(define (tltest-decl-is-decl-macro-call? [decl : (& ast.AstDecl)])
+  (:cold) : bool
+  (match decl
+    [(Import _ (Spec (Macro _) _ _ _ _)) true]
+    [(Import _ (Spec (MacroDecls _) _ _ _ _)) true]
+    [(ModuleBody _ body-box)
+      (for [index
+        (iterator.range 0 (ast.ast-decl-list-len (& (deref body-box))))]
+        (when
+          (tltest-decl-is-decl-macro-call?
+            (ast.ast-decl-list-ref-borrowed (& (deref body-box)) index))
+          (return true)))
+      false]
+    [(Unsafe inner-box) (tltest-decl-is-decl-macro-call? (& (deref inner-box)))]
+    [_ false]))
+
+(define (tltest-decls-have-decl-macro-call-for-source?
+  [source : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : bool
+  (let
+    [normalized : String (compiler_load.compiler-load-normalize-path source)]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (when
+        (and
+          (tltest-decl-is-decl-macro-call?
+            (ast.ast-decl-list-ref-borrowed decls index))
+          (tltest-owned-test-path?
+            (& normalized)
+            (& (ast.ast-decl-path-list-get paths index ""))))
+        (return true)))
+    false))
+
+(define (tltest-decls-have-decl-macro-call-for-targets?
+  [target-map : (& tltest_name_map.Map)]
+  [cwd : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : bool
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (when
+      (and
+        (tltest-decl-is-decl-macro-call?
+          (ast.ast-decl-list-ref-borrowed decls index))
+        (>=
+          (tltest-combined-path-file-index
+            target-map
+            cwd
+            (& (ast.ast-decl-path-list-get paths index "")))
+          0))
+      (return true)))
+  false)
+
+;; Expand macros before inline-test collection when owned declaration/module
+;; macro calls exist, so macro-generated `(test ...)` items are discovered,
+;; listed, filtered, checked, and executed identically to written tests.
+(define (tltest-expand-for-discovery
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [roots : cli_svec.Vec]
+  [source-root : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : tc_core.ResultMacroExpand
+  (compiler_typecheck_api.typecheck-compiler-expand-for-discovery
+    (compiler_typecheck_api.typecheck-request-serial
+      (ast.ast-program decls)
+      paths
+      roots
+      source-root
+      cfgs
+      "")))
+
+(define (tltest-expand-source-for-discovery
+  [source : (& str)]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [roots : (& cli_svec.Vec)]
+  [source-root : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : tc_core.ResultMacroExpand
+  (if (tltest-decls-have-decl-macro-call-for-source? source (& decls) (& paths))
+    (tltest-expand-for-discovery
+      decls
+      paths
+      (cli_svec.clone-vec roots)
+      source-root
+      cfgs)
+    (tc_core.ResultMacroExpand.Ok (ast.ast-program decls) paths)))
+
 ;; Typecheck a harness program, pruned after macro expansion.
 (define (tltest-typecheck-harness
   [program : ast.AstProgram]
@@ -2480,50 +2573,78 @@
   [invocation : (& TestInvocation)]
   [observer : tc_core.TcSemanticObserver])
   (:cold) : ResultTlTestInlineCheck
-  (match (tltest-collect-file source (& decls) (& paths) invocation)
-    [(Collect runtime-decls runtime-paths tests)
-      (let
-        [count : i64 (array-length tests)]
-        (if (= count 0)
-          (ResultTlTestInlineCheck.Ok)
-          (let
-            [cache-scope : String
-              (compiler_load.compiler-load-prelude-cache-key
-                cache-scope-prefix
-                roots
-                cfgs)]
-            ;; SOURCE may be a package-owned path; the loader rooted the
-            ;; physical file at its own directory.
-            [source-root : String
-              (compiler_load.compiler-load-dirname
-                (& diagnostic-source.physical-path))]
-            (match (tltest-typecheck-harness
-              (ast.ast-program
-                (tltest-with-test-decls
-                  (& runtime-decls)
-                  (& tests)
-                  (ast.ast-decl-list-new)))
-              (tltest-with-test-paths
-                (& runtime-paths)
-                (& tests)
-                (ast.ast-decl-path-list-new))
-              (cli_svec.clone-vec roots)
-              (& source-root)
-              cfgs
-              cache-scope
-              observer)
-              [(Ok _) (ResultTlTestInlineCheck.Ok)]
-              [(Err diag)
-                (ResultTlTestInlineCheck.Err
-                  (if (events.machine?)
-                    (begin
-                      (driver.compiler-driver-emit-diagnostics!
-                        (& (__tl-box-place diag)))
-                      "")
-                    (tltest-render-source-diagnostic
-                      source
-                      diagnostic-source
-                      (cdiag.compiler-diagnostic-list-first (deref diag)))))]))))]))
+  (let
+    ;; SOURCE may be a package-owned path; the loader rooted the physical file
+    ;; at its own directory.
+    [source-root : String
+      (compiler_load.compiler-load-dirname (& diagnostic-source.physical-path))]
+    (match (tltest-expand-source-for-discovery
+      source
+      decls
+      paths
+      roots
+      (& source-root)
+      cfgs)
+      [(Err diag)
+        (ResultTlTestInlineCheck.Err
+          (if (events.machine?)
+            (let
+              [diags : (Box cdiag.CompilerDiagnosticList)
+                (cdiag.compiler-diagnostic-list-box-single diag)]
+              (driver.compiler-driver-emit-diagnostics!
+                (& (__tl-box-place diags)))
+              "")
+            (tltest-render-source-diagnostic
+              source
+              diagnostic-source
+              (deref diag))))]
+      [(Ok (Program expanded-box) expanded-paths)
+        (let
+          [expanded-decls : ast.AstDeclList (deref expanded-box)]
+          (match (tltest-collect-file
+            source
+            (& expanded-decls)
+            (& expanded-paths)
+            invocation)
+            [(Collect runtime-decls runtime-paths tests)
+              (let
+                [count : i64 (array-length tests)]
+                (if (= count 0)
+                  (ResultTlTestInlineCheck.Ok)
+                  (let
+                    [cache-scope : String
+                      (compiler_load.compiler-load-prelude-cache-key
+                        cache-scope-prefix
+                        roots
+                        cfgs)]
+                    (match (tltest-typecheck-harness
+                      (ast.ast-program
+                        (tltest-with-test-decls
+                          (& runtime-decls)
+                          (& tests)
+                          (ast.ast-decl-list-new)))
+                      (tltest-with-test-paths
+                        (& runtime-paths)
+                        (& tests)
+                        (ast.ast-decl-path-list-new))
+                      (cli_svec.clone-vec roots)
+                      (& source-root)
+                      cfgs
+                      cache-scope
+                      observer)
+                      [(Ok _) (ResultTlTestInlineCheck.Ok)]
+                      [(Err diag)
+                        (ResultTlTestInlineCheck.Err
+                          (if (events.machine?)
+                            (begin
+                              (driver.compiler-driver-emit-diagnostics!
+                                (& (__tl-box-place diag)))
+                              "")
+                            (tltest-render-source-diagnostic
+                              source
+                              diagnostic-source
+                              (cdiag.compiler-diagnostic-list-first
+                                (deref diag)))))]))))]))])))
 
 (define (tltest-inline-stdlib-source?
   [source : (& source str)]
@@ -2558,15 +2679,100 @@
   (compiler_load.compiler-load-session-reset-pools!)
   (driver.compiler-driver-reset-analysis-state!))
 
-(define (tltest-inline-typecheck-file-with-cfg-result
+(define (tltest-job-has-expanded-test-for-source?
+  [job : tc_core.TcJobState]
+  [source : (& str)])
+  (:cold) : bool
+  (let
+    [count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
+    (when (<= count 0) (return false))
+    (let
+      [target : String (compiler_load.compiler-load-normalize-path source)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [path : String (tc_core.tc-job-state-expanded-test-path-at job index)]
+          (when
+            (or
+              (string.eq (& path) source)
+              (string.eq
+                (& (compiler_load.compiler-load-normalize-path (& path)))
+                (& target)))
+            (return true)))))
+    false))
+
+(define (tltest-match-expanded-test-package-sources
+  [expanded-paths : (& cli_svec.Vec)]
+  [files : (& cli_svec.Vec)]
+  [manifest-dir : (& str)]
+  [package-owner : (& str)]
+  [stdlib-roots : (& cli_svec.Vec)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    [test-count : i64 (cli_svec.len expanded-paths)]
+    (when (<= test-count 0) (return out))
+    (for [file-index (iterator.range 0 (cli_svec.len files))]
+      (let
+        [file : String (cli_svec.get files file-index "")]
+        [norm : String (compiler_load.compiler-load-normalize-path (& file))]
+        [owned : String
+          (compiler_load.compiler-load-package-owned-path
+            (string.copy package-owner)
+            manifest-dir
+            stdlib-roots
+            (string.copy (& file))
+            "")]
+        [owned-norm : String
+          (compiler_load.compiler-load-normalize-path (& owned))]
+        [matched : bool false]
+        (for [test-index (iterator.range 0 test-count)]
+          (unless
+            matched
+            (let
+              [path : String (cli_svec.get expanded-paths test-index "")]
+              [path-norm : String
+                (compiler_load.compiler-load-normalize-path (& path))]
+              (when
+                (or
+                  (string.eq (& path-norm) (& norm))
+                  (string.eq (& path-norm) (& owned-norm)))
+                (set! matched true)))))
+        (when matched (cli_svec.push-ref! (&mut out) file))))
+    out))
+
+(define (tltest-job-expanded-test-package-sources
+  [job : tc_core.TcJobState]
+  [files : (& cli_svec.Vec)]
+  [manifest-dir : (& str)]
+  [package-owner : (& str)]
+  [stdlib-roots : (& cli_svec.Vec)])
+  (:cold) : cli_svec.Vec
+  (let
+    [test-count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
+    (when (<= test-count 0) (return (cli_svec.new)))
+    (let
+      [expanded-paths : cli_svec.Vec (cli_svec.with-capacity test-count)]
+      (for [index (iterator.range 0 test-count)]
+        (cli_svec.push-ref!
+          (&mut expanded-paths)
+          (tc_core.tc-job-state-expanded-test-path-at job index)))
+      (tltest-match-expanded-test-package-sources
+        (& expanded-paths)
+        files
+        manifest-dir
+        package-owner
+        stdlib-roots))))
+
+(define (tltest-inline-typecheck-file-with-cfg-result-forced
   [source : (& source str)]
   [roots : (& roots cli_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope-prefix : String]
-  [observer : compiler_check_core.CompilerCheckObserver]) : ResultTlTestInlineCheck
+  [observer : compiler_check_core.CompilerCheckObserver]
+  [force : bool]) : ResultTlTestInlineCheck
   (if (or
     (tltest-inline-stdlib-source? source roots)
-    (not (tltest-readable-source-has-inline-tests? source)))
+    (and (not force) (not (tltest-readable-source-has-inline-tests? source))))
     (ResultTlTestInlineCheck.Ok)
     (let
       [test-cfgs : sym_i64_env.SymI64Env
@@ -2624,26 +2830,58 @@
             (compiler_load.compiler-load-tli-release!)
             result)]))))
 
+(define (tltest-inline-typecheck-file-with-cfg-result
+  [source : (& source str)]
+  [roots : (& roots cli_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [cache-scope-prefix : String]
+  [observer : compiler_check_core.CompilerCheckObserver]) : ResultTlTestInlineCheck
+  (tltest-inline-typecheck-file-with-cfg-result-forced
+    source
+    roots
+    cfgs
+    cache-scope-prefix
+    observer
+    false))
+
 ;; Typecheck the inline tests of `source` for another command. A file without
 ;; any builds no target cfgs, whose builtin-id table fills an intern table that
 ;; the command's own compile does not use.
+(define (tltest-inline-typecheck-file-with-cfg-forced
+  [source : (& source str)]
+  [roots : (& roots cli_svec.Vec)]
+  [target : be_state.CompilerBackendTarget]
+  [cfg-names : (& cfg-names cli_svec.Vec)]
+  [cache-scope-prefix : String]
+  [force : bool]) : i64
+  (unless
+    (or force (tltest-readable-source-has-inline-tests? source))
+    (return 0))
+  (match (tltest-inline-typecheck-file-with-cfg-result-forced
+    source
+    roots
+    (driver.compiler-driver-fresh-inline-test-cfgs target cfg-names)
+    cache-scope-prefix
+    compiler_check_core.CompilerCheckObserver.Unobserved
+    force)
+    [(ResultTlTestInlineCheck.Ok) 0]
+    [(ResultTlTestInlineCheck.Err message)
+      (events.report-error message)
+      1]))
+
 (define (tltest-inline-typecheck-file-with-cfg
   [source : (& source str)]
   [roots : (& roots cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
   [cfg-names : (& cfg-names cli_svec.Vec)]
   [cache-scope-prefix : String]) : i64
-  (unless (tltest-readable-source-has-inline-tests? source) (return 0))
-  (match (tltest-inline-typecheck-file-with-cfg-result
+  (tltest-inline-typecheck-file-with-cfg-forced
     source
     roots
-    (driver.compiler-driver-fresh-inline-test-cfgs target cfg-names)
+    target
+    cfg-names
     cache-scope-prefix
-    compiler_check_core.CompilerCheckObserver.Unobserved)
-    [(ResultTlTestInlineCheck.Ok) 0]
-    [(ResultTlTestInlineCheck.Err message)
-      (events.report-error message)
-      1]))
+    false))
 
 ;; `stdlib.tli` is built without `--cfg test`. Strip `test` only when opening
 ;; the stdlib catalog so non-stdlib tests hydrate prebuilt stdlib while keeping
@@ -2961,7 +3199,27 @@
         compiler_check_core.CompilerCheckObserver.Unobserved)]
     [(Unobserved) compiler_check_core.CompilerCheckObserver.Unobserved]))
 
-(define (tltest-inline-typecheck-package-sources-with-cfg
+(define (tltest-svec-contains-source?
+  [sources : (& cli_svec.Vec)]
+  [source : (& str)]) : bool
+  (let
+    [count : i64 (cli_svec.len sources)]
+    (when (<= count 0) (return false))
+    (let
+      [norm : String (compiler_load.compiler-load-normalize-path source)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [entry : String (cli_svec.get sources index "")]
+          (when
+            (or
+              (string.eq (& entry) source)
+              (string.eq
+                (& (compiler_load.compiler-load-normalize-path (& entry)))
+                (& norm)))
+            (return true)))))
+    false))
+
+(define (tltest-inline-typecheck-package-sources-forced-with-cfg
   [sources : cli_svec.Vec]
   [roots : cli_svec.Vec]
   [manifest-dir : String]
@@ -2971,7 +3229,9 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& cli_svec.Vec)]
   [cache-scope-prefix : String]
-  [observe : TlTestInlineObserve])
+  [observe : TlTestInlineObserve]
+  [force-all : bool]
+  [forced-sources : (& cli_svec.Vec)])
   (:cold) : i64
   (let
     [count : i64 (cli_svec.len (& sources))]
@@ -2985,31 +3245,50 @@
     (while (and (= status 0) (< cursor count))
       (let
         [source : String (cli_svec.get (& sources) cursor "")]
-        (match (tltest-discover-inline-tests (& source))
-          [(Readable found)
-            (when
-              found
-              (set!
-                status
-                (tltest-inline-typecheck-package-source-scoped
-                  (& observe)
-                  (& source)
-                  (& roots)
-                  (& manifest-dir)
-                  (& package-owner)
-                  (& deps)
-                  (& cfg-names)
-                  (& graph-cfg-names)
-                  graph-roots
-                  (& cache-scope-prefix)
-                  (& invocation))))]
-          [(Unreadable)
-            (events.report-error
-              (driver.compiler-driver-emit-or-render-source-diagnostic
-                (deref
-                  (compiler_load.compiler-load-source-read-diagnostic
-                    (& source)))))
-            (set! status 1)])
+        [forced? : bool
+          (or
+            force-all
+            (tltest-svec-contains-source? forced-sources (& source)))]
+        (if forced?
+          (set!
+            status
+            (tltest-inline-typecheck-package-source-scoped
+              (& observe)
+              (& source)
+              (& roots)
+              (& manifest-dir)
+              (& package-owner)
+              (& deps)
+              (& cfg-names)
+              (& graph-cfg-names)
+              graph-roots
+              (& cache-scope-prefix)
+              (& invocation)))
+          (match (tltest-discover-inline-tests (& source))
+            [(Readable found)
+              (when
+                found
+                (set!
+                  status
+                  (tltest-inline-typecheck-package-source-scoped
+                    (& observe)
+                    (& source)
+                    (& roots)
+                    (& manifest-dir)
+                    (& package-owner)
+                    (& deps)
+                    (& cfg-names)
+                    (& graph-cfg-names)
+                    graph-roots
+                    (& cache-scope-prefix)
+                    (& invocation))))]
+            [(Unreadable)
+              (events.report-error
+                (driver.compiler-driver-emit-or-render-source-diagnostic
+                  (deref
+                    (compiler_load.compiler-load-source-read-diagnostic
+                      (& source)))))
+              (set! status 1)]))
         (if (= status 0)
           unit
           (io.print-error
@@ -3021,6 +3300,32 @@
     (tltest-inline-clear-load-only-caches!)
     (driver.compiler-driver-reset-file-state!)
     status))
+
+(define (tltest-inline-typecheck-package-sources-with-cfg
+  [sources : cli_svec.Vec]
+  [roots : cli_svec.Vec]
+  [manifest-dir : String]
+  [package-owner : String]
+  [deps : compiler_load.CompilerPkgDeps]
+  [cfgs : sym_i64_env.SymI64Env]
+  [graph-cfgs : sym_i64_env.SymI64Env]
+  [graph-roots : (& cli_svec.Vec)]
+  [cache-scope-prefix : String]
+  [observe : TlTestInlineObserve])
+  (:cold) : i64
+  (tltest-inline-typecheck-package-sources-forced-with-cfg
+    sources
+    roots
+    manifest-dir
+    package-owner
+    deps
+    cfgs
+    graph-cfgs
+    graph-roots
+    cache-scope-prefix
+    observe
+    false
+    (& (cli_svec.new))))
 
 (define (tltest-graph-cfgs
   [target : target_cfg.CompilerTargetCfg]
@@ -4985,7 +5290,7 @@
 (define (tltest-stage-limits-v1 [target : be_state.CompilerBackendTarget]) : TlTestStageLimits
   (match target
     [(Linux) (TlTestStageLimits 2048 2147483648 4)]
-    [(Windows) (TlTestStageLimits 2048 1073741824 1)]))
+    [(Windows) (TlTestStageLimits 2048 1073741824 4)]))
 
 (define (tltest-effective-jobs
   [requested : i64]
@@ -6060,6 +6365,75 @@
   (helper bool) ; a define body, which only a macro call can turn into a test
   (call bool)) ; the source has a top-level macro call
 
+;; Skip one `cfg` predicate form, setting `pred-test?` when it references
+;; `test` in positive polarity (so `(cfg test (m.gen))` triggers inline-test
+;; preflight even when `m` is imported, while `(cfg (not test) ...)` does not).
+(define (tltest-inline-skip-cfg-predicate
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [positive? : bool]
+  [pred-test? : (&mut bool)]) : i64
+  (if (>= start n)
+    -1
+    (let
+      [c : char (string.string-ref text start)]
+      (cond
+        [(= c '(')
+          (let
+            [head-start : i64 (tltest-inline-trivia-end text (+ start 1) n)]
+            (if (>= head-start n)
+              -1
+              (let
+                [hc : char (string.string-ref text head-start)]
+                (if (lexer.is-symbol-char hc)
+                  (let
+                    [head-end : i64
+                      (tltest-inline-symbol-token-end text head-start n true)]
+                    (if (< head-end 0)
+                      -1
+                      (let
+                        [child-positive? : bool
+                          (if (lexer.symbol-slice-eq?
+                            text
+                            head-start
+                            head-end
+                            "not")
+                            (not positive?)
+                            positive?)]
+                        [j : i64 head-end]
+                        (while true
+                          (set! j (tltest-inline-trivia-end text j n))
+                          (when (>= j n) (return -1))
+                          (let
+                            [ec : char (string.string-ref text j)]
+                            (cond
+                              [(= ec ')') (return (+ j 1))]
+                              [(= ec ']') (return -1)]
+                              [else
+                                (set!
+                                  j
+                                  (tltest-inline-skip-cfg-predicate
+                                    text
+                                    j
+                                    n
+                                    child-positive?
+                                    pred-test?))
+                                (when (< j 0) (return -1))])))
+                        -1)))
+                  (tltest-inline-skip-list text (+ start 1) n ')' false)))))]
+        [(lexer.is-symbol-char c)
+          (let
+            [end : i64 (tltest-inline-symbol-token-end text start n false)]
+            (when
+              (and
+                positive?
+                (>= end 0)
+                (lexer.symbol-slice-eq? text start end "test"))
+              (set! (deref pred-test?) true))
+            end)]
+        [else (tltest-inline-skip-form text start n false false)]))))
+
 ;; Declaration wrappers from the parser:
 ;;   cfg    - parse-ast-decl-maybe-with-pools (compiler_parse_core.tl:11470)
 ;;   module - parse-ast-module/parse-ast-module-body-forms-into-vec
@@ -6079,12 +6453,18 @@
     (if (>= start n)
       -1
       (let
+        [pred-test? : bool false]
         [decl-start : i64
           (if (not predicate?)
             start
             (let
               [pred-end : i64
-                (tltest-inline-skip-form text start n false false)]
+                (tltest-inline-skip-cfg-predicate
+                  text
+                  start
+                  n
+                  true
+                  (&mut pred-test?))]
               (if (< pred-end 0)
                 -1
                 (tltest-inline-trivia-end text pred-end n))))]
@@ -6094,13 +6474,21 @@
           (= (string.string-ref text decl-start) ')'))
           -1
           (let
-            [end : i64 (tltest-inline-walk-form text decl-start n marks)]
+            [inner : TltestInlineMarks
+              (TltestInlineMarks false false false false)]
+            [end : i64 (tltest-inline-walk-form text decl-start n (&mut inner))]
             (if (< end 0)
               -1
               (let
                 [close : i64 (tltest-inline-trivia-end text end n)]
                 (if (and (< close n) (= (string.string-ref text close) ')'))
-                  (+ close 1)
+                  (begin
+                    (when inner.direct (set! marks.direct true))
+                    (when inner.macro (set! marks.macro true))
+                    (when inner.helper (set! marks.helper true))
+                    (when inner.call (set! marks.call true))
+                    (when (and pred-test? inner.call) (set! marks.macro true))
+                    (+ close 1))
                   -1)))))))))
 
 (define (tltest-inline-walk-decls
@@ -6248,7 +6636,7 @@
       [(OkIoString text)
         (let
           [marks : TltestInlineMarks (tltest-text-inline-marks (& text))]
-          (Readable (or marks.direct marks.macro)))]
+          (Readable (or marks.direct (and marks.macro marks.call))))]
       [(ErrIoString _) (Unreadable)])))
 
 (define (tltest-source-inline-marks [source : (& str)]) : TltestInlineMarks
@@ -6260,7 +6648,7 @@
 (define (tltest-source-has-inline-tests? [source : (& str)]) : bool
   (let
     [marks : TltestInlineMarks (tltest-source-inline-marks source)]
-    (or marks.direct marks.macro)))
+    (or marks.direct (and marks.macro marks.call))))
 
 ;; Optional preflight leaves source read diagnostics to the actual load.
 (define (tltest-readable-source-has-inline-tests? [source : (& str)]) : bool
@@ -6284,72 +6672,6 @@
   (source_text.starts-with?
     (compiler_load.compiler-load-normalize-path source)
     tests-prefix))
-
-(define (tltest-package-tests-subdir-prefix
-  [tests-prefix : (& str)]
-  [name : String])
-  (:cold) : String
-  (string.concat3-borrowed tests-prefix name "/"))
-
-(define (tltest-package-manifest-managed-integration? [tests-prefix : (& str)])
-  (:cold) : bool
-  (let
-    [integration-prefix : String
-      (tltest-package-tests-subdir-prefix tests-prefix "integration")]
-    [manifest-dir : String (str_cat.str-cat integration-prefix "manifest.d")]
-    (match (fs.try-file-kind (& manifest-dir))
-      [(OkFsFileKind kind) (fs.file-kind-directory? kind)]
-      [(ErrFsFileKind _) false])))
-
-;; Dedicated gates own these top-level corpora. Exclude them before descent so
-;; discovery never accumulates their fixture paths in the integration list.
-(define (tltest-package-reserved-test-dirs [manifest-managed : bool])
-  (:cold) : (Array String 10)
-  (array
-    "fixtures"
-    "format_golden"
-    "golden"
-    "inline"
-    "no-libc"
-    "public-tools"
-    "safety"
-    "spmd"
-    "tlci"
-    (if manifest-managed
-      "integration"
-      "")))
-
-(define (tltest-package-reserved-fixture-source?
-  [source : (& str)]
-  [tests-prefix : (& str)]
-  [manifest-managed : bool])
-  (:cold) : bool
-  (let
-    [normalized : String (compiler_load.compiler-load-normalize-path source)]
-    [dirs : (Array String 10)
-      (tltest-package-reserved-test-dirs manifest-managed)]
-    (any? [dir (& dirs)]
-      (and
-        (not (string.eq dir ""))
-        (source_text.starts-with?
-          normalized
-          (tltest-package-tests-subdir-prefix
-            (& (string.copy tests-prefix))
-            (string.copy dir)))))))
-
-(define (tltest-package-integration-source?
-  [source : (& str)]
-  [tests-prefix : (& str)])
-  (:cold) : bool
-  (let
-    [manifest-managed : bool
-      (tltest-package-manifest-managed-integration?
-        (& (string.copy tests-prefix)))]
-    (not
-      (tltest-package-reserved-fixture-source?
-        source
-        tests-prefix
-        manifest-managed))))
 
 (define (tltest-decls-have-main? [decls : (& ast.AstDeclList)])
   (:cold) : bool
@@ -6410,85 +6732,96 @@
   [paths : ast.AstDeclPathList]
   [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
-  (match (tltest-build-file-harness (& source) (& decls) (& paths) invocation)
-    [(Harness program harness-paths count tests)
-      (when
-        (and (= count 0) (tltest-selection-set? invocation))
-        (return (Ok 0 0)))
-      (when
-        (or (= count 0) invocation.tool.list-only)
-        (let
-          [marks : TltestInlineMarks
-            (tltest-source-inline-marks (& diagnostic-source.physical-path))]
-          ;; Collection does not expand macros, so typecheck before reporting that
-          ;; a file with macro-built test syntax has no tests or only direct ones.
-          (when
-            (or marks.macro marks.helper)
+  (match (tltest-expand-source-for-discovery
+    (& source)
+    decls
+    paths
+    (& roots)
+    (&
+      (compiler_load.compiler-load-dirname (& diagnostic-source.physical-path)))
+    (tltest-cfgs backend-target invocation))
+    [(Err diag)
+      (io.print-error
+        (tltest-render-source-diagnostic
+          (& source)
+          diagnostic-source
+          (deref diag)))
+      (Err 1)]
+    [(Ok (Program expanded-box) expanded-paths)
+      (let
+        [expanded-decls : ast.AstDeclList (deref expanded-box)]
+        (match (tltest-build-file-harness
+          (& source)
+          (& expanded-decls)
+          (& expanded-paths)
+          invocation)
+          [(Harness program harness-paths count tests)
+            (when
+              (and (= count 0) (tltest-selection-set? invocation))
+              (return (Ok 0 0)))
+            (when
+              invocation.tool.list-only
+              (if (> count 0)
+                (return (Ok 1 (tltest-list-tests-from (& tests))))
+                (return (Ok 0 0))))
+            (when
+              (= count 0)
+              (let
+                [marks : TltestInlineMarks
+                  (tltest-source-inline-marks
+                    (& diagnostic-source.physical-path))]
+                (unless marks.direct (return (Ok 0 0)))
+                (io.print-error
+                  (cdiag.compiler-diagnostic-tool-message
+                    (TestHarness)
+                    (str_cat.str-cat
+                      "test: discovered inline test marker but no inline tests in "
+                      source
+                      "\n")))
+                (return (Err 1))))
+            (unless
+              invocation.staging.active
+              (cli_option.cli-tool-write-report
+                (tltest-package-source-line (& source) count)))
+            (when
+              (tltest-report-main-symbol-claims
+                (& source)
+                (& expanded-decls)
+                (& expanded-paths))
+              (return (Err 1)))
             (let
               [status : i64
-                (tltest-check-only
-                  (string.copy (& source))
-                  diagnostic-source
-                  program
-                  harness-paths
-                  count
-                  backend-target
-                  roots
-                  invocation
-                  false)]
-              (unless (= status 0) (return (Err status)))))
-          (when (> count 0) (return (Ok 1 (tltest-list-tests-from (& tests)))))
-          (unless
-            (or marks.macro (and marks.direct (not invocation.tool.list-only)))
-            (return (Ok 0 0)))
-          (io.print-error
-            (cdiag.compiler-diagnostic-tool-message
-              (TestHarness)
-              (str_cat.str-cat
-                "test: discovered inline test marker but no inline tests in "
-                source
-                "\n")))
-          (return (Err 1))))
-      (unless
-        invocation.staging.active
-        (cli_option.cli-tool-write-report
-          (tltest-package-source-line (& source) count)))
-      (when
-        (tltest-report-main-symbol-claims (& source) (& decls) (& paths))
-        (return (Err 1)))
-      (let
-        [status : i64
-          (match test-mode
-            [(Check)
-              (tltest-check-only
-                source
-                diagnostic-source
-                program
-                harness-paths
-                count
-                backend-target
-                roots
-                invocation
-                true)]
-            [(Run)
-              (tltest-run-direct-with-entry
-                (string.copy (& source))
-                source
-                diagnostic-source
-                program
-                harness-paths
-                roots
-                target
-                opt-level
-                backend-mode
-                true
-                (& tests)
-                invocation)])]
-        (if (= status 0)
-          (Ok 1 count)
-          (if (and (= status 1) (not (tltest-check-mode? test-mode)))
-            (Failed 1 count 1)
-            (Err status))))]))
+                (match test-mode
+                  [(Check)
+                    (tltest-check-only
+                      source
+                      diagnostic-source
+                      program
+                      harness-paths
+                      count
+                      backend-target
+                      roots
+                      invocation
+                      true)]
+                  [(Run)
+                    (tltest-run-direct-with-entry
+                      (string.copy (& source))
+                      source
+                      diagnostic-source
+                      program
+                      harness-paths
+                      roots
+                      target
+                      opt-level
+                      backend-mode
+                      true
+                      (& tests)
+                      invocation)])]
+              (if (= status 0)
+                (Ok 1 count)
+                (if (and (= status 1) (not (tltest-check-mode? test-mode)))
+                  (Failed 1 count 1)
+                  (Err status))))]))]))
 
 (define (tltest-package-integration-selected?
   [source : (& source str)]
@@ -6502,7 +6835,6 @@
 
 (define (tltest-package-selected-integration-sources
   [sources : cli_svec.Vec]
-  [tests-prefix : (& str)]
   [invocation : (& TestInvocation)])
   (:cold) : cli_svec.Vec
   (let
@@ -6510,9 +6842,7 @@
     (for [index (iterator.range 0 (cli_svec.len (& sources)))]
       (let
         [source : String (cli_svec.get (& sources) index "")]
-        (if (and
-          (tltest-package-integration-source? (& source) tests-prefix)
-          (tltest-package-integration-selected? source invocation))
+        (if (tltest-package-integration-selected? source invocation)
           (cli_svec.push-ref! (&mut selected) source)
           unit)))
     (tltest-shuffle-string-vec! (&mut selected) invocation)
@@ -6627,13 +6957,7 @@
         (return (Ok 1 1))))
     (let
       [marks : TltestInlineMarks (tltest-source-inline-marks (& source))]
-      ;; A selection never matches a test that only a macro can build.
-      (unless
-        (or
-          marks.direct
-          marks.macro
-          (and marks.helper (not (tltest-selection-set? invocation))))
-        (return (Ok 0 0)))))
+      (unless (or marks.direct marks.call) (return (Ok 0 0)))))
   (let
     [roots : cli_svec.Vec
       (if integration?
@@ -6758,6 +7082,9 @@
     (driver.compiler-driver-inherit-error-limit!
       (tc_core.tc-serial-job-state)
       parent-job)
+    (driver.compiler-driver-inherit-comptime-fuel!
+      (tc_core.tc-serial-job-state)
+      parent-job)
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     (TlTestEntry owner parent-load parent-default parent-job)))
@@ -6821,8 +7148,8 @@
       (let
         [source : String (cli_svec.get sources index "")]
         (when
-          (if integration?
-            (tltest-package-integration-source? (& source) tests-prefix)
+          (or
+            integration?
             (not (tltest-package-test-source? source tests-prefix)))
           (let
             [entry : TlTestEntry (tltest-entry-new)]
@@ -7096,86 +7423,80 @@
             backend-target
             invocation)]
         (unless (= status 0) (return status))))
-    (let
-      [excluded : (Array String 10)
-        (tltest-package-reserved-test-dirs
-          (tltest-package-manifest-managed-integration? (& tests-prefix)))]
-      (match (package_source_core.package-source-scan-optional-dir-excluding
-        "test"
-        (string.copy manifest-dir)
-        "tests"
-        (cli_svec.new)
-        (& excluded))
-        [(Err message)
-          (io.print-error
-            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-          1]
-        [(Ok integrations)
+    (match (package_source_core.package-source-scan-optional-dir
+      "test"
+      (string.copy manifest-dir)
+      "tests"
+      (cli_svec.new))
+      [(Err message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
+        1]
+      [(Ok integrations)
+        (let
+          [run : TlTestPackageRun
+            (TlTestPackageRun
+              target
+              roots
+              opt-level
+              backend-mode
+              test-mode
+              backend-target
+              (string.copy manifest-dir)
+              package-owner
+              (build_run_core.source-tool-package-deps-view
+                (& deps)
+                (package_dep_core.PackageDepContext.TestContext)
+                (target_cfg.clone-compiler-target-cfg (& effective.target))))]
+          [files : i64 0]
+          [tests : i64 0]
+          [failed : i64 0]
+          (match (tltest-package-run-sources
+            (& source-set.sources)
+            (& tests-prefix)
+            (& run)
+            false
+            invocation)
+            [(Ok count test-count)
+              (set! files count)
+              (set! tests test-count)]
+            [(Failed count test-count failed-count)
+              (set! files count)
+              (set! tests test-count)
+              (set! failed failed-count)]
+            [(Err status) (return status)])
           (let
-            [run : TlTestPackageRun
-              (TlTestPackageRun
-                target
-                roots
-                opt-level
-                backend-mode
-                test-mode
-                backend-target
-                (string.copy manifest-dir)
-                package-owner
-                (build_run_core.source-tool-package-deps-view
-                  (& deps)
-                  (package_dep_core.PackageDepContext.TestContext)
-                  (target_cfg.clone-compiler-target-cfg (& effective.target))))]
-            [files : i64 0]
-            [tests : i64 0]
-            [failed : i64 0]
+            [selected : cli_svec.Vec
+              (tltest-package-selected-integration-sources
+                integrations
+                invocation)]
             (match (tltest-package-run-sources
-              (& source-set.sources)
+              (& selected)
               (& tests-prefix)
               (& run)
-              false
+              true
               invocation)
               [(Ok count test-count)
-                (set! files count)
-                (set! tests test-count)]
-              [(Failed count test-count failed-count)
-                (set! files count)
-                (set! tests test-count)
-                (set! failed failed-count)]
-              [(Err status) (return status)])
-            (let
-              [selected : cli_svec.Vec
-                (tltest-package-selected-integration-sources
-                  integrations
-                  (& tests-prefix)
+                (when
+                  invocation.staging.active
+                  (return
+                    (if (> failed 0)
+                      1
+                      0)))
+                (tltest-package-finish
+                  test-mode
+                  (+ files count)
+                  (+ tests test-count)
+                  failed
                   invocation)]
-              (match (tltest-package-run-sources
-                (& selected)
-                (& tests-prefix)
-                (& run)
-                true
-                invocation)
-                [(Ok count test-count)
-                  (when
-                    invocation.staging.active
-                    (return
-                      (if (> failed 0)
-                        1
-                        0)))
-                  (tltest-package-finish
-                    test-mode
-                    (+ files count)
-                    (+ tests test-count)
-                    failed
-                    invocation)]
-                [(Failed count test-count failed-count)
-                  (tltest-package-finish
-                    test-mode
-                    (+ files count)
-                    (+ tests test-count)
-                    (+ failed failed-count)
-                    invocation)]
-                [(Err status) status])))]))))
+              [(Failed count test-count failed-count)
+                (tltest-package-finish
+                  test-mode
+                  (+ files count)
+                  (+ tests test-count)
+                  (+ failed failed-count)
+                  invocation)]
+              [(Err status) status])))])))
 
 (define (tltest-run-file-loaded
   [source : String]
@@ -7190,58 +7511,88 @@
   [batch? : bool]
   [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestFileCheck
-  (match (tltest-build-file-harness (& source) (& decls) (& paths) invocation)
-    [(Harness program harness-paths count tests)
-      (when
-        (and batch? (not invocation.staging.active))
-        (cli_option.cli-tool-write-report
-          (tltest-package-source-line (& source) count)))
-      (when
-        invocation.tool.list-only
-        (return (Ok (tltest-list-tests-from (& tests)))))
-      (when
-        (and
-          (or (not checking?) (> count 0))
-          (tltest-report-main-symbol-claims (& source) (& decls) (& paths)))
-        (return (Err 1)))
-      (let
-        [status : i64
-          (if checking?
-            (if (= count 0)
-              (tltest-no-tests-check
-                source
-                decls
-                paths
-                roots
-                backend-target
-                invocation)
-              (tltest-check-only
-                (string.copy (& source))
-                (tltest-diagnostic-source source (& decls) (& paths))
-                program
-                harness-paths
-                count
-                backend-target
-                roots
-                invocation
-                true))
-            (tltest-run-direct-with-entry
-              (string.copy (& source))
-              (string.copy (& source))
-              (TlTestDiagnosticSource source (sym_i64_env.sym-i64-empty))
-              program
-              harness-paths
-              roots
-              target
-              opt-level
-              backend-mode
-              true
-              (& tests)
-              invocation))]
-        (cond
-          [(= status 0) (Ok count)]
-          [(and (not checking?) (> count 0) (= status 1)) (Failed count)]
-          [else (Err status)]))]))
+  (let
+    [diagnostic-source : TlTestDiagnosticSource
+      (tltest-diagnostic-source (string.copy (& source)) (& decls) (& paths))]
+    (match (tltest-expand-source-for-discovery
+      (& source)
+      decls
+      paths
+      (& roots)
+      (& (compiler_load.compiler-load-dirname (& source)))
+      (tltest-cfgs backend-target invocation))
+      [(Err diag)
+        (io.print-error
+          (tltest-render-source-diagnostic
+            (& source)
+            diagnostic-source
+            (deref diag)))
+        (Err 1)]
+      [(Ok (Program expanded-box) expanded-paths)
+        (let
+          [expanded-decls : ast.AstDeclList (deref expanded-box)]
+          (match (tltest-build-file-harness
+            (& source)
+            (& expanded-decls)
+            (& expanded-paths)
+            invocation)
+            [(Harness program harness-paths count tests)
+              (when
+                (and batch? (not invocation.staging.active))
+                (cli_option.cli-tool-write-report
+                  (tltest-package-source-line (& source) count)))
+              (when
+                invocation.tool.list-only
+                (return (Ok (tltest-list-tests-from (& tests)))))
+              (when
+                (and
+                  (or (not checking?) (> count 0))
+                  (tltest-report-main-symbol-claims
+                    (& source)
+                    (& expanded-decls)
+                    (& expanded-paths)))
+                (return (Err 1)))
+              (let
+                [status : i64
+                  (if checking?
+                    (if (= count 0)
+                      (tltest-no-tests-check
+                        source
+                        expanded-decls
+                        expanded-paths
+                        roots
+                        backend-target
+                        invocation)
+                      (tltest-check-only
+                        (string.copy (& source))
+                        diagnostic-source
+                        program
+                        harness-paths
+                        count
+                        backend-target
+                        roots
+                        invocation
+                        true))
+                    (tltest-run-direct-with-entry
+                      (string.copy (& source))
+                      (string.copy (& source))
+                      (TlTestDiagnosticSource
+                        source
+                        (sym_i64_env.sym-i64-empty))
+                      program
+                      harness-paths
+                      roots
+                      target
+                      opt-level
+                      backend-mode
+                      true
+                      (& tests)
+                      invocation))]
+                (cond
+                  [(= status 0) (Ok count)]
+                  [(and (not checking?) (> count 0) (= status 1))
+                    (Failed count)]
+                  [else (Err status)]))]))])))
 
 (define (tltest-run-file-source
   [source : String]
@@ -8014,7 +8365,7 @@
             (when
               (and
                 (io.file-exists? (string.copy (& source)))
-                (tltest-source-has-inline-tests? (& source)))
+                (tltest-source-inline-marks (& source)).direct)
               (return 1))))))
     (let
       [harness-decls : ast.AstDeclList runtime-decls]
@@ -8232,34 +8583,59 @@
                     "\n"))
                 1]
               [(CombinedLoaded loaded-decls loaded-paths)
-                (match (tltest-collect-targets
-                  ""
+                (match (if (tltest-decls-have-decl-macro-call-for-targets?
                   (& target-map)
                   (& cwd)
-                  true
                   (& loaded-decls)
-                  (& loaded-paths)
-                  invocation)
-                  [(CombinedCollect
-                      runtime-decls
-                      runtime-paths
-                      all-tests
-                      test-file-indices)
-                    (tltest-combined-compile-tests
-                      paths
-                      (& effective-roots)
-                      files
-                      per-file-tests
-                      (& first-source)
-                      cfgs
-                      opt-level
-                      backend-mode
-                      backend-target
-                      invocation
-                      runtime-decls
-                      runtime-paths
-                      all-tests
-                      test-file-indices)])])]
+                  (& loaded-paths))
+                  (tltest-expand-for-discovery
+                    loaded-decls
+                    loaded-paths
+                    (cli_svec.clone-vec (& effective-roots))
+                    (& (compiler_load.compiler-load-dirname (& first-source)))
+                    cfgs)
+                  (tc_core.ResultMacroExpand.Ok
+                    (ast.ast-program loaded-decls)
+                    loaded-paths))
+                  [(Err diag)
+                    (io.print-error
+                      (str_cat.str-cat
+                        "test: --combined diagnostic: "
+                        (driver.compiler-driver-render-source-diagnostic
+                          (deref diag))
+                        "\n"))
+                    2]
+                  [(Ok (Program expanded-box) expanded-paths)
+                    (let
+                      [expanded-decls : ast.AstDeclList (deref expanded-box)]
+                      (match (tltest-collect-targets
+                        ""
+                        (& target-map)
+                        (& cwd)
+                        true
+                        (& expanded-decls)
+                        (& expanded-paths)
+                        invocation)
+                        [(CombinedCollect
+                            runtime-decls
+                            runtime-paths
+                            all-tests
+                            test-file-indices)
+                          (tltest-combined-compile-tests
+                            paths
+                            (& effective-roots)
+                            files
+                            per-file-tests
+                            (& first-source)
+                            cfgs
+                            opt-level
+                            backend-mode
+                            backend-target
+                            invocation
+                            runtime-decls
+                            runtime-paths
+                            all-tests
+                            test-file-indices)]))])])]
           (compiler_load.compiler-load-tli-release!)
           compile-status)])))
 

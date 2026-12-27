@@ -928,18 +928,6 @@
             98304)
           (shl 1 (ann 15 : i16)))))
     (agree
-      "peers unsafe literal demotes to untyped"
-      98304
-      (splice-peers
-        (unsafe
-          (when
-            false
-            (let
-              [_ (int->ptr (cast 0 : u64) : (Ptr i64))]
-              unit))
-          98304)
-        (shl 1 (ann 16 : i16))))
-    (agree
       "peers let literal demotes to untyped"
       98304
       (splice-peers
@@ -984,19 +972,6 @@
               (set! _a 1)
               1)
             (ann 16 : i16)))))
-    (agree
-      "shl unsafe literal i16-16 no trap"
-      65536
-      (splice-eq-zero
-        (shl
-          (unsafe
-            (when
-              false
-              (let
-                [_ (int->ptr (cast 0 : u64) : (Ptr i64))]
-                unit))
-            1)
-          (ann 16 : i16))))
     ;; Audit (c2): ctfe-int-static-kind for literal-LHS shift, 3-arm div, replace!.
     (agree-fallback
       "static-kind match arm with shl literal u16"

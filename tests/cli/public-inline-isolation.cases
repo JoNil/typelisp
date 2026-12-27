@@ -619,3 +619,22 @@ sh cmp "{{dir}}/step1.stdout" "{{dir}}/step2.stdout" && cmp "{{dir}}/step1.stder
 step automatic
 run test --jobs auto --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 sh cmp "{{dir}}/step1.stdout" "{{dir}}/step3.stdout" && cmp "{{dir}}/step1.stderr" "{{dir}}/step3.stderr"
+
+case jobs-auto-verbose-multi-test
+file typelisp.pkg
+(package (name "jobs_auto_verbose") (version "0.1.0") (kind "bin"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+(test first unit)
+(test second unit)
+end-file
+file tests/extra.tl
+(define (main) : i64 0)
+end-file
+cwd {{dir}}
+run test --jobs auto --verbose --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package tests passed: 3 test(s) in 2 file(s)
+stderr contains v1 auto ceiling 4
+stderr contains runnable 3
+sh awk -F'[ ;]+' '/^test: effective jobs /{ sub(/\r$/, ""); eff=$4+0; run=$6+0; wrk=$8+0; ceil=$12+0; want=(wrk < ceil ? wrk : ceil); if (run < want) want=run; if (ceil != 4 || run != 3 || eff != want || (wrk > 1 && eff <= 1)) exit 1; found=1 } END { exit (found ? 0 : 1) }' "{{dir}}/step1.stderr"

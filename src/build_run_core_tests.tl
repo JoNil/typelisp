@@ -564,7 +564,7 @@
         (test.assert-true
           (string.eq
             (& why)
-            "Error: cannot archive: more than 8192 archive members")
+            "Error: cannot archive: more than 65535 archive members")
           why)])))
 
 ;; Both targets assemble package and module archives in process with identical
@@ -1513,3 +1513,109 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       (& out)
       "m -Wl,--as-needed z -Wl,--no-as-needed z -Wl,--as-needed a.o ./b.so -Wl,--no-as-needed ./b.so "
       "linked rows")))
+
+;; Raw library arguments (`-l`, `-Wl,-l`, `--library`, `-pthread`) linked under
+;; `--as-needed` stay when repeated after `--no-as-needed`, while non-library
+;; raw arguments stay deduplicated.
+(test
+  source-tool-link-rows-keep-raw-library-args-across-as-needed
+  (let
+    [inputs : build_run.SourceToolNativeLink
+      (build_run.source-tool-link-inputs-empty)]
+    [out : String ""]
+    (for [value
+      (array
+        "-L/tmp/lib"
+        "-Wl,--as-needed"
+        "-lfoo"
+        "-lfoo"
+        "-Wl,-lbar"
+        "-Wl,-l,baz"
+        "-Wl,--library=qux"
+        "-Wl,--library,quux"
+        "-pthread"
+        "-Wl,-rpath,-lnotlib"
+        "-Wl,--no-as-needed"
+        "-L/tmp/lib"
+        "-Wl,-rpath,-lnotlib"
+        "-lfoo"
+        "-lfoo"
+        "-Wl,-lbar"
+        "-Wl,-l,baz"
+        "-Wl,--library=qux"
+        "-Wl,--library,quux"
+        "-pthread"
+        "-pthread")]
+      (set!
+        inputs
+        (source-tool-link-test-add inputs (nlf.NativeLinkKind.RawArg) value)))
+    (let
+      [linked : nlf.NativeLinkFacts
+        (source-tool-link-test-linked (Linux) (& inputs))]
+      (for [row (& linked.rows)]
+        (set! out (str_cat.str-cat out (& row.value) " "))))
+    (test.assert-string-eq
+      (& out)
+      "-L/tmp/lib -Wl,--as-needed -lfoo -Wl,-lbar -Wl,-l,baz -Wl,--library=qux -Wl,--library,quux -pthread -Wl,-rpath,-lnotlib -Wl,--no-as-needed -lfoo -Wl,-lbar -Wl,-l,baz -Wl,--library=qux -Wl,--library,quux -pthread "
+      "raw library args repeated across --as-needed/--no-as-needed")))
+
+;; Repeating a library (`(Library)` or raw `-l` / `-Wl,-l` / `--library` /
+;; `-pthread`) across `-Bstatic` and `-Bdynamic` (including comma-separated
+;; `-Wl,...` lists) keeps both lookups while still deduplicating repeats in the
+;; same mode.
+(test
+  source-tool-link-rows-keep-libraries-across-bstatic-bdynamic
+  (let
+    [inputs : build_run.SourceToolNativeLink
+      (build_run.source-tool-link-inputs-empty)]
+    [out : String ""]
+    (for [value
+      (array
+        "-Wl,-Bstatic"
+        "p"
+        "p"
+        "-lpick"
+        "-lpick"
+        "-Wl,-lpick"
+        "-Wl,-l,pick"
+        "-Wl,--library=pick"
+        "-Wl,--library,pick"
+        "-pthread"
+        "a.o"
+        "./b.so"
+        "-Wl,-z,relro,-Bdynamic"
+        "p"
+        "p"
+        "-lpick"
+        "-lpick"
+        "-Wl,-lpick"
+        "-Wl,-l,pick"
+        "-Wl,--library=pick"
+        "-Wl,--library,pick"
+        "-pthread"
+        "a.o"
+        "./b.so"
+        "-Wl,-z,now,-Bstatic,--as-needed"
+        "-lmix"
+        "-Wl,-Bdynamic"
+        "-lmix"
+        "-Wl,--no-as-needed"
+        "-lmix"
+        "-lmix")]
+      (set!
+        inputs
+        (source-tool-link-test-add
+          inputs
+          (if (= (string.string-length value) 1)
+            (nlf.NativeLinkKind.Library)
+            (nlf.NativeLinkKind.RawArg))
+          value)))
+    (let
+      [linked : nlf.NativeLinkFacts
+        (source-tool-link-test-linked (Linux) (& inputs))]
+      (for [row (& linked.rows)]
+        (set! out (str_cat.str-cat out (& row.value) " "))))
+    (test.assert-string-eq
+      (& out)
+      "-Wl,-Bstatic p -lpick -Wl,-lpick -Wl,-l,pick -Wl,--library=pick -Wl,--library,pick -pthread a.o ./b.so -Wl,-z,relro,-Bdynamic p -lpick -Wl,-lpick -Wl,-l,pick -Wl,--library=pick -Wl,--library,pick -pthread -Wl,-z,now,-Bstatic,--as-needed -lmix -Wl,-Bdynamic -lmix -Wl,--no-as-needed -lmix "
+      "libraries repeated across -Bstatic/-Bdynamic")))

@@ -266,16 +266,14 @@ if [ "$6" = linux-x86_64 ]; then
                 tries=$((tries + 1)); [ "$tries" -lt 600 ] || exit 1
                 sleep 0.02
             done
-            # Materialization and proof creation are over. Change only the
-            # object behind a name, preserving every file byte and mode.
+            # Materialization and proof creation are over. Tamper a staged
+            # file or substitute a symlinked directory before Staged admission.
             case "$fault" in
                 swapped-file)
-                    cp -p "$stage/src/lib.tl" "$stage/copy"
-                    mv "$stage/copy" "$stage/src/lib.tl" ;;
+                    printf 'tampered\n' > "$stage/src/lib.tl" ;;
                 swapped-dir)
                     mv "$stage/src" "$root/old-src"
-                    mkdir "$stage/src"
-                    mv "$root/old-src/"* "$stage/src/" ;;
+                    ln -s "$root/old-src" "$stage/src" ;;
                 publication) kill -TERM "$child" ;;
             esac
             if [ "$fault" != publication ]; then exec 9>&-; fi
@@ -290,8 +288,14 @@ if [ "$6" = linux-x86_64 ]; then
         test "$status" = 1 && test ! -f "$root/p/typelisp.lock" || exit 1
         if grep -Eq '_staging|dep-[0-9]+-[0-9]+' "$root/$fault.out"; then cat "$root/$fault.out"; exit 1; fi
         if [ "$fault" = swapped-file ] || [ "$fault" = swapped-dir ]; then
-            jq -es --arg reason publication --argjson length 8 -f "$root/failure.jq" "$root/$fault.out" >/dev/null
-            grep -q 'entry identity mismatch' "$root/$fault.out"
+            jq -es --arg reason admission --argjson length 8 -f "$root/failure.jq" "$root/$fault.out" >/dev/null
+            if [ "$fault" = swapped-file ]; then
+                grep -q 'changed file' "$root/$fault.out"
+            else
+                grep -q 'invalid checkout directory' "$root/$fault.out"
+                test -f "$root/old-src/lib.tl"
+                rm -rf "$root/old-src"
+            fi
             test ! -e "${guard%.lock}"
             test -z "$(find "$cache/_staging" -mindepth 1 -print -quit)"
         elif [ "$fault" != cleanup ]; then
@@ -330,6 +334,30 @@ sh CCV_missing=$(printf '%s' "{{first}}" | tr 0-9a-f 1-9a-f0)
 exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{missing}}" "{{first}}" "{{host-target}}"
 stdout empty
 stderr empty
+step large-tree-low-fd-cap
+file large-fetch
+set -eu
+if [ "$5" != linux-x86_64 ] || [ "$6" != sha1 ]; then exit 0; fi
+dir="$1"; native_dir="$2"; compiler="$3"; d="$4"
+blob=$(printf 'hello\n' | git -C "$d" hash-object -w --stdin)
+lib=$(printf '(define answer : i64 42)\n' | git -C "$d" hash-object -w --stdin)
+pkg=$(printf '(package (name "dep") (version "1") (kind staticlib))\n' | git -C "$d" hash-object -w --stdin)
+sub=$(awk -v b="$blob" 'BEGIN { for (i = 0; i < 200; i++) printf "100644 blob %s\tf%03d\n", b, i }' | git -C "$d" mktree)
+src_tree=$(printf '100644 blob %s\tlib.tl\n' "$lib" | git -C "$d" mktree)
+root_tree=$(awk -v s="$sub" -v r="$src_tree" -v p="$pkg" 'BEGIN { for (i = 0; i < 21; i++) printf "040000 tree %s\td%02d\n", s, i; printf "040000 tree %s\tsrc\n100644 blob %s\ttypelisp.pkg\n", r, p }' | git -C "$d" mktree)
+large=$(git -C "$d" -c user.email=fixture@example.invalid -c user.name=Fixture commit-tree "$root_tree" -m large)
+git -C "$d" update-ref refs/heads/large "$large"
+mkdir -p "$dir/large"
+printf '(package (name "large_consumer") (version "1") (kind bin) (dependencies (big (github "a/b" (rev "%s")))))\n' "$large" > "$dir/large/typelisp.pkg"
+(ulimit -n 256 && env PATH="" XDG_CONFIG_HOME="$native_dir/config" APPDATA="$native_dir/config" "$compiler" fetch --manifest-path "$dir/large/typelisp.pkg" --message-format json > "$dir/large.events") || { cat "$dir/large.events" >&2 || true; exit 1; }
+jq -es '([.[] | select(.kind == "git-acquisition" and .phase == "terminal")][0] | .outcome == "success" and .entries == 4224) and .[-1].kind == "command-status" and .[-1].exit_code == 0' "$dir/large.events" >/dev/null || { cat "$dir/large.events" >&2; exit 1; }
+entry="$dir/large/target/typelisp/cache/packages/v2/git/$(printf 'https://github.com/a/b.git#%s' "$large" | sha256sum | cut -d ' ' -f1)"
+test "$(cat "$entry/d20/f199")" = "hello"
+rm -rf "$dir/large/target"
+end-file
+exec sh "{{dir}}/large-fetch" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/d" "{{host-target}}" "{{each}}"
+stdout empty
+stderr empty
 step malformed-fetched-manifest
 sh printf '(package (name "broken")\n' > "{{dir}}/d/typelisp.pkg" && git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -am malformed
 sh CCV_malformed=$(git -C "{{dir}}/d" rev-parse HEAD)
@@ -352,3 +380,131 @@ step connection-refused
 exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/events"
 exit 1
 sh cd "{{dir}}" && jq -es --arg reason connect --argjson length 0 -f failure.jq events > /dev/null
+
+# Host-scoped component admission end-to-end: Linux accepts DOS device names,
+# Windows-only punctuation, and unassigned Unicode scalars while both hosts
+# still reject `..`, `.git`, symlinks, and case/Unicode-folding collisions.
+case gnh
+sh git init -q --initial-branch=main "{{dir}}/d"
+sh git -C "{{dir}}/d" config uploadpack.allowReachableSHA1InWant true
+sh mkdir -p "{{dir}}/config/typelisp"
+file make-commits
+set -eu
+repo=$1
+hex_to_oct() {
+    awk -v h="$1" 'BEGIN {
+        digits = "0123456789abcdef"
+        for (i = 1; i <= length(h); i += 2) {
+            hi = index(digits, substr(h, i, 1)) - 1
+            lo = index(digits, substr(h, i + 1, 1)) - 1
+            printf "\\%03o", hi * 16 + lo
+        }
+    }'
+}
+commit_tree() {
+    ref=$1
+    tree=$2
+    cid=$(GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_AUTHOR_DATE='1970-01-01T00:01:40+0000' \
+        GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid GIT_COMMITTER_DATE='1970-01-01T00:01:40+0000' \
+        git -C "$repo" commit-tree "$tree" -m "$ref")
+    git -C "$repo" update-ref "refs/heads/$ref" "$cid"
+}
+b_pkg=$(printf '(package (name "dep") (version "1") (kind lib))\n' | git -C "$repo" hash-object -w --stdin)
+b_lib=$(printf '(import aux)\n(define (answer) : i64 (+ 10 (aux.val)))\n' | git -C "$repo" hash-object -w --stdin)
+b_aux=$(printf '(define (val) : i64 32)\n' | git -C "$repo" hash-object -w --stdin)
+b_con=$(printf '(define (con-val) : i64 1)\n' | git -C "$repo" hash-object -w --stdin)
+b_col=$(printf '(define (colon-val) : i64 2)\n' | git -C "$repo" hash-object -w --stdin)
+b_uni=$(printf '(define (uni-val) : i64 3)\n' | git -C "$repo" hash-object -w --stdin)
+b_sym=$(printf '../outside' | git -C "$repo" hash-object -w --stdin)
+b_pkg_oct=$(hex_to_oct "$b_pkg")
+b_lib_oct=$(hex_to_oct "$b_lib")
+b_aux_oct=$(hex_to_oct "$b_aux")
+b_con_oct=$(hex_to_oct "$b_con")
+b_col_oct=$(hex_to_oct "$b_col")
+b_uni_oct=$(hex_to_oct "$b_uni")
+b_sym_oct=$(hex_to_oct "$b_sym")
+# Git tree entries sorted by raw byte order: CON.tl < aux.tl < file:1.tl < lib.tl < u_\315\270.tl
+src_host=$(printf "100644 CON.tl\000${b_con_oct}100644 aux.tl\000${b_aux_oct}100644 file:1.tl\000${b_col_oct}100644 lib.tl\000${b_lib_oct}100644 u_\315\270.tl\000${b_uni_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+src_host_oct=$(hex_to_oct "$src_host")
+tree_host=$(printf "40000 src\000${src_host_oct}100644 typelisp.pkg\000${b_pkg_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+commit_tree hostok "$tree_host"
+
+tree_dotdot=$(printf "100644 ..\000${b_lib_oct}100644 typelisp.pkg\000${b_pkg_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+commit_tree dotdot "$tree_dotdot"
+
+tree_dotgit=$(printf "100644 .git\000${b_lib_oct}100644 typelisp.pkg\000${b_pkg_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+commit_tree dotgit "$tree_dotgit"
+
+tree_symlink=$(printf "120000 escape\000${b_sym_oct}100644 typelisp.pkg\000${b_pkg_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+commit_tree symlink "$tree_symlink"
+
+tree_case=$(printf "100644 Foo.tl\000${b_lib_oct}100644 foo.tl\000${b_aux_oct}100644 typelisp.pkg\000${b_pkg_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+commit_tree casecoll "$tree_case"
+
+# NFD e\314\201.tl (0x65...) < typelisp.pkg (0x74...) < NFC \303\251.tl (0xc3...)
+tree_norm=$(printf "100644 e\314\201.tl\000${b_lib_oct}100644 typelisp.pkg\000${b_pkg_oct}100644 \303\251.tl\000${b_aux_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+commit_tree normcoll "$tree_norm"
+
+tree_unicoll=$(printf "100644 Foo_\315\270.tl\000${b_lib_oct}100644 foo_\315\270.tl\000${b_aux_oct}100644 typelisp.pkg\000${b_pkg_oct}" | git -C "$repo" hash-object -w -t tree --literally --stdin)
+commit_tree unicoll "$tree_unicoll"
+end-file
+sh sh "{{dir}}/make-commits" "{{dir}}/d"
+sh CCV_hostok=$(git -C "{{dir}}/d" rev-parse refs/heads/hostok)
+sh CCV_dotdot=$(git -C "{{dir}}/d" rev-parse refs/heads/dotdot)
+sh CCV_dotgit=$(git -C "{{dir}}/d" rev-parse refs/heads/dotgit)
+sh CCV_symlink=$(git -C "{{dir}}/d" rev-parse refs/heads/symlink)
+sh CCV_casecoll=$(git -C "{{dir}}/d" rev-parse refs/heads/casecoll)
+sh CCV_normcoll=$(git -C "{{dir}}/d" rev-parse refs/heads/normcoll)
+sh CCV_unicoll=$(git -C "{{dir}}/d" rev-parse refs/heads/unicoll)
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file app/src/main.tl
+(import dep.src.lib as lib)
+(define (main) : i64 (lib.answer))
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies (dep (github "a/b" (rev "{{hostok}}")))))
+end-file
+if-host linux
+step linux-host-names-build-and-run
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg"
+stderr empty
+sh CCV_entry="{{dir}}/app/target/typelisp/cache/packages/v2/git/$(printf 'https://github.com/a/b.git#%s' "{{hostok}}" | sha256sum | cut -d ' ' -f1)"
+sh test -f "{{entry}}/src/CON.tl" && test -f "{{entry}}/src/aux.tl" && test -f "{{entry}}/src/file:1.tl" && test -f "$(printf '%s/src/u_\315\270.tl' "{{entry}}")"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level 0
+exit 42
+end-if
+if-host windows
+step windows-rejects-host-names
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+end-if
+step reject-security-invariants
+file check-reject
+set -eu
+dir=$1
+cfg=$2/config
+compiler=$3
+shift 3
+for pair in "$@"; do
+    name=${pair%%=*}
+    rev=${pair#*=}
+    pkgdir="$dir/bad-$name"
+    mkdir -p "$pkgdir/src"
+    printf '(define (main) : i64 0)\n' > "$pkgdir/src/main.tl"
+    printf '(package (name "bad") (version "1") (kind bin)\n  (dependencies (dep (github "a/b" (rev "%s")))))\n' "$rev" > "$pkgdir/typelisp.pkg"
+    if env PATH="" XDG_CONFIG_HOME="$cfg" APPDATA="$cfg" "$compiler" fetch --manifest-path "$pkgdir/typelisp.pkg" > "$dir/bad-$name.out" 2>&1; then
+        echo "unexpectedly accepted $name" >&2
+        exit 1
+    fi
+    test ! -f "$pkgdir/typelisp.lock"
+    test -z "$(find "$pkgdir/target/typelisp/cache/packages/v2/git" -mindepth 1 -maxdepth 1 ! -name "*.lock" ! -name "*.lease" -print -quit 2> /dev/null)"
+    test -z "$(find "$pkgdir/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -print -quit 2> /dev/null)"
+done
+end-file
+exec sh "{{dir}}/check-reject" "{{dir}}" "{{native-dir}}" "{{compiler}}" "dotdot={{dotdot}}" "dotgit={{dotgit}}" "symlink={{symlink}}" "casecoll={{casecoll}}" "normcoll={{normcoll}}" "unicoll={{unicoll}}"
+stdout empty
+stderr empty
+sh native_kill "{{server}}"

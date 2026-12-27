@@ -166,7 +166,10 @@
             (return 20)))))
     (with
       ([file
-          (rooted.create-file dir "leaf:part" rooted.never-cancelled)
+          (rooted.create-file
+            dir
+            (cfg windows "leaf:part" "leaf/part")
+            rooted.never-cancelled)
           rooted.drop-file])
       (unless
         (match (rooted.file-status (& file)).operation

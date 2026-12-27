@@ -892,8 +892,8 @@ type.
   (Failed i64))
 ```
 
-A `(:repr c)` struct may raise its own alignment, and the alignment of any of
-its fields, with a literal `(:align N)` form:
+A `defstruct` (ordinary or `(:repr c)`) may raise its own alignment, and the
+alignment of any of its fields, with a literal `(:align N)` form:
 
 ```lisp test=ignore name=repr-c-explicit-alignment-syntax reason="layout metadata example"
 (defstruct CanFrame
@@ -910,16 +910,19 @@ its fields, with a literal `(:align N)` form:
   (:align 8)
   (kind u8)
   (schedule u8 (:align 8)))
+
+(defstruct CacheLineCounter
+  (:align 64)
+  (value i64))
 ```
 
 `N` is one integer literal, a power of two from 1 through 4096. The
 struct-level form appears with the other metadata before the first field, in
 any order relative to it, at most once. The field-level form follows the field
-type, at most once per field; it is independent of field cleanup metadata,
-which `(:repr c)` structs cannot carry. Both forms require `(:repr c)`: an
-`(:align N)` on a struct without it (including a `:cleanup` struct), on an
-enum, or after the first field is rejected, as are duplicate, malformed,
-non-literal, zero, negative, non-power-of-two, and out-of-range values.
+type, at most once per field; on ordinary structs it composes with `:cleanup`,
+`:lifetimes`, `:must-use`, and `:opaque` metadata. An `(:align N)` on an enum
+or after the first field is rejected, as are duplicate, malformed, non-literal,
+zero, negative, non-power-of-two, and out-of-range values.
 
 Field alignment places that field at the next offset that is a multiple of
 `max(natural field alignment, N)` and raises the containing struct's
@@ -936,12 +939,17 @@ reports for the equivalent declaration.
 An explicit alignment never weakens a layout: a field's `N` below its type's
 natural alignment, a struct's `N` below the largest effective alignment of its
 fields, and a struct-level `N` on a struct whose fields occupy no bytes are
-rejected rather than ignored. Storage placement guarantees 8-byte alignment
-for every owned instance (stack storage, heap allocations, and global data),
-so a declared alignment above 8 is currently rejected with a diagnostic. The
-compile-time queries `type-declared-align` and `struct-field-declared-align`
-(section 5.17) return the literal declared values; the layout queries of
-section 5.18 return the effective layout.
+rejected rather than ignored. Storage placement guarantees declared alignment
+up to 4096 bytes for every owned instance across stack storage, heap/arena
+allocations (`Box`, dynamic arrays, captures, and `with-escape` clone-out),
+and global data (`.data` and `.bss`). Passing or returning a struct with
+alignment above 8 bytes by value in an `extern` declaration is rejected (pass a
+pointer instead). In `:c-export` signatures, any non-`(:opaque)` struct with
+declared `(:align N)` metadata (struct-level or field-level) is rejected,
+including behind pointers. The compile-time queries
+`type-declared-align` and `struct-field-declared-align` (section 5.17) return
+the literal declared values; the layout queries of section 5.18 return the
+effective layout.
 
 TypeLisp enum layout is a tagged union by default. The tag is an 8-byte
 integer at offset 0. Variant payload storage starts at offset 8; payloads are
@@ -1280,8 +1288,14 @@ spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.
-Text that any of these builders makes a name of must be text the reader accepts
-as one symbol (section 2). Otherwise the macro call is rejected with `E0503`.
+Text that `expr-var`, `expr-struct-get`, `expr-struct-set`, `expr-lambda1`,
+`expr-let-scope`, `expr-shared-let-scope`, `expr-resource-scope`,
+`expr-set-var`, `pattern-binding`, `pattern-binding-typed`, `pattern-variant`,
+`pattern-list-bindings`, `module-hook` or `syntax-name-fresh` makes a name of
+must be text the reader accepts as one symbol (section 2) and not a step
+private to the standard library (section 6.1). Otherwise the macro call is
+rejected with `E0503`. A `String` never becomes a lifetime: a generated
+reference type whose lifetime position holds one is rejected with `E0506`.
 Generated matches are still checked by the ordinary typechecker for variant
 resolution, payload arity, arm result types, and exhaustiveness after macro
 expansion.
@@ -1629,12 +1643,15 @@ macro body:
   CPU queries are rejected.
 - `extern` declarations and references are rejected, including helper calls
   that reach an extern.
-- The host-facing stdlib module families `io`, `fs`, `process`, and `env` are
-  off-limits in comptime paths. This covers both explicit qualified module
-  references and imported helper bodies that reach their extern/unsafe
-  implementation. `random` helpers are not banned as a module family, but any
-  system-seeded or host-facing implementation path is rejected by the same
-  extern/unsafe rule.
+- Host-facing stdlib operations (such as `stdlib.io`, `stdlib.fs`,
+  `stdlib.process`, `stdlib.env`, and system-seeded `stdlib.random` paths) are
+  rejected by their resolved declarations and effects (`unsafe`, `extern`,
+  syscalls, runtime process state, host CPU queries, runtime dispatch, or
+  mutable globals), both from source and from prebuilt `.tli` summaries.
+  Purity does not ban module or import-alias names such as `io`, `fs`,
+  `process`, or `env`: pure user modules with those names or aliases remain
+  valid in comptime paths.
+- Reading or mutating mutable globals (directly or transitively) is rejected.
 - Allocation through the active compiler arena is allowed. Pure
   CTFE-supported helpers such as string equality/concatenation, byte-range
   string slicing, string length, `int->string`, layout/reflection queries, and the
@@ -1682,7 +1699,8 @@ does not materialize non-finite values.
 The rule applies to the comptime path, not to every runtime call of the same
 function. A helper that is safe along the macro/comptime call graph may
 remain runtime-callable elsewhere; a helper reached from a macro is rejected
-if that reachable body depends on unsafe, extern, or banned host facilities.
+if that reachable body depends on unsafe, extern, mutable globals, runtime
+dispatch, or disallowed host operations.
 Diagnostics should point at the offending reference and include the reachable
 reference path, for example `macro -> helper -> extern-name`.
 
@@ -4132,18 +4150,26 @@ both. With another C library, such as musl, or without the startup files
 (`-nostartfiles`, `-nostdlib`), a library that has a constructor fails to link.
 A shared library linked without those files does link, but fails to load on the
 undefined symbol `_init`.
-A library with no global to initialize has no constructor, and reading the
-arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
+On Linux a library with no global to initialize has no constructor, and reading
+the arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
+On Windows the sysroot runtime saves the C runtime's arguments before library
+constructors run. It uses the narrow `argv` when available. With a wide entry
+point such as `wmain`, it converts each wide argument to UTF-8 if the narrow
+vector is absent. It leaves the host's arguments unchanged. Allocation or
+conversion failure exits the process with code 134. The arguments are
+available even without a library constructor.
 
-On Linux an exported function may allocate on any thread of the C program, with
+On Linux and Windows an export may allocate on any thread of the C program, with
 or without a constructor, if the program links the sysroot `libstdlib.a`
 (`libstdlib-s.a` for `-Os`). The thread that calls it has no current arena at
 first, like a new TypeLisp thread (`arena.current` is null), and its first
 allocation outside a scope makes one.
-No TypeLisp code runs when a thread that C created exits, so that arena is never
-freed. `with-scratch` and `with-arena` free what their body allocated, as they
-do elsewhere. On Windows a library that allocates does not link into a C program.
+The default arena normally lasts for the life of the program. Thread exit does
+not release it. `with-scratch` and `with-arena` free what their body allocated,
+as they do elsewhere. In a Windows C program, library code including the
+prebuilt stdlib accesses the current arena through runtime calls backed by
+fiber-local storage. Only TypeLisp executables use `GS:0x28` for the arena.
 
 Example:
 ```lisp test=check name=extern-declaration
@@ -4784,8 +4810,13 @@ after the first body expression are errors. Ignored and slow may be combined;
 an ignored test remains ignored until `--include-ignored`, after which its slow
 state still requires `--include-slow`.
 
-Macro expansions may not produce `test` forms; a `test` form in generated
-declarations is rejected at the macro invocation.
+Declaration macros (`: Decls` and `: Module`) may emit `test` forms, including
+multiple tests via `begin` and conditional tests via `cfg`. `typelisp test`
+discovers, filters, lists, checks, and executes macro-generated tests after
+macro expansion, reporting the macro invocation's source location. Production
+commands (`check`, `compile`, `build`, and `run`) drop macro-generated `test`
+items before production lowering and codegen just like hand-written `test`
+items.
 
 Production commands (`check`, `compile`, `build`, and `run`) type-check inline
 tests owned by the explicitly named source. Package `check` and `build` check
@@ -4822,8 +4853,8 @@ path.
 selected source, then schedules cases. A compile or staging error in any
 source stops the invocation before any case runs. Results, summaries, and
 exit codes are rendered in selection order and do not depend on the job
-count or completion order. `auto` uses the host worker count, capped at 4 on
-Linux and 1 on Windows; every job count is further capped by the number of
+count or completion order. `auto` uses the host worker count, capped at 4; every job count is further
+capped by the number of
 runnable cases. `--jobs` greater than 1 with `--isolation in-process` is
 rejected when more than one case is runnable. Staging is limited to 2048
 executables and 2 GiB of staged artifacts on Linux (1 GiB on Windows).
@@ -7067,6 +7098,13 @@ Semantics:
   `(try expr)` propagation, `(break)`, and `(continue)` are rejected inside
   `foreach` bodies. Per-lane early exit is expressed with varying `while`
   (below), whose loop-carried mask retires each lane independently.
+- Nested `foreach` is rejected: neither a rank-1 nor a rank-2 `foreach` may
+  appear inside a `foreach` body (directly or via macro expansion), nor inside
+  a helper called directly or transitively from a parallel `foreach` body. Use
+  a rank-2 `foreach` for two-dimensional domains. A helper containing `foreach`
+  remains valid outside SPMD, inside a serialized `foreach-active` body, and
+  inside an ordered `spmd-scan` body (where a `foreach` inside the helper is a
+  parallel body again).
 - Programs that do not evaluate lane identity forms must produce the same
   observable result as an ordinary scalar loop over the same range; they must
   not depend on lane width or on an ordering between distinct logical
@@ -7113,8 +7151,8 @@ flattened, and the two coordinate names must differ.
   `[0, product)`, such writes are disjoint over the whole domain. Any other
   coordinate-dependent destination, including `out[x]` and `out[y]`, is
   rejected; masked branches apply the same rule to their reads and writes.
-  Helper bodies and nested `foreach` bodies see no rank-2 coordinate, so a
-  row-major write there is rejected.
+  Helper bodies see no rank-2 coordinate, so a row-major write there is
+  rejected.
 - Every backend mode keeps the scalar reference's results. The SIMD modes map
   the domain to row-local gangs (#7191):
   - The rows run in source order, in a scalar loop over `y`, and `y` advances
@@ -7189,8 +7227,7 @@ runtime-sized buffers, reading through `array-ref` and writing through
   inline in it. Every logical instance owns its copy, so a varying write there
   needs no destination proof. The binding then becomes varying: reads through
   it yield varying values. Everything else is shared storage, including
-  storage reached through a reference, slice, dynamic array, or box, and a
-  body-local binding of an enclosing `foreach` seen from a nested one.
+  storage reached through a reference, slice, dynamic array, or box.
 - A varying write into shared storage must address an array element at the
   canonical destination index; a field or tuple-element place uses the index
   of the nearest array element under it. A varying field or tuple-element
@@ -7378,7 +7415,10 @@ SPMD helper calls:
   whose body is available in the same whole-program compile is valid SPMD
   source when its varying arguments and result are scalar lane values and its
   body fits the same SPMD-safe expression surface as the containing `foreach`
-  or masked branch. The compiler may inline the helper or compile it out of
+  or masked branch. A helper called directly or transitively from a parallel
+  `foreach` body (with uniform or varying arguments) may not contain `foreach`;
+  helpers called from an ordered `spmd-scan` body or a serialized
+  `foreach-active` body may. The compiler may inline the helper or compile it out of
   line through a compiler-private masked call ABI; observable behavior
   matches the scalar reference semantics either way. In particular each
   argument is evaluated exactly once per active lane, left to right, before
@@ -8236,13 +8276,16 @@ typecheck as bare `arena.Arena` or branded `(arena.Arena r)` from
 with `with-arena`. A raw `i64` does not satisfy this requirement.
 
 The body is a non-empty expression sequence evaluated with that arena as the
-active allocation target. On exit the active arena is switched back, the
-result is copied out, the scratch arena is rewound to its entry mark, and the
-active arena is restored. An atomic arena is not rewound, since other threads
-may allocate in it: what the body allocates there stays until the arena is
-destroyed or explicitly rewound, so a loop over one `arena.make-atomic` arena
-grows it on every pass. Use an `arena.make` arena or `with-scratch` where the
-memory must be reclaimed.
+active allocation target when it is a non-atomic arena distinct from the
+enclosing active arena; on exit the active arena is switched back, the result
+is copied out, the scratch arena is rewound to its entry mark, and the active
+arena is restored. When the passed arena is atomic (`arena.make-atomic`) or
+aliases the enclosing active arena, `with-escape` instead evaluates the body in
+a fresh thread-local one-shot scratch arena, clones the result into the
+enclosing active arena, and destroys that temporary scratch arena on every exit
+(normal or early exit). Pre-existing and concurrent allocations in an atomic
+arena are never rewound or touched, while body allocations are still reclaimed
+on every pass.
 
 **Clone-out:** the result of `with-escape` and `with-scratch` is copied out by
 ordinary code. When the body's type is Copy and not a function type, the
@@ -8271,9 +8314,10 @@ arenas and `with-scratch` for one-shot scratch work.
 **Scratch body region:** the checker assigns the body a fresh anonymous
 region scoped to the form, as it does for `with-arena`. This region has its own
 arena identity and ends on every exit after clone-out reads the body's value.
-The checker rejects subsequent use of a body allocation even when
-`with-escape` leaves an atomic arena's storage intact. On exit, `with-escape`
-rewinds an ordinary arena and `with-scratch` destroys its fresh arena.
+The checker rejects subsequent use of a body allocation on every exit. On exit,
+`with-escape` rewinds an ordinary non-aliased arena or destroys its temporary
+one-shot arena when the target is atomic or aliased, and `with-scratch`
+destroys its fresh arena.
 Body allocations carry that region, and the region checks reject (E0205)
 a body allocation that would outlive the form: stored into a binding, field or
 container declared outside the body or into a global, captured by a lambda,
@@ -8718,7 +8762,7 @@ Primitive names and signatures are fixed as follows:
 | `(struct-field-name type-expr index-expr)` | `String` | Zero-based field name. |
 | `(struct-field-type type-expr index-expr)` | `type` | Zero-based field type. |
 | `(struct-field-declared-align type-expr index-expr)` | `i64` | Literal `(:align N)` of the zero-based field, or 0 when it declares none. Requires a struct type. Interpreter-answered; no host callback yet. |
-| `(type-declared-align type-expr)` | `i64` | Literal struct-level `(:align N)`, or 0 when absent. Every type other than a `(:repr c)` struct with that metadata answers 0. Interpreter-answered; no host callback yet. |
+| `(type-declared-align type-expr)` | `i64` | Literal struct-level `(:align N)`, or 0 when absent. Every type other than a struct with that metadata answers 0. Interpreter-answered; no host callback yet. |
 | `(enum-variant-count type-expr)` | `i64` | Requires an enum type. |
 | `(enum-variant-name type-expr index-expr)` | `String` | Zero-based variant constructor name. |
 | `(enum-variant-payload-count type-expr index-expr)` | `i64` | Number of payload fields for that variant. |
@@ -10373,6 +10417,13 @@ runtime contracts:
   write, borrow, replace or move either one, even inside `unsafe`, nor build a
   collection from parts. It uses the module's functions, such as `len`,
   `slots`, `view`, `set-ref!` and `push-ref!`.
+  Only stdlib source may write `__tl_array-take!` or the steps of an owned
+  `for`, `__tl_for-owned-state`, `__tl_for-owned-step` and
+  `__tl_for-owned-step-typed`: these leave their caller to count each element
+  once. In any other file the bare symbol is an `E0103`, in a macro template, an
+  operand and `unsafe` too. `comptime.expr-for-owned-state`, `-step` and
+  `-step-typed` run only in a macro the standard library defines (`E0506`). The
+  code that `for` or `vector` expands to needs no such permission.
 
 ### 6.2 Runtime functions (emitted by the backend)
 
@@ -10416,40 +10467,42 @@ the `tl_arena_make` fatal-exit syscall); Windows emits kernel32
 on the arena root, so stale scratch pointers cannot observe later unrelated
 allocations at reused virtual addresses; retained chunks are released by
 full reset or arena destroy. `tl_region_mark`, `tl_arena_current`,
-`tl_arena_set`, `tl_arena_poison_enable`, and the thread entry helpers only
-read or update backend runtime state. Current-arena state is thread-local:
-Linux uses local-exec TLS, with the FS base installed by the freestanding
-entry before global initializers run; Windows x64 uses the TEB
-arbitrary-user slot (`GS:0x28`). Under the Linux shared-object code model
-(`docs/compiler-architecture.md`, #8257), the same accesses are initial-exec:
-each loads the variable's GOT offset and the DSO carries `DF_STATIC_TLS`.
-There is no entry, and `tl_shared_object_init` runs the global initializers.
-Raw thread spawn initializes a fresh current-arena slot before user code
-runs, so a worker's first allocation creates an independent default arena
-chain. Once a chain exists, the slot contains its stable root; allocator and
-mark/reset internals reach the changing physical head through the root's
-`root.current` field. Before that, and after a full reset, the slot holds a
-static null-arena sentinel rather than zero: its flag word marks it shared, so
+`tl_arena_set`, `tl_arena_poison_enable`, and the thread entry helpers
+access backend runtime state. Linux uses local-exec TLS for the current arena,
+with the FS base installed by the freestanding entry before global initializers
+run. Under the Linux shared-object code model each access uses initial-exec TLS
+and loads the variable's GOT offset. The DSO carries `DF_STATIC_TLS` and has
+no entry. `tl_shared_object_init` runs the global initializers.
+Windows x64 executables use the TEB arbitrary-user slot (`GS:0x28`).
+Windows libraries in a C program use fiber-local storage (FLS) through the
+sysroot runtime (§4.3), leaving that TEB slot to the host.
+
+Each new worker starts without an arena. Its first allocation creates an
+independent default arena chain. Once a chain exists, the slot contains its
+stable root. The allocator and mark/reset helpers reach the changing physical
+head through the root's `root.current` field. Before the first allocation and
+after a full reset, they see a static null-arena sentinel. Its flag word
+marks it shared, so
 inline allocation fast paths take the runtime slow path without a separate
 null test, and runtime helpers recognize it by a dedicated null flag.
 `tl_arena_current` and `(tls-current-arena)` still report it as zero, and
-`tl_arena_set` and `(tls-current-arena-set!)` store it for zero. The Linux slot
-is initialized to the sentinel in its TLS image, and the freestanding entry,
-raw thread spawn and the Windows entries store it explicitly.
+`tl_arena_set` and `(tls-current-arena-set!)` select it for zero. The Linux
+TLS image includes the sentinel. Freestanding entry and raw worker startup
+install it explicitly in executables. In a Windows C host the runtime
+initializes its FLS index once on first use and treats an empty FLS slot as
+the sentinel, including on threads created by the host.
 
-The compiler provides two allocation-free current-arena TLS intrinsics for
-runtime-prelude code: `(tls-current-arena)` returns the stable root handle for
-the current arena, or zero before the first allocation, as `i64`;
-`(tls-current-arena-set! arena)` is a raw direct TLS store that requires an
-`unsafe` context and a zero or stable-root value. It does not perform the
-physical-segment canonicalization provided by `tl_arena_set`. Both lower
-directly to the platform TLS access used by the backend helpers
-(`%fs:tl_current_arena@tpoff` on Linux, through `@gottpoff` under the
-shared-object code model, and `GS:0x28` on Windows), emit no calls,
-and require no imports, so they are valid in `stdlib.runtime` before ordinary
-allocation is available. They name only the current-arena slot; arbitrary TLS
-slots are out of scope pending a separate
-source-level design.
+The compiler provides two current-arena intrinsics for runtime-prelude code.
+`(tls-current-arena)` returns the stable root handle as `i64`, or zero before
+the first allocation. `(tls-current-arena-set! arena)` requires an `unsafe`
+context and a zero or stable-root value. On Linux and in Windows executables
+both lower to direct access without calls or imports (`%fs:tl_current_arena@tpoff`
+on Linux, through `@gottpoff` under the shared-object code model, and
+`GS:0x28` on Windows). The direct store does no physical-segment
+canonicalization. In Windows libraries the intrinsics call `tl_arena_current`
+and `tl_arena_set`, so the store uses the latter's canonicalization to the
+stable root. Both intrinsics are usable before any TypeLisp allocation.
+They name only the current-arena slot.
 
 `tl_arena_make` creates an ordinary first-class arena with a single-threaded
 bump cursor. `tl_arena_make_atomic` creates a handle with the same
@@ -10920,9 +10973,10 @@ allocated. The value is one of:
 - a value a checked store handed back: a `recv` result, the payload a `SendErr`
   returns, or the result of `replace!`;
 - a fresh allocation in the arena of a local `arena.make-atomic` owner: inside
-  `(in-arena owner ...)`, a call to a `stdlib.string` allocator (`append`, the
-  `concat` family, `int->string`) or to a function whose body ends in such a
-  call, a string literal, or another such function.
+  `(in-arena owner ...)`, a call to a function whose return-origin summary
+  proves that every exit path produces static text or a fresh allocation in the
+  caller's active arena (including `stdlib.string` allocators and user-defined
+  helpers that construct or delegate to them across all exit paths).
 
 The value may pass through `let` and by-value `match` binders that are bound
 once and never assigned, replaced or borrowed mutably. Aggregates, projections
@@ -11290,13 +11344,19 @@ result. The safe source form for this pattern is:
       (string.int->string 42))))
 ```
 
-`with-escape` evaluates the arena expression in the current arena, records
-the enclosing active arena, switches to the scratch arena, marks it,
+`with-escape` evaluates the arena expression in the current arena and records
+the enclosing active arena. When the target arena is non-atomic and distinct
+from the enclosing active arena, it switches to the scratch arena, marks it,
 evaluates the body, switches back to the enclosing arena, copies the result
-out (clone-out, section 5.16), rewinds the scratch arena to the entry mark
-unless it is atomic, and restores the enclosing active arena. The form is intended for
-first-class scratch arenas; it is not a lexical lifetime binder, and lexical
-region cleanup remains the job of `with-arena`.
+out (clone-out, section 5.16), rewinds the scratch arena to the entry mark,
+and restores the enclosing active arena. When the target arena is atomic
+(`arena.make-atomic`) or aliases the enclosing active arena, it instead
+evaluates the body in a fresh thread-local one-shot scratch arena, clones the
+result into the enclosing arena, and destroys that temporary scratch arena on
+every exit (normal or early exit), keeping pre-existing and concurrent
+atomic-arena allocations untouched while reclaiming body allocations on every
+pass. The form is intended for first-class scratch arenas; it is not a lexical
+lifetime binder, and lexical region cleanup remains the job of `with-arena`.
 
 #### One-shot scratch arena escape — `with-scratch`
 
@@ -12208,6 +12268,7 @@ Commands:
   typelisp repl           Start minimal stdio REPL
   typelisp run            Compile, link, and run a source file or package
   typelisp test           Run or check inline tests
+  typelisp toolchain      Discover, store, inspect, and select toolchain profiles
 
 Global Options:
   --help, -h                     Show root or command help
@@ -12218,8 +12279,12 @@ Common Command Options:
   --backend-mode <mode>          scalar, sse2, avx2, or avx512
   --manifest-path <file>         Package manifest path
   --stdlib-root <dir>            Search root for stdlib/... imports
+  --sysroot <dir>                Require a prebuilt stdlib bundle under <dir>
+  --no-prebuilt-stdlib           Skip prebuilt stdlib discovery and use source
   --max-errors <n>               Errors reported per compiled root before
                                  stopping (1 to 1000000; default 50)
+  --comptime-fuel <n>            Compile-time evaluation step budget per
+                                 expansion or fold (1 to 1000000000; default 10000000)
   --opt-level <0|1|2|s>|-Os            Select optimizer level
   --debug, -g                    Emit source line and unwind debug information
   --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
@@ -12227,6 +12292,7 @@ Common Command Options:
 
 Environment:
   TYPELISP_STDLIB_ROOT           Optional fallback root before embedded stdlib
+  TYPELISP_SYSROOT               Prebuilt stdlib location (or none to disable)
   TYPELISP_BACKTRACE             off, short, or full for backtrace-enabled binaries
   TYPELISP_REMAP_PATH_PREFIX     FROM=TO mapping for debug and fatal-site paths
 
@@ -12239,9 +12305,10 @@ Selected Command Forms:
   typelisp run <file.tl> [--cfg <name>...] [-- <args>...]
   typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--offline|--frozen|--update-lock] [--cfg <name>...] [-- <args>...]
   typelisp fmt [<file.tl>...] [--check]
-  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
+  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
   typelisp test [<file.tl>] [--check]
-  typelisp inspect <file.tlci>
+  typelisp inspect (<file.tli|file.tlci> | sysroot [--sysroot <dir>] [--no-prebuilt-stdlib] [--target <target>])
+  typelisp toolchain (discover-linux | import-windows | discover-windows | show | select) [options]
 ```
 
 `typelisp <command> --help` is the source of truth for command-specific usage
@@ -12398,7 +12465,7 @@ Every library name, search path and raw argument, from the command line, an
 `extern` or a package, is at most 16,384 bytes without a NUL byte. One link
 takes at most 2,048 link inputs and 1 MiB in all, where each input counts its
 value, the names and paths of its declaration and those of the root package. A
-static library has at most 8,192 archive members.
+static library has at most 65,535 archive members.
 
 `fmt --check` reports files that would change without writing them and
 prints each file's unified diff (three context lines) to stderr. The diff
@@ -12410,13 +12477,14 @@ explicit files, `fmt` and `lint` default to the nearest `typelisp.pkg`
 upward, and package lint discovers sources from that manifest. Dead-code
 lint keeps all library top-level declarations as API roots and reports
 unreachable binary-package declarations from entry/test/generated roots.
-Default lint reports `raw-arena-op` for call expressions that name
+Opt-in rule `raw-arena-op` (default `allow`, enabled via project lint policy
+such as `(lint (rule raw-arena-op warn))`) reports call expressions that name
 `tl_arena_set`, `tl_arena_destroy`, `tl_region_reset`, or their unsafe
 `arena.set!`, `arena.destroy`, and `arena.rewind` wrappers outside the
 checked-in audited module allowlist. Identifier text in comments and string
 literals is not a call and does not trigger the rule. Prefer `in-arena`,
 `with-scratch`, `with-arena`, `rewind-safe!`, or `destroy-safe!` in new code.
-Opt-in rules: `--deprecated-string-concat` (deprecated concat primitives),
+Opt-in CLI switches: `--deprecated-string-concat` (deprecated concat primitives),
 `--redundant-function-name` (redundant module-prefix names),
 `--redundant-begin` (a `begin` of two or more forms, none of them a `cfg`
 form, written as a body form of a position that already takes a body
@@ -12426,22 +12494,49 @@ whose body forms must each be `unit`, it reports only when the forms the
 splice exposes are syntactically `unit`), and
 `--prefer-dotted-field` is a deprecated no-op retained for CLI compatibility
 now that dotted field projection is the only public spelling.
-Default `warn` rules include `covered-match-arm` (an arm that earlier arms
-together already cover, from the checked typecheck's enum facts),
+Default `warn` rules cover correctness and safety checks, including
+`covered-match-arm` (an arm that earlier arms together already cover, from the
+checked typecheck's enum facts) and `identical-if-branches` (an `if` whose
+branches are structurally identical; no edit, because the condition is still
+evaluated). Opt-in style rules (default `allow`, enabled via project policy
+such as `(lint (rule <rule-id> warn))` or `(lint (group style warn))`) include
 `noncanonical-boolean-expression` (`(not (= a b))`, `(not (!= a b))`,
 `(if c true false)` and `(if c false true)` written with the core operators,
 with an evaluation-preserving machine-applicable replacement unless the
-replaced text holds a comment), and `identical-if-branches` (an `if` whose
-branches are structurally identical; no edit, because the condition is still
-evaluated), and `redundant-reborrow` (a call argument `(& r)` or `(&mut r)`
-where `r` is already a reference of the needed kind and the call, of a
-declared function or a function value, reborrows a bare `r`; from the checked
-typecheck, outside top-level forms that hold a `cfg` form, when every check
-of the call agrees, with a machine-applicable
-edit that passes `r`). Each is suppressible with `;; lint-allow: <rule-id>` or a project
-`(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
-recorded findings by a portable identity; the repository's own gate keeps its
-remaining debt in per-source shards under `scripts/typelisp-source-lint-baseline.d/`.
+replaced text holds a comment), `redundant-reborrow` (a call argument `(& r)`
+or `(&mut r)` where `r` is already a reference of the needed kind and the call,
+of a declared function or a function value, reborrows a bare `r`; from the
+checked typecheck, outside top-level forms that hold a `cfg` form, when every
+check of the call agrees, with a machine-applicable edit that passes `r`),
+`nested-if-ladder`, `nested-let`, `single-begin`, `return-path-chain`,
+`unit-if-guard`, `nested-str-cat`, `cascading-and-or`,
+`redundant-import-alias`, `copy-on-update-struct`,
+`prefer-dynamic-array-literal`, and `single-element-array-cell`. Enabled rules
+are suppressible with `;; lint-allow: <rule-id>` or a project
+`(lint (rule <rule-id> allow))`.
+
+Lint baselines record and check debt by a portable identity rather than source
+coordinates. `--generate-baseline <file>` writes a canonical JSONL baseline
+for the analyzed source set (failing without overwriting if any enabled
+finding is `forbid`, ambiguous, or unbaselineable, and rejecting
+`--baseline-ratchet`), while `--baseline <file>` checks current findings
+against an existing baseline. `--baseline-ratchet <report|stale>` reports
+stale baseline entries by default (`report`) or fails on them (`stale`).
+`--baseline-root <dir>` remaps input paths to canonical package-relative paths
+(defaulting to the manifest directory in package mode or the current directory
+for individual files), `--baseline-package <name>` sets the portable package
+identity (defaulting to the package name or `sources`), and repeatable
+`--baseline-generated <path>` marks checked-in package-relative sources as
+generated. `--check` is incompatible with an active CLI or manifest baseline
+in both `lint` and `config show --lint`. Under a baseline, allowed findings
+are excluded, warnings remain visible and succeed, matched `deny` findings are
+grandfathered, and new or ambiguous `deny` findings, any `forbid`, or stale
+entries under `--baseline-ratchet stale` fail: exit `0` passes, `1` reports a
+lint, policy, or ratchet failure, and `2` reports a baseline usage,
+validation, limit, read, or publication failure. See
+[docs/packages.md](docs/packages.md#explain-lint-configuration) for manifest
+`(baseline ...)` configuration.
+
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,
@@ -12497,8 +12592,11 @@ artifact selected by `typelisp.pkg`'s `kind` field and a metadata-only
 `<package-name>.tlci` image for macro-free packages, or a code-bearing host
 image with compiled supported transformer entries (templates, literals,
 computed ifs, folds) and explicit fallback shells for unsupported bodies in
-the same profile directory. `inspect` validates and
-renders `.tlci` files without executing or loading contained code.
+the same profile directory. `inspect` validates and renders `.tli` and `.tlci` files without executing or
+loading contained code; `inspect sysroot` validates and prints the resolved
+prebuilt stdlib sysroot for `--target` (honouring `--sysroot <dir>`,
+`--no-prebuilt-stdlib`, and `TYPELISP_SYSROOT`, where `none` disables
+discovery).
 
 TypeLisp's native build/run assembles ELF objects for Linux and COFF objects
 for Windows. Linux links with `ld`. Windows links with a COFF linker,
@@ -12926,7 +13024,7 @@ import-alias  ::= "as" ident
 defenum       ::= "(" "defenum" ident enum-meta* variant+ ")"
 defstruct     ::= "(" "defstruct" ident struct-meta* field+ ")"
 struct-meta   ::= "(" ":repr" "c" ")"
-                | align-meta                        ; requires (:repr c)
+                | align-meta
                 | aggregate-lifetime-meta
                 | aggregate-cleanup-meta
 enum-meta     ::= aggregate-lifetime-meta
@@ -12940,7 +13038,7 @@ param         ::= "[" ident ":" type "]"
 field         ::= "(" ident type field-meta* ")"
 field-meta    ::= "(" ":cleanup" ident ")"
                 | "(" ":owned" ")"
-                | align-meta                        ; (:repr c) struct fields only
+                | align-meta                        ; struct fields only
 align-meta    ::= "(" ":align" integer ")"          ; power of two, 1 through 4096
 variant       ::= "(" ident variant-payload* ")"
 variant-payload ::= type field-meta*               ; no align-meta

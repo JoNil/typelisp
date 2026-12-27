@@ -908,8 +908,10 @@
             (Case 0 (ir.compiler-ir-label "arm")))
           (ir.compiler-ir-label "trap")
           (ir.compiler-ir-label "trap"))
-        (ir.compiler-ir-label "trap")
-        (ir.compiler-ir-label "preheader"))]
+        (&
+          (opt.OptPreheaderTargets.One
+            (ir.compiler-ir-label "trap")
+            (ir.compiler-ir-label "preheader"))))]
     ;; Display spellings are deliberately identical to the old protocol. An
     ;; ordinary chain using them must remain an ordinary checked Switch.
     [spoofed : ir.CompilerIrFunction

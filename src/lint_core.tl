@@ -393,31 +393,31 @@
         (lint-rule-nested-if-ladder-id)
         (lint-rule-nested-if-ladder-message)
         (lint-rule-nested-if-ladder-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-nested-let-id)
         (lint-rule-nested-let-message)
         (lint-rule-nested-let-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-single-begin-id)
         (lint-rule-single-begin-message)
         (lint-rule-single-begin-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-return-path-chain-id)
         (lint-rule-return-path-chain-message)
         (lint-rule-return-path-chain-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-unit-if-guard-id)
         (lint-rule-unit-if-guard-message)
         (lint-rule-unit-if-guard-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-no-effect-id)
@@ -455,13 +455,13 @@
         (lint-rule-nested-str-cat-id)
         (lint-rule-nested-str-cat-message)
         (lint-rule-nested-str-cat-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-performance-mask))
       (LintRule
         (lint-rule-cascading-and-or-id)
         (lint-rule-cascading-and-or-message)
         (lint-rule-cascading-and-or-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-unused-import-id)
@@ -473,7 +473,7 @@
         (lint-rule-redundant-import-alias-id)
         (lint-rule-redundant-import-alias-message)
         (lint-rule-redundant-import-alias-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-redundant-function-name-id)
@@ -497,19 +497,19 @@
         (lint-rule-copy-on-update-struct-id)
         (lint-rule-copy-on-update-struct-message)
         (lint-rule-copy-on-update-struct-suggestion)
-        Warn
+        Allow
         lint-group-performance-mask)
       (LintRule
         (lint-rule-prefer-dynamic-array-literal-id)
         (lint-rule-prefer-dynamic-array-literal-message)
         (lint-rule-prefer-dynamic-array-literal-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-performance-mask))
       (LintRule
         (lint-rule-single-element-array-cell-id)
         (lint-rule-single-element-array-cell-message)
         (lint-rule-single-element-array-cell-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-performance-mask))
       (LintRule
         (lint-rule-unused-variable-id)
@@ -527,7 +527,7 @@
         (lint-rule-raw-arena-op-id)
         (lint-rule-raw-arena-op-message)
         (lint-rule-raw-arena-op-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-correctness-mask lint-group-unsafe-mask))
       (LintRule
         (lint-rule-transitional-core-macro-qualifier-id)
@@ -583,7 +583,7 @@
         (lint-rule-noncanonical-boolean-expression-id)
         (lint-rule-noncanonical-boolean-expression-message)
         (lint-rule-noncanonical-boolean-expression-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-identical-if-branches-id)
@@ -601,7 +601,7 @@
         (lint-rule-redundant-reborrow-id)
         (lint-rule-redundant-reborrow-message)
         (lint-rule-redundant-reborrow-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-unknown-string-escape-id)

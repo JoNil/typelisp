@@ -428,6 +428,10 @@
           (compiler_load.compiler-load-session-state-max-errors
             (& load-session)))
         (compiler-driver-begin-error-budget! typecheck-state)
+        (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+          typecheck-state
+          (compiler_load.compiler-load-session-state-comptime-fuel
+            (& load-session)))
         (let
           [parser-state : compiler_parse_core.CompilerParseState
             (compiler_parse_core.compiler-parse-state-new-with-intern-state
@@ -575,6 +579,14 @@
       (compiler_typecheck_core.tc-job-state-error-budget parent)))
   (compiler-driver-begin-error-budget! job))
 
+;; A nested job evaluates comptime code with its parent's `--comptime-fuel`.
+(define (compiler-driver-inherit-comptime-fuel!
+  [job : compiler_typecheck_core.TcJobState]
+  [parent : compiler_typecheck_core.TcJobState]) : unit
+  (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+    job
+    (compiler_typecheck_core.tc-job-state-comptime-fuel parent)))
+
 ;; A command sets its `--max-errors` once on the serial job it compiles with;
 ;; that also starts the first root's budget.
 (define (compiler-driver-use-error-limit! [limit : i64]) : unit
@@ -584,6 +596,12 @@
     limit)
   (compiler-driver-begin-error-budget!
     (compiler_typecheck_core.tc-serial-job-state)))
+
+;; A command sets its `--comptime-fuel` once on the serial job it compiles with.
+(define (compiler-driver-use-comptime-fuel! [fuel : i64]) : unit
+  (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+    (compiler_typecheck_core.tc-serial-job-state)
+    fuel))
 
 (define (compiler-driver-state-reset-typecheck!
   [state : (& CompilerDriverState)]) : unit
@@ -1782,6 +1800,7 @@
   (compiler_load.compiler-load-tli-release!)
   (compiler-driver-clear-last-hydrated-archive-path!)
   (compiler-driver-clear-pending-external-summaries!)
+  (compiler_ast_types.ast-node-pool-reader-clear!)
   (compiler_load.compiler-load-session-reset-pools!)
   (compiler_load.compiler-load-session-reset-interns!)
   (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)
@@ -4635,7 +4654,8 @@
         stdlib-roots
         No
         cfgs
-        pools)
+        pools
+        false)
         [(Ok entry-decls entry-paths entry-modules seen)
           (Ok
             (compiler_load.compiler-load-decl-list-append

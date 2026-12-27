@@ -17,33 +17,29 @@
         "/")]
     [cases : (Array LinkCase 20)
       (array
-        (Case
-          "docs/guide.md"
-          "compiler-invariants.md"
-          "compiler-invariants.html")
+        (Case "docs/guide.md" "language-guide.md" "language-guide.html")
         (Case "docs/guide.md" "../SPEC.md" "spec.html")
         (Case "docs/nested/guide.md" "../../README.md" "readme.html")
         (Case
           "docs/guide.md"
-          "./../docs/./compiler-invariants.md#cli"
-          "compiler-invariants.html#cli")
+          "./../docs/./language-guide.md#cli"
+          "language-guide.html#cli")
         (Case
           "docs/guide.md"
-          "nested/../compiler-invariants.md#tl-CLI"
-          "compiler-invariants.html#tl-CLI")
+          "nested/../language-guide.md#tl-CLI"
+          "language-guide.html#tl-CLI")
         (Case "README.md" "SPEC.md#syntax" "spec.html#syntax")
         (Case "README.md" "SPEC.md#" "spec.html#")
         (Case "docs/guide.md" "../stdlib/io.tl#L1" "stdlib-io.html#L1")
         (Case
           "docs/guide.md"
-          "compiler-x64-executable-templates.md"
-          (site.doc-site-repo-source-url
-            "docs/compiler-x64-executable-templates.md"))
+          "debugging.md"
+          (site.doc-site-repo-source-url "docs/debugging.md"))
         (Case
           "docs/nested/guide.md"
-          "../../src/TESTING.md#compiler-arena-ownership"
+          "../../tools/vs-code-extension/README.md#installation"
           (site.doc-site-repo-source-url
-            "src/TESTING.md#compiler-arena-ownership"))
+            "tools/vs-code-extension/README.md#installation"))
         (Case
           "docs/guide.md"
           "../scripts"

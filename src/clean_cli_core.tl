@@ -2,10 +2,9 @@
 
 ;; clean_cli_core.tl - Selfhost clean command logic.
 ;;
-;; Removes deterministic TypeLisp build artifacts and the dedicated ad-hoc
-;; experiment subtree. Source-file cleanup targets default source-adjacent
-;; outputs; package cleanup targets the manifest's package output directory;
-;; experiment cleanup is constrained to the manifest's target/exp directory.
+;; Removes deterministic TypeLisp build artifacts. Source-file cleanup targets
+;; default source-adjacent outputs; package cleanup targets the manifest's
+;; package output directory.
 (import stdlib.iterator)
 (import stdlib.io)
 (import stdlib.fs)
@@ -25,8 +24,7 @@
 
 (defenum CleanConfig
   (Source String bool)
-  (Package String bool bool)
-  (Experiments String bool bool))
+  (Package String bool bool))
 
 (defenum ResultCleanConfig
   (:must-use)
@@ -645,64 +643,8 @@
       [(CompilerLoadNoPath) (clean-missing-manifest)]
       [(CompilerLoadSomePath path) (clean-package-from-path path dry-run)])))
 
-(define (clean-experiments-artifact-path
-  [manifest-path : (& manifest-path str)])
-  (:cold) : String
-  (load.compiler-load-normalize-path
-    (load.compiler-load-join-root-path
-      (load.compiler-load-dirname manifest-path)
-      "target/exp")))
-
-(define (clean-experiments-artifact-safe?
-  [manifest-path : (& manifest-path str)]
-  [path : (& path str)])
-  (:cold) : bool
-  (let
-    [expected : String (clean-experiments-artifact-path manifest-path)]
-    [normalized : String (load.compiler-load-normalize-path path)]
-    (and
-      (not (clean-dangerous-path? normalized))
-      (string.eq normalized expected)
-      (or
-        (string.eq expected "target/exp")
-        (source_text.ends-with? expected "/target/exp")
-        (source_text.ends-with? expected "\\target\\exp")))))
-
-(define (clean-experiments-from-path
-  [manifest-path : (& manifest-path str)]
-  [dry-run : bool])
-  (:cold) : i64
-  (match (build_cli_core.build-load-manifest (string.copy manifest-path))
-    [(Err failure)
-      (build_cli_core.build-package-print-failure failure)
-      1]
-    [(Ok _)
-      (let
-        [path : String (clean-experiments-artifact-path manifest-path)]
-        (if (clean-experiments-artifact-safe? manifest-path path)
-          (clean-remove-tree dry-run path)
-          (begin
-            (events.report-error
-              (str_cat.str-cat
-                "clean: refusing unsafe experiment artifact path "
-                path
-                ""))
-            1)))]))
-
-(define (clean-experiments
-  [manifest-path : String]
-  [has-manifest : bool]
-  [dry-run : bool])
-  (:cold) : i64
-  (let
-    [resolved-manifest : load.CompilerLoadMaybePath
-      (load.compiler-load-select-manifest-path manifest-path has-manifest)]
-    (match resolved-manifest
-      [(CompilerLoadNoPath) (clean-missing-manifest)]
-      [(CompilerLoadSomePath path) (clean-experiments-from-path path dry-run)])))
-
 (define (clean-cli-options) : String
-  "--dry-run --experiments --manifest-path <file>")
+  "--dry-run --manifest-path <file>")
 
 (define (clean-config-from [idx : i64] [count : i64])
   (:cold) : ResultCleanConfig
@@ -713,17 +655,10 @@
     [has-source : bool false]
     [manifest : String ""]
     [has-manifest : bool false]
-    [experiments : bool false]
     [dry-run : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(string.eq args.name "--dry-run") (set! dry-run true)]
-        [(string.eq args.name "--experiments")
-          (if experiments
-            (cli_option.cli-args-fail!
-              (&mut args)
-              "clean: --experiments was provided more than once")
-            (set! experiments true))]
         [(string.eq args.name "--manifest-path")
           (if has-manifest
             (cli_option.cli-args-fail!
@@ -745,10 +680,7 @@
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
         (Err "clean: cannot combine a source file with --manifest-path")]
-      [(and has-source experiments)
-        (Err "clean: cannot combine a source file with --experiments")]
       [has-source (Ok (Source source dry-run))]
-      [experiments (Ok (Experiments manifest has-manifest dry-run))]
       [else (Ok (Package manifest has-manifest dry-run))])))
 
 (define (clean-run-from [idx : i64] [count : i64])
@@ -758,9 +690,7 @@
       (match config
         [(Source source dry-run) (clean-source source dry-run)]
         [(Package manifest has-manifest dry-run)
-          (clean-package manifest has-manifest dry-run)]
-        [(Experiments manifest has-manifest dry-run)
-          (clean-experiments manifest has-manifest dry-run)])]
+          (clean-package manifest has-manifest dry-run)])]
     [(Err message)
       (events.report-error message)
       1]))

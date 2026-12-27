@@ -760,7 +760,8 @@
             (component.Limits
               build.limits.component.max-input-bytes
               build.limits.component.max-utf16-units
-              build.limits.component.max-key-bytes))
+              build.limits.component.max-key-bytes
+              build.limits.component.windows?))
             [(Rejected issue)
               (return (fail build (& at) (Component issue.kind issue.offset)))]
             [(Admitted admitted)
@@ -822,7 +823,8 @@
     (component.Limits
       lim.component.max-input-bytes
       lim.component.max-utf16-units
-      lim.component.max-key-bytes)
+      lim.component.max-key-bytes
+      lim.component.windows?)
     lim.path-bytes
     lim.retained-name-bytes
     lim.key-bytes

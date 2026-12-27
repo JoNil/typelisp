@@ -366,14 +366,16 @@ not-contains url-secret
 test ! -e "{{dir}}/git.log"
 test ! -e "{{project}}/typelisp.lock"
 step failed-lock-publication
-exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+sh . "{{root}}/scripts/lib-package-lock-test-wait.sh" && CCV_lock_compiler=$(package_lock_controls_compiler "{{root}}" "{{compiler}}")
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{lock_compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
 sh jq -es 'map(if .kind == "git-acquisition" then .phase else .kind end) == ["git-cache","resolve","negotiate","pack-received","pack-verified","commit-verified","plan","materialize","inventory","admission","publication","git-cache","cleanup","terminal","package-lock","diagnostic","command-status"] and .[-6].outcome == "published" and .[-5].outcome == "complete" and .[-4].outcome == "success" and .[-3].outcome == "failed" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{project}}/typelisp.lock"
 step cached-publication
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+# Shipping compiler ignores internal lock fault env vars and publishes the lock.
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 0
 sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
 sh jq -e -s 'any(.[]; .kind == "doctest-result" and .passed and (.path | contains("<redacted-remote>")) and (.virtual_path | contains("<redacted-remote>")))' "{{dir}}/events" >/dev/null

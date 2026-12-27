@@ -1,7 +1,7 @@
 # Public build/run of the freshly bootstrapped compiler: source and package
 # builds, the root package (the compiler itself), package graphs, git
-# dependencies, the package cache and lock, scaffolding, run, REPL and the
-# work-queue chooser (gate stage2-cli-build-run-and-chooser-smoke).
+# dependencies, the package cache and lock, scaffolding, run, and REPL
+# (gate stage2-cli-build-run-smoke).
 do none
 target -
 opt -
@@ -550,7 +550,7 @@ sh ! grep -q UNEXPECTED "{{dir}}/requests"
 # uses them as directory names; see verify-selfhost-cli-build-run.sh).
 case ghc
 step package-graph-github-cache-cancellation
-run build "{{root}}/src/package_cache_fetch_smoke.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/tests/integration" --opt-level 0 -o "{{dir}}/cache-fetch-smoke{{exe}}"
+run build "{{root}}/src/package_cache_fetch_smoke.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/tests/integration" --opt-level 0 -o "{{dir}}/cache-fetch-smoke{{exe}}"
 stderr empty
 exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}"
 exit 42
@@ -605,7 +605,7 @@ step package-graph-github-cache-claim
 file claims
 set -eu
 if [ "$1" = linux-x86_64 ]; then
-    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg fs-rooted-linux-test-hooks --opt-level 0 -o "$4/claims-smoke" >/dev/null
+    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/src" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg fs-rooted-linux-test-hooks --opt-level 0 -o "$4/claims-smoke" >/dev/null
     for mode in claim rollback parent parent-closed; do
         mkdir "$4/$mode"
         "$4/claims-smoke" "$mode" "$4/$mode" > "$4/$mode.out"
@@ -616,7 +616,7 @@ if [ "$1" = linux-x86_64 ]; then
             $a[1].outcome == "failed" and $a[1].failed_phase == "staging" and $a[1].reason == "staging"' "$4/$mode.out" >/dev/null
     done
 else
-    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg rooted-windows-test --opt-level 0 -o "$4/claims-smoke.exe" >/dev/null
+    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/src" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg rooted-windows-test --opt-level 0 -o "$4/claims-smoke.exe" >/dev/null
 fi
 status=0
 env PATH="$4/no-git" "$4/claims-smoke" || status=$?
@@ -954,8 +954,9 @@ stdout empty
 stderr contains error[E0407]:
 stderr contains build: package lock entry for remote dependency `remote` is stale
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
+sh CCV_lock_compiler=$(package_lock_controls_compiler "{{root}}" "{{compiler}}")
 step package-graph-github-lock-fault-before-stage
-exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-stage XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-stage XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{lock_compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
 stderr contains error[E0408]:
@@ -963,7 +964,7 @@ stderr contains package-lock transaction before-stage failed
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 step package-graph-github-lock-fault-during-stage
-exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=during-stage XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=during-stage XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{lock_compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
 stderr contains error[E0408]:
@@ -971,7 +972,7 @@ stderr contains package-lock transaction during-stage failed
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 step package-graph-github-lock-fault-before-replace
-exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{lock_compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
 stderr contains error[E0408]:
@@ -1023,7 +1024,8 @@ same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 end-if
 step selfhost-cli-package-graph-github-lock-update
-exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+# Shipping compiler ignores internal lock fault injection and updates the lock.
+exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 stderr empty
 in file {{dir}}/root/typelisp.lock
 contains (pin (branch "next"))
@@ -1040,7 +1042,7 @@ sh rm -f "{{dir}}/held.ready" "{{dir}}/held.release"
 sh "{{dir}}/lock-reader{{exe}}" --hold-reader "{{lock_path}}" "{{ready}}" "{{reader_release}}" > "{{dir}}/retry-reader.out" 2> "{{dir}}/retry-reader.err" & CCV_reader=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/held.ready" ready "{{reader}}" retry-reader
 sh : > "{{dir}}/retry.pause" && CCV_pause=$(cc_native_path "{{dir}}/retry.pause")
-sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-sharing-failure TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{pause}}" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/retry-writer.out" 2> "{{dir}}/retry-writer.err" & CCV_writer=$!
+sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-sharing-failure TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{pause}}" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{lock_compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/retry-writer.out" 2> "{{dir}}/retry-writer.err" & CCV_writer=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/retry-writer.out" "observed sharing failure" "{{writer}}" retry-writer
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 sh : > "{{dir}}/held.release" && wait "{{reader}}" && rm "{{dir}}/retry.pause" && wait "{{writer}}"
@@ -1056,7 +1058,7 @@ end-if
 # concurrent --locked reader sees the old lock whole, and one canonical lock
 # wins.
 sh : > "{{dir}}/identical.release" && CCV_release=$(cc_native_path "{{dir}}/identical.release")
-sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-first.out" 2> "{{dir}}/package-lock-identical-first.err" & CCV_first=$!
+sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{lock_compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-first.out" 2> "{{dir}}/package-lock-identical-first.err" & CCV_first=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/identical.release.ready" ready "{{first}}" package-lock-identical-first
 sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/concurrent-locked.before"
 step package-lock-concurrent-locked
@@ -1082,7 +1084,7 @@ same "{{dir}}/lock-rev2" "{{dir}}/root/typelisp.lock"
 # dependency while the first writer is paused; the first fails, the second wins.
 sh cp "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock" && git -C "{{dir}}/remote" branch -f next "{{rev2}}"
 sh : > "{{dir}}/conflict.release" && CCV_release=$(cc_native_path "{{dir}}/conflict.release")
-sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-first.out" 2> "{{dir}}/package-lock-conflict-first.err" & CCV_first=$!
+sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{lock_compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-first.out" 2> "{{dir}}/package-lock-conflict-first.err" & CCV_first=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/conflict.release.ready" ready "{{first}}" package-lock-conflict-first
 file remote/src/lib.tl
 (define (remote-answer) : i64 53)
@@ -1577,62 +1579,6 @@ exit 1
 stdout empty
 stderr contains Error: repl does not accept arguments
 
-case selfhost-cli-work-queue-chooser
-file chooser.json
-{"prs":[],"issues":[{"number":7,"title":"Fallback issue","labels":[]}]}
-end-file
-file claimed.expected
-wait: review claims; review-claimed: 1; recheck when PR labels, checks, draft/base state, or issue readiness change
-end-file
-file at-cap.expected
-implement issue #7000: Ready issue
-end-file
-file over-cap.expected
-wait: queue saturated; review: 9 PRs in flight; implement: 1 ready issue held back; research/triage: 0 claimed
-end-file
-file -n blocked-only.expected
-Error: no eligible candidates were provided
-end-file
-step selfhost-cli-work-queue-chooser
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{dir}}/chooser.json"
-stderr empty
-stdout contains research/triage issue #7: Fallback issue
-step selfhost-cli-work-queue-claimed
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/claimed-wait.json"
-stderr empty
-same "{{dir}}/claimed.expected" "{{stdout}}"
-step selfhost-cli-work-queue-invalid-labels
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/malformed-labels.json"
-exit 1
-stdout empty
-stderr contains Error: invalid input: prs[0].labels must be an array of objects with string name fields; omit labels only for legacy snapshots
-
-step selfhost-cli-work-queue-chooser-at-cap
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/at-cap-ready.json"
-stderr empty
-same "{{dir}}/at-cap.expected" "{{stdout}}"
-
-step selfhost-cli-work-queue-chooser-over-cap
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/over-cap-wait.json"
-stderr empty
-same "{{dir}}/over-cap.expected" "{{stdout}}"
-
-step selfhost-cli-work-queue-review-first
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/review-first.json"
-stderr empty
-stdout is review pr #40: Review
-
-step selfhost-cli-work-queue-blocked-fallback
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/blocked-fallback.json"
-stderr empty
-stdout is implement issue #7000: Ready issue
-
-step selfhost-cli-work-queue-blocked-only
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/blocked-only.json"
-exit 1
-stdout empty
-same "{{dir}}/blocked-only.expected" "{{stderr}}"
-
 case common-build-source-cfg
 file selected.tl
 (define (answer) : i64 (cfg selected 42 17))
@@ -1811,7 +1757,7 @@ file new.lock
 (typelisp-lock (version "v2") (dependencies (dependency (alias "recovered") (url "https://github.com/a/b.git") (pin (branch "main")) (context normal) (targets all) (commit "2222222222222222222222222222222222222222"))))
 end-file
 step package-edit-probe-build
-run build "{{root}}/tests/fixtures/package_edit_writer.tl" --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/writer{{exe}}"
+run build "{{root}}/tests/fixtures/package_edit_writer.tl" --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" --cfg package-lock-test-controls --opt-level 0 -o "{{dir}}/writer{{exe}}"
 exit 0
 step package-edit-recovery-transcript
-sh verify_package_edit_interruptions "{{dir}}" "{{dir}}/writer{{exe}}" "{{compiler}}"
+sh CCV_lock_compiler=$(package_lock_controls_compiler "{{root}}" "{{compiler}}") && verify_package_edit_interruptions "{{dir}}" "{{dir}}/writer{{exe}}" "{{compiler}}" "$CCV_lock_compiler"

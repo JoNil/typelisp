@@ -32,6 +32,7 @@
 ;; Target-neutral section identity for direct static data units.
 (defenum MirSectionSpec
   (Data)
+  (Bss)
   (Rodata)
   (ElfSectionedRodata String)
   (ElfSectionedData String)
@@ -910,6 +911,7 @@
           [copied-section : MirSectionSpec
             (match section
               [(Data) (Data)]
+              [(Bss) (Bss)]
               [(Rodata) (Rodata)]
               [(ElfSectionedRodata name)
                 (ElfSectionedRodata (string.copy name))]
@@ -2458,6 +2460,10 @@
       (if image.coff
         (asm.select-coff-section! image ".data" 1 1 0 -1)
         (asm.select-elf-section! image ".data" 0 0))]
+    [(Bss)
+      (if image.coff
+        (asm.select-coff-section! image ".bss" 8 1 0 -1)
+        (asm.select-elf-section! image ".bss" 0 0))]
     [(Rodata)
       (if image.coff
         (asm.select-coff-section! image ".rdata" 1 0 0 -1)

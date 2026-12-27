@@ -828,7 +828,7 @@
             vars)]
         [budget : i64 256]
         (match (storage.range facts (ir.CompilerIrValue.Var var) (&mut budget))
-          [(storage.StorageRange.Range root bytes)
+          [(storage.StorageRange.Range root bytes _)
             (and (= root -1) (= bytes 24))]
           [_ false]))]))
 
@@ -1054,3 +1054,58 @@
   (test.assert-true
     (conflict-clone-preserved?)
     "cloning preserves conflict sentinels and grants no permission"))
+
+(test
+  return-storage-aligned-stack-sret-proofs
+  (test.assert-i64-eq
+    (global-addr-sret-case-code
+      "function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 32 align 16 output SretValue result u64 params (u64) source (-> SretValue) {
+       entry:
+         return %0
+       }
+       function @caller() -> u64 vars 10 {
+       entry:
+         %4 = alloc SretValue
+         %5 = addr_of %4 storage 5
+         %6 = add %5, 15 : u64
+         %7 = bit_and %6, -16 : u64
+         %8 = call make([sret arg 0] %7) : u64
+         return %8
+       }"
+      1)
+    1
+    "over-allocated and masked stack slot proves 16-byte aligned sret range")
+  (test.assert-i64-eq
+    (global-addr-sret-case-code
+      "function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 32 align 16 output SretValue result u64 params (u64) source (-> SretValue) {
+       entry:
+         return %0
+       }
+       function @caller() -> u64 vars 8 {
+       entry:
+         %3 = alloc SretValue
+         %4 = addr_of %3 storage 4
+         %5 = call make([sret arg 0] %4) : u64
+         return %5
+       }"
+      1)
+    -1
+    "unmasked 8-byte aligned stack slot is rejected for align 16 callee")
+  (test.assert-i64-eq
+    (global-addr-sret-case-code
+      "function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 32 align 16 output SretValue result u64 params (u64) source (-> SretValue) {
+       entry:
+         return %0
+       }
+       function @caller() -> u64 vars 9 {
+       entry:
+         %3 = alloc SretValue
+         %4 = addr_of %3 storage 4
+         %5 = add %4, 15 : u64
+         %6 = bit_and %5, -16 : u64
+         %7 = call make([sret arg 0] %6) : u64
+         return %7
+       }"
+      1)
+    -1
+    "masked stack slot without alignment padding bytes is rejected as undersized"))

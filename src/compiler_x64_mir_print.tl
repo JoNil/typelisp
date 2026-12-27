@@ -2489,6 +2489,10 @@
   (match section
     [(NoSection) unit]
     [(Data) (push-str! out ".data\n")]
+    [(Bss)
+      (if coff
+        (push-str! out ".section .bss,\"bw\"\n")
+        (push-str! out ".section .bss\n"))]
     [(Rodata)
       (if coff
         (push-str! out ".section .rdata,\"dr\"\n")

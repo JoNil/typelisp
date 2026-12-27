@@ -450,7 +450,7 @@ EOF
     [_
       (let
         [_patterns : comptime.PatternList
-          (comptime.pattern-list-bindings "fuel" 100001)]
+          (comptime.pattern-list-bindings "fuel" 10000001)]
         `0)]))
 
 ;; A transformer loop that never ends. The native route charges comptime fuel
