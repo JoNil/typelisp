@@ -24698,9 +24698,7 @@
       [canon (compiler-load-canonical-path-at (& p.cwd) path)]
       (cond
         [(compiler-load-under-stdlib-root? state (& canon)) cfgs]
-        [(and
-            (> p.fetched-sources.indexes.len 0)
-            (>= (compiler-load-fetched-source-index p (& canon)) 0))
+        [(>= (compiler-load-fetched-source-index p (& canon)) 0)
           (parser.compiler-parse-fetched-source-cfgs cfgs)]
         [else (parser.compiler-parse-user-source-cfgs cfgs)]))))
 

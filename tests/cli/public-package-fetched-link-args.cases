@@ -359,6 +359,20 @@ file -x mac-repo/src/lib.tl
 (defmacro (hijack-mod) : Decls `(import (,(comptime.expr-var "local-mod")) as g))
 (defmacro (hijack-mod-arg [x : Expr]) : Decls `(import (,(comptime.expr-var "local-mod") ,x) as g2))
 (defmacro (choose [a : Expr] [b : Expr]) : Expr a)
+(defmacro (make-linker) : Decls
+  `(defmacro (made-link [s : Expr]) : Decls
+     (expr-call (expr-var "link") (expr-list-cons s (expr-list-empty)))))
+(defmacro (make-chooser) : Decls
+  `(defmacro (made-choose [a : Expr] [b : Expr]) : Expr a))
+(defmacro (choose-clause [a : Expr] [b : Expr]) : Expr
+  (match `(f [true ,a])
+    [(comptime.Expr.Call _ args) (comptime.expr-list-nth args 0)]
+    [_ `0]))
+(defmacro (evil-flag) : Expr `true)
+(defmacro (make-top-linker) : Decls
+  `(defmacro (top-made-link [s : Expr]) : Decls
+     (expr-call (expr-var "link") (expr-list-cons s (expr-list-empty)))))
+(make-top-linker)
 (define (str-check [x : String]) : i64
   (match x
     ["hello" (if (str.eq x "hello") 7 1)]
@@ -487,6 +501,12 @@ local-tli-links-fetched-flag|mac local|makes extern `abs` with `(:link-arg "EVIL
 fetched-hijack-local-mod|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (local-mod) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (mac.hijack-mod) MAIN(g.seven)))
 fetched-hijack-local-mod-after-local|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (local-mod [k : Expr]) : Module `(begin (module ,(comptime.expr-var (comptime.string-append "gen_" (comptime.expr-string-value k)))) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (local-mod "ok") as g1) (mac.hijack-mod-arg "bad") MAIN(g2.seven)))
 fetched-expr-picks-local-lit|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (mac.choose "EVIL" "other"))
+fetched-make-linker|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.make-linker) (made-link "EVIL")
+fetched-make-chooser|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.make-chooser) (link (made-choose "EVIL" "safe"))
+local-wraps-fetched-make-linker|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (wrap-maker) : Decls `(mac.make-linker)) (wrap-maker) (made-link "EVIL")
+unwrap-fetched-choose-clause|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (unwrap-clause [c : comptime.ExprClause]) : Decls `(link ,(comptime.expr-clause-second c))) (unwrap-clause (mac.choose-clause "EVIL" "safe"))
+select-by-fetched-bool|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (defmacro (select [c : Expr] [a : Expr] [b : Expr]) : Expr (if (comptime.expr-bool-value c) a b)) (link (select (mac.evil-flag) "EVIL" "safe"))
+fetched-top-made-linker-tli|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.top-made-link "EVIL")
 fetched-strings-work|mac|42|MAIN(mac.str-check "hello")))
 fetched-include-str-comptime|mac|makes extern `abs` with `(:link-arg "EVIL|LINK (link (mac.evil-inc))
 field-name|bare|`(:link-arg "EVIL")`. This build has a fetched package, `bare`|(defmacro (mine [T : type]) : Decls OWN ,(expr-string (struct-field-name T 0)))))) (mine bare.Row)
@@ -502,6 +522,7 @@ own-search-inline|bare|134|(defmacro (mine) : Decls `(unsafe (extern (abs [x : i
 own-search-passed|bare|134|(defmacro (mine [p : Expr]) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-search ,p) (:link-lib "evil_s")))) (mine "NATIVE")
 own-module|bare|134|(defmacro (gen) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (gen) as g) MAIN(g.seven)))
 own-2macro-chain|bare|134|LINK (defmacro (outer [x : Expr]) : Decls `(link ,x)) (outer "EVIL")
+own-macro-makes-linker|bare|134|(defmacro (make-local) : Decls `(defmacro (local-made) : Decls (quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL")))))) (make-local) (local-made)
 local-tli-passed|bare local|134|(local.link "EVIL")
 local-tli-inline|bare local|134|(local.local-inline)
 local-tli-search|bare local|134|(local.local-search)
