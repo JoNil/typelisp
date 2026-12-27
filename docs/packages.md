@@ -1015,7 +1015,7 @@ and a content-keyed package cache under `target/typelisp/cache/`. `--locked`
 requires matching lock entries and never rewrites the lockfile; `--update-lock`
 intentionally refreshes remote pins and commits only changed canonical bytes.
 The root package owns every lock entry for the full transitive graph (using
-`<package>__<alias>` for transitive remote dependencies); a fetched or local
+`<package>/<alias>` for transitive remote dependencies); a fetched or local
 library's own `typelisp.lock` is never consulted.
 
 Fetched packages are confined to their locked cache checkout. TypeLisp carries

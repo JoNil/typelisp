@@ -20903,6 +20903,26 @@
   [input : CompilerPackageManifestInput]) : unit
   (manifest_inputs.push-ref! (&mut inputs.items) input))
 
+(define (compiler-package-manifest-inputs-add-dep!
+  [inputs : (&mut CompilerPackageManifestInputs)]
+  [dep : CompilerPkgDep]) : unit
+  (let
+    [i (- (manifest_inputs.len (& inputs.items)) 1)]
+    [it
+      (clone-compiler-package-manifest-input
+        (& (array-ref inputs.items.slots i)))]
+    (match it.value
+      [(Admitted m)
+        (set!
+          m.deps
+          (compiler-pkg-deps-from-list
+            (compiler-pkg-dep-list-push (& m.deps.ordered) dep)))
+        (manifest_inputs.set-ref!
+          (&mut inputs.items)
+          i
+          (CompilerPackageManifestInput it.path (Admitted m)))]
+      [_ unit])))
+
 (define (compiler-package-manifest-input-array
   [inputs : (& CompilerPackageManifestInputs)]
   [path : (& str)]

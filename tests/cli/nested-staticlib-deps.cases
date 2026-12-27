@@ -240,6 +240,15 @@ end-file
 file ok_repo/sub/src/lib.tl
 (define (base) : i64 40)
 end-file
+file ok_repo/sub/target/keep.txt
+tracked
+end-file
+file leaf_repo/typelisp.pkg
+(package (name "git_leaf") (version "0.1.0") (kind staticlib))
+end-file
+file leaf_repo/src/lib.tl
+(define (val) : i64 10)
+end-file
 file esc_repo/typelisp.pkg
 (package (name "git_esc") (version "0.1.0") (kind staticlib) (dependencies (out "../outside")))
 end-file
@@ -270,8 +279,10 @@ end-file
 file stdlib_repo/sub/src/lib.tl
 (define (y) : i64 0)
 end-file
+sh if [ -n "{{exe}}" ]; then CCV_other=linux-x86_64; else CCV_other=windows-x86_64; fi
 sh git -C "{{dir}}/ok_repo" init -q && git -C "{{dir}}/ok_repo" add . && git -C "{{dir}}/ok_repo" -c user.name=t -c user.email=t@t commit -q -m ok
 sh CCV_ok=$(git -C "{{dir}}/ok_repo" rev-parse HEAD)
+sh git -C "{{dir}}/leaf_repo" init -q && git -C "{{dir}}/leaf_repo" checkout -q -B main && git -C "{{dir}}/leaf_repo" add . && git -C "{{dir}}/leaf_repo" -c user.name=t -c user.email=t@t commit -q -m v1
 sh git -C "{{dir}}/esc_repo" init -q && git -C "{{dir}}/esc_repo" add . && git -C "{{dir}}/esc_repo" -c user.name=t -c user.email=t@t commit -q -m esc
 sh CCV_esc=$(git -C "{{dir}}/esc_repo" rev-parse HEAD)
 sh git -C "{{dir}}/link_repo" init -q && git -C "{{dir}}/link_repo" add . && git -C "{{dir}}/link_repo" -c user.name=t -c user.email=t@t commit -q -m link
@@ -279,6 +290,7 @@ sh CCV_link=$(git -C "{{dir}}/link_repo" rev-parse HEAD)
 sh git -C "{{dir}}/stdlib_repo" init -q && git -C "{{dir}}/stdlib_repo" add . && git -C "{{dir}}/stdlib_repo" -c user.name=t -c user.email=t@t commit -q -m stdlib
 sh CCV_std=$(git -C "{{dir}}/stdlib_repo" rev-parse HEAD)
 sh printf '%s\t%s\n' "f/ok" "$(cc_native_path "{{dir}}/ok_repo")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "f/leaf" "$(cc_native_path "{{dir}}/leaf_repo")" >> "{{dir}}/routes"
 sh printf '%s\t%s\n' "f/esc" "$(cc_native_path "{{dir}}/esc_repo")" >> "{{dir}}/routes"
 sh printf '%s\t%s\n' "f/link" "$(cc_native_path "{{dir}}/link_repo")" >> "{{dir}}/routes"
 sh printf '%s\t%s\n' "f/std" "$(cc_native_path "{{dir}}/stdlib_repo")" >> "{{dir}}/routes"
@@ -325,6 +337,65 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 exit 1
 stderr contains error[E0404]:
 stderr contains raw linker arguments
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/link_app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0404]:
+stderr contains raw linker arguments
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{dir}}/link_app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0404]:
+stderr contains raw linker arguments
+file -x us_app/typelisp.pkg
+(package (name "us_app") (version "0.1.0") (kind bin) (dependencies (my__lib (github "f/ok" (rev "{{ok}}"))) (off__lib (github "f/ok" (rev "{{ok}}")) (targets {{other}}))))
+end-file
+file us_app/src/main.tl
+(import my__lib.src.lib as m)
+(define (main) : i64 (m.answer))
+end-file
+step nsd-git-root-double-underscore-locked
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/us_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr empty
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --locked --offline --manifest-path "{{dir}}/us_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+file -x trans_mid/typelisp.pkg
+(package (name "trans_mid") (version "0.1.0") (kind staticlib) (dependencies (leaf (github "f/leaf" (branch "main"))) (other_leaf (github "f/ok" (rev "{{ok}}")) (targets {{other}}))))
+end-file
+file trans_mid/src/lib.tl
+(import leaf.src.lib as leaf)
+(define (read) : i64 (leaf.val))
+end-file
+file trans_app/typelisp.pkg
+(package (name "trans_app") (version "0.1.0") (kind bin) (dependencies (mid "../trans_mid")))
+end-file
+file trans_app/src/main.tl
+(import mid.src.lib as mid)
+(define (main) : i64 (mid.read))
+end-file
+step nsd-git-transitive-lock-and-freshness
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/trans_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr empty
+exec "{{dir}}/trans_app/target/dev/trans_app{{exe}}"
+exit 10
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --locked --offline --manifest-path "{{dir}}/trans_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+sh grep -F '(alias "trans_mid/leaf")' "{{dir}}/trans_app/typelisp.lock" > /dev/null
+sh grep -F '(alias "trans_mid/other_leaf")' "{{dir}}/trans_app/typelisp.lock" > /dev/null
+file leaf_repo/src/lib.tl
+(define (val) : i64 25)
+end-file
+sh git -C "{{dir}}/leaf_repo" add . && git -C "{{dir}}/leaf_repo" -c user.name=t -c user.email=t@t commit -q -m v2
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/trans_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr empty
+exec "{{dir}}/trans_app/target/dev/trans_app{{exe}}"
+exit 25
+sh grep -F '(alias "trans_mid/other_leaf")' "{{dir}}/trans_app/typelisp.lock" > /dev/null
+sh sed -i '/(dependencies/a\    (dependency (alias "old_pkg/stale") (url "https://github.com/f/ok.git") (pin (rev "'"{{ok}}"'")) (context normal) (targets '"{{other}}"') (commit "'"{{ok}}"'"))' "{{dir}}/trans_app/typelisp.lock"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --locked --offline --manifest-path "{{dir}}/trans_app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains package lock is stale
 file -x std_app/typelisp.pkg
 (package (name "std_app") (version "0.1.0") (kind bin) (dependencies (outer (github "f/std" (rev "{{std}}")))))
 end-file
@@ -373,3 +444,35 @@ end-file
 exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stderr contains duplicate TLI module name: shared_gen_mod
+
+# 8) Target-specific inactive dependency on a staticlib is ignored by
+#    build, check, and test.
+case nsd-inactive-target
+sh if [ -n "{{exe}}" ]; then CCV_other=linux-x86_64; else CCV_other=windows-x86_64; fi
+file -x lib_a/typelisp.pkg
+(package (name "inact_a") (version "0.1.0") (kind staticlib) (dependencies (missing "../does_not_exist" (targets {{other}}))))
+end-file
+file lib_a/src/lib.tl
+(define (val) : i64 42)
+end-file
+file app/typelisp.pkg
+(package (name "inact_app") (version "0.1.0") (kind bin) (dependencies (a "../lib_a")))
+end-file
+file app/src/main.tl
+(cfg test (import stdlib.test))
+(import a.src.lib as a)
+(define (main) : i64 (a.val))
+(test check-val (test.assert-i64-eq (a.val) 42 "val"))
+end-file
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+stderr empty
+exec "{{compiler}}" test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr empty
+exec "{{dir}}/app/target/dev/inact_app{{exe}}"
+exit 42
+stdout empty
+stderr empty

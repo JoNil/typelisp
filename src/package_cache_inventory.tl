@@ -461,7 +461,7 @@
       [actual-count : i64 0]
       [expected-count : i64 0]
       [tracked-target : bool false]
-      [has-pkg : bool false]
+      [pkg-dir : bool false]
       [cursor : i64 index]
       [parent-length : i64
         (if root
@@ -485,6 +485,9 @@
                 (and cached (string.eq (& name) ".git"))))
             (name_map.insert-ref! (&mut actual) name 1)
             (+= actual-count 1))))
+      (set!
+        pkg-dir
+        (or root (name_map.contains-borrowed? (& actual) "typelisp.pkg")))
       (while (< cursor (array-length inventory.entries))
         (let
           [entry : (& owner inv.GitInventoryEntry)
@@ -506,7 +509,7 @@
                 (- (string.string-length (& entry.path)) (+ parent-length 1)))]
             [directory : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 1)]
             [target : bool
-              (and cached root (package-inventory-build-output? name))]
+              (and cached pkg-dir (package-inventory-build-output? name))]
             (unless
               (and
                 (name_map.contains-borrowed? (& actual) name)
@@ -523,9 +526,6 @@
                     (& entry.path)
                     false))))
             (when target (set! tracked-target true))
-            (when
-              (and (not directory) (string.eq name "typelisp.pkg"))
-              (set! has-pkg true))
             (+= cursor 1)
             (+= expected-count 1)
             (when
@@ -570,7 +570,7 @@
       (when
         (and
           cached
-          (or root has-pkg)
+          pkg-dir
           (not tracked-target)
           (name_map.contains-borrowed? (& actual) "target"))
         (-= actual-count (try (package-inventory-output dir))))

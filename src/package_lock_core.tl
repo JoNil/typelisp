@@ -145,15 +145,18 @@
   (:cold) : bool
   (let
     [n : i64 (string.string-length value)]
-    [i : i64 0]
-    [ok : bool (> n 0)]
-    (while ok
-      (if (< i n)
-        (if (package-lock-alias-char? (string.string-ref value i))
-          (+= i 1)
-          (set! ok false))
-        (set! ok false)))
-    (= i n)))
+    [slashes : i64 0]
+    [seg : i64 0]
+    (for [i (iterator.range 0 n)]
+      (let
+        [c : char (string.string-ref value i)]
+        (cond
+          [(package-lock-alias-char? c) (+= seg 1)]
+          [(and (= (cast c : i64) 47) (= slashes 0) (> seg 0))
+            (+= slashes 1)
+            (set! seg 0)]
+          [else (return false)])))
+    (> seg 0)))
 
 (define (package-lock-entry-list-fallback)
   (:cold) : PackageLockEntry
