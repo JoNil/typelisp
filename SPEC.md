@@ -943,8 +943,10 @@ rejected rather than ignored. Storage placement guarantees declared alignment
 up to 4096 bytes for every owned instance across stack storage, heap/arena
 allocations (`Box`, dynamic arrays, captures, and `with-escape` clone-out),
 and global data (`.data` and `.bss`). Passing or returning a struct with
-alignment above 8 bytes by value across the C FFI boundary (`extern` /
-`export-c`) is rejected; pass a pointer instead. The compile-time queries
+alignment above 8 bytes by value in an `extern` declaration is rejected (pass a
+pointer instead). In `:c-export` signatures, any non-`(:opaque)` struct with
+declared `(:align N)` metadata (struct-level or field-level) is rejected,
+including behind pointers. The compile-time queries
 `type-declared-align` and `struct-field-declared-align` (section 5.17) return
 the literal declared values; the layout queries of section 5.18 return the
 effective layout.

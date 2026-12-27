@@ -4,6 +4,7 @@
 ;; closures, by-value params/returns, and with-escape clone-out.
 (import stdlib.arena)
 (import stdlib.iterator)
+(import stdlib.vector)
 
 (defstruct Ordinary16
   (:align 16)
@@ -66,6 +67,8 @@
   (:align 64)
   (token i64 (:cleanup record-cleanup)))
 
+(import (vector.vector CleanupAligned64) as cleanup_vec)
+
 (defenum PayloadEnum
   (Empty)
   (Small i64)
@@ -89,6 +92,16 @@
 
 ;; Globals: interleave odd-8-byte globals with initialized (.data) and
 ;; runtime-initialized (.bss) over-aligned globals.
+(define pad-data-0 : i64
+  11)
+(define static-data-64 : (Array Ordinary64 2)
+  (array (Ordinary64 111 222) (Ordinary64 333 444)))
+(define pad-data-1 : i64
+  22)
+(define static-data-4096 : (Array Ordinary4096 1)
+  (array (Ordinary4096 555 666)))
+(define pad-data-2 : i64
+  33)
 (define pad-g0 : i64
   1)
 (define init-g16 : Ordinary16
@@ -174,6 +187,26 @@
           (ptr->int (ptr-addr-of rt-garr)))
         64))
     (return 11))
+  (unless
+    (and
+      (= (+ pad-data-0 pad-data-1 pad-data-2) 66)
+      (aligned?
+        (unsafe
+          (ptr->int (ptr-addr-of (array-ref static-data-64 0))))
+        64)
+      (aligned?
+        (unsafe
+          (ptr->int (ptr-addr-of (array-ref static-data-64 1))))
+        64)
+      (= (+ (array-ref static-data-64 0).a (array-ref static-data-64 1).b) 555)
+      (aligned?
+        (unsafe
+          (ptr->int (ptr-addr-of (array-ref static-data-4096 0))))
+        4096)
+      (=
+        (+ (array-ref static-data-4096 0).a (array-ref static-data-4096 0).b)
+        1221))
+    (return 12))
   0)
 
 ;; Nested stack calls with odd-8-byte locals interleaved to skew %rsp/%rbp
@@ -284,6 +317,41 @@
     (unless ok-addr (return 25))
     (unless ok-val (return 26)))
   (unless (= cleanup-count 13) (return 27))
+  ;; Cleanup-owning Vec backing alignment: skew arena cursor with a Box first
+  ;; and push past initial capacity so both first allocation and geometric
+  ;; growth exercise aligned backing buffers.
+  (set! cleanup-count 0)
+  (let
+    [skew0 : (Box i64) (box 1)]
+    [v : cleanup_vec.Vec (cleanup_vec.new)]
+    [ok : bool true]
+    [sum : i64 0]
+    (for [i (iterator.range 0 6)]
+      (let
+        [skew : (Box i64) (box (+ i 10))]
+        (cleanup_vec.push-ref! (&mut v) (CleanupAligned64 (+ i 1)))
+        (unless (= (deref skew) (+ i 10)) (set! ok false)))
+      (let
+        [it : (cleanup_vec.Iter v) (cleanup_vec.iterator (& v))]
+        [seen : i64 0]
+        (while true
+          (match (cleanup_vec.next (&mut it))
+            ((cleanup_vec.IterNext.Done) (break))
+            ((cleanup_vec.IterNext.Item elem-ref)
+              (unless (aligned? (ref-addr elem-ref) 64) (set! ok false))
+              (set! seen (+ seen 1)))))
+        (unless (= seen (+ i 1)) (set! ok false))))
+    (let
+      [it : (cleanup_vec.Iter v) (cleanup_vec.iterator (& v))]
+      (while true
+        (match (cleanup_vec.next (&mut it))
+          ((cleanup_vec.IterNext.Done) (break))
+          ((cleanup_vec.IterNext.Item elem-ref)
+            (unless (aligned? (ref-addr elem-ref) 64) (set! ok false))
+            (set! sum (+ sum elem-ref.token))))))
+    (cleanup_vec.cleanup-vec v)
+    (unless (and (= (deref skew0) 1) ok (= sum 21)) (return 28)))
+  (unless (= cleanup-count 21) (return 29))
   0)
 
 (define (check-boxes) : i64
