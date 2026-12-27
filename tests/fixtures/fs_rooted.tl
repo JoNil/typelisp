@@ -395,6 +395,86 @@
         0
         90))))
 
+;; Portable unlink-entry! and remove-empty-directory! operate on one direct
+;; child without traversal and reject wrong kinds and non-empty directories.
+(define (remove-entry-tests [parent : (& rooted.Directory)]) : i64
+  (with
+    ([dir
+        (rooted.create-directory parent "rmcheck" rooted.never-cancelled)
+        rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& dir)).operation)
+      (return 95))
+    (unless (no-write (& dir)) (return 96))
+    (let
+      [wrong (rooted.unlink-entry! parent "rmcheck" rooted.never-cancelled)]
+      (unless
+        (match wrong.operation
+          [(WrongKind) true]
+          [_ false])
+        (return 97)))
+    (let
+      [not-empty
+        (rooted.remove-empty-directory! parent "rmcheck" rooted.never-cancelled)]
+      (unless
+        (match not-empty.operation
+          [(IoFailure) true]
+          [_ false])
+        (return 98)))
+    (let
+      [wrong-file
+        (rooted.remove-empty-directory! (& dir) "early" rooted.never-cancelled)]
+      (unless
+        (match wrong-file.operation
+          [(WrongKind) true]
+          [_ false])
+        (return 99)))
+    (let
+      [cancelled (rooted.unlink-entry! (& dir) "early" cancel)]
+      (unless
+        (match cancelled.operation
+          [(Cancelled) true]
+          [_ false])
+        (return 100)))
+    (let
+      [unlinked (rooted.unlink-entry! (& dir) "early" rooted.never-cancelled)]
+      (unless
+        (and
+          (rooted.ok? unlinked.operation)
+          (cfg windows (rooted.ok? unlinked.close) (closed? unlinked.close)))
+        (return 101)))
+    (let
+      [missing (rooted.unlink-entry! (& dir) "early" rooted.never-cancelled)]
+      (unless
+        (match missing.operation
+          [(NotFound) true]
+          [_ false])
+        (return 102)))
+    (unless (rooted.ok? (rooted.close-directory! (&mut dir))) (return 103)))
+  (let
+    [cancelled-dir (rooted.remove-empty-directory! parent "rmcheck" cancel)]
+    (unless
+      (match cancelled-dir.operation
+        [(Cancelled) true]
+        [_ false])
+      (return 104)))
+  (let
+    [removed
+      (rooted.remove-empty-directory! parent "rmcheck" rooted.never-cancelled)]
+    (unless
+      (and
+        (rooted.ok? removed.operation)
+        (cfg windows (rooted.ok? removed.close) (closed? removed.close)))
+      (return 105)))
+  (let
+    [missing
+      (rooted.remove-empty-directory! parent "rmcheck" rooted.never-cancelled)]
+    (if (match missing.operation
+      [(NotFound) true]
+      [_ false])
+      0
+      106)))
+
 ;; The retained directory has moved twice. Reading it must neither visit the
 ;; replacement nor advance the next scan (including after a failed scan).
 (define (listing-tests [dir : (& rooted.Directory)]) : i64
@@ -624,6 +704,8 @@
     [_ (unless (= list-code 0) (return list-code))]
     [page-code (page-tests dir)]
     [_ (unless (= page-code 0) (return page-code))]
+    [remove-code (remove-entry-tests dir)]
+    [_ (unless (= remove-code 0) (return remove-code))]
     [inspection-code : i64 (cfg linux (inspection-errors claim dir) 0)]
     [_ (unless (= inspection-code 0) (return inspection-code))]
     [read-code (reader-tests dir)]

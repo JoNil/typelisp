@@ -12,6 +12,7 @@
 (import build_package_generation_tests as pgt)
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
@@ -65,13 +66,24 @@
     (let
       [names : (__tl_dyn-array String) (gen.names-in path)]
       (for [name (& names)]
-        (remove-tree (& (fs.path-join path name)))))
+        (remove-tree (& (gen.join-child path name)))))
     (let
       [_ (fs.try-remove-dir-if-exists path)]
       unit))
   (let
     [_ (fs.try-remove-file-if-exists path)]
     unit))
+
+(define (remove-gen! [dir : (& str)] [id : (& str)]) : bool
+  (with
+    ([root
+        (match (gen.open-generations dir (& store.generations-child) false)
+          [(Opened d) d]
+          [_ (return false)])
+        rooted.drop-directory])
+    (and
+      (store.remove-generation-in! (& root) id)
+      (rooted.ok? (rooted.close-directory! (&mut root))))))
 
 (define (save
   [dir : (& str)]
@@ -734,15 +746,12 @@
     [ga (plant! (& dir) (& a))]
     [path (store.generation-dir (& dir) (& ga))]
     [bindings (fs.path-join (& path) "bindings")]
-    (test.assert-true (store.remove-generation! (& path)) "remove generation")
-    (match (store.load-profile
-      (& path)
-      (string.copy (& a.key))
-      (& (__tl_make-array u8 32))
-      (rv.ToolchainRootBindings
-        rv.bindings-version
-        (rv.copy-roots (& a.bindings.roots)))
-      (& ga))
+    [pair (store.read-pair (& dir) (& ga))]
+    (test.assert-true (remove-gen! (& dir) (& ga)) "remove generation")
+    (match (store.decode-pair pair (& ga) (& a.key))
+      [(Loaded stored) (expect (& stored.generation) (& ga) "retained records")]
+      [(Stale why) (test.assert-true false why)])
+    (match (store.load-generation (& dir) (& ga) (& a.key))
       [(Stale why)
         (expect
           (& why)
@@ -757,11 +766,59 @@
     (test.assert-true (store.ensure-dir (& bindings)) "bindings directory")
     (write-text (& (fs.path-join (& bindings) "kept")) "kept")
     (test.assert-true
-      (not (store.remove-generation! (& path)))
+      (not (remove-gen! (& dir) (& ga)))
       "undeletable bindings fail the removal")
     (test.assert-true
       (io.file-exists? (fs.path-join (& path) "profile"))
       "the profile stays while its bindings do")
+    (remove-tree (& dir))))
+
+(test
+  toolchain-store-retries-disappearance-only
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [id (plant! (& dir) (& a))]
+    [parent (store.generations-dir (& dir))]
+    [path (store.generation-dir (& dir) (& id))]
+    [names : (Array String 2) (array "bindings" "profile")]
+    (with
+      ([root (rooted.inspect-root (& parent)) rooted.drop-directory]
+        [held (rooted.reopen-directory (& root) (& id)) rooted.drop-directory])
+      (pgt.move! (& path) (& (fs.path-join (& parent) "removed")))
+      (match (gen.read-members
+        (& root)
+        (& id)
+        (& held)
+        (gen.Records (& names) store.max-record-bytes))
+        [(NoGeneration) unit]
+        [_ (test.assert-true false "generation disappeared after opening")]))
+    (let
+      [statuses
+        (array
+          (rooted.Status rooted.NotFound rooted.Closed)
+          (rooted.Status rooted.NotFound rooted.Ok)
+          (rooted.Status rooted.NotFound rooted.CloseFailure)
+          (rooted.Status rooted.IoFailure rooted.Closed)
+          (rooted.Status rooted.Ok rooted.CloseFailure))]
+      (for [i (iterator.range 0 (array-length statuses))]
+        (let
+          [failure
+            (gen.read-failure
+              (gen.checked-outcome (array-ref statuses i))
+              "cannot list")]
+          (match (store.decode-pair failure (& id) (& a.key))
+            [(Stale why)
+              (cond
+                [(< i 2)
+                  (expect
+                    (& why)
+                    (& store.missing-generation)
+                    "missing listing")]
+                [(= i 3) (expect (& why) "cannot list" "listing refused")]
+                [else
+                  (expect (& why) "cannot close generation" "close failure")])]
+            [_ (test.assert-true false "bad listing accepted")]))))
     (remove-tree (& dir))))
 
 (define (chmod! [mode : (& str)] [path : (& str)]) : unit
@@ -879,10 +936,8 @@
   (let
     [dir (temp-store)]
     [outside : String (fs.path-join (& dir) "outside")]
-    [link : String
-      (store.generation-dir
-        (& dir)
-        (& (gen.bytes-digest (byte_buf.str-as-bytes "planted"))))]
+    [link-id : String (gen.bytes-digest (byte_buf.str-as-bytes "planted"))]
+    [link : String (store.generation-dir (& dir) (& link-id))]
     (test.assert-true (store.ensure-dir (& outside)) "outside")
     (test.assert-true
       (store.ensure-dir (& (store.generations-dir (& dir))))
@@ -890,7 +945,7 @@
     (write-text (& (fs.path-join (& outside) "bindings")) "kept")
     (write-text (& (fs.path-join (& outside) "profile")) "kept")
     (pgt.make-dir-link! (& link) (& outside))
-    (test.assert-true (store.remove-generation! (& link)) "remove the link")
+    (test.assert-true (remove-gen! (& dir) (& link-id)) "remove the link")
     (test.assert-true (gen.absent? (& link)) "link removed")
     (expect
       (& (read-text (& (fs.path-join (& outside) "bindings"))))
@@ -901,3 +956,311 @@
       "kept"
       "profile beside the link target")
     (remove-tree (& dir))))
+
+(define (refused [dir : (& str)] [f : (& Fixture)] [id : (& str)]) : unit
+  (expect-prefix (& (loaded dir f)) "stale: " "load")
+  (match (store.load-selected dir (& f.id) id)
+    [(Stale _) unit]
+    [_ (test.assert-true false "pinned load")])
+  (expect-prefix
+    (& (result-text (& (save dir f id (gen.no-faults)))))
+    "failed: "
+    "identical save")
+  (expect (& (observed dir f)) id "unchanged head"))
+
+(test
+  toolchain-store-refuses-malformed-membership-without-damaging-the-pair
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [id (plant! (& dir) (& a))]
+    [path (store.generation-dir (& dir) (& id))]
+    [profile (fs.path-join (& path) "profile")]
+    [bindings (fs.path-join (& path) "bindings")]
+    [extra (fs.path-join (& path) "extra")]
+    [head (head-file (& dir) (& a))]
+    [before (read-text (& head))]
+    [frame (read-text (& profile))]
+    [roots (read-text (& bindings))]
+    (let
+      [names : (Array String 2) (array "bindings" "profile")]
+      [limit (string.string-length (& frame))]
+      (match (gen.read-generation
+        (& dir)
+        (& store.generations-child)
+        (& id)
+        (gen.Records (& names) limit))
+        [(Verified files)
+          (test.assert-i64-eq
+            (array-length (array-ref files 1))
+            limit
+            "record at byte limit")]
+        [_ (test.assert-true false "record at byte limit")])
+      (match (gen.read-generation
+        (& dir)
+        (& store.generations-child)
+        (& id)
+        (gen.Records (& names) (- limit 1)))
+        [(Refused _) unit]
+        [_ (test.assert-true false "record over byte limit")]))
+    (write-text (& extra) "keep")
+    (refused (& dir) (& a) (& id))
+    (expect (& (read-text (& profile))) (& frame) "profile preserved")
+    (expect (& (read-text (& bindings))) (& roots) "bindings preserved")
+    (expect (& (read-text (& head))) (& before) "head preserved")
+    (expect (& (read-text (& extra))) "keep" "foreign file preserved")
+    (test.assert-true (gen.remove-file-at! (& path) "extra") "remove extra")
+    (pgt.move! (& profile) (& extra))
+    (refused (& dir) (& a) (& id))
+    (pgt.move! (& extra) (& profile))
+    (expect (& (loaded (& dir) (& a))) (& id) "restored names")
+    (expect
+      (& (result-text (& (save (& dir) (& a) (& id) (gen.no-faults)))))
+      "unchanged"
+      "valid reuse")
+    (remove-tree (& dir))))
+
+(test
+  toolchain-store-refuses-a-linked-store-root
+  (let
+    [dir (temp-store)]
+    [outside (temp-store)]
+    [held (fs.path-join (& outside) "held")]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [id (plant! (& dir) (& a))]
+    [stage (fs.path-join (& (store.generations-dir (& dir))) ".stage-1-2")]
+    [sentinel (fs.path-join (& stage) "profile")]
+    (test.assert-true (store.ensure-dir (& stage)) "plant stage")
+    (write-text (& sentinel) "keep")
+    (pgt.move! (& dir) (& held))
+    (pgt.make-dir-link! (& dir) (& held))
+    (store.remove-stages! (& dir))
+    (expect (& (read-text (& sentinel))) "keep" "outside stage")
+    (match (store.load-selected (& dir) (& a.id) (& id))
+      [(Stale _) unit]
+      [_ (test.assert-true false "pinned load through linked store")])
+    (expect-prefix
+      (& (result-text (& (save (& dir) (& a) (& id) (gen.no-faults)))))
+      "failed: "
+      "linked store")
+    (test.assert-false (remove-gen! (& dir) (& id)) "linked store removal")
+    (pgt.restore-link! (& dir) (& held))
+    (test.assert-true
+      (gen.absent? (& (store.lock-path (& dir))))
+      "no outside lock")
+    (expect (& (loaded (& dir) (& a))) (& id) "restored store")
+    (expect
+      (& (result-text (& (save (& dir) (& a) (& id) (gen.no-faults)))))
+      "unchanged"
+      "valid reuse")
+    (test.assert-true (gen.absent? (& stage)) "recovered stage")
+    (remove-tree (& dir))
+    (remove-tree (& outside))))
+
+(test
+  toolchain-store-rejects-links-without-touching-their-targets
+  (let
+    [dir (temp-store)]
+    [outside (temp-store)]
+    [held (fs.path-join (& outside) "held")]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [id (plant! (& dir) (& a))]
+    [parent (store.generations-dir (& dir))]
+    [path (store.generation-dir (& dir) (& id))]
+    [profile (fs.path-join (& path) "profile")]
+    [stage (fs.path-join (& parent) ".stage-3-1")]
+    [sentinel (fs.path-join (& stage) "profile")]
+    (test.assert-true (store.ensure-dir (& stage)) "plant stage")
+    (write-text (& sentinel) "keep")
+    (pgt.move! (& parent) (& held))
+    (pgt.make-dir-link! (& parent) (& held))
+    (refused (& dir) (& a) (& id))
+    (store.collect! (& dir) "")
+    (test.assert-false (remove-gen! (& dir) (& id)) "refuse linked parent")
+    (pgt.restore-link! (& parent) (& held))
+    (expect (& (read-text (& sentinel))) "keep" "outside stage")
+    (expect (& (loaded (& dir) (& a))) (& id) "restored parent")
+    (pgt.move! (& path) (& held))
+    (pgt.make-dir-link! (& path) (& held))
+    (refused (& dir) (& a) (& id))
+    (pgt.restore-link! (& path) (& held))
+    (expect (& (loaded (& dir) (& a))) (& id) "restored generation")
+    (pgt.move! (& profile) (& held))
+    (pgt.make-dir-link! (& profile) (cfg windows (& outside) (& held)))
+    (refused (& dir) (& a) (& id))
+    (pgt.restore-link! (& profile) (& held))
+    (expect (& (loaded (& dir) (& a))) (& id) "restored profile")
+    (remove-tree (& dir))
+    (remove-tree (& outside))))
+
+(test
+  toolchain-store-failed-repair-preserves-selected-generation
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [b (fixture 2 (cfg windows "C:/other" "/other"))]
+    [id (plant! (& dir) (& a))]
+    [path (store.generation-dir (& dir) (& id))]
+    [profile (fs.path-join (& path) "profile")]
+    [bindings (fs.path-join (& path) "bindings")]
+    [roots (read-text (& bindings))]
+    (expect
+      (&
+        (result-text
+          (& (store.select! (& dir) (& a.id) (& id) (gen.no-faults)))))
+      "saved"
+      "pin")
+    (write-text (& profile) "damaged")
+    (for [step (iterator.range 0 12)]
+      (expect-prefix
+        (&
+          (result-text (& (save (& dir) (& a) (& id) (gen.Faults step false)))))
+        "failed: injected failure"
+        "stage fault")
+      (expect (& (read-text (& profile))) "damaged" "profile stays")
+      (expect (& (read-text (& bindings))) (& roots) "bindings stay")
+      (expect (& (observed (& dir) (& a))) (& id) "head stays"))
+    (expect
+      (& (result-text (& (save (& dir) (& b) (& id) (gen.no-faults)))))
+      "saved"
+      "move head")
+    (let
+      [new (loaded (& dir) (& b))]
+      [orphan
+        (store.generation-dir
+          (& dir)
+          (& (gen.bytes-digest (byte_buf.str-as-bytes "unrelated"))))]
+      (test.assert-true (store.ensure-dir (& orphan)) "plant orphan")
+      (expect-prefix
+        (& (result-text (& (save (& dir) (& a) (& new) (gen.Faults 12 false)))))
+        "failed: injected failure at stage create"
+        "head fault")
+      (test.assert-false
+        (gen.absent? (& orphan))
+        "failed save only cleans its own files")
+      (expect (& (loaded (& dir) (& b))) (& new) "current generation")
+      (match (store.load-selected (& dir) (& a.id) (& id))
+        [(Loaded stored) (expect (& stored.generation) (& id) "pinned repair")]
+        [(Stale why) (test.assert-true false why)]))
+    (remove-tree (& dir))))
+
+(cfg
+  (not windows)
+  (test
+    toolchain-store-preserves-backslash-entries-and-handles-backslash-root
+    (let
+      [base (temp-store)]
+      [outside (temp-store)]
+      [dir (gen.join-child (& base) "store\\root")]
+      [parent (store.generations-dir (& dir))]
+      [a (fixture 2 "/sdk")]
+      (test.assert-true (store.ensure-dir (& dir)) "mkdir backslash store")
+      (let
+        [id (plant! (& dir) (& a))]
+        [dead-id (gen.bytes-digest (byte_buf.str-as-bytes "dead-profile-gen"))]
+        [dead-dir (gen.join-child (& parent) (& dead-id))]
+        [bs-head-stage (gen.join-child (& dir) "foo\\bar.head.stage-1-1")]
+        [ok-head-stage (gen.join-child (& dir) "dead.head.stage-1-1")]
+        [bs-head (gen.join-child (& dir) "foo\\bar.head")]
+        [foo-dir (gen.join-child (& dir) "foo")]
+        [foo-head (gen.join-child (& foo-dir) "bar.head")]
+        [bs-stage (gen.join-child (& parent) ".stage-1\\victim")]
+        [real-stage (gen.join-child (& parent) ".stage-1")]
+        [real-victim (gen.join-child (& real-stage) "victim")]
+        [real-sub (gen.join-child (& real-stage) "sub")]
+        [real-sub-keep (gen.join-child (& real-sub) "keep")]
+        [bs-symlink (gen.join-child (& parent) ".stage-1\\sub")]
+        [out-bindings (gen.join-child (& outside) "bindings")]
+        [out-profile (gen.join-child (& outside) "profile")]
+        [dirty-stage (gen.join-child (& parent) ".stage-2-1")]
+        [dirty-keep (gen.join-child (& dirty-stage) "keep\\file")]
+        [valid-stage (gen.join-child (& parent) ".stage-3-1")]
+        (expect
+          (&
+            (result-text
+              (& (store.select! (& dir) (& a.id) (& id) (gen.no-faults)))))
+          "saved"
+          "select in backslash root")
+        (write-text (& bs-head-stage) "keep-bs-head-stage")
+        (write-text (& ok-head-stage) "remove-head-stage")
+        (write-text (& bs-head) "keep-bs-head")
+        (test.assert-true (store.ensure-dir (& foo-dir)) "mkdir foo")
+        (write-text (& foo-head) "split-head-sentinel")
+        (write-text (& bs-stage) "keep-bs-stage")
+        (test.assert-true (store.ensure-dir (& real-sub)) "mkdir .stage-1/sub")
+        (write-text (& real-victim) "keep-real-victim")
+        (write-text (& real-sub-keep) "keep-real-sub")
+        (write-text (& out-bindings) "keep-out-bindings")
+        (write-text (& out-profile) "keep-out-profile")
+        (pgt.make-dir-link! (& bs-symlink) (& outside))
+        (test.assert-true
+          (store.ensure-dir (& dirty-stage))
+          "mkdir dirty stage")
+        (write-text (& (gen.join-child (& dirty-stage) "bindings")) "b")
+        (write-text (& (gen.join-child (& dirty-stage) "profile")) "p")
+        (write-text (& dirty-keep) "keep-inner-bs")
+        (test.assert-true
+          (store.ensure-dir (& valid-stage))
+          "mkdir valid stage")
+        (write-text (& (gen.join-child (& valid-stage) "bindings")) "b")
+        (write-text (& (gen.join-child (& valid-stage) "profile")) "p")
+        (test.assert-true (store.ensure-dir (& dead-dir)) "mkdir dead gen")
+        (write-text (& (gen.join-child (& dead-dir) "bindings")) "b")
+        (write-text (& (gen.join-child (& dead-dir) "profile")) "p")
+        ;; Observe ignores backslash-named head while observing valid head.
+        (let
+          [obs (store.observe (& dir))]
+          (expect
+            (& (store.observed-head (& obs) (& dir) (& a.id) (& a.mode)))
+            (& id)
+            "observed valid head"))
+        ;; Cleanup removes valid dead stages and dead generation, preserving all else.
+        (store.remove-stages! (& dir))
+        (store.collect! (& dir) "")
+        (test.assert-true
+          (gen.absent? (& ok-head-stage))
+          "valid head stage removed")
+        (test.assert-true (gen.absent? (& valid-stage)) "valid stage removed")
+        (test.assert-true
+          (gen.absent? (& dead-dir))
+          "dead generation collected")
+        (expect
+          (& (read-text (& bs-head-stage)))
+          "keep-bs-head-stage"
+          "bs head stage")
+        (expect (& (read-text (& bs-head))) "keep-bs-head" "bs head")
+        (expect
+          (& (read-text (& foo-head)))
+          "split-head-sentinel"
+          "foo/bar.head untouched")
+        (expect (& (read-text (& bs-stage))) "keep-bs-stage" "bs stage file")
+        (expect
+          (& (read-text (& real-victim)))
+          "keep-real-victim"
+          ".stage-1/victim")
+        (expect
+          (& (read-text (& real-sub-keep)))
+          "keep-real-sub"
+          ".stage-1/sub/keep")
+        (test.assert-false (gen.absent? (& bs-symlink)) "bs symlink preserved")
+        (expect
+          (& (read-text (& out-bindings)))
+          "keep-out-bindings"
+          "target bindings")
+        (expect
+          (& (read-text (& out-profile)))
+          "keep-out-profile"
+          "target profile")
+        (expect
+          (& (read-text (& dirty-keep)))
+          "keep-inner-bs"
+          "inner keep\\file preserved")
+        (expect (& (loaded (& dir) (& a))) (& id) "live profile intact")
+        (expect
+          (&
+            (result-text
+              (& (store.clear-selection! (& dir) true (gen.no-faults)))))
+          "saved"
+          "clear selection in backslash root"))
+      (remove-tree (& outside))
+      (remove-tree (& base)))))

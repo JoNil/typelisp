@@ -27,6 +27,7 @@
 (import build_artifact_generation as gen)
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -40,6 +41,8 @@
   4096)
 (define record-suffix : String
   ".generation")
+(define generations-child : String
+  ".generations")
 
 (defstruct Record
   (inputs String)
@@ -54,14 +57,14 @@
 (define (record-path [artifact-path : (& str)]) : String
   (cat.str-cat (string.copy artifact-path) (string.copy (& record-suffix))))
 
-;: `<output-dir>/.generations`, with the `/` separator of package paths.
+;: `<output-dir>/.generations`, with the host separator.
 (define (generations-dir [output-dir : (& str)]) : String
-  (cat.str-cat (string.copy output-dir) "/.generations"))
+  (gen.join-child output-dir (& generations-child)))
 
 (define (generation-dir
   [output-dir : (& str)]
   [bindings : (& (__tl_dyn-array gen.Binding))]) : String
-  (fs.path-join
+  (gen.join-child
     (& (generations-dir output-dir))
     (& (gen.generation-name bindings))))
 
@@ -264,27 +267,23 @@
                 (svec.get (& external) 1 "")
                 runtime))])))))
 
-;: The record at `path`: absent, malformed (never trusted) or admitted.
-(define (read-record [path : (& str)]) : Admission
-  (match (gen.read-small path max-record-bytes)
+(define (admit-read [read : gen.FileRead]) : Admission
+  (match read
     [(FileMissing) (Absent)]
     [(FileBad why) (Malformed why)]
     [(FileFailed why) (Malformed why)]
     [(FileBytes bytes)
       (decode (byte_buf.to-string (byte_buf.from-array bytes)))]))
 
-;; Freshness.
-;: Whether `path` is a regular file holding exactly the bytes of `text`.
-(define (text-file? [path : (& str)] [text : (& str)]) : bool
-  (match (io.try-read-file path)
-    [(OkIoBytes bytes) (string.eq (& (byte_buf.to-string bytes)) text)]
-    [(ErrIoBytes _) false]))
+;: The record `name` inside `dir`: absent, malformed or admitted.
+(define (read-record-in [dir : (& rooted.Directory)] [name : (& str)]) : Admission
+  (admit-read (gen.read-small-in dir name max-record-bytes)))
 
-;: Whether `record` matches `inputs` (the input transcript digest) and the
-;: assembly text `asm`, and every file of its generation and each
-;: conventional copy in `views` (aligned with its roles) holds its binding,
-;: byte for byte. The assembly copy is compared with `asm` directly; `asm`
-;: itself is hashed once.
+;: The record at `path`: absent, malformed (never trusted) or admitted.
+(define (read-record [path : (& str)]) : Admission
+  (admit-read (gen.read-small path max-record-bytes)))
+
+;; Freshness.
 (define (runtime-fresh?
   [output-dir : (& str)]
   [record : (& Record)]
@@ -295,14 +294,11 @@
     (string.eq (& record.inputs) inputs)
     (= (array-length record.runtime) (array-length (deref views)))
     (= (array-ref record.runtime 0).size (string.string-length asm))
-    (all? [i (iterator.range 1 (array-length (deref views)))]
+    (all? [i (iterator.range 0 (array-length (deref views)))]
       (gen.file-holds?
         (& (array-ref (deref views) i))
         (& (array-ref record.runtime i))))
-    (gen.generation-holds?
-      (& (generation-dir output-dir (& record.runtime)))
-      (& record.runtime))
-    (text-file? (& (array-ref (deref views) 0)) asm)
+    (gen.generation-holds? output-dir (& generations-child) (& record.runtime))
     (string.eq
       (& (array-ref record.runtime 0).digest)
       (& (gen.bytes-digest (byte_buf.str-as-bytes asm))))))
@@ -336,9 +332,13 @@
 (define (begin-scratch! [txn : (&mut gen.Txn)] [output-dir : (& str)]) : gen.Staged
   (gen.remove-stages!
     output-dir
-    (& record-suffix)
-    (& (generations-dir output-dir)))
-  (gen.create-stage! txn (& (generations-dir output-dir))))
+    (& generations-child)
+    file-stage?
+    gen.remove-generation-in!)
+  (gen.create-stage! txn output-dir (& generations-child)))
+
+(define (file-stage? [name : (& str)]) : bool
+  (gen.record-stage? name (& record-suffix)))
 
 (defenum Side
   (SideOk (__tl_dyn-array gen.Binding))
@@ -348,33 +348,57 @@
   [txn : (&mut gen.Txn)]
   [publication : (& Publication)]) : Side
   (let
-    [parent : String (generations-dir (& publication.output-dir))]
     [count : i64 (array-length publication.runtime)]
     [bindings : (__tl_dyn-array gen.Binding)
       (__tl_make-array gen.Binding count)]
-    (match (gen.create-stage! txn (& parent))
-      [(StageFailed why) (SideFailed why)]
-      [(StageDir stage)
-        (for [i (iterator.range 0 count)]
-          (let
-            [component (& (array-ref publication.runtime i))]
-            (match (gen.copy-new!
-              txn
-              (& component.role)
-              (& component.scratch)
-              (&
-                (fs.path-join (& stage) (& (fs.basename (& component.scratch))))))
-              [(CopyFailed why)
-                (unless
-                  txn.abandoned
-                  (let
-                    [_ (gen.remove-generation! (& stage))]
-                    unit))
-                (return (SideFailed why))]
-              [(CopiedOk binding) (set! (array-ref bindings i) binding)])))
-        (match (gen.publish! txn (& parent) (& stage) (& bindings))
-          [(PublishFailed why) (SideFailed why)]
-          [_ (SideOk bindings)])])))
+    (with
+      ([stage
+          (match (gen.claim-stage!
+            txn
+            (& publication.output-dir)
+            (& generations-child))
+            [(ClaimFailed why) (return (SideFailed why))]
+            [(Claimed owned) owned])
+          gen.drop-stage])
+      (for [i (iterator.range 0 count)]
+        (let
+          [component (& (array-ref publication.runtime i))]
+          (match (gen.copy-new!
+            txn
+            (& component.role)
+            (& component.scratch)
+            (&
+              (gen.join-child
+                (& stage.path)
+                (& (gen.host-basename (& component.scratch))))))
+            [(CopyFailed why)
+              (unless
+                txn.abandoned
+                (let
+                  [_
+                    (gen.discard-stage! (&mut stage) gen.remove-generation-in!)]
+                  unit))
+              (return (SideFailed why))]
+            [(CopiedOk binding) (set! (array-ref bindings i) binding)])))
+      (let
+        [name (gen.generation-name (& bindings))]
+        [reuse?
+          (gen.generation-holds?
+            (& publication.output-dir)
+            (& generations-child)
+            (& bindings))]
+        [why
+          (if reuse?
+            (gen.point! txn "generation rename")
+            (gen.install! txn (&mut stage) (& name) gen.remove-generation-in!))]
+        (when
+          (and (not txn.abandoned) (or reuse? (not (string.eq (& why) ""))))
+          (unless
+            (gen.discard-stage! (&mut stage) gen.remove-generation-in!)
+            (return (SideFailed "cannot remove the stage"))))
+        (if (string.eq (& why) "")
+          (SideOk bindings)
+          (SideFailed why))))))
 
 ;: Make way for the copy `view`. A running Windows image cannot be replaced
 ;: but can be renamed, so there the old copy first moves into the stage
@@ -384,10 +408,41 @@
   (define (set-aside! [view : (& str)] [aside : (& str)] [index : i64]) : String
     (match (fs.try-rename
       view
-      (& (fs.path-join aside (& (string.int->string index)))))
+      (& (gen.join-child aside (& (string.int->string index)))))
       [(OkIoUnit) ""]
       [(ErrIoUnit (IoNotFound _)) ""]
       [(ErrIoUnit error) (io.error-message error)])))
+
+(define (update-views!
+  [publication : (& Publication)]
+  [_aside : (& str)]
+  [initial : String]) : String
+  (let
+    [why : String initial]
+    (for [i (iterator.range 0 (array-length publication.runtime))]
+      (let
+        [component (& (array-ref publication.runtime i))]
+        (cfg
+          windows
+          (when
+            (string.eq (& why) "")
+            (set! why (set-aside! (& component.view) _aside i)))
+          unit)
+        (when
+          (string.eq (& why) "")
+          (match (fs.try-atomic-replace
+            (& component.scratch)
+            (& component.view))
+            [(ErrIoUnit error)
+              (set!
+                why
+                (cat.str-cat
+                  "cannot update "
+                  (string.copy (& component.view))
+                  ": "
+                  (io.error-message error)))]
+            [(OkIoUnit) unit]))))
+    why))
 
 ;: Publish `publication`'s generation, replace its record, then update its
 ;: conventional copies. Runs under the package profile lock.
@@ -408,55 +463,33 @@
       why
       (gen.replace-file!
         txn
-        (& publication.record)
+        (& (gen.host-dirname (& publication.record)))
+        (& (gen.host-basename (& publication.record)))
         (& (byte_buf.from-string (encode (& record))))))
     (unless (string.eq (& why) "") (return (CommitFailed why)))
     ;; Committed: from here a failure only leaves a stale conventional copy.
     (set! why (gen.point! txn "views"))
-    (let
-      [aside : String
-        (cfg
-          windows
-          (match (gen.create-stage!
-            txn
-            (& (generations-dir (& publication.output-dir))))
-            [(StageDir dir) dir]
-            [(StageFailed failure)
-              (set! why failure)
-              ""])
-          "")]
-      (for [i (iterator.range 0 (array-length publication.runtime))]
-        (let
-          [component (& (array-ref publication.runtime i))]
-          (cfg
-            windows
-            (when
-              (string.eq (& why) "")
-              (set! why (set-aside! (& component.view) (& aside) i)))
-            unit)
-          (when
-            (string.eq (& why) "")
-            (match (fs.try-atomic-replace
-              (& component.scratch)
-              (& component.view))
-              [(ErrIoUnit error)
-                (set!
-                  why
-                  (cat.str-cat
-                    "cannot update "
-                    (string.copy (& component.view))
-                    ": "
-                    (io.error-message error)))]
-              [(OkIoUnit) unit]))))
-      (unless
-        (string.eq (& aside) "")
-        (let
-          [_ (gen.remove-generation! (& aside))]
-          unit)))
+    (cfg
+      windows
+      (match (gen.claim-stage!
+        txn
+        (& publication.output-dir)
+        (& generations-child))
+        [(ClaimFailed failure) (when (string.eq (& why) "") (set! why failure))]
+        [(Claimed owned)
+          (with
+            ([aside owned gen.drop-stage])
+            (set! why (update-views! publication (& aside.path) why))
+            (let
+              [_ (gen.discard-stage! (&mut aside) gen.remove-generation-in!)]
+              unit))])
+      (set! why (update-views! publication "" why)))
     (when
       (and (string.eq (& why) "") (not (string.eq (& publication.retired) "")))
       (unless
-        (gen.remove-file! (& publication.retired))
+        (gen.remove-file-at!
+          (& (gen.host-dirname (& publication.retired)))
+          (& (gen.host-basename (& publication.retired))))
         (set!
           why
           (cat.str-cat "cannot remove " (string.copy (& publication.retired))))))
@@ -474,17 +507,31 @@
 (define (collect! [output-dir : (& str)]) : unit
   (let
     [live : svec.Vec (svec.new)]
-    [names : (__tl_dyn-array String)
-      (match (fs.try-read-dir output-dir)
-        [(OkIoStringVector entries) (gen.entry-names (& entries))]
-        [(ErrIoStringVector _) (return unit)])]
-    (for [name (& names)]
-      (when
-        (gen.has-suffix? name (& record-suffix))
-        (match (read-record (& (fs.path-join output-dir name)))
-          [(Admitted record)
-            (svec.push-ref!
-              (&mut live)
-              (gen.generation-name (& record.runtime)))]
-          [_ (return unit)])))
-    (gen.collect! (& (generations-dir output-dir)) (& live))))
+    (with
+      ([root (rooted.inspect-root output-dir) rooted.drop-directory])
+      (unless
+        (rooted.ok? (gen.checked-outcome (rooted.directory-status (& root))))
+        (return unit))
+      (let
+        [names : (__tl_dyn-array String)
+          (match (gen.list-names (& root))
+            [(Listed entries) entries]
+            [(Unlisted) (return unit)])]
+        (for [name (& names)]
+          (when
+            (and
+              (gen.safe-component? name)
+              (gen.has-suffix? name (& record-suffix)))
+            (match (read-record-in (& root) name)
+              [(Admitted record)
+                (svec.push-ref!
+                  (&mut live)
+                  (gen.generation-name (& record.runtime)))]
+              [_ (return unit)]))))
+      (unless (rooted.ok? (rooted.close-directory! (&mut root))) (return unit)))
+    (gen.collect!
+      output-dir
+      (& generations-child)
+      (& live)
+      gen.remove-generation-in!
+      "")))

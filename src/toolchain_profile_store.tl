@@ -60,7 +60,7 @@
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.env)
 (import stdlib.fs)
-(import stdlib.io)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
@@ -75,6 +75,10 @@
   "TLTCBIND")
 (define head-magic : String
   "typelisp toolchain head v2\n")
+(define generations-child : String
+  "generations")
+(define lock-name : String
+  "store.lock")
 
 ;: Largest record a reader accepts.
 (define max-record-bytes : i64
@@ -392,7 +396,6 @@
                 [(AdmitRejected field _) (Rejected field)]
                 [(Admitted checked _ _) (Admitted checked mode)])]))])))
 
-;: Decode `data` as a record under any key. The frame must re-encode
 ;; Record decoding.
 (defenum Record
   (RecordOk Cursor)
@@ -419,13 +422,22 @@
         (RecordBad "record version differs; reimport the toolchain")))))
 
 (define (generations-dir [dir : (& str)]) : String
-  (fs.path-join dir "generations"))
+  (gen.join-child dir (& generations-child)))
 
 (define (generation-dir [dir : (& str)] [generation : (& str)]) : String
-  (fs.path-join (& (generations-dir dir)) generation))
+  (gen.join-child (& (generations-dir dir)) generation))
 
 (define missing-generation : String
   "the stored generation is gone; rerun toolchain select or reimport")
+
+(define (read-pair [dir : (& str)] [generation : (& str)]) : gen.GenerationRead
+  (let
+    [names : (Array String 2) (array "bindings" "profile")]
+    (gen.read-generation
+      dir
+      (& generations-child)
+      generation
+      (gen.Records (& names) max-record-bytes))))
 
 ;: The generation `generation` in `dir` under `key` (any key when ""): both
 ;: records checked against each other and the name, and the frame admitted.
@@ -433,115 +445,115 @@
   (unless
     (gen.hex-digest? generation)
     (return (Stale "generation name is malformed")))
-  (let
-    [path : String (generation-dir dir generation)]
-    (match (gen.read-small
-      (& (fs.path-join (& path) "bindings"))
-      max-record-bytes)
-      [(FileMissing) (Stale (string.copy (& missing-generation)))]
-      [(or (FileBad why) (FileFailed why)) (Stale why)]
-      [(FileBytes data)
-        (match (open-record data (& bindings-magic))
-          [(RecordBad why) (Stale (cat.str-cat "bindings " why))]
-          [(RecordOk opened)
+  (decode-pair (read-pair dir generation) generation key))
+
+(define (decode-pair
+  [pair : gen.GenerationRead]
+  [generation : (& str)]
+  [key : (& str)]) : LoadResult
+  (match pair
+    [(NoGeneration) (Stale (string.copy (& missing-generation)))]
+    [(Incomplete name)
+      (Stale
+        (if (string.eq (& name) "profile")
+          "the generation has no profile record"
+          (string.copy (& missing-generation))))]
+    [(Refused why) (Stale why)]
+    [(Verified files)
+      (match (open-record
+        (replace! (array-ref files 0) (__tl_make-array u8 0))
+        (& bindings-magic))
+        [(RecordBad why) (Stale (cat.str-cat "bindings " why))]
+        [(RecordOk opened)
+          (let
+            [c : Cursor opened]
+            (unless
+              (string.eq (& (trailer-hex (& c.data))) generation)
+              (return (Stale "bindings belong to another generation")))
+            (when
+              (!= (get-u32 (&mut c)) (cast rv.bindings-version : i64))
+              (return
+                (Stale "bindings version differs; reimport the toolchain")))
             (let
-              [c : Cursor opened]
-              (unless
-                (string.eq (& (trailer-hex (& c.data))) generation)
-                (return (Stale "bindings belong to another generation")))
+              [stored-key : String (get-text (&mut c))]
+              [digest : (__tl_dyn-array u8) (get-bytes (&mut c))]
+              [count : i64 (get-u32 (&mut c))]
               (when
-                (!= (get-u32 (&mut c)) (cast rv.bindings-version : i64))
-                (return
-                  (Stale "bindings version differs; reimport the toolchain")))
+                (or
+                  (< c.at 0)
+                  (!= (array-length digest) 32)
+                  (> count rv.max-rows))
+                (return (Stale "bindings record is malformed")))
               (let
-                [stored-key : String (get-text (&mut c))]
-                [digest : (__tl_dyn-array u8) (get-bytes (&mut c))]
-                [count : i64 (get-u32 (&mut c))]
+                [roots : (__tl_dyn-array n.NativeRootBinding)
+                  (__tl_make-array n.NativeRootBinding count)]
+                (for [i (iterator.range 0 count)]
+                  (let
+                    [id : String (get-text (&mut c))]
+                    [host-path : String (get-text (&mut c))]
+                    (set!
+                      (array-ref roots i)
+                      (n.NativeRootBinding id host-path))))
                 (when
-                  (or
-                    (< c.at 0)
-                    (!= (array-length digest) 32)
-                    (> count rv.max-rows))
+                  (!= c.at c.end)
                   (return (Stale "bindings record is malformed")))
-                (let
-                  [roots : (__tl_dyn-array n.NativeRootBinding)
-                    (__tl_make-array n.NativeRootBinding count)]
-                  (for [i (iterator.range 0 count)]
-                    (let
-                      [id : String (get-text (&mut c))]
-                      [host-path : String (get-text (&mut c))]
-                      (set!
-                        (array-ref roots i)
-                        (n.NativeRootBinding id host-path))))
-                  (when
-                    (!= c.at c.end)
-                    (return (Stale "bindings record is malformed")))
-                  (when
-                    (and
-                      (not (string.eq key ""))
-                      (not (string.eq (& stored-key) key)))
-                    (return (Stale "record key differs")))
-                  (load-profile
-                    (& path)
-                    stored-key
-                    (& digest)
-                    (rv.ToolchainRootBindings rv.bindings-version roots)
-                    generation))))])])))
+                (when
+                  (and
+                    (not (string.eq key ""))
+                    (not (string.eq (& stored-key) key)))
+                  (return (Stale "record key differs")))
+                (load-profile
+                  (replace! (array-ref files 1) (__tl_make-array u8 0))
+                  stored-key
+                  (& digest)
+                  (rv.ToolchainRootBindings rv.bindings-version roots)
+                  generation))))])]))
 
 (define (load-profile
-  [path : (& str)]
+  [data : (__tl_dyn-array u8)]
   [key : String]
   [digest : (& (__tl_dyn-array u8))]
   [bindings : rv.ToolchainRootBindings]
   [generation : (& str)]) : LoadResult
-  (match (gen.read-small (& (fs.path-join path "profile")) max-record-bytes)
-    [(FileMissing)
-      ;; Removal takes the bindings first: with them gone too, this is the
-      ;; generation removed after its bindings were read.
-      (Stale
-        (match (gen.read-small
-          (& (fs.path-join path "bindings"))
-          max-record-bytes)
-          [(FileMissing) (string.copy (& missing-generation))]
-          [_ (string.copy "the generation has no profile record")]))]
-    [(or (FileBad why) (FileFailed why)) (Stale why)]
-    [(FileBytes data)
-      (match (open-record data (& profile-magic))
-        [(RecordBad why) (Stale (cat.str-cat "profile " why))]
-        [(RecordOk opened)
-          (let
-            [c : Cursor opened]
-            [frame : (__tl_dyn-array u8) (get-bytes (&mut c))]
-            (when
-              (!= c.at c.end)
-              (return (Stale "profile record is malformed")))
-            (unless
-              (all? [i (iterator.range 0 32)]
-                (= (array-ref c.data (+ c.end i)) (array-ref digest i)))
-              (return (Stale "profile belongs to another generation")))
-            (match (admit-frame (& key) (& frame) (& bindings))
-              [(Rejected why) (Stale why)]
-              [(Admitted profile mode)
-                (Loaded
-                  (StoredProfile
-                    key
-                    mode
-                    profile
-                    frame
-                    bindings
-                    (string.copy generation)))]))])]))
+  (match (open-record data (& profile-magic))
+    [(RecordBad why) (Stale (cat.str-cat "profile " why))]
+    [(RecordOk opened)
+      (let
+        [c : Cursor opened]
+        [frame : (__tl_dyn-array u8) (get-bytes (&mut c))]
+        (when (!= c.at c.end) (return (Stale "profile record is malformed")))
+        (unless
+          (all? [i (iterator.range 0 32)]
+            (= (array-ref c.data (+ c.end i)) (array-ref digest i)))
+          (return (Stale "profile belongs to another generation")))
+        (match (admit-frame (& key) (& frame) (& bindings))
+          [(Rejected why) (Stale why)]
+          [(Admitted profile mode)
+            (Loaded
+              (StoredProfile
+                key
+                mode
+                profile
+                frame
+                bindings
+                (string.copy generation)))]))]))
 
 ;; Heads.
-;: The head file of the entry `name` with `suffix` in `dir`: a hex SHA-256
-;: of the name keeps any host spelling out of the file name.
-(define (head-path [dir : (& str)] [name : (& str)] [suffix : (& str)]) : String
+;: The head file name of the entry `name` with `suffix`: a hex SHA-256 of the
+;: name keeps any host spelling out of the file name.
+(define (head-name [name : (& str)] [suffix : (& str)]) : String
   (match (sha.digest (byte_buf.str-as-bytes name))
     [(Sha256FinalizeOk digest)
-      (fs.path-join
-        dir
-        (&
-          (cat.str-cat (sha.to-hex (& digest)) "." (string.copy suffix) ".head")))]
+      (cat.str-cat (sha.to-hex (& digest)) "." (string.copy suffix) ".head")]
     [_ ""]))
+
+;: The head file path of the entry `name` with `suffix` in `dir`.
+(define (head-path [dir : (& str)] [name : (& str)] [suffix : (& str)]) : String
+  (let
+    [leaf : String (head-name name suffix)]
+    (if (string.eq (& leaf) "")
+      ""
+      (gen.join-child dir (& leaf)))))
 
 (defenum HeadRead
   (NoHead)
@@ -571,12 +583,21 @@
       (string.substring (& text) head (- length head))
       "")))
 
-;: The head file at `path`: its generation, or why it names none.
-(define (read-head [path : (& str)]) : HeadRead
-  (match (gen.read-small path 4096)
+(define (head-from-read [read : gen.FileRead]) : HeadRead
+  (match read
     [(FileMissing) (NoHead)]
     [(or (FileBad why) (FileFailed why)) (HeadBad why)]
     [(FileBytes data) (head-of (& data))]))
+
+;: The head file at `path`: its generation, or why it names none.
+(define (read-head [path : (& str)]) : HeadRead
+  (head-from-read (gen.read-small path 4096)))
+
+(define (head-obs [read : gen.FileRead]) : String
+  (match (head-from-read read)
+    [(NoHead) (string.copy "")]
+    [(Head generation) generation]
+    [(HeadBad _) (string.copy "?")]))
 
 ;: The generation the head file bytes `data` name, or why they name none.
 (define (head-of [data : (& (__tl_dyn-array u8))]) : HeadRead
@@ -594,13 +615,7 @@
 ;: What a writer compares its caller's observation with: the generation the
 ;: entry's head names, "" for no head, or "?" for an unreadable one.
 (define (observe-head [dir : (& str)] [name : (& str)] [suffix : (& str)]) : String
-  (head-observation (& (head-path dir name suffix))))
-
-(define (head-observation [path : (& str)]) : String
-  (match (read-head path)
-    [(NoHead) (string.copy "")]
-    [(Head generation) generation]
-    [(HeadBad _) (string.copy "?")]))
+  (head-obs (gen.read-small (& (head-path dir name suffix)) 4096)))
 
 ;: The heads of every entry in `dir`, by file name, observed at once before
 ;: a long import, so its commits refuse entries changed meanwhile.
@@ -614,28 +629,35 @@
     [heads : svec.Vec (svec.new)]
     (unless
       (string.eq dir "")
-      (match (fs.try-read-dir dir)
-        [(OkIoStringVector entries)
-          (for [i (iterator.range 0 (fs.string-vector-len (& entries)))]
-            (let
-              [name : String (fs.string-vector-get (& entries) i "")]
-              (when
-                (gen.has-suffix? (& name) ".head")
-                (svec.push-ref!
-                  (&mut heads)
-                  (head-observation (& (fs.path-join dir (& name)))))
-                (svec.push-ref! (&mut names) name))))]
-        [_ unit]))
+      (with
+        ([root (rooted.inspect-root dir) rooted.drop-directory])
+        (when
+          (rooted.ok? (gen.checked-outcome (rooted.directory-status (& root))))
+          (match (gen.list-names (& root))
+            [(Listed files)
+              (for [name (& files)]
+                (when
+                  (and
+                    (gen.safe-component? name)
+                    (gen.has-suffix? name ".head"))
+                  (svec.push-ref!
+                    (&mut heads)
+                    (head-obs (gen.read-small-in (& root) name 4096)))
+                  (svec.push-ref! (&mut names) (string.copy name))))]
+            [_ unit])
+          (unless
+            (rooted.ok? (rooted.close-directory! (&mut root)))
+            (return (Observed (svec.new) (svec.new)))))))
     (Observed names heads)))
 
 ;: The observed head of the entry `name` with `suffix` in `dir`.
 (define (observed-head
   [observed : (& Observed)]
-  [dir : (& str)]
+  [_dir : (& str)]
   [name : (& str)]
   [suffix : (& str)]) : String
   (let
-    [file : String (fs.basename (& (head-path dir name suffix)))]
+    [file : String (head-name name suffix)]
     (for [i (iterator.range 0 (svec.len (& observed.names)))]
       (when
         (string.eq (& (svec.get (& observed.names) i "")) (& file))
@@ -710,30 +732,33 @@
   (Conflict String)
   (SaveFailed String))
 
-;: Remove the generation or stage directory `path`: its bindings, then its
-;: profile, then the directory, which fails when anything else is inside. A
-;: reader that finds a profile missing knows from the missing bindings that
-;: the generation was removed, so no profile goes while its bindings stay.
-;: Anything else under its name is unlinked itself, never followed.
-(define (remove-generation! [path : (& str)]) : bool
-  (match (gen.unlink-unless-dir! path)
-    [(Unlinked gone) gone]
-    [(RealDir)
-      (and
-        (gen.remove-file! (& (fs.path-join path "bindings")))
-        (gen.remove-file! (& (fs.path-join path "profile")))
-        (match (fs.try-remove-dir-if-exists path)
-          [(OkIoUnit) true]
-          [(ErrIoUnit _) false]))]))
-
-;: Whether the generation directory `path` holds exactly these records.
-(define (generation-holds?
-  [path : (& str)]
-  [profile : (& byte_buf.ByteBuf)]
-  [bindings : (& byte_buf.ByteBuf)]) : bool
-  (and
-    (gen.holds? (& (fs.path-join path "profile")) profile)
-    (gen.holds? (& (fs.path-join path "bindings")) bindings)))
+;: Remove the generation or stage directory `name` beneath `parent`: its
+;: bindings, then its profile, then the empty directory, which fails when
+;: anything else is inside. A reader that finds a profile missing knows from
+;: the missing bindings that the generation was removed, so no profile goes
+;: while its bindings stay. Anything else under `name` is unlinked itself,
+;: never followed.
+(define (remove-generation-in!
+  [parent : (& p rooted.Directory)]
+  [name : (& n str)]) : bool
+  (unless (gen.safe-component? name) (return false))
+  (let
+    [ok : bool false]
+    (with
+      ([dir (rooted.reopen-directory parent name) rooted.drop-directory])
+      (match (gen.checked-outcome (rooted.directory-status (& dir)))
+        [(NotFound) (return true)]
+        [(or (WrongKind) (UnsafeResolution))
+          (return (gen.remove-file-in! parent name))]
+        [(Ok)
+          (set!
+            ok
+            (and
+              (gen.remove-file-in! (& dir) "bindings")
+              (gen.remove-file-in! (& dir) "profile")
+              (rooted.ok? (rooted.close-directory! (&mut dir)))))]
+        [_ (return false)]))
+    (and ok (gen.remove-empty-dir-in! parent name))))
 
 ;: Publish the generation `generation` of `dir` from a stage directory: ""
 ;: or why not. On failure nothing it created remains, unless abandoned.
@@ -743,51 +768,42 @@
   [generation : (& str)]
   [profile : (& byte_buf.ByteBuf)]
   [bindings : (& byte_buf.ByteBuf)]) : String
-  (let
-    [parent : String (generations-dir dir)]
-    [final : String (generation-dir dir generation)]
-    [stage : String (fs.path-join (& parent) (& (gen.stage-name txn "")))]
-    [why : String (gen.point! txn "generation stage")]
-    (unless (string.eq (& why) "") (return why))
-    (unless
-      (ensure-dir (& parent))
-      (return (cat.str-cat "cannot create " (string.copy (& parent)))))
-    (match (fs.try-mkdir (& stage))
-      [(ErrIoUnit error) (return (io.error-message error))]
-      [(OkIoUnit) unit])
-    (set!
-      why
-      (gen.write-new! txn (& (fs.path-join (& stage) "profile")) profile))
-    (when
-      (string.eq (& why) "")
-      (set!
-        why
-        (gen.write-new! txn (& (fs.path-join (& stage) "bindings")) bindings)))
-    (when
-      (string.eq (& why) "")
-      (set! why (gen.point! txn "generation rename")))
-    ;; A damaged generation of this name is no one's: replace it whole.
-    (when
-      (and (string.eq (& why) "") (not (remove-generation! (& final))))
-      (set!
-        why
-        (cat.str-cat
-          "cannot remove the damaged generation "
-          (string.copy (& final)))))
-    (when
-      (string.eq (& why) "")
-      (match (fs.try-rename (& stage) (& final))
-        [(ErrIoUnit error) (set! why (io.error-message error))]
-        [(OkIoUnit) unit]))
-    (when
-      (not (or (string.eq (& why) "") txn.abandoned))
-      (let
-        [_ (remove-generation! (& stage))]
-        unit))
-    why))
+  (with
+    ([stage
+        (match (gen.claim-stage! txn dir (& generations-child))
+          [(ClaimFailed why) (return why)]
+          [(Claimed owned) owned])
+        gen.drop-stage])
+    (let
+      [why
+        (gen.write-new!
+          txn
+          (& (gen.join-child (& stage.path) "profile"))
+          profile)]
+      (when
+        (string.eq (& why) "")
+        (set!
+          why
+          (gen.write-new!
+            txn
+            (& (gen.join-child (& stage.path) "bindings"))
+            bindings)))
+      (when
+        (string.eq (& why) "")
+        (set!
+          why
+          (gen.install! txn (&mut stage) generation remove-generation-in!)))
+      (when
+        (not (or (string.eq (& why) "") txn.abandoned))
+        (if stage.published?
+          (collect! dir generation)
+          (let
+            [_ (gen.discard-stage! (&mut stage) remove-generation-in!)]
+            unit)))
+      why)))
 
 (define (lock-path [dir : (& str)]) : String
-  (fs.path-join dir "store.lock"))
+  (gen.join-child dir (& lock-name)))
 
 ;: Whether `name` is a stage of a head or selection file.
 (define (file-stage? [name : (& str)]) : bool
@@ -795,64 +811,49 @@
 
 ;: Remove every stage in `dir`: under the lock, each is a killed writer's.
 (define (remove-stages! [dir : (& str)]) : unit
-  (let
-    [parent : String (generations-dir dir)]
-    [files : (__tl_dyn-array String) (gen.names-in dir)]
-    [stages : (__tl_dyn-array String) (gen.names-in (& parent))]
-    (for [name (& files)]
-      (when
-        (file-stage? name)
-        (let
-          [_ (gen.remove-file! (& (fs.path-join dir name)))]
-          unit)))
-    (for [name (& stages)]
-      (when
-        (string.is-string-prefix-at name (& gen.stage-infix) 0)
-        (let
-          [_ (remove-generation! (& (fs.path-join (& parent) name)))]
-          unit)))))
+  (gen.remove-stages!
+    dir
+    (& generations-child)
+    file-stage?
+    remove-generation-in!))
 
 ;: Remove every generation no valid head or selection in `dir` names. Only
 ;: a record that is no valid one names none: a head or selection that cannot
 ;: be read, or a store that cannot be listed, may name any, so that pass
 ;: removes nothing.
-(define (collect! [dir : (& str)]) : unit
+(define (collect! [dir : (& str)] [only : (& str)]) : unit
   (let
     [live : svec.Vec (svec.new)]
-    [parent : String (generations-dir dir)]
-    [files : (__tl_dyn-array String)
-      (match (fs.try-read-dir dir)
-        [(OkIoStringVector entries) (gen.entry-names (& entries))]
-        [(ErrIoStringVector _) (return unit)])]
-    [generations : (__tl_dyn-array String) (gen.names-in (& parent))]
-    (for [name (& files)]
-      (when
-        (gen.has-suffix? name ".head")
-        (match (gen.read-small (& (fs.path-join dir name)) 4096)
+    (with
+      ([root (rooted.inspect-root dir) rooted.drop-directory])
+      (unless
+        (rooted.ok? (gen.checked-outcome (rooted.directory-status (& root))))
+        (return unit))
+      (let
+        [files : (__tl_dyn-array String)
+          (match (gen.list-names (& root))
+            [(Listed entries) entries]
+            [(Unlisted) (return unit)])]
+        (for [name (& files)]
+          (when
+            (and (gen.safe-component? name) (gen.has-suffix? name ".head"))
+            (match (gen.read-small-in (& root) name 4096)
+              [(FileFailed _) (return unit)]
+              [(FileBytes data)
+                (match (head-of (& data))
+                  [(Head generation) (svec.push-ref! (&mut live) generation)]
+                  [_ unit])]
+              [_ unit]))))
+      (for [i (iterator.range 0 2)]
+        (match (gen.read-small-in (& root) (& (selection-name (= i 0))) 4096)
           [(FileFailed _) (return unit)]
           [(FileBytes data)
-            (match (head-of (& data))
-              [(Head generation) (svec.push-ref! (&mut live) generation)]
+            (match (selection-of (& data) (= i 0))
+              [(Selected _ generation) (svec.push-ref! (&mut live) generation)]
               [_ unit])]
-          [_ unit])))
-    (for [i (iterator.range 0 2)]
-      (match (gen.read-small (& (selection-path dir (= i 0))) 4096)
-        [(FileFailed _) (return unit)]
-        [(FileBytes data)
-          (match (selection-of (& data) (= i 0))
-            [(Selected _ generation) (svec.push-ref! (&mut live) generation)]
-            [_ unit])]
-        [_ unit]))
-    (for [name (& generations)]
-      (when
-        (and
-          (gen.hex-digest? name)
-          (not
-            (any? [i (iterator.range 0 (svec.len (& live)))]
-              (string.eq (& (svec.get (& live) i "")) name))))
-        (let
-          [_ (remove-generation! (& (fs.path-join (& parent) name)))]
-          unit)))))
+          [_ unit]))
+      (unless (rooted.ok? (rooted.close-directory! (&mut root))) (return unit)))
+    (gen.collect! dir (& generations-child) (& live) remove-generation-in! only)))
 
 ;: Store `frame` and `bindings` as the current generation of the entry
 ;: `name` with `suffix` in `dir` under `key`. The frame must decode as a
@@ -879,13 +880,13 @@
       (if (byte_buf.empty? (& profile))
         (byte_buf.new)
         (encode-bindings key (& profile) bindings))]
-    [head : String (head-path dir name suffix)]
+    [head : String (head-name name suffix)]
     (when
       (or (byte_buf.empty? (& record)) (string.eq (& head) ""))
       (return (SaveFailed "cannot encode the record")))
     (let
       [generation : String (buf-trailer-hex (& record))]
-      (match (gen.lock! (& (lock-path dir)) wait?)
+      (match (gen.lock! dir (& lock-name) wait?)
         [(LockBusy) (SaveFailed "the profile store is busy")]
         [(LockFailed why)
           (SaveFailed (cat.str-cat "cannot lock the profile store: " why))]
@@ -914,44 +915,44 @@
   [expected : (& str)]) : SaveResult
   (remove-stages! dir)
   (let
-    [current : String (head-observation head)]
-    [final : String (generation-dir dir generation)]
-    [published? : bool (generation-holds? (& final) profile record)]
+    [current : String
+      (head-obs (gen.read-small (& (gen.join-child dir head)) 4096))]
     (unless
       (string.eq (& current) expected)
       (return
         (Conflict "the stored profile changed during this import; rerun it")))
-    (when
-      (and published? (string.eq (& current) generation))
-      (return (Unchanged)))
     (let
-      [why : String
-        (if published?
-          ""
-          (publish-generation! txn dir generation profile record))]
+      [published?
+        (match (read-pair dir generation)
+          [(Refused why) (return (SaveFailed why))]
+          [(Verified files)
+            (and
+              (gen.same-bytes? (& (array-ref files 0)) record)
+              (gen.same-bytes? (& (array-ref files 1)) profile))]
+          [_ false])]
       (when
-        (string.eq (& why) "")
-        (set!
-          why
+        (and published? (string.eq (& current) generation))
+        (return (Unchanged)))
+      (unless
+        published?
+        (let
+          [why (publish-generation! txn dir generation profile record)]
+          (unless (string.eq (& why) "") (return (SaveFailed why)))))
+      (let
+        [why
           (gen.replace-file!
             txn
+            dir
             head
             (&
               (byte_buf.from-string
                 (cat.str-cat
                   (string.copy (& head-magic))
                   (string.copy generation)
-                  "\n"))))))
-      (if (string.eq (& why) "")
-        (finish! txn dir)
-        (begin
-          ;; The generation this commit published is no one's yet.
-          (when
-            (not (or published? txn.abandoned))
-            (let
-              [_ (remove-generation! (& final))]
-              unit))
-          (SaveFailed why))))))
+                  "\n"))))]
+        (when (string.eq (& why) "") (return (finish! txn dir)))
+        (unless (or published? txn.abandoned) (collect! dir generation))
+        (SaveFailed why)))))
 
 ;: After a commit: remove the generations it left unnamed. The commit stands
 ;: whether or not this runs: the next writer collects what is left.
@@ -961,7 +962,7 @@
     (cond
       [txn.abandoned (SaveFailed why)]
       [(string.eq (& why) "")
-        (collect! dir)
+        (collect! dir "")
         (Saved)]
       [else (Saved)])))
 
@@ -970,7 +971,7 @@
 ;: counts as one.
 (define (ensure-dir [dir : (& str)]) : bool
   (let
-    [parent : String (fs.dirname dir)]
+    [parent : String (gen.host-dirname dir)]
     (unless
       (or
         (= (fs.file-kind-status dir) fs.fs-file-kind-directory-code)
@@ -1000,11 +1001,12 @@
           [home : String (env.var-value "HOME")]
           (cond
             [(absolute? (& xdg)) xdg]
-            [(absolute? (& home)) (fs.path-join (& home) ".cache")]
+            [(absolute? (& home)) (gen.join-child (& home) ".cache")]
             [else (string.copy "")])))]
     (if (absolute? (& base))
       (let
-        [dir : String (fs.path-join (& base) "typelisp/toolchain-profiles/v2")]
+        [dir : String
+          (gen.join-child (& base) "typelisp/toolchain-profiles/v2")]
         (if (ensure-dir (& dir))
           dir
           ""))
@@ -1021,7 +1023,9 @@
       ""
       (let
         [dir : String
-          (fs.path-join (& (fs.dirname (& config))) "toolchain-profiles")]
+          (gen.join-child
+            (& (gen.host-dirname (& config)))
+            "toolchain-profiles")]
         (if (or (not create?) (ensure-dir (& dir)))
           dir
           "")))))
@@ -1056,13 +1060,14 @@
 (define selection-magic : String
   "typelisp toolchain selection v2\n")
 
+(define (selection-name [linux? : bool]) : String
+  (if linux?
+    "selected-linux.selection"
+    "selected-windows.selection"))
+
 ;: The selection record of Linux (`linux?`) or Windows builds in `dir`.
 (define (selection-path [dir : (& str)] [linux? : bool]) : String
-  (fs.path-join
-    dir
-    (if linux?
-      "selected-linux.selection"
-      "selected-windows.selection")))
+  (gen.join-child dir (& (selection-name linux?))))
 
 (defenum SelectionRead
   (NoSelection)
@@ -1113,7 +1118,7 @@
   [faults : gen.Faults]) : SaveResult
   (let
     [mode : IdMode (id-mode id)]
-    [path : String (selection-path dir mode.linux?)]
+    [sel : String (selection-name mode.linux?)]
     [record : byte_buf.ByteBuf
       (byte_buf.from-string
         (cat.str-cat
@@ -1125,7 +1130,7 @@
     (when
       (string.eq (& mode.mode) "")
       (return (SaveFailed "not a stored profile id")))
-    (match (gen.lock! (& (lock-path dir)) true)
+    (match (gen.lock! dir (& lock-name) true)
       [(LockBusy) (SaveFailed "the profile store is busy")]
       [(LockFailed why)
         (SaveFailed (cat.str-cat "cannot lock the profile store: " why))]
@@ -1142,11 +1147,12 @@
                       generation))
                   (Conflict
                     "the stored profile was reimported while it was checked; rerun toolchain select")]
-                [(gen.holds? (& path) (& record)) (Unchanged)]
+                [(gen.holds? (& (selection-path dir mode.linux?)) (& record))
+                  (Unchanged)]
                 [else
                   (let
                     [why : String
-                      (gen.replace-file! (&mut txn) (& path) (& record))]
+                      (gen.replace-file! (&mut txn) dir (& sel) (& record))]
                     (if (string.eq (& why) "")
                       (finish! (&mut txn) dir)
                       (SaveFailed why)))]))]
@@ -1155,29 +1161,30 @@
 
 ;: Remove the selection of Linux (`linux?`) or Windows builds in `dir`.
 (define (clear-selection! [dir : (& str)] [linux? : bool] [faults : gen.Faults]) : SaveResult
-  (match (gen.read-small (& (selection-path dir linux?)) 4096)
-    [(FileMissing) (return (Unchanged))]
-    [_ unit])
-  (match (gen.lock! (& (lock-path dir)) true)
-    [(LockBusy) (SaveFailed "the profile store is busy")]
-    [(LockFailed why)
-      (SaveFailed (cat.str-cat "cannot lock the profile store: " why))]
-    [(Held lock)
-      (let
-        [txn : gen.Txn (gen.txn faults)]
-        [path : String (selection-path dir linux?)]
-        [result : SaveResult
-          (begin
-            (remove-stages! dir)
-            (let
-              [why : String (gen.point! (&mut txn) "remove")]
-              (cond
-                [(not (string.eq (& why) "")) (SaveFailed why)]
-                [(not (gen.remove-file! (& path)))
-                  (SaveFailed "cannot remove the selection")]
-                [else (finish! (&mut txn) dir)])))]
-        (gen.unlock! lock)
-        result)]))
+  (let
+    [sel : String (selection-name linux?)]
+    (match (gen.read-small (& (selection-path dir linux?)) 4096)
+      [(FileMissing) (return (Unchanged))]
+      [_ unit])
+    (match (gen.lock! dir (& lock-name) true)
+      [(LockBusy) (SaveFailed "the profile store is busy")]
+      [(LockFailed why)
+        (SaveFailed (cat.str-cat "cannot lock the profile store: " why))]
+      [(Held lock)
+        (let
+          [txn : gen.Txn (gen.txn faults)]
+          [result : SaveResult
+            (begin
+              (remove-stages! dir)
+              (let
+                [why : String (gen.point! (&mut txn) "remove")]
+                (cond
+                  [(not (string.eq (& why) "")) (SaveFailed why)]
+                  [(not (gen.remove-file-at! dir (& sel)))
+                    (SaveFailed "cannot remove the selection")]
+                  [else (finish! (&mut txn) dir)])))]
+          (gen.unlock! lock)
+          result)])))
 
 ;: The record of the stored import `id` in `dir`: the generation
 ;: `generation` pins, else its current one.

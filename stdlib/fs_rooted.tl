@@ -748,6 +748,47 @@
           (remove-owned-tree! parent name (&mut dir))
           opened)))))
 
+;: Remove one non-directory entry (regular file, symlink, or Windows junction)
+;: relative to the retained parent without following links. Plain directories
+;: return WrongKind.
+(define (unlink-entry!
+  [parent : (& Directory)]
+  [name : (& str)]
+  [cancel : (-> bool)]) : Status
+  (cfg
+    windows
+    (windows-status (native.unlink-entry (& parent.owner) name cancel))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      (Status
+        (if (ok? validation)
+          (linux-outcome
+            (native.linux-rooted-unlink-entry (& parent.owner) name cancel))
+          validation)
+        Closed))))
+
+;: Remove one empty physical directory relative to the retained parent without
+;: traversing descendants. Non-directories and links are rejected.
+(define (remove-empty-directory!
+  [parent : (& Directory)]
+  [name : (& str)]
+  [cancel : (-> bool)]) : Status
+  (cfg
+    windows
+    (windows-status
+      (native.remove-empty-directory! (& parent.owner) name cancel))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      (Status
+        (if (ok? validation)
+          (linux-outcome
+            (native.linux-rooted-remove-empty-directory
+              (& parent.owner)
+              name
+              cancel))
+          validation)
+        Closed))))
+
 ;: Close a directory once. A second call returns Closed.
 (define (close-directory! [dir : (&mut Directory)]) : Outcome
   (cfg
