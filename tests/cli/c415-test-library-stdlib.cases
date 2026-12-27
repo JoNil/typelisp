@@ -101,3 +101,4 @@ exit 46
 step source-build-warm
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{native-dir}}/root" --no-prebuilt-stdlib
 exit 0
+sh native_kill "{{server}}"

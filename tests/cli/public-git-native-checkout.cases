@@ -196,9 +196,14 @@ attempt() {
     test -z "$(find "$cache/_staging" -mindepth 1 -print -quit 2> /dev/null)"
     test ! -f "$root/p/typelisp.lock"
 }
+pause_next() {
+    count=$(cat "$root/fetch-count")
+    next=$((count + 1))
+    : > "$root/fetch-pause-$next"
+}
 wait_paused() {
     tries=0
-    while [ ! -e "$root/fetch-paused" ]; do
+    while [ ! -e "$root/fetch-paused-$next" ]; do
         kill -0 "$child" || exit 1
         tries=$((tries + 1)); [ "$tries" -lt 600 ] || { echo "no pause"; exit 1; }
         sleep 0.1
@@ -207,8 +212,7 @@ wait_paused() {
 }
 # Pre-populate the claimed stage while the server holds the fetch.
 planted() {
-    : > "$root/fetch-pause"
-    rm -f "$root/fetch-paused"
+    pause_next
     ( attempt "$@" ) & child=$!
     wait_paused
     case $1 in
@@ -217,7 +221,7 @@ planted() {
         file) printf 'planted\n' > "$stage/typelisp.pkg" ;;
         dotgit) mkdir "$stage/.git" && printf 'x\n' > "$stage/.git/config" ;;
     esac
-    rm "$root/fetch-pause"
+    : > "$root/fetch-release-$next"
     wait "$child"
 }
 for mode in human json; do
@@ -240,8 +244,7 @@ attempt wire-limit 'exceeded the fetch limits' limit 2
 rm "$root/FETCH"
 if [ "$6" = linux-x86_64 ]; then
     for fault in cancel swapped-file swapped-dir publication cleanup; do
-        rm -f "$root/fetch-paused"
-        : > "$root/fetch-pause"
+        pause_next
         env PATH="" XDG_CONFIG_HOME="$cfg" "$compiler" fetch --message-format json --manifest-path "$root/p/typelisp.pkg" > "$root/$fault.out" & child=$!
         wait_paused
         case "$fault" in
@@ -258,7 +261,7 @@ if [ "$6" = linux-x86_64 ]; then
                 mv "$stage" "$root/moved"
                 mkdir "$stage" ;;
         esac
-        rm "$root/fetch-pause"
+        : > "$root/fetch-release-$next"
         if [ "$fault" = publication ] || [ "$fault" = swapped-file ] || [ "$fault" = swapped-dir ]; then
             tries=0
             until [ -s "$stage/.typelisp-cache-complete" ] && grep -q '^State:.*S ' "/proc/$child/status"; do
@@ -309,12 +312,11 @@ if [ "$6" = linux-x86_64 ]; then
             test -z "$(find "$cache/_staging" -mindepth 1 -print -quit)"
             if [ "$fault" = publication ]; then
                 # Retry in place. SIGTERM was already blocked on entry.
-                rm -f "$root/fetch-paused"
-                : > "$root/fetch-pause"
+                pause_next
                 env --block-signal=TERM PATH="" XDG_CONFIG_HOME="$cfg" "$compiler" fetch --message-format json --manifest-path "$root/p/typelisp.pkg" > "$root/retry.out" & child=$!
                 wait_paused
                 kill -TERM "$child"
-                rm "$root/fetch-pause"
+                : > "$root/fetch-release-$next"
                 wait "$child"
                 jq -es 'any(.[]; .phase == "terminal" and .outcome == "success") and .[-1].kind == "command-status" and .[-1].exit_code == 0' "$root/retry.out" >/dev/null
                 test -f "${guard%.lock}/.typelisp-cache-complete"
