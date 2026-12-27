@@ -1384,6 +1384,7 @@
                   (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
+                  Direct
                   false)))
             false))]
       (tc.tc-job-state-set-semantic-observer! outer observer)
@@ -1850,6 +1851,7 @@
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
+                Direct
                 false)))
           true)]
       [discard-observer : tc.TcSemanticObserver
@@ -1863,6 +1865,7 @@
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
+                Direct
                 false)))
           false)]
       [full-observer : tc.TcSemanticObserver
@@ -1879,6 +1882,7 @@
                   (__tl_make-array i64 0)
                   cov-pos
                   (__tl_make-array i64 0)
+                  Direct
                   false)))
             true)]
         [cov-observer : tc.TcSemanticObserver
@@ -1955,12 +1959,14 @@
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
+                Direct
                 false)
               (facts.CompilerSemanticFactSource
                 "generated.tl"
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
                 none
+                Direct
                 true)))
           true)]
       [slot : (__tl_dyn-array facts.CompilerSemanticFactRecorderData)
@@ -2028,6 +2034,7 @@
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
                 (__tl_make-array i64 0)
+                Direct
                 false)))
           false).address)]
     [snapshot : facts.CompilerSemanticFacts

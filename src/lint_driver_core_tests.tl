@@ -2468,23 +2468,10 @@ end
       (- lint_driver.selfhost-lint-check-count before))
     st))
 
-(define (selfhost-lint-batch-source-facts?) : bool
+(define (selfhost-lint-coverage-fillers [count : i64]) : String
   (let
-    [lib "target/lint_batch_facts/lib.tl"]
-    [entry "target/lint_batch_facts/main.tl"]
-    [inv (selfhost-lint-invocation-with-rule-warn true "redundant-reborrow")]
     [source (lint_svec.new)]
-    (lint_svec.push-ref!
-      (&mut source)
-      "(defenum Src (Left) (Right))
-(defenum Pair (P Src Src))
-(define (get [x : (& i64)]) : i64 (deref x))
-(define (other [x : i64]) : i64 (get (& x)))
-(define (f [x : Pair]) : i64
-  (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))
-")
-    (compiler_load.compiler-load-test-mkdir "target/lint_batch_facts")
-    (for [i (iterator.range 0 256)]
+    (for [i (iterator.range 0 count)]
       (let
         [n (string.int->string i)]
         (lint_svec.push-ref!
@@ -2504,21 +2491,96 @@ end
             "]) : i64 (match x [(A"
             (& n)
             ") 1] [_ 2]))\n"))))
-    (lint_svec.push-ref!
-      (&mut source)
-      "(define (past [x : K255]) : i64 (match x [(A255) 1] [(B255) 2] [_ 3]))")
+    (string.concat-all (lint_svec.view (& source)))))
+
+(define (selfhost-lint-covered-arm-line [source : String]) : i64
+  (let
+    [inv (lint_driver.selfhost-lint-default-invocation true)]
+    [_ (lint_driver.selfhost-lint-reset-file-state!)]
+    [line
+      (match (lint_driver.selfhost-lint-source-findings
+        "target/lint_payload/main.tl"
+        source
+        (& (lint_svec.new))
+        (& (lint_driver.SelfhostLintCheckContext.FileContext))
+        (lint_driver.selfhost-lint-language-cfgs (& inv))
+        (& inv.policy)
+        0)
+        [(Err _) -1]
+        [(Ok findings)
+          (cond
+            [(not (string.eq lint_driver.selfhost-lint-check-error "")) -1]
+            [(= findings.len 0) 0]
+            [(and
+                (= findings.len 1)
+                (=
+                  (selfhost-lint-findings-rule-count
+                    (& findings)
+                    "covered-match-arm")
+                  1))
+              (cast (array-ref findings.slots 0).span.start-line : i64)]
+            [else -1])])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    line))
+
+(define (selfhost-lint-qualified-payloads?) : bool
+  (compiler_load.compiler-load-test-mkdir "target/lint_payload")
+  (selfhost-lint-write-text
+    "target/lint_payload/lib.tl"
+    "(defenum Src (Left) (Right))")
+  (let
+    [pair
+      (selfhost-lint-covered-arm-line
+        "(import lib)
+(defenum Pair (P lib.Src lib.Src))
+(define (f [x : Pair]) : i64
+  (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))")]
+    [wrap
+      (selfhost-lint-covered-arm-line
+        (str_cat.str-cat
+          "(import lib)
+(defenum Wrap (W lib.Src) (Empty))
+(define (f [x : Wrap]) : i64 (match x [(W _) 1] [_ 2]))
+"
+          (selfhost-lint-coverage-fillers 254)
+          "(defenum Which (One) (Two))
+(define (only [x : Which]) : i64 (match x [(One) 1] [(Two) 2] [_ 3]))"))]
+    (and (= pair 0) (= wrap 513))))
+
+(define (selfhost-lint-batch-source-facts? [named? : bool]) : bool
+  (let
+    [lib "target/lint_batch_facts/lib.tl"]
+    [entry "target/lint_batch_facts/main.tl"]
+    [inv (selfhost-lint-invocation-with-rule-warn true "redundant-reborrow")]
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_facts")
     (selfhost-lint-write-text
       (& lib)
-      (string.concat-all (lint_svec.view (& source))))
+      (str_cat.str-cat
+        (if named?
+          "(module lib) "
+          "")
+        "(defenum Src (Left) (Right))
+(defenum Pair (P Src Src))
+(define (get [x : (& i64)]) : i64 (deref x))
+(define (other [x : i64]) : i64 (get (& x)))
+(define (f [x : Pair]) : i64
+  (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))
+"
+        (selfhost-lint-coverage-fillers 256)
+        "(define (past [x : K255]) : i64 (match x [(A255) 1] [(B255) 2] [_ 3]))"))
     (selfhost-lint-write-text
       (& entry)
-      "(import lib)
+      (str_cat.str-cat
+        "(import lib)
 (defenum Which (One) (Two))
 (define (get [x : (& i64)]) : i64 (deref x))
 (define (g [x : (& i64)]) : i64 (get (& x)))
 (define (f [x : lib.Pair]) : i64
   (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))
-(define (only [x : Which]) : i64 (match x [(One) 1] [(Two) 2] [_ 3]))")
+(define (only [x : Which]) : i64 (match x [(One) 1] [(Two) 2] [_ 3]))"
+        (if named?
+          "\n(defenum Src (Left) (Right))"
+          "")))
     (for [root (iterator.range 0 2)]
       (let
         [paths
@@ -2551,8 +2613,15 @@ end
           [dep (& (array-ref cache (- 1 root)))]
           (unless
             (and
-              (= (selfhost-lint-findings-rule-count dep "covered-match-arm") 1)
-              (= (cast (array-ref dep.slots 0).span.start-line : i64) 6)
+              (if named?
+                (=
+                  (selfhost-lint-findings-rule-count dep "covered-match-arm")
+                  0)
+                (and
+                  (=
+                    (selfhost-lint-findings-rule-count dep "covered-match-arm")
+                    1)
+                  (= (cast (array-ref dep.slots 0).span.start-line : i64) 6)))
               (=
                 (selfhost-lint-findings-rule-count caller "covered-match-arm")
                 1)
@@ -2896,5 +2965,7 @@ end
             (!= mrp-cands 1)
             (!= mrp-finds 1))
           (return 11))))
-    (unless (selfhost-lint-batch-source-facts?) (return 12))
+    (unless (selfhost-lint-batch-source-facts? false) (return 12))
+    (unless (selfhost-lint-qualified-payloads?) (return 13))
+    (unless (selfhost-lint-batch-source-facts? true) (return 14))
     42))

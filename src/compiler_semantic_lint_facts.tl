@@ -1,4 +1,5 @@
 (import stdlib.iterator)
+(import stdlib.clone)
 (import compiler_check_core as check)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
@@ -300,6 +301,13 @@
   (provenance CompilerSemanticFactProvenance)
   (path i64))
 
+(defenum CompilerSemanticPayloadScope
+  (Direct)
+  (ModulelessDependency)
+  (NamedDependency))
+
+(clone.gen-clone CompilerSemanticPayloadScope)
+
 ;; One source a recorder records: its path, the sorted packed positions the
 ;; manual-result-propagation, covered-match-arm and redundant-reborrow lints
 ;; listed in it (each empty for every other caller), and whether it is
@@ -309,6 +317,7 @@
   (propagation-ranges (__tl_dyn-array i64))
   (coverage-positions (__tl_dyn-array i64))
   (reborrow-positions (__tl_dyn-array i64))
+  (payload-scope CompilerSemanticPayloadScope)
   (generated bool))
 
 (import (vector.vector CompilerSemanticCoverageFact core) as coverage_vec)
@@ -419,6 +428,8 @@
                 (& (array-ref sources index).coverage-positions))
               (compiler-semantic-fact-positions-copy
                 (& (array-ref sources index).reborrow-positions))
+              (clone-compiler-semantic-payload-scope
+                (& (array-ref sources index).payload-scope))
               (array-ref sources index).generated)
             ""
             (coverage_vec.new)
@@ -2361,21 +2372,36 @@
 ;; The defenum handle behind references and regions of `ty`, or -1.
 (define (compiler-semantic-fact-enum-handle
   [ctx : tc.TcContext]
-  [ty : (& ty ast.AstType)]) : i64
+  [ty : (& ty ast.AstType)]
+  [scope : (& CompilerSemanticPayloadScope)]) : i64
   (match ty
     [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
          (ast.AstType.Region _ inner))
       (compiler-semantic-fact-enum-handle
         ctx
-        (& (tc.tc-context-type-get ctx inner)))]
+        (& (tc.tc-context-type-get ctx inner))
+        scope)]
     [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _)
          (ast.AstType.Var name) (ast.AstType.VarArgs name _))
       (let
+        [key : i64
+          (if (and
+            (ci.intern-renderable-id? name)
+            (not (ci.intern-qualified? name))
+            (< (ci.intern-first-dot name) 0))
+            (match scope
+              [(Direct) name]
+              [(ModulelessDependency)
+                (csym.compiler-symbol-module-key-id-by-id
+                  (tc.tc-context-module-id ctx)
+                  name)]
+              [(NamedDependency) (return -1)])
+            (ast.ast-nominal-name-id-key name))]
         [handle : i64
           (tc.tc-resolve-type-name-symbol-lookup-id
             (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
             (tc.tc-context-symbols ctx)
-            (ast.ast-nominal-name-id-key name))]
+            key)]
         (if (and
           (csym.compiler-symbols-handle-found? handle)
           (=
@@ -2447,11 +2473,10 @@
                             (compiler-semantic-fact-enum-handle
                               ctx
                               (&
-                                (tc.tc-resolve-type
+                                (tc.tc-context-type-get
                                   ctx
-                                  (tc.tc-context-type-get
-                                    ctx
-                                    (array-ref types.slots slot)))))]
+                                  (array-ref types.slots slot)))
+                              (& storage.request.payload-scope))]
                           (if (< inner 0)
                             -1
                             (compiler-semantic-fact-coverage-slot storage inner)))
@@ -2512,7 +2537,11 @@
           (match result
             [(tc.ResultTcType.Ok resolved)
               (let
-                [handle : i64 (compiler-semantic-fact-enum-handle ctx resolved)]
+                [handle : i64
+                  (compiler-semantic-fact-enum-handle
+                    ctx
+                    resolved
+                    (& CompilerSemanticPayloadScope.Direct))]
                 (when
                   (>= handle 0)
                   (in-arena
@@ -3362,6 +3391,7 @@
                 request.propagation-ranges
                 request.coverage-positions
                 request.reborrow-positions
+                Direct
                 request.checked-generated-source)))
           request.facts-arena
           request.must-use-only

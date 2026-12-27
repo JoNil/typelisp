@@ -60,6 +60,7 @@
 
 (defstruct CoverageScan
   (enabled bool)
+  (payload-scope facts.CompilerSemanticPayloadScope)
   (nodes (__tl_dyn-array CoverageNode))
   (children (__tl_dyn-array i64))
   (arms (__tl_dyn-array CoverageArm))
@@ -76,6 +77,7 @@
 (define (coverage-scan-disabled) : CoverageScan
   (CoverageScan
     false
+    Direct
     (__tl_make-array CoverageNode 0)
     (__tl_make-array i64 0)
     (__tl_make-array CoverageArm 0)
@@ -105,6 +107,7 @@
       true
       (CoverageScan
         true
+        Direct
         nodes
         (__tl_make-array i64 counts.children)
         (__tl_make-array CoverageArm counts.arms)

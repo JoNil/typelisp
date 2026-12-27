@@ -1674,6 +1674,8 @@
               (& (array-ref collector.batch index).coverage))
             (lint_reborrow.reborrow-positions
               (& (array-ref collector.batch index).reborrow))
+            (semantic.clone-compiler-semantic-payload-scope
+              (& (array-ref collector.batch index).coverage.payload-scope))
             (baseline.generated?
               (array-ref collector.batch index).baseline-file)))))
     (semantic.compiler-semantic-check-observation
@@ -4855,6 +4857,16 @@
                           roots
                           fc
                           (& inv.policy))]
+                      (when
+                        (and (!= idx ridx) syn.coverage.enabled)
+                        (set!
+                          syn.coverage.payload-scope
+                          (match (& prog)
+                            [(Program decls)
+                              (if (compiler_load.compiler-load-decl-list-has-module?
+                                decls)
+                                semantic.CompilerSemanticPayloadScope.NamedDependency
+                                semantic.CompilerSemanticPayloadScope.ModulelessDependency)])))
                       (lint_core.lint-unused-unsafe-classifier-disable!)
                       (when (> syn.unknown-unsafe 0) (set! any-u true))
                       (arena.set! ba)

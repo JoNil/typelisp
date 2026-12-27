@@ -19843,6 +19843,7 @@
                   (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
+                  Direct
                   false)))
             false)]
         (tc_core.tc-job-state-set-parser-control!
