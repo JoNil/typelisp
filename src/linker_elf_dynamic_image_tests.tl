@@ -159,6 +159,9 @@
     "/lib64/ld-linux-x86-64.so.2"
     ""
     "$ORIGIN/lib"
+    false
+    false
+    0
     dynamic.df-bind-now
     (bit-or dynamic.df-1-now dynamic.df-1-pie)
     true
@@ -172,6 +175,9 @@
     ""
     "libdemo.so.1"
     ""
+    false
+    false
+    0
     dynamic.df-bind-now
     dynamic.df-1-now
     false
@@ -672,6 +678,9 @@
           "/lib64/ld-linux-x86-64.so.2"
           ""
           ""
+          false
+          false
+          0
           dynamic.df-bind-now
           dynamic.df-1-now
           true
@@ -1871,6 +1880,9 @@
     "/lib64/ld-linux-x86-64.so.2"
     ""
     "$ORIGIN/lib"
+    false
+    false
+    0
     (cast 0 : u64)
     dynamic.df-1-pie
     true
@@ -2442,6 +2454,9 @@
         ""
         "libdemo.so.1"
         ""
+        false
+        false
+        0
         dynamic.df-bind-now
         dynamic.df-1-now
         false
