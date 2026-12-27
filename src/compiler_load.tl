@@ -4918,7 +4918,8 @@
                   (string.copy path)
                   source
                   cfgs
-                  pools)]
+                  pools
+                  true)]
               [cache-current
                 (compiler-load-parse-file-diagnostic-session-id-with-pools
                   state
@@ -7052,7 +7053,14 @@
   (let
     [_persist-path-id : unit
       (compiler-load-session-state-note-persistent-interns! state)]
-    (CompilerLoadProgramCacheKey kind path-id cfgs)))
+    ;; Who may write what changes during a session, with a manifest below a root.
+    (CompilerLoadProgramCacheKey
+      kind
+      path-id
+      (compiler-load-source-parse-cfgs
+        (& (deref state))
+        (& (ci.intern-str path-id))
+        cfgs))))
 
 (define (compiler-load-program-cache-key-id
   [kind : CompilerLoadProgramSourceKind]
@@ -10062,7 +10070,7 @@
         (compiler-load-note-prelude-load-result
           path
           (compiler-load-stamp-result-provenance
-            (compiler-load-source-with-paths-and-roots-cfg
+            (compiler-load-source-with-paths-and-roots-expect-cfg
               (& (string.copy path))
               (&
                 (match (compiler-load-session-try-read-source-text
@@ -10074,7 +10082,9 @@
                         (compiler-load-source-read-diagnostic (& source-path))))]))
               seen
               stdlib-roots
-              cfgs)
+              No
+              cfgs
+              true)
             path
             (& source-path)))]
       [(RootProbeFailed source-path)
@@ -10085,12 +10095,14 @@
             (compiler-load-note-embedded-module! (& (string.copy path)))
             (compiler-load-session-note-embedded-stdlib-source!)
             (compiler-load-stamp-result-provenance
-              (compiler-load-source-with-paths-and-roots-cfg
+              (compiler-load-source-with-paths-and-roots-expect-cfg
                 (& (string.copy path))
                 (& source)
                 seen
                 stdlib-roots
-                cfgs)
+                No
+                cfgs
+                true)
               path
               (& (compiler-load-embedded-stdlib-provenance-path path)))]
           [(CompilerEmbeddedStdlibNoSource)
@@ -10112,7 +10124,8 @@
     stdlib-roots
     No
     cfgs
-    pools))
+    pools
+    true))
 
 (define (compiler-load-stdlib-prelude-file-with-roots-cfg-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
@@ -11809,7 +11822,7 @@
       (parser.parse-ast-source-recovery-diagnostic-with-cfg-and-pools
         (string.copy path)
         source
-        cfgs
+        (compiler-load-source-parse-cfgs state path cfgs)
         pools
         (compiler-load-session-invocation-paths-ref state).max-errors)]
     [program-diagnostics : (Tuple ast.AstProgram cdiag.CompilerDiagnosticList)
@@ -16611,7 +16624,8 @@
     seen
     stdlib-roots
     No
-    cfgs))
+    cfgs
+    false))
 
 (define (compiler-load-source-with-paths-and-roots-expect
   [path : (& str)]
@@ -16625,13 +16639,15 @@
     seen
     stdlib-roots
     expected-module
-    (parser.compiler-cfg-empty)))
+    (parser.compiler-cfg-empty)
+    false))
 
 ;; Diagnostic parsing places persistent AST payloads in the selected node pool.
 (define (compiler-load-parse-source-diagnostic-escaping
   [path : String]
   [source : (& str)]
-  [cfgs : sym_i64_env.SymI64Env]) : parser.ResultAstProgramDiagnostic
+  [cfgs : sym_i64_env.SymI64Env]
+  [stdlib-text? : bool]) : parser.ResultAstProgramDiagnostic
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [parsed : parser.ResultAstProgramDiagnostic
@@ -16640,19 +16656,25 @@
         path
         source
         cfgs
-        pools)]
+        pools
+        stdlib-text?)]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     parsed))
 
 ;; A parse in a multi-view load logs the cfgs it reads and the arms it keeps
-;; (#12266), quote-like forms included.
+;; (#12266), quote-like forms included. STDLIB-TEXT?: SOURCE is from the image or
+;; a named root. A logical `stdlib/` PATH does not tell, a user file can lie there.
 (define (compiler-load-parse-source-diagnostic-escaping-with-pools
   [state : (& CompilerLoadSessionState)]
   [path : String]
   [source : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]) : parser.ResultAstProgramDiagnostic
+  [pools : ast.AstNodePoolContext]
+  [stdlib-text? : bool]) : parser.ResultAstProgramDiagnostic
+  (unless
+    stdlib-text?
+    (set! cfgs (compiler-load-source-parse-cfgs state (& path) cfgs)))
   (unless
     (compiler-load-multi-view? state)
     (return
@@ -16718,7 +16740,8 @@
         path
         (& source)
         cfgs
-        pools)]
+        pools
+        false)]
     [(ErrIoString _) (Err (compiler-load-source-read-diagnostic (& path)))]))
 
 ;; The pool owns the AST as it is built. Release the source and parser
@@ -16814,14 +16837,16 @@
                 path
                 (& trusted-source)
                 cfgs
-                pools)]
+                pools
+                false)]
             [(CompilerEmbeddedStdlibNoSource)
               (compiler-load-parse-source-diagnostic-escaping-with-pools
                 load-state
                 path
                 (& source)
                 cfgs
-                pools)])]
+                pools
+                false)])]
         [(ErrIoString _) (Err (compiler-load-source-read-diagnostic (& path)))])]
     (match parsed
       [(Ok program)
@@ -17157,11 +17182,15 @@
             (arena.from-raw-handle ast.node-pool-base-arena))
           (CompilerLoadPersistentProgramResult
             (compiler-load-program-cache-key-copy key)
-            (compiler-load-parse-source-diagnostic-escaping path source cfgs)))]
+            (compiler-load-parse-source-diagnostic-escaping
+              path
+              source
+              cfgs
+              true)))]
       (match persistent
         [(CompilerLoadPersistentProgramResult persistent-key parsed)
           (compiler-load-cache-program-result persistent-key parsed)]))
-    (compiler-load-parse-source-diagnostic-escaping path source cfgs)))
+    (compiler-load-parse-source-diagnostic-escaping path source cfgs true)))
 
 (define (compiler-load-parse-embedded-source-diagnostic-cache-miss-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
@@ -17183,7 +17212,8 @@
               path
               source
               cfgs
-              pools)))]
+              pools
+              true)))]
       (match persistent
         [(CompilerLoadPersistentProgramResult persistent-key parsed)
           (compiler-load-cache-program-result-with-pools
@@ -17196,7 +17226,8 @@
       path
       source
       cfgs
-      pools)))
+      pools
+      true)))
 
 (define (compiler-load-parse-embedded-source-diagnostic-session-id
   [path : String]
@@ -17229,7 +17260,7 @@
             (string.copy path)
             source
             cfgs)]))
-    (compiler-load-parse-source-diagnostic-escaping path source cfgs)))
+    (compiler-load-parse-source-diagnostic-escaping path source cfgs true)))
 
 (define (compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
@@ -17272,7 +17303,8 @@
       path
       source
       cfgs
-      pools)))
+      pools
+      true)))
 
 (define (compiler-load-source-with-paths-and-roots-expect-cfg
   [path : (& str)]
@@ -17280,7 +17312,8 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  [cfgs : sym_i64_env.SymI64Env]
+  [stdlib-text? : bool]) : ResultCompilerLoadWithPaths
   (let
     [fallback : String (compiler-load-canonical-module-id-from-path path)]
     [parse-identity : CompilerLoadParseIdentity
@@ -17293,7 +17326,8 @@
         (compiler-load-parse-source-diagnostic-escaping
           (string.copy path)
           source
-          cfgs))]
+          cfgs
+          stdlib-text?))]
     (compiler-load-program-with-paths-and-roots-expect-cfg
       path
       program
@@ -17311,7 +17345,8 @@
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
   [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
+  [pools : ast.AstNodePoolContext]
+  [stdlib-text? : bool]) : ResultCompilerLoadWithPaths
   (let
     [fallback : String (compiler-load-canonical-module-id-from-path path)]
     [parse-identity : CompilerLoadParseIdentity
@@ -17326,7 +17361,8 @@
           (string.copy path)
           source
           cfgs
-          pools))]
+          pools
+          stdlib-text?))]
     (compiler-load-program-with-paths-and-roots-expect-cfg-with-pools
       load-state
       path
@@ -17684,7 +17720,8 @@
                           (compiler-load-parse-source-diagnostic-escaping
                             (string.copy path)
                             (& source)
-                            parse-cfgs))))]
+                            parse-cfgs
+                            true))))]
                   (compiler-load-bind-path-dedup
                     (compiler-load-stamp-result-provenance-id
                       (compiler-load-program-with-paths-and-roots-expect-cfg-root
@@ -19680,7 +19717,8 @@
                 (compiler-load-parse-source-diagnostic-escaping
                   (string.copy path)
                   source
-                  cfgs)]
+                  cfgs
+                  true)]
               [cache-current
                 (compiler-load-parse-file-diagnostic-session-id
                   (string.copy path)
@@ -20167,7 +20205,8 @@
   [stdlib-roots : (& svec.Vec)]
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  [cfgs : sym_i64_env.SymI64Env]
+  [stdlib-text? : bool]) : ResultCompilerLoadWithPaths
   (let
     [parse-cfgs : sym_i64_env.SymI64Env cfgs]
     [parse-identity : CompilerLoadParseIdentity
@@ -20180,7 +20219,8 @@
         (compiler-load-parse-source-diagnostic-escaping
           (string.copy path)
           source
-          parse-cfgs))]
+          parse-cfgs
+          stdlib-text?))]
     (compiler-load-package-program-with-paths-and-roots-expect
       path
       program
@@ -20242,7 +20282,8 @@
               stdlib-roots
               (& (string.copy manifest-dir))
               deps
-              cfgs)
+              cfgs
+              true)
             path
             (& source-path)))]
       [(RootProbeFailed source-path)
@@ -20260,7 +20301,8 @@
                 stdlib-roots
                 (& (string.copy manifest-dir))
                 deps
-                cfgs)
+                cfgs
+                true)
               path
               (& (compiler-load-embedded-stdlib-provenance-path path)))]
           [(CompilerEmbeddedStdlibNoSource)
@@ -20361,7 +20403,8 @@
                       stdlib-roots
                       manifest-dir
                       deps
-                      cfgs)])
+                      cfgs
+                      false)])
                   [(Ok entry-decls entry-paths entry-modules seen)
                     (Ok
                       (compiler-load-decl-list-append
@@ -24620,6 +24663,39 @@
                         (& (compiler-load-dirname (& manifest)))))))
                 (compiler-load-provider-no-package))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
+
+;: CFGS for parsing a file read from PATH: only stdlib source may write the
+;: private steps (#12640).
+(define (compiler-load-source-parse-cfgs
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (if (and
+    (not (compiler-load-synthetic-provenance-path? path))
+    (compiler-load-under-stdlib-root?
+      state
+      (&
+        (compiler-load-canonical-path-at
+          (& (compiler-load-session-invocation-paths-ref state).cwd)
+          path))))
+    cfgs
+    (parser.compiler-parse-user-source-cfgs cfgs)))
+
+;: Parse the root SOURCE of a check. The session has noted its stdlib roots.
+(define (compiler-load-parse-root
+  [path : (& str)]
+  [source : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [error-limit : i64])
+  (:cold) : parser.ResultAstProgramRecovery
+  (parser.parse-ast-source-recovery-diagnostic
+    (string.copy path)
+    source
+    (compiler-load-source-parse-cfgs
+      (& compiler-load-active-session-state)
+      path
+      cfgs)
+    error-limit))
 
 ;: Resolve a `pkg:<alias>/...` import by discovering and parsing the nearest
 ;: `typelisp.pkg` relative to the importer, then resolving against its deps.

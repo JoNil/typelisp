@@ -474,27 +474,27 @@ step source-math-exp-pure
 run check stdlib_math_exp_pure.tl --no-prebuilt-stdlib
 exit 0
 step prebuilt-array-take-global-write
-run check array_take_global_write.tl
+run check array_take_global_write.tl --stdlib-root .
 exit 1
 stderr contains typecheck: comptime purity rejects mutable global items
 step source-array-take-global-write
-run check array_take_global_write.tl --no-prebuilt-stdlib
+run check array_take_global_write.tl --stdlib-root . --no-prebuilt-stdlib
 exit 1
 stderr contains typecheck: comptime purity rejects mutable global items
 step prebuilt-array-take-global-live-write
-run check array_take_global_live_write.tl
+run check array_take_global_live_write.tl --stdlib-root .
 exit 1
 stderr contains typecheck: comptime purity rejects mutable global live
 step source-array-take-global-live-write
-run check array_take_global_live_write.tl --no-prebuilt-stdlib
+run check array_take_global_live_write.tl --stdlib-root . --no-prebuilt-stdlib
 exit 1
 stderr contains typecheck: comptime purity rejects mutable global live
 step prebuilt-array-take-live-read
-run check array_take_live_read.tl
+run check array_take_live_read.tl --stdlib-root .
 exit 1
 stderr contains typecheck: comptime purity rejects mutable global live; reference path: bad -> read-live -> live
 step source-array-take-live-read
-run check array_take_live_read.tl --no-prebuilt-stdlib
+run check array_take_live_read.tl --stdlib-root . --no-prebuilt-stdlib
 exit 1
 stderr contains typecheck: comptime purity rejects mutable global live; reference path: bad -> read-live -> live
 step prebuilt-comptime-dead-outer-local-call

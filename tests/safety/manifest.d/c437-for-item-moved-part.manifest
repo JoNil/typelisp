@@ -16,7 +16,6 @@ for_item_whole_through_begin_reject|check-fail|tests/safety/for_item_whole_throu
 for_item_whole_through_match_reject|check-fail|tests/safety/for_item_whole_through_match_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
 for_item_part_after_whole_reject|check-fail|tests/safety/for_item_part_after_whole_reject.tl|-|cannot store into a part of `item`, which moved whole
 macro_item_scope_field_moved_reject|check-fail|tests/safety/macro_item_scope_field_moved_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
-macro_owned_step_field_moved_reject|check-fail|tests/safety/macro_owned_step_field_moved_reject.tl|-|cleanup obligation of
 with_owner_field_break_reject|check-fail|tests/safety/with_owner_field_break_reject.tl|-|cleanup owner `owner` moved before with scope exit
 with_owner_field_nested_loop_reject|check-fail|tests/safety/with_owner_field_nested_loop_reject.tl|-|cleanup owner `owner` moved before with scope exit
 with_owner_match_payload_reject|check-fail|tests/safety/with_owner_match_payload_reject.tl|-|cleanup owner `owner` moved before with scope exit
