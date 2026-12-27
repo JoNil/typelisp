@@ -4170,134 +4170,131 @@
     [lpath (build-package-lock-path (string.copy manifest-dir))]
     [dns : git_refs.SystemDns (Unloaded)]
     [inact-err : ResultBuildPackageString (Ok "")]
-    (for [i (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
-      (let
-        [dep (load.compiler-pkg-dep-list-at deps i)]
-        [active?
-          (build-package-dep-active?
-            (& dep)
-            (package_dep_core.clone-package-dep-context (& context))
-            (target_cfg.clone-compiler-target-cfg target))]
-        [keep-test?
-          (and
-            nested
-            dep.activation.test-only
+    (for [pass (iterator.range 0 2)]
+      (for [i (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
+        (let
+          [dep (load.compiler-pkg-dep-list-at deps i)]
+          [active?
             (build-package-dep-active?
               (& dep)
-              (package_dep_core.PackageDepContext.TestContext)
-              (target_cfg.clone-compiler-target-cfg target)))]
-        (cond
-          [(or
-              keep-test?
-              (and
-                active?
-                (not (load.compiler-load-github-dependency-path? (& dep.path)))))
-            (set! (deref out) (load.compiler-pkg-dep-list-push out dep))]
-          [(and
-              (load.compiler-load-github-dependency-path? (& dep.path))
-              (or active? (not (and nested dep.activation.test-only))))
-            (let
-              [la
-                (if nested
-                  (str_cat.str-cat
-                    (string.copy prefix)
-                    "/"
-                    (string.copy (& dep.alias)))
-                  (string.copy (& dep.alias)))]
-              [act
-                (package_dep_core.clone-package-dep-activation
-                  (& dep.activation))]
-              [gd
-                (try
-                  (build-parse-git-dependency
-                    manifest-dir
-                    (string.copy (& la))
-                    (string.copy (& dep.path))))]
-              (when nested (set! act.test-only (not prod)))
-              (if active?
+              (package_dep_core.clone-package-dep-context (& context))
+              (target_cfg.clone-compiler-target-cfg target))]
+          [gh? (load.compiler-load-github-dependency-path? (& dep.path))]
+          (when
+            (= (= pass 1) (or active? (and nested dep.activation.test-only)))
+            (cond
+              [(and (= pass 1) (not (and active? gh?)))
+                (when
+                  (or
+                    active?
+                    (build-package-dep-active?
+                      (& dep)
+                      (package_dep_core.PackageDepContext.TestContext)
+                      (target_cfg.clone-compiler-target-cfg target)))
+                  (set! (deref out) (load.compiler-pkg-dep-list-push out dep)))]
+              [gh?
                 (let
-                  [res
+                  [la
+                    (if nested
+                      (str_cat.str-cat
+                        (string.copy prefix)
+                        "/"
+                        (string.copy (& dep.alias)))
+                      (string.copy (& dep.alias)))]
+                  [act
+                    (package_dep_core.clone-package-dep-activation
+                      (& dep.activation))]
+                  [gd
                     (try
-                      (build-resolve-github-dependency
-                        sources
+                      (build-parse-git-dependency
                         manifest-dir
-                        (& la)
-                        gd
-                        (& act)
-                        lock-entries
-                        policy))]
-                  (try
-                    (build-package-lock-insert!
-                      st
-                      (string.copy (& lpath))
-                      res.lock-entry))
-                  (set!
-                    (deref out)
-                    (load.compiler-pkg-dep-list-push
-                      out
-                      (load.CompilerPkgDep
-                        dep.alias
-                        (if nested
-                          (load.compiler-load-canonical-path
-                            (&
-                              (load.compiler-load-dependency-root
-                                manifest-dir
-                                res.dep-root)))
-                          res.dep-root)
-                        dep.activation))))
-                (match (cond
-                  [(pkg_policy.package-policy-locked? policy)
-                    (match (build-package-require-lock-entry
-                      manifest-dir
-                      lock-entries
-                      (& la)
-                      (& gd)
-                      (& act))
-                      [(Ok entry) (ResultBuildPackageString.Ok entry.commit)]
-                      [(Err err) (ResultBuildPackageString.Err err)])]
-                  [(build-git-dep-rev? (& gd))
-                    (ResultBuildPackageString.Ok (string.copy (& gd.pin-value)))]
-                  [else
-                    (match (if (pkg_policy.package-policy-update? policy)
-                      (No)
-                      (build-package-lock-matching-entry
-                        lock-entries
-                        (& la)
-                        (& gd)))
-                      [(Some entry) (ResultBuildPackageString.Ok entry.commit)]
-                      [(No)
-                        (if (pkg_policy.package-policy-offline? policy)
-                          (ResultBuildPackageString.Err
-                            (build-package-offline-pin-failure
-                              (string.copy (& lpath))
-                              (& la)
-                              (& gd)))
-                          (build-resolve-git-pin-remote
-                            (&mut dns)
-                            (& la)
-                            (& gd)))])])
-                  [(Ok commit)
-                    (try
-                      (build-package-lock-insert!
-                        st
-                        (string.copy (& lpath))
+                        (string.copy (& la))
+                        (string.copy (& dep.path))))]
+                  (when nested (set! act.test-only (not prod)))
+                  (if active?
+                    (let
+                      [res
                         (try
-                          (build-package-lock-entry
+                          (build-resolve-github-dependency
+                            sources
                             manifest-dir
                             (& la)
-                            (& gd)
-                            act
-                            commit))))
-                    unit]
-                  [(Err err)
-                    (if (pkg_policy.package-policy-offline? policy)
-                      (when
+                            gd
+                            (& act)
+                            lock-entries
+                            policy))]
+                      (try
+                        (build-package-lock-insert!
+                          st
+                          (string.copy (& lpath))
+                          res.lock-entry))
+                      (set!
+                        (deref out)
+                        (load.compiler-pkg-dep-list-push
+                          out
+                          (load.CompilerPkgDep
+                            dep.alias
+                            (if nested
+                              (load.compiler-load-canonical-path
+                                (&
+                                  (load.compiler-load-dependency-root
+                                    manifest-dir
+                                    res.dep-root)))
+                              res.dep-root)
+                            dep.activation))))
+                    (match (cond
+                      [(pkg_policy.package-policy-locked? policy)
+                        (match (build-package-require-lock-entry
+                          manifest-dir
+                          lock-entries
+                          (& la)
+                          (& gd)
+                          (& act))
+                          [(Ok e) (ResultBuildPackageString.Ok e.commit)]
+                          [(Err err) (ResultBuildPackageString.Err err)])]
+                      [(build-git-dep-rev? (& gd))
+                        (ResultBuildPackageString.Ok
+                          (string.copy (& gd.pin-value)))]
+                      [else
+                        (match (if (pkg_policy.package-policy-update? policy)
+                          (No)
+                          (build-package-lock-matching-entry
+                            lock-entries
+                            (& la)
+                            (& gd)))
+                          [(Some e) (ResultBuildPackageString.Ok e.commit)]
+                          [(No)
+                            (if (pkg_policy.package-policy-offline? policy)
+                              (ResultBuildPackageString.Err
+                                (build-package-offline-pin-failure
+                                  (string.copy (& lpath))
+                                  (& la)
+                                  (& gd)))
+                              (build-resolve-git-pin-remote
+                                (&mut dns)
+                                (& la)
+                                (& gd)))])])
+                      [(Ok commit)
+                        (try
+                          (build-package-lock-insert!
+                            st
+                            (string.copy (& lpath))
+                            (try
+                              (build-package-lock-entry
+                                manifest-dir
+                                (& la)
+                                (& gd)
+                                act
+                                commit))))
+                        unit]
+                      [(Err err)
+                        (unless
+                          (pkg_policy.package-policy-offline? policy)
+                          (return (Err err)))
                         (match (& inact-err)
-                          [(Ok _) true]
-                          [(Err _) false])
-                        (set! inact-err (Err err)))
-                      (return (Err err)))])))]
-          [else unit])))
+                          [(Ok _) (set! inact-err (Err err))]
+                          [(Err _) unit])])))]
+              [else unit])))))
     inact-err))
 
 ;; Whether a manifest declares any test-only dependency, for any target.
