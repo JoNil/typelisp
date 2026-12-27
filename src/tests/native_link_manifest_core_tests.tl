@@ -554,6 +554,14 @@
             (string.int->string (+ i 10000)))
           (n.UnspecifiedContent))))
     (let
+      [ok-validation (core.validate (& input) (& limits))]
+      (test.assert-true
+        ok-validation.ok
+        "4096 roots are indexed in linear time within the default work budget")
+      (set!
+        limits.wire.max-work
+        (- (- limits.wire.max-work ok-validation.work-left) 1)))
+    (let
       [validation (core.validate (& input) (& limits))]
       (test.assert-true
         (and
@@ -563,7 +571,7 @@
           (string.eq
             (& (array-ref validation.diagnostics 0).field)
             "validation.work"))
-        "the repeated root comparisons exhaust the semantic scan budget"))))
+        "exhausting the remaining scan budget stops validation"))))
 
 (test
   native-link-span-never-ends-before-it-starts
@@ -869,7 +877,11 @@
       (clone.deep (array-ref input.profile.files 0).path))
     (let
       [indices : (__tl_dyn-array i64)
-        (core.profile! (&mut validation) (& input.manifest) (& input.profile))]
+        (core.profile!
+          (&mut validation)
+          (& input.manifest)
+          (& input.profile)
+          (& (core.collect-declared-roots (& input.manifest) (& input.profile))))]
       [position : n.InputPosition (n.EndInput)]
       [missing : n.InputPosition (n.DefaultInput)]
       (test.assert-true
