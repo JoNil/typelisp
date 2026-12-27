@@ -4003,6 +4003,48 @@
         (__tl-project-field (load.compiler-pkg-dep-list-at ordered 2) alias)
         third-alias))))
 
+(define (compiler-load-manifest-dep-subdir-is?
+  [deps : (& load.CompilerPkgDeps)]
+  [alias : String]
+  [expected : String]) : bool
+  (for [i
+    (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+    (let
+      [dep : load.CompilerPkgDep
+        (load.compiler-pkg-dep-list-at (& deps.ordered) i)]
+      (when
+        (string.eq (& dep.alias) (& alias))
+        (return (string.eq (& dep.subdir) (& expected))))))
+  false)
+
+(define (compiler-load-manifest-git-and-subdir-deps-ok?) : bool
+  (match (compiler-load-parse-manifest
+    "(package (name \"git_demo\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (dependencies (ext (git \"https://Git.Example.Test:8443/Team/Lib/\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"packages/sublib\"))) (port443 (git \"HTTPS://Git.Example.Test:443/team/lib\" (branch \"main\"))) (gh_sub (github \"JoNil-Botta/mono\" (tag \"v2\") (subdir \"libs/core\")))))")
+    [(Ok m)
+      (let
+        [deps : load.CompilerPkgDeps m.deps]
+        (and
+          (= (load.compiler-pkg-deps-count deps) 3)
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "ext"
+            "https://git.example.test:8443/Team/Lib.git#rev=0123456789abcdef0123456789abcdef01234567")
+          (compiler-load-manifest-dep-subdir-is?
+            (& deps)
+            "ext"
+            "packages/sublib")
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "port443"
+            "https://git.example.test/team/lib.git#branch=main")
+          (compiler-load-manifest-dep-subdir-is? (& deps) "port443" "")
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "gh_sub"
+            "https://github.com/JoNil-Botta/mono.git#tag=v2")
+          (compiler-load-manifest-dep-subdir-is? (& deps) "gh_sub" "libs/core")))]
+    [(Err _) false]))
+
 (define (compiler-load-manifest-github-deps-ok?) : bool
   (match (compiler-load-parse-manifest
     "(package (name \"github_demo\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (dependencies (math (github \"JoNil-Botta/math\" (rev \"0123456789abcdef0123456789abcdef01234567\"))) (util (github \"github.com/JoNil-Botta/util.repo\" (tag \"v1.0.0\"))) (core \"../core\")))")
@@ -4366,11 +4408,44 @@
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo/extra\" (rev \"abc\")))))"
       "manifest dependency `math` github address must be `owner/repo` or `github.com/owner/repo`")
     (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"https://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `math` github address must be `owner/repo` or `github.com/owner/repo`")
+    (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (sha \"abc\")))))"
       "manifest dependency `math` github pin must be rev, tag, or branch")
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (rev \"\")))))"
-      "manifest dependency `math` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")))
+      "manifest dependency `math` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://user:pass@git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain credentials")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://127.0.0.1:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://localhost:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git?token=secret\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a query string")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git#frag\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a fragment")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/../lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL path must be non-empty and must not contain `.`, `..`, empty segments, or `.git`")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/lib.git\" (rev \"short\") (subdir \"packages/sub\")))))"
+      "manifest dependency `ext` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"../escape\")))))"
+      "manifest dependency `ext` subdir must be a clean relative POSIX path (no leading `/`, `.`, `..`, `\\`, `:`, `.git`, or control characters)")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (tag \"v1\") (subdir \"/abs\")))))"
+      "manifest dependency `math` subdir must be a clean relative POSIX path (no leading `/`, `.`, `..`, `\\`, `:`, `.git`, or control characters)")))
 
 (define (compiler-load-pkg-manifest-validation-ok?) : bool
   (and
@@ -4533,6 +4608,7 @@
       "expected `package` form, got `module`")
     (compiler-load-pkg-manifest-validation-ok?)
     (compiler-load-manifest-github-deps-ok?)
+    (compiler-load-manifest-git-and-subdir-deps-ok?)
     (compiler-load-pkg-manifest-github-validation-ok?)
     (compiler-load-pkg-manifest-diagnostic-ok?)
     (compiler-load-manifest-settings-diagnostics-ok?)))
@@ -8572,3 +8648,15 @@
     (unless
       rejections
       (io.panic "windows-resources/manifest rejections failed"))))
+
+(test
+  compiler-load-manifest-git-and-subdir-validation
+  (unless
+    (compiler-load-manifest-github-deps-ok?)
+    (io.panic "manifest github deps test failed"))
+  (unless
+    (compiler-load-manifest-git-and-subdir-deps-ok?)
+    (io.panic "manifest git and subdir deps test failed"))
+  (unless
+    (compiler-load-pkg-manifest-github-validation-ok?)
+    (io.panic "manifest git/github validation test failed")))

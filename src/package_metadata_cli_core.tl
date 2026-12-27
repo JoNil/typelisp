@@ -236,15 +236,20 @@
                 (return (build.ResultBuildPackageGraphState.Err failure))]
               [(Ok manifest)
                 (let
-                  [checkout : String
+                  [manifest-dir : String
                     (load.compiler-load-dirname
                       (string.copy (& edge.manifest-path)))]
+                  [checkout : String
+                    (build.build-package-checkout-root
+                      (& manifest-dir)
+                      (& edge.subdir))]
                   [provenance : build.BuildPackageSourceProvenance
                     (if (string.eq (& edge.remote) "")
                       (build.BuildPackageSourceProvenance.Local)
                       (build.BuildPackageSourceProvenance.Fetched
                         (string.copy (& dep.alias))
                         (string.copy (& checkout))
+                        (string.copy (& edge.subdir))
                         (build.build-package-cache-remote
                           (& dep.path)
                           (& checkout))))]

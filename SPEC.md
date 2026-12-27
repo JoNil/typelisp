@@ -4992,8 +4992,10 @@ Example:
   parsed without filesystem context defaults to `bin`.
 - `dependencies` is optional for `bin` packages. Each entry has an alias
   symbol and either a string root path,
-  `(alias "relative/or/absolute/path")`, or a GitHub shorthand source,
-  `(alias (github "owner/repo" (rev "0123456789abcdef0123456789abcdef01234567")))`. A `staticlib` package must
+  `(alias "relative/or/absolute/path")`, a general Git remote source,
+  `(alias (git "https://git.example.com/team/repo.git" (rev "0123456789abcdef0123456789abcdef01234567") [(subdir "packages/lib")]))`,
+  or a GitHub shorthand source,
+  `(alias (github "owner/repo" (rev "0123456789abcdef0123456789abcdef01234567") [(subdir "packages/lib")]))`. A `staticlib` package must
   not declare normal TypeLisp package dependencies. Its manifest is rejected
   at the first normal dependency alias, before any path or Git source is
   resolved, fetched, built, or loaded. The diagnostic names the library and
@@ -5029,12 +5031,26 @@ Example:
   context. A `staticlib` may declare test-only dependencies for its own
   validation as a command root; when another package acquires it, those
   declarations are ignored and its test material is not validated there.
-- GitHub shorthand also accepts `github.com/owner/repo` addresses. It requires
-  exactly one non-empty `rev`, `tag`, or `branch` string pin. A `rev` must be
-  a full lowercase hexadecimal object ID (40 digits for SHA-1, or 64 for
-  SHA-256); abbreviations and ref names require `tag` or `branch` instead.
-  It normalizes to
-  a git remote URL with a pin fragment such as
+- GitHub shorthand `(github "owner/repo" (rev|tag|branch "V") [(subdir "P")])`
+  also accepts `github.com/owner/repo` addresses (and never takes full URLs).
+  General Git remotes use `(git "URL" (rev|tag|branch "V") [(subdir "P")])`.
+  Both require exactly one non-empty `rev`, `tag`, or `branch` string pin. A
+  `rev` must be a full lowercase hexadecimal object ID (40 digits for SHA-1, or
+  64 for SHA-256); abbreviations and ref names require `tag` or `branch`
+  instead. General remote URLs require `https://` (`http://` is permitted only
+  for literal loopback IPs `127.0.0.1` or `[::1]` when the machine-local user
+  config explicitly sets `"git-loopback-http": true`; `http://localhost` is
+  always rejected), reject credentials (`userinfo@`), query strings, fragments,
+  control characters, NUL, backslashes, empty paths, empty segments, `.`, `..`,
+  and `.git` segments, lowercase the scheme and host, strip `:443` for `https`
+  (preserving non-default ports), and append a canonical `.git` suffix when
+  absent. Optional `(subdir "P")` must be a clean relative POSIX path (no
+  leading/trailing `/`, no `.` or `..` segments, no `\`, no `:`, no `.git`
+  segment, no control characters) and loads `<checkout>/<P>/typelisp.pkg` while
+  keeping fetched package verification, native link/resource inventory checks,
+  and `subdir` path confinement (forbidding `..` escapes out of `<P>` and any
+  derived `target/` directory) over the repository checkout.
+  GitHub shorthand normalizes to a git remote URL with a pin fragment such as
   `https://github.com/owner/repo.git#rev=0123456789abcdef0123456789abcdef01234567`.
 - Dependency aliases use the same character rules as package names: ASCII
   letters, digits, `-`, and `_`. Duplicate aliases are rejected.
@@ -5109,7 +5125,8 @@ Example:
   ```
 
   Each dependency records the manifest alias, normalized URL, original pin
-  kind/value (`rev`, `tag`, or `branch`), activation (`context` `normal` or
+  kind/value (`rev`, `tag`, or `branch`), optional `(subdir "P")` (omitted when
+  absent), activation (`context` `normal` or
   `test`, `targets` `all`, `linux-x86_64`, or `windows-x86_64`; both always
   spelled), and exact resolved commit. An annotated tag records its peeled
   commit. Other versions, including v1, are rejected; `--update-lock`
@@ -5122,7 +5139,7 @@ Example:
   non-string values, and unknown versions are rejected; emitters write stable,
   human-readable entries sorted by alias. Package builds load `typelisp.lock`
   from the declaring package root and replay an entry only when its alias, URL,
-  pin kind, and pin value match the manifest dependency (a changed activation
+  pin kind, pin value, and optional subdir match the manifest dependency (a changed activation
   is rewritten); replay converts the
   dependency to the recorded exact commit before fetching. Missing or stale
   entries are resolved from the manifest pin and included in the next emitted

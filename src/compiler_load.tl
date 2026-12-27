@@ -2,6 +2,7 @@
 (import package_lock_core as package_edit)
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
+(import package_git_remote as git_remote)
 (import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
 
@@ -3774,11 +3775,7 @@
             (iterator.range 0 (compiler-pkg-dep-list-count (& m.deps.ordered)))]
             (let
               [d (compiler-pkg-dep-list-at (& m.deps.ordered) j)]
-              (when
-                (and
-                  (not d.activation.test-only)
-                  (compiler-load-github-dependency-path? (& d.path)))
-                (return true))))]
+              (when (and (not d.activation.test-only) d.remote) (return true))))]
         [_ unit]))
     false))
 
@@ -8490,7 +8487,7 @@
                     module-path
                     stdlib-roots)]
                 [(CompilerLoadSomePath dep-path)
-                  (if (compiler-load-github-dependency-path?
+                  (if (compiler-load-git-dependency-path?
                     (& (string.copy dep-path)))
                     (Err
                       (str_cat.str-cat
@@ -8636,7 +8633,7 @@
                       local)]
                   [_ local]))]
             [(CompilerLoadSomePath dep-path)
-              (if (compiler-load-github-dependency-path?
+              (if (compiler-load-git-dependency-path?
                 (& (string.copy dep-path)))
                 (Err
                   (str_cat.str-cat
@@ -20589,6 +20586,8 @@
 (defstruct CompilerPkgDep
   (alias String)
   (path String)
+  (subdir String)
+  (remote bool)
   (activation package_dep_core.PackageDepActivation))
 
 (clone_gen.gen-clone CompilerPkgDep)
@@ -20989,9 +20988,7 @@
           (let
             [dep (compiler-pkg-dep-list-at (& deps) i)]
             (unless
-              (or
-                (and (>= cur 0) dep.activation.test-only)
-                (compiler-load-github-dependency-path? (& dep.path)))
+              (or (and (>= cur 0) dep.activation.test-only) dep.remote)
               (let
                 [dp
                   (compiler-load-normalize-path
@@ -21158,13 +21155,17 @@
   [alias : String]
   [path : String]
   [tail : (& CompilerPkgDeps)]) : CompilerPkgDeps
-  (CompilerPkgDeps
-    (compiler-pkg-dep-list-cons
-      (CompilerPkgDep
-        alias
-        path
-        (package_dep_core.package-dep-activation-default))
-      (& tail.ordered))))
+  (let
+    [remote : bool (compiler-load-git-dependency-path? (& path))]
+    (CompilerPkgDeps
+      (compiler-pkg-dep-list-cons
+        (CompilerPkgDep
+          alias
+          path
+          ""
+          remote
+          (package_dep_core.package-dep-activation-default))
+        (& tail.ordered)))))
 
 (define (compiler-pkg-deps-from-list [deps : CompilerPkgDepList]) : CompilerPkgDeps
   (CompilerPkgDeps deps))
@@ -21208,8 +21209,8 @@
         (set! ok false)))
     (= i n)))
 
-(define (compiler-load-github-dependency-path? [path : (& str)]) : bool
-  (compiler-load-string-prefix-at? path "https://github.com/" 0))
+(define (compiler-load-git-dependency-path? [path : (& str)]) : bool
+  (git_remote.git-remote-location? path))
 
 (define (compiler-load-github-pin-kind-valid? [kind : String]) : bool
   (or (string.eq kind "rev") (string.eq kind "tag") (string.eq kind "branch")))
@@ -21299,6 +21300,53 @@
       (Err
         (str_cat.str-cat "manifest field `" fname "` must have a string value"))]))
 
+(defstruct CompilerLoadManifestDepValue
+  (path String)
+  (subdir String)
+  (remote bool))
+
+(defenum ResultPkgDepValue
+  (:must-use)
+  (Ok CompilerLoadManifestDepValue)
+  (Err String))
+
+(define (compiler-load-manifest-git-subdir
+  [alias : (& str)]
+  [form : reader.SpannedSexpr]) : ResultPkgString
+  (match (reader.sexpr-view form)
+    [(List (slice (Sym kind _) & tail))
+      (unless
+        (string.eq (compiler-load-symbol-text kind) "subdir")
+        (return
+          (Err
+            (str_cat.str-cat
+              "manifest dependency `"
+              (string.copy alias)
+              "` optional git option must be `(subdir \"path\")`"))))
+      (match tail
+        [(slice (Str val-id _))
+          (let
+            [subdir : String (compiler-load-manifest-owned-intern-text val-id)]
+            (if (git_remote.valid-subdir? (& subdir))
+              (Ok subdir)
+              (Err
+                (str_cat.str-cat
+                  "manifest dependency `"
+                  (string.copy alias)
+                  "` subdir must be a clean relative POSIX path (no leading `/`, `.`, `..`, `\\`, `:`, `.git`, or control characters)"))))]
+        [_
+          (Err
+            (str_cat.str-cat
+              "manifest dependency `"
+              (string.copy alias)
+              "` subdir must be a single string value"))])]
+    [_
+      (Err
+        (str_cat.str-cat
+          "manifest dependency `"
+          (string.copy alias)
+          "` optional git option must be `(subdir \"path\")`"))]))
+
 (define (compiler-load-manifest-github-pin
   [alias : String]
   [address : String]
@@ -21344,14 +21392,28 @@
 
 (define (compiler-load-manifest-github-value
   [alias : String]
-  [source-tail : (& program (Slice reader.SpannedSexpr))]) : ResultPkgString
+  [source-tail : (& program (Slice reader.SpannedSexpr))]) : ResultPkgDepValue
   (match source-tail
     [(slice (Str address-id _) & after-address)
       (let
         [address : String (ci.intern-id-str address-id)]
         (match after-address
           [(slice pin-form)
-            (compiler-load-manifest-github-pin alias address pin-form)]
+            (let
+              [normalized
+                (try (compiler-load-manifest-github-pin alias address pin-form))]
+              (Ok (CompilerLoadManifestDepValue normalized "" true)))]
+          [(slice pin-form subdir-form)
+            (let
+              [normalized
+                (try
+                  (compiler-load-manifest-github-pin
+                    (string.copy (& alias))
+                    address
+                    pin-form))]
+              [subdir
+                (try (compiler-load-manifest-git-subdir (& alias) subdir-form))]
+              (Ok (CompilerLoadManifestDepValue normalized subdir true)))]
           [_
             (Err
               (str_cat.str-cat
@@ -21363,48 +21425,148 @@
         (str_cat.str-cat
           "manifest dependency `"
           alias
-          "` github source must be `(github \"owner/repo\" (rev|tag|branch \"pin\"))`"))]))
+          "` github source must be `(github \"owner/repo\" (rev|tag|branch \"pin\") [(subdir \"path\")])`"))]))
 
-(define (compiler-load-manifest-dependency-value
-  [etail : (& program (Slice reader.SpannedSexpr))]
-  [alias : String]) : ResultPkgString
-  (match etail
-    [(slice (Str path-id _))
-      (Ok (compiler-load-manifest-owned-intern-text path-id))]
-    [(slice vhead)
-      (match (reader.sexpr-view vhead)
-        [(List (slice (Sym source-kind _) & source-tail))
-          (if (string.eq (compiler-load-symbol-text source-kind) "github")
-            (compiler-load-manifest-github-value alias source-tail)
-            (Err
-              (str_cat.str-cat
-                "manifest dependency `"
-                alias
-                "` must be a path string or github source")))]
-        [(List (slice _ & _))
+(define (compiler-load-manifest-git-pin
+  [alias : String]
+  [remote-url : String]
+  [pin-form : reader.SpannedSexpr]) : ResultPkgString
+  (match (reader.sexpr-view pin-form)
+    [(List (slice (Sym pin-kind _) & pin-tail))
+      (let
+        [kind : String (compiler-load-symbol-text pin-kind)]
+        (if (compiler-load-github-pin-kind-valid? (string.copy (& kind)))
+          (match pin-tail
+            [(slice (Str pin-value-id _))
+              (let
+                [pin-value : String
+                  (compiler-load-manifest-owned-intern-text pin-value-id)]
+                (if (and
+                  (string.eq (& pin-value) "")
+                  (not (string.eq (& kind) "rev")))
+                  (Err
+                    (str_cat.str-cat
+                      "manifest dependency `"
+                      alias
+                      "` git pin must not be empty"))
+                  (match (git_remote.normalize-git-remote (& remote-url))
+                    [(Err message)
+                      (Err
+                        (str_cat.str-cat
+                          "manifest dependency `"
+                          alias
+                          "` "
+                          message))]
+                    [(Ok normalized)
+                      (Ok (str_cat.str-cat normalized "#" kind "=" pin-value))])))]
+            [_
+              (Err
+                (str_cat.str-cat
+                  "manifest dependency `"
+                  alias
+                  "` git pin must be a single string value"))])
           (Err
             (str_cat.str-cat
               "manifest dependency `"
               alias
-              "` must be a path string or github source"))]
-        [_
-          (Err
-            (str_cat.str-cat
-              "manifest dependency `"
-              alias
-              "` must be a path string or github source"))])]
-    [(slice _ & _)
-      (Err
-        (str_cat.str-cat
-          "manifest dependency `"
-          alias
-          "` takes a single path string or github source"))]
+              "` git pin must be rev, tag, or branch"))))]
     [_
       (Err
         (str_cat.str-cat
           "manifest dependency `"
           alias
-          "` must be a path string or github source"))]))
+          "` git source requires exactly one rev, tag, or branch pin"))]))
+
+(define (compiler-load-manifest-git-value
+  [alias : String]
+  [source-tail : (& program (Slice reader.SpannedSexpr))]) : ResultPkgDepValue
+  (match source-tail
+    [(slice (Str url-id _) & after-url)
+      (let
+        [remote-url : String (compiler-load-manifest-owned-intern-text url-id)]
+        (match after-url
+          [(slice pin-form)
+            (let
+              [normalized
+                (try (compiler-load-manifest-git-pin alias remote-url pin-form))]
+              (Ok (CompilerLoadManifestDepValue normalized "" true)))]
+          [(slice pin-form subdir-form)
+            (let
+              [normalized
+                (try
+                  (compiler-load-manifest-git-pin
+                    (string.copy (& alias))
+                    remote-url
+                    pin-form))]
+              [subdir
+                (try (compiler-load-manifest-git-subdir (& alias) subdir-form))]
+              (Ok (CompilerLoadManifestDepValue normalized subdir true)))]
+          [_
+            (Err
+              (str_cat.str-cat
+                "manifest dependency `"
+                alias
+                "` git source requires exactly one rev, tag, or branch pin and at most one `(subdir \"path\")`"))]))]
+    [_
+      (Err
+        (str_cat.str-cat
+          "manifest dependency `"
+          alias
+          "` git source must be `(git \"url\" (rev|tag|branch \"pin\") [(subdir \"path\")])`"))]))
+
+(define (compiler-load-manifest-dependency-value
+  [etail : (& program (Slice reader.SpannedSexpr))]
+  [alias : String]) : ResultPkgDepValue
+  (match etail
+    [(slice (Str path-id _))
+      (let
+        [path : String (compiler-load-manifest-owned-intern-text path-id)]
+        [remote : bool
+          (compiler-load-string-prefix-at?
+            (& path)
+            (& git_remote.package-dep-github-prefix)
+            0)]
+        (Ok (CompilerLoadManifestDepValue path "" remote)))]
+    [(slice vhead)
+      (match (reader.sexpr-view vhead)
+        [(List (slice (Sym source-kind _) & source-tail))
+          (let
+            [kind : String (compiler-load-symbol-text source-kind)]
+            (cond
+              [(string.eq (& kind) "github")
+                (compiler-load-manifest-github-value alias source-tail)]
+              [(string.eq (& kind) "git")
+                (compiler-load-manifest-git-value alias source-tail)]
+              [else
+                (Err
+                  (str_cat.str-cat
+                    "manifest dependency `"
+                    alias
+                    "` must be a path string, git source, or github source"))]))]
+        [(List (slice _ & _))
+          (Err
+            (str_cat.str-cat
+              "manifest dependency `"
+              alias
+              "` must be a path string, git source, or github source"))]
+        [_
+          (Err
+            (str_cat.str-cat
+              "manifest dependency `"
+              alias
+              "` must be a path string, git source, or github source"))])]
+    [(slice _ & _)
+      (Err
+        (str_cat.str-cat
+          "manifest dependency `"
+          alias
+          "` takes a single path string, git source, or github source"))]
+    [_
+      (Err
+        (str_cat.str-cat
+          "manifest dependency `"
+          alias
+          "` must be a path string, git source, or github source"))]))
 
 (define (compiler-load-manifest-kind-token [val : String]) : ResultCompilerPkgKind
   (if (string.eq val "bin")
@@ -21440,7 +21602,7 @@
                 (if (> (length values) 0)
                   1
                   0)]
-              [dep-path : String
+              [dep-value : CompilerLoadManifestDepValue
                 (match (compiler-load-manifest-dependency-value
                   (slice-view values 0 source-count)
                   (string.copy (& name)))
@@ -21452,6 +21614,9 @@
                           path
                           entry
                           message)))])]
+              [dep-path : String dep-value.path]
+              [dep-subdir : String dep-value.subdir]
+              [dep-remote : bool dep-value.remote]
               [activation : package_dep_core.PackageDepActivation
                 (match (package_dep_core.package-dep-parse-activation
                   (& name)
@@ -21492,7 +21657,12 @@
                 out.ordered
                 (compiler-pkg-dep-list-push
                   (& out.ordered)
-                  (CompilerPkgDep name dep-path activation))))]
+                  (CompilerPkgDep
+                    name
+                    dep-path
+                    dep-subdir
+                    dep-remote
+                    activation))))]
           [(List (slice _ & _) _)
             (return
               (Err
@@ -23539,13 +23709,16 @@
   (match entries
     [(slice entry & rest)
       (match (reader.spanned-sexpr-view entry)
-        [(List (slice (Sym alias _) source) _)
+        [(List (slice (Sym alias _) source & _) _)
           (match (reader.spanned-sexpr-view source)
             [(Str value span)
               (let
                 [text : String (ci.intern-id-str value)]
                 (when
-                  (compiler-load-github-dependency-path? (& text))
+                  (compiler-load-string-prefix-at?
+                    (& text)
+                    (& git_remote.package-dep-github-prefix)
+                    0)
                   (let
                     [hash : i64
                       (string.index-of-byte (& text) 0 (cast '#' : u8))]
@@ -23562,20 +23735,24 @@
                                 (- (string.string-length (& text)) (+ hash 5)))))))
                       (return
                         (compiler-load-manifest-rev-error path alias span))))))]
-            [(List (slice (Sym head _) (Str _ _) pin) _)
-              (when
-                (string.eq (compiler-load-symbol-text head) "github")
-                (match (reader.spanned-sexpr-view pin)
-                  [(List (slice (Sym kind _) (Str value _)) span)
-                    (when
-                      (and
-                        (string.eq (compiler-load-symbol-text kind) "rev")
-                        (not
-                          (package_cache_core.package-cache-canonical-commit?
-                            (& (ci.intern-id-str value)))))
-                      (return
-                        (compiler-load-manifest-rev-error path alias span)))]
-                  [_ unit]))]
+            [(List (slice (Sym head _) (Str _ _) pin & _) _)
+              (let
+                [head-name : String (compiler-load-symbol-text head)]
+                (when
+                  (or
+                    (string.eq (& head-name) "github")
+                    (string.eq (& head-name) "git"))
+                  (match (reader.spanned-sexpr-view pin)
+                    [(List (slice (Sym kind _) (Str value _)) span)
+                      (when
+                        (and
+                          (string.eq (compiler-load-symbol-text kind) "rev")
+                          (not
+                            (package_cache_core.package-cache-canonical-commit?
+                              (& (ci.intern-id-str value)))))
+                        (return
+                          (compiler-load-manifest-rev-error path alias span)))]
+                    [_ unit])))]
             [_ unit])]
         [_ unit])
       (compiler-load-manifest-validate-rev-entries path rest manifest)]
@@ -24140,7 +24317,7 @@
                   "': "
                   import-path))]
             [(CompilerLoadSomePath dep-path)
-              (if (compiler-load-github-dependency-path?
+              (if (compiler-load-git-dependency-path?
                 (& (string.copy dep-path)))
                 (Err
                   (str_cat.str-cat

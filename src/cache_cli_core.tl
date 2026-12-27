@@ -138,7 +138,7 @@
       (cache.package-cache-pin-kind-name
         (lock.package-lock-pin-kind-copy (& entry.pin-kind)))]
     [remote : String
-      (if (git_remote.github-remote? (& entry.url))
+      (if (git_remote.git-remote? (& entry.url))
         (string.copy (& entry.url))
         "<redacted-remote>")]
     [remote-id : String
@@ -272,6 +272,7 @@
 (define (cache-observe-metadata
   [path : (& str)]
   [key : (& cache.PackageCacheKey)]
+  [subdir : (& str)]
   [size : i64]) : CacheObservation
   (let
     [metadata : String (cache.package-cache-metadata-path path)]
@@ -299,20 +300,22 @@
               size)))])
     (match (cache.package-cache-read-entry (& metadata) (& marker) key)
       [(MetadataComplete)
-        (match (cache.package-cache-check-regular
-          (& (fs.path-join path "typelisp.pkg"))
-          "typelisp.pkg")
-          [(Ok _) (CacheObservation "metadata-complete" "" size)]
-          [(Err failure)
-            (if failure.unavailable
-              (CacheObservation
-                "unavailable"
-                "could not stat cached manifest"
-                size)
-              (CacheObservation
-                "corrupt"
-                "missing or invalid cached manifest"
-                size))])]
+        (let
+          [manifest-rel : String (git_remote.manifest-relative-path subdir)]
+          (match (cache.package-cache-check-regular
+            (& (fs.path-join path (& manifest-rel)))
+            (& manifest-rel))
+            [(Ok _) (CacheObservation "metadata-complete" "" size)]
+            [(Err failure)
+              (if failure.unavailable
+                (CacheObservation
+                  "unavailable"
+                  "could not stat cached manifest"
+                  size)
+                (CacheObservation
+                  "corrupt"
+                  "missing or invalid cached manifest"
+                  size))]))]
       [(MetadataReadFailure _)
         (CacheObservation "unavailable" "could not read metadata" size)]
       [(MarkerReadFailure _)
@@ -329,7 +332,8 @@
 
 (define (cache-verify-directory
   [path : (& str)]
-  [key : (& cache.PackageCacheKey)]) : CacheObservation
+  [key : (& cache.PackageCacheKey)]
+  [subdir : (& str)]) : CacheObservation
   ;; Publishers replace a slot via directory renames. Bound the shared proof
   ;; by the identity of the published directory without acquiring its lock.
   (let
@@ -340,7 +344,7 @@
           (return
             (CacheObservation "unavailable" "could not identify entry" -1))])]
     [size : i64 (cache-entry-size path 256)]
-    [metadata (cache-observe-metadata path key size)]
+    [metadata (cache-observe-metadata path key subdir size)]
     [observation : CacheObservation
       (if (string.eq (& metadata.state) "metadata-complete")
         (let
@@ -378,18 +382,19 @@
 (define (cache-observe-entry
   [path : (& str)]
   [key : (& cache.PackageCacheKey)]
+  [subdir : (& str)]
   [orphan : bool]
   [verify : bool]) : CacheObservation
   (match (fs.try-file-kind-no-follow path)
     [(OkFsFileKind (FsFileDirectory))
-      (when verify (return (cache-verify-directory path key)))
+      (when verify (return (cache-verify-directory path key subdir)))
       (let
         [size : i64 (cache-entry-size path 256)]
         (cond
           [(< size 0)
             (CacheObservation "unavailable" "could not measure entry" -1)]
           [orphan (CacheObservation "unreferenced" "" size)]
-          [else (cache-observe-metadata path key size)]))]
+          [else (cache-observe-metadata path key subdir size)]))]
     [(OkFsFileKind _)
       (CacheObservation "corrupt" "entry is not a directory" -1)]
     [(ErrFsFileKind error)
@@ -448,6 +453,7 @@
               (cache-observe-entry
                 (& (fs.path-join git (& component)))
                 (& key)
+                (& entry.subdir)
                 false
                 verify)])]
         ;; A row this host never activates, even for tests, is never fetched.
@@ -526,12 +532,13 @@
                     [path (fs.path-join git name)]
                     [key (cache.PackageCacheKey "" "")]
                     [observation
-                      (cache-observe-entry (& path) (& key) true false)]
+                      (cache-observe-entry (& path) (& key) "" true false)]
                     [entry
                       (lock.PackageLockEntry
                         ""
                         ""
                         (Rev)
+                        ""
                         ""
                         (package_dep_core.package-dep-activation-default)
                         (if (string.eq (& observation.state) "unreferenced")

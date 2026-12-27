@@ -97,7 +97,8 @@ Local packages are described by a std-only S-expression manifest named
   (kind bin)
   (dependencies
     (math "../math")
-    (lint (github "JoNil-Botta/typelisp-lint" (rev "0123456789abcdef0123456789abcdef01234567"))))
+    (lint (github "JoNil-Botta/typelisp-lint" (rev "0123456789abcdef0123456789abcdef01234567")))
+    (util (git "https://git.example.com/team/mono.git" (tag "v1.0.0") (subdir "packages/util"))))
   (link
     (libraries "raylib")
     (search-paths "vendor/raylib/lib")
@@ -424,15 +425,27 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
 | `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
 | `github-refs-origin` | Trusted mirror for GitHub ref lookups and checkouts. The default is `https://github.com`. Use an HTTPS origin with an optional port and no credentials, path, query or fragment. Plain HTTP is accepted only for `127.0.0.1` or `[::1]`. |
+| `git-loopback-http` | Boolean (default `false`). Machine-local opt-in for plain `http://` `(git ...)` remotes pointing strictly to literal loopback IPs `127.0.0.1` or `[::1]` (intended for local test fixtures; `http://localhost` is always rejected). |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
 version field. Explicit build flags retain precedence over project defaults.
 
-GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
-SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
-use the same format. An active checkout is fetched natively over smart HTTPS,
-with platform trust, no redirects and no credentials. TypeLisp runs no host
+Git `rev` pins (in both `(git ...)` and `(github ...)`) must be full lowercase
+hexadecimal object IDs (40 digits for SHA-1, or 64 for SHA-256). Use `tag` or
+`branch` for a named ref. Lock commits use the same format. General Git remotes
+use `(git "URL" (rev|tag|branch "V") [(subdir "P")])`, and `(github "owner/repo"
+(rev|tag|branch "V") [(subdir "P")])` stays shorthand for GitHub repositories.
+Remote URLs require `https://` (plain `http://` is accepted only for literal
+loopback IPs `127.0.0.1` or `[::1]` when the machine-local `config.json`
+explicitly sets `"git-loopback-http": true`; `http://localhost` is always
+rejected), must not contain credentials (`userinfo@`), query strings, or
+fragments, and are normalized deterministically: lowercase scheme and host,
+`:443` stripped for `https` (non-default ports preserved), dot segments
+(`.`/`..`), empty segments, `.git` segments, backslashes, and control
+characters rejected, and a canonical `.git` suffix ensured. An active checkout is
+fetched natively over smart HTTP(S), with platform trust, no redirects and no
+credentials. TypeLisp runs no host
 Git and reads no Git configuration. It prefers smart HTTP protocol v2 with
 `ls-refs` and accepts v0/v1 with the `# service=git-upload-pack` preamble when
 v2 is unavailable; other protocol versions are rejected. It requests the exact
@@ -445,6 +458,15 @@ self-contained (thin packs with external `REF_DELTA` bases are rejected; no
 alternates, local object reuse or incremental fetches are used) and is verified
 as that commit before its tree is written.
 
+Optional `(subdir "P")` selects a package located at `<checkout>/<P>/typelisp.pkg`
+inside the repository while keeping full checkout verification, committed
+inventory verification of native link search paths and Windows resources, and
+confinement over `<checkout>/<P>` (forbidding `..` escapes out of `P` and any
+derived `target/` directory). `P` must be a clean relative POSIX path with no
+leading or trailing `/`, no empty segments, no `.` or `..`, no `\`, no `:`, no
+`.git` segment, and no control characters. `typelisp.lock` (version 2) stores an
+optional `(subdir "P")` field when present and omits it otherwise.
+
 Only directory (`040000`), regular file (`100644`) and executable file
 (`100755`) tree entries are supported. Submodules/gitlinks (`160000`), symlinks
 (`120000`), and other special tree modes are rejected. Git LFS, smudge/clean
@@ -452,13 +474,16 @@ filters, `.gitattributes` line-ending conversions, authentication/private
 repositories and SSH remotes are unsupported; committed bytes are checked out
 verbatim.
 
-Discovery, acquisition, the lock and cache metadata use the same
-`https://github.com/owner/repo.git` identity. String sources can omit the
-`.git` suffix. Both clean spellings expose the same artifact paths on a cache
-hit. A query before the pin triggers path redaction in events and is discarded
-before acquisition. Owner and repository are single ASCII components
-containing letters, digits, dots, hyphens or underscores. Empty components,
-`.` and `..` are rejected. A configured mirror changes only the transport origin.
+Discovery, acquisition, the lock and cache metadata use the same normalized
+remote URL identity (for GitHub, `https://github.com/owner/repo.git`). String
+sources can omit the `.git` suffix. Both clean spellings expose the same
+artifact paths on a cache hit. A query before the pin triggers path redaction
+in events and is discarded before acquisition. For `(github ...)`, owner and
+repository are single ASCII components containing letters, digits, dots,
+hyphens or underscores; empty components, `.` and `..` are rejected. A
+configured `github-refs-origin` mirror changes only the transport origin for
+GitHub remotes; non-GitHub `(git ...)` remotes connect directly to their own
+normalized origin.
 
 An active checkout can take longer than ten minutes. It times out after
 600 seconds without progress across connection setup, transfer, verification
@@ -500,11 +525,13 @@ fetched source for positions. Synthetic cache errors have no source offsets
 and never read a file named by a display label.
 
 After publication, additional
-files under the root `target/` directory are allowed as derived outputs.
+files under a committed package root's `target/` directory (at the checkout
+root or a subdirectory containing a tracked `typelisp.pkg`) are allowed as
+derived outputs.
 Tracked files there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched
 checkout, including transitive imports. Only exact tracked file names qualify.
-A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
+A `target/` directory elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
 fetched and verified. If the remote is unavailable, verification failure stops
 the build and reports the corruption.
 

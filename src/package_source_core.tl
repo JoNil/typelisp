@@ -445,10 +445,8 @@
       (cache_inventory.package-inventory-build-output? (& name))
       (or
         (string.eq relative "")
-        (io.file-exists?
-          (package-source-root-join
-            checkout-root
-            (package-source-relative-join relative "typelisp.pkg"))))))
+        (package-source-dir-has-manifest?
+          (package-source-root-join checkout-root (string.copy relative))))))
     (Ok (string.copy checkout-root))
     (let
       [child-relative : String (package-source-relative-join relative name)]

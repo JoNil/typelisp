@@ -460,10 +460,14 @@
                 (load.CompilerPkgDep
                   "first-a"
                   "first"
+                  ""
+                  false
                   (package_dep_core.package-dep-activation-default))))
             (load.CompilerPkgDep
               "first-b"
               "first/."
+              ""
+              false
               (package_dep_core.package-dep-activation-default)))]
         [merged-catalog-deps : load.CompilerPkgDepList
           (build.build-package-graph-catalog-deps
@@ -503,6 +507,8 @@
           (load.CompilerPkgDep
             "dep"
             "../dep"
+            ""
+            false
             (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
@@ -547,6 +553,8 @@
           (load.CompilerPkgDep
             "runtime"
             "../runtime"
+            ""
+            false
             (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
@@ -1366,11 +1374,15 @@
         (load.CompilerPkgDep
           "remote"
           "target/typelisp/git-deps/remote"
+          ""
+          false
           (package_dep_core.package-dep-activation-default))]
       [local : load.CompilerPkgDep
         (load.CompilerPkgDep
           "local"
           "../local"
+          ""
+          false
           (package_dep_core.package-dep-activation-default))]
       [deps : load.CompilerPkgDepList
         (load.compiler-pkg-dep-list-push
@@ -1394,10 +1406,14 @@
         (build_run_core.source-tool-args-append
           (build_run_core.source-tool-args-append
             (build_run_core.source-tool-args-append
-              expected1
-              "target/typelisp/git-deps/remote")
-            "normal")
-          "all")]
+              (build_run_core.source-tool-args-append
+                (build_run_core.source-tool-args-append
+                  expected1
+                  "target/typelisp/git-deps/remote")
+                "normal")
+              "all")
+            "0")
+          "")]
       [expected3 : process.ProcessStringList
         (build_run_core.source-tool-args-append expected2 "--resolved-dep")]
       [expected4 : process.ProcessStringList
@@ -1405,9 +1421,13 @@
       [expected : process.ProcessStringList
         (build_run_core.source-tool-args-append
           (build_run_core.source-tool-args-append
-            (build_run_core.source-tool-args-append expected4 "../local")
-            "normal")
-          "all")]
+            (build_run_core.source-tool-args-append
+              (build_run_core.source-tool-args-append
+                (build_run_core.source-tool-args-append expected4 "../local")
+                "normal")
+              "all")
+            "0")
+          "")]
       (build_run_tests.source-tool-string-list-eq? actual expected))
     (io.panic "build package worker resolved deps args smoke failed")))
 
@@ -1637,7 +1657,7 @@
         (build-package-graph-test-link-set "" "" "")
         (fs.string-vector-new)
         (load.compiler-pkg-windows-manifest-unset))
-      (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))))
+      (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))))
 
 ;; A direct dependency's `(link ...)` section reaches the binary's link (#6982):
 ;; archives, then libraries and search paths merged once across wrappers, raw
@@ -2180,6 +2200,150 @@
           "path `target/dev` is outside the committed checkout inventory"))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
 
+(test
+  build-package-fetched-subdir-link-confinement
+  (let
+    [root : String (fs.current-dir)]
+    [escape-self-target : fs.FsStringVector (fs.string-vector-new)]
+    [escape-other-target : fs.FsStringVector (fs.string-vector-new)]
+    [subdir-target : fs.FsStringVector (fs.string-vector-new)]
+    (fs.string-vector-push! (&mut escape-self-target) "../sublib/target")
+    (fs.string-vector-push! (&mut escape-other-target) "../other/target")
+    (fs.string-vector-push! (&mut subdir-target) "target/dev")
+    (unless
+      (and
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& escape-self-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is not confined to locked checkout")]
+          [(Ok _) false])
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& escape-other-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is not confined to locked checkout")]
+          [(Ok _) false])
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& subdir-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is outside the committed checkout inventory")]
+          [(Ok _) false]))
+      (io.panic "build: fetched subdir link confinement test failed"))))
+
+(test
+  build-package-fetched-subdir-edge-cases
+  ;; 1. Extern `(:link-search ...)` from a tracked checkout file outside `subdir`
+  ;; (empty `member-local`) must be rejected even if the path would otherwise
+  ;; normalize under `subdir`.
+  (let
+    [root : String (fs.current-dir)]
+    [inputs : cache.PackageSourceInputs (cache.package-source-inputs-empty)]
+    [empty-inv : inventory.GitCheckoutInventory
+      (inventory.GitCheckoutInventory
+        (Sha1)
+        "0123456789abcdef0123456789abcdef01234567"
+        "0123456789abcdef0123456789abcdef01234567"
+        (__tl_make-array inventory.GitInventoryEntry 0))]
+    [_
+      (cache.package-source-inputs-add! (&mut inputs) (& root) "" (& empty-inv))]
+    [items-arr : (__tl_dyn-array ast.AstExternLinkInput)
+      (__tl_make-array ast.AstExternLinkInput 1)]
+    [_
+      (set!
+        (array-ref items-arr 0)
+        (ast.AstExternLinkInput
+          (Search)
+          "sublib/target"
+          (ast.ast-source-span 1 1 1 1)
+          true))]
+    [items : ast.AstExternLinkInputList
+      (ast.AstExternLinkInputList items-arr 1)]
+    [extern-err : String
+      (match (build.build-package-fetched-extern-links
+        (& (array-ref inputs.indexes.slots 0))
+        "packages/sublib"
+        (& root)
+        "sublib"
+        "packages/helper.tl"
+        "packages/helper.tl"
+        "ext_sym"
+        (& items))
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    ;; 2. `build-package-validate-fetched-checkout` must reject escaping or
+    ;; absolute `manifest.entry` paths before joining with `subdir`.
+    [prov : build.BuildPackageSourceProvenance
+      (Fetched
+        "other"
+        (string.copy (& root))
+        "packages/other"
+        (events.CacheRemote "" false))]
+    [escaping-manifest : load.CompilerPkgManifest
+      (load.CompilerPkgManifest
+        "other"
+        "0.1.0"
+        (CompilerPkgKindLib)
+        "../mid/src/lib.tl"
+        (load.compiler-pkg-deps-empty)
+        (load.compiler-pkg-link-empty)
+        (load.compiler-pkg-settings-empty)
+        ""
+        ""
+        ""
+        (load.compiler-pkg-unread-lock))]
+    [abs-manifest : load.CompilerPkgManifest
+      (load.CompilerPkgManifest
+        "other"
+        "0.1.0"
+        (CompilerPkgKindLib)
+        "/src/lib.tl"
+        (load.compiler-pkg-deps-empty)
+        (load.compiler-pkg-link-empty)
+        (load.compiler-pkg-settings-empty)
+        ""
+        ""
+        ""
+        (load.compiler-pkg-unread-lock))]
+    [escaping-err : String
+      (match (build.build-package-validate-fetched-checkout
+        (& prov)
+        (& root)
+        (& escaping-manifest)
+        false)
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    [abs-err : String
+      (match (build.build-package-validate-fetched-checkout
+        (& prov)
+        (& root)
+        (& abs-manifest)
+        false)
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    (unless
+      (and
+        (string.contains (& extern-err) "is not confined to locked checkout")
+        (string.contains (& escaping-err) "is not confined to locked checkout")
+        (string.contains (& abs-err) "is not confined to locked checkout"))
+      (io.panic "build: fetched subdir edge-case confinement test failed"))))
+
 ;; Fetched dependencies may not pass raw linker arguments in any scope; local
 ;; ones still may (#11198).
 (cfg
@@ -2220,15 +2384,15 @@
     [all : String
       (build-package-graph-test-args-error
         0
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [linux : String
       (build-package-graph-test-args-error
         1
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [windows : String
       (build-package-graph-test-args-error
         2
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [local : String (build-package-graph-test-args-error 0 (Local))]
     [policy : String
       "; only the root package and local path dependencies may pass raw linker arguments"]
@@ -2422,6 +2586,34 @@
             (string.eq git.pin-kind "rev")
             (string.eq git.pin-value "0123"))]
         [_ false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://Git.Example.Test:8443/team/kit/#tag=v1.0")
+        [(Ok (PackageDepGit git))
+          (and
+            (string.eq git.remote "https://git.example.test:8443/team/kit.git")
+            (string.eq git.pin-kind "tag")
+            (string.eq git.pin-value "v1.0"))]
+        [_ false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://Git.Example.Test:8443/team/kit?q=1#tag=v1.0")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://127.0.0.1:8080/team/kit#branch=main")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://localhost:8080/team/kit#branch=main")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://git.example.test/team/kit.git#rev=0123")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://user:pass@git.example.test/team/kit.git#rev=0123")
+        [(Err _) true]
+        [(Ok _) false])
       (match (package_dep_core.package-dep-source-from-location "../kit")
         [(Ok (PackageDepPath path)) (string.eq path "../kit")]
         [_ false])
@@ -2452,16 +2644,22 @@
               (load.CompilerPkgDep
                 "core"
                 "https://github.com/o/core.git#rev=1111111111111111111111111111111111111111"
+                ""
+                true
                 (package_dep_core.package-dep-activation-default))))
           (load.CompilerPkgDep
             "kit"
             "https://github.com/o/kit.git#tag=v1"
+            ""
+            true
             (package_dep_core.PackageDepActivation
               true
               (package_dep_core.PackageDepTargets.AllTargets)))))
       (load.CompilerPkgDep
         "winx"
         "https://github.com/o/winx.git#branch=main"
+        ""
+        true
         (package_dep_core.PackageDepActivation
           true
           (package_dep_core.PackageDepTargets.WindowsTarget))))))

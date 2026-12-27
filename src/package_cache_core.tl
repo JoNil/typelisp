@@ -231,7 +231,7 @@
 
 (define (package-cache-valid-key? [key : (& PackageCacheKey)]) : bool
   (and
-    (git_remote.github-remote? (& key.url))
+    (git_remote.git-remote? (& key.url))
     (package-cache-canonical-commit? (& key.commit))))
 
 (define (package-cache-pin-kind-name [kind : PackageCachePinKind])
@@ -380,11 +380,36 @@
               "cannot read checkout file "
               (string.copy name))))])))
 
-(define (package-cache-manifest-regular? [entry : (& str)])
+(define (package-cache-manifest-regular? [entry : (& str)] [subdir : (& str)])
   (:cold) : bool
-  (match (fs.try-file-kind-no-follow (& (fs.path-join entry "typelisp.pkg")))
+  (match (fs.try-file-kind-no-follow
+    (& (fs.path-join entry (& (git_remote.manifest-relative-path subdir)))))
     [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
     [_ false]))
+
+(define (package-cache-inventory-has-manifest?
+  [records : (& records codec.GitCheckoutInventory)])
+  (:cold) : bool
+  (for [i (iterator.range 0 (array-length records.entries))]
+    (let
+      [entry : (& records codec.GitInventoryEntry)
+        (& (array-ref records.entries i))]
+      [n : i64 (string.string-length (& entry.path))]
+      (when
+        (and
+          (match (& entry.kind)
+            [(Directory) false]
+            [(or (Regular) (Executable)) true])
+          (or
+            (string.eq (& entry.path) "typelisp.pkg")
+            (and
+              (> n 13)
+              (string.is-string-prefix-at
+                (& entry.path)
+                "/typelisp.pkg"
+                (- n 13)))))
+        (return true))))
+  false)
 
 (defstruct PackageVerifiedInventory
   (records codec.GitCheckoutInventory)
@@ -441,18 +466,7 @@
   (:cold) : ResultPackageVerifiedInventory
   (unless
     (package-cache-valid-key? key)
-    (return (Err (inventory.invalid "invalid GitHub cache identity"))))
-  (match (package-cache-check-regular
-    (& (fs.path-join entry-path "typelisp.pkg"))
-    "typelisp.pkg")
-    [(Ok _) unit]
-    [(Err failure)
-      (return
-        (Err
-          (if failure.unavailable
-            failure
-            (inventory.invalid
-              "checkout inventory: missing regular typelisp.pkg"))))])
+    (return (Err (inventory.invalid "invalid Git cache identity"))))
   (let
     [marker
       (try
@@ -492,6 +506,12 @@
           (match (codec.git-inventory-decode (& encoded))
             [(Ok value) value]
             [(Err message) (return (Err (inventory.invalid message)))])]
+        (unless
+          (package-cache-inventory-has-manifest? (& decoded))
+          (return
+            (Err
+              (inventory.invalid
+                "checkout inventory: missing regular typelisp.pkg"))))
         (match (inventory.package-inventory-verify
           (& checkout)
           (& key.commit)

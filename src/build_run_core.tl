@@ -3523,17 +3523,23 @@
           (source-tool-args-append
             (source-tool-args-append
               (source-tool-args-append
-                (source-tool-args-append args "--resolved-dep")
-                (& dep.alias))
-              (& dep.path))
-            (&
-              (package_dep_core.package-dep-context-name
-                (if dep.activation.test-only
-                  (package_dep_core.PackageDepContext.TestContext)
-                  (package_dep_core.PackageDepContext.NormalContext)))))
-          (&
-            (package_dep_core.package-dep-targets-name
-              (& dep.activation.targets))))
+                (source-tool-args-append
+                  (source-tool-args-append
+                    (source-tool-args-append args "--resolved-dep")
+                    (& dep.alias))
+                  (& dep.path))
+                (&
+                  (package_dep_core.package-dep-context-name
+                    (if dep.activation.test-only
+                      (package_dep_core.PackageDepContext.TestContext)
+                      (package_dep_core.PackageDepContext.NormalContext)))))
+              (&
+                (package_dep_core.package-dep-targets-name
+                  (& dep.activation.targets))))
+            (if dep.remote
+              "1"
+              "0"))
+          (& dep.subdir))
         deps
         (+ index 1)))))
 
@@ -4124,7 +4130,7 @@
 ;; Keep only the subcommand, worker selector and header byte count on argv.
 ;; Manifest bytes follow the JSON header in the order declared by its options.
 (define worker-preference-count : i64
-  6)
+  7)
 
 (define (source-tool-frame-worker-command
   [command : process.ProcessCommand]
@@ -4156,6 +4162,12 @@
           [(events.compiler-telemetry?) "json-telemetry"]
           [else "json"])))
     (set! (array-ref items 5) (json.JsonString prefs.github-refs-origin))
+    (set!
+      (array-ref items 6)
+      (json.JsonString
+        (if prefs.git-loopback-http
+          "true"
+          "false")))
     (for [i (iterator.range prefix count)]
       (set!
         (array-ref items (+ worker-preference-count (- i prefix)))
@@ -4206,7 +4218,8 @@
                 (cli_svec.get (& args.framed) 1 "")
                 (cli_svec.get (& args.framed) 2 "")
                 (cli_svec.get (& args.framed) 3 "")
-                (cli_svec.get (& args.framed) 5 "")))
+                (cli_svec.get (& args.framed) 5 "")
+                (string.eq (& (cli_svec.get (& args.framed) 6 "")) "true")))
             (let
               [format : String (cli_svec.get (& args.framed) 4 "")]
               (cond
@@ -4321,9 +4334,7 @@
   (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
     (let
       [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
-      (when
-        (load.compiler-load-github-dependency-path? (& dep.path))
-        (return true))))
+      (when dep.remote (return true))))
   false)
 
 ;; Build the active dependencies of MANIFEST in the worker, and return them.

@@ -742,11 +742,14 @@
         (&
           (match node.provenance
             [(Local) (string.concat3-borrowed "path:" (& declared.path) "")]
-            [(Fetched _ checkout _)
+            [(Fetched _ checkout subdir _)
               (match (package_cache_core.package-cache-observed-key
                 (& checkout)
                 (& (fs.basename checkout)))
-                [(Ok key) (str_cat.str-cat "git:" key.url "#" key.commit)]
+                [(Ok key)
+                  (if (string.eq (& subdir) "")
+                    (str_cat.str-cat "git:" key.url "#" key.commit)
+                    (str_cat.str-cat "git:" key.url "#" key.commit "/" subdir))]
                 [(Err reason)
                   (return
                     (doc-fail
