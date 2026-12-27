@@ -2074,6 +2074,379 @@
     "a body of 17"))
 
 (test
+  tli-extract-sync-return-origin-flags
+  (let
+    [sync-mask : i64
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(defenum IntRes
+  (Ok i64)
+  (Err i64))
+
+(defenum MsgRes
+  (Ok String)
+  (Err i64))
+
+(defenum BadErrRes
+  (Ok String)
+  (Err String))
+
+(defstruct BoxedPair
+  (label String)
+  (count i64))
+
+(define global-holder : BoxedPair (BoxedPair \"global\" 0))
+
+(define (static-if [flag : bool]) : String
+  (if flag \"alpha\" \"beta\"))
+
+(define (static-early-return [flag : bool]) : String
+  (when flag (return \"early\"))
+  \"late\")
+
+(define (fresh-copy [s : (& s str)]) : String
+  (string.copy s))
+
+(define (fresh-early-return [flag : bool] [n : i64]) : String
+  (when flag (return \"zero\"))
+  (when (< n 0) (return (string.copy \"neg\")))
+  (string.int->string n))
+
+(define (fresh-loop [n : i64]) : String
+  (for [i (iterator.range 0 n)]
+    (when (= i 3) (return (string.int->string i))))
+  (string.append \"n=\" (string.int->string n)))
+
+(define (parse-n [n : i64]) : IntRes
+  (if (< n 0) (Err -1) (Ok n)))
+
+(define (fresh-try-ok [n : i64]) : MsgRes
+  (let [v : i64 (try (parse-n n))]
+    (Ok (string.int->string v))))
+
+(define (fresh-try-chain [n : i64]) : MsgRes
+  (let [s : String (try (fresh-try-ok n))]
+    (Ok s)))
+
+(define (bad-param [s : String]) : String
+  s)
+
+(define (bad-early-param [s : String] [flag : bool]) : String
+  (when flag (return s))
+  (string.append \"a\" \"b\"))
+
+(define (take-holder [p : (&mut p BoxedPair)]) : String
+  (replace! (deref p).label \"\"))
+
+(define (bad-global) : String
+  (take-holder (&mut global-holder)))
+
+(define (bad-local-in-arena [other : i64]) : String
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle other))
+    (string.append \"a\" \"b\")))
+
+(define (bad-arena-switch [other : i64]) : String
+  (let [prev : i64 (arena.tl_arena_current)]
+    (unsafe (arena.tl_arena_set other))
+    (let [s : String (string.append \"a\" \"b\")]
+      (unsafe (arena.tl_arena_set prev))
+      s)))
+
+(define (bad-mutated [s : String] [flag : bool]) : String
+  (let [out : String (string.append \"a\" \"b\")]
+    (when flag (set! out s))
+    out))
+
+(define (bad-field [p : BoxedPair]) : String
+  p.label)
+
+(define (bad-try-err-string [r : BadErrRes]) : BadErrRes
+  (let [s : String (try r)]
+    (Ok (string.copy (& s)))))
+
+(define (bad-replace [s : String]) : String
+  (string.replace s \"a\" \"b\"))
+
+(define (scalar-only [x : i64]) : i64
+  (+ x 1))
+"
+        0)]
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "static-if").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-static
+      "static-if sets static return bit")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "static-early-return").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-static
+      "static-early-return sets static return bit")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "fresh-copy").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-fresh
+      "fresh-copy sets fresh return bit")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "fresh-early-return").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-fresh
+      "fresh-early-return sets fresh return bit")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "fresh-loop").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-fresh
+      "fresh-loop sets fresh return bit")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "fresh-try-ok").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-fresh
+      "fresh-try-ok sets fresh return bit")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "fresh-try-chain").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-fresh
+      "fresh-try-chain sets fresh return bit")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-param").summary.effect-flags
+        sync-mask)
+      0
+      "bad-param stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-early-param").summary.effect-flags
+        sync-mask)
+      0
+      "bad-early-param stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-global").summary.effect-flags
+        sync-mask)
+      0
+      "bad-global stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-local-in-arena").summary.effect-flags
+        sync-mask)
+      0
+      "bad-local-in-arena stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-arena-switch").summary.effect-flags
+        sync-mask)
+      0
+      "bad-arena-switch stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-mutated").summary.effect-flags
+        sync-mask)
+      0
+      "bad-mutated stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-field").summary.effect-flags
+        sync-mask)
+      0
+      "bad-field stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-try-err-string").summary.effect-flags
+        sync-mask)
+      0
+      "bad-try-err-string stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "bad-replace").summary.effect-flags
+        sync-mask)
+      0
+      "bad-replace stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "scalar-only").summary.effect-flags
+        sync-mask)
+      0
+      "scalar-only does not set sync return bits")))
+
+(define (extract-fixture-dispatch
+  [row : (& row tli.TliModuleRecord)]
+  [name : (& name str)]) : (& row tli.TliDispatchDecl)
+  (for [i (iterator.range 0 (array-length row.dispatches))]
+    (when
+      (string.eq (& (array-ref row.dispatches i).name) name)
+      (return (& (array-ref row.dispatches i)))))
+  (io.panic "missing fixture dispatch"))
+
+(test
+  tli-extract-sync-return-origin-soundness-and-dispatch-parity
+  (let
+    [sync-mask : i64
+      (bit-or
+        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)
+        tli.tli-fn-sync-switches-arena)]
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-flags
+        "(module fixture)
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(define (while-cond-break [bad : String] [flag : bool]) : String
+  (when flag (return \"static\"))
+  (while true
+    (while (begin (break) true) unit))
+  bad)
+
+(define (for-source-break [bad : String] [flag : bool]) : String
+  (when flag (return \"static\"))
+  (while true
+    (for [x (begin (break) (iterator.range 0 1))] unit))
+  bad)
+
+(define (foreach-bound-break [bad : String] [flag : bool]) : String
+  (when flag (return \"static\"))
+  (while true
+    (foreach ([i : i64 0 (begin (break) 1)]) unit))
+  bad)
+
+(define (switch-helper [other : i64]) : unit
+  (unsafe (arena.set! (arena.from-raw-handle other))))
+
+(define (via-arena-set [other : i64]) : String
+  (unsafe (arena.set! (arena.from-raw-handle other)))
+  (string.append \"a\" \"b\"))
+
+(define (via-wrapper [other : i64]) : String
+  (switch-helper other)
+  (string.append \"a\" \"b\"))
+
+(define (via-lambda [other : i64]) : String
+  (let [f (lambda () : unit (unsafe (arena.set! (arena.from-raw-handle other))))]
+    (f)
+    (string.append \"a\" \"b\")))
+
+(define (via-indirect [cb : (-> unit)]) : String
+  (cb)
+  (string.append \"a\" \"b\"))
+
+(define (static-with-switch [other : i64]) : String
+  (switch-helper other)
+  \"static\")
+
+(define (local-static [n : i64]) : String
+  \"static\")
+
+(define (local-fresh [n : i64]) : String
+  (string.int->string n))
+
+(define (local-never [n : i64]) : String
+  (io.panic \"boom\"))
+
+(define (local-switch [n : i64]) : String
+  (switch-helper (arena.tl_arena_current))
+  (string.int->string n))
+
+(defdispatch disp-hydrated-fresh (scalar string.int->string) (avx2 local-fresh))
+(defdispatch disp-never-static (scalar local-static) (avx2 local-never))
+(defdispatch disp-never-fresh (scalar local-fresh) (avx2 local-never))
+(defdispatch disp-switch (scalar local-fresh) (avx2 local-switch))
+"
+        0)]
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "while-cond-break").summary.effect-flags
+        sync-mask)
+      0
+      "while-cond-break stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "for-source-break").summary.effect-flags
+        sync-mask)
+      0
+      "for-source-break stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "foreach-bound-break").summary.effect-flags
+        sync-mask)
+      0
+      "foreach-bound-break stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "switch-helper").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-switches-arena
+      "switch-helper sets switches-arena")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "via-arena-set").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-switches-arena
+      "via-arena-set sets switches-arena and stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "via-wrapper").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-switches-arena
+      "via-wrapper propagates switches-arena and stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "via-lambda").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-switches-arena
+      "via-lambda scans lambda body and stays unknown")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "via-indirect").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-switches-arena
+      "via-indirect fails closed on indirect call")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-fn (& row) "static-with-switch").summary.effect-flags
+        sync-mask)
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-switches-arena)
+      "static-with-switch keeps static and switches-arena")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-dispatch (& row) "disp-hydrated-fresh").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-fresh
+      "dispatch with hydrated fresh variant keeps fresh flag")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-dispatch (& row) "disp-never-static").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-static
+      "dispatch with diverging variant keeps static flag")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-dispatch (& row) "disp-never-fresh").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-return-fresh
+      "dispatch with diverging variant keeps fresh flag")
+    (test.assert-i64-eq
+      (bit-and
+        (extract-fixture-dispatch (& row) "disp-switch").summary.effect-flags
+        sync-mask)
+      tli.tli-fn-sync-switches-arena
+      "dispatch with arena-switching variant sets switches-arena and drops fresh")))
+
+(test
   tli-purity-effect-based-not-module-name
   (let
     [io-src : String

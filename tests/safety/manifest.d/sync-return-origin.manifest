@@ -1,0 +1,30 @@
+sync_return_origin_stdlib_string_ok|run-exit|tests/safety/sync_return_origin_stdlib_string_ok.tl|42|-
+sync_return_origin_control_flow_ok|run-exit|tests/safety/sync_return_origin_control_flow_ok.tl|42|-
+sync_return_origin_dispatch_ok|run-exit|tests/safety/sync_return_origin_dispatch_ok.tl|42|-
+sync_return_origin_local_in_arena_reject|check-fail|tests/safety/sync_return_origin_local_in_arena_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_arena_switch_reject|check-fail|tests/safety/sync_return_origin_arena_switch_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_arena_set_reject|check-fail|tests/safety/sync_return_origin_arena_set_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_arena_switch_wrapper_reject|check-fail|tests/safety/sync_return_origin_arena_switch_wrapper_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_arena_switch_lambda_reject|check-fail|tests/safety/sync_return_origin_arena_switch_lambda_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_direct_in_arena_set_reject|check-fail|tests/safety/sync_return_origin_direct_in_arena_set_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_while_cond_break_reject|check-fail|tests/safety/sync_return_origin_while_cond_break_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_for_source_break_reject|check-fail|tests/safety/sync_return_origin_for_source_break_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_foreach_bound_break_reject|check-fail|tests/safety/sync_return_origin_foreach_bound_break_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_try_err_string_reject|check-fail|tests/safety/sync_return_origin_try_err_string_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_loop_param_return_reject|check-fail|tests/safety/sync_return_origin_loop_param_return_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_global_reject|check-fail|tests/safety/sync_return_origin_global_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_mutated_local_reject|check-fail|tests/safety/sync_return_origin_mutated_local_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_string_replace_reject|check-fail|tests/safety/sync_return_origin_string_replace_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_extern_reject|check-fail|tests/safety/sync_return_origin_extern_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_foreach_zero_iter_panic_reject|check-fail|tests/safety/sync_return_origin_foreach_zero_iter_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_spmd_scan_zero_iter_panic_reject|check-fail|tests/safety/sync_return_origin_spmd_scan_zero_iter_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_and_rhs_panic_reject|check-fail|tests/safety/sync_return_origin_and_rhs_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_or_rhs_panic_reject|check-fail|tests/safety/sync_return_origin_or_rhs_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_with_cleanup_helper_reject|check-fail|tests/safety/sync_return_origin_with_cleanup_helper_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_with_cleanup_in_arena_reject|check-fail|tests/safety/sync_return_origin_with_cleanup_in_arena_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_with_cleanup_lambda_reject|check-fail|tests/safety/sync_return_origin_with_cleanup_lambda_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_borrow_temp_cleanup_helper_reject|check-fail|tests/safety/sync_return_origin_borrow_temp_cleanup_helper_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_borrow_temp_cleanup_in_arena_reject|check-fail|tests/safety/sync_return_origin_borrow_temp_cleanup_in_arena_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_dotted_field_reject|check-fail|tests/safety/sync_return_origin_dotted_field_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_borrow_temp_shared_variant_reject|check-fail|tests/safety/sync_return_origin_borrow_temp_shared_variant_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_shared_variant_payload_reject|check-fail|tests/safety/sync_return_origin_shared_variant_payload_reject.tl|-|owner proof for every reachable allocation
