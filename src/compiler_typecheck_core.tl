@@ -73990,7 +73990,46 @@
     (= name cbi.compiler-builtin-id-arena-rewind)
     (= name cbi.compiler-builtin-id-tl-tls-current-arena-store)
     (= name cbi.compiler-builtin-id-tl-arena-set)
-    (= name cbi.compiler-builtin-id-tl-arena-destroy)))
+    (= name cbi.compiler-builtin-id-tl-arena-destroy)
+    (= name cbi.compiler-builtin-id-tl-region-reset)
+    (= name cbi.compiler-builtin-id-tl-region-escape-reset)))
+
+;; Whether a `with` resource cleanup expression `callee` may switch or
+;; invalidate the active arena when invoked at scope exit. Fails closed on
+;; non-direct callees (lambdas, indirect expressions), shadowed locals,
+;; unresolved names, and non-function symbols.
+(define (tc-sync-cleanup-callee-switches-arena?
+  [ctx : TcContext]
+  [memo : (&mut memo TcSyncOriginMemo)]
+  [bound : (&mut bound effect_words.Vec)]
+  [callee : i64]
+  [depth : i64]) : bool
+  (let
+    [name : i64 (tc-sync-direct-var ctx callee)]
+    (when (< name 0) (return true))
+    (when (tc-sync-words-contains? bound name) (return true))
+    (let
+      [leading : i64 (tc-global-effect-name-part ctx name true)]
+      (when
+        (and (>= leading 0) (tc-sync-words-contains? bound leading))
+        (return true))
+      (when (tc-sync-arena-mutating-builtin-id? name) (return true))
+      (let
+        [handle : i64 (tc-callee-symbol-handle ctx name)]
+        (if (csym.compiler-symbols-handle-found? handle)
+          (let
+            [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+            (if (or
+              (= kind (csym.compiler-symbol-kind-function-define))
+              (= kind (csym.compiler-symbol-kind-extern))
+              (= kind (csym.compiler-symbol-kind-defdispatch)))
+              (tc-sync-decl-switches-arena?
+                ctx
+                memo
+                (csym.compiler-symbol-handle-index handle)
+                (+ depth 1))
+              true))
+          true)))))
 
 (define (tc-sync-bind-pattern-names!
   [bound : (&mut bound effect_words.Vec)]
@@ -74096,7 +74135,7 @@
                     (when
                       (or
                         (tc-sync-expr-switches-arena? ctx memo bound init depth)
-                        (tc-sync-expr-switches-arena?
+                        (tc-sync-cleanup-callee-switches-arena?
                           ctx
                           memo
                           bound
@@ -74117,31 +74156,7 @@
                   (return true)))
               (set! bound.len mark)
               false)])]
-      [(ForOwnedState payload)
-        (let
-          [bs : i64 (tc-context-expr-bases ctx)]
-          [src : i64 (ast.ast-for-owned-state-source payload)]
-          [snm : i64
-            (tc-for-owned-name-id
-              bs
-              (ast.ast-for-owned-state-source-name payload))]
-          [inm : i64
-            (tc-for-owned-name-id
-              bs
-              (ast.ast-for-owned-state-index-name payload))]
-          [body : i64 (ast.ast-for-owned-state-body payload)]
-          (when
-            (tc-sync-expr-switches-arena? ctx memo bound src depth)
-            (return true))
-          (let
-            [mark : i64 (effect_words.len bound)]
-            (when (>= snm 0) (effect_words.push-ref! bound snm))
-            (when (>= inm 0) (effect_words.push-ref! bound inm))
-            (let
-              [res : bool
-                (tc-sync-expr-switches-arena? ctx memo bound body depth)]
-              (set! bound.len mark)
-              res)))]
+      [(ForOwnedState _) true]
       [(ForOwnedStep payload)
         (let
           [bs : i64 (tc-context-expr-bases ctx)]
@@ -74934,18 +74949,13 @@
                         3)
                       (tc-sync-env-pop-to! state mark)
                       (return 3))
-                    (when
-                      (=
-                        (tc-sync-expr-origin
-                          ctx
-                          state
-                          memo
-                          in-caller-arena?
-                          false
-                          cleanup)
-                        3)
-                      (tc-sync-env-pop-to! state mark)
-                      (return 3))
+                    (tc-sync-expr-origin
+                      ctx
+                      state
+                      memo
+                      in-caller-arena?
+                      false
+                      cleanup)
                     (tc-sync-env-push! state name 0)]))
               (let
                 [res : i64
@@ -75148,17 +75158,13 @@
         (let
           [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
           (for [i (iterator.range 0 children.len)]
-            (when
-              (=
-                (tc-sync-expr-origin
-                  ctx
-                  state
-                  memo
-                  in-caller-arena?
-                  false
-                  (ast.ast-expr-list-get (& children) i -1))
-                3)
-              (return 3)))
+            (tc-sync-expr-origin
+              ctx
+              state
+              memo
+              in-caller-arena?
+              false
+              (ast.ast-expr-list-get (& children) i -1)))
           0)])))
 
 ;; Internal memoized return-origin of declaration `declared`:
@@ -75626,9 +75632,86 @@
                 -1)))]
         [_ -1]))))
 
+;; Whether any binder in normalized body `body` has name `target`.
+(define (tc-sync-proof-binder-name-present?
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [target : i64]) : bool
+  (when (< target 0) (return false))
+  (let
+    [count : i64 (array-length body.binders)]
+    (for [i (iterator.range 0 count)]
+      (when (= (array-ref body.binders i).name target) (return true)))
+    false))
+
+;; Whether a `with` resource cleanup expression `callee` inside normalized body
+;; `body` may switch or invalidate the active arena at scope exit. Fails closed
+;; on non-direct callees (lambdas, indirect expressions), locally bound/shadowed
+;; names, unresolved names, and non-function symbols.
+(define (tc-sync-proof-cleanup-callee-switches-arena?
+  [ctx : TcContext]
+  [memo : (&mut memo TcSyncOriginMemo)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [callee : i64]) : bool
+  (let
+    [name : i64 (tc-sync-direct-var ctx callee)]
+    (when (< name 0) (return true))
+    (when (tc-sync-proof-binder-name-present? body name) (return true))
+    (let
+      [leading : i64 (tc-global-effect-name-part ctx name true)]
+      (when
+        (and (>= leading 0) (tc-sync-proof-binder-name-present? body leading))
+        (return true))
+      (when (tc-sync-arena-mutating-builtin-id? name) (return true))
+      (let
+        [handle : i64 (tc-callee-symbol-handle ctx name)]
+        (if (csym.compiler-symbols-handle-found? handle)
+          (let
+            [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+            (if (or
+              (= kind (csym.compiler-symbol-kind-function-define))
+              (= kind (csym.compiler-symbol-kind-extern))
+              (= kind (csym.compiler-symbol-kind-defdispatch)))
+              (tc-sync-decl-switches-arena-root?
+                ctx
+                memo
+                (csym.compiler-symbol-handle-index handle))
+              true))
+          true)))))
+
+;; Whether any `WithResource` binding's cleanup on AST expression `expr-id` may
+;; switch or invalidate the active arena.
+(define (tc-sync-proof-with-resource-switches-arena?
+  [ctx : TcContext]
+  [memo : (&mut memo TcSyncOriginMemo)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [expr-id : i64]) : bool
+  (when (< expr-id 0) (return false))
+  (match (ast.ast-expr-segment-bases-get-unspanned
+    (tc-context-expr-bases ctx)
+    expr-id)
+    [(WithResource res-box)
+      (match (& (deref res-box))
+        [(WithResource bindings _)
+          (for [i (iterator.range 0 bindings.len)]
+            (match (ast.ast-resource-binding-list-get
+              bindings
+              i
+              (ast.ast-resource-binding-fallback))
+              [(ast.AstResourceBinding.Binding _ _ cleanup _)
+                (when
+                  (tc-sync-proof-cleanup-callee-switches-arena?
+                    ctx
+                    memo
+                    body
+                    cleanup)
+                  (return true))]))
+          false])]
+    [_ false]))
+
 ;; Whether normalized subtree `node` may switch or invalidate the active arena
-;; (direct arena-mutating builtin, indirect call, or transitive arena-switching
-;; callee).
+;; (direct arena-mutating builtin, indirect call, `with` cleanup callee,
+;; implicit owned-array drain cleanup, clone-out step, or transitive
+;; arena-switching callee).
 (define (tc-sync-proof-node-switches-arena?
   [ctx : TcContext]
   [proof : (& proof TcSyncProof)]
@@ -75648,6 +75731,27 @@
           (when
             (tc-sync-arena-mutating-builtin-id? (tc-sync-direct-var ctx callee))
             (return true))]
+        [(WithResource _)
+          (when
+            (tc-sync-proof-with-resource-switches-arena? ctx memo body expr-id)
+            (return true))]
+        [(ForOwnedState payload)
+          (let
+            [sn : i64 (ast.ast-for-owned-state-source-name (& payload))]
+            [ts : tc_i64_i64_map.Map
+              (unsafe
+                (deref (tc-global-call-effects-ensure! ctx)).typed-temporaries)]
+            (when (< (tc_i64_i64_map.get-value-or (& ts) sn 0) 0) (return true)))]
+        [(CloneOut _ step)
+          (let
+            [bound : effect_words.Vec (effect_words.new)]
+            (for [i (iterator.range 0 (array-length body.binders))]
+              (let
+                [bn : i64 (array-ref body.binders i).name]
+                (when (>= bn 0) (effect_words.push-ref! (&mut bound) bn))))
+            (when
+              (tc-sync-expr-switches-arena? ctx memo (&mut bound) step 0)
+              (return true)))]
         [_ unit])))
   (match (& (array-ref body.nodes node).operation)
     [(ownership_normalize.NormalizeOperation.Call key _ _ indirect? _ _)
@@ -75728,6 +75832,13 @@
                     owner))))]
           [(or (ownership_normalize.NormalizeOperation.Sequence)
                (ownership_normalize.NormalizeOperation.Call _ _ _ _ _ _))
+            (when
+              (tc-sync-proof-with-resource-switches-arena?
+                ctx
+                memo
+                body
+                (array-ref body.nodes parent).expression)
+              (return -1))
             (let
               [n : i64 (array-length (array-ref body.nodes parent).children)]
               (for [i (iterator.range 0 n)]

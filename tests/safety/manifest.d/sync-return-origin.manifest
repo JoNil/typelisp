@@ -16,3 +16,10 @@ sync_return_origin_global_reject|check-fail|tests/safety/sync_return_origin_glob
 sync_return_origin_mutated_local_reject|check-fail|tests/safety/sync_return_origin_mutated_local_reject.tl|-|owner proof for every reachable allocation
 sync_return_origin_string_replace_reject|check-fail|tests/safety/sync_return_origin_string_replace_reject.tl|-|owner proof for every reachable allocation
 sync_return_origin_extern_reject|check-fail|tests/safety/sync_return_origin_extern_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_foreach_zero_iter_panic_reject|check-fail|tests/safety/sync_return_origin_foreach_zero_iter_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_spmd_scan_zero_iter_panic_reject|check-fail|tests/safety/sync_return_origin_spmd_scan_zero_iter_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_and_rhs_panic_reject|check-fail|tests/safety/sync_return_origin_and_rhs_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_or_rhs_panic_reject|check-fail|tests/safety/sync_return_origin_or_rhs_panic_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_with_cleanup_helper_reject|check-fail|tests/safety/sync_return_origin_with_cleanup_helper_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_with_cleanup_in_arena_reject|check-fail|tests/safety/sync_return_origin_with_cleanup_in_arena_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_with_cleanup_lambda_reject|check-fail|tests/safety/sync_return_origin_with_cleanup_lambda_reject.tl|-|owner proof for every reachable allocation
