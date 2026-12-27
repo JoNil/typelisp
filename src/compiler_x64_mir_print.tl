@@ -1092,11 +1092,6 @@
               rip-disp)])]
       [else ""])))
 
-;; Public single-instruction formatter using `"sym"` as placeholder symbol,
-;; shared with `compiler_x64_mir_encode_tests`.
-(define (mir-instr-format-placeholder [ins : (& mir_obj.MirInstr)]) : String
-  (format-non-layout-instr ins "sym" 0))
-
 ;; ---- Pre-scan of legacy assembly & object-level analysis ------------------
 (define (parse-suffix-nonneg [s : (& str)] [prefix : (& str)]) : i64
   (let
@@ -2421,7 +2416,7 @@
         (print-abort-row-macro! out object-unit.coff fsec-rows?)))
     (for [i (iterator.range 0 n)]
       (set! (array-ref inline-folds i) (i64_vec.new)))
-    ;; Pre-classify folded functions matching `mir-emit-all-functions!`.
+    ;; Pre-classify folded functions matching `mir-emit-all-functions-tracked!`.
     (when
       folds?
       (for [i (iterator.range 0 n)]
@@ -2571,11 +2566,6 @@
           (push-str! out ".globl ")
           (push-str! out name)
           (push-nl! out)]
-        [(TypeObject name)
-          (mark-symbol-name! interned name)
-          (push-str! out "    .type ")
-          (push-str! out name)
-          (push-str! out ",@object\n")]
         [(Common name size alignment)
           (mark-symbol-name! interned name)
           (push-str! out ".comm ")

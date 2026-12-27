@@ -276,17 +276,6 @@
     be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
     false))
 
-(define (compiler-backend-append-located-instr
-  [buf : text_buf.TextBuf]
-  [location : String]
-  [head : String]
-  [backend-state : be_state.CompilerBackendState]) : text_buf.TextBuf
-  ;; A .loc/.cv_loc directive is metadata, not an instruction. Keep the
-  ;; emergency save/restore pending until the executable head is appended.
-  (text_buf.append
-    (text_buf.append buf location)
-    (be_scalar.compiler-backend-emergency-wrap head backend-state)))
-
 (define (compiler-backend-emit-private-memory-param-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [all-params : (& compiler_ir_types.CompilerIrParamSeq)]
@@ -4993,60 +4982,6 @@ tl_shared_object_init:
         [(be_state.CompilerBackendTarget.Windows)
           (compiler_lower.CompilerLowerMode.WindowsScalar)])]))
 
-(define (compiler-backend-lower-source-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
-  (when
-    (compiler_lower.lower-resetting-entry-in-live-session?)
-    (return
-      (compiler_lower.lower-resetting-entry-live-session-error
-        "compiler-backend-lower-source-for-target"
-        "<source>")))
-  (let
-    [request : compiler_lower.CompilerLowerRequest
-      (compiler_lower.compiler-lower-request
-        (compiler-backend-lower-mode-for-target target (Scalar)))]
-    (set! request.executable true)
-    (compiler_lower.lower-compiler-source-with-request
-      "<source>"
-      src
-      (& request))))
-
-;; Additive jobs share the enclosing node/name owners and use private import
-;; and typecheck request state; they never reset the enclosing session.
-(define (compiler-backend-lower-source-for-target-in-session
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
-  (let
-    [request : compiler_lower.CompilerLowerRequest
-      (compiler_lower.compiler-lower-request
-        (compiler-backend-lower-mode-for-target target (Scalar)))]
-    (set! request.in-session true)
-    (set! request.executable true)
-    (compiler_lower.lower-compiler-source-with-request
-      "<source>"
-      src
-      (& request))))
-
-(define (compiler-backend-string-count
-  [text : (& text str)]
-  [needle : (& needle str)]) : i64
-  (let
-    [text-len : i64 (string.string-length text)]
-    [needle-len : i64 (string.string-length needle)]
-    (if (= needle-len 0)
-      0
-      (let
-        [i : i64 0]
-        [count : i64 0]
-        (while (<= (+ i needle-len) text-len)
-          (if (be_operand.compiler-backend-string-prefix-at? text needle i)
-            (begin
-              (+= count 1)
-              (+= i needle-len))
-            (+= i 1)))
-        count))))
-
 (define compiler-backend-pic-asm-prefix : String
   ".text\n.L_tl_pic_image_base:\n")
 
@@ -5391,70 +5326,3 @@ tl_shared_object_init:
       (Err
         (box
           (compiler_diagnostic.compiler-diagnostic-internal-at-start message)))]))
-
-(define (compiler-backend-runtime-helper-program) : compiler_ir_types.CompilerIrProgram
-  (Program
-    (compiler_ir_types.compiler-ir-global-seq-empty)
-    (compiler_ir_types.compiler-ir-function-seq-prepend
-      (Function
-        cbi.compiler-builtin-id-fix-main
-        (compiler_ir_types.compiler-ir-param-seq-empty)
-        (I64)
-        4
-        (compiler_ir_types.compiler-ir-blocks
-          (compiler_ir_types.CompilerIrBlock.Block
-            (compiler_ir_types.compiler-ir-label "entry")
-            (compiler_ir_types.compiler-ir-instr-seq4
-              (compiler_ir_types.ir-call
-                0
-                cbi.compiler-builtin-id-tl-alloc
-                (One (I64 8))
-                (I64))
-              (compiler_ir_types.ir-call
-                1
-                cbi.compiler-builtin-id-tl-substring
-                (compiler_ir_types.compiler-ir-call-args-from-seq
-                  (&
-                    (compiler_ir_types.compiler-ir-value-seq3
-                      (I64 0)
-                      (I64 0)
-                      (I64 0))))
-                (I64))
-              (compiler_ir_types.ir-call
-                2
-                cbi.compiler-builtin-id-tl-string-concat
-                (compiler_ir_types.compiler-ir-call-args-from-seq
-                  (&
-                    (compiler_ir_types.compiler-ir-value-seq4
-                      (I64 0)
-                      (I64 0)
-                      (I64 0)
-                      (I64 0))))
-                (I64))
-              (Return (Some (I64 42))))))
-        Ordinary
-        false)
-      (compiler_ir_types.compiler-ir-function-seq-empty))
-    (compiler_ir_types.compiler-ir-extern-seq4
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-alloc
-        "tl_alloc"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-substring
-        "tl_substring"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-string-concat
-        "tl_string_concat"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-int-to-string
-        "tl_int_to_string"
-        (String)))
-    (compiler_ir_types.CompilerIrReturnStorageAuthority.None)))
-
-(define (compiler-backend-test-get-compiler-backend-rsp-rebase-no-push) : (__tl_dyn-array
-    String)
-  (unsafe
-    (ptr-read (ptr-addr-of be_peephole.compiler-backend-rsp-rebase-no-push))))

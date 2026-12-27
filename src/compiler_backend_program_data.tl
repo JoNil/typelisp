@@ -76,28 +76,6 @@
                   collections
                   (string.copy (& reloc.text)))))])])))
 
-;; Standalone collection entry point used by backend unit tests; shares the
-;; fused pre-emission scanner.
-(define (compiler-backend-collect-program-collections
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]) : be_state.CompilerBackendProgramCollections
-  (let
-    [collections : be_state.CompilerBackendProgramCollections
-      (be_state.compiler-backend-program-collections-new)]
-    [runtime-index : be_state.CompilerBackendRuntimeIndex
-      (compiler-backend-runtime-index-empty)]
-    [empty-copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (compiler-backend-collect-global-collections!
-      (&mut collections)
-      (& globals))
-    (be_facts.compiler-backend-preemit-scan-functions!
-      (&mut collections)
-      (&mut runtime-index)
-      functions
-      (&mut empty-copy-counts)
-      (&mut (compiler_ir_types.compiler-ir-id-list-new)))
-    collections))
-
 ;; Reverse-byte descending order places every terminated suffix after an
 ;; owner. A suffix of any earlier value is also a suffix of the current owner:
 ;; reverse-lexicographic prefixes are contiguous, with longer values first.
@@ -2226,19 +2204,6 @@
       index)
     index))
 
-;; Single-instruction runtime-index helper kept for unit tests.
-(define (compiler-backend-runtime-index-instr
-  [index : (&mut be_state.CompilerBackendRuntimeIndex)]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
-  (match instr
-    [(or (Call _ call-name _ _) (TailCall call-name _ _))
-      (backend_i64_i64_map.insert-ref! (&mut index.calls) call-name 1)]
-    [(CallCAbiStoreResult payload)
-      (backend_i64_i64_map.insert-ref! (&mut index.calls) payload.name 1)]
-    [(SpmdCall payload)
-      (backend_i64_i64_map.insert-ref! (&mut index.calls) payload.callee 1)]
-    [_ unit]))
-
 (define (compiler-backend-runtime-index-externs
   [backend-state : be_state.CompilerBackendState]
   [index : be_state.CompilerBackendRuntimeIndex]
@@ -2619,49 +2584,6 @@
           (& final-index))]
       (CompilerBackendPreemitPlan plan final-index collections))))
 
-(define (compiler-backend-runtime-plan-for-with-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.ResultBackendRuntimePlan
-  (let
-    [collections : be_state.CompilerBackendProgramCollections
-      (be_state.compiler-backend-program-collections-new)]
-    [runtime-index : be_state.CompilerBackendRuntimeIndex
-      (compiler-backend-runtime-index-externs
-        backend-state
-        (compiler-backend-runtime-index-empty)
-        (& externs))]
-    [empty-copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (be_facts.compiler-backend-preemit-scan-functions!
-      (&mut collections)
-      (&mut runtime-index)
-      (& functions)
-      (&mut empty-copy-counts)
-      (&mut (compiler_ir_types.compiler-ir-id-list-new)))
-    (let
-      [final-index : be_state.CompilerBackendRuntimeIndex
-        (compiler-backend-runtime-index-arena-debug-call-links
-          runtime-index
-          (& externs))]
-      (Ok
-        (compiler-backend-runtime-plan-from-index
-          backend-state
-          (& functions)
-          (& final-index))))))
-
-(define (compiler-backend-runtime-plan-with-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [program : compiler_ir_types.CompilerIrProgram]) : be_state.ResultBackendRuntimePlan
-  ;; Seed builtin/runtime ids before scratch-backed per-function emission. The
-  ;; runtime-plan id predicates are then lookup-only in scratch arenas.
-  (cbi.compiler-builtin-refresh!)
-  (match program
-    [(Program _ functions externs _authority)
-      (compiler-backend-runtime-plan-for-with-backend-state
-        backend-state
-        functions
-        externs)]))
-
 (define (compiler-backend-emit-startup-init-externs-into
   [backend-state : be_state.CompilerBackendState]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
@@ -3031,8 +2953,7 @@
     ".text\n"))
 
 ;; `_tl_start` is the freestanding Linux entry and the only function this
-;; module emits outside compiler-backend-emit-function, so it carries the same
-;; ELF symbol typing (see compiler-backend-emit-function-type-directive). This
+;; module writes as text, so it carries the ELF symbol typing itself. This
 ;; text is emitted only from the Linux arm of
 ;; compiler-backend-entry-for-target-with-crt, so neither needs a target test.
 ;; The label line itself is untouched: scripts detect the freestanding entry by

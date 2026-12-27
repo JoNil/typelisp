@@ -6,6 +6,7 @@
 (import compiler_backend as backend)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_state as be_state)
+(import compiler_backend_test_support as test_support)
 (import compiler_diagnostic as diagnostic)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
@@ -90,7 +91,6 @@
       (mir_obj.mir-data-sink-push-label! sink "g_init")
       (mir_obj.mir-data-sink-push-word-const! sink 42 8)
       (mir_obj.mir-data-sink-push-label! sink "g_priv")
-      (unless coff? (mir_obj.mir-data-sink-push-type-object! sink "g_priv"))
       (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_0" 0 8)
       (mir_obj.mir-data-sink-push-word-const! sink 8 8)
       ;; StaticArray with raw bytes + string reloc + align 8
@@ -204,7 +204,6 @@ entry_fn:
 g_init:
     .quad 42
 g_priv:
-    .type g_priv, @object
     .quad .L_str_0
     .quad 8
     .globl g_arr
@@ -366,7 +365,6 @@ g_arr:
     (let
       [u1 (mir_obj.mir-data-sink-begin-unit elf-sink)]
       (mir_obj.mir-data-sink-push-align! elf-sink 8)
-      (mir_obj.mir-data-sink-push-type-object! elf-sink "priv_ro")
       (mir_obj.mir-data-sink-push-label! elf-sink "priv_ro")
       (mir_obj.mir-data-sink-push-word-const! elf-sink 7 8)
       (let
@@ -395,7 +393,6 @@ g_arr:
       [elf-legacy
         ".section \".rodata.priv_ro\",\"a\",@progbits
     .balign 8
-    .type priv_ro,@object
 priv_ro:
     .quad 7
 .section \".data.pub_data\",\"aw\",@progbits
@@ -597,7 +594,7 @@ entry_fn:
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [closed-elf? : bool]) : unit
-  (match (backend.compiler-backend-lower-source-for-target
+  (match (test_support.compiler-backend-lower-source-for-target
     (string.copy source)
     target)
     [(Ok prog spans owner)
@@ -1160,12 +1157,14 @@ entry_fn:
           (= (array-ref ou.fn-tail.slots 1) 1)
           (= (array-ref ou.fn-tail.slots 9) -3))
         "fc's 10-byte addq/call/ret tail jumps into fa's copy")
-      (match (mir_obj.mir-emit-all-functions!
+      (match (mir_obj.mir-emit-all-functions-tracked!
         (&mut parser.image)
         (&mut parser.unwind)
         (&mut parser.debug)
         (&mut parser.codeview)
-        (& ou))
+        (& ou)
+        (&mut (__tl_make-array sym.Position 0))
+        (&mut (__tl_make-array sym.Position 0)))
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])
       (test.assert-true
@@ -1225,12 +1224,14 @@ entry_fn:
         ".text\nuser:\n\tleaq fb(%rip), %rax\n\tret\n")
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])
-      (match (mir_obj.mir-emit-all-functions!
+      (match (mir_obj.mir-emit-all-functions-tracked!
         (&mut parser.image)
         (&mut parser.unwind)
         (&mut parser.debug)
         (&mut parser.codeview)
-        (& ou))
+        (& ou)
+        (&mut (__tl_make-array sym.Position 0))
+        (&mut (__tl_make-array sym.Position 0)))
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])
       (test.assert-true
@@ -1443,7 +1444,7 @@ entry_fn:
           (= disp 2)
           (set! (array-ref ou.fn-instrs.slots 1).src2 (cast 3 : u8)))
         (test.assert-true
-          (not (mir_shrink.outline-unit? (& ou.fn-instrs) fu))
+          (not (mir_shrink.outline-unit-check? (& ou.fn-instrs) fu false false))
           "red zone, overflowing disp32 and indexed stack access each veto the whole caller"))))
   (let
     [sink (mir_obj.mir-data-sink-new true false)]
@@ -4196,7 +4197,7 @@ sib_empty_base:
 (define (check-wave-tiled-refusal!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]) : unit
-  (match (backend.compiler-backend-lower-source-for-target
+  (match (test_support.compiler-backend-lower-source-for-target
     (string.copy source)
     target)
     [(Ok prog spans owner)
@@ -4415,7 +4416,7 @@ sib_empty_base:
             (if (= ti 0)
               (be_state.CompilerBackendTarget.Linux)
               (be_state.CompilerBackendTarget.Windows))]
-          (match (backend.compiler-backend-lower-source-for-target
+          (match (test_support.compiler-backend-lower-source-for-target
             (string.copy (& source))
             target)
             [(Ok prog spans owner)

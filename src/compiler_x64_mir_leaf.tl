@@ -5474,13 +5474,6 @@
                   (-= rem 1))))))))
     true))
 
-(define (emit-par-loc-moves!
-  [b : (&mut mo.MirFnBuilder)]
-  [cnt : i64]
-  [loc : (&mut (__tl_dyn-array i64))]
-  [free-mask : i64]) : bool
-  (emit-par-loc-moves-emerg! b cnt loc free-mask no-slot))
-
 ;; Emit non-conflicting constant/global/remat values into reg (`dk=0` GP,
 ;; `dk=2` XMM) or slot (`dk=1` 8B, `dk=3` 4B f32).
 (define (emit-val-to-loc!
@@ -6117,33 +6110,6 @@
                             [else (return false)]))]
                       [else unit]))))]))))
     true))
-
-(define (emit-entry-moves!
-  [b : (&mut mo.MirFnBuilder)]
-  [fn-abi : abi.CompilerRegTargetAbi]
-  [params : (& ir.CompilerIrParamSeq)]
-  [var-refs : (& (__tl_dyn-array bool))]
-  [var-regs : (& (__tl_dyn-array i64))]
-  [var-slots : (& (__tl_dyn-array i64))]
-  [var-regs1 : (& (__tl_dyn-array i64))]
-  [var-tys : (& (__tl_dyn-array i64))]
-  [ppos : (& (__tl_dyn-array i64))]
-  [in-base : i64]
-  [used-mask : i64]) : bool
-  (emit-entry-moves-emerg!
-    b
-    fn-abi
-    params
-    var-refs
-    var-regs
-    var-slots
-    var-regs1
-    var-tys
-    ppos
-    in-base
-    used-mask
-    no-slot
-    false))
 
 ;; Copy group `sid` (or return registers per `ctx.tys[dst]` when `sid < 0`)
 ;; into group `dst`.
@@ -13138,9 +13104,8 @@
     (br! b mo.mir-op-jcc cc tid)))
 
 ;; Forward inline copy: 16-byte `movups` chunks through free volatile XMM
-;; scratch(es) disjoint from `ctx.used-xmm`, then an 8/4/2/1-byte GP tail
-;; (legacy `emit-copy-bytes-chunks-inline`). A deferred pointer is addressed
-;; in place.
+;; scratch(es) disjoint from `ctx.used-xmm`, then an 8/4/2/1-byte GP tail. A
+;; deferred pointer is addressed in place.
 (define (copy-addr!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -14151,7 +14116,7 @@
             [(not down?) s1]
             [else -1]))]
       ;; A dividend still in %rax multiplies a magic in s1, which a later
-      ;; site in the block then finds there (`compact-block!`).
+      ;; site in the block then finds there (`compact-block-xmm!`).
       [mr : i64
         (cond
           [(or down? (= x0 r-rax)) s1]
@@ -18423,11 +18388,10 @@
           (ir.clone-compiler-ir-function-abi fabi)
           c?))]))
 
-;; The SSE2 sign-bit plan
-;; (be_simd.compiler-backend-avx2-sign-bit-mask-plan!): per var, the code of
-;; the compare of an adjacent `vector_compare(vector_bit_and(x, splat(1 << k)),
-;; splat(c))` pair whose every use is the mask of a 64-bit Select; empty when
-;; the function has no such compare.
+;; The SSE2 sign-bit plan: per var, the code of the compare of an adjacent
+;; `vector_compare(vector_bit_and(x, splat(1 << k)), splat(c))` pair whose
+;; every use is the mask of a 64-bit Select; empty when the function has no
+;; such compare.
 (define (vec-sign-bits
   [vars : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
@@ -20269,13 +20233,6 @@
     (when remap? (set! lc (mo.mir-fn-builder-remap-locs! b lc end wp)))
     (set! b.instrs.len wp)))
 
-(define (compact-block!
-  [b : (&mut mo.MirFnBuilder)]
-  [start : i64]
-  [scan-start : i64]
-  [tails : (&mut TailEnds)]) : unit
-  (compact-block-xmm! b start scan-start 0 false tails))
-
 ;; Linux: a callee-saved register the body never names (an unused scratch)
 ;; needs no push/pop; its 8 bytes fold into the existing rsp adjustment, so
 ;; slot and incoming-argument offsets and call alignment are unchanged.
@@ -20719,7 +20676,7 @@
         (shl 1 mo.mir-op-leave)))))
 
 ;; Every `ret` and tail `jmp sym` of a framed function, by position (`at`)
-;; and the start of its block (`lo`), as `compact-block!` leaves them.
+;; and the start of its block (`lo`), as `compact-block-xmm!` leaves them.
 (defstruct TailEnds
   (at tail_ends.Vec)
   (lo tail_ends.Vec))
@@ -21043,17 +21000,16 @@
 ;; the loop at X's layout successor (the last one that exits to the block
 ;; after the run, else the last one): the latch falls into the header and
 ;; the back edge is X's `jcc`, for one `jmp` per loop entry instead of one
-;; per iteration (LLVM `rotateLoop`; the legacy
-;; `compiler-backend-placement-rotate!`). A loop whose header can leave on a
-;; slot it loads there (a hash probe) stays as is: such a search often stops
-;; at its first probe, before any back edge, so the entry `jmp` costs more
-;; than it saves. Then a loop that another branch jumps past moves out of
-;; line (`out-of-line-loops!`). Last, a block that jumps back to a block whose
-;; layout predecessor jumps elsewhere moves in front of it. Phi
-;; edges, trampolines and branch inversion all follow from MIR block ids, so
-;; they need nothing here. A block without a terminator falls into its IR
-;; successor: such a function keeps IR order. A block ending in a `never`
-;; call leaves the function too, so it sinks as cold.
+;; per iteration (LLVM `rotateLoop`). A loop whose header can leave on a slot
+;; it loads there (a hash probe) stays as is: such a search often stops at its
+;; first probe, before any back edge, so the entry `jmp` costs more than it
+;; saves. Then a loop that another branch jumps past moves out of line
+;; (`out-of-line-loops!`). Last, a block that jumps back to a block whose
+;; layout predecessor jumps elsewhere moves in front of it. Phi edges,
+;; trampolines and branch inversion all follow from MIR block ids, so they need
+;; nothing here. A block without a terminator falls into its IR successor: such
+;; a function keeps IR order. A block ending in a `never` call leaves the
+;; function too, so it sinks as cold.
 ;; -1 falls through (no terminator), 1 leaves the function, else 0.
 (define (layout-class [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (when (= instrs.len 0) (return -1))
@@ -21458,7 +21414,7 @@
 
 ;; Sink large (>=16 IR instrs) cold-predicted closed hammocks inside a loop
 ;; past `cut` (after the hot loop body and exit) so the hot loop path stays
-;; contiguous, mirroring legacy `cb-cold-stop`.
+;; contiguous.
 (define (sink-cold-hammocks!
   [nest : (&mut regalloc.CompilerRegLoopNest)]
   [seq : (& s ir.CompilerIrBlockSeq)]
@@ -21718,23 +21674,6 @@
               (set! (array-ref pos m) (- q j))))
           (set! (array-ref order pt) e)
           (set! (array-ref pos e) pt))))))
-
-(define (layout-blocks!
-  [seq : (& ir.CompilerIrBlockSeq)]
-  [group : (& (__tl_dyn-array i64))]
-  [entry : i64]
-  [lbls : (& lmap.Map)]
-  [order : (&mut (__tl_dyn-array i64))]
-  [pos : (&mut (__tl_dyn-array i64))]) : unit
-  (layout-blocks-core!
-    seq
-    group
-    entry
-    lbls
-    (& (__tl_make-array bool 0))
-    true
-    order
-    pos))
 
 (define (layout-blocks-for-fn!
   [pi : bs.CompilerBackendProgramIndex]
@@ -24302,7 +24241,7 @@
     j))
 
 ;; Drop spill stores to a candidate word nothing reads back: their reload became
-;; a register copy in `compact-block!`, or the value was used only in place.
+;; a register copy in `compact-block-xmm!`, or the value was used only in place.
 ;; `rep stosq`, whose `mem-bytes` is any number, is no reason to keep one: it
 ;; reads no memory, and %rdi holds no address of a candidate.
 ;; Any %rsp use this does not model as a plain access keeps every store (so a
@@ -24696,7 +24635,7 @@
             ins)))]
     (pick (= loc 0) floc loc)))
 
-;; The function's debug record (`compiler-backend-backtrace-function-entry`).
+;; The function's debug record.
 (define (dbg-record
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
@@ -24811,50 +24750,6 @@
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))
-
-;; Emit `func` into the active `MirObjectUnit` sink; at -O2, wave-tile up to 32
-;; IPRA-independent functions (`regalloc` Phase A -> `mir_leaf` Phase B).
-(define (mir-try-emit-leaf-function!
-  [w : (&mut MirO2Wave)]
-  [functions : (& fs ir.CompilerIrFunctionSeq)]
-  [order : (& (__tl_dyn-array i64))]
-  [pos : i64]
-  [batch-pos-hi : i64]
-  [bases : i64]
-  [target : bs.CompilerBackendTarget]
-  [plan : bs.CompilerBackendRuntimePlan]
-  [pi : bs.CompilerBackendProgramIndex]
-  [func : (& ir.CompilerIrFunction)]
-  [globals : (& ir.CompilerIrGlobalSeq)]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [scratch-handle : i64]
-  [ipra-ctx : i64]
-  [cur-scc : i64]
-  [spans : (& ir.CompilerSourceSpans)]
-  [span-index : (& bs.CompilerBackendSourceSpanIndex)]) : opt64.Option
-  (mir-try-emit-leaf-function-for-mode!
-    w
-    functions
-    order
-    pos
-    batch-pos-hi
-    bases
-    target
-    false
-    false
-    false
-    plan
-    pi
-    func
-    globals
-    emit-entry
-    crt-entry
-    scratch-handle
-    ipra-ctx
-    cur-scc
-    spans
-    span-index))
 
 (define (mir-try-emit-leaf-function-for-mode!
   [w : (&mut MirO2Wave)]

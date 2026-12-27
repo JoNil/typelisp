@@ -36,6 +36,7 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
+(import compiler_backend_test_support as test_support)
 (import compiler_parallel_move as pmove)
 (import compiler_builtin_ids as cbi)
 (import compiler_float as cfloat)
@@ -222,7 +223,7 @@
     [_select-live : unit
       (compiler_load.compiler-load-session-state-use! live-state)]
     [result : lower.ResultCompilerLower
-      (backend.compiler-backend-lower-source-for-target
+      (test_support.compiler-backend-lower-source-for-target
         "(define (main) : i64 0)"
         (be_state.CompilerBackendTarget.Linux))]
     [generation-after : i64 (ci.intern-generation)]
@@ -760,7 +761,7 @@
   [asm : (& asm str)]
   [needle : String]
   [want : i64]) : bool
-  (>= (backend.compiler-backend-string-count asm needle) want))
+  (>= (test_support.compiler-backend-string-count asm needle) want))
 
 (define (compiler-backend-atomic-intrinsic-linux-asm-ok? [asm : String]) : bool
   (and
@@ -1231,7 +1232,7 @@
 
 (define (compiler-backend-asm-ok? [asm : String]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (asm-has? asm ".data\n")
       (asm-has? asm ".text\n")
       (asm-has? asm ".globl _tl_start\n")
@@ -1240,7 +1241,7 @@
       (compiler-backend-smoke-function-symbol-ok? asm)
       (or (asm-has? asm "_tl_inc") (asm-has? asm "_tl_f"))
       (compiler-backend-smoke-function-call-ok? asm))
-    (be_state.backend-and4
+    (and
       (asm-has? asm "    jg .Lf1_while_body.1\n")
       (asm-has? asm "    jge .Lf1_if_else.4\n")
       (asm-has? asm "    jmp .Lf1_while_header.0\n")
@@ -1294,31 +1295,37 @@
 (define (compiler-backend-alloc-call-count [asm : (& asm str)]) : i64
   (+
     (+
-      (backend.compiler-backend-string-count asm "    call tl_alloc\n")
-      (backend.compiler-backend-string-count asm "    call tl_alloc_zeroed\n"))
+      (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+      (test_support.compiler-backend-string-count
+        asm
+        "    call tl_alloc_zeroed\n"))
     (+
-      (backend.compiler-backend-string-count asm "    call .L_tl_alloc8\n")
+      (test_support.compiler-backend-string-count asm "    call .L_tl_alloc8\n")
       (+
-        (backend.compiler-backend-string-count asm "    call .L_tl_alloc16\n")
+        (test_support.compiler-backend-string-count
+          asm
+          "    call .L_tl_alloc16\n")
         (+
-          (backend.compiler-backend-string-count asm "    call .L_tl_alloc24\n")
+          (test_support.compiler-backend-string-count
+            asm
+            "    call .L_tl_alloc24\n")
           (+
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    call .L_tl_alloc32\n")
             (+
-              (backend.compiler-backend-string-count
+              (test_support.compiler-backend-string-count
                 asm
                 "    call .L_tl_alloc40\n")
               (+
-                (backend.compiler-backend-string-count
+                (test_support.compiler-backend-string-count
                   asm
                   "    call .L_tl_alloc48\n")
                 (+
-                  (backend.compiler-backend-string-count
+                  (test_support.compiler-backend-string-count
                     asm
                     "    call .L_tl_alloc56\n")
-                  (backend.compiler-backend-string-count
+                  (test_support.compiler-backend-string-count
                     asm
                     "    call .L_tl_alloc64\n"))))))))))
 
@@ -1666,7 +1673,9 @@
       (let
         [body (compiler-backend-asm-function-body text "_tl_chain")]
         (and
-          (= (backend.compiler-backend-string-count (& body) "    call f") 2)
+          (=
+            (test_support.compiler-backend-string-count (& body) "    call f")
+            2)
           (asm-has? body "if_merge")
           (match (source_tests.assemble-for-target (& text) (Linux))
             [(Ok _) true]
@@ -1834,7 +1843,9 @@
               (unless
                 (and
                   (=
-                    (backend.compiler-backend-string-count (& body) "    cmpq ")
+                    (test_support.compiler-backend-string-count
+                      (& body)
+                      "    cmpq ")
                     1)
                   (asm-has?
                     body
@@ -2277,7 +2288,7 @@
     (compiler-backend-shadowed-string-helpers-source))
     [(Ok asm)
       (and
-        (be_state.backend-and4
+        (and
           (asm-lacks? asm ".globl tl_string_eq\n")
           (asm-lacks? asm "    call tl_string_eq\n")
           (asm-lacks? asm ".extern tl_string_eq\n")
@@ -2316,7 +2327,7 @@
     (compiler-backend-windows-external-call-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern external_emit_string\n")
         (asm-has? asm "    call external_emit_string\n")
         (asm-lacks? asm ".globl external_emit_string\n")
@@ -2484,8 +2495,8 @@
     (compiler-backend-c-abi-sret-aggregate-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
-      (be_state.backend-and4
-        (be_state.backend-and4
+      (and
+        (and
           (asm-has? asm ".extern tl_cabi_wide_make\n")
           (asm-has? asm ".extern tl_cabi_wide_make_ptr\n")
           (asm-has? asm "    call tl_cabi_wide_make\n")
@@ -2522,7 +2533,7 @@
     (compiler-backend-c-abi-byref-aggregate-arg-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern tl_cabi_wide_arg_score\n")
         (asm-has? asm ".extern tl_cabi_wide_arg_score_ptr\n")
         (asm-has? asm "    call tl_cabi_wide_arg_score\n")
@@ -2598,14 +2609,14 @@
     (compiler-backend-c-abi-win64-enum-aggregate-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern tl_win64_status_pick\n")
         (asm-has? asm ".extern tl_win64_small_score\n")
         (asm-has? asm ".extern tl_win64_wide_score\n")
         (asm-has? asm ".extern tl_win64_return_choice_make\n")
         (asm-has? asm "    call tl_win64_status_pick\n")
         (asm-has? asm "    call tl_win64_small_score\n")
-        (be_state.backend-and8
+        (and
           (asm-has? asm "    call tl_win64_wide_score\n")
           (asm-has? asm "    call tl_win64_return_choice_make\n")
           (compiler-backend-register-indirect-call? asm)
@@ -2648,7 +2659,7 @@
     (compiler-backend-c-abi-sysv-register-aggregate-arg-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern tl_cabi_outer_use\n")
         (asm-has? asm ".extern tl_cabi_mixed_use\n")
         (asm-has? asm ".extern tl_cabi_vec2_use\n")
@@ -2656,7 +2667,7 @@
         (asm-has? asm "    call tl_cabi_outer_use\n")
         (asm-has? asm "    call tl_cabi_mixed_use\n")
         (asm-has? asm "    call tl_cabi_vec2_use\n")
-        (be_state.backend-and4
+        (and
           (asm-has? asm "    call tl_cabi_vec2_make\n")
           (asm-has? asm "%xmm")
           (asm-lacks? asm "unsupported linux-x86_64 C aggregate ABI")
@@ -2765,14 +2776,14 @@
     (compiler-backend-c-abi-sysv-two-register-return-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern tl_cabi_pair_i64_make\n")
         (asm-has? asm ".extern tl_cabi_pair_i64_make_ptr\n")
         (asm-has? asm ".extern tl_cabi_mix_if_make\n")
         (asm-has? asm ".extern tl_cabi_pair_f64_make\n")
         (asm-has? asm "    call tl_cabi_pair_i64_make\n")
         (compiler-backend-register-indirect-call? asm)
-        (be_state.backend-and8
+        (and
           (asm-has? asm "    movq %rdx, 8(%r11)\n")
           (asm-has? asm "    movsd %xmm0, 8(%r11)\n")
           (asm-has? asm "    movsd %xmm1, 8(%r11)\n")
@@ -2840,7 +2851,7 @@
     (compiler-backend-extern-value-fnptr-source)
     target)
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern tl_test_raw_value\n")
         (asm-has? asm ".extern tl_test_raw_fn\n")
         (asm-has? asm ".extern tl_test_direct_fn\n")
@@ -2897,7 +2908,7 @@
     (compiler-backend-program-argv-entry-capture-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm "_tl_start:\n")
           (asm-has? asm "    movq (%rsp), %rax\n")
           (asm-has? asm "    movq %rax, .L_tl_argc(%rip)\n")
@@ -2925,7 +2936,7 @@
       (be_state.CompilerBackendTarget.Linux))
       [(Ok asm)
         (and
-          (be_state.backend-and8
+          (and
             (asm-has? asm ".extern _u2eL_tl_arg\n")
             (asm-has? asm "    call _u2eL_tl_arg\n")
             (asm-lacks? asm ".L_tl_arg:\n")
@@ -2941,7 +2952,7 @@
       (compiler-backend-arg-runtime-source)
       (be_state.CompilerBackendTarget.Windows))
       [(Ok asm)
-        (be_state.backend-and8
+        (and
           (asm-has? asm ".extern _u2eL_tl_arg\n")
           (asm-has? asm "    call _u2eL_tl_arg\n")
           (asm-lacks? asm ".L_tl_arg:\n")
@@ -3010,8 +3021,7 @@
             (asm-has? asm needle))))]
     [(Err _) false]))
 
-;; Backend-owned replacement for representative aggregate storage emit-shape
-;; checks from the legacy backend suite.
+;; Backend-owned replacement for representative aggregate storage emit-shape checks.
 (define (compiler-backend-aggregate-return-source) : String
   "(defenum Shape (Circle i64) (Square i64) (Nothing))
 (defstruct Point (x i64) (y i64))
@@ -3126,7 +3136,7 @@
   (match (mir_text.emit-source (compiler-backend-aggregate-global-init-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (compiler-backend-runtime-global-shape-ok? asm "greeting")
           (compiler-backend-runtime-global-shape-ok? asm "choice")
           (compiler-backend-runtime-global-shape-ok? asm "pair")
@@ -3229,7 +3239,7 @@
     (compiler-backend-closure-aggregate-return-source))
     [(Ok asm)
       (and
-        (>= (backend.compiler-backend-string-count asm ".globl _tl_f") 4)
+        (>= (test_support.compiler-backend-string-count asm ".globl _tl_f") 4)
         (asm-has? asm "_tl_f")
         (asm-has? asm "    jmp _tl_f")
         (asm-has? asm "main:\n")
@@ -3250,7 +3260,7 @@
         ;; still allocates; Box/Pair/String returns use sret/static data.
         (>= (compiler-backend-alloc-call-count asm) 1)
         (>=
-          (backend.compiler-backend-string-count
+          (test_support.compiler-backend-string-count
             asm
             "    movq 8(%r11), %rdi\n    call *(%r11)\n")
           4)
@@ -3294,10 +3304,12 @@
     (match result
       [(Ok asm)
         (and
-          (> (backend.compiler-backend-string-count asm ".cfi_startproc") 1)
+          (>
+            (test_support.compiler-backend-string-count asm ".cfi_startproc")
+            1)
           (=
-            (backend.compiler-backend-string-count asm ".cfi_startproc")
-            (backend.compiler-backend-string-count asm ".cfi_endproc")))]
+            (test_support.compiler-backend-string-count asm ".cfi_startproc")
+            (test_support.compiler-backend-string-count asm ".cfi_endproc")))]
       [(Err _) false])))
 
 (define (compiler-backend-closure-emit-shape-ok?) : bool
@@ -3316,7 +3328,7 @@
   ;; constructor call (None is an immediate tag, Some is an CompilerIrInstr.Pack).
   (match (mir_text.emit-source (compiler-backend-enum-match-source))
     [(Ok asm)
-      (be_state.backend-and4
+      (and
         (or (asm-has? asm "_tl_score") (asm-has? asm "_tl_f"))
         (asm-has? asm "_match_arm.")
         (asm-lacks? asm "    call _tl_None\n")
@@ -3667,7 +3679,7 @@
           "    movq %rsi, _tl_g4(%rip)\n")
         ;; Only the seventh value needs a callee-saved register.
         (asm-has? a1 "    movl $6, %r15d\n" "    movq %r15, _tl_g6(%rip)\n")
-        (= (backend.compiler-backend-string-count a1 "    pushq ") 1))]
+        (= (test_support.compiler-backend-string-count a1 "    pushq ") 1))]
     (and
       (match a1-result
         [(Ok _) true]
@@ -3742,7 +3754,7 @@
   [target : be_state.CompilerBackendTarget]
   [emit-entry : bool]
   [size? : bool]) : be_state.ResultCompilerBackend
-  (match (backend.compiler-backend-lower-source-for-target source target)
+  (match (test_support.compiler-backend-lower-source-for-target source target)
     [(Ok program spans lower-owner)
       (let
         [result : be_state.ResultCompilerBackend
@@ -3775,7 +3787,7 @@
 (define (compiler-backend-emit-library-source-for-target
   [source : String]
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (match (backend.compiler-backend-lower-source-for-target source target)
+  (match (test_support.compiler-backend-lower-source-for-target source target)
     [(Ok program spans lower-owner)
       (let
         [result : be_state.ResultCompilerBackend
@@ -3796,7 +3808,7 @@
   [source : String]
   [target : be_state.CompilerBackendTarget]
   [level : i64]) : be_state.ResultCompilerBackend
-  (match (backend.compiler-backend-lower-source-for-target source target)
+  (match (test_support.compiler-backend-lower-source-for-target source target)
     [(Ok program spans lower-owner)
       (let
         [result : be_state.ResultCompilerBackend
@@ -4060,9 +4072,9 @@
 ;; (opt-global-copy-keep-wide-left) keeps it there instead of folding the
 ;; literal back into the shift. Emitted, that is a `movq $imm` once in the
 ;; preheader plus a bare `btq` per iteration, and NO `movabsq` of the mask
-;; anywhere -- `movabsq` is the emitter's operand-materialization spelling
-;; (compiler-backend-emit-load-i64-absolute), so its absence is a precise
-;; witness that the constant is not being rebuilt at the test.
+;; anywhere -- `movabsq` is the emitter's operand-materialization spelling, so
+;; its absence is a precise witness that the constant is not being rebuilt at
+;; the test.
 (define compiler-backend-wide-bit-test-mask-source : String
   "(define (wbt-classify [c : i64]) : bool
   (if (= c 33)
@@ -4109,7 +4121,7 @@
         (asm-has?
           asm
           "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf0_while_body.1:\n")
-        (= (backend.compiler-backend-string-count asm "$146028910097") 1))]
+        (= (test_support.compiler-backend-string-count asm "$146028910097") 1))]
     [(Err _) false]))
 
 ;; Regression from #6875: a wide literal in a loop with an array allocation in
@@ -4242,8 +4254,8 @@
         (and
           (not (string.eq body ""))
           ;; No callee-saved register is saved OR restored: the plan's CSR set is
-          ;; empty, so the tail-jump tail (compiler-backend-tail-jump-tail, which
-          ;; derives its restores from that same plan) emits none either.
+          ;; empty, so the tail-jump tail (which derives its restores from that
+          ;; same plan) emits none either.
           (asm-lacks? body "    pushq ")
           (asm-lacks? body "    popq ")
           ;; The parameters are read straight out of their incoming ABI registers
@@ -4295,7 +4307,7 @@
         (and
           (not (string.eq body ""))
           ;; Each branch owns a compare, and each of those fuses.
-          (>= (backend.compiler-backend-string-count body "    cmpq ") 2)
+          (>= (test_support.compiler-backend-string-count body "    cmpq ") 2)
           ;; The boolean is never materialised, so neither half of the
           ;; `setcc`/`movzbq` pair survives and no site spends a `test`.
           (asm-lacks? body "    setl ")
@@ -4628,12 +4640,12 @@ entry:
               (not (string.eq block ""))
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
-              (= (backend.compiler-backend-string-count block ",8)\n") 64)
+              (= (test_support.compiler-backend-string-count block ",8)\n") 64)
               ;; No address is materialised, and no scratch register or gep
               ;; result takes the round trip through a frame slot.
-              (= (backend.compiler-backend-string-count block "leaq") 0)
-              (= (backend.compiler-backend-string-count block ",8), ") 0)
-              (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
+              (= (test_support.compiler-backend-string-count block "leaq") 0)
+              (= (test_support.compiler-backend-string-count block ",8), ") 0)
+              (= (test_support.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]
     ok))
 
@@ -5175,29 +5187,13 @@ entry:
         24)
       (be_facts.compiler-backend-group-type? bases index group0)
       (be_facts.compiler-backend-group-type? bases index group2)
+      (= (compiler-backend-group-word-count bases index (deref (& group0))) 2)
+      (= (compiler-backend-group-word-count bases index (deref (& group2))) 2)
       (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (deref (& group0)))
-        2)
-      (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (deref (& group2)))
-        2)
-      (=
-        (be_facts.compiler-backend-group-word-class-mask
-          bases
-          index
-          (deref (& group0)))
+        (compiler-backend-group-word-class-mask bases index (deref (& group0)))
         0)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
-          bases
-          index
-          (deref (& group2)))
+        (compiler-backend-group-word-class-mask bases index (deref (& group2)))
         2)
       (reg_tests.compiler-reg-private-memory-type? bases memory24)
       (match (ast.ast-aggregate-type-key bases (& group0))
@@ -5254,26 +5250,15 @@ entry:
         functions
         (ir.compiler-ir-extern-seq-empty))]
     (and
+      (= (compiler-backend-group-word-count bases index (deref (& type0))) 2)
+      (= (compiler-backend-group-word-class-mask bases index type0) 0)
       (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (deref (& type0)))
-        2)
-      (= (be_facts.compiler-backend-group-word-class-mask bases index type0) 0)
-      (=
-        (be_facts.compiler-backend-group-word-class-mask
-          bases
-          index
-          (deref (& type1)))
+        (compiler-backend-group-word-class-mask bases index (deref (& type1)))
         1)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
-          bases
-          index
-          (deref (& type2)))
+        (compiler-backend-group-word-class-mask bases index (deref (& type2)))
         2)
-      (= (be_facts.compiler-backend-group-word-class-mask bases index type3) 3)
+      (= (compiler-backend-group-word-class-mask bases index type3) 3)
       (be_facts.compiler-backend-group-word-sse? bases index type1 0)
       (not (be_facts.compiler-backend-group-word-sse? bases index type1 1))
       (not (be_facts.compiler-backend-group-word-sse? bases index type2 0))
@@ -5708,41 +5693,20 @@ entry:
       (= (be_operand.compiler-backend-type-size bases mut-ref) 16)
       (= (be_operand.compiler-backend-type-size bases ordinary-ref) 8)
       (= (be_operand.compiler-backend-type-size bases bare-slice) 0)
+      (= (compiler-backend-group-word-count bases index (deref (& ref))) 2)
+      (= (compiler-backend-group-word-count bases index (deref (& mut-ref))) 2)
       (=
-        (be_facts.compiler-backend-group-word-count bases index (deref (& ref)))
-        2)
-      (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (deref (& mut-ref)))
-        2)
-      (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (deref (& ordinary-ref)))
+        (compiler-backend-group-word-count bases index (deref (& ordinary-ref)))
         1)
       (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (deref (& bare-slice)))
+        (compiler-backend-group-word-count bases index (deref (& bare-slice)))
         1)
       (be_facts.compiler-backend-group-type? bases index ref)
       (be_facts.compiler-backend-group-type? bases index mut-ref)
       (not (be_facts.compiler-backend-group-type? bases index ordinary-ref))
+      (= (compiler-backend-group-word-class-mask bases index (deref (& ref))) 0)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
-          bases
-          index
-          (deref (& ref)))
-        0)
-      (=
-        (be_facts.compiler-backend-group-word-class-mask
-          bases
-          index
-          (deref (& mut-ref)))
+        (compiler-backend-group-word-class-mask bases index (deref (& mut-ref)))
         0)
       (regalloc.compiler-reg-type-register-group?
         bases
@@ -6086,7 +6050,7 @@ entry:
     (and
       ;; Owned String is an inline 2-word register-group descriptor pair.
       (=
-        (be_facts.compiler-backend-group-word-count
+        (compiler-backend-group-word-count
           (ast.ast-node-pool-reader-type-segment-bases)
           program-index
           (String))
@@ -6238,95 +6202,6 @@ entry:
     (be_operand.compiler-backend-scavenge-emergency-reg-supported? "%xmm5")
     (not (be_operand.compiler-backend-scavenge-emergency-reg-supported? "%r16"))))
 
-(define (compiler-backend-debug-location-preserves-emergency-wrap-ok?) : bool
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [previous-offset : i64
-      (scratch-emergency-slot-offset
-        (be_state.compiler-backend-state-function-state backend-state))]
-    (set-scratch-emergency-pending!
-      (be_state.compiler-backend-state-function-state backend-state)
-      false)
-    (set-scratch-emergency-used!
-      (be_state.compiler-backend-state-function-state backend-state)
-      false)
-    (set-scratch-emergency-pending-count!
-      (be_state.compiler-backend-state-function-state backend-state)
-      0)
-    (set-scratch-emergency-used-count!
-      (be_state.compiler-backend-state-function-state backend-state)
-      0)
-    (set-scratch-emergency-slot-offset!
-      (be_state.compiler-backend-state-function-state backend-state)
-      -64)
-    (be_operand.compiler-backend-emergency-add!
-      (be_state.compiler-backend-state-function-state backend-state)
-      "%r9")
-    (let
-      ;; T1-6 (b), bracket 1: the instruction provably never touches %r9
-      ;; (%r8..%r15 have no implicit uses, and there is no `call`), so the
-      ;; save/restore pair the scavenger enqueued is dropped outright.
-      [rendered : String
-        (text_buf.render
-          (backend.compiler-backend-append-located-instr
-            (text_buf.empty)
-            "    .loc 1 2 3\n"
-            "    shlq %cl, %r10\n"
-            backend-state))]
-      [_second : unit
-        (be_operand.compiler-backend-emergency-add!
-          (be_state.compiler-backend-state-function-state backend-state)
-          "%r9")]
-      ;; Bracket 2: the instruction DOES write %r9, and it is call-free, so
-      ;; the value is parked in a free XMM register -- no frame slot.
-      [rendered-park : String
-        (text_buf.render
-          (backend.compiler-backend-append-located-instr
-            (text_buf.empty)
-            "    .loc 1 2 3\n"
-            "    shlq %cl, %r9\n"
-            backend-state))]
-      [_third : unit
-        (be_operand.compiler-backend-emergency-add!
-          (be_state.compiler-backend-state-function-state backend-state)
-          "%r9")]
-      ;; Bracket 3: a `call` hands every caller-saved XMM register to the
-      ;; callee, so that bracket falls back to the emergency frame slot.
-      [rendered-call : String
-        (text_buf.render
-          (backend.compiler-backend-append-located-instr
-            (text_buf.empty)
-            "    .loc 1 2 3\n"
-            "    call _tl_sink\n"
-            backend-state))]
-      [ok : bool
-        (and
-          (string.eq rendered "    .loc 1 2 3\n    shlq %cl, %r10\n")
-          (string.eq
-            rendered-park
-            "    .loc 1 2 3\n    movq %r9, %xmm4\n    shlq %cl, %r9\n    movq %xmm4, %r9\n")
-          (string.eq
-            rendered-call
-            "    .loc 1 2 3\n    movq %r9, -64(%rbp)\n    call _tl_sink\n    movq -64(%rbp), %r9\n"))]
-      (set-scratch-emergency-pending!
-        (be_state.compiler-backend-state-function-state backend-state)
-        false)
-      (set-scratch-emergency-used!
-        (be_state.compiler-backend-state-function-state backend-state)
-        false)
-      (set-scratch-emergency-pending-count!
-        (be_state.compiler-backend-state-function-state backend-state)
-        0)
-      (set-scratch-emergency-used-count!
-        (be_state.compiler-backend-state-function-state backend-state)
-        0)
-      (set-scratch-emergency-slot-offset!
-        (be_state.compiler-backend-state-function-state backend-state)
-        previous-offset)
-      ok)))
-
 (define (compiler-backend-ir-walker-collections-ok?) : bool
   (let
     [ty : ast.AstType (compiler-backend-register-group-test-type)]
@@ -6341,11 +6216,11 @@ entry:
                 (& (F64 (compiler-backend-test-f64-bits "2.5")))
                 (& (ir.compiler-ir-value-seq-empty)))))))]
     [packed : be_state.CompilerBackendProgramCollections
-      (be_facts.compiler-backend-collect-instr-collections
+      (test_support.compiler-backend-collect-instr-collections
         (compiler-backend-program-collections-new)
         (Pack 0 values (deref (& ty))))]
     [worded : be_state.CompilerBackendProgramCollections
-      (be_facts.compiler-backend-collect-instr-collections
+      (test_support.compiler-backend-collect-instr-collections
         packed
         (Word 1 (String (ir.compiler-ir-payload "word-string")) 0 ty))]
     (and
@@ -6634,74 +6509,71 @@ entry:
         [(Unknown) true]
         [_ false])
       (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (deref (& struct-plain)))
+        (compiler-backend-group-word-count bases index (deref (& struct-plain)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-count
+        (compiler-backend-group-word-count
           bases
           index
           (deref (& struct-args-root)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-count
+        (compiler-backend-group-word-count
           bases
           index
           (deref (& enum-qualified)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-count
+        (compiler-backend-group-word-count
           bases
           index
           (deref (& enum-args-qualified)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-count
+        (compiler-backend-group-word-count
           bases
           index
           (deref (& region-qualified)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-count
+        (compiler-backend-group-word-count
           bases
           index
           (deref (& opaque-struct)))
         1)
-      (= (be_facts.compiler-backend-group-word-count bases index (I64)) 1)
+      (= (compiler-backend-group-word-count bases index (I64)) 1)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
+        (compiler-backend-group-word-class-mask
           bases
           index
           (deref (& struct-plain)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
+        (compiler-backend-group-word-class-mask
           bases
           index
           (deref (& struct-args-root)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
+        (compiler-backend-group-word-class-mask
           bases
           index
           (deref (& enum-qualified)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
+        (compiler-backend-group-word-class-mask
           bases
           index
           (deref (& enum-args-qualified)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
+        (compiler-backend-group-word-class-mask
           bases
           index
           (deref (& region-qualified)))
         2)
       (=
-        (be_facts.compiler-backend-group-word-class-mask
+        (compiler-backend-group-word-class-mask
           bases
           index
           (deref (& opaque-struct)))
@@ -6779,7 +6651,8 @@ entry:
           (asm-has?
             text
             (be_operand.compiler-backend-string-data-label "object-walked")
-            (be_facts.compiler-backend-f64-label
+            (be_operand.compiler-backend-float-label
+              (& (ast.AstType.F64))
               (compiler-backend-test-f64-bits "6.25"))
             (be_operand.compiler-backend-closure-descriptor-label "fixture"))
           (match (source_tests.assemble-for-target (& text) (Linux))
@@ -6808,7 +6681,7 @@ entry:
             ") : i64 "
             (string.int->string (+ i 100))
             ")\n"))))
-    (match (backend.compiler-backend-lower-source-for-target
+    (match (test_support.compiler-backend-lower-source-for-target
       (text_buf.render
         (text_buf.append buf "(define (main) : i64 (+ (f0) (f64)))\n"))
       (Linux))
@@ -7012,8 +6885,8 @@ entry:
                 (asm-has? jumper "    jmp _tl_leaf\n")
                 (asm-lacks? jumper "    call ")
                 (<=
-                  (backend.compiler-backend-string-count tail "    movq ")
-                  (backend.compiler-backend-string-count plain "    movq "))))]
+                  (test_support.compiler-backend-string-count tail "    movq ")
+                  (test_support.compiler-backend-string-count plain "    movq "))))]
           [(Err _) false])
         "a stack tail fallback needs no more argument moves than an ordinary call"))))
 
@@ -8003,7 +7876,7 @@ entry:
 (define (compiler-backend-target-windows-callee-save-ok?) : bool
   (let
     [ok : bool
-      (match (backend.compiler-backend-lower-source-for-target
+      (match (test_support.compiler-backend-lower-source-for-target
         ;; Keep every value live across a call so this remains an allocated
         ;; frame/SEH control when six register arguments need no local slots.
         (str_cat.str-cat
@@ -8134,7 +8007,7 @@ entry:
 
 (define (compiler-backend-target-windows-runtime-ok?) : bool
   (match (mir_text.emit-program-for-target
-    (backend.compiler-backend-runtime-helper-program)
+    (test_support.compiler-backend-runtime-helper-program)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
       (let
@@ -8143,7 +8016,7 @@ entry:
           ;; tl_alloc obtains memory via VirtualAlloc and, on exhaustion,
           ;; tail-jumps to the `tl_oom_abort` runtime-prelude handler —
           ;; it does not inline a kernel32 WriteFile for the OOM message.
-          (be_state.backend-and4
+          (and
             (asm-has? asm ".globl tl_alloc\n")
             (asm-has? asm "    call VirtualAlloc\n")
             (asm-has?
@@ -8151,13 +8024,13 @@ entry:
               ".L_tl_alloc_abort:\n    sub $32, %rsp\n    call tl_oom_abort\n")
             (asm-lacks? asm "    call _write\n"))]
         [no-process-runtime : bool
-          (be_state.backend-and4
+          (and
             (asm-lacks? asm "    call _lseeki64\n")
             (asm-lacks? asm "    call _read\n")
             (asm-lacks? asm "tl_process_output:\n")
             (asm-lacks? asm "tmpfile:\n"))]
         [string-runtime : bool
-          (be_state.backend-and8
+          (and
             (asm-has? asm "    call tl_substring\n")
             (asm-has? asm "    call tl_string_concat\n")
             (asm-lacks?
@@ -8176,7 +8049,7 @@ entry:
             (compiler-backend-no-stdlib-forwarding-labels?
               (string.copy (& asm))))]
         [entry-shape : bool
-          (be_state.backend-and4
+          (and
             (asm-has? asm "    movq %rcx, .L_tl_argc(%rip)\n")
             (asm-has? asm "    .extern VirtualAlloc\n")
             (asm-lacks? asm "syscall\n")
@@ -8185,7 +8058,7 @@ entry:
           (asm-lacks? asm ".L_tl_file_handle_next:\n")]
         [driver-runtime : bool (compiler-backend-windows-driver-runtime-ok?)]
         [no-advapi-random : bool (asm-lacks? asm "SystemFunction036")]
-        (be_state.backend-and8
+        (and
           kernel-io
           true
           no-process-runtime
@@ -8210,7 +8083,7 @@ entry:
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm "tl_alloc:\n")
           (asm-has?
             asm
@@ -8227,7 +8100,7 @@ entry:
           ;; runtime-prelude handler. The direct GetStdHandle/WriteFile paths
           ;; left in the backend runtime report main-fiber reservation failure
           ;; before user code starts and an unhandled stack overflow.
-          (be_state.backend-and4
+          (and
             (asm-has?
               asm
               ".L_tl_alloc_abort:\n    sub $32, %rsp\n    call tl_oom_abort\n")
@@ -8265,7 +8138,7 @@ entry:
   (match (mir_text.emit-source (compiler-backend-syscall-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm "    syscall\n")
           (asm-has? asm ", %rax\n")
           (asm-has? asm ", %rdi\n")
@@ -8511,7 +8384,8 @@ entry:
     [emission-symbol-first : String
       (be_state.compiler-backend-state-user-symbol-id backend-state name-id)]
     [emission-count-first : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [first-ok : bool
       (and
         (string.eq emission-symbol-first "_tl_emission_arena_6274")
@@ -8525,7 +8399,8 @@ entry:
     [emission-symbol-hit : String
       (be_state.compiler-backend-state-user-symbol-id backend-state name-id)]
     [emission-count-hit : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [hit-ok : bool
       (and
         (string.eq emission-symbol-hit emission-symbol-first)
@@ -8537,9 +8412,11 @@ entry:
       (be_state.compiler-backend-state-clear-emission-arena! backend-state)]
     [owner-mark-after : arena.ArenaMark (arena.mark)]
     [owner-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [owner-count : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [_destroy-emission : unit
       (unsafe
         (arena.destroy emission))]
@@ -8661,18 +8538,14 @@ entry:
     [first-index : ir.CompilerIrRepresentationIndex
       (in-arena first-owner (ir.compiler-ir-representation-index-empty))]
     [_install-first : unit
-      (be_state.compiler-backend-state-set-representations!
-        backend-state
-        first-index)]
+      (set-state-representations! backend-state first-index)]
     [second-owner : arena.Arena
       (backend.compiler-backend-state-prepare-representation-arena!
         backend-state)]
     [second-index : ir.CompilerIrRepresentationIndex
       (in-arena second-owner (ir.compiler-ir-representation-index-empty))]
     [_install-second : unit
-      (be_state.compiler-backend-state-set-representations!
-        backend-state
-        second-index)]
+      (set-state-representations! backend-state second-index)]
     [owner-mark-after : arena.ArenaMark (arena.mark)]
     (and
       (arena.eq? first-owner second-owner)
@@ -9559,7 +9432,9 @@ entry:
           (asm-has? body "    jmp *%rax\n")
           (asm-lacks? body "    cmpq $5" "    ja " "leaq .Lf0_match_total_trap")
           (asm-lacks? body "    movslq (")
-          (= (backend.compiler-backend-string-count asm "    .long .Lf0_") 6)
+          (=
+            (test_support.compiler-backend-string-count asm "    .long .Lf0_")
+            6)
           (asm-has?
             asm
             "    .section .rodata\n    .balign 4\n.Lf0_entry_switch_table:\n"
@@ -9672,7 +9547,9 @@ entry:
               ".Lf0_entry_switch_base:\n    leaq .Lf0_entry_switch_base(%rip), "
               "    addq "
               "    jmp *%r")
-            (= (backend.compiler-backend-string-count asm "    .word .Lf0_") 6)
+            (=
+              (test_support.compiler-backend-string-count asm "    .word .Lf0_")
+              6)
             (asm-has?
               asm
               "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
@@ -9831,10 +9708,14 @@ entry:
           [(Ok asm)
             (and
               (=
-                (backend.compiler-backend-string-count asm "    .long .Lf0_")
+                (test_support.compiler-backend-string-count
+                  asm
+                  "    .long .Lf0_")
                 6)
               (=
-                (backend.compiler-backend-string-count asm "    .word .Lf0_")
+                (test_support.compiler-backend-string-count
+                  asm
+                  "    .word .Lf0_")
                 0)
               (asm-has?
                 asm
@@ -9855,12 +9736,14 @@ entry:
           [(Ok asm)
             (and
               (=
-                (backend.compiler-backend-string-count
+                (test_support.compiler-backend-string-count
                   asm
                   "    .long .Lf0_entry_switch_case_")
                 50)
               (=
-                (backend.compiler-backend-string-count asm "    .word .Lf0_")
+                (test_support.compiler-backend-string-count
+                  asm
+                  "    .word .Lf0_")
                 0)
               (asm-has?
                 asm
@@ -10301,7 +10184,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and4
+                (and
                   (let
                     [needle
                       (str_cat.str-cat
@@ -10313,12 +10196,12 @@ entry:
                   (=
                     (let
                       [needle (str_cat.str-cat label ":\n")]
-                      (backend.compiler-backend-string-count asm needle))
+                      (test_support.compiler-backend-string-count asm needle))
                     1)
                   (>=
                     (let
                       [needle (str_cat.str-cat load " " label "(%rip), ")]
-                      (backend.compiler-backend-string-count asm needle))
+                      (test_support.compiler-backend-string-count asm needle))
                     2)
                   (not
                     (let
@@ -10368,7 +10251,7 @@ entry:
                       (let
                         [needle
                           (be_facts.compiler-backend-avx2-i64-lane-id-label)]
-                        (backend.compiler-backend-string-count loop needle))
+                        (test_support.compiler-backend-string-count loop needle))
                       0)))]
               [(Err _) false])]
           (lower.compiler-lower-arena-state-release!
@@ -10394,7 +10277,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and4
+                (and
                   (asm-has? asm "    vzeroupper\n")
                   (asm-has? asm move)
                   (asm-has? asm op)
@@ -10440,7 +10323,7 @@ entry:
                   (compiler-backend-asm-function-body asm "_tl_fill")]
                 [loop : String (compiler-backend-avx2-loop-body body)]
                 (and
-                  (be_state.backend-and8
+                  (and
                     (asm-has? asm "    vzeroupper\n")
                     (asm-has? asm move)
                     (asm-has? asm op)
@@ -10449,7 +10332,11 @@ entry:
                     (asm-lacks?
                       asm
                       "vector/mask IR emission is not implemented")
-                    (= (backend.compiler-backend-string-count loop broadcast) 0)
+                    (=
+                      (test_support.compiler-backend-string-count
+                        loop
+                        broadcast)
+                      0)
                     true)
                   true))]
             [(Err _) false])]
@@ -10473,7 +10360,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
+                (and
                   (asm-has? asm "    vpbroadcastq ")
                   (asm-has? asm "    vpmuludq ")
                   (asm-has? asm "    vpsllq $32, ")
@@ -10737,7 +10624,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
+                (and
                   (asm-has? asm "    vpcmpq $1,")
                   (asm-has? asm "    kandq ")
                   (asm-has? asm "    knotb ")
@@ -10774,7 +10661,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
+                (and
                   (asm-has? asm "    vpcmpq $0,")
                   (asm-has? asm "    kandq ")
                   (asm-has? asm "    knotb ")
@@ -10899,7 +10786,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
+                (and
                   (asm-has? asm move)
                   (asm-has? asm op)
                   (asm-has? asm broadcast)
@@ -10930,7 +10817,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
+                (and
                   (asm-has? asm "    vpbroadcastq ")
                   (asm-has? asm "    vpmullq ")
                   (asm-has? asm "    vpaddq ")
@@ -11010,7 +10897,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
+                (and
                   (asm-has? asm "    vzeroupper\n")
                   (asm-has? asm extract)
                   (asm-has? asm horizontal)
@@ -11268,7 +11155,7 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
+                (and
                   (asm-has? asm extract)
                   (asm-has? asm horizontal)
                   (asm-has? asm op)
@@ -11870,7 +11757,7 @@ entry:
         (and
           (asm-has? asm "    call _tl_side_effect\n")
           (>=
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               (if (= lanes 4)
                 "vmovdqu "
@@ -12028,36 +11915,36 @@ entry:
                       (compiler-backend-asm-function-body asm "_tl_fill")]
                     [loop : String (compiler-backend-avx2-loop-body body)]
                     (and
-                      (be_state.backend-and8
+                      (and
                         (=
-                          (backend.compiler-backend-string-count
+                          (test_support.compiler-backend-string-count
                             loop
                             "    movq 0(")
                           0)
                         (=
-                          (backend.compiler-backend-string-count
+                          (test_support.compiler-backend-string-count
                             loop
                             "    movq (%")
                           0)
                         (=
-                          (backend.compiler-backend-string-count
+                          (test_support.compiler-backend-string-count
                             loop
                             "    vmovdqu (")
                           1)
                         (=
-                          (backend.compiler-backend-string-count
+                          (test_support.compiler-backend-string-count
                             loop
                             "    vpaddq (")
                           0)
                         (=
-                          (backend.compiler-backend-string-count
+                          (test_support.compiler-backend-string-count
                             loop
                             "    vmovdqu %ymm6")
                           1)
                         (asm-has? body "foreach_avx2_body")
                         (asm-has? body "foreach_tail")
                         (=
-                          (backend.compiler-backend-string-count
+                          (test_support.compiler-backend-string-count
                             loop
                             "    vpaddq %ymm6, %ymm6, %ymm6")
                           1))
@@ -12245,7 +12132,7 @@ entry:
 (define (compiler-backend-runtime-helper-inventory-core-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (compiler-backend-runtime-helper-inventory-core-symbol-ok?
         plan
         "tl_alloc")
@@ -12267,7 +12154,7 @@ entry:
     (compiler-backend-runtime-helper-inventory-core-symbol-ok?
       plan
       "tl_arena_make_small")
-    (be_state.backend-and4
+    (and
       (compiler-backend-runtime-helper-inventory-core-symbol-ok?
         plan
         "tl_arena_current")
@@ -12303,7 +12190,7 @@ entry:
 
 (define (compiler-backend-runtime-helper-inventory-stdlib-ffi-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
-  (be_state.backend-and4
+  (and
     (compiler-backend-runtime-helper-inventory-stdlib-ffi-symbol-ok?
       plan
       "tl_profile_alloc_total")
@@ -12342,7 +12229,7 @@ entry:
 (define (compiler-backend-runtime-helper-inventory-stdlib-atomic-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (compiler-backend-runtime-helper-inventory-stdlib-type-lisp-symbol-ok?
         plan
         "tl_atomic_i64_load_ptr")
@@ -12376,7 +12263,7 @@ entry:
 
 (define (compiler-backend-runtime-helper-inventory-retired-string-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
-  (be_state.backend-and4
+  (and
     (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
       plan
       "tl_string_eq")
@@ -12398,7 +12285,7 @@ entry:
 (define (compiler-backend-runtime-helper-inventory-retired-file-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
         plan
         ".L_tl_read_file")
@@ -12423,7 +12310,7 @@ entry:
       (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
         plan
         ".L_tl_file_open_status"))
-    (be_state.backend-and8
+    (and
       (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
         plan
         ".L_tl_file_close_status")
@@ -12447,7 +12334,7 @@ entry:
 
 (define (compiler-backend-runtime-helper-inventory-retired-process-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
-  (be_state.backend-and4
+  (and
     (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
       plan
       "tl_process_output")
@@ -12461,7 +12348,7 @@ entry:
 
 (define (compiler-backend-runtime-helper-inventory-retired-fs-metadata-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
-  (be_state.backend-and4
+  (and
     (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
       plan
       ".L_tl_fs_file_kind_status")
@@ -12475,7 +12362,7 @@ entry:
 
 (define (compiler-backend-runtime-helper-inventory-retired-io-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
-  (be_state.backend-and8
+  (and
     (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
       plan
       ".L_tl_read_stdin_line")
@@ -12497,7 +12384,7 @@ entry:
 
 (define (compiler-backend-runtime-helper-inventory-retired-compat-ok?
   [plan : be_state.CompilerBackendRuntimePlan]) : bool
-  (be_state.backend-and8
+  (and
     (compiler-backend-runtime-helper-inventory-retired-symbol-ok?
       plan
       ".L_tl_arg_count")
@@ -12540,7 +12427,7 @@ entry:
       (compiler-backend-test-runtime-name-id "path-separator")]
     [retired-id : i64 (compiler-backend-test-runtime-name-id "tl_oob_abort")]
     (and
-      (be_state.backend-and4
+      (and
         (be_facts.compiler-backend-runtime-helper-core-id? core-id)
         (be_facts.compiler-backend-runtime-helper-stdlib-ffi-id? profile-id)
         (be_facts.compiler-backend-runtime-helper-stdlib-type-lisp-id?
@@ -12811,7 +12698,7 @@ entry:
       functions
       (ir.compiler-ir-extern-seq-empty))
       [(Ok plan)
-        (be_state.backend-and8
+        (and
           (compiler-backend-test-plan-provides? plan "tl_substring")
           (compiler-backend-test-plan-provides? plan "tl_str_view")
           (compiler-backend-test-plan-provides? plan "tl_string_concat")
@@ -12852,12 +12739,12 @@ entry:
     [windows : String
       (runtime_windows.compiler-backend-runtime-memchr-functions)]
     (and
-      (be_state.backend-and4
+      (and
         (asm-has? linux "    .globl tl_memchr\n")
         (asm-has? linux "tl_memchr:\n")
         (asm-has? linux "    cmpb %dl, (%rdi,%rax)\n")
         (asm-has? linux "    movq $-1, %rax\n"))
-      (be_state.backend-and4
+      (and
         (asm-has? windows "    .globl tl_memchr\n")
         (asm-has? windows "tl_memchr:\n")
         (asm-has? windows "    cmpb %r8b, (%rcx,%rax)\n")
@@ -12872,7 +12759,7 @@ entry:
 
 (define (compiler-backend-runtime-common-global-symbols-ok? [asm : (& asm str)]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (compiler-backend-runtime-global-symbol-ok? asm "tl_memcpy")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_memchr")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_array_zero")
@@ -12885,7 +12772,7 @@ entry:
     (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc_zeroed")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc_tail")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_make_small")
-    (be_state.backend-and8
+    (and
       (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_destroy")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_profile_alloc_total")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_profile_alloc_live")
@@ -12908,7 +12795,7 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 30)
+    (= (test_support.compiler-backend-string-count asm "    .globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
@@ -12919,7 +12806,7 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 31)
+    (= (test_support.compiler-backend-string-count asm "    .globl ") 31)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
     (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
@@ -12935,7 +12822,7 @@ entry:
     ;; Linux tl_alloc/tl_alloc_aligned share one CAS and one spinlock;
     ;; tl_alloc_tail adds one CAS on each target.
     (=
-      (backend.compiler-backend-string-count asm "    lock ")
+      (test_support.compiler-backend-string-count asm "    lock ")
       (if (be_facts.compiler-backend-target-windows? target)
         15
         11))
@@ -12944,21 +12831,21 @@ entry:
         ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
         ;; the current arena once; the remaining reads are the allocator/region
         ;; paths.
-        (= (backend.compiler-backend-string-count asm "%gs:0x28") 25)
+        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 25)
         (=
-          (backend.compiler-backend-string-count
+          (test_support.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
           0))
       (and
         (=
-          (backend.compiler-backend-string-count
+          (test_support.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
           ;; tl_alloc_zeroed reads it for its bump and again after the CAS path,
           ;; and tl_alloc_tail once.
           23)
-        (= (backend.compiler-backend-string-count asm "%gs:0x28") 0)))))
+        (= (test_support.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
   [target : be_state.CompilerBackendTarget]) : String
@@ -12998,7 +12885,7 @@ entry:
       (compiler-backend-test-runtime-functions-for-target
         (be_state.CompilerBackendTarget.Linux))]
     (and
-      (be_state.backend-and8
+      (and
         (asm-has? asm "tl_alloc:\n")
         (asm-has? asm "tl_region_mark:\n")
         (asm-has? asm "tl_region_reset:\n")
@@ -13012,33 +12899,35 @@ entry:
         "tl_alloc_aligned:\n"
         "tl_arena_make_atomic:\n"
         "tl_linux_clone:\n")
-      (be_state.backend-and4
+      (and
         (=
           (+
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    movq $9, %rax\n    syscall\n")
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    movl $9, %eax\n    syscall\n"))
           4)
         (=
-          (backend.compiler-backend-string-count
+          (test_support.compiler-backend-string-count
             asm
             "    movq $11, %rax\n    syscall\n")
           5)
-        (= (backend.compiler-backend-string-count asm "    syscall\n") 16)
+        (= (test_support.compiler-backend-string-count asm "    syscall\n") 16)
         (=
           (+
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    movq $231, %rax\n    movq $134, %rdi\n    syscall\n")
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    movl $231, %eax\n    movl $134, %edi\n    syscall\n"))
           3))
       (=
-        (backend.compiler-backend-string-count asm ".L_tl_arena_map_chunk:\n")
+        (test_support.compiler-backend-string-count
+          asm
+          ".L_tl_arena_map_chunk:\n")
         1)
       (asm-has?
         asm
@@ -13055,7 +12944,7 @@ entry:
       (compiler-backend-test-runtime-functions-for-target
         (be_state.CompilerBackendTarget.Windows))]
     (and
-      (be_state.backend-and8
+      (and
         (asm-has? asm "tl_alloc:\n")
         (asm-has? asm "tl_region_mark:\n")
         (asm-has? asm "tl_region_reset:\n")
@@ -13065,31 +12954,35 @@ entry:
         (asm-has? asm "tl_arena_destroy:\n")
         (asm-has? asm "tl_arena_poison_enable:\n"))
       (asm-has? asm "tl_alloc_aligned:\n" "tl_arena_make_atomic:\n")
-      (be_state.backend-and4
+      (and
         (and
           (=
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    call VirtualAlloc\n")
             13)
           (=
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    call GetLastError\n")
             13))
         (and
           (=
-            (backend.compiler-backend-string-count asm "    call VirtualFree\n")
+            (test_support.compiler-backend-string-count
+              asm
+              "    call VirtualFree\n")
             12)
           (=
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               asm
               "    call tl_windows_allocation_abort\n")
             13))
         (asm-lacks? asm "    syscall\n")
         (and
           (=
-            (backend.compiler-backend-string-count asm "    call WriteFile\n")
+            (test_support.compiler-backend-string-count
+              asm
+              "    call WriteFile\n")
             2)
           (asm-lacks? asm "    ud2\n")))
       (asm-has?
@@ -13112,7 +13005,7 @@ entry:
       (compiler-backend-test-runtime-functions-for-target
         (be_state.CompilerBackendTarget.Linux))]
     (and
-      (be_state.backend-and8
+      (and
         (asm-has?
           windows
           ".L_tl_arena_make_win_reserve_os_fail:\n    call GetLastError\n")
@@ -13138,15 +13031,15 @@ entry:
           windows
           ".L_tl_alloc_reserve_os_fail:\n    call GetLastError\n"
           ".L_tl_alloc_initial_commit_os_fail:\n    call GetLastError\n"))
-      (be_state.backend-and4
+      (and
         (and
           (=
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               windows
               "    call VirtualFree\n    movq %rsi, 40(%rsp)\n")
             1)
           (=
-            (backend.compiler-backend-string-count
+            (test_support.compiler-backend-string-count
               windows
               "    call VirtualFree\n    movq -48(%rbp), %rax\n    movq -40(%rbp), %r8\n    movq %rax, 40(%rsp)\n")
             2)
@@ -13332,11 +13225,15 @@ entry:
               (and
                 (asm-has? join "movq $1," "movq $3,")
                 ;; One address formation and a 2-addr final integer addition.
-                (= (backend.compiler-backend-string-count join "    leaq ") 1)
+                (=
+                  (test_support.compiler-backend-string-count join "    leaq ")
+                  1)
                 (asm-has? join "    addq ")
                 (asm-has? loop "movq $41," "movq $1,")
                 ;; The entry and backedge each materialize their own address.
-                (= (backend.compiler-backend-string-count loop "    leaq ") 2)))]
+                (=
+                  (test_support.compiler-backend-string-count loop "    leaq ")
+                  2)))]
           [(Err _) false])
         "each function retains its backing storage and address setup"))))
 
@@ -13365,7 +13262,7 @@ entry:
       function-state
       be_state.compiler-backend-scratch-bool-pair-emission
       false)
-    (be_state.backend-and4
+    (and
       ;; a lone load/gep/store outside any pair: narrow
       (be_operand.compiler-backend-scavenge-narrow-window? function-state)
       ;; inside a sibling-reordering family: wide
@@ -13420,7 +13317,7 @@ entry:
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_probe")]
-        (be_state.backend-and4
+        (and
           (asm-has? body "    cmpb $10, (")
           (asm-has? body "    xorl %esi, %esi\n")
           (asm-lacks? body "    movzbq " "    movzbl ")
@@ -13472,11 +13369,11 @@ entry:
 (define (compiler-backend-float-to-u64-threshold-collection-ok?) : bool
   (let
     [f64 : be_state.CompilerBackendProgramCollections
-      (be_facts.compiler-backend-collect-instr-collections
+      (test_support.compiler-backend-collect-instr-collections
         (compiler-backend-program-collections-new)
         (irt.instr "%1 = cast %0 : f64 to u64"))]
     [both : be_state.CompilerBackendProgramCollections
-      (be_facts.compiler-backend-collect-instr-collections
+      (test_support.compiler-backend-collect-instr-collections
         f64
         (irt.instr "%2 = cast %0 : f32 to u64"))]
     [floats : be_state.BackendFloatSeq both.floats.items]
@@ -13555,7 +13452,9 @@ entry:
     [(Ok asm)
       (and
         (asm-has? asm "main:\n")
-        (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
+        (=
+          (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+          0)
         ;; The located abort is out of line and sets its operands up directly.
         (asm-has?
           asm
@@ -13587,8 +13486,8 @@ entry:
             "    call tl_alloc_zeroed\n"
             "call tl_oob_abort"
             "make_array_len_ok")
-          (>= (backend.compiler-backend-string-count body "    cmpq ") 2)
-          (= (backend.compiler-backend-string-count body "    cmpl ") 0)))]
+          (>= (test_support.compiler-backend-string-count body "    cmpq ") 2)
+          (= (test_support.compiler-backend-string-count body "    cmpl ") 0)))]
     [(Err _) false]))
 
 (define (compiler-backend-region-source) : String
@@ -13610,13 +13509,13 @@ entry:
             "    call tl_region_mark\n"
             "    call tl_region_reset\n")]
         [runtime : bool
-          (be_state.backend-and4
+          (and
             (asm-has? asm "tl_region_mark:\n")
             (asm-has? asm "tl_region_reset:\n")
             (asm-has? asm ".L_tl_region_reset_msg:")
             (asm-has? asm "tl_current_arena:\n"))]
         [poison : bool
-          (be_state.backend-and8
+          (and
             (asm-has? asm ".L_tl_arena_poison_enabled:\n")
             (asm-has? asm "tl_arena_poison_enable:\n")
             (asm-has? asm "    movq $1, .L_tl_arena_poison_enabled(%rip)\n")
@@ -13624,13 +13523,15 @@ entry:
             (asm-has? asm ".L_tl_region_reset_restore_set:\n")
             (asm-has? asm ".L_tl_region_reset_all_unmap:\n")
             (asm-has? asm "    movb $0xA5, %al\n")
-            (>= (backend.compiler-backend-string-count asm "    rep stosb\n") 4))]
+            (>=
+              (test_support.compiler-backend-string-count asm "    rep stosb\n")
+              4))]
         [no-externs : bool
           (asm-lacks?
             asm
             ".extern tl_region_mark\n"
             ".extern tl_region_reset\n")]
-        (be_state.backend-and4 calls runtime poison no-externs))]
+        (and calls runtime poison no-externs))]
     [(Err _) false]))
 
 (define (compiler-backend-process-output-source) : String
@@ -13644,7 +13545,7 @@ entry:
 
 (define (compiler-backend-process-fallback-labels-absent? [asm : (& asm str)]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (asm-lacks? asm "tl_process_output:\n")
       (asm-lacks? asm "tl_process_start:\n")
       (asm-lacks? asm "tl_process_wait:\n")
@@ -13653,7 +13554,7 @@ entry:
       (asm-lacks? asm "tmpfile:\n")
       (asm-lacks? asm "_fileno:\n")
       (asm-lacks? asm "_get_osfhandle:\n"))
-    (be_state.backend-and4
+    (and
       (asm-lacks? asm "fclose:\n")
       (asm-lacks? asm "__p__environ:\n")
       (asm-lacks? asm "    call _lseeki64\n")
@@ -13668,7 +13569,7 @@ entry:
 (define (compiler-backend-process-async-fallback-absent-asm-ok? [asm : String]) : bool
   (and
     (compiler-backend-process-fallback-labels-absent? asm)
-    (be_state.backend-and4
+    (and
       (asm-has? asm ".extern tl_process_start\n")
       (asm-has? asm ".extern tl_process_wait\n")
       (asm-has? asm "    call tl_process_start\n")
@@ -13718,12 +13619,12 @@ entry:
   (match (mir_text.emit-source (compiler-backend-env-runtime-source))
     [(Ok asm)
       (and
-        (be_state.backend-and4
+        (and
           (asm-has? asm ".extern tl_env_var_exists\n")
           (asm-has? asm ".extern tl_env_var_value\n")
           (asm-has? asm ".extern path_separator\n")
           (asm-lacks? asm "\ntl_alloc:\n"))
-        (be_state.backend-and4
+        (and
           (asm-lacks? asm "\ntl_env_var_exists:\n")
           (asm-lacks? asm "\ntl_env_var_value:\n")
           (asm-lacks? asm "\npath_separator:\n")
@@ -13808,7 +13709,7 @@ entry:
 
 (define (compiler-backend-no-public-io-fs-runtime-symbols? [asm : String]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (compiler-backend-no-public-runtime-symbol? asm "tl_read_file")
       (compiler-backend-no-public-runtime-symbol? asm "tl_write_file")
       (compiler-backend-no-public-runtime-symbol? asm "tl_file_exists")
@@ -13817,7 +13718,7 @@ entry:
       (compiler-backend-no-public-runtime-symbol? asm "tl_append_file_status")
       (compiler-backend-no-public-runtime-symbol? asm "tl_file_exists_status")
       (compiler-backend-no-public-runtime-symbol? asm "tl_file_open_status"))
-    (be_state.backend-and8
+    (and
       (compiler-backend-no-public-runtime-symbol? asm "tl_file_close_status")
       (compiler-backend-no-public-runtime-symbol? asm "tl_file_write_status")
       (compiler-backend-no-public-runtime-symbol? asm "tl_file_flush_status")
@@ -13832,7 +13733,7 @@ entry:
       (compiler-backend-no-public-runtime-symbol?
         asm
         "tl_fs_remove_file_status"))
-    (be_state.backend-and8
+    (and
       (compiler-backend-no-public-runtime-symbol? asm "tl_fs_remove_dir_status")
       (compiler-backend-no-public-runtime-symbol? asm "tl_fs_rename_status")
       (compiler-backend-no-public-runtime-symbol? asm "tl_fs_process_id")
@@ -13940,7 +13841,7 @@ entry:
     target)
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm ".extern _u2eL_tl_read_file\n")
           (asm-has? asm ".extern _u2eL_tl_write_file\n")
           (asm-has? asm ".extern _u2eL_tl_file_exists\n")
@@ -13949,7 +13850,7 @@ entry:
           (asm-has? asm ".extern _u2eL_tl_fs_process_id\n")
           (asm-has? asm ".extern _u2eL_tl_read_stdin_line\n")
           (asm-has? asm ".extern _u2eL_tl_flush_stdout\n"))
-        (be_state.backend-and8
+        (and
           (asm-lacks? asm ".L_tl_read_file:\n")
           (asm-lacks? asm ".L_tl_write_file:\n")
           (asm-lacks? asm ".L_tl_file_exists:\n")
@@ -13970,7 +13871,7 @@ entry:
 
 (define (compiler-backend-public-fs-externs? [asm : (& asm str)]) : bool
   (and
-    (be_state.backend-and4
+    (and
       (asm-has? asm ".extern tl_fs_process_id\n")
       (asm-has? asm ".extern tl_fs_mkdir_status\n")
       (asm-has? asm ".extern tl_fs_remove_file_status\n")
@@ -13979,7 +13880,7 @@ entry:
 
 (define (compiler-backend-no-private-fs-runtime? [asm : String]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (asm-lacks? asm ".L_tl_fs_mkdir_status:\n")
       (asm-lacks? asm ".L_tl_fs_remove_file_status:\n")
       (asm-lacks? asm ".L_tl_fs_remove_dir_status:\n")
@@ -13993,7 +13894,7 @@ entry:
       "    call GetCurrentProcessId\n"
       ".L_tl_fs_read_dir_status:\n"
       ".L_tl_fs_read_dir:\n")
-    (be_state.backend-and4
+    (and
       (asm-lacks? asm ".L_tl_fs_file_kind_status:\n")
       (asm-lacks? asm ".L_tl_fs_file_size_status:\n")
       (asm-lacks? asm ".L_tl_fs_file_size:\n")
@@ -14042,7 +13943,7 @@ entry:
     (not (compiler-backend-test-runtime-helper-known? ".L_tl_fs_read_dir"))))
 
 (define (compiler-backend-fs-metadata-runtime-removed-ok?) : bool
-  (be_state.backend-and4
+  (and
     (not
       (compiler-backend-test-runtime-helper-known? ".L_tl_fs_file_kind_status"))
     (not
@@ -14076,7 +13977,7 @@ entry:
           ".extern tl_fs_current_dir_status\n"
           ".extern tl_fs_current_dir\n"
           "    call tl_fs_current_dir_status\n")
-        (be_state.backend-and4
+        (and
           (compiler-backend-no-public-runtime-symbol?
             asm
             "tl_fs_current_dir_status")
@@ -14106,7 +14007,7 @@ entry:
         (compiler-backend-no-public-runtime-symbol?
           asm
           "tl_fs_current_dir_status")
-        (be_state.backend-and4
+        (and
           (compiler-backend-no-public-runtime-symbol? asm "tl_fs_current_dir")
           (asm-lacks? asm "    movq $38, %rax\n")
           (asm-lacks? asm "    syscall")
@@ -14192,7 +14093,9 @@ entry:
       (and
         (asm-has? asm "    xorpd .L_tl_f64_sign_bit(%rip), %xmm0\n")
         (=
-          (backend.compiler-backend-string-count asm ".L_tl_f64_sign_bit:\n")
+          (test_support.compiler-backend-string-count
+            asm
+            ".L_tl_f64_sign_bit:\n")
           1)
         (asm-has? asm "    .balign 16\n")
         (asm-has? asm "    .quad -9223372036854775808\n")
@@ -14247,7 +14150,9 @@ entry:
       (and
         (asm-has? asm "    xorps .L_tl_f32_sign_bit(%rip), %xmm0\n")
         (=
-          (backend.compiler-backend-string-count asm ".L_tl_f32_sign_bit:\n")
+          (test_support.compiler-backend-string-count
+            asm
+            ".L_tl_f32_sign_bit:\n")
           1)
         (asm-has? asm "    .balign 16\n")
         (asm-has? asm "    .quad 2147483648\n")
@@ -14625,7 +14530,7 @@ entry:
 
 (define (compiler-backend-bool-control-flow-ok?) : bool
   (and
-    (be_state.backend-and8
+    (and
       (compiler-backend-source-contains?
         (compiler-backend-bool-and-source)
         "    je ")
@@ -14650,7 +14555,7 @@ entry:
       (compiler-backend-source-not-contains?
         (compiler-backend-bool-eq-source)
         (compiler-backend-todo-marker)))
-    (be_state.backend-and4
+    (and
       (compiler-backend-source-contains?
         (compiler-backend-bool-not-source)
         "    xorl $1, %eax\n    movzbl %al, %eax\n    ret\n")
@@ -14845,7 +14750,7 @@ entry:
     (ir.compiler-source-spans-empty)
     false)
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has?
           asm
           "    movabsq $6148914691236517206, %rax\n    imulq %rdi\n")
@@ -14986,7 +14891,7 @@ entry:
         (str_cat.str-cat ".cold:\n" abort-args ".L_tl_abort_site_")
         ", tl_shift_abort_at\n")
       ;; A single guard, whatever the signedness.
-      (= (backend.compiler-backend-string-count body "    cmp") 1)
+      (= (test_support.compiler-backend-string-count body "    cmp") 1)
       (asm-lacks? body "    test"))))
 
 (define (compiler-backend-scalar-shift-matrix-target-ok?
@@ -15016,7 +14921,7 @@ entry:
         (and
           ;; All helpers stay on stable direct user symbols so body extraction
           ;; is independent of compact-name slot assignment.
-          (be_state.backend-and8
+          (and
             (asm-has? asm ".globl _tl_shift_u64_lit\n")
             (asm-has? asm ".globl _tl_shift_si8\n")
             (asm-has? asm ".globl _tl_shift_ui8\n")
@@ -15296,7 +15201,7 @@ entry:
     target)
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm "    movsd ")
           (asm-has? asm "%xmm0")
           (asm-has? asm "%xmm1")
@@ -15968,7 +15873,7 @@ entry:
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-direct-tail-call-mixed-target-ok?
       (be_state.CompilerBackendTarget.Windows))
-    (be_state.backend-and8
+    (and
       (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-reordered-source)
         (be_state.CompilerBackendTarget.Linux)
@@ -16065,7 +15970,7 @@ entry:
 (define (compiler-backend-export-symbol-ok?) : bool
   (match (mir_text.emit-source (compiler-backend-export-symbol-source))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".globl tl_exported_value\n")
         (asm-has? asm "tl_exported_value:\n")
         (compiler-backend-call-or-jmp-ok? asm "tl_exported_value")
@@ -16140,7 +16045,7 @@ entry:
 
 (define (compiler-backend-export-symbol-diagnostics-ok?) : bool
   (and
-    (be_state.backend-and4
+    (and
       (compiler-backend-error-ok?
         (compiler-backend-duplicate-export-symbol-source)
         "backend: duplicate emitted function symbol dup_export")
@@ -16153,7 +16058,7 @@ entry:
       (compiler-backend-error-ok?
         (compiler-backend-export-symbol-runtime-collision-source)
         "backend: exported function symbol collides with runtime symbol tl_alloc"))
-    (be_state.backend-and4
+    (and
       (compiler-backend-error-ok?
         (compiler-backend-export-symbol-main-source)
         "backend: main cannot use :export-symbol")
@@ -16243,11 +16148,13 @@ entry:
     [(Ok asm)
       (and
         (or
-          (>= (backend.compiler-backend-string-count asm ".globl _tl_f") 2)
+          (>= (test_support.compiler-backend-string-count asm ".globl _tl_f") 2)
           (asm-has? asm ".globl _tl_write_i64" ".globl _tl_read_i64"))
         (or (asm-has? asm "_tl_write_i64") (asm-has? asm "_tl_f"))
         (or
-          (>= (backend.compiler-backend-string-count asm "    call _tl_f") 2)
+          (>=
+            (test_support.compiler-backend-string-count asm "    call _tl_f")
+            2)
           (asm-has? asm "    call _tl_write_i64" "    call _tl_read_i64"))
         (asm-has? asm "main:\n")
         (asm-has? asm "    call tl_alloc\n")
@@ -16355,14 +16262,18 @@ entry:
         ;; Each site is one call of the stub for its size, in a loop or not;
         ;; the bump and the slow path live in the stub.
         (=
-          (backend.compiler-backend-string-count asm "    call .L_tl_alloc16\n")
+          (test_support.compiler-backend-string-count
+            asm
+            "    call .L_tl_alloc16\n")
           1)
         (asm-lacks?
           (compiler-backend-asm-function-body asm "main")
           "_slow"
           "tl_current_arena")
         (=
-          (backend.compiler-backend-string-count asm "    call .L_tl_alloc24\n")
+          (test_support.compiler-backend-string-count
+            asm
+            "    call .L_tl_alloc24\n")
           1))]
     [(Err _) false]))
 
@@ -16443,7 +16354,7 @@ entry:
         (asm-has? asm (compiler-backend-alloc-fixed-call-text expected))
         (=
           (compiler-backend-alloc-call-count asm)
-          (backend.compiler-backend-string-count asm "    call tl_alloc\n")))]
+          (test_support.compiler-backend-string-count asm "    call tl_alloc\n")))]
     [(Err _) false]))
 
 (define (compiler-backend-outlined-alloc-alias-target-ok?
@@ -16545,8 +16456,10 @@ entry:
   (match (mir_text.emit-source
     (lower_tests.compiler-lower-inline-struct-source))
     [(Ok asm)
-      (be_state.backend-and4
-        (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
+      (and
+        (=
+          (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+          0)
         (asm-has? asm "    leaq -")
         (asm-has? asm "main:\n")
         (not
@@ -16558,8 +16471,10 @@ entry:
 (define (compiler-backend-inline-enum-ok?) : bool
   (match (mir_text.emit-source (lower_tests.compiler-lower-inline-enum-source))
     [(Ok asm)
-      (be_state.backend-and4
-        (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
+      (and
+        (=
+          (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+          0)
         (asm-has? asm "    leaq -")
         (asm-has? asm ".Lf0_match_arm.")
         (not
@@ -16572,7 +16487,7 @@ entry:
   (match (mir_text.emit-source
     (lower_tests.compiler-lower-inline-boxed-recursive-source))
     [(Ok asm)
-      (be_state.backend-and4
+      (and
         (= (compiler-backend-alloc-call-count asm) 2)
         ;; Both boxed leaves heap-allocate a full inline Tree value: tag (8)
         ;; plus the largest variant payload Branch((Box Tree), (Box Tree)) =
@@ -16593,8 +16508,10 @@ entry:
       ;; The loop's 16-byte `Pair` is now a register-resident group (built
       ;; and read in registers), so the loop body neither heap-allocates nor needs
       ;; a stack-slot address for it.
-      (be_state.backend-and4
-        (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
+      (and
+        (=
+          (test_support.compiler-backend-string-count asm "    call tl_alloc\n")
+          0)
         (asm-has? asm "_tl_sum_pairs:\n")
         true
         (not
@@ -16634,9 +16551,9 @@ entry:
     (compiler-backend-inline-aggregate-call-source)
     target)
     [(Ok asm)
-      (be_state.backend-and4
+      (and
         (asm-has? asm "main:\n")
-        (>= (backend.compiler-backend-string-count asm "    call ") 6)
+        (>= (test_support.compiler-backend-string-count asm "    call ") 6)
         ;; sret ABI: aggregate args/returns pass by caller slot pointer
         ;; and inline construction is stack storage -- no arena allocation.
         (= (compiler-backend-alloc-call-count asm) 0)
@@ -16664,7 +16581,7 @@ entry:
       ;; registers end-to-end. The function is still emitted, but it does NOT do
       ;; the pointer-load / pointer-store byte-copy ("(%r11), %rax" then
       ;; "%rax, (%r10)") that a memory aggregate required.
-      (be_state.backend-and4
+      (and
         (asm-has? asm "id_pair")
         (asm-lacks? asm "(%r11), %rax")
         (asm-lacks? asm "%rax, (%r10)")
@@ -16764,7 +16681,7 @@ entry:
     [mask16 "  %2 = tail_mask 0, %1 lanes 16\n"]
     [mask32 "  %2 = tail_mask 0, %1 lanes 32\n"]
     (and
-      (be_state.backend-and4
+      (and
         (compiler-backend-test-mode-avx2?
           (compiler-backend-test-function-mode (Scalar) ymm))
         (compiler-backend-test-mode-avx2?
@@ -16773,7 +16690,7 @@ entry:
           (compiler-backend-test-function-mode (Sse2) zmm))
         (compiler-backend-test-mode-scalar?
           (compiler-backend-test-function-mode (Scalar) "")))
-      (be_state.backend-and4
+      (and
         (compiler-backend-test-mode-avx2?
           (compiler-backend-test-function-mode (Avx2) mask16))
         (compiler-backend-test-mode-avx512?
@@ -16882,26 +16799,34 @@ entry:
       (be_state.compiler-backend-state-new intern-b)]
     [fresh-a : bool
       (and
-        (= (be_state.compiler-backend-state-lazy-table-arena state-a) 0)
-        (= (be_state.compiler-backend-state-slot-cache-capacity state-a) 0)
+        (= (test_support.compiler-backend-state-lazy-table-arena state-a) 0)
+        (= (test_support.compiler-backend-state-slot-cache-capacity state-a) 0)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity state-a)
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            state-a)
           0)
-        (= (be_state.compiler-backend-state-immediate-cache-capacity state-a) 0)
         (=
-          (be_state.compiler-backend-state-operand-cache-retained-bytes state-a)
+          (test_support.compiler-backend-state-immediate-cache-capacity state-a)
+          0)
+        (=
+          (test_support.compiler-backend-state-operand-cache-retained-bytes
+            state-a)
           0)
         (= (compiler-backend-state-slot-cache-epoch state-a) 1))]
     [fresh-b : bool
       (and
-        (= (be_state.compiler-backend-state-lazy-table-arena state-b) 0)
-        (= (be_state.compiler-backend-state-slot-cache-capacity state-b) 0)
+        (= (test_support.compiler-backend-state-lazy-table-arena state-b) 0)
+        (= (test_support.compiler-backend-state-slot-cache-capacity state-b) 0)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity state-b)
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            state-b)
           0)
-        (= (be_state.compiler-backend-state-immediate-cache-capacity state-b) 0)
         (=
-          (be_state.compiler-backend-state-operand-cache-retained-bytes state-b)
+          (test_support.compiler-backend-state-immediate-cache-capacity state-b)
+          0)
+        (=
+          (test_support.compiler-backend-state-operand-cache-retained-bytes
+            state-b)
           0)
         (= (compiler-backend-state-slot-cache-epoch state-b) 1))]
     [scratch : arena.Arena (arena.make)]
@@ -16914,24 +16839,32 @@ entry:
       (be_facts.compiler-backend-state-slot-cache-reset! state-b)]
     [reset-empty : bool
       (and
-        (= (be_state.compiler-backend-state-slot-cache-capacity state-a) 0)
+        (= (test_support.compiler-backend-state-slot-cache-capacity state-a) 0)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity state-a)
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            state-a)
           0)
-        (= (be_state.compiler-backend-state-immediate-cache-capacity state-a) 0)
-        (= (be_state.compiler-backend-state-slot-cache-capacity state-b) 0)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity state-b)
+          (test_support.compiler-backend-state-immediate-cache-capacity state-a)
           0)
-        (= (be_state.compiler-backend-state-immediate-cache-capacity state-b) 0))]
+        (= (test_support.compiler-backend-state-slot-cache-capacity state-b) 0)
+        (=
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            state-b)
+          0)
+        (=
+          (test_support.compiler-backend-state-immediate-cache-capacity state-b)
+          0))]
     [a-slot : String
       (be_operand.compiler-backend-slot-with-backend-state state-a 3)]
     [a-frame : String
       (be_operand.compiler-backend-frame-offset-with-backend-state state-a -40)]
     [b-immediate : String
       (be_operand.compiler-backend-state-immediate-render state-b 7)]
-    [a-lazy : i64 (be_state.compiler-backend-state-lazy-table-arena state-a)]
-    [b-lazy : i64 (be_state.compiler-backend-state-lazy-table-arena state-b)]
+    [a-lazy : i64
+      (test_support.compiler-backend-state-lazy-table-arena state-a)]
+    [b-lazy : i64
+      (test_support.compiler-backend-state-lazy-table-arena state-b)]
     [b-epoch-before-a-reset : i64
       (compiler-backend-state-slot-cache-epoch state-b)]
     [after-render : bool
@@ -16939,23 +16872,31 @@ entry:
         (string.eq a-slot "-32(%rbp)")
         (string.eq a-frame "-40(%rbp)")
         (string.eq b-immediate "$7")
-        (= (be_state.compiler-backend-state-slot-cache-capacity state-a) 16384)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity state-a)
+          (test_support.compiler-backend-state-slot-cache-capacity state-a)
           16384)
-        (= (be_state.compiler-backend-state-immediate-cache-capacity state-a) 0)
         (=
-          (be_state.compiler-backend-state-operand-cache-retained-bytes state-a)
-          524288)
-        (= (be_state.compiler-backend-state-slot-cache-capacity state-b) 0)
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            state-a)
+          16384)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity state-b)
+          (test_support.compiler-backend-state-immediate-cache-capacity state-a)
           0)
         (=
-          (be_state.compiler-backend-state-immediate-cache-capacity state-b)
+          (test_support.compiler-backend-state-operand-cache-retained-bytes
+            state-a)
+          524288)
+        (= (test_support.compiler-backend-state-slot-cache-capacity state-b) 0)
+        (=
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            state-b)
+          0)
+        (=
+          (test_support.compiler-backend-state-immediate-cache-capacity state-b)
           8192)
         (=
-          (be_state.compiler-backend-state-operand-cache-retained-bytes state-b)
+          (test_support.compiler-backend-state-operand-cache-retained-bytes
+            state-b)
           131072)
         (> a-lazy 0)
         (> b-lazy 0)
@@ -16971,15 +16912,17 @@ entry:
         (=
           (compiler-backend-state-slot-cache-epoch state-b)
           b-epoch-before-a-reset)
-        (= (be_state.compiler-backend-state-slot-cache-capacity state-b) 0)
+        (= (test_support.compiler-backend-state-slot-cache-capacity state-b) 0)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity state-b)
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            state-b)
           0)
         (=
-          (be_state.compiler-backend-state-immediate-cache-capacity state-b)
+          (test_support.compiler-backend-state-immediate-cache-capacity state-b)
           8192)
         (=
-          (be_state.compiler-backend-state-operand-cache-retained-bytes state-b)
+          (test_support.compiler-backend-state-operand-cache-retained-bytes
+            state-b)
           131072))]
     [_restore-caller : unit
       (unsafe
@@ -17011,13 +16954,14 @@ entry:
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [before-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [before-bytes : i64
-      (be_state.compiler-backend-state-user-symbol-cache-retained-bytes
+      (test_support.compiler-backend-state-user-symbol-cache-retained-bytes
         backend-state)]
     [before-emission-arena : i64
       (be_state.compiler-backend-state-emission-arena backend-state)]
-    [state-size : i64 (be_state.compiler-backend-state-size)]
+    [state-size : i64 (test_support.compiler-backend-state-size)]
     [symbol : String
       (be_state.compiler-backend-state-user-symbol-id backend-state name-id)]
     (and
@@ -17031,14 +16975,15 @@ entry:
           backend-state))
       (string.eq symbol "_tl_one_word_state")
       (=
-        (be_state.compiler-backend-state-user-symbol-cache-count backend-state)
+        (test_support.compiler-backend-state-user-symbol-cache-count
+          backend-state)
         1)
       (=
-        (be_state.compiler-backend-state-user-symbol-cache-capacity
+        (test_support.compiler-backend-state-user-symbol-cache-capacity
           backend-state)
         16)
       (=
-        (be_state.compiler-backend-state-user-symbol-cache-retained-bytes
+        (test_support.compiler-backend-state-user-symbol-cache-retained-bytes
           backend-state)
         512)
       (> (be_state.compiler-backend-state-owner-arena backend-state) 0)
@@ -17068,12 +17013,14 @@ entry:
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [before-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [before-bytes : i64
-      (be_state.compiler-backend-state-user-symbol-cache-retained-bytes
+      (test_support.compiler-backend-state-user-symbol-cache-retained-bytes
         backend-state)]
     [before-count : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [symbol-a : String
       (be_state.compiler-backend-state-user-symbol-id backend-state id-a)]
     [_symbol-b : String
@@ -17099,29 +17046,35 @@ entry:
     [_symbol-l : String
       (be_state.compiler-backend-state-user-symbol-id backend-state id-l)]
     [after-twelve-count : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [after-twelve-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [after-twelve-bytes : i64
-      (be_state.compiler-backend-state-user-symbol-cache-retained-bytes
+      (test_support.compiler-backend-state-user-symbol-cache-retained-bytes
         backend-state)]
     [symbol-m : String
       (be_state.compiler-backend-state-user-symbol-id backend-state id-m)]
     [after-thirteen-count : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [after-thirteen-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [after-thirteen-bytes : i64
-      (be_state.compiler-backend-state-user-symbol-cache-retained-bytes
+      (test_support.compiler-backend-state-user-symbol-cache-retained-bytes
         backend-state)]
     [symbol-a-again : String
       (be_state.compiler-backend-state-user-symbol-id backend-state id-a)]
     [symbol-m-again : String
       (be_state.compiler-backend-state-user-symbol-id backend-state id-m)]
     [final-count : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [final-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     (and
       (= before-capacity 0)
       (= before-bytes 0)
@@ -17176,9 +17129,9 @@ entry:
           (be_state.compiler-backend-state-intern-ref (& state-a)))
         (be_state.compiler-backend-state-user-symbol-id state-b id-b))]
     [count-a : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count state-a)]
+      (test_support.compiler-backend-state-user-symbol-cache-count state-a)]
     [count-b : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count state-b)]
+      (test_support.compiler-backend-state-user-symbol-cache-count state-b)]
     [_restore : unit (ci.intern-compat-state-install! active-before)]
     (and
       (= id-a id-b)
@@ -17206,21 +17159,26 @@ entry:
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [before-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [generated-symbol : String
       (be_state.compiler-backend-state-user-symbol-id
         backend-state
         generated-id)]
     [after-generated-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [after-generated-count : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [invalid-symbol : String
       (be_state.compiler-backend-state-user-symbol-id backend-state (- 0 1))]
     [after-invalid-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [after-invalid-count : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     (and
       (= before-capacity 0)
       (> generated-id pool-len)
@@ -17243,22 +17201,26 @@ entry:
     [spelling : String "backend_cache_ir_owned_6274_unique_symbol"]
     [derived-id : i64 (ir.compiler-ir-symbol (string.copy (& spelling)))]
     [before-capacity : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [text : String
       (be_state.compiler-backend-symbol-text-state backend-state derived-id)]
     [symbol-first : String
       (be_state.compiler-backend-state-user-symbol-id backend-state derived-id)]
     [count-first : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [capacity-first : i64
-      (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-capacity
+        backend-state)]
     [bytes-first : i64
-      (be_state.compiler-backend-state-user-symbol-cache-retained-bytes
+      (test_support.compiler-backend-state-user-symbol-cache-retained-bytes
         backend-state)]
     [symbol-second : String
       (be_state.compiler-backend-state-user-symbol-id backend-state derived-id)]
     [count-second : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     (and
       (ir.compiler-ir-symbol-owned? derived-id)
       (string.eq text spelling)
@@ -17287,27 +17249,32 @@ entry:
     [path-symbol-first : String
       (be_state.compiler-backend-state-user-symbol-id backend-state path-id)]
     [count-after-path-first : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [path-symbol-second : String
       (be_state.compiler-backend-state-user-symbol-id backend-state path-id)]
     [count-after-path-second : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [main-id : i64 (ci.intern "main")]
     [_capture-main : unit
       (ci.intern-compat-state-capture-from-globals! (&mut backend-intern))]
     [main-symbol-first : String
       (be_state.compiler-backend-state-user-symbol-id backend-state main-id)]
     [count-after-main-first : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [main-symbol-second : String
       (be_state.compiler-backend-state-user-symbol-id backend-state main-id)]
     [count-after-main-second : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
     [third-symbol : String
       (be_state.compiler-backend-state-user-symbol-id backend-state path-id)]
     [count-after-third : i64
-      (be_state.compiler-backend-state-user-symbol-cache-count backend-state)]
-    (be_state.backend-and8
+      (test_support.compiler-backend-state-user-symbol-cache-count
+        backend-state)]
+    (and
       (string.eq path-symbol-first "_tl_pkg_nested_module_some_value")
       (string.eq path-symbol-second path-symbol-first)
       (= count-after-path-first 1)
@@ -17423,7 +17390,7 @@ entry:
           referenced-link-id))]
     (and
       (compiler-backend-index-function-defines-id? index short-fn-id)
-      (be_state.backend-and8
+      (and
         (compiler-backend-index-function-defines-id? index fn-id)
         (be_operand.compiler-backend-index-function-defines? index fn-id)
         (not (compiler-backend-index-function-defines-id? index missing-id))
@@ -17439,7 +17406,7 @@ entry:
           "f0")
         (compiler-backend-signature-unit-to-i64?
           (compiler-backend-index-extern-signature-id index provided-id)))
-      (be_state.backend-and8
+      (and
         (compiler-backend-index-extern-provided-id? index provided-id)
         (be_operand.compiler-backend-index-extern-provided? index provided-id)
         (not
@@ -17534,7 +17501,7 @@ entry:
             false)))]
     (and
       (= source-count-before (ci.intern-pool-len))
-      (be_state.backend-and8
+      (and
         (compiler-backend-index-function-defines-id? index fn-id)
         (be_operand.compiler-backend-index-function-defines? index fn-id)
         (compiler-backend-signature-unit-to-i64?
@@ -17553,7 +17520,7 @@ entry:
             index
             same-name-id)
           same-name-link-id))
-      (be_state.backend-and4
+      (and
         (be_operand.compiler-backend-index-extern-references?
           index
           extern-link-id)
@@ -17576,7 +17543,7 @@ entry:
     target)
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm ".globl tl_profile_alloc_total\n")
           (asm-has? asm "tl_profile_alloc_total:\n")
           (asm-has? asm "tl_profile_alloc_live:\n")
@@ -18406,9 +18373,9 @@ entry:
     (compiler-backend-inline-aggregate-global-excluded-shape-ok?
       (compiler-backend-inline-aggregate-global-indirect-source))))
 
-;; The object image mirrors the text backend: a `.bss` reservation of the whole
-;; aggregate, the symbol's ADDRESS for `&@g`, and a byte copy for the
-;; rebind rather than a pointer store.
+;; The object image holds a `.bss` reservation of the whole aggregate, the
+;; symbol's ADDRESS for `&@g`, and a byte copy for the rebind rather than a
+;; pointer store.
 (define (compiler-backend-inline-aggregate-global-object-shape-ok?) : bool
   (and
     (compiler-backend-final-source-assembles?
@@ -18429,8 +18396,8 @@ entry:
     [bounds? (string.eq symbol "tl_oob_abort")]
     ;; Every failing test of a check leaves for one shared cold call.
     (and
-      (= (backend.compiler-backend-string-count body "    call ") 1)
-      (= (backend.compiler-backend-string-count body trap) 1)
+      (= (test_support.compiler-backend-string-count body "    call ") 1)
+      (= (test_support.compiler-backend-string-count body trap) 1)
       (or
         (not bounds?)
         (asm-has?
@@ -18441,7 +18408,7 @@ entry:
       (or
         (not windows?)
         (and
-          (= (backend.compiler-backend-string-count body "    subq ") 1)
+          (= (test_support.compiler-backend-string-count body "    subq ") 1)
           (asm-lacks? body "pushq " "popq ")
           (asm-has? body "    subq $40, %rsp\n" "    addq $40, %rsp\n    ret\n"))))))
 
@@ -18779,7 +18746,9 @@ entry:
     (touch)
     (+ (unsafe (ptr-read saved)) (+ foreign-data (+ plain local)))))"]
       [emitted : be_state.ResultCompilerBackend
-        (match (backend.compiler-backend-lower-source-for-target source target)
+        (match (test_support.compiler-backend-lower-source-for-target
+          source
+          target)
           [(Err diag) (Err diag)]
           [(Ok program spans lower-owner)
             (let
@@ -18941,7 +18910,7 @@ entry:
     (compiler-backend-inline-aggregate-global-windows-shape-ok?)
     (compiler-backend-inline-aggregate-global-safety-ok?)
     (compiler-backend-inline-aggregate-global-object-shape-ok?)
-    (be_state.backend-and8
+    (and
       (and
         (compiler-backend-global-type-table-ok?)
         (compiler-backend-target-model-ok? (compiler-backend-smoke-source)))
@@ -19008,7 +18977,7 @@ entry:
         (compiler-backend-descriptor-pair-ok?)
         (compiler-backend-final-windows-stack-probe-ok?)
         (compiler-backend-final-scalar-encoding-ok?)))
-    (be_state.backend-and8
+    (and
       (compiler-backend-literal-payload-ok?)
       (and
         (compiler-backend-enum-match-ok?)
@@ -19047,7 +19016,7 @@ entry:
         (compiler-backend-direct-tail-call-ok?)
         (compiler-backend-frame-tail-ok?)
         (compiler-backend-indirect-tail-call-ok?)))
-    (be_state.backend-and8
+    (and
       (and
         (compiler-backend-instr-diagnostics-ok?)
         (compiler-backend-source-span-symbol-provenance-ok?)
@@ -19060,7 +19029,6 @@ entry:
         (compiler-backend-register-group-fail-closed-ok?)
         (compiler-backend-reg-part-pools-ok?)
         (compiler-backend-scavenge-emergency-reg-support-ok?)
-        (compiler-backend-debug-location-preserves-emergency-wrap-ok?)
         (compiler-backend-ir-walkers-fail-closed-ok?))
       (compiler-backend-optimizer-rewrite-diagnostic-ok?)
       (and
@@ -19090,7 +19058,7 @@ entry:
     (compiler-backend-fs-metadata-runtime-removed-ok?)
     (compiler-backend-fs-current-dir-extern-only-ok?)
     (compiler-backend-windows-fs-current-dir-extern-only-ok?)
-    (be_state.backend-and8
+    (and
       (compiler-backend-user-helper-name-ok?)
       (compiler-backend-file-handle-open-close-runtime-ok?)
       (and
@@ -19121,7 +19089,7 @@ entry:
     (compiler-backend-c-abi-sysv-register-aggregate-arg-linux-ok?)
     (compiler-backend-c-abi-sysv-memory-aggregate-arg-linux-ok?)
     (compiler-backend-c-abi-sysv-two-register-return-linux-ok?)
-    (be_state.backend-and4
+    (and
       (compiler-backend-string-ref-shape-ok?)
       (compiler-backend-fixed-array-shape-ok?)
       (and
@@ -19139,7 +19107,7 @@ entry:
     (compiler-backend-export-symbol-tests-ok?)
     (compiler-backend-closure-emit-shape-ok?)
     (compiler-backend-alloc-runtime-shape-ok?)
-    (be_state.backend-and8
+    (and
       (compiler-backend-scalar-wide-ops-ok?)
       (and
         (compiler-backend-scalar-div-mod-ok?)
@@ -19428,7 +19396,7 @@ entry:
 
 (define (compiler-backend-no-stdlib-forwarding-labels? [asm : String]) : bool
   (and
-    (be_state.backend-and8
+    (and
       (asm-lacks? asm "tl_print_err:\n")
       (asm-lacks? asm "tl_print_string:\n")
       (asm-lacks? asm ".L_tl_arg_count:\n")
@@ -19437,7 +19405,7 @@ entry:
       (asm-lacks? asm ".L_tl_write_file:\n")
       (asm-lacks? asm ".L_tl_file_exists:\n")
       (asm-lacks? asm ".L_tl_file_open_status:\n"))
-    (be_state.backend-and8
+    (and
       (asm-lacks? asm ".L_tl_file_close_status:\n")
       (asm-lacks? asm ".L_tl_file_read_chunk_status:\n")
       (asm-lacks? asm ".L_tl_file_write_status:\n")
@@ -19446,7 +19414,7 @@ entry:
       (asm-lacks? asm ".L_tl_file_read_chunk_eof:\n")
       (asm-lacks? asm ".L_tl_fs_mkdir_status:\n")
       (asm-lacks? asm ".L_tl_fs_process_id:\n"))
-    (be_state.backend-and8
+    (and
       (asm-lacks? asm ".L_tl_read_stdin_line:\n")
       (asm-lacks? asm ".L_tl_read_stdin_bytes:\n")
       (asm-lacks? asm ".L_tl_stdin_eof:\n")
@@ -19455,7 +19423,7 @@ entry:
       (asm-lacks? asm "tl_env_var_value:\n")
       (asm-lacks? asm "tl_cpuid_eax:\n")
       (asm-lacks? asm "tl_xgetbv:\n"))
-    (be_state.backend-and4
+    (and
       (asm-lacks? asm "tl_print_char:\n")
       (asm-lacks? asm ".L_tl_fs_remove_file_status:\n")
       (asm-lacks? asm ".L_tl_fs_remove_dir_status:\n")
@@ -19465,7 +19433,7 @@ entry:
   (match (mir_text.emit-source (compiler-backend-runtime-helper-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm ".globl tl_alloc\n")
           (asm-has? asm "tl_alloc:\n")
           (asm-lacks? asm ".globl tl_oob_abort\n")
@@ -19474,7 +19442,7 @@ entry:
           (asm-has? asm "    call tl_string_concat\n")
           (asm-has? asm "    call tl_string_concat3\n")
           (asm-has? asm "    call tl_string_concat4\n"))
-        (be_state.backend-and8
+        (and
           (asm-has? asm "    call tl_string_concat5\n")
           (asm-has? asm "    call tl_int_to_string\n")
           (asm-lacks? asm ".globl tl_substring\n")
@@ -19483,7 +19451,7 @@ entry:
           (asm-lacks? asm "tl_string_concat:\n")
           (asm-lacks? asm ".globl tl_string_concat5\n")
           (asm-lacks? asm "getrandom:\n" "getcwd:\n"))
-        (be_state.backend-and8
+        (and
           (asm-lacks? asm ".globl tl_string_eq\n")
           (asm-lacks? asm "tl_string_eq:\n")
           (asm-lacks? asm ".globl tl_string_to_int\n")
@@ -19492,17 +19460,17 @@ entry:
           (asm-lacks? asm "tl_int_to_string:\n")
           (asm-lacks? asm "tl_process_output:\n")
           (asm-lacks? asm "tl_random_system_seed:\n"))
-        (be_state.backend-and4
+        (and
           (asm-has? asm "    call tl_alloc\n")
           (asm-lacks? asm ".extern tl_alloc\n")
           (asm-lacks? asm ".extern tl_substring\n")
           (asm-lacks? asm ".extern tl_string_concat\n"))
-        (be_state.backend-and4
+        (and
           (asm-lacks? asm ".extern tl_int_to_string\n")
           (asm-lacks? asm ".L_tl_int_to_string_digit_loop:\n")
           (asm-lacks? asm ".L_tl_int_to_string_copy_loop:\n")
           (asm-lacks? asm ".extern tl_process_output\n"))
-        (be_state.backend-and4
+        (and
           (asm-lacks? asm "__errno_location:\n")
           (asm-lacks? asm "_errno:\n")
           (asm-lacks? asm "tl_errno:\n")
@@ -19533,7 +19501,7 @@ entry:
           "    call tl_arena_make_atomic\n"
           "    call tl_arena_set\n"
           ".L_tl_str_view_arena:\n")
-        (be_state.backend-and4
+        (and
           (asm-lacks? asm ".extern tl_str_view\n")
           (asm-lacks? asm ".globl tl_substring\n")
           (asm-lacks? asm "tl_substring:\n")
@@ -19722,7 +19690,7 @@ entry:
   (match (mir_text.emit-source (compiler-backend-runtime-helper-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
+        (and
           (asm-has? asm "    addq $7, %rdi\n")
           (asm-has? asm "    andq $-8, %rdi\n")
           (asm-has? asm "    movq 16(%r9), %rcx\n")
@@ -19731,7 +19699,7 @@ entry:
           (asm-has? asm "    movl $0x22, %r10d\n")
           (asm-has? asm "    jc .L_tl_alloc_abort\n")
           (asm-has? asm "    js .L_tl_alloc_abort\n"))
-        (be_state.backend-and4
+        (and
           (asm-has? asm "    testq $1, 48(%r8)\n")
           (asm-has? asm "    lock cmpxchgq %r10, 16(%r9)\n")
           (asm-has? asm "    lock cmpxchgq %rsi, 48(%r8)\n")
@@ -19890,46 +19858,6 @@ entry:
     (has ".globl _tl_lib_helper" "    call _tl_lib_helper")
     (lacks "_u2e" "_colon" "_slash")))
 
-(define (set-scratch-emergency-pending!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-scratch-set-bool!
-    function-state
-    be_state.compiler-backend-scratch-bool-emergency-pending
-    value))
-
-(define (set-scratch-emergency-pending-count!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-pending-count
-    value))
-
-(define (set-scratch-emergency-slot-offset!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-slot-offset
-    value))
-
-(define (set-scratch-emergency-used!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-scratch-set-bool!
-    function-state
-    be_state.compiler-backend-scratch-bool-emergency-used
-    value))
-
-(define (set-scratch-emergency-used-count!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-used-count
-    value))
-
 (cfg
   test
   (define (set-state-phi-xmm-cycle-fallback-count!
@@ -19971,12 +19899,6 @@ entry:
   (unsafe
     (deref (be_state.compiler-backend-stream-state-view stream)).assembly-home-arena))
 
-(define (scratch-emergency-slot-offset
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-slot-offset))
-
 (cfg
   test
   (define (state-rsp-rebase-last-ok
@@ -20006,20 +19928,23 @@ entry:
         (ci.intern-compat-state-capture-active))]
     [initially-lazy? : bool
       (and
-        (= (be_state.compiler-backend-state-lazy-table-arena backend-state) 0)
         (=
-          (be_state.compiler-backend-state-slot-cache-capacity backend-state)
+          (test_support.compiler-backend-state-lazy-table-arena backend-state)
           0)
         (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity
+          (test_support.compiler-backend-state-slot-cache-capacity
             backend-state)
           0)
         (=
-          (be_state.compiler-backend-state-immediate-cache-capacity
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
             backend-state)
           0)
         (=
-          (be_state.compiler-backend-state-operand-cache-retained-bytes
+          (test_support.compiler-backend-state-immediate-cache-capacity
+            backend-state)
+          0)
+        (=
+          (test_support.compiler-backend-state-operand-cache-retained-bytes
             backend-state)
           0))]
     [_set-scratch : unit
@@ -20029,7 +19954,7 @@ entry:
       (be_operand.compiler-backend-slot-with-backend-state backend-state 0)]
     [slot-restored-caller? : bool (arena.eq? (arena.current) scratch)]
     [lazy-root : i64
-      (be_state.compiler-backend-state-lazy-table-arena backend-state)]
+      (test_support.compiler-backend-state-lazy-table-arena backend-state)]
     [frame-render : String
       (be_operand.compiler-backend-frame-offset-with-backend-state
         backend-state
@@ -20043,22 +19968,23 @@ entry:
         (!= lazy-root 0)
         (=
           lazy-root
-          (be_state.compiler-backend-state-lazy-table-arena backend-state)))]
+          (test_support.compiler-backend-state-lazy-table-arena backend-state)))]
     [grown-capacities? : bool
       (and
         (=
-          (be_state.compiler-backend-state-slot-cache-capacity backend-state)
-          be_operand.compiler-backend-slot-cache-capacity)
-        (=
-          (be_state.compiler-backend-state-frame-offset-cache-capacity
+          (test_support.compiler-backend-state-slot-cache-capacity
             backend-state)
           be_operand.compiler-backend-slot-cache-capacity)
         (=
-          (be_state.compiler-backend-state-immediate-cache-capacity
+          (test_support.compiler-backend-state-frame-offset-cache-capacity
+            backend-state)
+          be_operand.compiler-backend-slot-cache-capacity)
+        (=
+          (test_support.compiler-backend-state-immediate-cache-capacity
             backend-state)
           8192)
         (=
-          (be_state.compiler-backend-state-operand-cache-retained-bytes
+          (test_support.compiler-backend-state-operand-cache-retained-bytes
             backend-state)
           655360))]
     (unsafe
@@ -20198,12 +20124,14 @@ entry:
   [program : ir.CompilerIrProgram]) : be_state.CompilerBackendProgramCollections
   (match program
     [(Program globals functions _ _authority)
-      (be_data.compiler-backend-collect-program-collections globals functions)]))
+      (test_support.compiler-backend-collect-program-collections
+        globals
+        functions)]))
 
 (define (compiler-backend-runtime-plan-for
   [functions : ir.CompilerIrFunctionSeq]
   [externs : ir.CompilerIrExternSeq]) : be_state.ResultBackendRuntimePlan
-  (be_data.compiler-backend-runtime-plan-for-with-backend-state
+  (test_support.compiler-backend-runtime-plan-for-with-backend-state
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))
     functions
@@ -20451,7 +20379,7 @@ user_fn:
           rewritten
           "tl_backtrace_stack_set:\n    movq tl_backtrace_stack_low@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    movq tl_backtrace_stack_high@gottpoff(%rip), %rax\n    movq %rsi, %fs:(%rax)\n    ret\n"))
       (=
-        (backend.compiler-backend-string-count rewritten ", %fs:(")
+        (test_support.compiler-backend-string-count rewritten ", %fs:(")
         (if backtrace
           8
           6))
@@ -20553,7 +20481,7 @@ entry:
             (string.contains (& asm) ".hidden _tl_tl_thread_init\n")
             (string.contains (& asm) ".quad _tl_tl_thread_init\n")
             (=
-              (backend.compiler-backend-string-count
+              (test_support.compiler-backend-string-count
                 (& asm)
                 "leaq _tl_tl_thread_init(%rip)")
               2)
@@ -20830,7 +20758,9 @@ entry:
                     ", _tl_subject(%rip)\n")
                   ;; Only the direct call names the extern, by its own rule.
                   (=
-                    (backend.compiler-backend-string-count asm "subject_word")
+                    (test_support.compiler-backend-string-count
+                      asm
+                      "subject_word")
                     2)
                   (asm-has?
                     asm
@@ -21250,9 +21180,7 @@ entry:
               functions
               externs
               layouts)])))
-    (when
-      (>= evidence -1)
-      (be_state.compiler-backend-state-set-representations! state layouts))
+    (when (>= evidence -1) (set-state-representations! state layouts))
     (let
       [diagnostic : String
         (match (mir_text.emit-program-with-state
@@ -21316,7 +21244,7 @@ entry:
 
 (test
   backend-call-conventions
-  (regalloc.compiler-reg-clear-c-memory-call-names!)
+  (regalloc.compiler-reg-clear-call-facts!)
   ;; The shared call-family fixture includes ordinary, closure, C indirect,
   ;; both C store-result forms, private SPMD and both tail-call forms.
   (for [kind (iterator.range 0 8)]
@@ -21418,12 +21346,11 @@ entry:
                   (match (regalloc.compiler-reg-call-instr-convention (& tail))
                     [(Platform) true]
                     [(Internal) false])
-                  platform?)
-                (not (regalloc.compiler-reg-c-memory-call-name? name)))
-              "call convention ignored function precedence or memory-transport independence")))
+                  platform?))
+              "call convention ignored function precedence")))
         (backend.compiler-backend-state-release-final-arenas!
           index.backend-state))))
-  ;; Private by-value copies use memory transport and the Internal convention.
+  ;; A function with a private by-value copy has the Internal convention.
   (let
     [name : i64 (ci.intern "convention_private")]
     [functions : ir.CompilerIrFunctionSeq
@@ -21449,23 +21376,12 @@ entry:
         functions
         (ir.compiler-ir-extern-seq-empty))]
     (test.assert-true
-      (and
-        (regalloc.compiler-reg-c-memory-call-name? name)
-        (match (regalloc.compiler-reg-direct-call-convention name)
-          [(Internal) true]
-          [(Platform) false]))
+      (match (regalloc.compiler-reg-direct-call-convention name)
+        [(Internal) true]
+        [(Platform) false])
       "private by-value copy selected the platform convention")
-    (regalloc.compiler-reg-add-platform-call-name! name)
-    (test.assert-true
-      (regalloc.compiler-reg-c-memory-call-name? name)
-      "adding a convention lost the independent memory bit")
-    (regalloc.compiler-reg-suppress-program-maps! true)
-    (test.assert-false
-      (regalloc.compiler-reg-c-memory-call-name? name)
-      "suppressed program leaked a call fact")
-    (regalloc.compiler-reg-suppress-program-maps! false)
     (backend.compiler-backend-state-release-final-arenas! index.backend-state))
-  (regalloc.compiler-reg-clear-c-memory-call-names!))
+  (regalloc.compiler-reg-clear-call-facts!))
 
 (test
   backend-call-convention-facts-parity
@@ -22254,10 +22170,12 @@ entry:
       (string.contains
         (& sectioned)
         (& (str_cat.str-cat ".section \".rodata." zz "\",\"a\",@progbits\n")))
-      (= (backend.compiler-backend-string-count sectioned unit-end) 3)
-      (= (backend.compiler-backend-string-count plain unit-end) 2)
-      (= (backend.compiler-backend-string-count plain ".section \".rodata.") 0)
-      (= (backend.compiler-backend-string-count plain "    .balign 8\n") 0)
+      (= (test_support.compiler-backend-string-count sectioned unit-end) 3)
+      (= (test_support.compiler-backend-string-count plain unit-end) 2)
+      (=
+        (test_support.compiler-backend-string-count plain ".section \".rodata.")
+        0)
+      (= (test_support.compiler-backend-string-count plain "    .balign 8\n") 0)
       (not (string.contains (& plain) ".string")))))
 
 (test
@@ -26323,7 +26241,9 @@ entry:
     target
     1)
     [(Ok asm)
-      (backend.compiler-backend-string-count asm "    call tl_copy_chunks_0\n")]
+      (test_support.compiler-backend-string-count
+        asm
+        "    call tl_copy_chunks_0\n")]
     [(Err _) -1]))
 
 (test
@@ -26899,3 +26819,31 @@ entry:
             (+ (array-ref pos 4) 1)
             (array-ref pos 0)
             "hot loop callee is emitted immediately before caller"))])))
+
+(define (compiler-backend-group-word-count
+  [type-segment-bases : i64]
+  [index : be_state.CompilerBackendProgramIndex]
+  [ty : ast.AstType]) : i64
+  (be_facts.compiler-backend-group-word-count-borrowed
+    type-segment-bases
+    index
+    (& ty)))
+
+(define (compiler-backend-group-word-class-mask
+  [type-segment-bases : i64]
+  [index : be_state.CompilerBackendProgramIndex]
+  [ty : ast.AstType]) : i64
+  (be_facts.compiler-backend-group-word-class-mask-borrowed
+    type-segment-bases
+    index
+    (& ty)))
+
+(define (set-state-representations!
+  [state : be_state.CompilerBackendState]
+  [representations : ir.CompilerIrRepresentationIndex]) : unit
+  (let
+    [pools (ast.ast-node-pool-compat-context-current)]
+    (be_state.compiler-backend-state-set-representations-for-pools!
+      state
+      (& pools)
+      representations)))

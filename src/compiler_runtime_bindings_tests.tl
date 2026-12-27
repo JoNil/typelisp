@@ -221,13 +221,19 @@
 (define (runtime-bindings-test-runtime-text
   [features : runtime_common.CompilerBackendRuntimeFeatures]) : String
   (str_cat.str-cat
-    (runtime_windows.compiler-backend-runtime-functions (& features))
+    (runtime_windows.compiler-backend-runtime-functions-for-executable
+      (& features)
+      false
+      true)
     (runtime_windows.compiler-backend-runtime-externs (& features))))
 
 (define (runtime-bindings-test-linux-runtime-text
   [features : runtime_common.CompilerBackendRuntimeFeatures]) : String
   (str_cat.str-cat
-    (runtime_linux.compiler-backend-runtime-functions (& features))
+    (runtime_linux.compiler-backend-runtime-functions-for-executable
+      (& features)
+      false
+      false)
     (runtime_linux.compiler-backend-runtime-externs (& features))))
 
 ;; A name the compiler's own program output defines: `main`, or a TypeLisp

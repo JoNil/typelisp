@@ -3,6 +3,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_backend_state as state)
 (import compiler_backend_source_tests as source_tests)
+(import compiler_backend_test_support as test_support)
 (import tests.backend_mir_text as mir_text)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as builtins)
@@ -193,7 +194,7 @@
 (extern (macro-entry) : i64 (:symbol \"tl_tlci_call_macro_entry\"))
 (define (main) : i64 (+ (image) (macro-entry)))"
         "(define (main) : i64 42)")]
-    (match (backend.compiler-backend-lower-source-for-target src target)
+    (match (test_support.compiler-backend-lower-source-for-target src target)
       [(Err _) (io.panic "startup fixture failed to lower")]
       [(Ok program spans owner)
         (let

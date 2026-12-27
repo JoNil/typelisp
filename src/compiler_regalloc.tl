@@ -286,19 +286,6 @@
     [(RematLoad name) (RematLoad name)]
     [(Remat inner) (Remat inner)]))
 
-(define (clone-compiler-reg-id-seq [value : (& value CompilerRegIdSeq)]) : CompilerRegIdSeq
-  (let
-    [count : i64 value.len]
-    (if (<= count 0)
-      (CompilerRegIdSeq (__tl_make-array i64 0) 0)
-      (let
-        [dst : (__tl_dyn-array i64)
-          (unsafe
-            (__tl_make-array-uninit i64 count))]
-        (for [index (iterator.range 0 count)]
-          (set! (array-ref dst index) (array-ref value.slots index)))
-        (CompilerRegIdSeq dst count)))))
-
 (define (clone-compiler-reg-interval-seq
   [value : (& value CompilerRegIntervalSeq)]) : CompilerRegIntervalSeq
   (let
@@ -368,31 +355,6 @@
               len))
           (+= cursor len)))
       dst-segs)))
-
-(define (clone-compiler-reg-interval-index
-  [value : (& value CompilerRegIntervalIndex)]) : CompilerRegIntervalIndex
-  (let
-    [starts-len : i64 (array-length value.starts)]
-    [dst-starts : (__tl_dyn-array i64)
-      (compiler-reg-make-i64-uninit starts-len)]
-    [ends-len : i64 (array-length value.ends)]
-    [dst-ends : (__tl_dyn-array i64) (compiler-reg-make-i64-uninit ends-len)]
-    (for [index (iterator.range 0 starts-len)]
-      (set! (array-ref dst-starts index) (array-ref value.starts index)))
-    (for [index (iterator.range 0 ends-len)]
-      (set! (array-ref dst-ends index) (array-ref value.ends index)))
-    (CompilerRegIntervalIndex
-      dst-starts
-      dst-ends
-      (clone-compiler-reg-interval-segments (& value.segments)))))
-
-(define (clone-compiler-reg-interval-selection
-  [value : (& value CompilerRegIntervalSelection)]) : CompilerRegIntervalSelection
-  (match value
-    [(Selection seq idx)
-      (Selection
-        (clone-compiler-reg-interval-seq seq)
-        (clone-compiler-reg-interval-index idx))]))
 
 ;; Scalar safe literal div/mod scratch participates in the ordinary greedy
 ;; allocation before the final homes are published.  The model is empty for
@@ -662,10 +624,6 @@
     CompilerRegCallEvictSeq
     CompilerRegLoopEdit))
 
-(define (compiler-reg-call-split-shadows [s : CompilerRegCallSplit]) : live.CompilerLiveI64Set
-  (match s
-    [(CompilerRegCallSplit shadows _ _ _ _) shadows]))
-
 (dense_seq.compiler-reg-dense-seq
   CompilerRegCallRegion
   CompilerRegCallRegionSeq
@@ -724,16 +682,6 @@
 (defenum CompilerRegColdCallCandidate
   (NoCandidate)
   (Candidate i64 i64))
-
-(define (compiler-reg-cold-call-rewrite-function-value
-  [rewrite : CompilerRegColdCallRewrite]) : ir.CompilerIrFunction
-  (match rewrite
-    [(Rewrite func _) func]))
-
-(define (compiler-reg-cold-call-rewrite-temp-start
-  [rewrite : (& CompilerRegColdCallRewrite)]) : i64
-  (match rewrite
-    [(Rewrite _ temp-start) temp-start]))
 
 (defstruct CompilerRegRematTable
   (candidates (__tl_dyn-array i64)))
@@ -910,30 +858,6 @@
         (set! items.slots bigger.slots)))
     (set! (array-ref items.slots len) (compiler-reg-interval-pack item))
     (set! items.len (+ len 1))))
-
-(define (compiler-reg-interval-seq-append
-  [items : (& CompilerRegIntervalSeq)]
-  [item : CompilerRegInterval]) : CompilerRegIntervalSeq
-  (let
-    [len : i64 items.len]
-    [slots : (__tl_dyn-array CompilerRegIntervalPacked)
-      (unsafe
-        (__tl_make-array-uninit CompilerRegIntervalPacked (+ len 1)))]
-    (for [index (iterator.range 0 len)]
-      (set! (array-ref slots index) (array-ref items.slots index)))
-    (set! (array-ref slots len) (compiler-reg-interval-pack item))
-    (CompilerRegIntervalSeq slots (+ len 1))))
-
-(define (compiler-reg-interval-seq-append-all
-  [items : CompilerRegIntervalSeq]
-  [suffix : CompilerRegIntervalSeq]) : CompilerRegIntervalSeq
-  (let
-    [out : CompilerRegIntervalSeq items]
-    (for [index (iterator.range 0 (compiler-reg-interval-seq-count suffix))]
-      (compiler-reg-interval-seq-append!
-        (&mut out)
-        (compiler-reg-interval-seq-ref suffix index)))
-    out))
 
 (define (compiler-reg-active-seq-empty) : CompilerRegActiveSeq
   (CompilerRegActiveSeq (__tl_make-array CompilerRegActive 0) 0))
@@ -1797,13 +1721,13 @@
 ;; M-C (part 1): a 64-bit-width integer cast (i64 <-> u64) is a pure register
 ;; copy -- the optimizer deliberately KEEPS same-width sign-reinterpreting casts
 ;; as a `Cast` (opt-int-cast-as-mov?) and the backend emits them as a plain
-;; `movq src-home, dst-home` (compiler-backend-emit-cast, the same-size arm),
-;; eliding it when the homes coincide. The bounds-check index temp is exactly
-;; this shape (lower-cast-value i64->u64 feeding a `BoundsCheck`). Narrower
-;; same-width casts (i32<->u32 ...) are excluded: their register homes hold the
-;; sign/zero-NORMALIZED 64-bit value, which differs between the signednesses,
-;; so those pairs are not same-valued at the 64-bit register level.
-;; Pack bit(0..5), mask(6..11), width(12..14), signed(15); ext stores mask<<1, bit 0 = bad.
+;; `movq src-home, dst-home`, eliding it when the homes coincide. The
+;; bounds-check index temp is exactly this shape (lower-cast-value i64->u64
+;; feeding a `BoundsCheck`). Narrower same-width casts (i32<->u32 ...) are
+;; excluded: their register homes hold the sign/zero-NORMALIZED 64-bit value,
+;; which differs between the signednesses, so those pairs are not same-valued
+;; at the 64-bit register level. Pack bit(0..5), mask(6..11), width(12..14),
+;; signed(15); ext stores mask<<1, bit 0 = bad.
 (define (compiler-reg-ext-info [ty : (& ast.AstType)]) : i64
   (compiler-reg-ext-info-ir (ir.ir-type-pack-primitive-ref ty)))
 
@@ -1953,14 +1877,13 @@
 
 ;; GAP8-C. A two-address BinOp ties its destination to an operand's home, and
 ;; both tie mechanisms below prefer the LHS. When the LHS is a fused `gep; load`
-;; result that is the backend's COMMUTED ALU memory-operand fold candidate
-;; (compiler-backend-gep-load-alu-probe, `mem-is-lhs?`), that preference is
-;; exactly wrong: the fold stages the NON-loaded operand into the destination's
-;; home and then reads the memory operand from the other side, so it only saves
-;; an instruction when the destination home IS that operand's home and the
-;; staging `mov` self-elides. Coalescing the destination onto the LOAD's home
-;; instead makes the folded and unfolded forms the same two instructions -- which
-;; is why the commuted arm landed inert.
+;; result that is the backend's COMMUTED ALU memory-operand fold candidate,
+;; that preference is exactly wrong: the fold stages the NON-loaded operand
+;; into the destination's home and then reads the memory operand from the other
+;; side, so it only saves an instruction when the destination home IS that
+;; operand's home and the staging `mov` self-elides. Coalescing the destination
+;; onto the LOAD's home instead makes the folded and unfolded forms the same
+;; two instructions -- which is why the commuted arm landed inert.
 ;;
 ;; So: for a commutative BinOp whose LHS is a fusable load and whose RHS is not,
 ;; prefer the RHS. Every other shape keeps the LHS preference.
@@ -1970,25 +1893,22 @@
 ;; see the IR half of the fold's gate. The home-dependent half (a register-homed
 ;; destination distinct from the address component homes) stays the backend's;
 ;; a preference that does not pay off costs code shape, never correctness.
-;; Mirror of compiler-backend-gep-load-alu-mnemonic INTERSECTED with
-;; compiler-backend-commutative-binop?: the ops whose commuted memory-operand
-;; form the backend actually folds. `Mul` is absent from the mnemonic table
-;; (`imul mem` needs the two-operand register form and folds worse than the fused
-;; load), `Sub` is in the table but is not commutative (`MEM - x` is not
-;; `x - MEM`), and the logical `And`/`Or` have no memory-form mnemonic there.
+;; The ops whose commuted memory-operand form the backend actually folds. `Mul`
+;; is absent (`imul mem` needs the two-operand register form and folds worse
+;; than the fused load), `Sub` is not commutative (`MEM - x` is not `x - MEM`),
+;; and the logical `And`/`Or` have no memory form.
 (define (compiler-reg-alu-mem-fold-commutative? [op : (& ir.CompilerIrBinOp)]) : bool
   (match op
     [(or (Add) (BitAnd) (BitOr) (BitXor)) true]
     [_ false]))
 
 ;; The var defined by a fusable `load` (with or without a preceding fused `gep`)
-;; immediately before `index`, or -1. Both `compiler-backend-emit-gep-step` and
-;; `compiler-backend-emit-load-step` delegate single-use 8-byte integer loads to
-;; the GAP8 ALU memory-operand fold (`compiler-backend-gep-load-alu-probe`).
-;; Width is tested as i64/u64 rather than through a type-size table because that
-;; is the width every folded word-loop accumulator carries and regalloc has no
-;; segment bases to size other types with; a narrower admission only declines
-;; preferences, it never mis-states one.
+;; immediately before `index`, or -1. The backend folds a single-use 8-byte
+;; integer load of either form into the ALU instruction as its memory operand
+;; (GAP8). Width is tested as i64/u64 rather than through a type-size table
+;; because that is the width every folded word-loop accumulator carries and
+;; regalloc has no segment bases to size other types with; a narrower admission
+;; only declines preferences, it never mis-states one.
 (define (compiler-reg-alu-fused-load-dst
   [slots : (& slots (__tl_dyn-array ir.CompilerIrInstr))]
   [index : i64]
@@ -2047,8 +1967,7 @@
               (=
                 (compiler-reg-alu-fused-load-dst slots index use-counts)
                 lhs-var)
-              ;; BOTH operands loaded is the backend's PAIR fold
-              ;; (compiler-backend-gep-load-pair-alu-probe), which loads one
+              ;; BOTH operands loaded is the backend's PAIR fold, which loads one
               ;; memory operand straight into the result home and needs no
               ;; operand tie at all. Its shape is `[gep;] load; [gep;] load; binop`,
               ;; so the rhs-defining load sits two or three slots back. Leave
@@ -2113,11 +2032,10 @@
         out)]))
 
 ;; Use-only counts (the ref-count walks above deliberately score defs too).
-;; Structurally identical to compiler-backend-count-instr-uses: the id extractor
-;; and its bitset fallback enumerate the same operand positions, and the fold's
-;; single-use question is asked about a var whose only candidate use is one
-;; operand of one instruction, so the extractor's per-instruction de-duplication
-;; cannot separate the two answers.
+;; The id extractor and its bitset fallback enumerate the same operand
+;; positions, and the fold's single-use question is asked about a var whose
+;; only candidate use is one operand of one instruction, so the extractor's
+;; per-instruction de-duplication cannot separate the two answers.
 (define (compiler-reg-alu-use-counts-add-instr!
   [counts : (&mut counts (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]) : unit
@@ -6682,8 +6600,7 @@
 ;;   * kind 6 (call-like MINUS the tail-call family: call/syscall/cpuid/xgetbv)
 ;;     clobbers every caller-saved register and control RESUMES afterwards:
 ;;     bans any spanned pin. Tail calls are deliberately absent -- control never
-;;     returns past one, so no pin has to survive it (compiler-reg-clobber-
-;;     instr-kind? kind 6);
+;;     returns past one, so no pin has to survive it (kind 6);
 ;;   * kind 1 (div/mod, constant divisors included): bans any spanned pin.
 ;;     The register hazard alone is only %rax:%rdx, but the canned divmod
 ;;     expansion is SCRATCH-HUNGRY (magic reciprocal + rounding temps), and a
@@ -6715,9 +6632,8 @@
   [reg : i64]) : bool
   ;; GAP2b-v2: there is no switch clause. The dispatch emitter's emergency
   ;; scavenge restores every borrowed occupant BEFORE the indirect jmp via a
-  ;; slot-indirect transfer (compiler-backend-emit-switch-dispatch-emergency),
-  ;; so an ABI pin that perturbs occupancy at a dispatch cannot cause a
-  ;; restore-after-jmp miscompile.
+  ;; slot-indirect transfer, so an ABI pin that perturbs occupancy at a
+  ;; dispatch cannot cause a restore-after-jmp miscompile.
   (and
     (if (not
       (compiler-reg-param-pin-spans-clobber? interval-index call-points var))
@@ -8135,19 +8051,6 @@
         1)]
     (> (ir.compiler-ir-block-list-instruction-count blocks) (/ 32768 words))))
 
-(define (compiler-reg-analysis-needs-scratch?
-  [vars : i64]
-  [blocks : ir.CompilerIrBlockList]) : bool
-  (compiler-reg-analysis-needs-scratch-ref? vars (& blocks)))
-
-(defmacro (compiler-reg-with-analysis-scratch
-  [vars : Expr]
-  [blocks : Expr]
-  [body : Expr]) : Expr
-  `(if (compiler-reg-analysis-needs-scratch? ,vars ,blocks)
-    (with-scratch ,body)
-    ,body))
-
 (define (compiler-reg-ineligible-vars-non-params
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]
@@ -8820,32 +8723,6 @@
       (or
         (and (<= left-end right-start) (not (= right-start 0)))
         (and (<= right-end left-start) (not (= left-start 0)))))))
-
-(define (compiler-reg-interval-seq-overlaps-one?
-  [segments : (& segments CompilerRegIntervalSeq)]
-  [interval : CompilerRegInterval]) : bool
-  (let
-    [slots : (__tl_dyn-array CompilerRegIntervalPacked) segments.slots]
-    [count : i64 segments.len]
-    [index : i64 0]
-    [overlap : bool false]
-    [done : bool false]
-    (while (and (< index count) (not done))
-      (let
-        [head : CompilerRegIntervalPacked (array-ref slots index)]
-        [head-start : i64 (cast head.start : i64)]
-        [head-end : i64 (cast head.end : i64)]
-        [interval-start : i64 interval.start]
-        [interval-end : i64 interval.end]
-        (cond
-          [(and (<= head-end interval-start) (not (= interval-start 0)))
-            (+= index 1)]
-          [(and (<= interval-end head-start) (not (= head-start 0)))
-            (set! done true)]
-          [else
-            (set! overlap true)
-            (set! done true)])))
-    overlap))
 
 (define (compiler-reg-interval-seq-overlaps?
   [left : (& left CompilerRegIntervalSeq)]
@@ -9707,16 +9584,6 @@
     (set! (array-ref parents index) index)
     (set! (array-ref sizes index) 1)
     (compiler-reg-coalesce-map-init! parents sizes (+ index 1))))
-
-(define (compiler-reg-coalesce-map-root-from-parents
-  [parents : (& (__tl_dyn-array i64))]
-  [var : i64]) : i64
-  (when (or (< var 0) (>= var (array-length parents))) (return -1))
-  (let
-    [root : i64 var]
-    (while (not (= root (array-ref parents root)))
-      (set! root (array-ref parents root)))
-    root))
 
 ;; Per-class call-crossing coalescing guard state. Empty arrays mean the guard
 ;; is inactive. Built after an initial unguarded allocation only when a
@@ -11692,9 +11559,9 @@
 ;; construction), and `SpmdCall` likewise returns. Both carry
 ;; CompilerIrEffect.ControlFlow in the IR effect model
 ;; (compiler-ir-instr-effect) and both are block TERMINATORS: the backend
-;; emits them as "restore callee-saved regs; leave; jmp target"
-;; (compiler-backend-tail-jump-tail), and the cold-call region builder already
-;; classifies them as control flow (compiler-reg-call-region-control-flow-instr?).
+;; emits them as "restore callee-saved regs; leave; jmp target", and the
+;; cold-call region builder already classifies them as control flow
+;; (compiler-reg-call-region-control-flow-instr?).
 (define (compiler-reg-tail-call-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
@@ -11736,17 +11603,17 @@
 ;; A `Pack` is ALSO not a clobber point. A Pack
 ;; (the 16-byte register-resident aggregate build for Maybe/Pair/tuple) never
 ;; clobbers a caller-saved register holding another live value:
-;; compiler-backend-emit-pack-words takes a pure register-move fast path into the
-;; Pack's OWN group-home registers (compiler-backend-emit-pack-words-direct-
-;; registers -- only dst0/dst1, which the allocator gave the Pack's result, never
-;; a live-across value's home), and for memory words it loads through a SCAVENGED
-;; scratch (compiler-backend-scavenge-reg-here / -xmm-reg, default %r8/%r9/%xmm2/
-;; %xmm3) chosen via the interval-aware occupied-mask -- scavenge-candidate-ok?
-;; rejects any register free-bit not clear in the occupancy mask, so it can never
-;; pick a register homing a live value, and even the default fallback is emergency
-;; push/pop-wrapped when occupied. So a value live across a Pack is never actually
-;; clobbered; treating it as call-spanning wrongly bans it from all 9 caller-saved
-;; regs and excludes its loop-carried phi from same-value coalescing (forcing
+;; the backend takes a pure register-move fast path into the Pack's OWN
+;; group-home registers (only dst0/dst1, which the allocator gave the Pack's
+;; result, never a live-across value's home), and for memory words it loads
+;; through a SCAVENGED scratch (compiler-backend-scavenge-reg-here /
+;; -xmm-reg, default %r8/%r9/%xmm2/ %xmm3) chosen via the interval-aware
+;; occupied-mask -- scavenge-candidate-ok? rejects any register free-bit not
+;; clear in the occupancy mask, so it can never pick a register homing a live
+;; value, and even the default fallback is emergency push/pop-wrapped when
+;; occupied. So a value live across a Pack is never actually clobbered;
+;; treating it as call-spanning wrongly bans it from all 9 caller-saved regs
+;; and excludes its loop-carried phi from same-value coalescing (forcing
 ;; spills/static reloads where the value could stay register-resident).
 ;; caller-clobber-instr? still answers true for Pack, the same split as bounds
 ;; checks.
@@ -11756,16 +11623,16 @@
   (match instr
     [(or (BoundsCheck _ _ _) (Pack _ _ _)) false]
     ;; GAP3a: a shift by an in-range CONSTANT count is emitted as `shlq $imm, reg`
-    ;; (compiler-backend-binop-immediate-shift-asm) and never reads or writes
-    ;; %rcx/%cl, so it is NOT a clobber point. Only variable-count shifts (or
-    ;; out-of-range constants, which fall back to the %cl register path) remain
-    ;; clobber points -- the same rhs/type-aware classification the greedy's
-    ;; kind-2 point set already uses (compiler-reg-clobber-binop-shift?).
-    ;; Without this arm the coarse op-only test (compiler-reg-backend-clobber-
-    ;; binop? via caller-clobber-instr?) would count EVERY shift, and the param
-    ;; ABI-pin gate (compiler-reg-param-assign-plan) would stack-home or
-    ;; CSR-copy all params of zero-call functions whose only "clobbers" are
-    ;; constant shifts. Divisions keep their rax:rdx clobber classification.
+    ;; and never reads or writes %rcx/%cl, so it is NOT a clobber point. Only
+    ;; variable-count shifts (or out-of-range constants, which fall back to the
+    ;; %cl register path) remain clobber points -- the same rhs/type-aware
+    ;; classification the greedy's kind-2 point set already uses
+    ;; (compiler-reg-clobber-binop-shift?). Without this arm the coarse op-only
+    ;; test (compiler-reg-backend-clobber-binop? via caller-clobber-instr?)
+    ;; would count EVERY shift, and the param ABI-pin gate
+    ;; (compiler-reg-param-assign-plan) would stack-home or CSR-copy all params
+    ;; of zero-call functions whose only "clobbers" are constant shifts.
+    ;; Divisions keep their rax:rdx clobber classification.
     [(BinOp _ op _ rhs ty)
       (or
         (compiler-reg-clobber-binop-div? op)
@@ -11787,19 +11654,18 @@
 
 ;; A shift binop clobbers %rcx ONLY when its count is emitted through the %cl
 ;; register path. The backend emits a CONSTANT, in-range count as an immediate
-;; `shlq $imm, reg` (compiler-backend-binop-immediate-shift-asm) that never reads
-;; or writes %rcx/%cl; a VARIABLE count -- or a constant the immediate path
-;; rejects as out-of-range (count<0 or count>=type-width) -- is instead moved
-;; into %rcx and shifted by %cl (compiler-backend-binop-shift-asm). So a value
-;; live across a constant in-range shift is NEVER actually clobbered in %rcx;
-;; an op-only test would treat every shift as an %rcx clobber point and
-;; needlessly ban such values from %rcx (compiler-reg-greedy-forbidden-regs
-;; via spans-shift). This rhs/type-aware test mirrors the backend's own
-;; emission predicate compiler-backend-binop-valid-immediate-shift?; the shift
-;; width is replicated locally (integer byte-size * 8) because regalloc must not
-;; depend on the backend (cf. compiler-abi-gp-arg-register). The two predicates
-;; must agree: a misclassified count that actually uses %cl would clobber a live
-;; value homed in %rcx.
+;; `shlq $imm, reg` that never reads or writes %rcx/%cl; a VARIABLE count -- or
+;; a constant the immediate path rejects as out-of-range (count<0 or
+;; count>=type-width) -- is instead moved into %rcx and shifted by %cl. So a
+;; value live across a constant in-range shift is NEVER actually clobbered in
+;; %rcx; an op-only test would treat every shift as an %rcx clobber point and
+;; needlessly ban such values from %rcx (compiler-reg-greedy-forbidden-regs via
+;; spans-shift). This rhs/type-aware test mirrors the backend's own test for an
+;; immediate count; the shift width is replicated locally (integer byte-size *
+;; 8) because regalloc must not depend on the backend (cf.
+;; compiler-abi-gp-arg-register). The two predicates must agree: a
+;; misclassified count that actually uses %cl would clobber a live value homed
+;; in %rcx.
 (define (compiler-reg-clobber-shift-width [ty : ir.CompilerIrType]) : i64
   (if (ir.ir-type-integer? ty)
     (ir.ir-type-int-width ty)
@@ -11807,9 +11673,9 @@
 
 ;; True when rhs is a constant shift count the backend emits as an immediate
 ;; `$imm` (no %rcx use). Mirrors compiler-backend-immediate-operand restricted to
-;; an integer constant + compiler-backend-shift-count-valid? (0 <= count <
-;; width). Any other rhs (a variable, or an out-of-range constant) is left to the
-;; %cl register path, so it stays a clobber point (conservative).
+;; an integer constant with 0 <= count < width. Any other rhs (a variable, or
+;; an out-of-range constant) is left to the %cl register path, so it stays a
+;; clobber point (conservative).
 (define (compiler-reg-shift-const-in-range?
   [rhs : (& ir.CompilerIrValue)]
   [count-ty : (& ast.AstType)]
@@ -11867,16 +11733,16 @@
         ;; instruction preserves. After a tail call there is no survival to
         ;; model: control never returns to this function -- the callee returns
         ;; directly to OUR caller (the backend emits restore-CSRs + `leave` +
-        ;; `jmp`, compiler-backend-tail-jump-tail), and the instruction is a
-        ;; block terminator with no successor block, so NOTHING is live-out of
-        ;; it. The values live INTO a tail call are exactly its arguments, and
-        ;; they die AT it: the parallel-move marshalling into the argument
-        ;; registers runs BEFORE the jmp and reads every source before writing
-        ;; any destination (compiler-backend-emit-arg-move-list, which breaks
-        ;; true cycles with a scavenged temp), so it needs no callee-saved home
-        ;; either. This mirrors the BoundsCheck/Pack split above and the
-        ;; abort-interlock precedent: the clobber is real but unobservable,
-        ;; because no reachable instruction reads the clobbered register.
+        ;; `jmp`), and the instruction is a block terminator with no successor
+        ;; block, so NOTHING is live-out of it. The values live INTO a tail
+        ;; call are exactly its arguments, and they die AT it: the
+        ;; parallel-move marshalling into the argument registers runs BEFORE
+        ;; the jmp and reads every source before writing any destination
+        ;; (compiler-backend-emit-arg-move-list, which breaks true cycles with
+        ;; a scavenged temp), so it needs no callee-saved home either. This
+        ;; mirrors the BoundsCheck/Pack split above and the abort-interlock
+        ;; precedent: the clobber is real but unobservable, because no
+        ;; reachable instruction reads the clobbered register.
         ;;
         ;; Kind 0's coarse hull test (compiler-reg-greedy-var-spans-clobber? /
         ;; compiler-reg-param-pin-spans-clobber?) is what makes this matter. In
@@ -12034,14 +11900,14 @@
 ;; point between two of its segments, dataflow liveness would have marked it live
 ;; there and the segment builder would have covered the point: the builder notes
 ;; every def, every use, and every live-AFTER bit of every instruction
-;; (compiler-reg-extend-segment-touch! / the live-after bridge). So a point
-;; outside all of a value's segments is a point on no path that carries the value
-;; forward -- reaching it means the value is dead, and a clobber there destroys
-;; nothing. This is the same LLVM LiveInterval property the allocator ALREADY
-;; trusts for interference: compiler-reg-active-register-conflicts? lets two
-;; values share one physical register exactly when their segments do not overlap,
-;; on the merged-root index where "every segment hole is genuine deadness". If
-;; holes were unsound here they would already be unsound there.
+;; (including the live-after bridge). So a point outside all of a value's
+;; segments is a point on no path that carries the value forward -- reaching it
+;; means the value is dead, and a clobber there destroys nothing. This is the
+;; same LLVM LiveInterval property the allocator ALREADY trusts for
+;; interference: compiler-reg-active-register-conflicts? lets two values share
+;; one physical register exactly when their segments do not overlap, on the
+;; merged-root index where "every segment hole is genuine deadness". If holes
+;; were unsound here they would already be unsound there.
 ;;
 ;; Boundary conventions, per segment [s, e]:
 ;;   * `e` is exclusive, exactly as in the hull test. A segment ends at the
@@ -12659,36 +12525,6 @@
             (set! found source)
             (set! found (- 0 2))))))
     found))
-
-;; The LAYOUT SPAN of the set just stamped: the lowest and the highest block
-;; index any of its members occupies. A consumer that still has to speak in
-;; indices -- an emission hull, a range to scan -- asks for the span here
-;; rather than assume the members are laid out contiguously.
-(define (compiler-reg-loop-nest-member-lo
-  [nest : (& nest CompilerRegLoopNest)]
-  [header : i64]
-  [total : i64]) : i64
-  (let
-    [members : (__tl_dyn-array i64) nest.members]
-    [lo : i64 header]
-    (for [index (iterator.range 0 total)]
-      (if (< (array-ref members index) lo)
-        (set! lo (array-ref members index))
-        unit))
-    lo))
-
-(define (compiler-reg-loop-nest-member-hi
-  [nest : (& nest CompilerRegLoopNest)]
-  [header : i64]
-  [total : i64]) : i64
-  (let
-    [members : (__tl_dyn-array i64) nest.members]
-    [hi : i64 header]
-    (for [index (iterator.range 0 total)]
-      (if (> (array-ref members index) hi)
-        (set! hi (array-ref members index))
-        unit))
-    hi))
 
 ;; The first consumer of the producer above: one level for every loop a block
 ;; is in. The level saturates, so the order the headers arrive in cannot move
@@ -13571,13 +13407,13 @@
 
 ;; W3 step (c). Whether the cell `name`, read at type `ty`, may be read again at every
 ;; later use. The re-read is `movq g(%rip), %r` -- one instruction, the same one the
-;; reload would be, and one a compare can fold outright
-;; (compiler-backend-compare-memory-operand). Word width only: it always materialises
-;; the full 8 bytes, while a narrow var reloads sign/zero-extended from its slot.
-;; Either nothing in the program writes it, or it is the program's own and this function
-;; writes no cell (`cells-clean`). In the second case only a data race can change it
-;; between two reads, and SPEC 6.5 leaves races to unsafe code. A cell another object
-;; can name is read once: its writer is not in this program (#12603).
+;; reload would be, and one a compare can fold outright. Word width only: it
+;; always materialises the full 8 bytes, while a narrow var reloads
+;; sign/zero-extended from its slot. Either nothing in the program writes it,
+;; or it is the program's own and this function writes no cell (`cells-clean`).
+;; In the second case only a data race can change it between two reads, and
+;; SPEC 6.5 leaves races to unsafe code. A cell another object can name is read
+;; once: its writer is not in this program (#12603).
 (define (compiler-reg-remat-cell?
   [name : i64]
   [ty : (& ast.AstType)]
@@ -14946,13 +14782,12 @@
 
 ;; The one use position whose spilled operand the backend folds
 ;; UNCONDITIONALLY, on every arm, at every width: a bounds check's LENGTH.
-;; compiler-backend-emit-bounds-check reads it through
-;; compiler-backend-bounds-length-operand, which spells a spilled length as its
-;; own stack slot -- `cmpq LEN(%rsp), %idx` on the register-index arm and
-;; `cmpq $K, LEN(%rsp)` on the constant-index arm (GAP6d) -- and the abort tail
-;; pushes that same operand. No home-dependent veto sits between: the index is
-;; a register or an imm32 on both arms, so the compare's other side is never
-;; memory and the single-memory-operand rule is never in play.
+;; It spells a spilled length as its own stack slot -- `cmpq LEN(%rsp), %idx`
+;; on the register-index arm and `cmpq $K, LEN(%rsp)` on the constant-index arm
+;; (GAP6d) -- and the abort tail pushes that same operand. No home-dependent
+;; veto sits between: the index is a register or an imm32 on both arms, so the
+;; compare's other side is never memory and the single-memory-operand rule is
+;; never in play.
 ;;
 ;; The INDEX is deliberately NOT rebated. Both arms load a non-constant index
 ;; into a register (a constant index folds as an immediate, which the ladder
@@ -15092,85 +14927,6 @@
       (< var (array-length segments))
       (not (compiler-reg-interval-seq-empty? (array-ref segments var))))))
 
-(define (compiler-reg-loop-split-region-interval
-  [region-var : i64]
-  [start : i64]
-  [end : i64]) : CompilerRegIntervalSeq
-  (compiler-reg-interval-seq-prepend
-    (CompilerRegInterval region-var start end)
-    (& (compiler-reg-interval-seq-empty))))
-
-(define (compiler-reg-loop-split-var-overlaps-region?
-  [intervals : (& intervals CompilerRegIntervalIndex)]
-  [var : i64]
-  [region-intervals : (& region-intervals CompilerRegIntervalSeq)]) : bool
-  (let
-    [segments : (__tl_dyn-array CompilerRegIntervalSeq) intervals.segments]
-    [var-segments : CompilerRegIntervalSeq
-      (if (or (< var 0) (>= var (array-length segments)))
-        (compiler-reg-interval-seq-empty)
-        (owned_view.compiler-owned-element-view segments var))]
-    (if (not (compiler-reg-interval-seq-empty? var-segments))
-      (compiler-reg-interval-seq-overlaps? var-segments region-intervals)
-      (match (compiler-reg-interval-index-lookup intervals var)
-        [(Some interval)
-          (compiler-reg-interval-seq-overlaps-one? region-intervals interval)]
-        [(No) true]))))
-
-(define (compiler-reg-loop-split-location-conflicts-region?
-  [assignments : CompilerRegAssignmentTable]
-  [intervals : (& intervals CompilerRegIntervalIndex)]
-  [region-intervals : (& region-intervals CompilerRegIntervalSeq)]
-  [ignore-var : i64]
-  [location : (& CompilerRegLocation)]) : bool
-  (let
-    [present : (__tl_dyn-array bool)
-      (compiler-reg-assignment-table-present assignments)]
-    [items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-assignment-table-items assignments)]
-    [assigned-var : i64 0]
-    [conflict : bool false]
-    (while (and (< assigned-var (array-length present)) (not conflict))
-      (if (and
-        (array-ref present assigned-var)
-        (not (= assigned-var ignore-var))
-        (compiler-reg-location-overlaps?
-          (& (array-ref items assigned-var))
-          location)
-        (compiler-reg-loop-split-var-overlaps-region?
-          intervals
-          assigned-var
-          region-intervals))
-        (set! conflict true)
-        unit)
-      (+= assigned-var 1))
-    conflict))
-
-(define (compiler-reg-loop-split-first-register
-  [regs : CompilerRegIdSeq]
-  [assignments : CompilerRegAssignmentTable]
-  [intervals : (& intervals CompilerRegIntervalIndex)]
-  [region-intervals : (& region-intervals CompilerRegIntervalSeq)]
-  [ignore-var : i64]) : CompilerRegMaybeId
-  (let
-    [index : i64 0]
-    [result : CompilerRegMaybeId No]
-    [done : bool false]
-    (while (and (< index (compiler-reg-id-seq-count regs)) (not done))
-      (let
-        [reg : i64 (compiler-reg-id-seq-ref regs index)]
-        (if (compiler-reg-loop-split-location-conflicts-region?
-          assignments
-          intervals
-          region-intervals
-          ignore-var
-          (& (Register reg)))
-          (+= index 1)
-          (begin
-            (set! result (Some reg))
-            (set! done true)))))
-    result))
-
 (define (compiler-reg-loop-split-type-ok?
   [type-info : CompilerRegVarTypes]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
@@ -15205,34 +14961,6 @@
       (set! found (compiler-reg-call-instr? (& (array-ref slots index))))
       (+= index 1))
     found))
-
-;; ===========================================================================
-;; Loop-region helpers for the loop-scoped call-region rows (P11b below).
-;;
-;; ADMITTED SHAPE: a natural loop occupying the span [S..E] (the lowest and
-;; highest block its members reach, spans[2H]/spans[2H+1]) whose blocks OTHER
-;; than the header H are each entered only from inside the region, so the
-;; region's ONLY entry is H. H is the span's first block unless the loop was
-;; rotated, in which case control enters the span in the middle -- the witness
-;; is about the single entry, not about where in the layout it sits.
-;; ===========================================================================
-;; Start point (doubled instruction index, the interval point space) of each block;
-;; length n+1 so points[n] is the end point of the last block.
-(define (compiler-reg-loop-phi-mb-block-points
-  [block-array : (& block-array (__tl_dyn-array ir.CompilerIrBlock))]) : (__tl_dyn-array
-    i64)
-  (let
-    [n : i64 (array-length block-array)]
-    [points : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
-    [acc : i64 0]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref points i) acc)
-      (+=
-        acc
-        (match (owned_view.compiler-owned-element-view block-array i)
-          [(Block _ instrs) (* 2 (ir.compiler-ir-instr-seq-count instrs))])))
-    (set! (array-ref points n) acc)
-    points))
 
 ;; ---------------------------------------------------------------------------
 ;; M-G2b -- per-call-region split via the WIDENED caller-saved rescue.
@@ -15740,15 +15468,6 @@
 (defenum CompilerRegCallHoleSplit
   ;; optional rewritten blocks, var watermark, plan, var types, forced-spill threshold.
   (Split CompilerRegCallHoleBlocks i64 CompilerRegPlan CompilerRegVarTypes i64))
-
-(define (compiler-reg-call-hole-split-blocks
-  [split : (& r CompilerRegCallHoleSplit)]
-  [fallback : (& r ir.CompilerIrBlockList)]) : (& r ir.CompilerIrBlockList)
-  (match split
-    [(Split blocks _ _ _ _)
-      (match blocks
-        [(Unchanged) fallback]
-        [(Rewritten out) out])]))
 
 (define (compiler-reg-call-hole-split-vars
   [split : (& CompilerRegCallHoleSplit)]) : i64
@@ -16612,13 +16331,6 @@
       (&mut ps)
       (__tl_make-array i64 n))
     (CompilerRegCallHoleFlowCfg cfg po ps)))
-
-(define (compiler-reg-call-hole-flow-cfg-build
-  [seq : (& seq ir.CompilerIrBlockSeq)]) : CompilerRegCallHoleFlowCfg
-  (let
-    [ids : live.CompilerLiveLabelMap
-      (live.compiler-live-label-map-build-seq seq)]
-    (compiler-reg-call-hole-flow-cfg-build-with-ids seq (& ids))))
 
 (define (reg-ch-v2b [sel : (& (__tl_dyn-array i64))] [sc : i64]) : (__tl_dyn-array
     i64)
@@ -19213,11 +18925,11 @@
 ;; sits one level outside L, so that is 1/8 of ONE reference by an L-resident"
 ;; IS that ratio. Once both sides of it land on the clamp the ratio becomes 1,
 ;; the boundary costs at least twice what a single resident reference is worth,
-;; and `compiler-reg-loop-park-pair!` can never accept -- no matter how hot the
-;; loop actually is. A merged kernel is the shape: an inlined byte compare loop
-;; at depth 5 with its preheader and both exits at depth 4 would be declined,
-;; while the SAME loop written as a separate function (depth 1, boundary at
-;; depth 0) parks and wins.
+;; and a park round can never accept -- no matter how hot the loop actually is.
+;; A merged kernel is the shape: an inlined byte compare loop at depth 5 with
+;; its preheader and both exits at depth 4 would be declined, while the SAME
+;; loop written as a separate function (depth 1, boundary at depth 0) parks and
+;; wins.
 ;;
 ;; P3 and P7 keep their own ladder; the two agree exactly on depths 0..4.
 ;; Block depths are themselves capped at `compiler-reg-loop-depth-max` = 8, so
@@ -24783,20 +24495,10 @@
       next
       (compiler-reg-group-vars-fixpoint (& next) blocks))))
 
-;; The backend seeds these program call facts before planning. Bit 0 requires
-;; memory transport; bit 1 selects the platform convention. A private by-value
-;; TypeLisp parameter may need the former without the latter.
-(define compiler-reg-c-memory-call-names : reg_i64_i64_map.Map
+;; The callees with the platform's convention, seeded by the backend before
+;; planning.
+(define compiler-reg-platform-call-names : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
-
-;; The C-call-name map remains an image-scoped compatibility fact. Nominal
-;; representation facts no longer use this suppression window: every var-type
-;; view carries the immutable job-owned IR representation index explicitly.
-(define compiler-reg-program-maps-suppressed? : bool
-  false)
-
-(define (compiler-reg-suppress-program-maps! [on : bool]) : unit
-  (set! compiler-reg-program-maps-suppressed? on))
 
 ;; Raw handle of the arena that owns the current program's call facts, or 0
 ;; before the first program. A long-lived compiler retains one program's facts.
@@ -24808,8 +24510,8 @@
 ;; of `compiler-reg-nocapture-masks[fn]` is set iff parameter `k` is proved
 ;; non-capturing (never returned, never stored as a value, never passed to an
 ;; indirect/extern/unknown/capturing call). Fail-closed: unknown functions,
-;; externs, params >= 62, arg-count mismatches, and suppressed/unbuilt state
-;; return mask 0.
+;; externs, params >= 62, arg-count mismatches, and unbuilt state return mask
+;; 0.
 (define compiler-reg-nocapture-masks : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nocapture-param-counts : reg_i64_i64_map.Map
@@ -24817,7 +24519,7 @@
 (define compiler-reg-nocapture-known? : bool
   false)
 
-(define (compiler-reg-clear-c-memory-call-names!) : unit
+(define (compiler-reg-clear-call-facts!) : unit
   (let
     [retired : i64 compiler-reg-call-facts-arena]
     [owner : arena.Arena
@@ -24825,7 +24527,7 @@
         (arena.from-raw-handle (arena.tl_arena_make_small)))]
     (set! compiler-reg-nocapture-known? false)
     (set!
-      compiler-reg-c-memory-call-names
+      compiler-reg-platform-call-names
       (in-arena owner (reg_i64_i64_map.with-capacity 8)))
     (set!
       compiler-reg-nocapture-masks
@@ -24842,9 +24544,7 @@
         (arena.tl_arena_destroy retired)))))
 
 (define (compiler-reg-nocapture-clear!) : unit
-  (when
-    (= compiler-reg-call-facts-arena 0)
-    (compiler-reg-clear-c-memory-call-names!))
+  (when (= compiler-reg-call-facts-arena 0) (compiler-reg-clear-call-facts!))
   (set! compiler-reg-nocapture-known? false)
   (in-arena
     (unsafe
@@ -24866,9 +24566,7 @@
       param-count)))
 
 (define (compiler-reg-nocapture-mask-for-call [name : i64] [arg-count : i64]) : i64
-  (if (or
-    (not compiler-reg-nocapture-known?)
-    compiler-reg-program-maps-suppressed?)
+  (if (not compiler-reg-nocapture-known?)
     0
     (let
       [expected : i64
@@ -25503,11 +25201,11 @@
 ;; needs `GlobalOpt` + `IPSCCP` to prove it.
 ;;
 ;; The set is seeded once per program from the backend's whole-program value
-;; walk (compiler-backend-collect-program-collections-with-iag, a TOTAL match
-;; over the IR that already visits every operand of every instruction of every
-;; function AND every global initializer, so a new IR shape cannot silently
-;; escape it), and the own cells are published only after that walk: any path
-;; that reaches the allocator without it finds no own cell, so none is frozen.
+;; walk (compiler-backend-preemit-scan-functions!, a TOTAL match over the IR
+;; that already visits every operand of every instruction of every function AND
+;; every global initializer, so a new IR shape cannot silently escape it), and
+;; the own cells are published only after that walk: any path that reaches the
+;; allocator without it finds no own cell, so none is frozen.
 ;;
 ;; That argument needs every writer to be in this program, so only a cell that no
 ;; other object can name qualifies: a package can change its own global in any
@@ -25551,9 +25249,7 @@
 
 ;; Whether `name` is a word cell that no other object can write.
 (define (compiler-reg-global-own? [name : i64]) : bool
-  (and
-    (not compiler-reg-program-maps-suppressed?)
-    (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)))
+  (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name))
 
 ;; Whether an initializer that runs at startup fills the program's own cell `name`.
 (define (compiler-reg-global-filled-at-startup? [name : i64]) : bool
@@ -25565,41 +25261,19 @@
     (compiler-reg-global-own? name)
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
 
-(define (compiler-reg-add-c-memory-call-name! [name : i64]) : unit
-  (compiler-reg-add-call-fact! name 1))
-
-(define (compiler-reg-add-platform-call-name! [name : i64]) : unit
-  (compiler-reg-add-call-fact! name 2))
-
 ;; The map grows in the facts arena, whatever arena the caller has current.
-(define (compiler-reg-add-call-fact! [name : i64] [flag : i64]) : unit
-  (when
-    (= compiler-reg-call-facts-arena 0)
-    (compiler-reg-clear-c-memory-call-names!))
-  (let
-    [prior : i64
-      (reg_i64_i64_map.get-value-or (& compiler-reg-c-memory-call-names) name 0)]
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle compiler-reg-call-facts-arena))
-      (reg_i64_i64_map.insert-ref!
-        (&mut compiler-reg-c-memory-call-names)
-        name
-        (bit-or prior flag)))))
-
-(define (compiler-reg-call-facts [name : i64]) : i64
-  (if compiler-reg-program-maps-suppressed?
-    0
-    (reg_i64_i64_map.get-value-or (& compiler-reg-c-memory-call-names) name 0)))
-
-(define (compiler-reg-c-memory-call-name? [name : i64]) : bool
-  (!= (bit-and (compiler-reg-call-facts name) 1) 0))
+(define (compiler-reg-add-platform-call-name! [name : i64]) : unit
+  (when (= compiler-reg-call-facts-arena 0) (compiler-reg-clear-call-facts!))
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle compiler-reg-call-facts-arena))
+    (reg_i64_i64_map.insert-ref! (&mut compiler-reg-platform-call-names) name 1)))
 
 ;; Program indexing records a platform fact for every C extern alias and every
 ;; runtime helper the backend emits for the platform contract. Any other valid
 ;; direct call names TypeLisp code.
 (define (compiler-reg-direct-call-convention [name : i64]) : cabi.CompilerCallConvention
-  (if (!= (bit-and (compiler-reg-call-facts name) 2) 0)
+  (if (reg_i64_i64_map.contains? (& compiler-reg-platform-call-names) name)
     (Platform)
     (Internal)))
 
@@ -25637,7 +25311,7 @@
   (set! compiler-reg-ipra-summaries (reg_i64_i64_map.with-capacity 0)))
 
 (define (compiler-reg-ipra-active-now?) : bool
-  (and compiler-reg-ipra-active? (not compiler-reg-program-maps-suppressed?)))
+  compiler-reg-ipra-active?)
 
 (define (compiler-reg-ipra-pack-summary
   [gp : i64]
@@ -27131,9 +26805,8 @@
 
 ;; {rax,rdx}: the registers an idiv hard-clobbers (rax:rdx outputs). The INT_MIN/-1
 ;; overflow guard temps are not fixed registers -- the guard scavenges free
-;; registers (compiler-backend-div-overflow-guard-asm), avoiding any
-;; div-spanning value via the live query, so a div-spanning var may use
-;; %r10/%r11. rax stays reserved.
+;; registers, avoiding any div-spanning value via the live query, so a
+;; div-spanning var may use %r10/%r11. rax stays reserved.
 (define (compiler-reg-greedy-div-clobber-registers) : CompilerRegIdSeq
   (let
     [slots : (__tl_dyn-array i64) (__tl_make-array i64 2)]
@@ -28245,11 +27918,10 @@
         (set! (array-ref out v) (+ (* d tie-span) tie))))
     out))
 
-;; Binary max-heap over (spill weight desc, var-id asc) -- the exact
-;; compiler-reg-greedy-weight-before? total order, so a pop selects what an
-;; O(n) pending-array scan would, at O(log n). The pending array
-;; stays authoritative for membership: entries it no longer marks are lazily
-;; discarded on pop, so evict-requeue never needs a decrease-key.
+;; Binary max-heap over (spill weight desc, var-id asc), a total order, so a
+;; pop selects what an O(n) pending-array scan would, at O(log n). The pending
+;; array stays authoritative for membership: entries it no longer marks are
+;; lazily discarded on pop, so evict-requeue never needs a decrease-key.
 (defstruct CompilerRegGreedyHeap
   (arr (__tl_dyn-array i64))
   (len i64))
@@ -29174,23 +28846,23 @@
     [_ unit]))
 
 ;; M-C (part 2): call-result %rax preference. The backend stores a scalar call
-;; result from %rax into the dst var's home (`movq %rax, <home>` via
-;; emit-call-result-store), so homing the dst IN %rax turns that store into an
-;; elided self-move. Record a free-only bias toward the pool index of %rax for
-;; every var defined by a call-like instruction with a GP-scalar result. Same
-;; substrate and consumption as the outgoing-arg preference: first-wins per
-;; coalesce root, tried free-only in alloc-one! (never evicts), declined for
-;; csr-only roots (%rax is illegal across a kind-0 clobber anyway), and filtered
-;; against the per-root forbidden set (a div-spanning root already excludes
-;; %rax). Under R3S-1 csr-only is exactly the clobber-span rule, so a PARAM
-;; class may reach this bias -- it is still free-only, and the param's
-;; entry-copy schedule set is part of the same per-root forbidden sequence.
-;; Float results return in %xmm0 -- skipped. Group results use the return
-;; register PAIR -- their dst is a group var alloc-one! skips before reading
-;; prefs, so a stray pref would be inert; the C-ABI StoreResult forms write
-;; memory slots and are omitted entirely.
-;; Registered AFTER the arg walk so an existing arg-register preference keeps
-;; priority (either bias elides exactly one mov for arg-and-result vars).
+;; result from %rax into the dst var's home (`movq %rax, <home>`), so homing
+;; the dst IN %rax turns that store into an elided self-move. Record a
+;; free-only bias toward the pool index of %rax for every var defined by a
+;; call-like instruction with a GP-scalar result. Same substrate and
+;; consumption as the outgoing-arg preference: first-wins per coalesce root,
+;; tried free-only in alloc-one! (never evicts), declined for csr-only roots
+;; (%rax is illegal across a kind-0 clobber anyway), and filtered against the
+;; per-root forbidden set (a div-spanning root already excludes %rax). Under
+;; R3S-1 csr-only is exactly the clobber-span rule, so a PARAM class may reach
+;; this bias -- it is still free-only, and the param's entry-copy schedule set
+;; is part of the same per-root forbidden sequence. Float results return in
+;; %xmm0 -- skipped. Group results use the return register PAIR -- their dst is
+;; a group var alloc-one! skips before reading prefs, so a stray pref would be
+;; inert; the C-ABI StoreResult forms write memory slots and are omitted
+;; entirely. Registered AFTER the arg walk so an existing arg-register
+;; preference keeps priority (either bias elides exactly one mov for
+;; arg-and-result vars).
 (define (compiler-reg-result-pref-var!
   [dst : i64]
   [rax-idx : i64]
@@ -30091,9 +29763,9 @@
 ;; GAP2b: register-PAIR homing for 16-byte group values. The greedy
 ;; structurally excludes group vars (2-word aggregates) from scalar candidates,
 ;; so CompilerRegLocation.RegisterPair -- a fully-plumbed location the backend
-;; supports (emit-pack / group-word-operand / scavenge occupancy masks / CSR
-;; save detection / storage-coloring rebuild) -- is assigned here, after the
-;; scalar homes are final.
+;; supports (group-word-operand / scavenge occupancy masks / CSR save detection
+;; / storage-coloring rebuild) -- is assigned here, after the scalar homes are
+;; final.
 ;;
 ;; Candidate soundness gates:
 ;;  * A clobber-free component first tries the stable caller-saved pair
@@ -30936,7 +30608,7 @@
 ;; correct even when the hulls OVERLAP (copy-prop routinely keeps the call
 ;; result live past the Mov, so the M-B slot-alias adjacency proof is too
 ;; brittle here). If that proof fails but BOTH endpoints are group values, they
-;; stay independently eligible: emit-mov stages both source words before either
+;; stay independently eligible: a group Mov stages both source words before either
 ;; destination write, and phi edges use the pair-aware parallel-move solver.
 ;; This can retain a necessary group copy, but it is safe and lets phi-carried
 ;; groups receive pairs. A one-sided group mismatch remains poisoned because it
@@ -34283,8 +33955,7 @@
 ;; remat tables, and static group-pair facts are remapped directly via a dense
 ;; point map `pt-map[0..orig-points]`, while the <= 62 touched variables get
 ;; exact 1-word (64-bit) liveness and segment selection. Any rare edge case
-;; fails closed to the full `compiler-reg-plan-function-scalar-forced-spill-*`
-;; entry point.
+;; fails closed to the full plan.
 ;; ---------------------------------------------------------------------------
 (defstruct CompilerRegScalarBase
   (valid? bool)
@@ -34540,8 +34211,7 @@
 ;; `CompilerRegGreedyOccupancy`), occupancy-direct P3/P7 call-hole splitting,
 ;; occupancy-direct Unified Loop-Region Pass (free reg + through-park + S3
 ;; split), M-G2b single-block rescue, and group-pairs — all with ZERO IR
-;; rewrites and ZERO replans. Always returns valid initial EP liveness; the
-;; backend guards reuse with `compiler-reg-plan-caller-save-empty?`.
+;; rewrites and ZERO replans. Always returns valid initial EP liveness.
 (define (compiler-reg-plan-and-split-scalar-with-ep-live
   [tsb : i64]
   [abi : cabi.CompilerRegTargetAbi]
@@ -35175,9 +34845,8 @@
 ;; SAME-TYPE only: sharing a slot MERGES the two variables' ids in the emitted
 ;; IR, and the rebuilt per-id type table keeps ONE type. The backend recovers
 ;; operand width/signedness/float-ness from that table (e.g.
-;; compiler-backend-binop-operand-ty for bit ops), so merging an i64 with a
-;; bool would emit `andb` for a 64-bit bit-and -- a miscompile. Only
-;; type-identical variables may merge.
+;; for bit ops), so merging an i64 with a bool would emit `andb` for a 64-bit
+;; bit-and -- a miscompile. Only type-identical variables may merge.
 (define (compiler-reg-color-phi-block-merge [cur : i64] [other : i64]) : i64
   (cond
     [(= cur (- 0 1)) other]
@@ -37034,9 +36703,8 @@
 ;; instructions once the backend has to scavenge a scratch register through
 ;; push/pop). When the members never hold a live value at the same time ONE slot
 ;; serves the whole web and every one of those copies disappears: the coloring
-;; remap merges their ids, so `compiler-backend-vars-same-home?` (same var id =>
-;; same home) makes the backend's leading-phi-copy builder drop the copy before
-;; emission, and a Mov between merged ids is a same-home no-op.
+;; remap merges their ids, the same var id has one home, so the backend drops
+;; the copy before emission, and a Mov between merged ids is a same-home no-op.
 ;;
 ;; INTERFERENCE MODEL. The plan's intervals are not fully conservative hulls,
 ;; and the difference is worth stating because the rule reads them. Scalar-opt2
@@ -38182,10 +37850,9 @@
 ;; destination home written before a source home is read, which is what a parallel
 ;; copy at a block edge can do. A BinOp is not a parallel copy: the emitter stages
 ;; the LHS into a register, applies the operator against the RHS operand, and only
-;; then writes the destination home (`compiler-backend-binop-asm` builds
-;; exactly that sequence), so BOTH operands are consumed before the destination is
-;; written. That is what makes either operand a legal witness, whatever the other
-;; one is.
+;; then writes the destination home, so BOTH operands are consumed before the
+;; destination is written. That is what makes either operand a legal witness,
+;; whatever the other one is.
 ;;
 ;; The admitted operator set is the plain two-operand ALU family, whose lowering
 ;; is that staged sequence and nothing else. Everything with its own register
@@ -40170,9 +39837,6 @@
   (lo i64)
   (hi i64)
   (var i64))
-
-(define (compiler-reg-scratch-compare-op? [op : (& ir.CompilerIrBinOp)]) : bool
-  (ir.compiler-ir-binop-compare? op))
 
 (define (compiler-reg-copy-i64-array!
   [dst : (&mut dst (__tl_dyn-array i64))]

@@ -140,15 +140,6 @@
     (Err message)
     (Ok reg)))
 
-(defenum CompilerBackendVectorMemFold
-  (No)
-  (Some compiler_ir_types.CompilerIrValue))
-
-(defenum CompilerBackendVectorLoadBinopFold
-  (No)
-  (LoadRhs compiler_ir_types.CompilerIrValue)
-  (LoadLhs compiler_ir_types.CompilerIrValue))
-
 (defenum CompilerBackendMaybeImmediate
   (No)
   (Some String))
@@ -190,14 +181,6 @@
   (:must-use)
   (Ok String)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
-
-(define (clone-result-compiler-backend
-  [value : (& value ResultCompilerBackend)]) : ResultCompilerBackend
-  (match value
-    [(Ok text) (Ok (string.copy text))]
-    [(Err diag)
-      (Err
-        (box (compiler_diagnostic.clone-compiler-diagnostic (& (deref diag)))))]))
 
 ;; Append-only function-body assembly text buffer.
 ;;
@@ -630,8 +613,8 @@
   (opt1 bool)
   (scalar-registers-enabled bool)
   (tail-merging-enabled bool)
-  ;; Hot-loop and function-entry alignment (`compiler-backend-loop-align-text`,
-  ;; `runtime_prune.function-entry-align`): set with the high-quality path and
+  ;; Hot-loop and function-entry alignment
+  ;; (`runtime_prune.function-entry-align`): set with the high-quality path and
   ;; read together with `optimize-for-size`.
   (loop-align-enabled bool)
   (optimize-for-size bool)
@@ -647,7 +630,7 @@
   (abort-site-counter i64)
   ;; Lazily allocated on the first emitted function.  Keep only the opaque
   ;; address here so the job owner stays independent of the function-state
-  ;; types declared beside CompilerBackendEmissionContext below.
+  ;; types declared below.
   (function-state-address i64)
   ;; Lazily allocated stream owner.  The backing cell contains every mutable
   ;; assembly/peephole/sweep field and is never selected through global state.
@@ -700,12 +683,11 @@
   ;; The same immutable symbol index ordinary loads use, installed for this
   ;; emission. Operand folds and rematerialization must name the same cell.
   (emission-symbols CompilerBackendEmissionSymbols)
-  ;; Copy thunks (see compiler-backend-copy-thunk-applies?): one table per
-  ;; emission. `copy-thunks` maps a chunk-run key to its thunk index, so a
-  ;; second site of the same shape emits a call instead of another inline
-  ;; sequence; `copy-thunk-bodies` holds that index's emitted instruction
-  ;; text, allocated on the first registration, and `copy-thunk-count` is the
-  ;; number of registered thunks and the next index.
+  ;; Copy thunks: one table per emission. `copy-thunks` maps a chunk-run key to
+  ;; its thunk index, so a second site of the same shape emits a call instead
+  ;; of another inline sequence; `copy-thunk-bodies` holds that index's emitted
+  ;; instruction text, allocated on the first registration, and
+  ;; `copy-thunk-count` is the number of registered thunks and the next index.
   (copy-thunks backend_string_i64_map.Map)
   (copy-thunk-bodies (__tl_dyn-array String))
   (copy-thunk-xmm-masks (__tl_dyn-array i64))
@@ -746,7 +728,7 @@
 
 ;; Opaque per-function owner.  Its typed storage is declared beside the compact
 ;; sequence carriers below; the one-word handle is available to the mode/ABI
-;; helpers and CompilerBackendEmissionContext before then.
+;; helpers before then.
 (defstruct CompilerBackendFunctionState
   (address i64))
 
@@ -826,26 +808,6 @@
             : u64)
           : (Ptr (__tl_dyn-array i64)))))))
 
-(defmacro (compiler-backend-function-state-assignment-index [state : Expr]) : Expr
-  `(let
-    [function-state-handle : CompilerBackendFunctionState ,state]
-    [assignment-indexes : (__tl_dyn-array
-      compiler_regalloc.CompilerRegAssignmentTable)
-      (unsafe
-        (ptr-read
-          (int->ptr
-            (cast
-              (+
-                function-state-handle.address
-                (comptime
-                  (offset-of
-                    (type CompilerBackendFunctionStateData)
-                    assignment-indexes)))
-              : u64)
-            : (Ptr
-              (__tl_dyn-array compiler_regalloc.CompilerRegAssignmentTable)))))]
-    (array-ref assignment-indexes 0)))
-
 (defmacro (compiler-backend-function-state-i64-array
   [state : Expr]
   [index : Expr]) : Expr
@@ -896,9 +858,6 @@
   `(set!
     (array-ref (compiler-backend-function-scratch-i64s ,state) ,index)
     ,value))
-
-(define (compiler-backend-state-size) : i64
-  (comptime (size-of (type CompilerBackendState))))
 
 (define (compiler-backend-state-new-with-metrics
   [intern-state : ci.InternCompatState]
@@ -1170,21 +1129,6 @@
     (set!
       (deref (compiler-backend-state-ptr state)).shared-object-code-model
       shared-object)))
-
-;; Install representations without a type-storage identity: emission may read
-;; them, but return-storage authorization never reuses them.
-(define (compiler-backend-state-set-representations!
-  [state : CompilerBackendState]
-  [representations : compiler_ir_types.CompilerIrRepresentationIndex]) : unit
-  (let
-    [data : (MutPtr CompilerBackendStateData)
-      (compiler-backend-state-ptr state)]
-    (unsafe
-      (set! (deref data).representations representations)
-      (set! (deref data).has-representations true)
-      (set!
-        (deref data).representation-type-stamp
-        (compiler_ast_types.AstMaybeTypePoolStamp.No)))))
 
 ;; Install representations built from `pools`, recording that type storage.
 (define (compiler-backend-state-set-representations-for-pools!
@@ -1688,49 +1632,6 @@
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).optimize-for-size enabled)))
 
-;; Public observations for the retained operand-render storage.  The backing
-;; StateData remains opaque; capacities are reported from the actual arrays so
-;; a fresh state (and a state that was only reset) is observably allocation-free.
-(define (compiler-backend-state-lazy-table-arena [state : CompilerBackendState]) : i64
-  (unsafe
-    (deref (compiler-backend-state-view state)).lazy-table-arena))
-
-(define (compiler-backend-state-slot-cache-capacity
-  [state : CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (compiler-backend-state-view state)).slot-cache-values)))
-
-(define (compiler-backend-state-frame-offset-cache-capacity
-  [state : CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (compiler-backend-state-view state)).frame-offset-cache-values)))
-
-(define (compiler-backend-state-immediate-cache-capacity
-  [state : CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (compiler-backend-state-view state)).immediate-cache-values)))
-
-(define (compiler-backend-state-rsp-offset-cache-capacity
-  [state : CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (compiler-backend-state-view state)).rsp-offset-cache-values)))
-
-(define (compiler-backend-state-operand-cache-retained-bytes
-  [state : CompilerBackendState]) : i64
-  ;; Each fixed-cache entry retains one eight-byte String handle and one i64
-  ;; epoch lane: 16 bytes per slot, frame-offset, immediate, or rsp-offset entry.
-  (*
-    (+
-      (compiler-backend-state-slot-cache-capacity state)
-      (compiler-backend-state-frame-offset-cache-capacity state)
-      (compiler-backend-state-immediate-cache-capacity state)
-      (compiler-backend-state-rsp-offset-cache-capacity state))
-    16))
-
 ;; Borrow the job's intern state in place; a by-value read would copy the
 ;; whole capability for a single lane lookup.
 (define (compiler-backend-state-intern-ref
@@ -1753,23 +1654,6 @@
 (define (compiler-backend-state-intern-table-id [state : CompilerBackendState]) : i64
   (ci.intern-compat-state-table-id
     (compiler-backend-state-intern-ref (& state))))
-
-(define (compiler-backend-state-user-symbol-cache-count
-  [state : CompilerBackendState]) : i64
-  (unsafe
-    (deref (compiler-backend-state-view state)).user-symbol-cache-count))
-
-(define (compiler-backend-state-user-symbol-cache-capacity
-  [state : CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (compiler-backend-state-view state)).user-symbol-cache-keys)))
-
-(define (compiler-backend-state-user-symbol-cache-retained-bytes
-  [state : CompilerBackendState]) : i64
-  ;; Three i64 lanes plus one String handle per slot.  This observation is
-  ;; intentionally explicit rather than exposing the backing arrays.
-  (* (compiler-backend-state-user-symbol-cache-capacity state) 32))
 
 (define (compiler-backend-state-absolute-switch-ok?
   [state : CompilerBackendState]) : bool
@@ -2367,18 +2251,16 @@
   3)
 
 ;; R4-B: is the instruction currently being emitted one whose spilled def may
-;; stage through a register found free only over the NARROW window? See
-;; compiler-backend-instr-staging-narrow-ok?.
+;; stage through a register found free only over the NARROW window?
 (define compiler-backend-scratch-bool-instr-staging-narrow-ok : i64
   4)
 
 ;; R4-C: set while one of the load-fusion families that emits SIBLING loads
-;; out of def-point order is running (emit-load-from-gep-pair and friends,
-;; emit-load-load, emit-gep-load-pair-alu). Only there can a register-homed
-;; sibling be written into its home ahead of its interval point, which is the
-;; hazard the 16-point staging window guards against; every other staging
-;; pick may fall back to the [point, point+2] window before the emergency
-;; tier borrows an occupied register (see compiler-backend-scavenge-reg).
+;; out of def-point order is running. Only there can a register-homed sibling
+;; be written into its home ahead of its interval point, which is the hazard
+;; the 16-point staging window guards against; every other staging pick may
+;; fall back to the [point, point+2] window before the emergency tier borrows
+;; an occupied register.
 (define compiler-backend-scratch-bool-pair-emission : i64
   5)
 
@@ -2463,12 +2345,11 @@
 (define compiler-backend-function-i64-current-phi-dst-home-mask : i64
   17)
 
-;; SysV red zone (see compiler-backend-red-zone-decide!): the number of bytes
-;; immediately below the post-prologue %rsp that the body's own tracked stack
-;; motion (abort-site argument pushes, c-ABI dip windows, phi cycle-break
-;; pushes) may occupy. The local slot region is anchored BELOW this guard, so
-;; a transient push can never land on a live red-zone slot. 0 when the body
-;; never moves %rsp.
+;; SysV red zone: the number of bytes immediately below the post-prologue %rsp
+;; that the body's own tracked stack motion (abort-site argument pushes, c-ABI
+;; dip windows, phi cycle-break pushes) may occupy. The local slot region is
+;; anchored BELOW this guard, so a transient push can never land on a live
+;; red-zone slot. 0 when the body never moves %rsp.
 (define compiler-backend-function-i64-red-zone-guard : i64
   19)
 
@@ -2517,12 +2398,12 @@
   11)
 
 ;; A frame reference the FPO push prologue does NOT absorb. The callee-save
-;; slot region is spelled through compiler-backend-callee-save-slot, and in FPO
-;; push mode every line that names it is deleted (the mov save/restore pairs) or
-;; rewritten (the pop-run leaq) by the rsp-rebase pass, so a function whose only
-;; frame references are those slots ends up with no frame reference at all.
-;; This flag is the one the slot region's liveness is decided by; bit 9 stays
-;; the "any frame reference at all" fact its own readers were written for.
+;; slot region has its own spelling, and in FPO push mode every line that names
+;; it is deleted (the mov save/restore pairs) or rewritten (the pop-run leaq)
+;; by the rsp-rebase pass, so a function whose only frame references are those
+;; slots ends up with no frame reference at all. This flag is the one the slot
+;; region's liveness is decided by; bit 9 stays the "any frame reference at
+;; all" fact its own readers were written for.
 (define compiler-backend-function-bool-nonsave-frame-slot-referenced : i64
   14)
 
@@ -2549,20 +2430,20 @@
 
 ;; True when this function's frame lives in the System V red zone: the 128
 ;; bytes below %rsp that the ABI guarantees no signal handler or interrupt
-;; frame may clobber. Set by compiler-backend-red-zone-decide! (Linux FPO
-;; functions with no RETURNING call and frame + guard <= 128); when set the
-;; prologue emits no `subq $N, %rsp`, the epilogue no matching `addq`, and
-;; every local slot is addressed at a NEGATIVE displacement from %rsp.
+;; frame may clobber. Set only for Linux FPO functions with no RETURNING call
+;; and frame + guard <= 128; when set the prologue emits no `subq $N, %rsp`,
+;; the epilogue no matching `addq`, and every local slot is addressed at a
+;; NEGATIVE displacement from %rsp.
 (define compiler-backend-function-bool-red-zone : i64
   16)
 
-;; AVX2 upper-state duty (set before `compiler-backend-emit-blocks` runs). A
-;; function that may write a 256-bit register leaves the upper halves dirty, and
-;; legacy-SSE code run in that state (the scalar float backend, C code) carries
-;; a false dependency on them. Such a function therefore clears them with
-;; `vzeroupper` before each returning call and tail transfer (calls bit), and
-;; before each `ret` unless %ymm0 carries its varying result (ret bit). Every
-;; call boundary is then clean, so no function needs a `vzeroupper` at entry.
+;; AVX2 upper-state duty (set before the blocks are emitted). A function that
+;; may write a 256-bit register leaves the upper halves dirty, and legacy-SSE
+;; code run in that state (the scalar float backend, C code) carries a false
+;; dependency on them. Such a function therefore clears them with `vzeroupper`
+;; before each returning call and tail transfer (calls bit), and before each
+;; `ret` unless %ymm0 carries its varying result (ret bit). Every call boundary
+;; is then clean, so no function needs a `vzeroupper` at entry.
 (define compiler-backend-function-bool-vzeroupper-calls : i64
   18)
 (define compiler-backend-function-bool-direct-rsp-active : i64
@@ -2602,10 +2483,10 @@
 (define compiler-backend-function-i64-array-shift-count-bounds : i64
   7)
 
-;; The per-function edge index over the dense block sequence emit-blocks
-;; walks (compiler-backend-edge-index-ensure!): label -> block index, each
-;; block's scavenge entry point, and the shared-return count from each block to
-;; the end. Cleared at every emit-blocks entry; built on the first edge lookup.
+;; The per-function edge index over the dense block sequence: label -> block
+;; index, each block's scavenge entry point, and the shared-return count from
+;; each block to the end. Cleared for each function; built on the first edge
+;; lookup.
 (define compiler-backend-function-i64-array-edge-index : i64
   8)
 
@@ -2816,36 +2697,6 @@
       state
       compiler-backend-scratch-bool-scavenge-empty-plan
       false)))
-
-(define (compiler-backend-function-scratch-bool-array
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : (__tl_dyn-array bool)
-  (owned_view.compiler-owned-element-view
-    (compiler-backend-function-scratch-bool-arrays state)
-    index))
-
-(define (compiler-backend-function-scratch-set-bool-array!
-  [state : CompilerBackendFunctionState]
-  [index : i64]
-  [value : (__tl_dyn-array bool)]) : unit
-  (set!
-    (array-ref (compiler-backend-function-scratch-bool-arrays state) index)
-    value))
-
-(define (compiler-backend-function-scratch-string-array
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : (__tl_dyn-array String)
-  (owned_view.compiler-owned-element-view
-    (compiler-backend-function-scratch-string-arrays state)
-    index))
-
-(define (compiler-backend-function-scratch-set-string-array!
-  [state : CompilerBackendFunctionState]
-  [index : i64]
-  [value : (__tl_dyn-array String)]) : unit
-  (set!
-    (array-ref (compiler-backend-function-scratch-string-arrays state) index)
-    value))
 
 (define (compiler-backend-function-scratch-assignment-index
   [state : CompilerBackendFunctionState]) : compiler_regalloc.CompilerRegAssignmentTable
@@ -3096,11 +2947,6 @@
   (set!
     (array-ref (compiler-backend-function-state-live-sets state) index)
     value))
-
-(define (compiler-backend-function-state-set-next-instrs!
-  [state : CompilerBackendFunctionState]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : unit
-  (set! (array-ref (compiler-backend-function-state-instr-seqs state) 0) instrs))
 
 (define (compiler-backend-function-state-const-packs-borrow
   [state : (& state CompilerBackendFunctionState)]
@@ -3630,22 +3476,8 @@
   [collections : (&mut collections CompilerBackendProgramCollections)]) : unit
   (set! collections.uses-f32-neg true))
 
-(define (backend-and4 [a : bool] [b : bool] [c : bool] [d : bool]) : bool
-  (and a b c d))
-
 (define (backend-or4 [a : bool] [b : bool] [c : bool] [d : bool]) : bool
   (or a b c d))
-
-(define (backend-and8
-  [a : bool]
-  [b : bool]
-  [c : bool]
-  [d : bool]
-  [e : bool]
-  [f : bool]
-  [g : bool]
-  [h : bool]) : bool
-  (and (backend-and4 a b c d) (backend-and4 e f g h)))
 
 (define (backend-or8
   [a : bool]

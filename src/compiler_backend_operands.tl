@@ -88,11 +88,10 @@
               be_state.compiler-backend-function-i64-emit-assignment-address)]
           (if (= installed -1)
             (No)
-            ;; Lifetime invariant: a nonzero address is only ever stored by
-            ;; compiler-backend-function-state-set-assignment-index!, which keeps
-            ;; the same table rooted in assignment-indexes[0]. Both are replaced
-            ;; together, and the lane is cleared on function-state reset, so
-            ;; the rebuilt handle never outlives the table it names.
+            ;; Lifetime invariant: a nonzero address is only ever stored together
+            ;; with the same table rooted in assignment-indexes[0]. Both are
+            ;; replaced together, and the lane is cleared on function-state
+            ;; reset, so the rebuilt handle never outlives the table it names.
             (compiler_regalloc.compiler-reg-assignment-table-lookup
               (if (= installed 0)
                 assignments
@@ -162,13 +161,12 @@
 ;; ---------------------------------------------------------------------------
 ;; RG-1: the registers the FINAL body can actually name.
 ;;
-;; `compiler-backend-plan-reg-mask-of` answers "does the PLAN home a value
-;; here", which is not the same question as "does an instruction of this
-;; function mention that register". A value can lose every reference after it
-;; was homed -- a coalesced member is folded away, for one -- and the
-;; assignment survives in the table, so the prologue pushes a callee-saved
-;; register the body never reads and the epilogue pops it back. That pair is
-;; pure cost.
+;; "Does the PLAN home a value here" is not the same question as "does an
+;; instruction of this function mention that register". A value can lose every
+;; reference after it was homed -- a coalesced member is folded away, for one
+;; -- and the assignment survives in the table, so the prologue pushes a
+;; callee-saved register the body never reads and the epilogue pops it back.
+;; That pair is pure cost.
 ;;
 ;; The body mask is the union of the homes of every var some instruction of the
 ;; FINAL emitted IR mentions (the liveness walker's own use/def enumeration --
@@ -873,9 +871,9 @@
     (compiler_abi.compiler-abi-register-id-from-spelling reg)))
 
 ;; Win64 keeps xmm6..xmm15 callee-saved, yet the SIMD backend writes %xmm14 and
-;; %xmm15 as fixed scratch at every width (compiler-backend-vector-spill-scratch,
-;; gather indices, prefix carries, SPMD argument and result staging) and the
-;; allocator never homes a value there. A Win64 function whose IR uses SIMD
+;; %xmm15 as fixed scratch at every width (vector spills, gather indices,
+;; prefix carries, SPMD argument and result staging) and the allocator never
+;; homes a value there. A Win64 function whose IR uses SIMD
 ;; (compiler-backend-function-bool-win64-simd-scratch, set before regalloc)
 ;; therefore saves both in its prologue, so no individual write needs a guard.
 (define compiler-backend-win64-simd-scratch-mask : i64
@@ -2396,8 +2394,8 @@
 
 ;; ============================================================================
 ;; Register scavenger -- per-instruction occupied-register masks computed on the
-;; FINAL post-rewrite IR (emit-blocks-list + assignments + slot-vars). The
-;; backend uses this query to pick allocator-owned scratch registers.
+;; FINAL post-rewrite IR (blocks + assignments + slot-vars). The backend uses
+;; this query to pick allocator-owned scratch registers.
 ;;
 ;; Point space matches compiler-reg-live-intervals EXACTLY: the global I-th
 ;; emitted instruction (block-list order, then instr-seq order) lives at point
@@ -2529,8 +2527,7 @@
 ;; AHEAD of a spilled sibling's staging that is nonetheless emitted into its home
 ;; BEFORE it. Covering point + 2*(K-1) for the deepest K-field aggregate the
 ;; compiler binds-and-loads in one arm keeps every reordered sibling OCCUPIED in
-;; the query so the staging scratch never clobbers it. See
-;; compiler-backend-scavenge-reg.
+;; the query so the staging scratch never clobbers it.
 (define compiler-backend-scavenge-staging-window : i64
   16)
 
@@ -2668,9 +2665,8 @@
 ;; destination (both halves of a register pair) and of every Phi input. A
 ;; drained copy or a filtered same-home Phi has already placed its final value
 ;; in its destination, and allocator occupancy, built on edge-precise liveness,
-;; models no such transient edge value, so it reads that register free. The
-;; mask is installed only for the duration of compiler-backend-emit-phi-copy-list;
-;; otherwise the slot holds its -1 "no list installed" default and this is 0.
+;; models no such transient edge value, so it reads that register free. While
+;; no edge is being marshalled the slot holds its -1 default and this is 0.
 (define (compiler-backend-scavenge-phi-edge-mask
   [function-state : be_state.CompilerBackendFunctionState]) : i64
   (let
@@ -2726,9 +2722,8 @@
 ;; wrapping it is sound (even a callee-saved or non-operand-occupied reg -- the
 ;; wrap restores it). Only a call has homes enough to exclude every candidate.
 ;; It then stages through the fallback even though that homes one of its
-;; arguments or its result: register arguments are read before the first staged
-;; one, and compiler-backend-emergency-elide-defined! keeps the result.
-;; Returns the first non-excluded candidate index, or -1 = "use the fallback".
+;; arguments: register arguments are read before the first staged one. Returns
+;; the first non-excluded candidate index, or -1 = "use the fallback".
 (define (compiler-backend-scavenge-emergency-fallback-free?
   [function-state : be_state.CompilerBackendFunctionState]
   [exclude : (& (__tl_dyn-array String))]
@@ -2814,8 +2809,7 @@
 ;; register it reports free holds no live value while the staging register is
 ;; live; the only thing the wide window adds is protection against a fused
 ;; load group's reordered siblings, and the caller passes a narrower mask only
-;; for instructions whose emission reorders nothing
-;; (compiler-backend-instr-staging-narrow-ok?). Callers with nothing to gain
+;; for instructions whose emission reorders nothing. Callers with nothing to gain
 ;; pass their own occupied mask, which makes this a no-op.
 (define (compiler-backend-scavenge-narrow-index
   [function-state : be_state.CompilerBackendFunctionState]
