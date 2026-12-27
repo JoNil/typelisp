@@ -16623,7 +16623,7 @@ entry:
         (asm-has? asm "    xgetbv\n")
         (asm-has? asm "    call *(%r11)\n")
         ;; The AVX2 variant writes no 256-bit register, so it owes no
-        ;; `vzeroupper` (compiler-backend-function-bool-vzeroupper-calls).
+        ;; `vzeroupper`.
         (not (asm-has? asm "    vzeroupper\n"))
         (asm-has? asm "main:\n")
         (asm-has?

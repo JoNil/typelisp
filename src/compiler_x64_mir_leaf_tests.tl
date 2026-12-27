@@ -1668,8 +1668,8 @@
                         "framed/calling/phi/alloc/tailcall/indirect functions plus main must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        9
-                        "-O2 routes the framed, indirect-call functions and main through MIR"))
+                        10
+                        "-O2 routes the framed, indirect-call functions, the entry of `seven` as a value, and main through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1713,8 +1713,8 @@
                     (test.assert-true
                       (if (= opt-lvl 1)
                         (>= win-cnt 8)
-                        (= win-cnt 9))
-                      "Win64 -O2 routes the framed, indirect-call functions and main through MIR")
+                        (= win-cnt 10))
+                      "Win64 -O2 routes the framed, indirect-call functions, the entry of `seven` as a value, and main through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")

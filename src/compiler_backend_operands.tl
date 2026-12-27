@@ -20,35 +20,6 @@
 (import (option.option i64) as option_i64)
 (import compiler_owned_view as owned_view)
 
-(define (compiler-backend-xmm-family-register [home : i64] [width : (& str)]) : String
-  (let
-    [index : i64 (compiler_regalloc.compiler-reg-xmm-family-index home)]
-    (if (and
-      (>= index 0)
-      (< index 32)
-      (or
-        (string.eq width "xmm")
-        (string.eq width "ymm")
-        (string.eq width "zmm")))
-      (str_cat.str-cat "%" width (string.int->string index))
-      "")))
-
-(define (compiler-backend-vector-home-to-ymm [home : i64]) : String
-  (compiler-backend-xmm-family-register home "ymm"))
-
-(define (compiler-backend-vector-home-to-xmm [home : i64]) : String
-  (compiler-backend-xmm-family-register home "xmm"))
-
-(define (compiler-backend-vector-home-to-zmm [home : i64]) : String
-  (compiler-backend-xmm-family-register home "zmm"))
-
-(define (compiler-backend-vector-home-to-reg [home : i64] [width : (& str)]) : String
-  (if (string.eq width "xmm")
-    (compiler-backend-vector-home-to-xmm home)
-    (if (string.eq width "zmm")
-      (compiler-backend-vector-home-to-zmm home)
-      (compiler-backend-vector-home-to-ymm home))))
-
 (define (compiler-backend-function-assignment-lookup
   [function-state : be_state.CompilerBackendFunctionState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -1389,6 +1360,7 @@
   (and
     (> (string.string-length name) 16)
     (not (string.eq name "main"))
+    (not (compiler-backend-string-prefix-at? name ".L" 0))
     (not (compiler-backend-string-prefix-at? name "__global_init_" 0))
     (not (compiler-backend-string-prefix-at? name "__tl_mod_init_" 0))
     (not (compiler-backend-string-prefix-at? name "__tl_spmd_pkg_" 0))
@@ -1434,16 +1406,6 @@
       (compiler-backend-elf-symbol-section ".text" symbol "\"ax\",@progbits")]
     [(Windows) (str_cat.str-cat ".section .text,\"xr\",one_only," symbol "\n")]))
 
-;; The section of code that every object needing it emits identically, such as
-;; a function value's closure entry: a COFF `discard` COMDAT, so the linker
-;; keeps one copy instead of rejecting the second.
-(define (compiler-backend-shared-function-section
-  [target : be_state.CompilerBackendTarget]
-  [symbol : (& str)]) : String
-  (match target
-    [(Linux) (compiler-backend-function-section target symbol)]
-    [(Windows) (str_cat.str-cat ".section .text,\"xr\",discard," symbol "\n")]))
-
 (define (compiler-backend-function-symbol-uncached
   [index : be_state.CompilerBackendProgramIndex]
   [name : i64]
@@ -1462,6 +1424,10 @@
     (let
       [name-text : String
         (be_state.compiler-backend-symbol-text-index index name)]
+      [_closure-entry
+        : unit
+        ;; A closure entry is named by its label already.
+        (when (string.is-string-prefix-at name-text ".L" 0) (return name-text))]
       [runtime-symbol : String
         (compiler-backend-runtime-prelude-string-helper-symbol name-text)]
       [tables (be_state.compiler-backend-program-tables index)]
@@ -2377,20 +2343,6 @@
     (compiler-backend-index-extern-provided? index name)
     (compiler-backend-extern-call-info-c-abi?
       (compiler-backend-index-extern-call-info index name))))
-
-;; Per-call %rsp adjustment. Outgoing stack-arg space is folded into the function
-;; frame, so normal text emission should see a zero dip.
-(define (compiler-backend-call-arg-space
-  [target : be_state.CompilerBackendTarget]
-  [_args : (& _args compiler_ir_types.CompilerIrCallArgs)]
-  [_types : (& _types compiler_ast_types.AstTypeList)]
-  [_c-abi? : bool]
-  [_program-index : be_state.CompilerBackendProgramIndex]) : i64
-  (compiler-backend-call-arg-space-from target))
-
-(define (compiler-backend-call-arg-space-from
-  [_target : be_state.CompilerBackendTarget]) : i64
-  0)
 
 ;; ============================================================================
 ;; Register scavenger -- per-instruction occupied-register masks computed on the
