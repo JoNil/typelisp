@@ -4847,8 +4847,8 @@ path.
 selected source, then schedules cases. A compile or staging error in any
 source stops the invocation before any case runs. Results, summaries, and
 exit codes are rendered in selection order and do not depend on the job
-count or completion order. `auto` uses the host worker count, capped at 4 on
-Linux and 1 on Windows; every job count is further capped by the number of
+count or completion order. `auto` uses the host worker count, capped at 4; every job count is further
+capped by the number of
 runnable cases. `--jobs` greater than 1 with `--isolation in-process` is
 rejected when more than one case is runnable. Staging is limited to 2048
 executables and 2 GiB of staged artifacts on Linux (1 GiB on Windows).
