@@ -6,6 +6,7 @@
 ;; finding helpers, and the six lint driver self-test entries. The production
 ;; module keeps the lint driver itself.
 (import stdlib.iterator)
+(import stdlib.arena)
 (import stdlib.str_cat_runtime as str_cat)
 (import lint_driver_core as lint_driver)
 (import lint_core)
@@ -2467,6 +2468,102 @@ end
       (- lint_driver.selfhost-lint-check-count before))
     st))
 
+(define (selfhost-lint-batch-source-facts?) : bool
+  (let
+    [lib "target/lint_batch_facts/lib.tl"]
+    [entry "target/lint_batch_facts/main.tl"]
+    [inv (selfhost-lint-invocation-with-rule-warn true "redundant-reborrow")]
+    [source (lint_svec.new)]
+    (lint_svec.push-ref!
+      (&mut source)
+      "(defenum Src (Left) (Right))
+(defenum Pair (P Src Src))
+(define (get [x : (& i64)]) : i64 (deref x))
+(define (other [x : i64]) : i64 (get (& x)))
+(define (f [x : Pair]) : i64
+  (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))
+")
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_facts")
+    (for [i (iterator.range 0 256)]
+      (let
+        [n (string.int->string i)]
+        (lint_svec.push-ref!
+          (&mut source)
+          (str_cat.str-cat
+            "(defenum K"
+            (& n)
+            " (A"
+            (& n)
+            ") (B"
+            (& n)
+            "))\n"
+            "(define (f"
+            (& n)
+            " [x : K"
+            (& n)
+            "]) : i64 (match x [(A"
+            (& n)
+            ") 1] [_ 2]))\n"))))
+    (lint_svec.push-ref!
+      (&mut source)
+      "(define (past [x : K255]) : i64 (match x [(A255) 1] [(B255) 2] [_ 3]))")
+    (selfhost-lint-write-text
+      (& lib)
+      (string.concat-all (lint_svec.view (& source))))
+    (selfhost-lint-write-text
+      (& entry)
+      "(import lib)
+(defenum Which (One) (Two))
+(define (get [x : (& i64)]) : i64 (deref x))
+(define (g [x : (& i64)]) : i64 (get (& x)))
+(define (f [x : lib.Pair]) : i64
+  (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))
+(define (only [x : Which]) : i64 (match x [(One) 1] [(Two) 2] [_ 3]))")
+    (for [root (iterator.range 0 2)]
+      (let
+        [paths
+          (if (= root 0)
+            (selfhost-lint-batch-paths-2
+              (string.copy (& entry))
+              (string.copy (& lib)))
+            (selfhost-lint-batch-paths-2
+              (string.copy (& lib))
+              (string.copy (& entry))))]
+        [cache (__tl_make-array lint_core.LintFindings 2)]
+        [covered (__tl_make-array bool 2)]
+        (lint_driver.selfhost-lint-unsafe-surface-cache-reset!)
+        (lint_driver.selfhost-lint-batch-plan!
+          (arena.current)
+          (& paths)
+          (& (lint_svec.new))
+          (& (lint_driver.SelfhostLintCheckContext.FileContext))
+          (& (lint_svec.new))
+          ""
+          (& inv)
+          (&mut cache)
+          (&mut covered))
+        (lint_driver.selfhost-lint-unsafe-surface-cache-release!)
+        (unless
+          (and (array-ref covered 0) (array-ref covered 1))
+          (return false))
+        (let
+          [caller (& (array-ref cache root))]
+          [dep (& (array-ref cache (- 1 root)))]
+          (unless
+            (and
+              (= (selfhost-lint-findings-rule-count dep "covered-match-arm") 1)
+              (= (cast (array-ref dep.slots 0).span.start-line : i64) 6)
+              (=
+                (selfhost-lint-findings-rule-count caller "covered-match-arm")
+                1)
+              (= (cast (array-ref caller.slots 0).span.start-line : i64) 7)
+              (= (selfhost-lint-findings-rule-count dep "redundant-reborrow") 0)
+              (=
+                (selfhost-lint-findings-rule-count caller "redundant-reborrow")
+                1))
+            (return false)))))
+    true))
+
 (define (selfhost-lint-batch-self-test) : i64
   (let
     [inv (lint_driver.selfhost-lint-default-invocation true)]
@@ -2799,4 +2896,5 @@ end
             (!= mrp-cands 1)
             (!= mrp-finds 1))
           (return 11))))
+    (unless (selfhost-lint-batch-source-facts?) (return 12))
     42))

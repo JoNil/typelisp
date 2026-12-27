@@ -9,6 +9,8 @@
 (import compiler_check_core as check)
 (import compiler_ast_types as ast)
 (import compiler_semantic_lint_facts as facts)
+(import (vector.vector facts.CompilerSemanticCoverageFact core) as coverage_vec)
+(import (vector.vector facts.CompilerSemanticReborrowFact core) as reborrow_vec)
 (import compiler_intern as ci)
 (import compiler_typecheck_core as tc)
 (import compiler_typecheck_api as tc_api)
@@ -739,15 +741,15 @@
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : unit
   (set!
     semantic-facts-test-coverage-count
-    (facts.compiler-semantic-facts-coverage-count snapshot))
+    (facts.compiler-semantic-facts-coverage-count snapshot 0))
   (when
     (> semantic-facts-test-coverage-count 0)
     (let
       [fact : facts.CompilerSemanticCoverageTable
-        (facts.compiler-semantic-facts-coverage-table snapshot)]
+        (facts.compiler-semantic-facts-coverage-table snapshot 0)]
       [shape : String
         (string.int->string
-          (facts.compiler-semantic-facts-coverage-at snapshot 0).root)]
+          (facts.compiler-semantic-facts-coverage-at snapshot 0 0).root)]
       (for [index (iterator.range 0 (array-length fact.enums))]
         (let
           [item (& (array-ref fact.enums index))]
@@ -865,10 +867,12 @@
   (let
     [seen : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (for [index
-      (iterator.range 0 (facts.compiler-semantic-facts-reborrow-count snapshot))]
+      (iterator.range
+        0
+        (facts.compiler-semantic-facts-reborrow-count snapshot 0))]
       (let
         [fact : facts.CompilerSemanticReborrowFact
-          (facts.compiler-semantic-facts-reborrow-at snapshot index)]
+          (facts.compiler-semantic-facts-reborrow-at snapshot 0 index)]
         [position : i64
           (+
             (* (cast fact.span.start-line : i64) 1048576)
@@ -1981,6 +1985,33 @@
           [_ false])
         "the entry source records source facts again"))))
 
+(define (semantic-facts-test-fill-snapshot! [recorder-address : i64]) : unit
+  (let
+    [slot : (__tl_dyn-array facts.CompilerSemanticFactRecorderData)
+      (facts.compiler-semantic-fact-recorder-slot
+        (facts.CompilerSemanticFactRecorder recorder-address))]
+    [data (&mut (array-ref (array-ref slot 0).sources 0))]
+    [root (facts.compiler-semantic-fact-coverage-slot data 42)]
+    (set!
+      (array-ref data.coverage-enums root)
+      (facts.CompilerSemanticCoverageEnum
+        "Choice"
+        (__tl_make-array
+          (facts.CompilerSemanticCoverageVariant "Only" (__tl_make-array i64 0)))))
+    (coverage_vec.push-ref!
+      (&mut data.coverage)
+      (facts.CompilerSemanticCoverageFact
+        "borrow_test.tl"
+        (ast.AstSourceSpan 12 3 12 18)
+        0))
+    (reborrow_vec.push-ref!
+      (&mut data.reborrows)
+      (facts.CompilerSemanticReborrowFact
+        "borrow_test.tl"
+        (ast.AstSourceSpan 14 5 14 11)
+        true
+        false))))
+
 (test
   semantic-facts-snapshot-readers-borrow-live-storage-and-clone-out
   (let
@@ -2014,11 +2045,11 @@
       0
       "empty snapshot binding count")
     (test.assert-i64-eq
-      (facts.compiler-semantic-facts-coverage-count (& snapshot))
+      (facts.compiler-semantic-facts-coverage-count (& snapshot) 0)
       0
       "empty snapshot coverage count")
     (test.assert-i64-eq
-      (facts.compiler-semantic-facts-reborrow-count (& snapshot))
+      (facts.compiler-semantic-facts-reborrow-count (& snapshot) 0)
       0
       "empty snapshot reborrow count")
     (test.assert-true
@@ -2041,55 +2072,28 @@
         [(facts.CompilerSemanticBindingLookup.Missing) true]
         [_ false])
       "out-of-range binding returns Missing")
-    (in-arena
-      facts-arena
-      (let
-        [slot : (__tl_dyn-array facts.CompilerSemanticFactRecorderData)
-          (facts.compiler-semantic-fact-recorder-slot
-            (facts.CompilerSemanticFactRecorder recorder-address))]
-        [data (&mut (array-ref slot 0))]
-        (__tl_array-push!
-          data.facts.coverage-enums
-          (facts.CompilerSemanticCoverageEnum
-            "Choice"
-            (__tl_make-array
-              (facts.CompilerSemanticCoverageVariant
-                "Only"
-                (__tl_make-array i64 0)))))
-        (__tl_array-push!
-          data.facts.coverage
-          (facts.CompilerSemanticCoverageFact
-            "borrow_test.tl"
-            (ast.AstSourceSpan 12 3 12 18)
-            0))
-        (__tl_array-push!
-          data.facts.reborrows
-          (facts.CompilerSemanticReborrowFact
-            "borrow_test.tl"
-            (ast.AstSourceSpan 14 5 14 11)
-            true
-            false))))
+    (in-arena facts-arena (semantic-facts-test-fill-snapshot! recorder-address))
     (test.assert-i64-eq
-      (facts.compiler-semantic-facts-coverage-count (& snapshot))
+      (facts.compiler-semantic-facts-coverage-count (& snapshot) 0)
       1
       "snapshot borrows updated coverage count in place")
     (test.assert-i64-eq
-      (facts.compiler-semantic-facts-reborrow-count (& snapshot))
+      (facts.compiler-semantic-facts-reborrow-count (& snapshot) 0)
       1
       "snapshot borrows updated reborrow count in place")
     (let
       [table : facts.CompilerSemanticCoverageTable
         (in-arena
           consumer-arena
-          (facts.compiler-semantic-facts-coverage-table (& snapshot)))]
+          (facts.compiler-semantic-facts-coverage-table (& snapshot) 0))]
       [cov : facts.CompilerSemanticCoverageFact
         (in-arena
           consumer-arena
-          (facts.compiler-semantic-facts-coverage-at (& snapshot) 0))]
+          (facts.compiler-semantic-facts-coverage-at (& snapshot) 0 0))]
       [reb : facts.CompilerSemanticReborrowFact
         (in-arena
           consumer-arena
-          (facts.compiler-semantic-facts-reborrow-at (& snapshot) 0))]
+          (facts.compiler-semantic-facts-reborrow-at (& snapshot) 0 0))]
       (arena.destroy-safe! facts-arena)
       (let
         [enums (& table.enums)]

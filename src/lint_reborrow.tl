@@ -329,11 +329,12 @@
 ;; a generic body or a macro argument, and any dissenting check keeps it.
 (define (reborrow-collect
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]
-  [path : (& str)]
+  [source-index : i64]
   [scan : (& scan ReborrowScan)]
   [findings : lint_core.LintFindings]) : lint_core.LintFindings
   (let
-    [count : i64 (facts.compiler-semantic-facts-reborrow-count snapshot)]
+    [count : i64
+      (facts.compiler-semantic-facts-reborrow-count snapshot source-index)]
     (if (or (= count 0) (= (array-length scan.candidates) 0))
       findings
       (let
@@ -353,14 +354,17 @@
         (for [fact-index (iterator.range 0 count)]
           (let
             [fact : facts.CompilerSemanticReborrowFact
-              (facts.compiler-semantic-facts-reborrow-at snapshot fact-index)]
+              (facts.compiler-semantic-facts-reborrow-at
+                snapshot
+                source-index
+                fact-index)]
             [candidate : i64
               (position_index.get-value-or
                 (& index)
                 (reborrow-pack (& fact.span))
                 -1)]
             (when
-              (and (>= candidate 0) (string.eq (& fact.path) path))
+              (>= candidate 0)
               (let
                 [kind : i64
                   (if fact.source-mutable

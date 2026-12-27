@@ -823,7 +823,6 @@
   (name String)
   (requires-unsafe bool))
 
-;; Append-only and read front to back: contiguous slots with a doubling push.
 (defstruct SelfhostLintUnsafeSurfaceNames
   (slots (__tl_dyn-array SelfhostLintUnsafeSurfaceName))
   (len i64))
@@ -832,12 +831,6 @@
   (SelfhostLintUnsafeSurfaceNames
     (__tl_make-array SelfhostLintUnsafeSurfaceName 0)
     0))
-
-(define (selfhost-lint-unsafe-surface-names-add
-  [fact : SelfhostLintUnsafeSurfaceName]
-  [names : SelfhostLintUnsafeSurfaceNames]) : SelfhostLintUnsafeSurfaceNames
-  (__tl_array-push! names.slots fact)
-  (SelfhostLintUnsafeSurfaceNames names.slots (+ names.len 1)))
 
 (defstruct SelfhostLintUnsafeSurfaceCacheEntry
   (path String)
@@ -949,7 +942,7 @@
       (Miss))))
 
 (define (selfhost-lint-unsafe-surface-value-kind?
-  [kind : compiler_load.CompilerLoadSurfaceDeclKind]) : bool
+  [kind : (& compiler_load.CompilerLoadSurfaceDeclKind)]) : bool
   (match kind
     [(or (CompilerLoadSurfaceFunction) (CompilerLoadSurfaceExtern)
          (CompilerLoadSurfaceStruct) (CompilerLoadSurfaceEnum)
@@ -958,37 +951,34 @@
     [_ false]))
 
 (define (selfhost-lint-unsafe-surface-struct?
-  [kind : compiler_load.CompilerLoadSurfaceDeclKind]) : bool
+  [kind : (& compiler_load.CompilerLoadSurfaceDeclKind)]) : bool
   (match kind
     [(CompilerLoadSurfaceStruct) true]
     [_ false]))
 
 (define (selfhost-lint-unsafe-surface-copy-decls
-  [decls : compiler_load.CompilerLoadSurfaceDeclList]
-  [root-module : i64]
-  [out : SelfhostLintUnsafeSurfaceNames]) : SelfhostLintUnsafeSurfaceNames
+  [decls : (& decls compiler_load.CompilerLoadSurfaceDeclList)]
+  [root-module : i64]) : SelfhostLintUnsafeSurfaceNames
   (let
-    [result : SelfhostLintUnsafeSurfaceNames out]
-    (for [index
-      (iterator.range
-        0
-        (compiler_load.compiler-load-surface-decl-list-count decls))]
+    [count (compiler_load.compiler-load-surface-decl-list-count decls)]
+    [slots (__tl_make-array SelfhostLintUnsafeSurfaceName count)]
+    [len : i64 0]
+    (for [index (iterator.range 0 count)]
       (let
-        [decl : compiler_load.CompilerLoadSurfaceDecl
-          (compiler_load.compiler-load-surface-decl-list-at decls index)]
-        (if (and
-          (= decl.module root-module)
-          (not decl.has-generated-meta)
-          (selfhost-lint-unsafe-surface-value-kind? decl.kind))
+        [decl
+          (compiler_load.compiler-load-surface-decl-list-borrow-at decls index)]
+        (when
+          (and
+            (= decl.module root-module)
+            (not decl.has-generated-meta)
+            (selfhost-lint-unsafe-surface-value-kind? (& decl.kind)))
           (set!
-            result
-            (selfhost-lint-unsafe-surface-names-add
-              (SelfhostLintUnsafeSurfaceName
-                (string.copy (ci.intern-str decl.name))
-                decl.was-unsafe)
-              result))
-          unit)))
-    result))
+            (array-ref slots len)
+            (SelfhostLintUnsafeSurfaceName
+              (string.copy (ci.intern-str decl.name))
+              decl.was-unsafe))
+          (+= len 1))))
+    (SelfhostLintUnsafeSurfaceNames slots len)))
 
 (define (selfhost-lint-unsafe-surface-cache-push!
   [entry : SelfhostLintUnsafeSurfaceCacheEntry]) : unit
@@ -1025,9 +1015,8 @@
         (string.copy path)
         true
         (selfhost-lint-unsafe-surface-copy-decls
-          summary.decls
-          summary.declaration-module-id
-          (selfhost-lint-unsafe-surface-names-empty))))))
+          (& summary.decls)
+          summary.declaration-module-id)))))
 
 (define (selfhost-lint-unsafe-surface-cache-store-invalid!
   [path : (& path str)]) : unit
@@ -1119,13 +1108,13 @@
       (if (and
         (= decl.module root-module)
         (not decl.has-generated-meta)
-        (selfhost-lint-unsafe-surface-value-kind? decl.kind)
+        (selfhost-lint-unsafe-surface-value-kind? (& decl.kind))
         ;; A moduleless entry has no canonical nominal identity in this
         ;; surface summary. Leave its constructors Unknown for typed
         ;; fallback rather than assert that they are safe.
         (or
           decl.was-unsafe
-          (not (selfhost-lint-unsafe-surface-struct? decl.kind))
+          (not (selfhost-lint-unsafe-surface-struct? (& decl.kind)))
           (!= root-module 0)))
         (lint_core.lint-unused-unsafe-classifier-add-exact-name!
           (string.copy (ci.intern-str decl.name))
@@ -1406,6 +1395,12 @@
           [owner : arena.Arena
             (unsafe
               (arena.from-raw-handle (arena.raw-handle state.owner)))]
+          [source-index
+            (if (or state.coverage.enabled state.reborrow.enabled)
+              (semantic.compiler-semantic-facts-source-index
+                facts
+                (& state.path))
+              -1)]
           [owned? : bool (> (array-ref owned index) 0)]
           ;; Binding candidates read the source's text; only a source with a
           ;; finding to key needs them.
@@ -1455,21 +1450,21 @@
                   (& state.propagation)
                   findings)))
             (when
-              state.coverage.enabled
+              (and state.coverage.enabled (>= source-index 0))
               (set!
                 findings
                 (lint_match_coverage.coverage-collect
                   facts
-                  (& state.path)
+                  source-index
                   (& state.coverage)
                   findings)))
             (when
-              state.reborrow.enabled
+              (and state.reborrow.enabled (>= source-index 0))
               (set!
                 findings
                 (lint_reborrow.reborrow-collect
                   facts
-                  (& state.path)
+                  source-index
                   (& state.reborrow)
                   findings))))
           (unsafe
