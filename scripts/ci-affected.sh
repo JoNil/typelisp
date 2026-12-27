@@ -152,7 +152,7 @@ match_queries() {
             ALWAYS_GATES = "bootstrap-compiler,bootstrap-fixpoint,shared-view-count-ratchet,stage2-repository-doctests,typelisp-source-formatting,typelisp-source-lint"
             PUBLIC_TOOLS = "stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora"
             SRC_GATES = \
-                "arch-ratchet,coff-object-dump-oracle,embedded-stdlib-build-payload,embedded-stdlib-tlci-image," \
+                "coff-object-dump-oracle,embedded-stdlib-build-payload,embedded-stdlib-tlci-image," \
                 "ffi-header-c-consumer,generated-vector-sweep,ir-observability-golden,linux-compiler-scaling-budgets," \
                 "linux-instruction-count-baseline,package-native-tlci-dependency-macros,stage2-archive-cancellation," \
                 "stage2-backend-mir-regression,stage2-backend-must-use,stage2-backend-source-import-context," \

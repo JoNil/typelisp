@@ -11,8 +11,6 @@
 (import compiler_regalloc)
 (import compiler_liveness)
 (import compiler_profile_state as profile_state)
-(import compiler_backend_runtime_linux as runtime_linux)
-(import compiler_backend_runtime_windows as runtime_windows)
 (import stdlib.text_buf)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
@@ -29,27 +27,6 @@
 
 (define (compiler-backend-tail-mask-table-label) : String
   ".L_tl_tail_mask_bytes")
-
-(define (compiler-backend-lane-id-avx512-i64-shape-ok?
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [lanes : i64]) : bool
-  (match elem-ty
-    [(or (I64) (U64)) (= lanes 8)]
-    [_ false]))
-
-(define (compiler-backend-lane-id-avx2-i64-shape-ok?
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [lanes : i64]) : bool
-  (match elem-ty
-    [(or (I64) (U64)) (= lanes 4)]
-    [_ false]))
-
-(define (compiler-backend-lane-id-sse2-i64-shape-ok?
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [lanes : i64]) : bool
-  (match elem-ty
-    [(or (I64) (U64)) (= lanes 2)]
-    [_ false]))
 
 ;; Two vectors of qword lane numbers (the second for a gather of dwords), then one
 ;; each of dword, word and byte lane numbers.
@@ -447,15 +424,6 @@
 (define (compiler-backend-f32-sign-bit-label) : String
   ".L_tl_f32_sign_bit")
 
-;; GAP7: like address-base-filter but ADMITS a %rbp home as a direct base. Used
-;; at the CONST-offset fused gep sites where the base occupies the memory
-;; operand's BASE slot ALONE (no separate SIB index) -- there the %rbp base is
-;; spelled `disp( %rbp)` (compiler-backend-mem-base-address). The
-;; DYNAMIC-index sites keep address-base-filter: a %rbp base there would need
-;; the SIB index slot (already taken by the gep index), so it stays staged.
-(define (compiler-backend-address-base-filter-direct [home : String]) : String
-  home)
-
 (define (compiler-backend-state-set-emission-symbols!
   [state : be_state.CompilerBackendState]
   [symbols : be_state.CompilerBackendEmissionSymbols]) : unit
@@ -464,29 +432,11 @@
       (deref (be_state.compiler-backend-state-ptr state)).emission-symbols
       symbols)))
 
-(define (compiler-backend-bit-test-op?
-  [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (BitTestEq) (BitTestNe)) true]
-    [_ false]))
-
 (define (compiler-backend-compare-op?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
   (match op
     [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (BitTestEq) (BitTestNe)) true]
     [_ false]))
-
-(define (compiler-backend-compare-uses-zero-test?
-  [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
-  (and
-    (compiler-backend-compare-op? op)
-    (not (compiler-backend-bit-test-op? op))))
-
-;; Minimal exclude for an addressing-base scavenge: the base register only holds
-;; a pointer that is immediately dereferenced and dead after, so nothing extra
-;; needs excluding, and it must not exclude the common caller-saved fallbacks.
-(define (compiler-backend-addr-scavenge-exclude) : (__tl_dyn-array String)
-  (__tl_make-array String 0))
 
 (define (compiler-backend-copy-address [disp : i64] [reg : (& str)]) : String
   (be_operand.compiler-backend-mem-base-address disp reg))
@@ -508,13 +458,6 @@
           (Unit)))]
     [(Array values) (array-ref values index)]
     [(Sret sret) (array-ref sret.values index)]))
-
-(define (compiler-backend-call-register-count
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]) : i64
-  (compiler_abi.compiler-abi-gp-arg-register-count
-    (be_state.compiler-backend-target-abi target)
-    convention))
 
 (define (compiler-backend-param-type-list-from
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
@@ -1005,21 +948,6 @@
         seen)]
     [_ false]))
 
-(define (normalized-bool-call
-  [index : be_state.CompilerBackendProgramIndex]
-  [ins : (& compiler_ir_types.CompilerIrInstr)]) : i64
-  (match ins
-    [(Call dst name _ ty)
-      (unless (compiler_ir_types.ir-type-bool? ty) (return 0))
-      (match (be_operand.compiler-backend-index-function-slot index name)
-        [(LookupFound slot)
-          (let
-            [tables (be_state.compiler-backend-program-tables (& index))]
-            (when (array-ref tables.bool-returns slot) (return (+ dst 1))))]
-        [(LookupMissing) unit])]
-    [_ unit])
-  0)
-
 (define (compiler-backend-program-index-build-with-backend-state-and-profile-state
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
@@ -1306,277 +1234,6 @@
       be_state.compiler-backend-function-bool-group-vars-enabled
       true)))
 
-(define (compiler-backend-const-pack-word-ok?
-  [value : (& compiler_ir_types.CompilerIrValue)]) : bool
-  (match value
-    [(or (I64 _) (Bool _) (Char _) (String _) (StrDesc _) (Bytes _)
-         (GlobalAddr _) (Function _) (Unit))
-      true]
-    [_ false]))
-
-(define (compiler-backend-const-pack-reject-value!
-  [ok : (&mut ok (__tl_dyn-array i64))]
-  [value : (& compiler_ir_types.CompilerIrValue)]) : unit
-  (match value
-    [(Var v)
-      (when (and (>= v 0) (< v (array-length ok))) (set! (array-ref ok v) 0))]
-    [_ unit]))
-
-;; Identify pure-constant non-SSE 2-word `Pack` vars (such as `String` literals)
-;; whose ONLY uses are direct/indirect `Call`/`TailCall` arguments or `Return`
-;; values. Eliding their `Pack` stores and materializing their constant words
-;; directly at each call/return site avoids 16-byte stack slots and store/reload
-;; churn for every literal String argument or return.
-(define (compiler-backend-const-pack-clear!
-  [function-state : be_state.CompilerBackendFunctionState]) : unit
-  (be_state.compiler-backend-function-state-set-i64-array!
-    function-state
-    be_state.compiler-backend-function-i64-array-const-pack-index
-    (__tl_make-array i64 0))
-  (be_state.compiler-backend-function-state-set-const-packs!
-    function-state
-    (compiler_ir_types.compiler-ir-instr-seq-empty)))
-
-(define (compiler-backend-const-pack-install!
-  [type-segment-bases : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [params : (& compiler_ir_types.CompilerIrParamSeq)]
-  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
-  [group-vars : compiler_liveness.CompilerLiveI64Set]
-  [addressable : (& compiler_liveness.CompilerLiveI64Set)]
-  [emit-vars : i64]) : compiler_liveness.CompilerLiveI64Set
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state
-        program-index.backend-state)]
-    (if (or
-      (<= emit-vars 0)
-      (= (compiler_liveness.compiler-live-set-count group-vars) 0))
-      (begin
-        (compiler-backend-const-pack-clear! function-state)
-        group-vars)
-      (let
-        [defs : (__tl_dyn-array i64) (__tl_make-array i64 emit-vars)]
-        [ok : (__tl_dyn-array i64) (__tl_make-array i64 emit-vars)]
-        [pack-count : i64 0]
-        ;; Mark params and addressable group vars ineligible.
-        (for [pi
-          (iterator.range
-            0
-            (compiler_ir_types.compiler-ir-param-seq-count params))]
-          (match (compiler_ir_types.compiler-ir-param-seq-borrow params pi)
-            [(Param _ _ pvar)
-              (when
-                (and (>= pvar 0) (< pvar emit-vars))
-                (set! (array-ref defs pvar) 2))]))
-        ;; Pass 1: find candidate constant Packs and count all defs.
-        (match blocks
-          [(Array seq)
-            (for [bi
-              (iterator.range
-                0
-                (compiler_ir_types.compiler-ir-block-seq-count seq))]
-              (match (compiler_ir_types.compiler-ir-block-seq-borrow seq bi)
-                [(Block _ instrs)
-                  (for [ii
-                    (iterator.range
-                      0
-                      (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
-                    (let
-                      [dst : i64
-                        (compiler_ir_types.compiler-ir-instr-dst-or
-                          (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            ii)
-                          -1)]
-                      (when
-                        (and (>= dst 0) (< dst emit-vars))
-                        (+= (array-ref defs dst) 1))
-                      (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                        instrs
-                        ii)
-                        [(Pack pdst words ty)
-                          (when
-                            (and
-                              (>= pdst 0)
-                              (< pdst emit-vars)
-                              (compiler_liveness.compiler-live-set-contains?
-                                group-vars
-                                pdst)
-                              (not
-                                (compiler_liveness.compiler-live-set-contains?
-                                  addressable
-                                  pdst))
-                              (=
-                                (compiler_ir_types.compiler-ir-value-seq-count
-                                  (& words))
-                                2)
-                              (compiler-backend-const-pack-word-ok?
-                                (compiler_ir_types.compiler-ir-value-seq-borrow
-                                  (& words)
-                                  0))
-                              (compiler-backend-const-pack-word-ok?
-                                (compiler_ir_types.compiler-ir-value-seq-borrow
-                                  (& words)
-                                  1))
-                              (not
-                                (compiler-backend-group-word-sse?
-                                  type-segment-bases
-                                  program-index
-                                  (& ty)
-                                  0))
-                              (not
-                                (compiler-backend-group-word-sse?
-                                  type-segment-bases
-                                  program-index
-                                  (& ty)
-                                  1)))
-                            (set! (array-ref ok pdst) 1)
-                            (+= pack-count 1))]
-                        [_ unit])))]))])
-        (if (= pack-count 0)
-          (begin
-            (compiler-backend-const-pack-clear! function-state)
-            group-vars)
-          (begin
-            ;; Reject multi-def vars.
-            (for [v (iterator.range 0 emit-vars)]
-              (when
-                (and (= (array-ref ok v) 1) (!= (array-ref defs v) 1))
-                (set! (array-ref ok v) 0)))
-            ;; Pass 2: reject any candidate used outside Call/TailCall/CallIndirect/TailCallIndirect args or Return.
-            (let
-              [uses : compiler_ir_types.CompilerIrIdList
-                (compiler_ir_types.compiler-ir-id-list-new)]
-              (match blocks
-                [(Array seq)
-                  (for [bi
-                    (iterator.range
-                      0
-                      (compiler_ir_types.compiler-ir-block-seq-count seq))]
-                    (match (compiler_ir_types.compiler-ir-block-seq-borrow
-                      seq
-                      bi)
-                      [(Block _ instrs)
-                        (for [ii
-                          (iterator.range
-                            0
-                            (compiler_ir_types.compiler-ir-instr-seq-count
-                              instrs))]
-                          (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            ii)
-                            [(or (Call _ _ _ _) (TailCall _ _ _) (Return _))
-                              unit]
-                            [(CallIndirect payload)
-                              (compiler-backend-const-pack-reject-value!
-                                (&mut ok)
-                                (& payload.callee))]
-                            [(TailCallIndirect target _ _)
-                              (compiler-backend-const-pack-reject-value!
-                                (&mut ok)
-                                (& target))]
-                            [(AddrOf _ src _)
-                              (when
-                                (and (>= src 0) (< src emit-vars))
-                                (set! (array-ref ok src) 0))]
-                            [_
-                              (set! uses.len 0)
-                              (compiler_ir_types.compiler-ir-instr-use-var-ids-into!
-                                (compiler_ir_types.compiler-ir-instr-seq-borrow
-                                  instrs
-                                  ii)
-                                (&mut uses))
-                              (for [u (& uses)]
-                                (let
-                                  [vid : i64 (deref u)]
-                                  (when
-                                    (and (>= vid 0) (< vid emit-vars))
-                                    (set! (array-ref ok vid) 0))))]))]))]))
-            ;; Build dense index and filtered group-vars set.
-            (let
-              [kept : i64 0]
-              [index-arr : (__tl_dyn-array i64) (__tl_make-array i64 emit-vars)]
-              [builder : compiler_ir_types.CompilerIrInstrBuilder
-                (compiler_ir_types.compiler-ir-instr-builder-with-capacity
-                  pack-count)]
-              [elided : compiler_liveness.CompilerLiveI64Set
-                (compiler_liveness.compiler-live-set-empty)]
-              (for [v (iterator.range 0 emit-vars)]
-                (set! (array-ref index-arr v) (- 0 1)))
-              (match blocks
-                [(Array seq)
-                  (for [bi
-                    (iterator.range
-                      0
-                      (compiler_ir_types.compiler-ir-block-seq-count seq))]
-                    (match (compiler_ir_types.compiler-ir-block-seq-borrow
-                      seq
-                      bi)
-                      [(Block _ instrs)
-                        (for [ii
-                          (iterator.range
-                            0
-                            (compiler_ir_types.compiler-ir-instr-seq-count
-                              instrs))]
-                          (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            ii)
-                            [(Pack pdst words _)
-                              (when
-                                (and
-                                  (>= pdst 0)
-                                  (< pdst emit-vars)
-                                  (= (array-ref ok pdst) 1))
-                                (set! (array-ref index-arr pdst) kept)
-                                (+= kept 1)
-                                (compiler_ir_types.compiler-ir-instr-builder-push!
-                                  (&mut builder)
-                                  (compiler_ir_types.CompilerIrInstr.Pack
-                                    pdst
-                                    (compiler_ir_types.compiler-ir-value-seq2
-                                      (deref
-                                        (compiler_ir_types.compiler-ir-value-seq-borrow
-                                          (& words)
-                                          0))
-                                      (deref
-                                        (compiler_ir_types.compiler-ir-value-seq-borrow
-                                          (& words)
-                                          1)))
-                                    (compiler_ast_types.AstType.I64)))
-                                (set!
-                                  elided
-                                  (compiler_liveness.compiler-live-set-insert
-                                    elided
-                                    pdst)))]
-                            [_ unit]))]))])
-              (if (= kept 0)
-                (begin
-                  (compiler-backend-const-pack-clear! function-state)
-                  group-vars)
-                (begin
-                  (be_state.compiler-backend-function-state-set-i64-array!
-                    function-state
-                    be_state.compiler-backend-function-i64-array-const-pack-index
-                    index-arr)
-                  (be_state.compiler-backend-function-state-set-const-packs!
-                    function-state
-                    (compiler_ir_types.compiler-ir-instr-builder-to-seq builder))
-                  (compiler_liveness.compiler-live-set-minus group-vars elided))))))))))
-
-(define (compiler-backend-const-pack-var?
-  [backend-state : be_state.CompilerBackendState]
-  [var : i64]) : bool
-  (let
-    [idx-arr : (__tl_dyn-array i64)
-      (be_state.compiler-backend-function-state-i64-array
-        (be_state.compiler-backend-state-function-state backend-state)
-        be_state.compiler-backend-function-i64-array-const-pack-index)]
-    (and
-      (>= var 0)
-      (< var (array-length idx-arr))
-      (>= (array-ref idx-arr var) 0))))
-
 (define (compiler-backend-const-pack-word
   [backend-state : be_state.CompilerBackendState]
   [var : i64]
@@ -1652,28 +1309,6 @@
         (compiler_liveness.compiler-live-set-contains?
           function-state-live-set
           var)))))
-
-(define (compiler-backend-value-group-var?
-  [backend-state : be_state.CompilerBackendState]
-  [value : (& compiler_ir_types.CompilerIrValue)]) : bool
-  (match value
-    [(Var var) (compiler-backend-group-var? backend-state var)]
-    [_ false]))
-
-;; Internal structural groups (including descriptor pairs) deliberately retain
-;; their one-word source handle type as provenance. Copies must therefore use
-;; the per-function group-var set, while calls, returns, globals, and parameters
-;; continue to use nominal type classification and preserve the source ABI.
-(define (compiler-backend-copy-group?
-  [type-segment-bases : i64]
-  [index : be_state.CompilerBackendProgramIndex]
-  [ty : (& compiler_ast_types.AstType)]
-  [dst : i64]
-  [src : (& compiler_ir_types.CompilerIrValue)]) : bool
-  (or
-    (compiler-backend-group-type? type-segment-bases index ty)
-    (compiler-backend-group-var? index.backend-state dst)
-    (compiler-backend-value-group-var? index.backend-state src)))
 
 (define (compiler-backend-group-word-class-mask-borrowed
   [type-segment-bases : i64]
@@ -2294,15 +1929,6 @@
   [stack-idx : i64]) : i64
   (+ (compiler-backend-outgoing-shadow-space target convention) (* stack-idx 8)))
 
-;; Reserve `bytes` at %rsp for the stack arguments emitted from here on.
-(define (compiler-backend-outgoing-reserve-set!
-  [backend-state : be_state.CompilerBackendState]
-  [bytes : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-scratch-i64-outgoing-reserve
-    (+ bytes 1)))
-
 ;; The offset to store `bytes` of an outgoing argument at. A store past the
 ;; reserved area would overwrite the caller's own frame, so it fails the compile.
 (define (compiler-backend-outgoing-stack-arg-store-offset
@@ -2333,36 +1959,6 @@
     (+ 16 (compiler-backend-outgoing-shadow-space target (Internal)))
     (* stack-idx 8)))
 
-(define (compiler-backend-phi-input-value
-  [inputs : (& inputs compiler_ir_types.CompilerIrPhiInputSeq)]
-  [from-label : i64]) : be_state.ResultBackendValue
-  (let
-    [count : i64 (compiler_ir_types.compiler-ir-phi-input-seq-count inputs)]
-    (if (<= count 0)
-      (Err
-        (str_cat.str-cat
-          "backend: missing phi input from "
-          (compiler_ir_types.compiler-ir-label-text from-label)))
-      (let
-        [index : i64 0]
-        [found? : bool false]
-        [value : compiler_ir_types.CompilerIrValue (Unit)]
-        (while (and (< index count) (not found?))
-          (let
-            [input
-              (compiler_ir_types.compiler-ir-phi-input-seq-borrow inputs index)]
-            (when
-              (= input.label from-label)
-              (set! value (deref (& input.value)))
-              (set! found? true)))
-          (set! index (+ index 1)))
-        (if found?
-          (Ok value)
-          (Err
-            (str_cat.str-cat
-              "backend: missing phi input from "
-              (compiler_ir_types.compiler-ir-label-text from-label))))))))
-
 (define (compiler-backend-instr-seq-starts-with-phi?
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]) : bool
   (if (= (compiler_ir_types.compiler-ir-instr-seq-count instrs) 0)
@@ -2387,12 +1983,6 @@
                 (be_state.compiler-backend-symbol-push! (&mut acc) label))]))])
     acc))
 
-(define (compiler-backend-phi-target-labels-for-blocks
-  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : be_state.BackendSymbolSeq
-  (compiler-backend-phi-target-labels
-    (& blocks)
-    (be_state.compiler-backend-empty-label-seq)))
-
 (define (compiler-backend-function-state-install-phi-targets!
   [function-state : be_state.CompilerBackendFunctionState]
   [targets : be_state.BackendSymbolSeq]) : unit
@@ -2403,15 +1993,6 @@
   (be_state.compiler-backend-function-state-set-phi-targets!
     function-state
     targets))
-
-(define (compiler-backend-value-register-home
-  [backend-state : be_state.CompilerBackendState]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : (& value compiler_ir_types.CompilerIrValue)]) : String
-  (be_operand.compiler-backend-value-scalar-register-home
-    backend-state
-    assignments
-    value))
 
 (define (compiler-backend-atomic-call-name? [name : (& name str)]) : bool
   (or
@@ -2447,9 +2028,6 @@
       symbol
       "")))
 
-(define (compiler-backend-switch-shape-message) : String
-  "backend: CompilerIrInstr.Switch requires non-empty contiguous ordered cases")
-
 (define (compiler-backend-switch-case-count
   [cases : (& cases compiler_ir_types.CompilerIrSwitchCaseSeq)]) : i64
   cases.len)
@@ -2482,12 +2060,6 @@
     (or
       (be_state.compiler-backend-symbol-list-contains-id? targets default-label)
       (compiler-backend-switch-cases-target-phi? targets cases))))
-
-(define (compiler-backend-switch-target-phi?
-  [targets : be_state.BackendSymbolSeq]
-  [cases : (& cases compiler_ir_types.CompilerIrSwitchCaseSeq)]
-  [default-label : i64]) : bool
-  (compiler-backend-switch-target-phi-borrowed? (& targets) cases default-label))
 
 ;; A switch case value spells part of the edge block's label, and a case value
 ;; may be NEGATIVE: a dense switch is built from whatever integers the arms
@@ -3782,32 +3354,6 @@
     [(Unknown) false]
     [_ true]))
 
-(define (compiler-backend-current-arena-load
-  [target : be_state.CompilerBackendTarget]
-  [dst : String]) : String
-  (match target
-    [(be_state.CompilerBackendTarget.Linux)
-      (runtime_linux.compiler-backend-current-arena-load dst)]
-    [(be_state.CompilerBackendTarget.Windows)
-      (runtime_windows.compiler-backend-current-arena-load dst)]))
-
-(define (compiler-backend-runtime-usable-end-offset
-  [target : be_state.CompilerBackendTarget]) : String
-  (match target
-    [(be_state.CompilerBackendTarget.Linux)
-      (runtime_linux.compiler-backend-runtime-usable-end-offset)]
-    [(be_state.CompilerBackendTarget.Windows)
-      (runtime_windows.compiler-backend-runtime-usable-end-offset)]))
-
-(define (compiler-backend-current-arena-store
-  [target : be_state.CompilerBackendTarget]
-  [src : String]) : String
-  (match target
-    [(be_state.CompilerBackendTarget.Linux)
-      (runtime_linux.compiler-backend-current-arena-store src)]
-    [(be_state.CompilerBackendTarget.Windows)
-      (runtime_windows.compiler-backend-current-arena-store src)]))
-
 ;; Argument register for call arg `idx` under the target's calling convention.
 ;; System V (Linux) uses rdi/rsi/rdx/rcx/r8/r9;
 ;; Windows x64 passes the first four integer/pointer args in rcx/rdx/r8/r9.
@@ -3887,88 +3433,6 @@
         name))
     (not
       (be_operand.compiler-backend-index-function-defines? program-index name))))
-
-;; Implicit guards name the runtime entry directly. Trap if a provider
-;; returns instead of falling through to the unchecked operation.
-(define (compiler-backend-plain-abort-call
-  [backend-state : be_state.CompilerBackendState]
-  [symbol : (& str)]) : String
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-plain-abort
-    true)
-  (str_cat.str-cat "    call " symbol "\n    ud2\n"))
-
-;; True when a direct call targets a compiler/runtime-owned helper that takes
-;; at most four register arguments, never touches the caller's Win64 home area,
-;; and allocates its own frame before any OS/Win32 call. These helpers keep the
-;; Platform register convention (preserving RSI/RDI) without forcing every
-;; caller to reserve 32 bytes of shadow space.
-(define (compiler-backend-direct-call-shadow-free-runtime?
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [name : i64]) : bool
-  (let
-    [link-id : i64
-      (be_operand.compiler-backend-index-extern-link-symbol-id
-        program-index
-        name)]
-    (or
-      (cbi.compiler-builtin-backend-runtime-platform-id? name)
-      (cbi.compiler-builtin-backend-runtime-platform-id? link-id)
-      (let
-        [sym : String
-          (be_state.compiler-backend-symbol-text-index program-index link-id)]
-        (or
-          (string.eq sym "tl_memchr")
-          (string.eq sym "tl_abort_string")
-          (string.eq sym "tl_oob_abort_at")
-          (string.eq sym "tl_div_abort_at")
-          (string.eq sym "tl_shift_abort_at")
-          (string.eq sym "tl_panic_at"))))))
-
-(define (compiler-backend-direct-call-outgoing-shadow-space
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [name : i64]) : i64
-  (let
-    [shadow : i64 (compiler-backend-outgoing-shadow-space target convention)]
-    (if (and
-      (> shadow 0)
-      (not
-        (compiler-backend-direct-call-shadow-free-runtime? program-index name)))
-      shadow
-      0)))
-
-(define (compiler-backend-call-instr-outgoing-shadow-space
-  [target : be_state.CompilerBackendTarget]
-  [instr : (& instr compiler_ir_types.CompilerIrInstr)]
-  [stack-space : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]) : i64
-  (if (= (compiler-backend-outgoing-shadow-space target (Platform)) 0)
-    0
-    (match instr
-      [(or (Call _ name _ _) (TailCall name _ _))
-        (cond
-          ;; Stack arguments are stored above the home area, even for a callee
-          ;; that never uses it.
-          [(> stack-space 0)
-            (compiler-backend-outgoing-shadow-space
-              target
-              (compiler_regalloc.compiler-reg-direct-call-convention name))]
-          ;; An emitted abort call reserves its home area through the plain-abort
-          ;; flag, so a trap block the emitter drops does not cost a frame.
-          [(compiler-backend-runtime-abort-call? program-index name) 0]
-          [else
-            (compiler-backend-direct-call-outgoing-shadow-space
-              target
-              (compiler_regalloc.compiler-reg-direct-call-convention name)
-              program-index
-              name)])]
-      [(or (CallIndirect _) (TailCallIndirect _ _ _) (SpmdCall _)
-           (BoundsCheck _ _ _))
-        0]
-      [_ (compiler-backend-outgoing-shadow-space target (Platform))])))
 
 (define (compiler-backend-target-linux?
   [target : be_state.CompilerBackendTarget]) : bool

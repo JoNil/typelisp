@@ -266,7 +266,7 @@
 ;; Plan the identical-function folds of the sink at `sink-address` (0: none)
 ;; into its `fn-fold`: per function, the index of the earlier identical
 ;; function whose body it shares, or -1. The closed-image caller owns the
-;; policy (closed executable, no debug info), as for the legacy text fold.
+;; policy (closed executable, no debug info).
 (define (fold-identical-functions!
   [sink-address : i64]
   [export-hashes : (& (__tl_dyn-array i64))]) : unit

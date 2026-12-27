@@ -1623,11 +1623,11 @@
                           (let
                             [instr
                               (ir.compiler-ir-instr-seq-borrow instructions i)]
-                            (match (ir.compiler-source-spans-lookup-instr
+                            (match (ir.compiler-source-spans-lookup-instr-location
                               spans
                               (ir.compiler-ir-symbol-typed-id fname)
                               instr)
-                              [(Some span)
+                              [(Some (ir.CompilerSourceLocation _ span))
                                 (when
                                   (=
                                     (ast.ast-source-span-start-line span)

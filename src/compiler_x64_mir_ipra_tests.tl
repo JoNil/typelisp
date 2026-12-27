@@ -7,8 +7,8 @@
 (import compiler_intern as ci)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
-(import stdlib.text_buf)
 (import stdlib.test)
 
 (define (clobber-gp [b : (& mir_obj.MirFnBuilder)]) : i64
@@ -22,13 +22,20 @@
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [text : String
-      (text_buf.render
-        (text_buf.append
-          (text_buf.append
-            (text_buf.append (text_buf.empty) "    .globl _tl_fn\n_tl_fn:\n")
-            body-asm)
-          "    ret\n"))]
+    [acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        (str_cat.str-cat body-asm "    ret\n")
+        false
+        state)]
+    acc.fail-closed?))
+
+;; The clobbers the text fold records for one function with this body.
+(define (mir-ipra-test-scan-body
+  [body-asm : String]
+  [tail-indirect? : bool]
+  [state : be_state.CompilerBackendState]) : x64_ipra.MirIpraClobberAcc
+  (let
+    [text : String (str_cat.str-cat "    .globl _tl_fn\n_tl_fn:\n" body-asm)]
     [sym-map : backend_string_i64_map.Map
       (backend_string_i64_map.with-capacity 2)]
     [_ins : unit (backend_string_i64_map.insert-ref! (&mut sym-map) "_tl_fn" 0)]
@@ -46,6 +53,7 @@
     [emitted-xmm : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (set! (array-ref scc-id 0) 0)
     (set! (array-ref scc-needs 0) true)
+    (set! (array-ref has-tail 0) tail-indirect?)
     (let
       [ctx : i64
         (x64_ipra.mir-ipra-stream-fold-ctx-new
@@ -73,7 +81,11 @@
             (__tl_array-data emitted-xmm)))]
       (x64_ipra.mir-ipra-stream-fold-ctx-set-batch! ctx 0 1)
       (x64_ipra.mir-ipra-fold-text! ctx (& text) state)
-      (and (array-ref fn-seen 0) (array-ref scc-fail 0)))))
+      (test.assert-true (array-ref fn-seen 0) "the fold read the function")
+      (x64_ipra.MirIpraClobberAcc
+        (array-ref scc-gp 0)
+        (array-ref scc-xmm 0)
+        (array-ref scc-fail 0)))))
 
 (test
   mir-ipra-register-and-mnemonic-edge-cases
@@ -82,53 +94,41 @@
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
     [hi-byte : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    movb $1, %ah\n    movb $2, %ch\n    movb $3, %dh\n    movb $4, %bh\n    ret\n"
         false
         state)]
     [avx512-hi : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    vmovdqa64 (%rdi), %zmm17{k1}{z}\n    kmovw %eax, %k3\n    vaddpd %zmm1, %zmm2, %zmm15{k1}\n    movq %rax, %fs:0\n    ret\n"
         false
         state)]
     [rep-ops : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    rep movsb\n    rep ret\n"
-        false
-        state)]
+      (mir-ipra-test-scan-body "    rep movsb\n    rep ret\n" false state)]
     [rep-stos : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    rep stosq\n    ret\n"
-        false
-        state)]
+      (mir-ipra-test-scan-body "    rep stosq\n    ret\n" false state)]
     [lock-xadd : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    lock xaddq %r9, (%rdi)\n    lock cmpxchgq %r10, (%rsi)\n    ret\n"
         false
         state)]
     [xchg-two : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    xchgq %r8, %r11\n    ret\n"
-        false
-        state)]
+      (mir-ipra-test-scan-body "    xchgq %r8, %r11\n    ret\n" false state)]
     [cmpxchg16 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    lock cmpxchg16b (%rdi)\n    ret\n"
         false
         state)]
     [sign-ext : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    cltq\n    cqto\n    ret\n"
-        false
-        state)]
+      (mir-ipra-test-scan-body "    cltq\n    cqto\n    ret\n" false state)]
     [fail-ops-1 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone "    cpuid\n" false state)]
+      (mir-ipra-test-scan-body "    cpuid\n" false state)]
     [fail-ops-2 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone "    xgetbv\n" false state)]
+      (mir-ipra-test-scan-body "    xgetbv\n" false state)]
     [fail-ops-3 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone "    vzeroall\n" false state)]
+      (mir-ipra-test-scan-body "    vzeroall\n" false state)]
     [fail-ops-4 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    vpgatherdd %ymm2, (%rdi,%ymm1,4), %ymm0\n"
         false
         state)]
@@ -209,37 +209,37 @@
         "    movups (%rax), %xmm2\n"
         state)]
     [acc-ok : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    call tl_copy_chunks_0\n    call tl_copy_chunks_1\n    ret\n"
         false
         state)]
     [acc-rot-24 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    call tl_copy_chunks_2\n    ret\n"
         false
         state)]
     [acc-rot-32 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    call tl_copy_chunks_3\n    ret\n"
         false
         state)]
     [acc-rot-48 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    call tl_copy_chunks_4\n    ret\n"
         false
         state)]
     [acc-rot-64 : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    call tl_copy_chunks_5\n    ret\n"
         false
         state)]
     [acc-rot-bad : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    call tl_copy_chunks_6\n    ret\n"
         false
         state)]
     [acc-oob : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
+      (mir-ipra-test-scan-body
         "    call tl_copy_chunks_99\n    ret\n"
         false
         state)]
@@ -697,3 +697,111 @@
             (x64_ipra.mir-ipra-lookup-callee-clobber ctx "_tl_indirect_fn" 1)
             -1))
         "fail-closed MIR summary marks scc-fail and refuses exact lookup"))))
+
+(test
+  mir-ipra-asm-scanner-soundness
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [leaf-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
+        false
+        state)]
+    [idiv-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        "    cqto\n    idivq %rcx\n    ret\n"
+        false
+        state)]
+    [imul2-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    imulq %rdi, %rsi\n    ret\n" false state)]
+    [imul1-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    imulq %rcx\n    ret\n" false state)]
+    [abort-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
+        false
+        state)]
+    [syscall-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    syscall\n    ret\n" false state)]
+    [unknown-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    foobarq %rdi, %rax\n    ret\n" false state)]
+    [vgather-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
+        false
+        state)]
+    [switch-ok-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    jmp *(%r10)\n" false state)]
+    [tail-ind-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    jmp *%r11\n" true state)]
+    [movsq-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    movsq\n    ret\n" false state)]
+    [movsb-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    movsb\n    ret\n" false state)]
+    [movsbq-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    movsbq (%rdi), %r8\n    ret\n" false state)]
+    [semi-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "    nop; movq $1, %r8\n    ret\n" false state)]
+    [semi-label-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body "foo: movq $1, %r8; bar:\n    ret\n" false state)]
+    [jcc-local-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
+        false
+        state)]
+    [jcc-nonlocal-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
+        false
+        state)]
+    [jcc-tail-merge-acc : x64_ipra.MirIpraClobberAcc
+      (mir-ipra-test-scan-body
+        "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
+        false
+        state)]
+    (test.assert-true
+      (and (not leaf-acc.fail-closed?) (= leaf-acc.gp 1025) (= leaf-acc.xmm 4))
+      "leaf asm scanner extracts exact GP {rax,r10} and XMM {xmm2} masks")
+    (test.assert-true
+      (and (not idiv-acc.fail-closed?) (= idiv-acc.gp 5))
+      "idivq clobbers implicit {rax,rdx}")
+    (test.assert-true
+      (and (not imul2-acc.fail-closed?) (= imul2-acc.gp 64))
+      "2-op imulq writes only destination register")
+    (test.assert-true
+      (and (not imul1-acc.fail-closed?) (= imul1-acc.gp 5))
+      "1-op imulq writes implicit {rax,rdx}")
+    (test.assert-true
+      (and (not abort-acc.fail-closed?) (= abort-acc.gp 1) (= abort-acc.xmm 0))
+      "noreturn abort call does not fail closed")
+    (test.assert-true
+      (and
+        syscall-acc.fail-closed?
+        unknown-acc.fail-closed?
+        vgather-acc.fail-closed?)
+      "syscall, unrecognized mnemonics, and vgather fail closed")
+    (test.assert-true
+      (and (not switch-ok-acc.fail-closed?) tail-ind-acc.fail-closed?)
+      "jmp * fails closed iff function contains TailCallIndirect")
+    (test.assert-true
+      (and
+        (not movsq-acc.fail-closed?)
+        (= movsq-acc.gp 192)
+        (not movsb-acc.fail-closed?)
+        (= movsb-acc.gp 192)
+        (not movsbq-acc.fail-closed?)
+        (= movsbq-acc.gp 256))
+      "non-rep movsb/movsq clobber {rsi,rdi} while movsbq writes only dst")
+    (test.assert-true
+      (and semi-acc.fail-closed? semi-label-acc.fail-closed?)
+      "semicolon statement separator fails closed anywhere on a non-comment line")
+    (test.assert-true
+      (and
+        (not jcc-local-acc.fail-closed?)
+        (= jcc-local-acc.gp 0)
+        (= jcc-local-acc.xmm 0)
+        jcc-nonlocal-acc.fail-closed?
+        jcc-tail-merge-acc.fail-closed?)
+      "conditional jumps require intra-function local target; non-local and .L_tl_tail_ fail closed")))

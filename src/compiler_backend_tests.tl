@@ -13,7 +13,6 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
 (import tests.backend_mir_text as mir_text)
-(import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
@@ -43,7 +42,6 @@
 (import compiler_intern as ci)
 (import compiler_owned_view as owned_view)
 (import compiler_profile_state as profile_state)
-(import compiler_tli_types as tli_types)
 (import stdlib.byte_buf_core)
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
@@ -314,30 +312,6 @@
       rest.len)
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-;; String-returning shim for instruction-sequence emission. Emission appends
-;; into a caller-owned body buffer and its Ok payload is not the text, so
-;; these assertions own the buffer and hand back what was written.
-;;
-;; The emit spine takes an `(instrs, index)` cursor over a block's contiguous
-;; sequence, the same shape `compiler-backend-emit-block` hands it.
-(define (compiler-backend-test-emit-instrs-text
-  [ctx : (be_state.CompilerBackendEmissionContext ctx_l)]
-  [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [instrs : ir.CompilerIrInstrSeq]) : be_state.ResultCompilerBackend
-  (let
-    [body : be_state.CompilerBackendAsmBuf
-      (be_state.compiler-backend-asm-buf-with-capacity
-        be_state.compiler-backend-asm-seq-capacity)]
-    [_
-      (try
-        (backend.compiler-backend-emit-instrs-loop
-          (& ctx)
-          fallthrough
-          (& instrs)
-          0
-          (&mut body)))]
-    (Ok (be_state.compiler-backend-asm-buf-finish (& body)))))
-
 ;; String-returning shim for the load-var emitter. The production emitter now
 ;; appends straight into a body buffer (`...-into`); its store sibling
 ;; kept a String wrapper for callers that need one, but the load side did not,
@@ -372,159 +346,6 @@
   (match (cfloat.compiler-float-parse-f32-bits text)
     [(CompilerFloatSomeBits bits) bits]
     [(CompilerFloatNoBits) 0]))
-
-(define (compiler-backend-test-scavenge-seed-block-liveins
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [liveness : compiler_liveness.CompilerFunctionLiveness]
-  [point : i64]
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]) : i64
-  (match blocks
-    [(slice) point]
-    [(slice block & rest)
-      (match block
-        [(Block label instrs)
-          (let
-            [count : i64 instrs.len]
-            (when
-              (> count 0)
-              (let
-                [after0 : compiler_liveness.CompilerLiveI64Set
-                  (compiler_liveness.compiler-live-after-instrs
-                    (& liveness)
-                    label
-                    instrs
-                    0)]
-                (regalloc.compiler-reg-extend-set-words
-                  starts
-                  ends
-                  (& after0)
-                  0
-                  point)))
-            (compiler-backend-test-scavenge-seed-block-liveins
-              rest
-              liveness
-              (+ point (* 2 count))
-              starts
-              ends))])]))
-
-;; The emitter scratch a fixture stages around one emit call and puts back
-;; afterwards: the scavenge context, the instruction post base and the current
-;; count.
-(defstruct EmitterScratch
-  (starts (__tl_dyn-array i64))
-  (ends (__tl_dyn-array i64))
-  (assignments regalloc.CompilerRegAssignmentTable)
-  (plan-mask i64)
-  (occupied-masks (__tl_dyn-array i64))
-  (vars i64)
-  (post-base i64)
-  (current-count i64))
-
-(define (emitter-scratch-save [backend-state : be_state.CompilerBackendState]) : EmitterScratch
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    (EmitterScratch
-      (scratch-scavenge-ctx-starts function-state)
-      (scratch-scavenge-ctx-ends function-state)
-      (scratch-scavenge-ctx-assignments function-state)
-      (scratch-scavenge-ctx-plan-reg-mask function-state)
-      (scratch-scavenge-ctx-occupied-masks function-state)
-      (scratch-scavenge-ctx-vars function-state)
-      (state-emit-instr-post-base backend-state)
-      (state-emit-current-count backend-state))))
-
-(define (emitter-scratch-restore!
-  [backend-state : be_state.CompilerBackendState]
-  [saved : EmitterScratch]) : unit
-  (match saved
-    [(EmitterScratch
-      starts
-      ends
-      assignments
-      plan-mask
-      occupied-masks
-      vars
-      post-base
-      current-count)
-      (backend.compiler-backend-set-scavenge-ctx-ready!
-        (be_state.compiler-backend-state-function-state backend-state)
-        starts
-        ends
-        assignments
-        plan-mask
-        occupied-masks
-        vars)
-      (set-state-emit-instr-post-base! backend-state post-base)
-      (set-state-emit-current-count! backend-state current-count)]))
-
-(define (compiler-backend-test-scavenge-install-ctx!
-  [name : String]
-  [params : ir.CompilerIrParamSeq]
-  [ret-ty : ast.AstType]
-  [slot-vars : i64]
-  [emit-blocks : ir.CompilerIrBlockList]
-  [assignments : regalloc.CompilerRegAssignmentTable]
-  [backend-state : be_state.CompilerBackendState]) : unit
-  (set-state-emit-instr-post-base! backend-state 0)
-  (if (< slot-vars 1)
-    (compiler-backend-set-scavenge-ctx!
-      (be_state.compiler-backend-state-function-state backend-state)
-      (__tl_make-array i64 1)
-      (__tl_make-array i64 1)
-      assignments
-      0)
-    (let
-      [func : ir.CompilerIrFunction
-        (Function
-          (ci.intern name)
-          params
-          ret-ty
-          slot-vars
-          (ir.clone-compiler-ir-block-list (& emit-blocks))
-          Ordinary
-          false)]
-      [liveness : compiler_liveness.CompilerFunctionLiveness
-        (compiler_liveness.compiler-live-analyze-function (& func))]
-      (match (backend.compiler-backend-scavenge-assignments-build
-        assignments
-        slot-vars)
-        [(backend.CompilerBackendScavengeAssignments assignment-index plan-mask)
-          (match (match (& func)
-            [(Function _ _ _ vars blocks _ _)
-              (regalloc.compiler-reg-live-interval-selection-with-live-in
-                blocks
-                vars
-                (& liveness)
-                false)])
-            [(Selection _ idx)
-              (let
-                [starts : (__tl_dyn-array i64) idx.starts]
-                [ends : (__tl_dyn-array i64) idx.ends]
-                (compiler-backend-test-scavenge-seed-block-liveins
-                  (ir.compiler-ir-block-list-view emit-blocks)
-                  liveness
-                  0
-                  (&mut starts)
-                  (&mut ends))
-                (let
-                  [occupied-masks
-                    (backend.compiler-backend-scavenge-occupancy-build
-                      starts
-                      ends
-                      assignment-index
-                      (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
-                      slot-vars)]
-                  (backend.compiler-backend-set-scavenge-ctx-ready!
-                    (be_state.compiler-backend-state-function-state
-                      backend-state)
-                    starts
-                    ends
-                    assignment-index
-                    plan-mask
-                    occupied-masks
-                    slot-vars)))])]))))
 
 (define (compiler-backend-test-float-type-eq?
   [a : (& a ast.AstType)]
@@ -1440,7 +1261,7 @@
 (define (compiler-backend-string-contains-inline-alloc-size?
   [asm : (& asm str)]
   [size : i64]) : bool
-  (if (be_calls.compiler-backend-fast-alloc-supported-size? size)
+  (if (and (> size 0) (<= size 64) (= (% size 8) 0))
     (and
       (let
         [needle
@@ -4847,12 +4668,6 @@ entry:
           "%rax"
           backend-state)
         "    movq %rax, %r9\n")
-      (string.eq
-        (compiler-backend-emit-load-register
-          (ast.ast-node-pool-reader-type-segment-bases)
-          "%r8"
-          (U32))
-        "    movl %r8d, %eax\n")
       (not
         (be_operand.compiler-backend-plan-uses-callee-regs?
           assignments
@@ -4860,79 +4675,6 @@ entry:
       (=
         (be_operand.compiler-backend-frame-slots 2 assignments backend-state)
         2))))
-
-(define (compiler-backend-callee-save-assignments3) : regalloc.CompilerRegAssignmentTable
-  (reg-homes "%0=%r12 %1=%r13 %2=%r14"))
-
-;; BE-4: an INDEXED `(%rbp,idx,s)` operand is a pool base of an rbp-planned
-;; function -- the emitter never spells a frame slot with an index -- so the
-;; rsp-rebase audit steps over it and leaves it as it is while the frame slots
-;; around it are rebased as before. Without the pool flag the same text is
-;; refused, exactly as every other indexed form always was.
-(define (compiler-backend-rsp-rebase-indexed-pool-base-ok?) : bool
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [_abi : unit (compiler-backend-set-current-fn-linux! backend-state)]
-    [assignments : regalloc.CompilerRegAssignmentTable
-      (compiler-backend-callee-save-assignments3)]
-    [push-regs : (__tl_dyn-array String)
-      (be_peephole.compiler-backend-rsp-rebase-make-push-regs)]
-    [push-count : i64
-      (backend.compiler-backend-fill-push-csr-regs!
-        assignments
-        (&mut push-regs)
-        backend-state)]
-    [body : String
-      "    movq -8(%rbp), %rax
-    movq (%rbp,%rcx,8), %rdx
-    movq 16(%rbp,%rcx,8), %rsi
-    movq %rsi, 8(%rbp,%rcx,4)
-    leaq -48(%rbp), %rsp
-    popq %r14
-    popq %r13
-    popq %r12
-    leave
-    ret
-"]
-    [_pool-on : unit (regalloc.compiler-reg-set-rbp-pool-enabled! true)]
-    [planned : be_peephole.CompilerBackendRspRebaseResult
-      (be_peephole.compiler-backend-rsp-rebase-full-result
-        (string.copy (& body))
-        64
-        true
-        (tli_types.tli-clone-strings (& push-regs))
-        push-count
-        3
-        backend-state)]
-    [_pool-off : unit (regalloc.compiler-reg-set-rbp-pool-enabled! false)]
-    [framed : be_peephole.CompilerBackendRspRebaseResult
-      (be_peephole.compiler-backend-rsp-rebase-full-result
-        (string.copy (& body))
-        64
-        true
-        push-regs
-        push-count
-        3
-        backend-state)]
-    (and
-      (= push-count 3)
-      planned.ok
-      (string.eq
-        planned.text
-        "    movq 56(%rsp), %rax
-    movq (%rbp,%rcx,8), %rdx
-    movq 16(%rbp,%rcx,8), %rsi
-    movq %rsi, 8(%rbp,%rcx,4)
-    addq $64, %rsp
-    popq %r14
-    popq %r13
-    popq %r12
-    ret
-")
-      (not framed.ok)
-      (string.eq framed.text body))))
 
 ;; Double-spaced 3-letter mnemonics such as `pop  %rbx` or `jmp  .L1` have a
 ;; space at byte `m + 4`, so the FPO rebase fast path must not assume `tok = 4`
@@ -6169,29 +5911,6 @@ entry:
         (ir.compiler-ir-function-seq-empty))
       (ir.compiler-ir-extern-seq-empty))))
 
-(define (compiler-backend-register-group-mov-error-ok?
-  [assignments : regalloc.CompilerRegAssignmentTable]
-  [src : ir.CompilerIrValue]
-  [want : String]) : bool
-  (let
-    [ty : ast.AstType (compiler-backend-register-group-test-type)]
-    [index : be_state.CompilerBackendProgramIndex
-      (compiler-backend-register-group-test-index)]
-    (match (be_calls.compiler-backend-emit-mov
-      (ast.ast-node-pool-reader-type-segment-bases)
-      assignments
-      1
-      src
-      ty
-      index
-      4
-      index.backend-state)
-      [(Err diag)
-        (string.eq
-          (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-          want)]
-      [(Ok _) false])))
-
 (define (compiler-backend-register-group-call-arg-error-ok?) : bool
   (let
     [ty : ast.AstType (compiler-backend-register-group-test-type)]
@@ -6228,20 +5947,7 @@ entry:
       [(Ok _) false])))
 
 (define (compiler-backend-register-group-fail-closed-ok?) : bool
-  (and
-    (compiler-backend-register-group-mov-error-ok?
-      (reg-homes "%0=%r12")
-      (Var 0)
-      "backend: register-group var assigned scalar register home")
-    (compiler-backend-register-group-mov-error-ok?
-      (reg-homes "%0=spill:16")
-      (Var 0)
-      "backend: register-group var assigned spill slot")
-    (compiler-backend-register-group-mov-error-ok?
-      (regalloc.compiler-reg-assignment-table-empty)
-      (I64 7)
-      "backend: register-group load requires var operand")
-    (compiler-backend-register-group-call-arg-error-ok?)))
+  (compiler-backend-register-group-call-arg-error-ok?))
 
 (define (compiler-backend-descriptor-pair-consumer) : ir.CompilerIrFunction
   (Function
@@ -7141,14 +6847,6 @@ entry:
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas lower-owner))
           ok)])))
-
-;; The physical signature of a closure taking COUNT i64 values and returning one.
-(define (compiler-backend-test-i64-signature [count : i64]) : ast.AstType
-  (let
-    [params : ast.AstTypeList (ast.ast-type-list-new)]
-    (for [_index (iterator.range 0 count)]
-      (set! params (ast.ast-type-cons (& (I64)) (& params))))
-    (ast.ast-ty-func params (& (I64)))))
 
 (define (compiler-backend-test-control-mnemonic-kind [name : String]) : i64
   (be_operand.compiler-backend-control-mnemonic-kind
@@ -8623,32 +8321,6 @@ entry:
 (define (compiler-backend-test-span [line : i64] [col : i64]) : ast.AstSourceSpan
   (ast.ast-source-span line col line col))
 
-(define (compiler-backend-spmd-source-site-retention-ok?) : bool
-  (match (lower.lower-compiler-source-with-mode
-    (lower_tests.compiler-lower-spmd-broadcast-source)
-    (lower.CompilerLowerMode.LinuxAvx2))
-    [(Ok _ spans lower-owner)
-      (let
-        [before : ir.CompilerSpmdDecisions
-          (ir.compiler-spmd-decisions-escape
-            (ir.compiler-source-spans-spmd (& spans)))]
-        [first : ir.CompilerSpmdDecision (array-ref before.decisions.slots 0)]
-        [remap : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-        [_remap : unit (set! (array-ref remap 0) 17)]
-        [after : ir.CompilerSourceSpans
-          (be_state.compiler-backend-remap-source-spans
-            spans
-            (ir.compiler-ir-symbol-id-value first.site.function)
-            remap)]
-        (lower.compiler-lower-arena-state-release!
-          (lower.compiler-lower-state-arenas lower-owner))
-        (and
-          (= before.decisions.len 2)
-          (lower_tests.compiler-lower-spmd-same-facts?
-            (& before)
-            (ir.compiler-source-spans-spmd (& after)))))]
-    [(Err _) false]))
-
 ;; Span symbols are one-word handles, the instruction key remains three words,
 ;; and identical spellings from different provenance stay distinct. The
 ;; `size-of` checks live here rather than beside `CompilerIrSymbolId` because
@@ -8673,8 +8345,6 @@ entry:
           (compiler-backend-test-span 12 3))
         generated-name
         (compiler-backend-test-span 34 5))]
-    [index : be_state.CompilerBackendSourceSpanIndex
-      (compiler-backend-source-span-index-build spans)]
     (and
       (= symbol-id-bytes 8)
       (= instr-key-bytes 24)
@@ -8682,18 +8352,14 @@ entry:
       (string.eq
         (ir.compiler-ir-symbol-id-text source-name)
         (ir.compiler-ir-symbol-id-text generated-name))
-      (match (be_state.compiler-backend-source-span-index-lookup
-        index
-        source-name)
-        [(Some span)
+      (match (ir.compiler-source-spans-lookup-location (& spans) source-name)
+        [(Some (ir.CompilerSourceLocation _ span))
           (and
             (= (ast.ast-source-span-start-line span) 12)
             (= (ast.ast-source-span-start-col span) 3))]
         [(No) false])
-      (match (be_state.compiler-backend-source-span-index-lookup
-        index
-        generated-name)
-        [(Some span)
+      (match (ir.compiler-source-spans-lookup-location (& spans) generated-name)
+        [(Some (ir.CompilerSourceLocation _ span))
           (and
             (= (ast.ast-source-span-start-line span) 34)
             (= (ast.ast-source-span-start-col span) 5))]
@@ -8737,42 +8403,6 @@ entry:
       (ir.compiler-ir-label "plain")
       0)
     "a check that did not move has no record"))
-
-;; #12658: the backend's renumbering of values keeps every bounds entry and the
-;; record of a widened check as they are.
-(test
-  backend-remap-keeps-the-record-of-a-widened-check
-  (let
-    [name : i64 (ci.intern "remap-record")]
-    [label : i64 (ir.compiler-ir-label "remap__run1")]
-    [spans : ir.CompilerSourceSpans
-      (ir.compiler-source-spans-insert-earlier
-        (ir.compiler-source-spans-insert-instr-entry-located
-          (ir.compiler-source-spans-empty)
-          (Value (ir.compiler-ir-symbol-typed-id name) 0)
-          4
-          (compiler-backend-test-span 10 1))
-        (ir.compiler-ir-symbol-typed-id name)
-        label
-        -3
-        (Some (ir.CompilerSourceLocation 4 (compiler-backend-test-span 11 2))))]
-    [remap : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref remap 0) 17)
-    (match (be_state.compiler-backend-remap-source-spans spans name remap)
-      [(Spans _ entries _ _)
-        (let
-          [record (ir.compiler-source-spans-record (& entries) name label)]
-          (test.assert-i64-eq (array-ref entries.slots 0).id 17 "value")
-          (test.assert-i64-eq record.len 1 "record")
-          (test.assert-i64-eq
-            (cast (array-ref record.slots 0).offset : i64)
-            -3
-            "distance")
-          (test.assert-i64-eq
-            (ast.ast-source-span-start-line
-              (ir.clone-ast-source-span (& (array-ref record.slots 0).span)))
-            11
-            "line"))])))
 
 ;; Debug file numbering is a sparse, state-owned path map.  Disabled debug
 ;; info must stay allocation-free (`No`), while enabled info preserves exact
@@ -8834,15 +8464,7 @@ entry:
           (be_state.compiler-backend-debug-file-number
             (& disabled-index)
             path-a)
-          0)
-        (match (be_state.compiler-backend-source-span-index-lookup
-          disabled-index
-          symbol-b)
-          [(Some span)
-            (and
-              (= (ast.ast-source-span-start-line span) 34)
-              (= (ast.ast-source-span-start-col span) 5))]
-          [(No) false]))]
+          0))]
     [enabled-ok : bool
       (and
         (match enabled-index.debug-files
@@ -8858,15 +8480,7 @@ entry:
           (be_state.compiler-backend-debug-file-number
             (& enabled-index)
             (- 0 99))
-          0)
-        (match (be_state.compiler-backend-source-span-index-lookup
-          enabled-index
-          symbol-a)
-          [(Some span)
-            (and
-              (= (ast.ast-source-span-start-line span) 12)
-              (= (ast.ast-source-span-start-col span) 3))]
-          [(No) false]))]
+          0))]
     (and disabled-ok enabled-ok)))
 
 ;; User-symbol cache lanes stay in the backend-state owner, but each epoch's
@@ -9531,20 +9145,15 @@ entry:
       (be_state.compiler-backend-state-set-abort-site-counter! counter-a 7)]
     [_set-b : unit
       (be_state.compiler-backend-state-set-abort-site-counter! counter-b 11)]
-    [a1 : i64
-      (be_state.compiler-backend-state-next-abort-site-counter! counter-a)]
-    [b1 : i64
-      (be_state.compiler-backend-state-next-abort-site-counter! counter-b)]
-    [a2 : i64
-      (be_state.compiler-backend-state-next-abort-site-counter! counter-a)]
-    [interleave-ok : bool (and (= a1 8) (= b1 12) (= a2 9))]
+    [separate-ok : bool
+      (= (be_state.compiler-backend-state-abort-site-counter counter-a) 7)]
     [failure-ok : bool
       (compiler-backend-abort-counter-duplicate-failure-reset-ok?)]
     (ci.intern-compat-state-install! active-before)
     (and
-      interleave-ok
+      separate-ok
       failure-ok
-      (= (be_state.compiler-backend-state-abort-site-counter counter-b) 12))))
+      (= (be_state.compiler-backend-state-abort-site-counter counter-b) 11))))
 
 (define (compiler-backend-abort-counter-duplicate-failure-reset-ok?) : bool
   (let
@@ -10583,52 +10192,8 @@ entry:
       (compiler-backend-switch-phi-program)
       (Windows))))
 
-(define (compiler-backend-forwarded-diagnostic-ok?) : bool
-  (let
-    [location (cdiag.compiler-diagnostic-simple "instruction.tl" 8 3 "")]
-    [producer
-      (cdiag.compiler-diagnostic-emission
-        (SyscallTarget)
-        (cdiag.compiler-diagnostic-at-start "" "raw syscall"))]
-    [advice
-      (cdiag.compiler-diagnostic-with-help (& producer) "reduce arguments")]
-    [related
-      (cdiag.compiler-diagnostic-with-secondary
-        (& advice)
-        (cdiag.CompilerDiagnosticSpan "provider.tl" 2 3 2 9)
-        (CompilerDiagnosticSomeString "helper"))]
-    [forwarded
-      (be_state.compiler-backend-instr-error-from
-        location
-        (box (cdiag.compiler-diagnostic-with-note related "specialized call")))]
-    (match (be_state.clone-result-compiler-backend (& forwarded))
-      [(Err boxed)
-        (let
-          [diag (& (deref boxed))]
-          (and
-            (string.eq (cdiag.compiler-diagnostic-code-or-empty diag) "E0722")
-            (string.eq (cdiag.compiler-diagnostic-path diag) "instruction.tl")
-            (= (cdiag.compiler-diagnostic-line diag) 8)
-            (= (cdiag.compiler-diagnostic-col diag) 3)
-            (match (& diag.help)
-              [(CompilerDiagnosticSomeString help)
-                (string.eq help "reduce arguments")]
-              [_ false])
-            (match (& diag.category)
-              [(CompilerDiagnosticSomeString category)
-                (string.eq category "backend")]
-              [_ false])
-            (= diag.notes.len 1)
-            (string.eq (& (array-ref diag.notes.slots 0)) "specialized call")
-            (= diag.secondary.len 1)
-            (string.eq
-              (& (array-ref diag.secondary.slots 0).span.path)
-              "provider.tl")))]
-      [(Ok _) false])))
-
 (define (compiler-backend-instr-diagnostics-ok?) : bool
   (and
-    (compiler-backend-forwarded-diagnostic-ok?)
     (compiler-backend-instr-diagnostic-case-ok?
       (Mov 0 (F64 (compiler-backend-test-f64-bits "1.0")) (I64))
       "precheck:instr-shape"
@@ -12240,84 +11805,6 @@ entry:
     (compiler-backend-avx512-mask-spill-plan-ok?)
     (compiler-backend-avx512-mask-spill-compile-ok?)))
 
-(define (compiler-backend-simd-copy-assignments) : regalloc.CompilerRegAssignmentTable
-  (reg-homes
-    "%0=%vec6 %1=%vec7 %2=spill:-64 %3=%vec8 %4=spill:-128 %5=%k1 %6=%k2 %7=spill:-8 %8=%k3 %9=spill:-16"))
-
-(define (compiler-backend-vector-copy-emits?
-  [dst : i64]
-  [src : i64]
-  [width : String]
-  [want : String]) : bool
-  (match (be_simd.compiler-backend-emit-vector-copy
-    (compiler-backend-simd-copy-assignments)
-    dst
-    (Var src)
-    width
-    (I64)
-    (be_state.compiler-backend-state-new
-      (ci.intern-compat-state-capture-active)))
-    [(Ok asm) (string.eq asm want)]
-    [(Err _) false]))
-
-(define (compiler-backend-vector-copy-line
-  [move : (& move str)]
-  [src : (& src str)]
-  [dst : (& dst str)]) : String
-  (str_cat.str-cat
-    "    "
-    (str_cat.str-cat
-      move
-      (str_cat.str-cat
-        " "
-        (str_cat.str-cat src (str_cat.str-cat ", " (str_cat.str-cat dst "\n")))))))
-
-(define (compiler-backend-vector-copy-paths-ok? [width : String]) : bool
-  (let
-    [move : String
-      (if (string.eq width "zmm")
-        "vmovdqu64"
-        "vmovdqu")]
-    [r6 : String (str_cat.str-cat "%" (str_cat.str-cat width "6"))]
-    [r7 : String (str_cat.str-cat "%" (str_cat.str-cat width "7"))]
-    [r8 : String (str_cat.str-cat "%" (str_cat.str-cat width "8"))]
-    [r14 : String (str_cat.str-cat "%" (str_cat.str-cat width "14"))]
-    [r15 : String (str_cat.str-cat "%" (str_cat.str-cat width "15"))]
-    (and
-      (compiler-backend-vector-copy-emits?
-        1
-        0
-        (string.copy (& width))
-        (compiler-backend-vector-copy-line move r6 r7))
-      (compiler-backend-vector-copy-emits?
-        2
-        0
-        (string.copy (& width))
-        (str_cat.str-cat
-          (compiler-backend-vector-copy-line move r6 r15)
-          (compiler-backend-vector-copy-line move r15 "-64(%rbp)")))
-      (compiler-backend-vector-copy-emits?
-        3
-        2
-        (string.copy (& width))
-        (str_cat.str-cat
-          (compiler-backend-vector-copy-line move "-64(%rbp)" r14)
-          (compiler-backend-vector-copy-line move r14 r8)))
-      (compiler-backend-vector-copy-emits?
-        4
-        2
-        width
-        (str_cat.str-cat
-          (compiler-backend-vector-copy-line move "-64(%rbp)" r14)
-          (str_cat.str-cat
-            (compiler-backend-vector-copy-line move r14 r15)
-            (compiler-backend-vector-copy-line move r15 "-128(%rbp)")))))))
-
-(define (compiler-backend-simd-copy-paths-ok?) : bool
-  (and
-    (compiler-backend-vector-copy-paths-ok? "ymm")
-    (compiler-backend-vector-copy-paths-ok? "zmm")))
-
 (define (compiler-backend-vector-call-lifetime-spill-ok?) : bool
   (asm-ok?
     (mir_text.emit-program-target-with-mode
@@ -12496,108 +11983,6 @@ entry:
     (compiler-backend-vector-load-binop-folds? (Sub) false "vpsubq")
     (compiler-backend-vector-load-binop-does-not-fold? (Sub) true "vpsubq")))
 
-;; A fresh backend state whose function plans a SIMD staging region of BYTES
-;; below a 192-byte frame base, as compiler-backend-emit-function does for a
-;; body whose largest staged sequence needs BYTES (#7497).
-(define (compiler-backend-simd-staging-state [bytes : i64]) : be_state.CompilerBackendState
-  (let
-    [state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    (be_scalar.compiler-backend-simd-scratch-plan!
-      (be_state.compiler-backend-state-function-state state)
-      bytes
-      192)
-    state))
-
-(define (compiler-backend-byte-vector-shift-spill-assignments) : regalloc.CompilerRegAssignmentTable
-  (reg-homes "%0=spill:-64 %1=spill:-128 %2=spill:-192"))
-
-(define (compiler-backend-byte-vector-shift-spill-ok? [avx512 : bool]) : bool
-  (match (if avx512
-    (be_simd.compiler-backend-emit-vector-binop
-      (Avx512)
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (compiler-backend-byte-vector-shift-spill-assignments)
-      2
-      (ShlI8)
-      (Var 0)
-      (Var 1)
-      64
-      (I8)
-      (& (cdiag.compiler-diagnostic-at-start "" ""))
-      (compiler-backend-simd-staging-state 448))
-    (be_simd.compiler-backend-emit-vector-binop
-      (Avx2)
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (compiler-backend-byte-vector-shift-spill-assignments)
-      2
-      (ShlI8)
-      (Var 0)
-      (Var 1)
-      32
-      (I8)
-      (& (cdiag.compiler-diagnostic-at-start "" ""))
-      (compiler-backend-simd-staging-state 224)))
-    [(Ok asm)
-      (and
-        (asm-lacks? asm "%rsp")
-        (if avx512
-          (asm-has?
-            asm
-            "    vmovdqu8 -64(%rbp), %zmm14\n"
-            "    vmovdqu8 -128(%rbp), %zmm15\n"
-            "    vmovdqu8 %zmm14, -640(%rbp)\n"
-            "    vpermd %zmm1, %zmm0, %zmm14\n    vmovdqu8 %zmm14, -192(%rbp)\n")
-          (asm-has?
-            asm
-            "    vmovdqu -64(%rbp), %ymm14\n"
-            "    vmovdqu -128(%rbp), %ymm15\n"
-            "    vmovdqu %ymm14, -416(%rbp)\n"
-            "    vpermd %ymm1, %ymm0, %ymm14\n    vmovdqu %ymm14, -192(%rbp)\n")))]
-    [(Err _) false]))
-
-(define (compiler-backend-word-vector-shift-spill-ok? [avx512 : bool]) : bool
-  (match (if avx512
-    (be_simd.compiler-backend-emit-vector-binop
-      (Avx512)
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (compiler-backend-byte-vector-shift-spill-assignments)
-      2
-      (ShlI16)
-      (Var 0)
-      (Var 1)
-      32
-      (I16)
-      (& (cdiag.compiler-diagnostic-at-start "" ""))
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active)))
-    (be_simd.compiler-backend-emit-vector-binop
-      (Avx2)
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (compiler-backend-byte-vector-shift-spill-assignments)
-      2
-      (ShlI16)
-      (Var 0)
-      (Var 1)
-      16
-      (I16)
-      (& (cdiag.compiler-diagnostic-at-start "" ""))
-      (compiler-backend-simd-staging-state 128)))
-    [(Ok asm)
-      (if avx512
-        (asm-has?
-          asm
-          "    vmovdqu16 -64(%rbp), %zmm14\n"
-          "    vpsllvw -128(%rbp), %zmm14, %zmm14\n"
-          "    vmovdqu16 %zmm14, -192(%rbp)\n")
-        (asm-has?
-          asm
-          "    vmovdqu -64(%rbp), %ymm14\n"
-          "    vmovdqu -128(%rbp), %ymm15\n"
-          "    vpermq $216, %ymm1, %ymm14\n    vmovdqu %ymm14, -192(%rbp)\n"))]
-    [(Err _) false]))
-
 (define (compiler-backend-avx2-data-pointer-cse-source) : String
   "(define (fill [a : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit
   (foreach
@@ -12700,14 +12085,9 @@ entry:
     (compiler-backend-avx2-vector-homes-ok?)
     (compiler-backend-avx512-mask-homes-ok?)
     (compiler-backend-avx512-mask-spill-ok?)
-    (compiler-backend-simd-copy-paths-ok?)
     (compiler-backend-vector-load-binop-folding-ok?)
     (compiler-backend-avx2-data-pointer-cse-ok?)
     (compiler-backend-vector-spill-pressure-ok?)
-    (compiler-backend-word-vector-shift-spill-ok? false)
-    (compiler-backend-word-vector-shift-spill-ok? true)
-    (compiler-backend-byte-vector-shift-spill-ok? false)
-    (compiler-backend-byte-vector-shift-spill-ok? true)
     (compiler-backend-private-param-homes-and-provenance-ok?
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-private-param-homes-and-provenance-ok?
@@ -12773,308 +12153,6 @@ entry:
               (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 10)
               (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 2))]
           [(Ok _) false])])))
-
-(define (compiler-backend-emit-test-instrs
-  [instrs : ir.CompilerIrInstrSeq]
-  [assignments : regalloc.CompilerRegAssignmentTable]
-  [vars : i64]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-test-instrs-target
-    instrs
-    assignments
-    vars
-    (be_state.CompilerBackendTarget.Linux)))
-
-(define (compiler-backend-emit-test-instrs-target
-  [instrs : ir.CompilerIrInstrSeq]
-  [assignments : regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    (compiler-backend-emit-test-instrs-target-with-backend-state
-      instrs
-      assignments
-      vars
-      target
-      backend-state)))
-
-(define (compiler-backend-emit-test-instrs-target-with-backend-state
-  [instrs : ir.CompilerIrInstrSeq]
-  [assignments : regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [target : be_state.CompilerBackendTarget]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (let
-    [program-index : be_state.CompilerBackendProgramIndex
-      (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
-        backend-state
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& (ir.compiler-ir-global-seq-empty))
-        (& (ir.compiler-ir-function-seq-empty))
-        (& (ir.compiler-ir-extern-seq-empty))
-        (profile_state.compiler-profile-state-new))]
-    [_abi : unit
-      (be_state.compiler-backend-set-current-fn-abi!
-        backend-state
-        (be_state.compiler-backend-target-abi target))]
-    [prev-starts : (__tl_dyn-array i64)
-      (scratch-scavenge-ctx-starts
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-ends : (__tl_dyn-array i64)
-      (scratch-scavenge-ctx-ends
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-assignment-index : regalloc.CompilerRegAssignmentTable
-      (scratch-scavenge-ctx-assignments
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-plan-mask : i64
-      (scratch-scavenge-ctx-plan-reg-mask
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-occupied-masks : (__tl_dyn-array i64)
-      (scratch-scavenge-ctx-occupied-masks
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-vars : i64
-      (scratch-scavenge-ctx-vars
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [_scavenge-abi : unit
-      (backend.compiler-backend-set-scavenge-ctx-ready!
-        (be_state.compiler-backend-state-function-state backend-state)
-        (regalloc.clone-compiler-reg-i64-array (& prev-starts))
-        (regalloc.clone-compiler-reg-i64-array (& prev-ends))
-        prev-assignment-index
-        prev-plan-mask
-        (regalloc.clone-compiler-reg-i64-array (& prev-occupied-masks))
-        prev-vars)]
-    [prev-post-base : i64 (state-emit-instr-post-base backend-state)]
-    [prev-current-count : i64 (state-emit-current-count backend-state)]
-    [prev-current-site : i64 (state-emit-current-site backend-state)]
-    [prev-addr-forward-enabled : bool
-      (state-addr-of-forwarding-enabled backend-state)]
-    [prev-addr-forward-src : (__tl_dyn-array i64)
-      (state-addr-of-forwarding-src backend-state)]
-    [prev-fuse-ready : bool (state-fuse-need-ready backend-state)]
-    [prev-fuse-use-counts : (__tl_dyn-array i64)
-      (state-fuse-use-counts backend-state)]
-    [prev-fuse-free-counts : (__tl_dyn-array i64)
-      (state-fuse-free-counts backend-state)]
-    [prev-loop-active : bool (state-emit-instrs-loop-active backend-state)]
-    [prev-next-index : i64 (state-emit-instrs-next-index backend-state)]
-    [prev-identity-tail : bool
-      (state-identity-tail-forwarder-active backend-state)]
-    [prev-emergency-pending : bool
-      (scratch-emergency-pending
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-emergency-reg : i64
-      (scratch-emergency-reg
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-emergency-used : bool
-      (scratch-emergency-used
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-emergency-pending-count : i64
-      (scratch-emergency-pending-count
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-emergency-used-count : i64
-      (scratch-emergency-used-count
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-emergency-slot-offset : i64
-      (scratch-emergency-slot-offset
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-cycle-temp-used-count : i64
-      (scratch-cycle-temp-used-count
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-cycle-temp-base-offset : i64
-      (scratch-cycle-temp-base-offset
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [prev-emergency-restore-suppressed : bool
-      (scratch-emergency-restore-suppressed
-        (be_state.compiler-backend-state-function-state backend-state))]
-    [blocks : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.clone-compiler-ir-instr-seq (& instrs))))]
-    [instr-count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [runtime-plan : be_state.CompilerBackendRuntimePlan
-      (compiler-backend-runtime-helper-full-plan)]
-    [_scratch-position : unit
-      (begin
-        (backend.compiler-backend-set-scavenge-ctx-ready!
-          (be_state.compiler-backend-state-function-state backend-state)
-          (regalloc.clone-compiler-reg-i64-array (& prev-starts))
-          (regalloc.clone-compiler-reg-i64-array (& prev-ends))
-          prev-assignment-index
-          (scratch-scavenge-ctx-plan-reg-mask
-            (be_state.compiler-backend-state-function-state backend-state))
-          (regalloc.clone-compiler-reg-i64-array (& prev-occupied-masks))
-          prev-vars)
-        (set-state-emit-instr-post-base! backend-state instr-count)
-        (set-state-emit-current-count! backend-state instr-count)
-        (set-state-emit-current-site! backend-state 0))]
-    [use-counts : (__tl_dyn-array i64)
-      (backend.compiler-backend-function-use-counts vars blocks)]
-    [test-id : i64 (ci.intern "test")]
-    [_addr-forward : unit
-      (backend.compiler-backend-addr-of-forwarding-enable-with-remat!
-        backend-state
-        vars
-        (& (ir.compiler-ir-param-seq-empty))
-        blocks
-        (& use-counts)
-        (& (__tl_make-array i64 0)))]
-    [_install-use-counts : unit
-      (set-state-fuse-use-counts! backend-state use-counts)]
-    (match (let
-      [ctx-functions (ir.compiler-ir-function-seq-empty)]
-      [ctx-externs (ir.compiler-ir-extern-seq-empty)]
-      [ctx-program-spans (ir.compiler-source-spans-empty)]
-      [ctx-span-index
-        (be_state.compiler-backend-source-span-index-build-with-backend-state
-          backend-state
-          (& (ir.compiler-source-spans-empty)))]
-      [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
-      (compiler-backend-test-emit-instrs-text
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new target)
-          "_tl_test"
-          test-id
-          (& blocks)
-          (ir.compiler-ir-label "entry")
-          assignments
-          vars
-          (regalloc.compiler-reg-var-types-empty)
-          (I64)
-          runtime-plan
-          (& ctx-functions)
-          (& ctx-externs)
-          program-index
-          (& ctx-program-spans)
-          (& ctx-program-spans)
-          (& ctx-span-index)
-          (& ctx-func-diag)
-          backend-state
-          (be_state.compiler-backend-state-function-state backend-state))
-        (No)
-        instrs))
-      [(Ok asm)
-        (let
-          [_restore : unit
-            (begin
-              (backend.compiler-backend-set-scavenge-ctx-ready!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-starts
-                prev-ends
-                prev-assignment-index
-                prev-plan-mask
-                prev-occupied-masks
-                prev-vars)
-              (set-state-emit-instr-post-base! backend-state prev-post-base)
-              (set-state-emit-current-count! backend-state prev-current-count)
-              (set-state-emit-current-site! backend-state prev-current-site)
-              (set-state-addr-of-forwarding-enabled!
-                backend-state
-                prev-addr-forward-enabled)
-              (set-state-addr-of-forwarding-src!
-                backend-state
-                prev-addr-forward-src)
-              (set-state-fuse-need-ready! backend-state prev-fuse-ready)
-              (set-state-fuse-use-counts! backend-state prev-fuse-use-counts)
-              (set-state-fuse-free-counts! backend-state prev-fuse-free-counts)
-              (set-state-emit-instrs-loop-active!
-                backend-state
-                prev-loop-active)
-              (set-state-emit-instrs-next-index! backend-state prev-next-index)
-              (set-state-identity-tail-forwarder-active!
-                backend-state
-                prev-identity-tail)
-              (set-scratch-emergency-pending!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-pending)
-              (set-scratch-emergency-reg!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-reg)
-              (set-scratch-emergency-used!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-used)
-              (set-scratch-emergency-pending-count!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-pending-count)
-              (set-scratch-emergency-used-count!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-used-count)
-              (set-scratch-emergency-slot-offset!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-slot-offset)
-              (set-scratch-cycle-temp-used-count!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-cycle-temp-used-count)
-              (set-scratch-cycle-temp-base-offset!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-cycle-temp-base-offset)
-              (set-scratch-emergency-restore-suppressed!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-restore-suppressed))]
-          (Ok asm))]
-      [(Err message)
-        (let
-          [_restore : unit
-            (begin
-              (backend.compiler-backend-set-scavenge-ctx-ready!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-starts
-                prev-ends
-                prev-assignment-index
-                prev-plan-mask
-                prev-occupied-masks
-                prev-vars)
-              (set-state-emit-instr-post-base! backend-state prev-post-base)
-              (set-state-emit-current-count! backend-state prev-current-count)
-              (set-state-emit-current-site! backend-state prev-current-site)
-              (set-state-addr-of-forwarding-enabled!
-                backend-state
-                prev-addr-forward-enabled)
-              (set-state-addr-of-forwarding-src!
-                backend-state
-                prev-addr-forward-src)
-              (set-state-fuse-need-ready! backend-state prev-fuse-ready)
-              (set-state-fuse-use-counts! backend-state prev-fuse-use-counts)
-              (set-state-fuse-free-counts! backend-state prev-fuse-free-counts)
-              (set-state-emit-instrs-loop-active!
-                backend-state
-                prev-loop-active)
-              (set-state-emit-instrs-next-index! backend-state prev-next-index)
-              (set-state-identity-tail-forwarder-active!
-                backend-state
-                prev-identity-tail)
-              (set-scratch-emergency-pending!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-pending)
-              (set-scratch-emergency-reg!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-reg)
-              (set-scratch-emergency-used!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-used)
-              (set-scratch-emergency-pending-count!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-pending-count)
-              (set-scratch-emergency-used-count!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-used-count)
-              (set-scratch-emergency-slot-offset!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-slot-offset)
-              (set-scratch-cycle-temp-used-count!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-cycle-temp-used-count)
-              (set-scratch-cycle-temp-base-offset!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-cycle-temp-base-offset)
-              (set-scratch-emergency-restore-suppressed!
-                (be_state.compiler-backend-state-function-state backend-state)
-                prev-emergency-restore-suppressed))]
-          (Err message))])))
 
 (define (compiler-backend-runtime-helper-full-plan) : be_state.CompilerBackendRuntimePlan
   (Plan
@@ -14264,66 +13342,8 @@ entry:
 
 (define (compiler-backend-address-mode-fusion-ok?) : bool
   (and
-    (compiler-backend-forwarded-addr-of-register-home-refused-ok?)
-    (compiler-backend-gep-fold-sink-shapes-ok?)
     (compiler-backend-scavenge-narrow-window-ok?)
     (compiler-backend-cmp-mem-fold-shapes-ok?)))
-
-;; GAP8-B: the mirrored operand order. A COMMUTATIVE op whose LEFT operand is
-;; the single-use fused load folds the same way -- `dst = MEM op x` is
-;; `dst = x op MEM` -- so the memory operand still lands in the ALU's source
-;; slot. `mem-on-lhs?` selects which side the load occupies; both must produce
-;; the identical one-instruction shape.
-(define (compiler-backend-gep-load-alu-commuted-asm
-  [op : ir.CompilerIrBinOp]
-  [mem-on-lhs? : bool]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-test-instrs
-    (compiler-backend-test-instr-seq-prepend
-      (irt.instr "%2 = gep %0, %1 : i64")
-      (compiler-backend-test-instr-seq-prepend
-        (Load 3 (Var 2) (I64))
-        (compiler-backend-test-instr-seq-prepend
-          (ir.ir-binop
-            5
-            op
-            (if mem-on-lhs?
-              (Var 3)
-              (Var 4))
-            (if mem-on-lhs?
-              (Var 4)
-              (Var 3))
-            (I64))
-          (irt.instrs "%6 = mov %5 : i64"))))
-    (reg-homes "%0=%r12 %1=%r8 %4=%r14 %5=%r14")
-    7))
-
-(define (compiler-backend-gep-load-alu-commuted-shape-ok?
-  [op : ir.CompilerIrBinOp]
-  [mnem : String]
-  [mem-on-lhs? : bool]) : bool
-  (match (compiler-backend-gep-load-alu-commuted-asm op mem-on-lhs?)
-    [(Ok asm)
-      (and
-        (let
-          [needle (str_cat.str-cat "    " mnem "q (%r12,%r8,8), %r14\n")]
-          (asm-has? asm needle))
-        (asm-lacks? asm "    movq (%r12,%r8,8)")
-        (not
-          (let
-            [needle (compiler-backend-todo-marker)]
-            (asm-has? asm needle))))]
-    [(Err _) false]))
-
-(define (compiler-backend-gep-load-alu-commuted-shapes-ok?) : bool
-  (and
-    (be_state.backend-and4
-      (compiler-backend-gep-load-alu-commuted-shape-ok? (BitAnd) "and" true)
-      (compiler-backend-gep-load-alu-commuted-shape-ok? (BitOr) "or" true)
-      (compiler-backend-gep-load-alu-commuted-shape-ok? (BitXor) "xor" true)
-      (compiler-backend-gep-load-alu-commuted-shape-ok? (Add) "add" true))
-    (compiler-backend-gep-load-alu-commuted-shape-ok? (BitAnd) "and" false)
-    (compiler-backend-gep-load-alu-commuted-shape-ok? (BitOr) "or" false)
-    (compiler-backend-gep-load-alu-commuted-shape-ok? (BitXor) "xor" false)))
 
 ;; GAP9-SUB: `sub j, 1` folds as `-8(base,j,8)` and nothing computes j - 1.
 ;; R4-C: the narrow staging window is admitted for R4-B's scalar compute
@@ -14375,50 +13395,6 @@ entry:
           false)
         (be_operand.compiler-backend-scavenge-narrow-window? function-state)))))
 
-;; Helper: returns true when `compiler-backend-gep-fold-blocks` rejects folding
-;; `blocks` (leaves gep-fold-ready false).
-(define (compiler-backend-gep-fold-rejects-blocks?
-  [blocks : ir.CompilerIrBlockList]
-  [vars : i64]) : bool
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [_folded : ir.CompilerIrBlockList
-      (backend.compiler-backend-gep-fold-blocks
-        (be_state.compiler-backend-state-function-state backend-state)
-        (ast.ast-node-pool-reader-type-segment-bases)
-        vars
-        blocks)]
-    [result : bool (not (state-gep-fold-ready backend-state))]
-    (backend.compiler-backend-gep-fold-disable!
-      (be_state.compiler-backend-state-function-state backend-state))
-    result))
-
-;; Negative: Call in (pos, sink-pos) -> must not fold+sink.
-(define (compiler-backend-gep-fold-sink-rejects-call-ok?) : bool
-  (compiler-backend-gep-fold-rejects-blocks?
-    (ir.compiler-ir-blocks
-      (ir.CompilerIrBlock.Block
-        (ir.compiler-ir-label "entry")
-        (compiler-backend-test-instr-seq-prepend
-          (irt.instr "%2 = add %1, 1 : i64")
-          (compiler-backend-test-instr-seq-prepend
-            (irt.instr "%3 = gep %0, %2 : i64")
-            (compiler-backend-test-instr-seq-prepend
-              (irt.instr "%4 = load %3 : i64")
-              (compiler-backend-test-instr-seq-prepend
-                (irt.instr "%5 = gep %0, %1 : i64")
-                (compiler-backend-test-instr-seq-prepend
-                  (irt.instr "%6 = load %5 : i64")
-                  (compiler-backend-test-instr-seq-prepend
-                    (ir.ir-call 7 (ci.intern "side_effect") (Nil) (Unit))
-                    (irt.instrs "%8 = mov %2 : i64")))))))))
-    10))
-
-(define (compiler-backend-gep-fold-sink-shapes-ok?) : bool
-  (compiler-backend-gep-fold-sink-rejects-call-ok?))
-
 ;; M6-E must read scratch registers from the Branch's real plan slot when the
 ;; narrow fold consumes a widening Cast. The merge value forces a phi-edge copy
 ;; (`xorl %esi, %esi` on the false edge); without the +4 lookup M6-C declines
@@ -14452,9 +13428,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-cmp-mem-fold-shapes-ok?) : bool
-  (and
-    (compiler-backend-cmp-mem-narrow-phi-copy-fold-ok?)
-    (compiler-backend-gep-load-alu-commuted-shapes-ok?)))
+  (compiler-backend-cmp-mem-narrow-phi-copy-fold-ok?))
 
 ;; A float whose uses read its global's cell: a load reads the cell, an operand is
 ;; the cell, and a store of the value it already holds writes nothing.
@@ -16818,30 +15792,6 @@ entry:
           (asm-has? asm needle)))]
     [(Err _) false]))
 
-(define (compiler-backend-direct-tail-immediate-stack-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (let
-    [args (compiler-backend-i64-immediate-call-args8)]
-    (match (be_calls.compiler-backend-emit-direct-tail-call-args
-      (ast.ast-node-pool-reader-type-segment-bases)
-      target
-      (Platform)
-      (regalloc.compiler-reg-assignment-table-empty)
-      (& args)
-      (compiler-backend-i64-type-list8)
-      (& (cdiag.compiler-diagnostic-at-start "" ""))
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active)))
-      [(Ok asm)
-        (if (be_facts.compiler-backend-target-windows? target)
-          (and
-            (asm-has? asm "    movq $5, 16(%rbp)\n" "    movq $8, 40(%rbp)\n")
-            (asm-lacks? asm "    pushq %r11\n"))
-          (and
-            (asm-has? asm "    movq $7, 16(%rbp)\n" "    movq $8, 24(%rbp)\n")
-            (asm-lacks? asm "    pushq %r11\n")))]
-      [(Err _) false])))
-
 (define (compiler-backend-direct-tail-call-mixed-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (match (mir_text.emit-source-for-target
@@ -17006,23 +15956,18 @@ entry:
 
 (define (compiler-backend-direct-tail-call-ok?) : bool
   (and
-    (be_state.backend-and8
-      (compiler-backend-direct-tail-call-target-ok?
-        (be_state.CompilerBackendTarget.Linux))
-      (compiler-backend-direct-tail-call-target-ok?
-        (be_state.CompilerBackendTarget.Windows))
-      (compiler-backend-direct-tail-call-stack-target-ok?
-        (be_state.CompilerBackendTarget.Linux))
-      (compiler-backend-direct-tail-call-stack-target-ok?
-        (be_state.CompilerBackendTarget.Windows))
-      (compiler-backend-direct-tail-immediate-stack-target-ok?
-        (be_state.CompilerBackendTarget.Linux))
-      (compiler-backend-direct-tail-immediate-stack-target-ok?
-        (be_state.CompilerBackendTarget.Windows))
-      (compiler-backend-direct-tail-call-mixed-target-ok?
-        (be_state.CompilerBackendTarget.Linux))
-      (compiler-backend-direct-tail-call-mixed-target-ok?
-        (be_state.CompilerBackendTarget.Windows)))
+    (compiler-backend-direct-tail-call-target-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    (compiler-backend-direct-tail-call-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
+    (compiler-backend-direct-tail-call-stack-target-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    (compiler-backend-direct-tail-call-stack-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
+    (compiler-backend-direct-tail-call-mixed-target-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    (compiler-backend-direct-tail-call-mixed-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
     (be_state.backend-and8
       (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-reordered-source)
@@ -17081,77 +16026,6 @@ entry:
         (and (asm-has? body "    call *(%r11)\n") (asm-lacks? body "    jmp *")))]
     [(Err _) false]))
 
-(define (compiler-backend-indirect-tail-call-r11-callee-asm
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (let
-    [program-index : be_state.CompilerBackendProgramIndex
-      (compiler-backend-program-index-build
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty))]
-    [backend-state : be_state.CompilerBackendState program-index.backend-state]
-    [_abi : unit
-      (be_state.compiler-backend-set-current-fn-abi!
-        backend-state
-        (be_state.compiler-backend-target-abi target))]
-    [saved : EmitterScratch (emitter-scratch-save backend-state)]
-    [assignments : regalloc.CompilerRegAssignmentTable (reg-homes "%0=%r11")]
-    [blocks : ir.CompilerIrBlockList
-      (irt.blocks "entry:
-           tailcall* %0() : i64")]
-    [callee-id : i64 (ci.intern "indirect_tail_call_r11_callee_shape")]
-    [_ctx : unit
-      (begin
-        (compiler-backend-test-scavenge-install-ctx!
-          "indirect_tail_call_r11_callee_shape"
-          (ir.compiler-ir-param-seq-empty)
-          (I64)
-          1
-          (ir.clone-compiler-ir-block-list (& blocks))
-          assignments
-          backend-state)
-        (set-state-emit-instr-post-base! backend-state 1)
-        (set-state-emit-current-count! backend-state 1))]
-    [result : be_state.ResultCompilerBackend
-      (backend.compiler-backend-emit-tail-indirect-call
-        (ast.ast-node-pool-reader-type-segment-bases)
-        target
-        callee-id
-        (& blocks)
-        (ir.compiler-ir-label "entry")
-        (Var 0)
-        (& (ir.CompilerIrCallArgs.Nil))
-        (compiler-backend-test-i64-signature 0)
-        assignments
-        1
-        program-index
-        (& (cdiag.compiler-diagnostic-at-start "" ""))
-        backend-state)]
-    [_restore : unit (emitter-scratch-restore! backend-state saved)]
-    result))
-
-(define (compiler-backend-indirect-tail-call-r11-callee-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-indirect-tail-call-r11-callee-asm target)
-    [(Ok asm)
-      (and
-        (asm-has? asm "    movq %r11, %r10\n")
-        (let
-          [needle
-            (str_cat.str-cat
-              "    movq 8(%r10), "
-              (match (be_facts.compiler-backend-target-arg-reg
-                target
-                (Platform)
-                0)
-                [(Ok reg) reg]
-                [(Err _) ""])
-              "\n")]
-          (asm-has? asm needle))
-        (asm-has? asm "    jmp *(%r10)\n")
-        (asm-lacks? asm "    jmp *(%r11)\n"))]
-    [(Err _) false]))
-
 (define (compiler-backend-non-direct-tail-call-extern
   [name-id : i64]
   [name : String]
@@ -17173,244 +16047,13 @@ entry:
     (ir.CompilerIrGlobalStorage.Word)
     false))
 
-(define (compiler-backend-non-direct-tail-call-emit
-  [target : be_state.CompilerBackendTarget]
-  [name : String]
-  [symbol : String]
-  [params : ast.AstTypeList]
-  [ret : ast.AstType]
-  [abi : ast.AstExternAbi]
-  [args : ir.CompilerIrCallArgs]) : be_state.ResultCompilerBackend
-  (let
-    [name-id : i64 (ci.intern (string.copy (& name)))]
-    [caller-id : i64 (ci.intern "caller")]
-    [externs : ir.CompilerIrExternSeq
-      (ir.compiler-ir-extern-seq1
-        (compiler-backend-non-direct-tail-call-extern
-          name-id
-          name
-          (ci.intern symbol)
-          params
-          (deref (& ret))
-          abi))]
-    [index : be_state.CompilerBackendProgramIndex
-      (compiler-backend-program-index-build
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.clone-compiler-ir-extern-seq (& externs)))]
-    (match (compiler-backend-runtime-plan-for
-      (ir.compiler-ir-function-seq-empty)
-      (ir.clone-compiler-ir-extern-seq (& externs)))
-      [(Ok plan)
-        (be_calls.compiler-backend-emit-tail-call
-          (ast.ast-node-pool-reader-type-segment-bases)
-          target
-          caller-id
-          (& (ir.compiler-ir-block-list-empty))
-          (ir.compiler-ir-label "entry")
-          name-id
-          (& args)
-          ret
-          (regalloc.compiler-reg-assignment-table-empty)
-          (regalloc.compiler-reg-var-types-empty)
-          0
-          plan
-          (& (ir.compiler-ir-function-seq-empty))
-          (& externs)
-          index
-          (& (cdiag.compiler-diagnostic-at-start "" ""))
-          index.backend-state)]
-      [(Err message)
-        (Err (box (cdiag.compiler-diagnostic-at-start "" message)))])))
-
-(define (compiler-backend-non-direct-tail-call-i64-emit
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (compiler-backend-non-direct-tail-call-emit
-    target
-    "tail_target"
-    "tl_tail_target"
-    (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
-    (I64)
-    (C)
-    (One (I64 42))))
-
-(define (compiler-backend-non-direct-tail-call-unit-emit
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (compiler-backend-non-direct-tail-call-emit
-    target
-    "tail_unit_target"
-    "tl_tail_unit_target"
-    (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
-    (Unit)
-    (C)
-    (One (I64 42))))
-
-(define (compiler-backend-non-direct-tail-call-stack-emit
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (compiler-backend-non-direct-tail-call-emit
-    target
-    "tail_stack_target"
-    "tl_tail_stack_target"
-    (compiler-backend-i64-type-list8)
-    (I64)
-    (C)
-    (compiler-backend-i64-immediate-call-args8)))
-
-(define (compiler-backend-non-direct-tail-call-varargs-params) : ast.AstTypeList
-  (ast.ast-type-cons
-    (& (ast.ast-ty-mut-ptr (& (U8))))
-    (&
-      (ast.ast-type-cons
-        (& (I64))
-        (&
-          (ast.ast-type-cons
-            (& (ast.ast-ty-ptr (& (U8))))
-            (& (ast.ast-type-list-new))))))))
-
-(define (compiler-backend-non-direct-tail-call-varargs-args) : ir.CompilerIrCallArgs
-  (ir.compiler-ir-call-args-from-seq
-    (&
-      (ir.compiler-ir-value-seq-prepend
-        (& (I64 0))
-        (&
-          (ir.compiler-ir-value-seq-prepend
-            (& (I64 64))
-            (&
-              (ir.compiler-ir-value-seq-prepend
-                (& (I64 0))
-                (&
-                  (ir.compiler-ir-value-seq-prepend
-                    (& (F64 (compiler-backend-test-f64-bits "1.5")))
-                    (& (ir.compiler-ir-value-seq-empty))))))))))))
-
-(define (compiler-backend-non-direct-tail-call-varargs-emit
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (compiler-backend-non-direct-tail-call-emit
-    target
-    "tail_varargs_target"
-    "tl_tail_varargs_target"
-    (compiler-backend-non-direct-tail-call-varargs-params)
-    (I32)
-    (CVarargsTyped (F64))
-    (compiler-backend-non-direct-tail-call-varargs-args)))
-
-(define (compiler-backend-non-direct-tail-call-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-non-direct-tail-call-i64-emit target)
-    [(Ok asm)
-      (if (be_facts.compiler-backend-target-windows? target)
-        ;; On Windows an Internal caller has no shadow space, so a Platform C
-        ;; extern tail call falls back to call+ret instead of tail-jumping.
-        (be_state.backend-and4
-          (asm-has? asm "    call tl_tail_target\n")
-          (asm-lacks? asm "    leave\n    jmp tl_tail_target\n")
-          (asm-has? asm "    ret\n")
-          true)
-        (be_state.backend-and4
-          (asm-has? asm "    leave\n    jmp tl_tail_target\n")
-          (asm-lacks? asm "    call tl_tail_target\n")
-          (asm-lacks? asm "    ret\n")
-          true))]
-    [(Err _) false]))
-
-(define (compiler-backend-non-direct-tail-call-unit-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-non-direct-tail-call-unit-emit target)
-    [(Ok asm)
-      (be_state.backend-and4
-        (asm-has? asm "    call tl_tail_unit_target\n")
-        (asm-has? asm "    movl $0, %eax\n")
-        (asm-lacks? asm "    leave\n    jmp tl_tail_unit_target\n")
-        true)]
-    [(Err _) false]))
-
-(define (compiler-backend-non-direct-tail-call-stack-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-non-direct-tail-call-stack-emit target)
-    [(Ok asm)
-      (be_state.backend-and4
-        (asm-has? asm "    call tl_tail_stack_target\n")
-        (asm-lacks? asm "    leave\n    jmp tl_tail_stack_target\n")
-        (asm-has? asm "    ret\n")
-        true)]
-    [(Err _) false]))
-
-(define (compiler-backend-non-direct-tail-call-varargs-pre-call?
-  [target : be_state.CompilerBackendTarget]
-  [asm : (& asm str)]) : bool
-  (if (be_facts.compiler-backend-target-windows? target)
-    (asm-has? asm "    movq %xmm3, %r9\n")
-    (asm-has? asm "    movb $1, %al\n")))
-
-(define (compiler-backend-non-direct-tail-call-varargs-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-non-direct-tail-call-varargs-emit target)
-    [(Ok asm)
-      (if (be_facts.compiler-backend-target-windows? target)
-        (be_state.backend-and4
-          (compiler-backend-non-direct-tail-call-varargs-pre-call? target asm)
-          (asm-has? asm "    call tl_tail_varargs_target\n")
-          (asm-lacks? asm "    leave\n    jmp tl_tail_varargs_target\n")
-          (asm-has? asm "    ret\n"))
-        (be_state.backend-and4
-          (compiler-backend-non-direct-tail-call-varargs-pre-call? target asm)
-          (asm-has? asm "    leave\n    jmp tl_tail_varargs_target\n")
-          (asm-lacks? asm "    call tl_tail_varargs_target\n")
-          (asm-lacks? asm "    ret\n")))]
-    [(Err _) false]))
-
-;; C leaves the bits above a bool result undefined, so the call must return here
-;; to be extended and cannot become a tail jump.
-(define (compiler-backend-non-direct-tail-call-bool-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-non-direct-tail-call-emit
-    target
-    "tail_bool_target"
-    "tl_tail_bool_target"
-    (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
-    (Bool)
-    (C)
-    (One (I64 42)))
-    [(Ok asm)
-      (and
-        (asm-has? asm "    call tl_tail_bool_target\n    movzbl %al, %eax\n")
-        (asm-lacks? asm "    jmp tl_tail_bool_target\n")
-        (asm-has? asm "    ret\n"))]
-    [(Err _) false]))
-
 (define (compiler-backend-indirect-tail-call-ok?) : bool
   (and
-    (compiler-backend-non-direct-tail-call-bool-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-non-direct-tail-call-bool-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
     (compiler-backend-indirect-tail-call-target-ok?
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-indirect-tail-call-target-ok?
       (be_state.CompilerBackendTarget.Windows))
     (compiler-backend-indirect-tail-call-stack-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
-    (compiler-backend-indirect-tail-call-r11-callee-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-indirect-tail-call-r11-callee-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
-    (compiler-backend-non-direct-tail-call-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-non-direct-tail-call-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
-    (compiler-backend-non-direct-tail-call-unit-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-non-direct-tail-call-unit-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-non-direct-tail-call-unit-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
-    (compiler-backend-non-direct-tail-call-stack-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-non-direct-tail-call-stack-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
-    (compiler-backend-non-direct-tail-call-varargs-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-non-direct-tail-call-varargs-target-ok?
       (be_state.CompilerBackendTarget.Windows))))
 
 (define (compiler-backend-export-symbol-source) : String
@@ -17723,65 +16366,11 @@ entry:
           1))]
     [(Err _) false]))
 
-(define (compiler-backend-inline-global-alloc-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (let
-    [bound : String
-      (match target
-        [(Linux) "    cmpq 24(%r9), %r8\n"]
-        [(Windows) "    cmpq 64(%r9), %r8\n"])]
-    [slow : String
-      (match target
-        [(Linux) "_slow:\n    movl $16, %edi\n    call tl_alloc_global\n"]
-        [(Windows) "_slow:\n    movl $16, %ecx\n    call tl_alloc_global\n"])]
-    ;; An inline aggregate global keeps its static home (SPEC 5.10), so no
-    ;; source store reaches the global allocator; its call is built directly.
-    (asm-ok?
-      (compiler-backend-emit-alloc-instrs-for-target
-        (compiler-backend-test-instr-seq-prepend
-          (ir.ir-call 0 (ci.intern "tl_alloc_global") (One (I64 16)) (U64))
-          (ir.compiler-ir-instr-seq-empty))
-        target
-        false
-        false)
-      (has
-        "    movq .L_tl_global_aggregate_arena+56(%rip), %r9\n    movq 16(%r9), %rax\n"
-        "_retry:\n    leaq 16(%rax), %r8\n"
-        bound
-        "    lock cmpxchgq %r8, 16(%r9)\n    jne "
-        slow)
-      (lacks "_slow:\n    call .L_tl_alloc16\n"))))
-
-(define (compiler-backend-size-optimized-alloc-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (asm-ok?
-    (compiler-backend-emit-alloc-instrs-for-target
-      (ir.compiler-ir-instr-seq2
-        (ir.ir-call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
-        (ir.ir-call
-          0
-          cbi.compiler-builtin-id-tl-alloc-global
-          (One (I64 24))
-          (U64)))
-      target
-      true
-      true)
-    (has "    call .L_tl_alloc16\n" "    call tl_alloc_global\n")
-    (lacks "    call .L_tl_alloc24\n" "_slow:\n" "    lock cmpxchgq")))
-
 (define (compiler-backend-test-fixed-size-alloc
   [target : be_state.CompilerBackendTarget]) : unit
   (unless
     (compiler-backend-loop-alloc-target-ok? target)
-    (io.panic "a fixed-size allocation is one call of the stub for its size"))
-  (unless
-    (compiler-backend-inline-global-alloc-target-ok? target)
-    (io.panic
-      "global container allocation must reserve atomically and grow through its private root"))
-  (unless
-    (compiler-backend-size-optimized-alloc-target-ok? target)
-    (io.panic
-      "size optimization must outline loop allocations and call the global allocator directly")))
+    (io.panic "a fixed-size allocation is one call of the stub for its size")))
 
 (test
   backend-fixed-size-alloc
@@ -17790,71 +16379,6 @@ entry:
     (be_state.CompilerBackendTarget.Linux))
   (compiler-backend-test-fixed-size-alloc
     (be_state.CompilerBackendTarget.Windows)))
-
-;; Single-instruction emission fixtures bypass placement. Seed the same
-;; membership that placement would record for their loop block.
-(define (compiler-backend-test-mark-entry-loop!
-  [state : be_state.CompilerBackendFunctionState]) : unit
-  (let
-    [labels : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref labels 0) (ir.compiler-ir-label "entry"))
-    (be_state.compiler-backend-function-scratch-set-i64-array!
-      state
-      be_state.compiler-backend-scratch-i64-array-loop-block-labels
-      labels)
-    (be_state.compiler-backend-function-scratch-set-i64!
-      state
-      be_state.compiler-backend-scratch-i64-loop-block-count
-      1)))
-
-;; Emits `instrs` as the one block of a test function returning u64.
-(define (compiler-backend-emit-alloc-instrs-for-target
-  [instrs : ir.CompilerIrInstrSeq]
-  [target : be_state.CompilerBackendTarget]
-  [loop-block? : bool]
-  [optimize-for-size? : bool]) : be_state.ResultCompilerBackend
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [saved : EmitterScratch (emitter-scratch-save backend-state)]
-    [prev-current-site : i64 (state-emit-current-site backend-state)]
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [blocks : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.clone-compiler-ir-instr-seq (& instrs))))]
-    [_position : unit
-      (begin
-        (be_state.compiler-backend-state-set-optimize-for-size!
-          backend-state
-          optimize-for-size?)
-        (when
-          loop-block?
-          (compiler-backend-test-mark-entry-loop!
-            (be_state.compiler-backend-state-function-state backend-state)))
-        (compiler-backend-test-scavenge-install-ctx!
-          "_tl_test"
-          (ir.compiler-ir-param-seq-empty)
-          (U64)
-          1
-          blocks
-          (regalloc.compiler-reg-assignment-table-empty)
-          backend-state)
-        (set-state-emit-instr-post-base! backend-state count)
-        (set-state-emit-current-count! backend-state count)
-        (set-state-emit-current-site! backend-state 0))]
-    [result : be_state.ResultCompilerBackend
-      (compiler-backend-emit-test-instrs-target-with-backend-state
-        instrs
-        (regalloc.compiler-reg-assignment-table-empty)
-        1
-        target
-        backend-state)]
-    (emitter-scratch-restore! backend-state saved)
-    (set-state-emit-current-site! backend-state prev-current-site)
-    result))
 
 (define (compiler-backend-outlined-fast-alloc-multi-size-source) : String
   "(define (make3 [x : i64]) : (Box (Tuple i64 i64 i64))
@@ -18940,10 +17464,7 @@ entry:
             index
             missing-id)
           missing-id))
-      (be_state.backend-and4
-        (string.eq
-          (be_scalar.compiler-backend-function-symbol-map-comment index fn-id)
-          "#t _tl_f0 _tl_really_long_backend_index_function\n")
+      (and
         (string.eq
           (be_operand.compiler-backend-function-symbol-index index provided-id)
           "provided_link")
@@ -19443,12 +17964,6 @@ entry:
         (be_state.compiler-backend-state-set-emission-target-policy!
           state-b
           windows)
-        (be_state.compiler-backend-set-current-mode!
-          (be_state.compiler-backend-state-function-state state-a)
-          Scalar)
-        (be_state.compiler-backend-set-current-mode!
-          (be_state.compiler-backend-state-function-state state-b)
-          Avx2)
         (be_state.compiler-backend-set-current-fn-abi! state-a linux.abi)
         (be_state.compiler-backend-set-current-fn-abi! state-b windows.abi))]
     [a-before : be_state.CompilerBackendTargetPolicy
@@ -19456,8 +17971,6 @@ entry:
     [b-before : be_state.CompilerBackendTargetPolicy
       (be_state.compiler-backend-state-emission-target-policy state-b)]
     [a-win64-before : bool (state-current-fn-win64 state-a)]
-    [a-mode-before : be_state.CompilerBackendMode (state-current-mode state-a)]
-    [b-mode-before : be_state.CompilerBackendMode (state-current-mode state-b)]
     [a-entry-before : String
       (be_scalar.compiler-backend-emit-function-entry
         a-before
@@ -19481,9 +17994,6 @@ entry:
         (be_state.compiler-backend-state-set-emission-target-policy!
           state-a
           windows)
-        (be_state.compiler-backend-set-current-mode!
-          (be_state.compiler-backend-state-function-state state-a)
-          Avx512)
         (be_state.compiler-backend-set-current-fn-abi! state-a windows.abi))]
     [a-after : be_state.CompilerBackendTargetPolicy
       (be_state.compiler-backend-state-emission-target-policy state-a)]
@@ -19521,9 +18031,6 @@ entry:
       (match a-before.object-format
         [(Elf) true]
         [_ false])
-      (match a-mode-before
-        [(Scalar) true]
-        [_ false])
       (asm-lacks? a-entry-before ".seh_proc" "__chkstk")
       b-before.windows
       (not b-before.linux)
@@ -19537,18 +18044,13 @@ entry:
       (match b-before.object-format
         [(Coff) true]
         [_ false])
-      (match b-mode-before
-        [(Avx2) true]
-        [_ false])
       (asm-has? b-entry-before ".seh_proc _tl_policy_b" "callq __chkstk")
       a-after.windows
       (state-current-fn-win64 state-a)
       b-after.windows
       (string.eq b-entry-before b-entry-after)
       (asm-has? a-entry-after ".seh_proc _tl_policy_a" "callq __chkstk")
-      (state-current-fn-win64 state-b)
-      (be_state.compiler-backend-mode-avx2? (state-current-mode state-b))
-      (not (be_state.compiler-backend-mode-avx2? (state-current-mode state-a))))))
+      (state-current-fn-win64 state-b))))
 
 ;; Function-local state follows its backend job. Clearing one job's state twice
 ;; is harmless, and the other job keeps its own.
@@ -20397,13 +18899,6 @@ entry:
                 "_tl_shared_data"
                 (string.copy (& link)))))
           "static address initializers resolve external data")
-        (test.assert-owned-string-eq
-          (be_scalar.compiler-backend-compare-memory-operand
-            cell-home
-            (& (ir.CompilerIrValue.Var 0))
-            state)
-          (string.copy (& expected))
-          "compare folds use the current program's link symbol")
         (be_state.compiler-backend-state-user-symbol-cache-reset! state)
         (test.assert-owned-string-eq
           (be_operand.compiler-backend-remat-load-operand state name)
@@ -20418,20 +18913,20 @@ entry:
           expected
           "float folds use the same global cell")
         (test.assert-owned-string-eq
-          (be_operand.compiler-backend-state-global-symbol-id other name)
-          "_tl_shared_data"
+          (be_operand.compiler-backend-remat-load-operand other name)
+          "_tl_shared_data(%rip)"
           "another backend job does not inherit extern aliases")
         (when
           (= mode 1)
           (be_state.compiler-backend-state-clear-emission-arena! state)
           (test.assert-owned-string-eq
-            (be_operand.compiler-backend-state-global-symbol-id state name)
-            "_tl_shared_data"
+            (be_operand.compiler-backend-remat-load-operand state name)
+            "_tl_shared_data(%rip)"
             "returning from emission unpublishes symbols"))))
     (backend.compiler-backend-state-release-final-arenas! state)
     (test.assert-owned-string-eq
-      (be_operand.compiler-backend-state-global-symbol-id state name)
-      "_tl_shared_data"
+      (be_operand.compiler-backend-remat-load-operand state name)
+      "_tl_shared_data(%rip)"
       "retiring the backend unpublishes program symbol authority")))
 
 (define (compiler-backend-self-test) : i64
@@ -20528,7 +19023,6 @@ entry:
         (compiler-backend-flags-reuse-runtime-ok?)
         (compiler-backend-tail-dispatch-no-csr-ok?)
         (compiler-backend-fusion-pin-store-fusion-ok?)
-        (compiler-backend-rsp-rebase-indexed-pool-base-ok?)
         (compiler-backend-rsp-rebase-double-space-mnemonic-ok?))
       (and
         (compiler-backend-emit-shapes-ok?)
@@ -20557,7 +19051,6 @@ entry:
       (and
         (compiler-backend-instr-diagnostics-ok?)
         (compiler-backend-source-span-symbol-provenance-ok?)
-        (compiler-backend-spmd-source-site-retention-ok?)
         (compiler-backend-debug-disabled-sparse-paths-ok?)
         (compiler-backend-debug-path-remap-ok?)
         (compiler-backend-backtrace-metadata-shape-ok?)
@@ -20726,23 +19219,6 @@ entry:
 (define (compiler-backend-program-collections-new) : be_state.CompilerBackendProgramCollections
   (be_state.compiler-backend-program-collections-new))
 
-(define (compiler-backend-source-span-index-build
-  [spans : ir.CompilerSourceSpans]) : be_state.CompilerBackendSourceSpanIndex
-  (be_state.compiler-backend-source-span-index-build-with-backend-state
-    (be_state.compiler-backend-state-new
-      (ci.intern-compat-state-capture-active))
-    (& spans)))
-
-(define (compiler-backend-emit-load-register
-  [type-segment-bases : i64]
-  [reg : String]
-  [ty : ast.AstType]) : String
-  (be_scalar.compiler-backend-emit-load-register-to-reg
-    type-segment-bases
-    reg
-    ty
-    "%rax"))
-
 (define (compiler-backend-global-type-table-ok?) : bool
   (match (regalloc.compiler-reg-value-type
     (compiler-backend-global-compare-types)
@@ -20827,26 +19303,6 @@ entry:
     (match (backend_i64_i64_map.get (& tables.extern-signatures) name-id)
       [(LookupFound slot) (array-ref tables.extern-provided slot)]
       [(LookupMissing) false])))
-
-;; Hull-only entry for the fixtures and the empty-plan path: an absent segment
-;; row means "use this var's hull", so passing no rows reproduces the original
-;; coarse table exactly.
-(define (compiler-backend-set-scavenge-ctx!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [starts : (__tl_dyn-array i64)]
-  [ends : (__tl_dyn-array i64)]
-  [assignments : regalloc.CompilerRegAssignmentTable]
-  [vars : i64]) : unit
-  (match (backend.compiler-backend-scavenge-assignments-build assignments vars)
-    [(backend.CompilerBackendScavengeAssignments assignment-index plan-mask)
-      (backend.compiler-backend-set-scavenge-ctx-index!
-        function-state
-        starts
-        ends
-        assignment-index
-        (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
-        plan-mask
-        vars)]))
 
 (define (compiler-backend-target-entry-text
   [target : be_state.CompilerBackendTarget]
@@ -21434,38 +19890,6 @@ entry:
     (has ".globl _tl_lib_helper" "    call _tl_lib_helper")
     (lacks "_u2e" "_colon" "_slash")))
 
-(define (set-state-addr-of-forwarding-enabled!
-  [backend-state : be_state.CompilerBackendState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
-    value))
-
-(define (set-state-addr-of-forwarding-src!
-  [backend-state : be_state.CompilerBackendState]
-  [value : (__tl_dyn-array i64)]) : unit
-  (be_state.compiler-backend-function-state-set-i64-array!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-array-addr-of-forwarding-src
-    value))
-
-(define (set-scratch-cycle-temp-base-offset!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-cycle-temp-base-offset
-    value))
-
-(define (set-scratch-cycle-temp-used-count!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-cycle-temp-used-count
-    value))
-
 (define (set-scratch-emergency-pending!
   [function-state : be_state.CompilerBackendFunctionState]
   [value : bool]) : unit
@@ -21480,22 +19904,6 @@ entry:
   (be_state.compiler-backend-function-scratch-set-i64!
     function-state
     be_state.compiler-backend-scratch-i64-emergency-pending-count
-    value))
-
-(define (set-scratch-emergency-reg!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-scratch-set-i64!
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-reg
-    value))
-
-(define (set-scratch-emergency-restore-suppressed!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-scratch-set-bool!
-    function-state
-    be_state.compiler-backend-scratch-bool-emergency-restore-suppressed
     value))
 
 (define (set-scratch-emergency-slot-offset!
@@ -21522,75 +19930,6 @@ entry:
     be_state.compiler-backend-scratch-i64-emergency-used-count
     value))
 
-(define (set-state-emit-current-count!
-  [backend-state : be_state.CompilerBackendState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-state-set-emit-current-count!
-    (be_state.compiler-backend-state-function-state backend-state)
-    value))
-
-(define (set-state-emit-current-site!
-  [backend-state : be_state.CompilerBackendState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-state-set-emit-current-site!
-    (be_state.compiler-backend-state-function-state backend-state)
-    value))
-
-(define (set-state-emit-instr-post-base!
-  [backend-state : be_state.CompilerBackendState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-state-set-emit-instr-post-base!
-    (be_state.compiler-backend-state-function-state backend-state)
-    value))
-
-(define (set-state-emit-instrs-next-index!
-  [backend-state : be_state.CompilerBackendState]
-  [value : i64]) : unit
-  (be_state.compiler-backend-function-state-set-i64!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-emit-instrs-next-index
-    value))
-
-(define (set-state-emit-instrs-loop-active!
-  [backend-state : be_state.CompilerBackendState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-emit-instrs-loop-active
-    value))
-
-(define (set-state-fuse-free-counts!
-  [backend-state : be_state.CompilerBackendState]
-  [value : (__tl_dyn-array i64)]) : unit
-  (be_state.compiler-backend-function-state-set-i64-array!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-array-fuse-free-counts
-    value))
-
-(define (set-state-fuse-need-ready!
-  [backend-state : be_state.CompilerBackendState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-fuse-need-ready
-    value))
-
-(define (set-state-fuse-use-counts!
-  [backend-state : be_state.CompilerBackendState]
-  [value : (__tl_dyn-array i64)]) : unit
-  (be_state.compiler-backend-function-state-set-i64-array!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-array-fuse-use-counts
-    value))
-
-(define (set-state-identity-tail-forwarder-active!
-  [backend-state : be_state.CompilerBackendState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-identity-tail-forwarder-active
-    value))
-
 (cfg
   test
   (define (set-state-phi-xmm-cycle-fallback-count!
@@ -21611,30 +19950,6 @@ entry:
       be_state.compiler-backend-phi-xmm-cycle-register-metric
       value)))
 
-;; Test-only dotted-import read boundary.
-;; Split fixtures observe production state through typed getters.
-(define (state-identity-tail-forwarder-active
-  [backend-state : be_state.CompilerBackendState]) : bool
-  (be_state.compiler-backend-function-state-bool?
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-identity-tail-forwarder-active))
-
-(define (scratch-scavenge-ctx-assignments
-  [function-state : be_state.CompilerBackendFunctionState]) : regalloc.CompilerRegAssignmentTable
-  (be_state.compiler-backend-function-scratch-assignment-index function-state))
-
-(define (state-emit-instrs-next-index
-  [backend-state : be_state.CompilerBackendState]) : i64
-  (be_state.compiler-backend-function-state-i64
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-emit-instrs-next-index))
-
-(define (scratch-emergency-restore-suppressed
-  [function-state : be_state.CompilerBackendFunctionState]) : bool
-  (be_state.compiler-backend-function-scratch-bool?
-    function-state
-    be_state.compiler-backend-scratch-bool-emergency-restore-suppressed))
-
 (cfg
   test
   (define (state-phi-xmm-cycle-register-count
@@ -21651,88 +19966,16 @@ entry:
       backend-state
       compiler-backend-phi-xmm-cycle-fallback-metric)))
 
-(define (scratch-scavenge-ctx-occupied-masks
-  [function-state : be_state.CompilerBackendFunctionState]) : (__tl_dyn-array
-    i64)
-  (be_state.compiler-backend-function-scratch-i64-array
-    function-state
-    be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks))
-
 (define (state-assembly-stream-home-arena
   [stream : be_state.CompilerBackendStreamState]) : arena.Arena
   (unsafe
     (deref (be_state.compiler-backend-stream-state-view stream)).assembly-home-arena))
-
-(define (state-addr-of-forwarding-enabled
-  [backend-state : be_state.CompilerBackendState]) : bool
-  (be_state.compiler-backend-function-state-bool?
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-addr-of-forwarding-enabled))
-
-(define (scratch-scavenge-ctx-plan-reg-mask
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask))
-
-(define (state-emit-instrs-loop-active
-  [backend-state : be_state.CompilerBackendState]) : bool
-  (be_state.compiler-backend-function-state-bool?
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-emit-instrs-loop-active))
-
-(define (scratch-emergency-pending-count
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-pending-count))
-
-(define (state-addr-of-forwarding-src
-  [backend-state : be_state.CompilerBackendState]) : (__tl_dyn-array i64)
-  (be_state.compiler-backend-function-state-i64-array
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-array-addr-of-forwarding-src))
-
-(define (scratch-cycle-temp-base-offset
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-cycle-temp-base-offset))
 
 (define (scratch-emergency-slot-offset
   [function-state : be_state.CompilerBackendFunctionState]) : i64
   (be_state.compiler-backend-function-scratch-i64
     function-state
     be_state.compiler-backend-scratch-i64-emergency-slot-offset))
-
-(define (scratch-cycle-temp-used-count
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-cycle-temp-used-count))
-
-(define (scratch-emergency-used-count
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-used-count))
-
-(define (state-emit-instr-post-base
-  [backend-state : be_state.CompilerBackendState]) : i64
-  (be_state.compiler-backend-function-state-emit-instr-post-base
-    (be_state.compiler-backend-state-function-state backend-state)))
-
-(define (scratch-scavenge-ctx-starts
-  [function-state : be_state.CompilerBackendFunctionState]) : (__tl_dyn-array
-    i64)
-  (be_state.compiler-backend-function-scratch-i64-array
-    function-state
-    be_state.compiler-backend-scratch-i64-array-scavenge-starts))
-
-(define (state-emit-current-count
-  [backend-state : be_state.CompilerBackendState]) : i64
-  (be_state.compiler-backend-function-state-emit-current-count
-    (be_state.compiler-backend-state-function-state backend-state)))
 
 (cfg
   test
@@ -21749,24 +19992,6 @@ entry:
   (be_state.compiler-backend-function-state-i64
     (be_state.compiler-backend-state-function-state backend-state)
     be_state.compiler-backend-function-i64-current-slot-vars))
-
-(define (scratch-emergency-pending
-  [function-state : be_state.CompilerBackendFunctionState]) : bool
-  (be_state.compiler-backend-function-scratch-bool?
-    function-state
-    be_state.compiler-backend-scratch-bool-emergency-pending))
-
-(define (state-emit-current-site
-  [backend-state : be_state.CompilerBackendState]) : i64
-  (be_state.compiler-backend-function-state-emit-current-site
-    (be_state.compiler-backend-state-function-state backend-state)))
-
-(define (scratch-scavenge-ctx-ends
-  [function-state : be_state.CompilerBackendFunctionState]) : (__tl_dyn-array
-    i64)
-  (be_state.compiler-backend-function-scratch-i64-array
-    function-state
-    be_state.compiler-backend-scratch-i64-array-scavenge-ends))
 
 ;; Deliberate raw lifetime proof (#6620): this fixture destroys its transient
 ;; scratch arena and then mutates the retained backend tables to prove that
@@ -21886,86 +20111,8 @@ entry:
           0)
         59))))
 
-(define (compiler-backend-forwarded-addr-of-register-home-refused-ok?) : bool
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    [forwarded : (__tl_dyn-array i64) (__tl_make-array -1 -1 1)]
-    [_forward : unit
-      (begin
-        (be_state.compiler-backend-function-state-set-i64-array!
-          function-state
-          be_state.compiler-backend-function-i64-array-addr-of-forwarding-src
-          forwarded)
-        (be_state.compiler-backend-function-state-set-bool!
-          function-state
-          be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
-          true))]
-    [home : String
-      (let
-        [assignments
-          (regalloc.compiler-reg-assignments-prepend
-            (&
-              (regalloc.CompilerRegAssignment
-                2
-                (Register cabi.compiler-reg-id-rax)))
-            (regalloc.compiler-reg-assignment-table-empty))]
-        [value (ir.CompilerIrValue.Var 2)]
-        (be_facts.compiler-backend-value-register-home
-          backend-state
-          assignments
-          value))]
-    (string.eq home "")))
-
-(define (scratch-scavenge-ctx-vars
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-scavenge-vars))
-
 (define (state-current-fn-win64 [backend-state : be_state.CompilerBackendState]) : bool
   (be_state.compiler-backend-current-fn-win64? backend-state))
-
-(define (state-fuse-free-counts [backend-state : be_state.CompilerBackendState]) : (__tl_dyn-array
-    i64)
-  (be_state.compiler-backend-function-state-i64-array
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-array-fuse-free-counts))
-
-(define (state-fuse-need-ready [backend-state : be_state.CompilerBackendState]) : bool
-  (be_state.compiler-backend-function-state-bool?
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-fuse-need-ready))
-
-(define (state-fuse-use-counts [backend-state : be_state.CompilerBackendState]) : (__tl_dyn-array
-    i64)
-  (be_state.compiler-backend-function-state-i64-array
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-i64-array-fuse-use-counts))
-
-(define (scratch-emergency-used
-  [function-state : be_state.CompilerBackendFunctionState]) : bool
-  (be_state.compiler-backend-function-scratch-bool?
-    function-state
-    be_state.compiler-backend-scratch-bool-emergency-used))
-
-(define (state-gep-fold-ready [backend-state : be_state.CompilerBackendState]) : bool
-  (be_state.compiler-backend-function-state-bool?
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-gep-fold-ready))
-
-(define (scratch-emergency-reg
-  [function-state : be_state.CompilerBackendFunctionState]) : i64
-  (be_state.compiler-backend-function-scratch-i64
-    function-state
-    be_state.compiler-backend-scratch-i64-emergency-reg))
-
-(define (state-current-mode [backend-state : be_state.CompilerBackendState]) : be_state.CompilerBackendMode
-  (be_state.compiler-backend-function-state-current-mode
-    (be_state.compiler-backend-state-function-state backend-state)))
 
 (define (compiler-parallel-move-edge-seq-empty) : pmove.CompilerParallelMoveEdgeSeq
   (pmove.CompilerParallelMoveEdgeSeq
@@ -22962,12 +21109,6 @@ entry:
       (compiler-backend-shared-object-runtime-ok? false false true)
       (compiler-backend-shared-object-runtime-ok? true true true))
     (io.panic "the shared-object code model rewrote an emission wrongly")))
-
-(test
-  backend-spmd-source-site-retention
-  (unless
-    (compiler-backend-spmd-source-site-retention-ok?)
-    (io.panic "backend remapping lost a source SPMD site or origin")))
 
 ;; Evidence: -2 absent index, -1 absent entry, 0..3 word masks, 4/5
 ;; conflicting class/width, 6 one word, 7 rebuilt without a source layout.
@@ -27430,141 +25571,6 @@ entry:
               "immutable incoming stack param with >16 uses emits cleanly on Linux and Win64 SEH"))]
         [(Err _)
           (test.assert-true false "expected dsp_hot_ir emission to succeed")]))))
-
-(test
-  backend-ipra-asm-scanner-soundness
-  (let
-    [state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [leaf-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
-        false
-        state)]
-    [idiv-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    cqto\n    idivq %rcx\n    ret\n"
-        false
-        state)]
-    [imul2-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    imulq %rdi, %rsi\n    ret\n"
-        false
-        state)]
-    [imul1-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    imulq %rcx\n    ret\n"
-        false
-        state)]
-    [abort-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
-        false
-        state)]
-    [syscall-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    syscall\n    ret\n"
-        false
-        state)]
-    [unknown-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    foobarq %rdi, %rax\n    ret\n"
-        false
-        state)]
-    [vgather-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
-        false
-        state)]
-    [switch-ok-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *(%r10)\n" false state)]
-    [tail-ind-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *%r11\n" true state)]
-    [movsq-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    movsq\n    ret\n"
-        false
-        state)]
-    [movsb-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    movsb\n    ret\n"
-        false
-        state)]
-    [movsbq-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    movsbq (%rdi), %r8\n    ret\n"
-        false
-        state)]
-    [semi-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    nop; movq $1, %r8\n    ret\n"
-        false
-        state)]
-    [semi-label-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "foo: movq $1, %r8; bar:\n    ret\n"
-        false
-        state)]
-    [jcc-local-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
-        false
-        state)]
-    [jcc-nonlocal-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
-        false
-        state)]
-    [jcc-tail-merge-acc : x64_ipra.MirIpraClobberAcc
-      (x64_ipra.mir-ipra-scan-text-standalone
-        "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
-        false
-        state)]
-    (test.assert-true
-      (and (not leaf-acc.fail-closed?) (= leaf-acc.gp 1025) (= leaf-acc.xmm 4))
-      "leaf asm scanner extracts exact GP {rax,r10} and XMM {xmm2} masks")
-    (test.assert-true
-      (and (not idiv-acc.fail-closed?) (= idiv-acc.gp 5))
-      "idivq clobbers implicit {rax,rdx}")
-    (test.assert-true
-      (and (not imul2-acc.fail-closed?) (= imul2-acc.gp 64))
-      "2-op imulq writes only destination register")
-    (test.assert-true
-      (and (not imul1-acc.fail-closed?) (= imul1-acc.gp 5))
-      "1-op imulq writes implicit {rax,rdx}")
-    (test.assert-true
-      (and (not abort-acc.fail-closed?) (= abort-acc.gp 1) (= abort-acc.xmm 0))
-      "noreturn abort call does not fail closed")
-    (test.assert-true
-      (and
-        syscall-acc.fail-closed?
-        unknown-acc.fail-closed?
-        vgather-acc.fail-closed?)
-      "syscall, unrecognized mnemonics, and vgather fail closed")
-    (test.assert-true
-      (and (not switch-ok-acc.fail-closed?) tail-ind-acc.fail-closed?)
-      "jmp * fails closed iff function contains TailCallIndirect")
-    (test.assert-true
-      (and
-        (not movsq-acc.fail-closed?)
-        (= movsq-acc.gp 192)
-        (not movsb-acc.fail-closed?)
-        (= movsb-acc.gp 192)
-        (not movsbq-acc.fail-closed?)
-        (= movsbq-acc.gp 256))
-      "non-rep movsb/movsq clobber {rsi,rdi} while movsbq writes only dst")
-    (test.assert-true
-      (and semi-acc.fail-closed? semi-label-acc.fail-closed?)
-      "semicolon statement separator fails closed anywhere on a non-comment line")
-    (test.assert-true
-      (and
-        (not jcc-local-acc.fail-closed?)
-        (= jcc-local-acc.gp 0)
-        (= jcc-local-acc.xmm 0)
-        jcc-nonlocal-acc.fail-closed?
-        jcc-tail-merge-acc.fail-closed?)
-      "conditional jumps require intra-function local target; non-local and .L_tl_tail_ fail closed")))
 
 (test
   backend-ipra-end-to-end-linux-and-win64

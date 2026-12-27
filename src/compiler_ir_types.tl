@@ -151,15 +151,6 @@
     [(or (ShlU64) (ShrU64)) (U64)]
     [_ (Unit)]))
 
-;; Return the RHS operand type carried by a shift.  All non-shift operations
-;; use the instruction operand type for both operands.
-(define (compiler-ir-binop-rhs-type
-  [op : CompilerIrBinOp]
-  [operand-ty : ast.AstType]) : ast.AstType
-  (if (compiler-ir-binop-shift? (& op))
-    (compiler-ir-binop-shift-count-type (& op))
-    operand-ty))
-
 ;; Scalar comparison instructions carry their operand type in the `BinOp`
 ;; type field. Their destination is always `bool`; every other binary op uses
 ;; the field as both operand and result type.
@@ -7060,29 +7051,6 @@
               [_ unit]))]))
     produced?))
 
-;; Whether any var id in `roots[0..root-count)` (or an address derived from
-;; one via Mov/Gep/Phi/casts/arithmetic) escapes through a non-Address/Condition
-;; use in `blocks`. Used by tail-call emission to detect when an incoming SysV
-;; Memory-class parameter address can be observed after outgoing tail stack
-;; arguments overwrite its incoming stack slots (#9289).
-(define (compiler-ir-blocks-vars-escape?
-  [blocks : (& blocks CompilerIrBlockList)]
-  [roots : (& roots (__tl_dyn-array i64))]
-  [root-count : i64]) : bool
-  (if (<= root-count 0)
-    false
-    (match blocks
-      [(CompilerIrBlockList.Array seq)
-        (if (or (< seq.len 0) (> seq.len (array-length seq.slots)))
-          true
-          (let
-            [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
-            (for [i (iterator.range 0 root-count)]
-              (compiler-ir-frame-derived-add!
-                (&mut derived)
-                (array-ref roots i)))
-            (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived))))])))
-
 ;; Blocks a captured frame address may have reached: every block holding an
 ;; escaping use of one and every block a CFG path leads to from there. Each
 ;; block is pushed once.
@@ -12232,13 +12200,6 @@
               function.value
               dst
               (compiler-source-spans-instr-kind-value))))])))
-
-(define (compiler-source-spans-lookup-instr
-  [spans : (& CompilerSourceSpans)]
-  [function : CompilerIrSymbolId]
-  [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceSpan
-  (compiler-maybe-source-location-span
-    (compiler-source-spans-lookup-instr-location spans function instr)))
 
 (define (compiler-source-spans-count [spans : (& CompilerSourceSpans)]) : i64
   (match spans

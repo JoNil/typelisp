@@ -5,11 +5,10 @@ set -eu
 # prologues (#7564). Needs a Windows host with clang, lld-link and
 # llvm-readobj and llvm-objdump.
 #
-# 1. Savereg oracle. src/tests/compiler_backend_seh_savereg_fixture.tl emits
-#    framed prologues through the backend's own entry and save splice. The
-#    unwind rows the assembler encodes (near and far GP saves, XMM saves, a
-#    probed allocation, no frame register) must equal
-#    tests/fixtures/win64-seh/savereg-oracle.expected.
+# 1. Savereg oracle. The unwind rows clang and the TypeLisp assembler encode for
+#    the framed prologues of savereg-oracle.s.in (near and far GP saves, XMM
+#    saves, a probed allocation, no frame register) must equal
+#    savereg-oracle.expected.
 # 2. Virtual unwind. tests/fixtures/win64-seh/win64_seh_unwind.tl at
 #    --opt-level 2 must keep seh-victim-framed as a described rbp frame and
 #    seh-victim-fpo as a push prologue, and seh-victim-anchored must reach the
@@ -78,10 +77,7 @@ count_rows() {
     printf '%s\n' "$1" | grep -c "$2" || true
 }
 
-"$COMPILER" run src/tests/compiler_backend_seh_savereg_fixture.tl \
-    --stdlib-root "$ROOT/stdlib" \
-    --stdlib-root "$ROOT/src" \
-    -- "$WORK/oracle.s"
+cp "$FIXTURES/savereg-oracle.s.in" "$WORK/oracle.s"
 clang --target=x86_64-pc-windows-msvc -c "$WORK/oracle.s" -o "$WORK/oracle.obj"
 unwind_rows "$WORK/oracle.obj" > "$WORK/oracle.rows"
 # A Windows checkout may give the expected file CRLF line endings.
@@ -294,9 +290,8 @@ bodies() {
     ' "$1" | sort
 }
 
-# Executable emission reaches typed MIR, but falls back to legacy text without
-# a diagnostic. At -O2 the fixture proves MIR emits these three functions, and
-# each image below must contain exactly the same three bodies.
+# At -O2 each image below must contain exactly the three bodies the fixture
+# emits.
 "$COMPILER" run src/tests/mir_route_fixture.tl \
     --stdlib-root "$ROOT/stdlib" \
     --stdlib-root "$ROOT/src" \

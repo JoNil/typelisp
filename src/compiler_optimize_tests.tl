@@ -3860,22 +3860,23 @@
   [instr : (& instr ir.CompilerIrInstr)]
   [line : i64]
   [col : i64]) : bool
-  (match (ir.compiler-source-spans-lookup-instr
+  (match (ir.compiler-source-spans-lookup-instr-location
     spans
     (ir.compiler-ir-symbol-typed-id function)
     instr)
-    [(Some span) (opt-source-span-line-col-ok? span line col)]
+    [(Some (ir.CompilerSourceLocation _ span))
+      (opt-source-span-line-col-ok? span line col)]
     [(No) false]))
 
 (define (opt-span-lookup-missing?
   [spans : (& spans ir.CompilerSourceSpans)]
   [function : i64]
   [instr : (& ir.CompilerIrInstr)]) : bool
-  (match (ir.compiler-source-spans-lookup-instr
+  (match (ir.compiler-source-spans-lookup-instr-location
     spans
     (ir.compiler-ir-symbol-typed-id function)
     instr)
-    [(Some _) false]
+    [(Some (ir.CompilerSourceLocation _ _)) false]
     [(No) true]))
 
 (define (opt-location-lookup-ok?

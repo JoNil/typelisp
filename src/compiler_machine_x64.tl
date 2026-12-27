@@ -148,9 +148,3 @@
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
   [value : i64]) : unit
   (byte_buf_core.byte-buf-builder-push out (cast (bit-and value 0xff) : u8)))
-
-;; The instruction's line of TypeLisp assembly, with its indent and newline.
-(define (compiler-machine-x64-asm-line [instr : MachineInstr]) : String
-  (let
-    [parts : MachineAsmParts (compiler-machine-x64-asm-parts instr)]
-    (str_cat.str-cat parts.head parts.source ", " parts.destination "\n")))

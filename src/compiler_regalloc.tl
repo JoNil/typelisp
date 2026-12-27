@@ -1411,9 +1411,6 @@
       (+= index 1))
     found))
 
-(define (compiler-reg-id-seq-contains? [regs : CompilerRegIdSeq] [want : i64]) : bool
-  (compiler-reg-id-seq-contains-ref? (& regs) want))
-
 (define (compiler-reg-float-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
     [(or (F64) (F32)) true]
@@ -1831,12 +1828,6 @@
   (let
     [fw : i64 (bit-and (shr (compiler-reg-ext-info-ir f) 12) 7)]
     (and (> fw 0) (< fw (bit-and (shr (compiler-reg-ext-info-ir t) 12) 7)))))
-
-(define (compiler-reg-ext-ok?
-  [e : (& (__tl_dyn-array i64))]
-  [v : i64]
-  [t : (& ast.AstType)]) : bool
-  (compiler-reg-ext-ok-ir? e v (ir.ir-type-pack-primitive-ref t)))
 
 (define (compiler-reg-ext-ok-ir?
   [e : (& (__tl_dyn-array i64))]
@@ -3023,13 +3014,6 @@
   (let
     [k : i64 (compiler-reg-assignment-table-kind assignments var)]
     (or (< k 0) (= k 2) (= k 3))))
-
-(define (compiler-reg-assignment-table-has-reg-home?
-  [assignments : CompilerRegAssignmentTable]
-  [var : i64]) : bool
-  (let
-    [k : i64 (compiler-reg-assignment-table-kind assignments var)]
-    (or (= k 0) (= k 1))))
 
 (define (compiler-reg-assignment-table-has-spill-from?
   [assignments : CompilerRegAssignmentTable]
@@ -4719,188 +4703,6 @@
           (- vars 1)
           (& (compiler-reg-interval-seq-empty)))
         (CompilerRegIntervalIndex starts ends segments)))))
-
-(defenum CompilerRegMaybeSelection
-  (No)
-  (Some CompilerRegIntervalSelection))
-
-;; Build scavenge intervals/segments for register-homed vars directly from a
-;; pre-coloring EP liveness result, skipping a redundant EP liveness pass and
-;; non-reg-homed vars. Fails closed (`No`) on non-injective remap or label miss.
-(define (compiler-reg-scavenge-selection-from-ep-live
-  [rewritten-blocks : (& ir.CompilerIrBlockList)]
-  [emit-blocks : (& ir.CompilerIrBlockList)]
-  [ep-live : (& live.CompilerFunctionLiveness)]
-  [plan-assignments : CompilerRegAssignmentTable]
-  [coloring : (& CompilerRegColoring)]
-  [rewritten-vars : i64]
-  [emit-vars : i64]) : CompilerRegMaybeSelection
-  (when (or (<= rewritten-vars 0) (<= emit-vars 0)) (return No))
-  (let
-    [plen : i64
-      (array-length (compiler-reg-assignment-table-present plan-assignments))]
-    [reg-mask : (__tl_dyn-array i64) (__tl_make-array i64 rewritten-vars)]
-    [any-reg? : bool false]
-    [rseq (live.compiler-live-ir-block-list-to-seq rewritten-blocks)]
-    [eseq (live.compiler-live-ir-block-list-to-seq emit-blocks)]
-    [bcount : i64 (ir.compiler-ir-block-seq-count rseq)]
-    (when (!= bcount (ir.compiler-ir-block-seq-count eseq)) (return No))
-    (for [v (iterator.range rewritten-vars plen)]
-      (when
-        (compiler-reg-assignment-table-has-reg-home? plan-assignments v)
-        (return No)))
-    (for [v (iterator.range 0 rewritten-vars)]
-      (when
-        (compiler-reg-assignment-table-has-reg-home? plan-assignments v)
-        (set! (array-ref reg-mask v) 1)
-        (set! any-reg? true)))
-    (when
-      (not any-reg?)
-      (return
-        (Some
-          (Selection
-            (compiler-reg-interval-seq-empty)
-            (compiler-reg-interval-index-build
-              (& (compiler-reg-interval-seq-empty))
-              0)))))
-    (match coloring
-      [(None) (when (< emit-vars rewritten-vars) (return No))]
-      [(Remap remap _ _ _ _)
-        (when (< (array-length remap) rewritten-vars) (return No))
-        (let
-          [target-count : (__tl_dyn-array i64) (__tl_make-array i64 emit-vars)]
-          (for [u (iterator.range 0 (array-length remap))]
-            (let
-              [r : i64 (array-ref remap u)]
-              (when
-                (and (>= r 0) (< r emit-vars))
-                (+= (array-ref target-count r) 1))))
-          (for [v (iterator.range 0 rewritten-vars)]
-            (when
-              (= (array-ref reg-mask v) 1)
-              (let
-                [r : i64 (array-ref remap v)]
-                (when
-                  (or
-                    (< r 0)
-                    (>= r emit-vars)
-                    (!= (array-ref target-count r) 1))
-                  (return No))))))])
-    (let
-      [same-order? : bool true]
-      [mask-words : (__tl_dyn-array i64)
-        (compiler-reg-ep-mask-words (& reg-mask) rewritten-vars)]
-      [mask-count : i64 (compiler-reg-ep-mask-word-limit (& mask-words))]
-      [build : CompilerRegSegmentBuild
-        (CompilerRegSegmentBuild
-          (compiler-reg-make-i64-filled rewritten-vars -1)
-          (compiler-reg-make-i64-filled rewritten-vars -1)
-          (__tl_make-array CompilerRegIntervalSeq rewritten-vars)
-          (compiler-reg-make-i64-filled rewritten-vars -1)
-          (compiler-reg-make-i64-filled rewritten-vars -1)
-          false
-          true
-          mask-words
-          mask-count
-          (unsafe
-            (__tl_make-array-uninit CompilerRegIntervalPacked rewritten-vars)))]
-      (for [b (iterator.range 0 bcount)]
-        (when
-          (!=
-            (match (ir.compiler-ir-block-seq-borrow rseq b)
-              [(Block lbl _) lbl])
-            (match (ir.compiler-ir-block-seq-borrow eseq b)
-              [(Block lbl _) lbl]))
-          (set! same-order? false)
-          (break)))
-      (if same-order?
-        (compiler-reg-live-interval-selection-blocks
-          rewritten-blocks
-          ep-live
-          0
-          (&mut build)
-          false)
-        (let
-          [order : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
-          (for [b (iterator.range 0 bcount)]
-            (let
-              [el : i64
-                (match (ir.compiler-ir-block-seq-borrow eseq b)
-                  [(Block lbl _) lbl])]
-              [slot : i64
-                (live.compiler-live-function-block-index-at ep-live b el)]
-              (when (or (< slot 0) (>= slot bcount)) (return No))
-              (when
-                (!=
-                  (match (ir.compiler-ir-block-seq-borrow rseq slot)
-                    [(Block lbl _) lbl])
-                  el)
-                (return No))
-              (set! (array-ref order b) slot)))
-          (let
-            [block-order : CompilerRegBlockOrder
-              (CompilerRegBlockOrder.Mapped order)]
-            (compiler-reg-live-interval-selection-blocks-ordered
-              rewritten-blocks
-              (& block-order)
-              ep-live
-              0
-              (&mut build)
-              false))))
-      (let
-        [out-starts : (__tl_dyn-array i64)
-          (compiler-reg-make-i64-filled emit-vars -1)]
-        [out-ends : (__tl_dyn-array i64)
-          (compiler-reg-make-i64-filled emit-vars -1)]
-        [out-segments : (__tl_dyn-array CompilerRegIntervalSeq)
-          (__tl_make-array CompilerRegIntervalSeq emit-vars)]
-        (for [v (iterator.range 0 rewritten-vars)]
-          (when
-            (= (array-ref reg-mask v) 1)
-            (when
-              (>= (array-ref build.segment-starts v) 0)
-              (compiler-reg-segment-flush-var!
-                (&mut build.segments)
-                (&mut build.segment-starts)
-                (&mut build.segment-ends)
-                (& build.one-slab)
-                v)
-              (when
-                (> (array-ref build.segments v).len 1)
-                (compiler-reg-segment-reverse-seq! (&mut build.segments) v)))
-            (when
-              (>= (array-ref build.starts v) 0)
-              (let
-                [dst : i64
-                  (match coloring
-                    [(None) v]
-                    [(Remap remap _ _ _ _) (array-ref remap v)])]
-                [seq : CompilerRegIntervalSeq
-                  (replace!
-                    (array-ref build.segments v)
-                    (compiler-reg-interval-seq-empty))]
-                (when
-                  (!= dst v)
-                  (for [k (iterator.range 0 seq.len)]
-                    (let
-                      [it : CompilerRegIntervalPacked (array-ref seq.slots k)]
-                      (set!
-                        (array-ref seq.slots k)
-                        (CompilerRegIntervalPacked
-                          (compiler-reg-i32-checked dst)
-                          it.start
-                          it.end)))))
-                (set! (array-ref out-starts dst) (array-ref build.starts v))
-                (set! (array-ref out-ends dst) (array-ref build.ends v))
-                (set! (array-ref out-segments dst) seq)))))
-        (Some
-          (Selection
-            (compiler-reg-interval-arrays-to-seq
-              out-starts
-              out-ends
-              (- emit-vars 1)
-              (& (compiler-reg-interval-seq-empty)))
-            (CompilerRegIntervalIndex out-starts out-ends out-segments)))))))
 
 ;; The edge-precise walk uses the same segment builder with phi inputs
 ;; omitted and a packed mask selecting the vars used by the hybrid index.
@@ -8982,19 +8784,6 @@
       (+= index 1))
     found))
 
-(define (compiler-reg-var-live-at-point?
-  [starts : (& starts (__tl_dyn-array i64))]
-  [ends : (& ends (__tl_dyn-array i64))]
-  [var : i64]
-  [point : i64]) : bool
-  (and
-    (>= var 0)
-    (< var (array-length starts))
-    (< var (array-length ends))
-    (>= (array-ref starts var) 0)
-    (<= (array-ref starts var) point)
-    (<= point (array-ref ends var))))
-
 (define (compiler-reg-var-live-over-range?
   [starts : (& starts (__tl_dyn-array i64))]
   [ends : (& ends (__tl_dyn-array i64))]
@@ -12335,29 +12124,6 @@
     [(= depth 7) 128]
     [else 256]))
 
-(define (compiler-reg-loop-depth-block-ids
-  [blocks : (& ir.CompilerIrBlockList)]
-  [ids : (& reg_i64_i64_map.Map)]
-  [index : i64]) : reg_i64_i64_map.Map
-  (match blocks
-    [(Array seq)
-      (compiler-reg-loop-depth-block-ids-seq
-        seq
-        (reg_i64_i64_map.clone-map ids)
-        index)]))
-
-(define (compiler-reg-loop-depth-block-ids-seq
-  [seq : (& seq ir.CompilerIrBlockSeq)]
-  [ids : reg_i64_i64_map.Map]
-  [index : i64]) : reg_i64_i64_map.Map
-  (let
-    [count : i64 (ir.compiler-ir-block-seq-count seq)]
-    [out : reg_i64_i64_map.Map ids]
-    (for [i (iterator.range index count)]
-      (match (ir.compiler-ir-block-seq-borrow seq i)
-        [(Block label _) (reg_i64_i64_map.insert-ref! (&mut out) label i)]))
-    out))
-
 ;; --- Loop depth: the CFG loop nest ------------------------------------------
 ;;
 ;; Loop depth ranks how often a block runs, and every weight the allocator
@@ -12817,13 +12583,6 @@
 (define (compiler-reg-loop-nest-header-count
   [nest : (& nest CompilerRegLoopNest)]) : i64
   nest.header-count)
-
-(define (compiler-reg-loop-nest-header
-  [nest : (& CompilerRegLoopNest)]
-  [index : i64]) : i64
-  (if (and (>= index 0) (< index nest.header-count))
-    (array-ref nest.headers index)
-    (- 0 1)))
 
 ;; One loop per HEADER, not one per back edge: every back edge into `header`
 ;; seeds the same stamped walk, so a `continue` arm or a second body tail joins
@@ -15990,25 +15749,6 @@
       (match blocks
         [(Unchanged) fallback]
         [(Rewritten out) out])]))
-
-(defstruct CompilerRegCallHoleUnpacked
-  (blocks ir.CompilerIrBlockList)
-  (vars i64)
-  (plan CompilerRegPlan)
-  (types CompilerRegVarTypes))
-
-(define (compiler-reg-call-hole-split-unpack
-  [split : CompilerRegCallHoleSplit]
-  [fallback : ir.CompilerIrBlockList]) : CompilerRegCallHoleUnpacked
-  (match split
-    [(Split blocks vars plan types _)
-      (CompilerRegCallHoleUnpacked
-        (match blocks
-          [(Unchanged) fallback]
-          [(Rewritten out) out])
-        vars
-        plan
-        types)]))
 
 (define (compiler-reg-call-hole-split-vars
   [split : (& CompilerRegCallHoleSplit)]) : i64
@@ -26255,23 +25995,6 @@
           seeded
           (compiler-reg-group-vars-fixpoint (& seeded) (& blocks))))]))
 
-(define (compiler-reg-function-group-vars
-  [type-segment-bases : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
-  (let
-    [seeded : live.CompilerLiveI64Set
-      (compiler-reg-group-vars-from-types
-        type-segment-bases
-        types
-        representations
-        (&
-          (compiler-reg-group-vars-blocks (live.compiler-live-set-empty) blocks)))]
-    (if (= (live.compiler-live-set-word-count (& seeded)) 0)
-      seeded
-      (compiler-reg-group-vars-fixpoint (& seeded) blocks))))
-
 ;; LLVM-style coalescing-by-rename. LLVM removes a copy by renaming
 ;; the two virtual registers into ONE, so a coalesced class is a single value the
 ;; allocator places atomically. Here: collapse each coalesce class to its root
@@ -35029,23 +34752,6 @@
         (clone-compiler-reg-i64-array (& group-off1))
         (clone-compiler-reg-i64-array (& remat-addr-of)))]))
 
-(define (compiler-reg-coloring-var-count
-  [coloring : (& CompilerRegColoring)]
-  [min-vars : i64]) : i64
-  (match coloring
-    [(None) min-vars]
-    [(Remap remap slots _ _ remat-addr-of)
-      (let
-        [out : i64
-          (compiler-reg-max
-            (compiler-reg-max min-vars slots)
-            (array-length remat-addr-of))]
-        (for [i (iterator.range 0 (array-length remap))]
-          (let
-            [id : i64 (array-ref remap i)]
-            (when (>= id out) (set! out (+ id 1)))))
-        out)]))
-
 ;; Per-var slot-colorability flags: only values the register allocator could
 ;; legally home in one 64-bit register (scalars and 8-byte handles) are known
 ;; to occupy exactly one frame slot. Anything else (vectors, masks, inline
@@ -37100,110 +36806,6 @@
           (& invalid)
           range-count
           from)))))
-
-;; Rebuild the var-type table on remapped keys. Storage-range coloring may alias
-;; multiple old inline-storage vars onto the same new id, but those ids are
-;; never used as scalar value keys; later entries may overwrite the unused
-;; storage type without affecting emission.
-(define (compiler-reg-color-scatter-types
-  [remap : (& (__tl_dyn-array i64))]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [items : (&mut items (__tl_dyn-array ast.AstType))]
-  [types : CompilerRegVarTypes]) : unit
-  (let
-    [source-present : (__tl_dyn-array bool)
-      (compiler-reg-var-types-present types)]
-    [source-items : (__tl_dyn-array ast.AstType)
-      (compiler-reg-var-types-items types)]
-    (for [index (iterator.range 0 (array-length source-present))]
-      (if (not (array-ref source-present index))
-        unit
-        (compiler-reg-var-type-array-set!
-          present
-          items
-          (compiler-reg-remap-id remap index)
-          (owned_view.compiler-owned-element-view source-items index))))))
-
-(define (compiler-reg-color-rebuild-types
-  [remap : (& (__tl_dyn-array i64))]
-  [vars : i64]
-  [types : CompilerRegVarTypes]) : CompilerRegVarTypes
-  (let
-    [present : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-    [items : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType vars)]
-    (compiler-reg-color-scatter-types remap (&mut present) (&mut items) types)
-    (compiler-reg-var-types-new
-      present
-      items
-      (compiler-reg-var-types-metrics types))))
-
-;; Spilled scalars are dropped: the id remap re-homes them, so emission's
-;; formula-slot fallback covers the new id and a stale Spill offset keyed by
-;; the old id must never shadow it.
-(define (compiler-reg-color-scatter-assignments
-  [remap : (& (__tl_dyn-array i64))]
-  [present : (&mut present (__tl_dyn-array bool))]
-  [items : (&mut items (__tl_dyn-array CompilerRegLocation))]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (let
-    [source-present : (__tl_dyn-array bool)
-      (compiler-reg-assignment-table-present assignments)]
-    [source-items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-assignment-table-items assignments)]
-    (for [var (iterator.range 0 (array-length source-present))]
-      (when
-        (array-ref source-present var)
-        (let
-          [location : CompilerRegLocation
-            (owned_view.compiler-owned-element-view source-items var)]
-          (match (& location)
-            [(or (Spill _) (SpillPair _ _)) unit]
-            [_
-              (let
-                [new-id : i64 (compiler-reg-remap-id remap var)]
-                (when
-                  (and (>= new-id 0) (< new-id (array-length present)))
-                  (set! (array-ref present new-id) true)
-                  (set! (array-ref items new-id) location)))]))))
-    unit))
-
-(define (compiler-reg-color-rebuild-assignments
-  [remap : (& (__tl_dyn-array i64))]
-  [group-off0 : (& (__tl_dyn-array i64))]
-  [group-off1 : (& (__tl_dyn-array i64))]
-  [vars : i64]
-  [assignments : CompilerRegAssignmentTable]) : CompilerRegAssignmentTable
-  ;; Stack-only plans with no colored spilled groups keep an empty table.
-  (if (and
-    (compiler-reg-assignment-table-empty? assignments)
-    (= (array-length group-off0) 0))
-    (compiler-reg-assignment-table-empty)
-    (let
-      [present : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-      [items : (__tl_dyn-array CompilerRegLocation)
-        (unsafe
-          (__tl_make-array-uninit CompilerRegLocation vars))]
-      (unless
-        (compiler-reg-assignment-table-empty? assignments)
-        (compiler-reg-color-scatter-assignments
-          remap
-          (&mut present)
-          (&mut items)
-          assignments))
-      (for [var (iterator.range 0 (array-length group-off0))]
-        (let
-          [off0 : i64 (array-ref group-off0 var)]
-          (when
-            (< off0 0)
-            (let
-              [new-id : i64 (compiler-reg-remap-id remap var)]
-              (when
-                (and (>= new-id 0) (< new-id vars))
-                (set! (array-ref present new-id) true)
-                (set!
-                  (array-ref items new-id)
-                  (SpillPair off0 (array-ref group-off1 var))))))))
-      (compiler-reg-assignment-table-new present items))))
 
 ;; True when `var` is a read-only incoming stack parameter homed directly in
 ;; its caller-frame stack slot rather than copied into a local frame slot.
@@ -40314,23 +39916,6 @@
     [(Var id) (Var (compiler-reg-remap-id remap id))]
     [_ value]))
 
-(define (compiler-reg-remap-params
-  [remap : (& (__tl_dyn-array i64))]
-  [params : (& ir.CompilerIrParamSeq)]) : ir.CompilerIrParamSeq
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrParam)
-      (__tl_make-array ir.CompilerIrParam params.len)]
-    (for [position (iterator.range 0 params.len)]
-      (match (ir.compiler-ir-param-seq-borrow params position)
-        [(Param name ty var)
-          (set!
-            (array-ref slots position)
-            (ir.CompilerIrParam.Param
-              (string.copy name)
-              ty
-              (compiler-reg-remap-id remap var)))]))
-    (ir.CompilerIrParamSeq slots params.len)))
-
 (define (compiler-reg-remap-instr
   [remap : (& (__tl_dyn-array i64))]
   [instr : ir.CompilerIrInstr]
@@ -40411,47 +39996,6 @@
                 (ir.compiler-ir-instr-rewrite-use! rw index (Var mapped)))))))
       (ir.compiler-ir-instr-rewrite-finish rw instr)]))
 
-;; A 1:1 var remap writes a fresh dense instruction sequence. An unchanged
-;; instruction retains its read-only payload, and changed operands are rebuilt
-;; without writing through the input sequence.
-(define (compiler-reg-remap-instr-seq
-  [remap : (& (__tl_dyn-array i64))]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [rw : (&mut ir.CompilerIrInstrRewrite)]) : ir.CompilerIrInstrSeq
-  (let
-    [count : i64 instrs.len]
-    [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
-    (for [index (iterator.range 0 count)]
-      (set!
-        (array-ref out index)
-        (compiler-reg-remap-instr
-          remap
-          (ir.clone-compiler-ir-instr
-            (ir.compiler-ir-instr-seq-borrow instrs index))
-          rw)))
-    (ir.CompilerIrInstrSeq out count)))
-
-(define (compiler-reg-remap-blocks
-  [remap : (& (__tl_dyn-array i64))]
-  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        [slots : (__tl_dyn-array ir.CompilerIrBlock)
-          (__tl_make-array ir.CompilerIrBlock count)]
-        [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
-        (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block label instrs)
-              (set!
-                (array-ref slots i)
-                (ir.CompilerIrBlock.Block
-                  label
-                  (compiler-reg-remap-instr-seq remap (& instrs) (&mut rw))))]))
-        (Array (ir.CompilerIrBlockSeq slots count)))]))
-
 (define (compiler-reg-plan-assignments [plan : (& CompilerRegPlan)]) : CompilerRegAssignmentTable
   (match plan
     [(Plan assignments _ _ _ _ _) assignments]))
@@ -40469,10 +40013,6 @@
 (define (compiler-reg-plan-types [plan : (& CompilerRegPlan)]) : CompilerRegVarTypes
   (match plan
     [(Plan _ _ _ types _ _) types]))
-
-(define (compiler-reg-plan-scratch-csr-mask [plan : (& CompilerRegPlan)]) : i64
-  (match plan
-    [(Plan _ _ _ _ _ scratch-csr) scratch-csr]))
 
 (define (compiler-reg-plan-caller-save-regs [plan : (& CompilerRegPlan)]) : (&
     (__tl_dyn-array i64))
@@ -40493,13 +40033,6 @@
     CompilerRegLoopEdit)
   (match plan
     [(Plan _ _ _ _ (CompilerRegCallSplit _ _ _ _ loop-edit) _) loop-edit]))
-
-(define (compiler-reg-plan-caller-save-empty? [plan : (& CompilerRegPlan)]) : bool
-  (match plan
-    [(Plan _ _ _ _ split _)
-      (match split
-        [(CompilerRegCallSplit _ _ regions evictions loop-edit)
-          (and (= regions.len 0) (= evictions.len 0) (= loop-edit.slot-count 0))])]))
 
 (define (compiler-reg-assignment-table-merge
   [extra : CompilerRegAssignmentTable]
@@ -40640,21 +40173,6 @@
 
 (define (compiler-reg-scratch-compare-op? [op : (& ir.CompilerIrBinOp)]) : bool
   (ir.compiler-ir-binop-compare? op))
-
-;; AVX2 i64 min/max needs a third family for its comparison mask. The
-;; reduction source is an input, never an implicit scratch home.
-(define (compiler-reg-vector-reduce-mask-scratch?
-  [op : ir.CompilerIrVectorReduceOp]
-  [lanes : i64]
-  [elem-ty : (& ast.AstType)]) : bool
-  (and
-    (= lanes 4)
-    (match elem-ty
-      [(I64) true]
-      [_ false])
-    (match op
-      [(or (Min) (Max)) true]
-      [_ false])))
 
 (define (compiler-reg-copy-i64-array!
   [dst : (&mut dst (__tl_dyn-array i64))]

@@ -32,8 +32,6 @@
   150)
 (define compiler-backend-rsp-rebase-last-ok-metric : i64
   151)
-(define compiler-backend-fpo-demote-metric : i64
-  154)
 (define compiler-backend-census-metric-end : i64
   162)
 
@@ -49,8 +47,7 @@
     28
     (compiler-backend-profile-start-ms-metric)
     (compiler-backend-profile-start-total-metric)
-    (compiler-backend-profile-start-live-metric)
-    (compiler-backend-profile-detail-start-ms-metric)))
+    (compiler-backend-profile-start-live-metric)))
 
 (cfg
   compile-profile-summary
@@ -64,11 +61,6 @@
   compile-profile-summary
   (define (compiler-backend-profile-summary-emit
     [state : profile_state.CompilerProfileState]) : unit
-    (cps.compiler-profile-summary-emit
-      state
-      cps.compiler-profile-summary-backend-function
-      "backend"
-      "function")
     (cps.compiler-profile-summary-emit
       state
       cps.compiler-profile-summary-backend-module
@@ -138,83 +130,15 @@
           (compiler-backend-profile-field peak-delta)
           "\n")))))
 
-(cfg
-  compile-profile
-  (define (compiler-backend-profile-detail-start
-    [state : profile_state.CompilerProfileState]) : unit
-    (profile_state.compiler-profile-state-metric-set!
-      state
-      compiler-backend-profile-detail-start-ms-metric
-      (profile.now-ms))))
-
-(cfg
-  compile-profile
-  (define (compiler-backend-profile-detail-finish
-    [state : profile_state.CompilerProfileState]
-    [phase : String]
-    [name : String]) : unit
-    (let
-      [elapsed : i64
-        (-
-          (profile.now-ms)
-          (profile_state.compiler-profile-state-metric-value
-            state
-            compiler-backend-profile-detail-start-ms-metric))]
-      (cfg
-        compile-profile-summary
-        (if (string.eq phase "function")
-          (begin
-            (cps.compiler-profile-summary-note!
-              state
-              cps.compiler-profile-summary-backend-function
-              (string.copy name)
-              elapsed)
-            (cps.compiler-profile-summary-note-module!
-              state
-              cps.compiler-profile-summary-backend-module
-              name
-              elapsed))
-          unit)
-        (if (>= elapsed 1)
-          (io.print-error
-            (str_cat.str-cat
-              "compile-profile-detail|backend."
-              phase
-              "|"
-              (string.int->string elapsed)
-              "|"
-              name
-              "\n"))
-          unit)))))
-
-(cfg
-  compile-profile
-  (define (compiler-backend-profile-function-name
-    [backend-state : CompilerBackendState]
-    [func : (& compiler_ir_types.CompilerIrFunction)]) : String
-    (match func
-      [(Function name _ _ _ _ _ _)
-        (compiler-backend-symbol-text-state backend-state name)])))
-
 (defenum ResultBackendReg
   (:must-use)
   (Ok String)
-  (Err String))
-
-(defenum ResultBackendRegId
-  (:must-use)
-  (Ok i64)
   (Err String))
 
 (define (compiler-backend-result-reg [reg : String] [message : String]) : ResultBackendReg
   (if (string.eq reg "")
     (Err message)
     (Ok reg)))
-
-(defenum ResultBackendValue
-  (:must-use)
-  (Ok compiler_ir_types.CompilerIrValue)
-  (Err String))
 
 (defenum CompilerBackendVectorMemFold
   (No)
@@ -225,110 +149,9 @@
   (LoadRhs compiler_ir_types.CompilerIrValue)
   (LoadLhs compiler_ir_types.CompilerIrValue))
 
-;; `CompilerBackendPhiSource.Temp` carries the location its saved value lives in
-;; while the cycle is being broken: invalid = the reserved frame temp slot, or a
-;; canonical register ID when the outermost cycle break scavenged a free
-;; register instead of staging on the stack. The single Temp consumer reads it
-;; back from there.
-(defenum CompilerBackendPhiSource
-  (Value compiler_ir_types.CompilerIrValue)
-  (Temp i64))
-
-(defenum CompilerBackendPhiCopy
-  (Copy i64 CompilerBackendPhiSource compiler_ast_types.AstType))
-
-(defstruct CompilerBackendPhiCopySeq
-  (slots (__tl_dyn-array CompilerBackendPhiCopy))
-  (len i64))
-
-(define (compiler-backend-phi-copy-seq-with-capacity [capacity : i64]) : CompilerBackendPhiCopySeq
-  (CompilerBackendPhiCopySeq
-    (__tl_make-array CompilerBackendPhiCopy capacity)
-    0))
-
-(define (compiler-backend-phi-copy-copy-range!
-  [dst : (&mut dst (__tl_dyn-array CompilerBackendPhiCopy))]
-  [src : (& src (__tl_dyn-array CompilerBackendPhiCopy))]
-  [count : i64]) : unit
-  (for [index (iterator.range 0 count)]
-    (set!
-      (array-ref dst index)
-      (owned_view.compiler-owned-element-view src index))))
-
-(define (compiler-backend-phi-copy-push!
-  [seq : (&mut seq CompilerBackendPhiCopySeq)]
-  [phi-copy : CompilerBackendPhiCopy]) : unit
-  (if (< seq.len (array-length seq.slots))
-    unit
-    (let
-      [bigger : (__tl_dyn-array CompilerBackendPhiCopy)
-        (__tl_make-array
-          CompilerBackendPhiCopy
-          (compiler-backend-seq-capacity (array-length seq.slots)))]
-      (compiler-backend-phi-copy-copy-range!
-        (&mut bigger)
-        (& seq.slots)
-        seq.len)
-      (set! seq.slots bigger)))
-  (let
-    [index : i64 seq.len]
-    (set! (array-ref seq.slots index) phi-copy)
-    (set! seq.len (+ index 1))))
-
-(defenum CompilerBackendMaybePhiCopy
-  (No)
-  (Some CompilerBackendPhiCopy))
-
-(defenum ResultBackendPhiCopies
-  (:must-use)
-  (Ok CompilerBackendPhiCopySeq)
-  (Err String))
-
-(defenum CompilerBackendPhiReturnMatch
-  (No)
-  (Some compiler_ir_types.CompilerIrValue))
-
-(defenum ResultBackendPhiReturnMatch
-  (:must-use)
-  (Ok CompilerBackendPhiReturnMatch)
-  (Err String))
-
 (defenum CompilerBackendMaybeImmediate
   (No)
   (Some String))
-
-(defenum CompilerBackendMaybeAsm
-  (No)
-  (Some String))
-
-(defenum CompilerBackendMaybeStackOperand
-  (No)
-  (Some String))
-
-(defenum CompilerBackendVectorUse
-  (Use String String))
-
-(defenum ResultBackendVectorUse
-  (:must-use)
-  (Ok CompilerBackendVectorUse)
-  (Err String))
-
-(defstruct CompilerBackendGatherAdjust
-  (first String)
-  (second String))
-
-(defenum ResultBackendGatherAdjust
-  (:must-use)
-  (Ok CompilerBackendGatherAdjust)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
-
-(defenum CompilerBackendMaskUse
-  (Use String String))
-
-(defenum ResultBackendMaskUse
-  (:must-use)
-  (Ok CompilerBackendMaskUse)
-  (Err String))
 
 ;; All mutable state that belongs to one assembly emission stream.  The opaque
 ;; one-word carrier below is passed explicitly through the assembly stream
@@ -360,10 +183,6 @@
 
 (define compiler-backend-assembly-stream-batch-function-limit : i64
   64)
-
-(defenum CompilerBackendMaybeLabel
-  (No)
-  (Some i64))
 
 (defenum CompilerBackendMaybeSignature
   (No)
@@ -416,13 +235,6 @@
         (compiler-backend-asm-buf-alloc cap))
       cap
       0)))
-
-;; Bytes of assembly text budgeted per IR instruction when sizing a function
-;; body buffer. Chosen so the overwhelming majority of functions never grow
-;; while no function reserves much more than it writes (a fixed default would
-;; either re-copy the large bodies or over-reserve for the many tiny ones).
-(define compiler-backend-asm-bytes-per-instr : i64
-  64)
 
 ;; Capacity for a one-line buffer (`    movq -1234(%rbp), %r11\n` and friends)
 ;; and for a short instruction sequence, so the common case never grows.
@@ -477,18 +289,6 @@
       [asm-copy-sp : (Ptr u8) (string-data (& ,src))]
       (string.string-bytes-copy! asm-copy-dp asm-copy-sp ,n))))
 
-;; Copy `n` bytes of `part` to offset `off`; the caller has already reserved.
-;; Out-of-line form for the cold splice path.
-(define (compiler-backend-asm-buf-put!
-  [buf : (&mut buf CompilerBackendAsmBuf)]
-  [off : i64]
-  [part : String]
-  [n : i64]) : unit
-  (if (= n 0)
-    unit
-    (unsafe
-      (string.str-copy-owned-bytes-into part buf.data off n))))
-
 (define (compiler-backend-asm-append
   [buf : (&mut buf CompilerBackendAsmBuf)]
   [part : String]) : unit
@@ -503,24 +303,6 @@
         (let
           [dst : (MutPtr u8) buf.data]
           (compiler-backend-asm-copy-part! dst off part n))
-        (set! buf.len end-off)))))
-
-(define (compiler-backend-asm-append-str
-  [buf : (&mut buf CompilerBackendAsmBuf)]
-  [part : (& str)]) : unit
-  (let
-    [n : i64 (string.string-length part)]
-    (if (= n 0)
-      unit
-      (let
-        [off : i64 buf.len]
-        [end-off : i64 (+ off n)]
-        (compiler-backend-asm-buf-reserve! buf end-off)
-        (unsafe
-          (string.string-bytes-copy!
-            (ptr-offset buf.data off)
-            (string-data part)
-            n))
         (set! buf.len end-off)))))
 
 (define (compiler-backend-asm-append2
@@ -623,35 +405,6 @@
       (compiler-backend-asm-copy-part! data dst-start dst dst-len))
     (set! buf.len end)))
 
-;; Append a block label `.L<symbol>_<label>:\n`. The function symbol is
-;; borrowed so one assembly-safe spelling serves every block of a function.
-(define (compiler-backend-asm-append-block-label!
-  [buf : (&mut buf CompilerBackendAsmBuf)]
-  [symbol : (& str)]
-  [label : String]) : unit
-  (let
-    [ns : i64 (string.string-length symbol)]
-    [nl : i64 (string.string-length label)]
-    [off : i64 buf.len]
-    [end-off : i64 (+ off (+ ns (+ nl 5)))]
-    (compiler-backend-asm-buf-reserve! buf end-off)
-    (let
-      [dst : (MutPtr u8) buf.data]
-      [os : i64 (+ off 2)]
-      [ou : i64 (+ os ns)]
-      [ol : i64 (+ ou 1)]
-      [oe : i64 (+ ol nl)]
-      (unsafe
-        (string.int->string-write-byte! dst off 46)
-        (string.int->string-write-byte! dst (+ off 1) 76)
-        (string.string-bytes-copy! (ptr-offset dst os) (string-data symbol) ns)
-        (string.int->string-write-byte! dst ou 95))
-      (compiler-backend-asm-copy-part! dst ol label nl)
-      (unsafe
-        (string.int->string-write-byte! dst oe 58)
-        (string.int->string-write-byte! dst (+ oe 1) 10)))
-    (set! buf.len end-off)))
-
 ;; Append the decimal spelling `string.int->string` gives `value`, written in
 ;; place instead of through a fresh String.
 (define (compiler-backend-asm-append-decimal!
@@ -680,41 +433,6 @@
         digits))
     (set! buf.len (+ off total))))
 
-(define (compiler-backend-asm-buf-len [buf : (& buf CompilerBackendAsmBuf)]) : i64
-  buf.len)
-
-;; Splice `part` in at offset `at`, shifting the live tail right. Only the rare
-;; emergency-spill wrap (a save that has to land in FRONT of text already
-;; emitted) needs this; every other write into the body buffer is a pure
-;; append.
-(define (compiler-backend-asm-buf-insert-at!
-  [buf : (&mut buf CompilerBackendAsmBuf)]
-  [at : i64]
-  [part : String]) : unit
-  (let
-    [n : i64 (string.string-length part)]
-    (if (= n 0)
-      unit
-      (let
-        [len : i64 buf.len]
-        [tail : i64 (- len at)]
-        (compiler-backend-asm-buf-reserve! buf (+ len n))
-        (let
-          [dst : (MutPtr u8) buf.data]
-          [src : (Ptr u8)
-            (unsafe
-              (ptr-cast buf.data : (Ptr u8)))]
-          [i : i64 (- tail 1)]
-          (while (>= i 0)
-            (unsafe
-              (ptr-write!
-                (ptr-offset dst (+ at (+ n i)))
-                (ptr-read (ptr-offset src (+ at i)))))
-            (-= i 1))
-          unit)
-        (compiler-backend-asm-buf-put! buf at part n)
-        (set! buf.len (+ len n))))))
-
 ;; Hand the live prefix out as a String aliasing this buffer's storage. The
 ;; buffer is dead after this call.
 (define (compiler-backend-asm-buf-finish [buf : (& buf CompilerBackendAsmBuf)]) : String
@@ -728,24 +446,6 @@
 (defstruct CompilerBackendPicOutput
   (asm String)
   (fixups String))
-
-(defstruct CompilerBackendAddressBase
-  (asm String)
-  (reg i64))
-
-(defenum ResultCompilerBackendAddressBase
-  (:must-use)
-  (Ok CompilerBackendAddressBase)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
-
-(defstruct CompilerBackendSimdIndexedAddress
-  (asm String)
-  (addr String))
-
-(defenum ResultCompilerBackendSimdIndexedAddress
-  (:must-use)
-  (Ok CompilerBackendSimdIndexedAddress)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 (defenum ResultCompilerBackendPic
   (:must-use)
@@ -1695,14 +1395,6 @@
   [name : i64]) : bool
   (> (compiler-backend-inline-aggregate-global-size state name) 0))
 
-;; The rip-relative operand of an inline aggregate global's cell at `disp`.
-(define (compiler-backend-inline-aggregate-symbol-operand
-  [symbol : (& symbol str)]
-  [disp : i64]) : String
-  (if (= disp 0)
-    (str_cat.str-cat symbol "(%rip)" "" "")
-    (str_cat.str-cat symbol "+" (string.int->string disp) "(%rip)")))
-
 (cfg
   test
   (define (compiler-backend-metric-set!
@@ -2123,13 +1815,6 @@
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).abort-site-counter value)))
 
-(define (compiler-backend-state-next-abort-site-counter!
-  [state : CompilerBackendState]) : i64
-  (let
-    [next : i64 (+ (compiler-backend-state-abort-site-counter state) 1)]
-    (compiler-backend-state-set-abort-site-counter! state next)
-    next))
-
 (define (compiler-backend-symbol-text-state
   [state : CompilerBackendState]
   [id : i64]) : String
@@ -2398,21 +2083,6 @@
     [(Avx2) true]
     [_ false]))
 
-(define (compiler-backend-set-current-mode!
-  [function-state : CompilerBackendFunctionState]
-  [mode : CompilerBackendMode]) : unit
-  (compiler-backend-function-state-set-current-mode! function-state mode))
-
-(define (compiler-backend-current-mode-sse2?
-  [function-state : CompilerBackendFunctionState]) : bool
-  (compiler-backend-mode-sse2?
-    (compiler-backend-function-state-current-mode function-state)))
-
-(define (compiler-backend-current-mode-avx2?
-  [function-state : CompilerBackendFunctionState]) : bool
-  (compiler-backend-mode-avx2?
-    (compiler-backend-function-state-current-mode function-state)))
-
 (define (compiler-backend-set-current-fn-abi!
   [backend-state : CompilerBackendState]
   [abi : compiler_abi.CompilerRegTargetAbi]) : unit
@@ -2627,46 +2297,6 @@
     (compiler-backend-state-new (ci.intern-compat-state-capture-active))
     name-id))
 
-;; Compare->branch fusion state. A comparison result may be fused to `cmp`/`jcc`
-;; (never materialized as a boolean) when EVERY use of it is a branch fed by its
-;; own adjacent compare. Equivalently: its total use count equals its count of
-;; such "free branch" uses. This is strictly more permissive than a global
-;; single-use gate: opt2 loop rotation duplicates a guard into an entry check
-;; and a latch check that share one var id (two defs, two adjacent-branch uses),
-;; which a single-use gate would reject even though each pair is locally fusable.
-;;
-;; To stay nearly free at compile time, this reuses the use-count array the
-;; backend already computes (held by reference, not copied) and only adds a
-;; cheap per-instruction scan that tallies free-branch uses.
-;; Stable state shared by one block's instruction-emission family. Keep
-;; per-call control state (`fallthrough`, remaining instructions, RAX mode,
-;; and the output buffer) explicit: those values change as fusion consumes the
-;; stream. This context is the family-sized handoff that can become a field of
-;; the per-job backend state tracked by #4963.
-(defstruct CompilerBackendEmissionContext
-  (:lifetimes ctx_l)
-  (type-segment-bases i64)
-  (target-policy CompilerBackendTargetPolicy)
-  (function (& ctx_l str))
-  (source-function i64)
-  (blocks (& ctx_l compiler_ir_types.CompilerIrBlockList))
-  (current-label i64)
-  (assignments compiler_regalloc.CompilerRegAssignmentTable)
-  (vars i64)
-  (types compiler_regalloc.CompilerRegVarTypes)
-  (ret-ty compiler_ast_types.AstType)
-  (plan CompilerBackendRuntimePlan)
-  (functions (& ctx_l compiler_ir_types.CompilerIrFunctionSeq))
-  (externs (& ctx_l compiler_ir_types.CompilerIrExternSeq))
-  (program-index CompilerBackendProgramIndex)
-  ;; This function's instruction spans; `program-spans` keeps the entries.
-  (spans (& ctx_l compiler_ir_types.CompilerSourceSpans))
-  (program-spans (& ctx_l compiler_ir_types.CompilerSourceSpans))
-  (span-index (& ctx_l CompilerBackendSourceSpanIndex))
-  (func-diag (& ctx_l compiler_diagnostic.CompilerDiagnostic))
-  (backend-state CompilerBackendState)
-  (function-state CompilerBackendFunctionState))
-
 (defenum CompilerBackendEmitInstrsMode
   (Normal)
   (Rax i64 compiler_ast_types.AstType)
@@ -2676,46 +2306,6 @@
   (compiler_ir_types.CompilerIrInstrSeq
     (__tl_make-array compiler_ir_types.CompilerIrInstr 0)
     0))
-
-;; The emit spine walks a block's contiguous CompilerIrInstrSeq with a
-;; `(instrs, index)` cursor: `index` is the position of the first instruction
-;; not yet emitted, so the remaining instructions are the rows from `index` on
-;; and their count is `len - index`. The trampoline carries both halves; the
-;; sequence half is invariant for the lifetime of one emit-instrs-loop (every
-;; continue target is a suffix of the block the loop was entered with), and is
-;; carried anyway so the continuation stays a literal cursor rather than an
-;; invariant the reader has to reconstruct.
-;; The trampoline carries no buffer across a continue step: the whole block
-;; spine appends into ONE body buffer that the loop already holds, so the only
-;; loop-carried emission state is the mode and the cursor. A normal continue
-;; clears any pending mode so a stale one cannot leak into the next step.
-(define (compiler-backend-emit-instrs-continue-normal!
-  [function-state : CompilerBackendFunctionState]
-  [index : i64]) : ResultCompilerBackend
-  (compiler-backend-function-state-set-bool!
-    function-state
-    compiler-backend-function-bool-emit-instrs-next-has-mode
-    false)
-  (compiler-backend-function-state-set-i64!
-    function-state
-    compiler-backend-function-i64-emit-instrs-next-index
-    index)
-  (Ok ""))
-
-(define (compiler-backend-emit-instrs-continue-mode!
-  [function-state : CompilerBackendFunctionState]
-  [mode : CompilerBackendEmitInstrsMode]
-  [index : i64]) : ResultCompilerBackend
-  (compiler-backend-function-state-set-next-mode! function-state mode)
-  (compiler-backend-function-state-set-bool!
-    function-state
-    compiler-backend-function-bool-emit-instrs-next-has-mode
-    true)
-  (compiler-backend-function-state-set-i64!
-    function-state
-    compiler-backend-function-i64-emit-instrs-next-index
-    index)
-  (Ok ""))
 
 (defenum ResultBackendRuntimePlan
   (:must-use)
@@ -2767,19 +2357,6 @@
   7)
 (define compiler-backend-scratch-i64-current-instr-reserved-mask : i64
   8)
-(define compiler-backend-scratch-i64-current-source-function : i64
-  9)
-
-;; The SIMD staging region (#7497): its size, planned before the body from
-;; the census of stack-backed SIMD routes; the frame offset of its lowest
-;; byte; and the largest request an emitted route made, which must equal the
-;; planned size once the body is done.
-(define compiler-backend-scratch-i64-simd-scratch-bytes : i64
-  13)
-(define compiler-backend-scratch-i64-simd-scratch-base-offset : i64
-  14)
-(define compiler-backend-scratch-i64-simd-scratch-used-bytes : i64
-  15)
 
 ;; Cross-edge flags carry: the compare a block's tail branch fell through with,
 ;; still live at the next block's entry. `to` is that successor's label (-1 when
@@ -2787,14 +2364,6 @@
 ;; and the width of its `cmp` operands.
 (define compiler-backend-scratch-i64-edge-flags-to : i64
   16)
-(define compiler-backend-scratch-i64-edge-flags-lhs : i64
-  17)
-(define compiler-backend-scratch-i64-edge-flags-rhs : i64
-  18)
-(define compiler-backend-scratch-i64-edge-flags-width : i64
-  19)
-(define compiler-backend-scratch-i64-loop-block-count : i64
-  20)
 
 ;; One more than the bytes reserved at %rsp for outgoing stack arguments, or 0
 ;; when no frame was planned (an emitter called on its own).
@@ -2826,10 +2395,6 @@
 ;; tier borrows an occupied register (see compiler-backend-scavenge-reg).
 (define compiler-backend-scratch-bool-pair-emission : i64
   5)
-(define compiler-backend-scratch-bool-compact-switch : i64
-  6)
-(define compiler-backend-scratch-bool-cold-size-opt : i64
-  7)
 
 ;; True only when scavenge-install-ctx-from-intervals! proved the installed
 ;; assignment table has no register homes and every occupied-masks entry is 0.
@@ -2841,10 +2406,6 @@
   9)
 (define compiler-backend-scratch-i64-array-emergency-regs : i64
   0)
-(define compiler-backend-scratch-i64-array-scavenge-starts : i64
-  1)
-(define compiler-backend-scratch-i64-array-scavenge-ends : i64
-  2)
 (define compiler-backend-scratch-i64-array-scavenge-occupied-masks : i64
   3)
 
@@ -2853,8 +2414,6 @@
 ;; save); `< 0` = `-(slot-index + 1)`, the classic 64-byte frame slot.
 (define compiler-backend-scratch-i64-array-emergency-save-locs : i64
   4)
-(define compiler-backend-scratch-i64-array-loop-block-labels : i64
-  5)
 (define compiler-backend-scratch-i64-array-count : i64
   6)
 (define compiler-backend-scratch-bool-array-count : i64
@@ -2893,16 +2452,10 @@
   1)
 (define compiler-backend-function-i64-current-phi-target-count : i64
   2)
-(define compiler-backend-function-i64-abort-site-line : i64
-  3)
-(define compiler-backend-function-i64-abort-site-column : i64
-  4)
 (define compiler-backend-function-i64-emit-instr-post-base : i64
   5)
 (define compiler-backend-function-i64-emit-current-count : i64
   6)
-(define compiler-backend-function-i64-emit-current-site : i64
-  7)
 (define compiler-backend-function-i64-emit-instrs-next-index : i64
   8)
 (define compiler-backend-function-i64-rax-override-var : i64
@@ -2923,8 +2476,6 @@
   16)
 (define compiler-backend-function-i64-current-phi-dst-home-mask : i64
   17)
-(define compiler-backend-function-i64-gep-fold-cursor : i64
-  18)
 
 ;; SysV red zone (see compiler-backend-red-zone-decide!): the number of bytes
 ;; immediately below the post-prologue %rsp that the body's own tracked stack
@@ -2935,27 +2486,12 @@
 (define compiler-backend-function-i64-red-zone-guard : i64
   19)
 
-;; The bound of the shift count of the IR instruction being emitted, plus one:
-;; 0 when that instruction is not a shift or its count is not bounded (see
-;; compiler-backend-shift-count-bounds). Read by compiler-backend-shift-guard-asm.
-(define compiler-backend-function-i64-shift-count-bound : i64
-  20)
-
-;; Whether a frame address of the function being emitted may escape
-;; (compiler-ir-blocks-frame-may-escape? of its blocks): 0 not yet computed,
-;; 1 no, 2 yes. Cleared when emit-blocks starts a function; see
-;; compiler-backend-blocks-expose-frame-at?.
-(define compiler-backend-function-i64-frame-may-escape : i64
-  21)
-
 ;; Words the dense group-pair region reserves below the callee-save area: two
 ;; per group var when the function exposes a group address (both words live in
 ;; the canonical pair region), one per group var otherwise (only word1 leaves
 ;; the var region). Zero when the function has no group var.
 (define compiler-backend-function-i64-group-pair-reserve : i64
   22)
-(define compiler-backend-function-i64-abort-site-path-id : i64
-  23)
 (define compiler-backend-function-i64-emit-plan-address : i64
   24)
 (define compiler-backend-function-i64-emit-callee-mask : i64
@@ -2970,8 +2506,6 @@
   27)
 (define compiler-backend-function-i64-direct-rsp-bias-pos : i64
   28)
-(define compiler-backend-function-i64-direct-rsp-sub-s : i64
-  29)
 (define compiler-backend-function-i64-direct-rsp-noff-floor : i64
   30)
 
@@ -2979,10 +2513,6 @@
 ;; early divmod scratch; see compiler-backend-scratch-csr-save-mask.
 (define compiler-backend-function-i64-emit-scratch-csr-mask : i64
   31)
-
-;; One plus the immediately preceding call's normalized Bool result id, or zero.
-(define compiler-backend-function-i64-bool-call : i64
-  32)
 (define compiler-backend-function-i64-count : i64
   33)
 (define compiler-backend-function-bool-current-fn-win64 : i64
@@ -2993,26 +2523,12 @@
   2)
 (define compiler-backend-function-bool-fuse-need-ready : i64
   3)
-(define compiler-backend-function-bool-emit-instrs-loop-active : i64
-  4)
-(define compiler-backend-function-bool-emit-instrs-next-has-mode : i64
-  5)
-(define compiler-backend-function-bool-identity-tail-forwarder-active : i64
-  6)
-(define compiler-backend-function-bool-abort-site-active : i64
-  7)
-(define compiler-backend-function-bool-emit-assignment-index-active : i64
-  8)
 (define compiler-backend-function-bool-frame-slot-referenced : i64
   9)
 (define compiler-backend-function-bool-fpo-bare-frame : i64
   10)
 (define compiler-backend-function-bool-emit-callee-mask-ready : i64
   11)
-(define compiler-backend-function-bool-gep-fold-ready : i64
-  12)
-(define compiler-backend-function-bool-gep-fold-drift : i64
-  13)
 
 ;; A frame reference the FPO push prologue does NOT absorb. The callee-save
 ;; slot region is spelled through compiler-backend-callee-save-slot, and in FPO
@@ -3054,19 +2570,6 @@
 (define compiler-backend-function-bool-red-zone : i64
   16)
 
-;; True when this function's IR contains a RETURNING call (a call plus a
-;; syscall; the tail-call and abort families do not return here). Set once from
-;; the emitted block list before `compiler-backend-emit-blocks` runs, and read
-;; only by `compiler-backend-copy-thunk-applies?`: a copy may become a `call`
-;; to a shared thunk only where a returning call already exists. That is
-;; exactly the returning-call condition given to `fpo-bare-frame` and the
-;; final-text call census (`call-align-needed`), so a thunk call site can
-;; neither lose a red-zone frame (a red-zone frame is only chosen without a
-;; returning call) nor sit in a bare frameless leaf (a bare frame needs no
-;; returning call either, and frame > 0 pays the alignment pad).
-(define compiler-backend-function-bool-has-returning-call : i64
-  17)
-
 ;; AVX2 upper-state duty (set before `compiler-backend-emit-blocks` runs). A
 ;; function that may write a 256-bit register leaves the upper halves dirty, and
 ;; legacy-SSE code run in that state (the scalar float backend, C code) carries
@@ -3076,14 +2579,10 @@
 ;; call boundary is then clean, so no function needs a `vzeroupper` at entry.
 (define compiler-backend-function-bool-vzeroupper-calls : i64
   18)
-(define compiler-backend-function-bool-vzeroupper-ret : i64
-  19)
 (define compiler-backend-function-bool-direct-rsp-active : i64
   20)
 (define compiler-backend-function-bool-direct-rsp-tainted : i64
   21)
-(define compiler-backend-function-bool-direct-rsp-red-zone : i64
-  22)
 
 ;; Win64 SIMD scratch duty (set before regalloc). The SIMD backend writes the
 ;; Win64 callee-saved %xmm14/%xmm15 as fixed scratch at every width, so a Win64
@@ -3091,19 +2590,8 @@
 ;; (compiler-backend-win64-simd-scratch-reg?).
 (define compiler-backend-function-bool-win64-simd-scratch : i64
   23)
-(define compiler-backend-function-bool-plain-abort : i64
-  24)
-(define compiler-backend-function-bool-plain-bounds : i64
-  25)
 (define compiler-backend-function-bool-count : i64
   26)
-(define compiler-backend-function-string-abort-site-path-asm : i64
-  0)
-
-;; The assembly symbol of the function that owns the located abort site. A
-;; library object's abort row is retained exactly when this symbol's section is.
-(define compiler-backend-function-string-abort-site-function : i64
-  1)
 (define compiler-backend-function-string-count : i64
   2)
 (define compiler-backend-function-i64-array-addr-of-forwarding-src : i64
@@ -3149,12 +2637,6 @@
 ;; Per var: dense index into the function's constant-Pack seq, or -1.
 (define compiler-backend-function-i64-array-const-pack-index : i64
   11)
-
-;; Per var: 1 when its only definition is `bit_and c, 31|63` and every read is
-;; the count of a shift whose own width masks the count the same way
-;; (compiler-backend-shift-count-mask-free), so the `and` emits as a move.
-(define compiler-backend-function-i64-array-shift-count-mask-free : i64
-  12)
 
 ;; Per var: 1 when every lane of the float scalar/vector value is provably
 ;; non-NaN (non-NaN float literal, splat of a non-NaN float, or int->float cast),
@@ -3211,19 +2693,6 @@
           : u64)
         : (Ptr (__tl_dyn-array CompilerBackendMode))))))
 
-(define (compiler-backend-function-state-strings
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array String)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime
-              (offset-of (type CompilerBackendFunctionStateData) strings)))
-          : u64)
-        : (Ptr (__tl_dyn-array String))))))
-
 (define (compiler-backend-function-state-i64-arrays
   [state : CompilerBackendFunctionState]) : (__tl_dyn-array
     (__tl_dyn-array i64))
@@ -3237,22 +2706,6 @@
               (offset-of (type CompilerBackendFunctionStateData) i64-arrays)))
           : u64)
         : (Ptr (__tl_dyn-array (__tl_dyn-array i64)))))))
-
-(define (compiler-backend-function-state-assignment-indexes
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array
-    compiler_regalloc.CompilerRegAssignmentTable)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime
-              (offset-of
-                (type CompilerBackendFunctionStateData)
-                assignment-indexes)))
-          : u64)
-        : (Ptr (__tl_dyn-array compiler_regalloc.CompilerRegAssignmentTable))))))
 
 (define (compiler-backend-function-scratch-state
   [state : CompilerBackendFunctionState]) : CompilerBackendScratchState
@@ -3378,25 +2831,6 @@
       compiler-backend-scratch-bool-scavenge-empty-plan
       false)))
 
-(define (compiler-backend-function-loop-block?
-  [state : CompilerBackendFunctionState]
-  [label : i64]) : bool
-  (let
-    [count : i64
-      (compiler-backend-function-scratch-i64
-        state
-        compiler-backend-scratch-i64-loop-block-count)]
-    (if (= count 0)
-      false
-      (let
-        [labels : (__tl_dyn-array i64)
-          (compiler-backend-function-scratch-i64-array
-            state
-            compiler-backend-scratch-i64-array-loop-block-labels)]
-        (for [i (iterator.range 0 count)]
-          (when (= (array-ref labels i) label) (return true)))
-        false))))
-
 (define (compiler-backend-function-scratch-bool-array
   [state : CompilerBackendFunctionState]
   [index : i64]) : (__tl_dyn-array bool)
@@ -3456,20 +2890,6 @@
           : u64)
         : (Ptr (__tl_dyn-array compiler_liveness.CompilerLiveI64Set))))))
 
-(define (compiler-backend-function-state-emit-modes
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array
-    CompilerBackendEmitInstrsMode)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime
-              (offset-of (type CompilerBackendFunctionStateData) emit-modes)))
-          : u64)
-        : (Ptr (__tl_dyn-array CompilerBackendEmitInstrsMode))))))
-
 (define (compiler-backend-function-state-instr-seqs
   [state : CompilerBackendFunctionState]) : (__tl_dyn-array
     compiler_ir_types.CompilerIrInstrSeq)
@@ -3496,20 +2916,6 @@
               (offset-of (type CompilerBackendFunctionStateData) phi-targets)))
           : u64)
         : (Ptr (__tl_dyn-array BackendSymbolSeq))))))
-
-(define (compiler-backend-function-state-abort-targets
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array
-    CompilerBackendTarget)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime
-              (offset-of (type CompilerBackendFunctionStateData) abort-targets)))
-          : u64)
-        : (Ptr (__tl_dyn-array CompilerBackendTarget))))))
 
 (define (compiler-backend-function-state-new) : CompilerBackendFunctionState
   (let
@@ -3664,41 +3070,11 @@
     state
     compiler-backend-function-i64-emit-instr-post-base))
 
-(define (compiler-backend-function-state-set-emit-instr-post-base!
-  [state : CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (compiler-backend-function-state-set-i64!
-    state
-    compiler-backend-function-i64-emit-instr-post-base
-    value))
-
 (define (compiler-backend-function-state-emit-current-count
   [state : CompilerBackendFunctionState]) : i64
   (compiler-backend-function-state-i64
     state
     compiler-backend-function-i64-emit-current-count))
-
-(define (compiler-backend-function-state-set-emit-current-count!
-  [state : CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (compiler-backend-function-state-set-i64!
-    state
-    compiler-backend-function-i64-emit-current-count
-    value))
-
-(define (compiler-backend-function-state-emit-current-site
-  [state : CompilerBackendFunctionState]) : i64
-  (compiler-backend-function-state-i64
-    state
-    compiler-backend-function-i64-emit-current-site))
-
-(define (compiler-backend-function-state-set-emit-current-site!
-  [state : CompilerBackendFunctionState]
-  [value : i64]) : unit
-  (compiler-backend-function-state-set-i64!
-    state
-    compiler-backend-function-i64-emit-current-site
-    value))
 
 (define (compiler-backend-function-state-emission-point
   [state : CompilerBackendFunctionState]) : i64
@@ -3712,42 +3088,6 @@
   [state : CompilerBackendFunctionState]) : CompilerBackendMode
   (array-ref (compiler-backend-function-state-modes state) 0))
 
-(define (compiler-backend-function-state-set-current-mode!
-  [state : CompilerBackendFunctionState]
-  [mode : CompilerBackendMode]) : unit
-  (set! (array-ref (compiler-backend-function-state-modes state) 0) mode))
-
-(define (compiler-backend-function-state-string
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : String
-  (owned_view.compiler-owned-element-view
-    (compiler-backend-function-state-strings state)
-    index))
-
-(define (compiler-backend-function-state-set-string!
-  [state : CompilerBackendFunctionState]
-  [index : i64]
-  [value : String]) : unit
-  (set! (array-ref (compiler-backend-function-state-strings state) index) value))
-
-(define (compiler-backend-function-state-i64-array-borrow
-  [state : (& state CompilerBackendFunctionState)]
-  [index : i64]) : (& state (__tl_dyn-array i64))
-  (let
-    [cell : (Array i64 1)
-      (array
-        (+
-          state.address
-          (comptime
-            (offset-of (type CompilerBackendFunctionStateData) i64-arrays))))]
-    [arrays : (& state (__tl_dyn-array (__tl_dyn-array i64)))
-      (unsafe
-        (ptr-read
-          (ptr-cast
-            (__tl_array-data cell)
-            : (Ptr (& state (__tl_dyn-array (__tl_dyn-array i64)))))))]
-    (& (array-ref arrays index))))
-
 (define (compiler-backend-function-state-set-i64-array!
   [state : CompilerBackendFunctionState]
   [index : i64]
@@ -3755,26 +3095,6 @@
   (set!
     (array-ref (compiler-backend-function-state-i64-arrays state) index)
     value))
-
-;; Moves an array out of its slot, leaving an empty one.
-(define (compiler-backend-function-state-take-i64-array!
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : (__tl_dyn-array i64)
-  (let
-    [arrays : (__tl_dyn-array (__tl_dyn-array i64))
-      (compiler-backend-function-state-i64-arrays state)]
-    (replace! (array-ref arrays index) (__tl_make-array i64 0))))
-
-(define (compiler-backend-function-state-set-assignment-index!
-  [state : CompilerBackendFunctionState]
-  [value : compiler_regalloc.CompilerRegAssignmentTable]) : unit
-  (set!
-    (array-ref (compiler-backend-function-state-assignment-indexes state) 0)
-    value)
-  (compiler-backend-function-state-set-i64!
-    state
-    compiler-backend-function-i64-emit-assignment-address
-    (cast value.address : i64)))
 
 (define (compiler-backend-function-state-live-set
   [state : CompilerBackendFunctionState]
@@ -3790,17 +3110,6 @@
   (set!
     (array-ref (compiler-backend-function-state-live-sets state) index)
     value))
-
-(define (compiler-backend-function-state-next-mode
-  [state : CompilerBackendFunctionState]) : CompilerBackendEmitInstrsMode
-  (owned_view.compiler-owned-element-view
-    (compiler-backend-function-state-emit-modes state)
-    0))
-
-(define (compiler-backend-function-state-set-next-mode!
-  [state : CompilerBackendFunctionState]
-  [mode : CompilerBackendEmitInstrsMode]) : unit
-  (set! (array-ref (compiler-backend-function-state-emit-modes state) 0) mode))
 
 (define (compiler-backend-function-state-set-next-instrs!
   [state : CompilerBackendFunctionState]
@@ -3845,17 +3154,6 @@
   (set!
     (array-ref (compiler-backend-function-state-phi-target-seqs state) 0)
     targets))
-
-(define (compiler-backend-function-state-abort-target
-  [state : CompilerBackendFunctionState]) : CompilerBackendTarget
-  (array-ref (compiler-backend-function-state-abort-targets state) 0))
-
-(define (compiler-backend-function-state-set-abort-target!
-  [state : CompilerBackendFunctionState]
-  [target : CompilerBackendTarget]) : unit
-  (set!
-    (array-ref (compiler-backend-function-state-abort-targets state) 0)
-    target))
 
 (define (compiler-backend-function-scratch-initialize!
   [state : CompilerBackendFunctionState]) : unit
@@ -4498,33 +3796,6 @@
               unit))
           (Links heads next)))]))
 
-;; `function`'s instruction spans. The program's entries and SPMD decisions stay
-;; in `spans`; emission borrows it beside this table as `program-spans`.
-(define (compiler-backend-function-source-spans
-  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
-  [index : (& index CompilerBackendSourceSpanIndex)]
-  [function : i64]) : compiler_ir_types.CompilerSourceSpans
-  (match spans
-    [(Spans _ instr-entries instr-count _)
-      (match index.instructions
-        [(None)
-          (Spans
-            (compiler_ir_types.compiler-source-spans-entry-list-empty)
-            (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
-              instr-entries.debug?)
-            instr-count
-            (compiler_ir_types.compiler-spmd-decisions-empty))]
-        [(Links _ _)
-          (let
-            [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
-              (compiler-backend-function-instr-spans spans index function)]
-            [count : i64 local.len]
-            (Spans
-              (compiler_ir_types.compiler-source-spans-entry-list-empty)
-              local
-              count
-              (compiler_ir_types.compiler-spmd-decisions-empty)))])]))
-
 ;; Whether `index` carries per-function instruction span links. `(None)` only
 ;; occurs when the indexed table had zero instruction entries.
 (define (compiler-backend-instr-span-index-linked?
@@ -4573,17 +3844,6 @@
             (compiler_ir_types.compiler-source-spans-instr-entry-list-index
               local))])]))
 
-;; `function`'s indexed instruction locations, in program order. An index
-;; without per-function links has no instruction locations at all.
-(define (compiler-backend-function-instr-spans
-  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
-  [index : (& index CompilerBackendSourceSpanIndex)]
-  [function : i64]) : compiler_ir_types.CompilerSourceSpansInstrEntryList
-  (compiler-backend-function-instr-spans-from-head
-    spans
-    index
-    (compiler-backend-function-instr-span-head index function)))
-
 ;; `name`'s source location through the index: the entry the backward
 ;; `compiler-source-spans-lookup-location` scan finds, without the scan.
 (define (compiler-backend-source-span-index-lookup-location
@@ -4608,148 +3868,6 @@
                 (array-ref entries.slots slot).span))
             (compiler_ir_types.compiler-source-spans-lookup-location spans name))]
         [(LookupMissing) (No)])]))
-
-(define (compiler-backend-source-span-index-lookup
-  [index : (& index CompilerBackendSourceSpanIndex)]
-  [name : compiler_ir_types.CompilerIrSymbolId]) : compiler_ir_types.CompilerMaybeSourceSpan
-  (match (backend_i64_i64_map.get
-    (& index.entries)
-    (compiler_ir_types.compiler-ir-symbol-id-value name))
-    [(LookupFound slot)
-      (if (and (>= slot 0) (< slot (array-length index.values)))
-        (array-ref index.values slot)
-        (No))]
-    [(LookupMissing) (No)]))
-
-(define (compiler-backend-function-diagnostic-index
-  [index : (& index CompilerBackendSourceSpanIndex)]
-  [function : compiler_ir_types.CompilerIrSymbolId]) : compiler_diagnostic.CompilerDiagnostic
-  (match (compiler-backend-source-span-index-lookup index function)
-    [(Some span)
-      (compiler_diagnostic.compiler-diagnostic-from-ast-span "" span "")]
-    [(No) (compiler_diagnostic.compiler-diagnostic-at-start "" "")]))
-
-(define (compiler-backend-instr-diagnostic-ref
-  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
-  [function : i64]
-  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : compiler_diagnostic.CompilerDiagnostic
-  (match (compiler_ir_types.compiler-source-spans-lookup-instr
-    spans
-    (compiler_ir_types.compiler-ir-symbol-typed-id function)
-    instr)
-    [(Some span)
-      (compiler_diagnostic.compiler-diagnostic-from-ast-span "" span "")]
-    [(No) (compiler_diagnostic.compiler-diagnostic-at-start "" "")]))
-
-;; Instruction spans use the destination variable as their provenance key.
-;; Stack-slot coloring may renumber that variable, so keep every keyed value
-;; out of shared slots and rebuild those keys with the resulting bijection.
-;; Non-debug optimization retains only runtime-abort value spans. Debug SIMD
-;; functions use the same pin/remap path for their instruction locations.
-(define (compiler-backend-source-span-pinned-vars
-  [spans : (& compiler_ir_types.CompilerSourceSpans)]
-  [function : i64]
-  [vars : i64]) : compiler_liveness.CompilerLiveI64Set
-  (if (<= vars 0)
-    (compiler_liveness.compiler-live-set-empty)
-    (match spans
-      [(Spans _ instr-entries _ _)
-        (let
-          [words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-          (for [index (iterator.range 0 instr-entries.len)]
-            (let
-              [entry (array-ref instr-entries.slots index)]
-              [var : i64 entry.id]
-              (when
-                (and
-                  (=
-                    entry.kind
-                    (compiler_ir_types.compiler-source-spans-instr-kind-value))
-                  (= entry.function.value function)
-                  (>= var 0)
-                  (< var vars))
-                (when
-                  (= (array-length words) 0)
-                  (set!
-                    words
-                    (compiler_liveness.compiler-live-set-builder (- vars 1))))
-                (compiler_liveness.compiler-live-set-builder-insert!
-                  (&mut words)
-                  var))))
-          (if (= (array-length words) 0)
-            (compiler_liveness.compiler-live-set-empty)
-            (let
-              [count : i64 (array-length words)]
-              (compiler_liveness.compiler-live-set-from-words-trimmed
-                words
-                count))))])))
-
-(define (compiler-backend-remap-source-spans
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [function : i64]
-  [remap : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerSourceSpans
-  (match spans
-    [(Spans entries instr-entries count spmd)
-      (let
-        [slots : (__tl_dyn-array
-          compiler_ir_types.CompilerSourceSpansInstrEntry)
-          (__tl_make-array
-            compiler_ir_types.CompilerSourceSpansInstrEntry
-            instr-entries.len)]
-        (for [index (iterator.range 0 instr-entries.len)]
-          (let
-            [span-entry : compiler_ir_types.CompilerSourceSpansInstrEntry
-              (array-ref instr-entries.slots index)]
-            (when
-              (and
-                (= span-entry.function.value function)
-                (=
-                  span-entry.kind
-                  (compiler_ir_types.compiler-source-spans-instr-kind-value)))
-              (set!
-                span-entry.id
-                (compiler_regalloc.compiler-reg-remap-id
-                  (& remap)
-                  span-entry.id)))
-            (set! (array-ref slots index) span-entry)))
-        (Spans
-          entries
-          (compiler_ir_types.compiler-source-spans-instr-entry-list-index
-            (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
-              slots
-              instr-entries.len
-              instr-entries.debug?))
-          count
-          spmd))]))
-
-;; An emission error reported at the instruction (or function) being emitted.
-(define (compiler-backend-instr-error
-  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [message : String]) : ResultCompilerBackend
-  (Err
-    (box
-      (compiler_diagnostic.compiler-diagnostic-with-message
-        (& instr-diag)
-        message))))
-
-;; A callee's emission error, restated at the instruction being emitted.
-(define (compiler-backend-instr-error-from
-  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [diag : (Box compiler_diagnostic.CompilerDiagnostic)]) : ResultCompilerBackend
-  (let
-    [span (& (deref diag).primary)]
-    (if (and
-      (string.eq (& span.path) "")
-      (= span.start-line 1)
-      (= span.start-col 1)
-      (= span.end-line 1)
-      (= span.end-col 1))
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-with-primary-span
-            (& (deref diag))
-            (compiler_diagnostic.compiler-diagnostic-primary-span instr-diag))))
-      (Err diag))))
 
 (define (compiler-backend-char-code [c : char]) : i64
   (cast c : i64))
@@ -4937,8 +4055,3 @@
       (set!
         (array-ref flags compiler-backend-function-bool-direct-rsp-tainted)
         true))))
-
-(define (compiler-backend-direct-rsp-taint-if-nonzero!
-  [state : CompilerBackendState]
-  [amount : i64]) : unit
-  (when (!= amount 0) (compiler-backend-direct-rsp-taint! state)))

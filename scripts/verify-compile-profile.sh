@@ -840,8 +840,6 @@ has compile-profile-summary|optimizer|function|
 has compile-profile-summary|optimizer|function|0|<remainder>|
 has compile-profile-summary|optimizer|module|
 has compile-profile-summary|optimizer|module|0|<remainder>|
-has compile-profile-summary|backend|function|
-has compile-profile-summary|backend|function|0|<remainder>|
 has compile-profile-summary|backend|module|
 has compile-profile-summary|backend|module|0|<remainder>|
 has compile-profile|total|
