@@ -2017,22 +2017,24 @@
       [admitted? : bool
         (match (& (array-ref items.slots i).kind)
           [(Lib) (build-package-native-library-name? (& text))]
-          [(Arg) false]
+          [(Arg) (and made? (array-ref items.slots i).source-literal?)]
           [(Search)
-            (let
-              [paths : fs.FsStringVector (fs.string-vector-new)]
-              (fs.string-vector-push!
-                (&mut paths)
-                (build_run_core.source-tool-link-resolve-search-path
-                  (& (load.compiler-load-dirname member))
-                  (string.copy (& text))))
-              (match (build-package-fetched-search-paths
-                root
-                name
-                (& key)
-                (& paths))
-                [(Ok _) (not made?)]
-                [(Err _) false]))])]
+            (if made?
+              (array-ref items.slots i).source-literal?
+              (let
+                [paths : fs.FsStringVector (fs.string-vector-new)]
+                (fs.string-vector-push!
+                  (&mut paths)
+                  (build_run_core.source-tool-link-resolve-search-path
+                    (& (load.compiler-load-dirname member))
+                    (string.copy (& text))))
+                (match (build-package-fetched-search-paths
+                  root
+                  name
+                  (& key)
+                  (& paths))
+                  [(Ok _) true]
+                  [(Err _) false])))])]
       (unless
         admitted?
         (return
@@ -2057,7 +2059,7 @@
                     text
                     "\")`. This build has a fetched package, `"
                     (string.copy name)
-                    "`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library")]
+                    "`, so a macro-made extern may only use `:link-search` or `:link-arg` when both the extern and its string literal originate outside fetched packages")]
                 [(string.eq key ":link-arg")
                   (build-package-fetched-raw-args-message
                     name

@@ -682,7 +682,8 @@
           (ast.AstExternLinkInput
             (ast.ast-extern-link-kind-from-tag tag)
             (string.int->string (+ tag 40))
-            (ast.ast-source-span (+ tag 1) 5 (+ tag 2) 6))))
+            (ast.ast-source-span (+ tag 1) 5 (+ tag 2) 6)
+            false)))
       (surface_ast.surface-ast-write-extern-link-list! (&mut out) (& links))
       (codec.surface-ast-write-i64! (&mut bad) 1)
       (codec.surface-ast-write-i64! (&mut bad) 3)

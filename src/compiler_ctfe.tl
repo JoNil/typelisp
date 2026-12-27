@@ -5193,11 +5193,16 @@
       (ctfe-materialize-generated-name-id (string.copy text)))))
 
 (define (ctfe-value-string-literal-id
-  [session : cis.InternStructuralSessionHandle]
+  [_session : cis.InternStructuralSessionHandle]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
-    [(String _ string-id) (Some string-id)]
-    [(Name text name-id) (Some (ctfe-name-text-id session (& text) name-id))]
+    [(String text id)
+      (Some
+        (if (ci.intern-generated-id-active? id)
+          id
+          (ctfe-materialize-generated-name-id (string.copy text))))]
+    [(Name text _)
+      (Some (ctfe-materialize-generated-name-id (string.copy text)))]
     [_ (None)]))
 
 ;; Binding-oriented syntax constructors preserve an inspected or explicitly

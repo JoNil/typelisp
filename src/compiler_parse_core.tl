@@ -10447,14 +10447,17 @@
                     ":link-search"
                     ":link-arg"))]
               (match (parse-ast-extern-string-tail dispatch spelling tail)
-                [(Ok value _)
+                [(Ok value value-id)
                   (ast.ast-extern-link-input-list-push
                     links
                     (ast.AstExternLinkInput
                       (cond [lib? (Lib)] [search? (Search)] [else (Arg)])
                       value
                       (ast-source-span-from-source-span
-                        (reader.spanned-sexpr-span head))))
+                        (reader.spanned-sexpr-span head))
+                      (not
+                        (ci.intern-generated-id-active?
+                          (ci.intern-id-value value-id)))))
                   (Ok state)]
                 [(Err message) (Err message)]))]
           [(compiler-parse-metadata-key? dispatch key)

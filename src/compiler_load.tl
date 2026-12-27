@@ -4056,6 +4056,30 @@
       (return i)))
   -1)
 
+(define (compiler-load-fetched-packages?) : bool
+  (>
+    (compiler-load-session-invocation-paths-ref
+      (& compiler-load-active-session-state)).fetched-sources.indexes.len
+    0))
+
+(define (compiler-load-origin-path-untrusted? [path : (& str)])
+  (:cold) : bool
+  (and
+    (compiler-load-fetched-packages?)
+    (not (compiler-load-tli-stdlib-provider-path? path))
+    (not (compiler-load-embedded-stdlib-provenance-path? path))
+    (or
+      (= (string.string-length path) 0)
+      (compiler-load-string-prefix-at? path "<" 0)
+      (compiler-load-string-prefix-at? path "tli:" 0)
+      (>=
+        (compiler-load-fetched-source-index
+          (&
+            (compiler-load-session-invocation-paths-ref
+              (& compiler-load-active-session-state)))
+          (& (compiler-load-canonical-path path)))
+        0))))
+
 (define (compiler-load-fetched-index-member
   [index : (& package_cache_core.PackageSourceIndex)]
   [canonical : (& str)])

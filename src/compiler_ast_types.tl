@@ -708,7 +708,8 @@
 (defstruct AstExternLinkInput
   (kind AstExternLinkKind)
   (text String)
-  (span AstSourceSpan))
+  (span AstSourceSpan)
+  (source-literal? bool))
 
 (defstruct AstExternLinkInputList
   (slots (__tl_dyn-array AstExternLinkInput))
@@ -6487,7 +6488,8 @@
   (AstExternLinkInput
     (deref (& item.kind))
     (string.copy (& item.text))
-    (clone-ast-source-span (& item.span))))
+    (clone-ast-source-span (& item.span))
+    item.source-literal?))
 
 (define (clone-ast-extern-link-input-list [items : (& AstExternLinkInputList)]) : AstExternLinkInputList
   (let
