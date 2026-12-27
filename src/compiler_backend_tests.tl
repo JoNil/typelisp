@@ -7525,70 +7525,8 @@ entry:
     (compiler-backend-ir-walker-group-metadata-array-ok?)
     (compiler-backend-ir-walker-final-refs-ok?)))
 
-;; Compare the final streaming path against the whole-text finish of the raw
-;; buffer on the same lowered program.
-(define (compiler-backend-streamed-final-output-equivalent-source?
-  [src : String]) : bool
-  (match (lower.lower-compiler-source (string.copy (& src)))
-    [(Ok first-program first-spans lower-owner)
-      (let
-        [result : bool
-          (let
-            [legacy-state : be_state.CompilerBackendState
-              (be_state.compiler-backend-state-new
-                (ci.intern-compat-state-capture-active))]
-            (match (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-              legacy-state
-              (ast.ast-node-pool-reader-type-segment-bases)
-              first-program
-              (be_state.CompilerBackendTarget.Linux)
-              (Scalar)
-              first-spans
-              true
-              false
-              false
-              (&mut (__tl_make-array i64 0))
-              (profile_state.compiler-profile-state-new))
-              [(Ok raw)
-                (let
-                  [legacy : String
-                    (backend.compiler-backend-whole-text-finish
-                      (text_buf.render raw)
-                      (be_state.CompilerBackendTarget.Linux))]
-                  (match (lower.lower-compiler-source src)
-                    [(Ok second-program second-spans lower-owner)
-                      (let
-                        [result : bool
-                          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-                            (be_state.compiler-backend-state-new
-                              (ci.intern-compat-state-capture-active))
-                            (ast.ast-node-pool-reader-type-segment-bases)
-                            second-program
-                            (be_state.CompilerBackendTarget.Linux)
-                            (Scalar)
-                            second-spans
-                            true
-                            false
-                            (profile_state.compiler-profile-state-new))
-                            [(Ok streamed)
-                              (string.eq legacy (text_buf.render streamed))]
-                            [(Err _) false])]
-                        (lower.compiler-lower-arena-state-release!
-                          (lower.compiler-lower-state-arenas lower-owner))
-                        result)]
-                    [(Err _) false]))]
-              [(Err _) false]))]
-        (lower.compiler-lower-arena-state-release!
-          (lower.compiler-lower-state-arenas lower-owner))
-        result)]
-    [(Err _) false]))
-
-(define (compiler-backend-streamed-final-output-equivalent?) : bool
-  (compiler-backend-streamed-final-output-equivalent-source?
-    (compiler-backend-smoke-source)))
-
-;; 65 functions crosses the production 64-function raw batch boundary.
-(define (compiler-backend-streamed-final-batch-equivalent?) : bool
+;; Functions are planned in batches of 32. Each of 65 functions keeps its own body.
+(define (compiler-backend-batched-function-bodies-ok?) : bool
   (let
     [buf : text_buf.TextBuf (text_buf.empty)]
     (for [i (iterator.range 0 65)]
@@ -7600,11 +7538,47 @@ entry:
             "(define (f"
             (string.int->string i)
             ") : i64 "
-            (string.int->string i)
+            (string.int->string (+ i 100))
             ")\n"))))
-    (compiler-backend-streamed-final-output-equivalent-source?
+    (match (backend.compiler-backend-lower-source-for-target
       (text_buf.render
-        (text_buf.append buf "(define (main) : i64 (+ (f0) (f64)))\n")))))
+        (text_buf.append buf "(define (main) : i64 (+ (f0) (f64)))\n"))
+      (Linux))
+      [(Err _) false]
+      [(Ok program spans lower-owner)
+        (let
+          [state : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          [ok : bool true]
+          (be_state.compiler-backend-state-set-scalar-registers-enabled!
+            state
+            true)
+          (match (compiler-backend-test-emit-program-with-state
+            state
+            (Linux)
+            program
+            spans
+            true)
+            [(Err _) (set! ok false)]
+            [(Ok asm)
+              (for [i (iterator.range 0 65)]
+                (let
+                  [body
+                    (compiler-backend-asm-function-body
+                      asm
+                      (str_cat.str-cat "_tl_f" (string.int->string i)))]
+                  (unless
+                    (asm-has?
+                      body
+                      (str_cat.str-cat
+                        "_entry:\n    movl $"
+                        (string.int->string (+ i 100))
+                        ", %eax\n    ret\n"))
+                    (set! ok false))))])
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner))
+          ok)])))
 
 ;; The physical signature of a closure taking COUNT i64 values and returning one.
 (define (compiler-backend-test-i64-signature [count : i64]) : ast.AstType
@@ -7678,8 +7652,7 @@ entry:
 (define (compiler-backend-emit-shapes-ok?) : bool
   (and
     (compiler-backend-control-mnemonic-classifier-ok?)
-    (compiler-backend-streamed-final-output-equivalent?)
-    (compiler-backend-streamed-final-batch-equivalent?)
+    (compiler-backend-batched-function-bodies-ok?)
     (compiler-backend-fallthrough-jump-ok?)
     (compiler-backend-zero-load-ok?)
     (compiler-backend-call-return-ok?)))
