@@ -1283,9 +1283,11 @@ f2:
 "]
     ;; The seventh argument forces outgoing stack space. At -O2 both cold
     ;; functions use MIR, not main; nothing but the unwinder reads their %rbp.
+    ;; `pick` compares two parameters: a constant may take the register of one
+    ;; that its frameless path reads, and then the frame is set up first.
     [stack-src
       "(define (pick [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
-  (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
+  (if (= n f) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
 (define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
 (define (main) : i64 (caller 3))
 "]
@@ -1377,7 +1379,7 @@ main main debug_parity.tl:17:3 | 17:3 17:6 17:14 17:16 17:19 17:31 17:33
 "]
     [stack-facts
       "_tl_caller caller debug_parity.tl:3:42 | 3:42 3:45
-_tl_pick pick debug_parity.tl:2:3 | 2:3 2:12 2:18 2:20 2:25 2:30 2:35 2:50 2:52 2:58 2:63
+_tl_pick pick debug_parity.tl:2:3 | 2:3 2:18 2:20 2:25 2:30 2:35 2:50 2:52 2:58 2:63
 main main debug_parity.tl:4:22 | 4:22 4:30
 "]
     [o1-facts
