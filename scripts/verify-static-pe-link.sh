@@ -107,6 +107,7 @@ SRC
     execute "$RUN/hydrated.exe"
     llvm-nm --defined-only "$RUN/hydrated.obj" | grep -F ' _tl_start' >/dev/null
     cp -R tests/fixtures/pe-runtime "$RUN/runtime"
+    cp "$RUN/runtime/symbols.tl" "$RUN/.tl"
     for level in 1 s; do
         out="$RUN/native-$level"
         "$TL" build --manifest-path "$RUN/runtime/typelisp.pkg" --target windows-x86_64 --opt-level "$level" --sysroot "$sysroot"
@@ -123,6 +124,27 @@ SRC
         entry=$(awk '/AddressOfEntryPoint:/ { print $2 }' "$out.pe")
         grep -Fi "StartAddress: ($(printf '0x%X' $((0x140000000 + entry))))" "$out.pe" >/dev/null
         execute "$out.exe"
+        accepted="aggregate alias neighbor"
+        rejected="boot setup memchr stack bridge"
+        if [ "$level" = 1 ]; then rejected="$rejected entry cell"; else accepted="$accepted entry cell"; fi
+        for variant in $accepted; do
+            build "symbol-$level-$variant" "$RUN/.tl" --sysroot "$sysroot" --opt-level "$level" \
+                --cfg "$variant" -o "$out-$variant.exe"
+            execute "$out-$variant.exe"
+        done
+        for variant in $rejected; do
+            if "$TL" build "$RUN/.tl" --target windows-x86_64 --sysroot "$sysroot" \
+                --opt-level "$level" --cfg "$variant" --message-format json -o "$out-$variant.exe" > "$out-$variant.events" 2>&1; then
+                echo "Unexpected success for $variant at -O$level" >&2
+                exit 1
+            fi
+            grep -F 'error[E0730]' "$out-$variant.events" >/dev/null || { cat "$out-$variant.events" >&2; exit 1; }
+        done
+        grep -F 'duplicate assembly label: tl_boot_pool' "$out-boot.events" >/dev/null
+        if PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/.tl" \
+            --target windows-x86_64 --sysroot "$sysroot" --opt-level "$level" --cfg private-data \
+            --message-format json -o "$out-private.exe" > "$out-private.events" 2>&1; then exit 1; fi
+        grep -F '"external_reason":"unresolved external: __tl_global_aggregate_arena"' "$out-private.events" >/dev/null
     done
     build inline "$RUN/hydrated.tl" --sysroot "$sysroot" --debug --link-explain "$RUN/inline.map" -o "$RUN/inline.exe"
     if grep -F 'embedded Win64 runtime' "$RUN/inline.map"; then exit 1; fi
