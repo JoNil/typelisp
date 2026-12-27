@@ -4796,8 +4796,13 @@ after the first body expression are errors. Ignored and slow may be combined;
 an ignored test remains ignored until `--include-ignored`, after which its slow
 state still requires `--include-slow`.
 
-Macro expansions may not produce `test` forms; a `test` form in generated
-declarations is rejected at the macro invocation.
+Declaration macros (`: Decls` and `: Module`) may emit `test` forms, including
+multiple tests via `begin` and conditional tests via `cfg`. `typelisp test`
+discovers, filters, lists, checks, and executes macro-generated tests after
+macro expansion, reporting the macro invocation's source location. Production
+commands (`check`, `compile`, `build`, and `run`) drop macro-generated `test`
+items before production lowering and codegen just like hand-written `test`
+items.
 
 Production commands (`check`, `compile`, `build`, and `run`) type-check inline
 tests owned by the explicitly named source. Package `check` and `build` check

@@ -1800,6 +1800,7 @@
   (compiler_load.compiler-load-tli-release!)
   (compiler-driver-clear-last-hydrated-archive-path!)
   (compiler-driver-clear-pending-external-summaries!)
+  (compiler_ast_types.ast-node-pool-reader-clear!)
   (compiler_load.compiler-load-session-reset-pools!)
   (compiler_load.compiler-load-session-reset-interns!)
   (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)
