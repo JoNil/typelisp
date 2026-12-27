@@ -1985,9 +1985,17 @@
   ;; The enclosing structural tag defines the value domain. Canonicalizing the
   ;; bytes here deliberately ignores parser/generated provenance, matching the
   ;; old rendered-key equivalence without using a mangled String as identity.
-  (let
-    [intern-state (spec-owner-intern-state-mut owner)]
-    (spec_ci.intern-compat-state-intern intern-state text)))
+  ;; Keep unseen generated spellings out of the source-name pool so later
+  ;; source-name sessions (such as test-harness expansion after discovery
+  ;; expansion) never mistake a generated declaration name for parsed source.
+  (match (spec_ci.intern-compat-state-lookup
+    (spec-owner-intern-state owner)
+    text)
+    [(InternLookupFound id) id]
+    [(InternLookupMissing)
+      (spec_ci.intern-compat-state-generated-canonical-name
+        (spec-owner-intern-state-mut owner)
+        (string.copy text))]))
 
 (define (spec-structural-generated-text-atom-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -1995,14 +2003,16 @@
   (match (spec_ci.intern-compat-state-lookup
     (spec-owner-intern-state owner)
     text)
-    [(InternLookupFound _) unit]
+    [(InternLookupFound id) id]
     [(InternLookupMissing)
       (cfg
         (any compile-profile test)
         (spec-profile-note-generated-text-materialized
           (spec-owner-profile-metrics owner))
-        unit)])
-  (spec_ci.intern-compat-state-intern (spec-owner-intern-state-mut owner) text))
+        unit)
+      (spec_ci.intern-compat-state-generated-canonical-name
+        (spec-owner-intern-state-mut owner)
+        (string.copy text))]))
 
 (define (spec-type-list-structural-key-at-with-owner
   [owner : (&mut owner SpecOwnerContext)]

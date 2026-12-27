@@ -745,8 +745,13 @@
           cfgs)]
       (if (= doctest-status 0)
         (let
+          [static-inline-preflight? : bool
+            (and
+              inline-preflight
+              (test_cli_core.tltest-readable-source-has-inline-tests?
+                input-path))]
           [inline-test-status : i64
-            (if inline-preflight
+            (if static-inline-preflight?
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 input-path
                 (& stdlib-roots)
@@ -804,6 +809,14 @@
                     compile-startup-profile
                     (startup_profile.compiler-startup-profile-mark-file-state-reset-end!)
                     unit)]
+                [post-roots : cli_svec.Vec
+                  (if (and inline-preflight (not static-inline-preflight?))
+                    (cli_svec.clone-vec (& stdlib-roots))
+                    (cli_svec.new))]
+                [post-output-path : String
+                  (if (and inline-preflight (not static-inline-preflight?))
+                    (string.copy (& output-path))
+                    "")]
                 [status : i64
                   (begin
                     (cfg
@@ -867,7 +880,31 @@
                 (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
                   state)
-                status))
+                (if (and
+                  (= status 0)
+                  inline-preflight
+                  (not static-inline-preflight?)
+                  (test_cli_core.tltest-job-has-expanded-test-for-source?
+                    (compiler_driver_core.compiler-driver-state-typecheck state)
+                    input-path))
+                  (let
+                    [post-status : i64
+                      (test_cli_core.tltest-inline-typecheck-file-with-cfg-forced
+                        input-path
+                        (& post-roots)
+                        target
+                        cfgs
+                        "typecheck-prefix-inline-compile"
+                        true)]
+                    (when
+                      (and
+                        (!= post-status 0)
+                        (not (string.eq (& post-output-path) "-")))
+                      (match (fs.try-remove-file-if-exists (& post-output-path))
+                        [(OkIoUnit) unit]
+                        [(ErrIoUnit _) unit]))
+                    post-status)
+                  status)))
             inline-test-status))
         (begin
           (cfg

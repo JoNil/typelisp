@@ -4136,18 +4136,26 @@ both. With another C library, such as musl, or without the startup files
 (`-nostartfiles`, `-nostdlib`), a library that has a constructor fails to link.
 A shared library linked without those files does link, but fails to load on the
 undefined symbol `_init`.
-A library with no global to initialize has no constructor, and reading the
-arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
+On Linux a library with no global to initialize has no constructor, and reading
+the arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
+On Windows the sysroot runtime saves the C runtime's arguments before library
+constructors run. It uses the narrow `argv` when available. With a wide entry
+point such as `wmain`, it converts each wide argument to UTF-8 if the narrow
+vector is absent. It leaves the host's arguments unchanged. Allocation or
+conversion failure exits the process with code 134. The arguments are
+available even without a library constructor.
 
-On Linux an exported function may allocate on any thread of the C program, with
+On Linux and Windows an export may allocate on any thread of the C program, with
 or without a constructor, if the program links the sysroot `libstdlib.a`
 (`libstdlib-s.a` for `-Os`). The thread that calls it has no current arena at
 first, like a new TypeLisp thread (`arena.current` is null), and its first
 allocation outside a scope makes one.
-No TypeLisp code runs when a thread that C created exits, so that arena is never
-freed. `with-scratch` and `with-arena` free what their body allocated, as they
-do elsewhere. On Windows a library that allocates does not link into a C program.
+The default arena normally lasts for the life of the program. Thread exit does
+not release it. `with-scratch` and `with-arena` free what their body allocated,
+as they do elsewhere. In a Windows C program, library code including the
+prebuilt stdlib accesses the current arena through runtime calls backed by
+fiber-local storage. Only TypeLisp executables use `GS:0x28` for the arena.
 
 Example:
 ```lisp test=check name=extern-declaration
@@ -4788,8 +4796,13 @@ after the first body expression are errors. Ignored and slow may be combined;
 an ignored test remains ignored until `--include-ignored`, after which its slow
 state still requires `--include-slow`.
 
-Macro expansions may not produce `test` forms; a `test` form in generated
-declarations is rejected at the macro invocation.
+Declaration macros (`: Decls` and `: Module`) may emit `test` forms, including
+multiple tests via `begin` and conditional tests via `cfg`. `typelisp test`
+discovers, filters, lists, checks, and executes macro-generated tests after
+macro expansion, reporting the macro invocation's source location. Production
+commands (`check`, `compile`, `build`, and `run`) drop macro-generated `test`
+items before production lowering and codegen just like hand-written `test`
+items.
 
 Production commands (`check`, `compile`, `build`, and `run`) type-check inline
 tests owned by the explicitly named source. Package `check` and `build` check
@@ -8249,13 +8262,16 @@ typecheck as bare `arena.Arena` or branded `(arena.Arena r)` from
 with `with-arena`. A raw `i64` does not satisfy this requirement.
 
 The body is a non-empty expression sequence evaluated with that arena as the
-active allocation target. On exit the active arena is switched back, the
-result is copied out, the scratch arena is rewound to its entry mark, and the
-active arena is restored. An atomic arena is not rewound, since other threads
-may allocate in it: what the body allocates there stays until the arena is
-destroyed or explicitly rewound, so a loop over one `arena.make-atomic` arena
-grows it on every pass. Use an `arena.make` arena or `with-scratch` where the
-memory must be reclaimed.
+active allocation target when it is a non-atomic arena distinct from the
+enclosing active arena; on exit the active arena is switched back, the result
+is copied out, the scratch arena is rewound to its entry mark, and the active
+arena is restored. When the passed arena is atomic (`arena.make-atomic`) or
+aliases the enclosing active arena, `with-escape` instead evaluates the body in
+a fresh thread-local one-shot scratch arena, clones the result into the
+enclosing active arena, and destroys that temporary scratch arena on every exit
+(normal or early exit). Pre-existing and concurrent allocations in an atomic
+arena are never rewound or touched, while body allocations are still reclaimed
+on every pass.
 
 **Clone-out:** the result of `with-escape` and `with-scratch` is copied out by
 ordinary code. When the body's type is Copy and not a function type, the
@@ -8284,9 +8300,10 @@ arenas and `with-scratch` for one-shot scratch work.
 **Scratch body region:** the checker assigns the body a fresh anonymous
 region scoped to the form, as it does for `with-arena`. This region has its own
 arena identity and ends on every exit after clone-out reads the body's value.
-The checker rejects subsequent use of a body allocation even when
-`with-escape` leaves an atomic arena's storage intact. On exit, `with-escape`
-rewinds an ordinary arena and `with-scratch` destroys its fresh arena.
+The checker rejects subsequent use of a body allocation on every exit. On exit,
+`with-escape` rewinds an ordinary non-aliased arena or destroys its temporary
+one-shot arena when the target is atomic or aliased, and `with-scratch`
+destroys its fresh arena.
 Body allocations carry that region, and the region checks reject (E0205)
 a body allocation that would outlive the form: stored into a binding, field or
 container declared outside the body or into a global, captured by a lambda,
@@ -10429,39 +10446,42 @@ the `tl_arena_make` fatal-exit syscall); Windows emits kernel32
 on the arena root, so stale scratch pointers cannot observe later unrelated
 allocations at reused virtual addresses; retained chunks are released by
 full reset or arena destroy. `tl_region_mark`, `tl_arena_current`,
-`tl_arena_set`, `tl_arena_poison_enable`, and the thread entry helpers only
-read or update backend runtime state. Current-arena state is thread-local:
-Linux uses local-exec TLS, with the FS base installed by the freestanding
-entry before global initializers run; Windows x64 uses the TEB
-arbitrary-user slot (`GS:0x28`). Under the Linux shared-object code model, the same accesses are initial-exec:
-each loads the variable's GOT offset and the DSO carries `DF_STATIC_TLS`.
-There is no entry, and `tl_shared_object_init` runs the global initializers.
-Raw thread spawn initializes a fresh current-arena slot before user code
-runs, so a worker's first allocation creates an independent default arena
-chain. Once a chain exists, the slot contains its stable root; allocator and
-mark/reset internals reach the changing physical head through the root's
-`root.current` field. Before that, and after a full reset, the slot holds a
-static null-arena sentinel rather than zero: its flag word marks it shared, so
+`tl_arena_set`, `tl_arena_poison_enable`, and the thread entry helpers
+access backend runtime state. Linux uses local-exec TLS for the current arena,
+with the FS base installed by the freestanding entry before global initializers
+run. Under the Linux shared-object code model each access uses initial-exec TLS
+and loads the variable's GOT offset. The DSO carries `DF_STATIC_TLS` and has
+no entry. `tl_shared_object_init` runs the global initializers.
+Windows x64 executables use the TEB arbitrary-user slot (`GS:0x28`).
+Windows libraries in a C program use fiber-local storage (FLS) through the
+sysroot runtime (§4.3), leaving that TEB slot to the host.
+
+Each new worker starts without an arena. Its first allocation creates an
+independent default arena chain. Once a chain exists, the slot contains its
+stable root. The allocator and mark/reset helpers reach the changing physical
+head through the root's `root.current` field. Before the first allocation and
+after a full reset, they see a static null-arena sentinel. Its flag word
+marks it shared, so
 inline allocation fast paths take the runtime slow path without a separate
 null test, and runtime helpers recognize it by a dedicated null flag.
 `tl_arena_current` and `(tls-current-arena)` still report it as zero, and
-`tl_arena_set` and `(tls-current-arena-set!)` store it for zero. The Linux slot
-is initialized to the sentinel in its TLS image, and the freestanding entry,
-raw thread spawn and the Windows entries store it explicitly.
+`tl_arena_set` and `(tls-current-arena-set!)` select it for zero. The Linux
+TLS image includes the sentinel. Freestanding entry and raw worker startup
+install it explicitly in executables. In a Windows C host the runtime
+initializes its FLS index once on first use and treats an empty FLS slot as
+the sentinel, including on threads created by the host.
 
-The compiler provides two allocation-free current-arena TLS intrinsics for
-runtime-prelude code: `(tls-current-arena)` returns the stable root handle for
-the current arena, or zero before the first allocation, as `i64`;
-`(tls-current-arena-set! arena)` is a raw direct TLS store that requires an
-`unsafe` context and a zero or stable-root value. It does not perform the
-physical-segment canonicalization provided by `tl_arena_set`. Both lower
-directly to the platform TLS access used by the backend helpers
-(`%fs:tl_current_arena@tpoff` on Linux, through `@gottpoff` under the
-shared-object code model, and `GS:0x28` on Windows), emit no calls,
-and require no imports, so they are valid in `stdlib.runtime` before ordinary
-allocation is available. They name only the current-arena slot; arbitrary TLS
-slots are out of scope pending a separate
-source-level design.
+The compiler provides two current-arena intrinsics for runtime-prelude code.
+`(tls-current-arena)` returns the stable root handle as `i64`, or zero before
+the first allocation. `(tls-current-arena-set! arena)` requires an `unsafe`
+context and a zero or stable-root value. On Linux and in Windows executables
+both lower to direct access without calls or imports (`%fs:tl_current_arena@tpoff`
+on Linux, through `@gottpoff` under the shared-object code model, and
+`GS:0x28` on Windows). The direct store does no physical-segment
+canonicalization. In Windows libraries the intrinsics call `tl_arena_current`
+and `tl_arena_set`, so the store uses the latter's canonicalization to the
+stable root. Both intrinsics are usable before any TypeLisp allocation.
+They name only the current-arena slot.
 
 `tl_arena_make` creates an ordinary first-class arena with a single-threaded
 bump cursor. `tl_arena_make_atomic` creates a handle with the same
@@ -11302,13 +11322,19 @@ result. The safe source form for this pattern is:
       (string.int->string 42))))
 ```
 
-`with-escape` evaluates the arena expression in the current arena, records
-the enclosing active arena, switches to the scratch arena, marks it,
+`with-escape` evaluates the arena expression in the current arena and records
+the enclosing active arena. When the target arena is non-atomic and distinct
+from the enclosing active arena, it switches to the scratch arena, marks it,
 evaluates the body, switches back to the enclosing arena, copies the result
-out (clone-out, section 5.16), rewinds the scratch arena to the entry mark
-unless it is atomic, and restores the enclosing active arena. The form is intended for
-first-class scratch arenas; it is not a lexical lifetime binder, and lexical
-region cleanup remains the job of `with-arena`.
+out (clone-out, section 5.16), rewinds the scratch arena to the entry mark,
+and restores the enclosing active arena. When the target arena is atomic
+(`arena.make-atomic`) or aliases the enclosing active arena, it instead
+evaluates the body in a fresh thread-local one-shot scratch arena, clones the
+result into the enclosing arena, and destroys that temporary scratch arena on
+every exit (normal or early exit), keeping pre-existing and concurrent
+atomic-arena allocations untouched while reclaiming body allocations on every
+pass. The form is intended for first-class scratch arenas; it is not a lexical
+lifetime binder, and lexical region cleanup remains the job of `with-arena`.
 
 #### One-shot scratch arena escape — `with-scratch`
 

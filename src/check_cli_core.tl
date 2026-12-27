@@ -390,6 +390,10 @@
     (match checked
       [(Ok _ advisories)
         (let
+          [expanded-tests? : bool
+            (test_cli_core.tltest-job-has-expanded-test-for-source?
+              (tc.tc-serial-job-state)
+              (& input-path))]
           ;; The inline-test phase must not see this check's interns: it
           ;; re-expands the same generated modules, and names resolved
           ;; against this phase's ids go unbound. Its cfgs are interned below.
@@ -402,7 +406,7 @@
               (&mut collector))]
           [test-facts : arena.Arena (arena.make)]
           [inline : test_cli_core.ResultTlTestInlineCheck
-            (test_cli_core.tltest-inline-typecheck-file-with-cfg-result
+            (test_cli_core.tltest-inline-typecheck-file-with-cfg-result-forced
               (& input-path)
               (& options.stdlib-bindings)
               (target_cfg.compiler-target-cfgs-with-names
@@ -412,7 +416,8 @@
               (selfhost-check-must-use-observer
                 lint
                 (& collector)
-                (arena.raw-handle test-facts)))]
+                (arena.raw-handle test-facts))
+              expanded-tests?)]
           [_test-facts : unit (arena.destroy-safe! test-facts)]
           [_test-phase-end : unit
             (lint_driver_core.selfhost-lint-collector-finish-test-phase!
@@ -828,7 +833,8 @@
 (defstruct SelfhostCheckPackageProduction
   (passed bool)
   (reachable ast.AstDeclPathList)
-  (sources svec.Vec))
+  (sources svec.Vec)
+  (expanded-test-sources svec.Vec))
 
 (clone_gen.gen-clone SelfhostCheckPackageProduction)
 
@@ -839,6 +845,7 @@
 (define (selfhost-check-package-production
   [entry-path : (& str)]
   [manifest-dir : (& str)]
+  [package-owner : (& str)]
   [normal-deps : (& compiler_load.CompilerPkgDeps)]
   [emit-entry : bool]
   [options : (& compiler_load.ResolvedCompilerConfig)]
@@ -857,6 +864,7 @@
               home
               entry-path
               manifest-dir
+              package-owner
               normal-deps
               emit-entry
               options
@@ -874,6 +882,7 @@
   [home : arena.Arena]
   [entry-path : (& str)]
   [manifest-dir : (& str)]
+  [package-owner : (& str)]
   [normal-deps : (& compiler_load.CompilerPkgDeps)]
   [emit-entry : bool]
   [options : (& compiler_load.ResolvedCompilerConfig)]
@@ -914,6 +923,7 @@
           (SelfhostCheckPackageProduction
             false
             (ast.ast-decl-path-list-new)
+            (svec.new)
             (svec.new)))]
       [(Ok) unit])
     (let
@@ -968,6 +978,15 @@
         (match (& checked)
           [(Ok _ _ _) true]
           [(Err _ _) false])]
+      [expanded-test-sources : svec.Vec
+        (if passed
+          (test_cli_core.tltest-job-expanded-test-package-sources
+            job
+            (& sources)
+            manifest-dir
+            package-owner
+            (& options.stdlib-bindings))
+          (svec.new))]
       (compiler_check_core.compiler-check-observer-finish! observing)
       (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
       (arena.destroy-safe! facts-arena)
@@ -985,7 +1004,11 @@
         [(Err diag advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (selfhost-check-report-diagnostics (& (deref diag)))])
-      (SelfhostCheckPackageProduction passed reachable sources))))
+      (SelfhostCheckPackageProduction
+        passed
+        reachable
+        sources
+        expanded-test-sources))))
 
 (define (selfhost-check-package-has-inline-tests? [sources : (& svec.Vec)])
   (:cold) : bool
@@ -1109,6 +1132,7 @@
         (selfhost-check-package-production
           (& entry-path)
           (& manifest-dir)
+          (& manifest.name)
           (& normal-deps)
           emit-entry
           (& options)
@@ -1117,6 +1141,7 @@
           (&mut collector))]
       [reachable : ast.AstDeclPathList production.reachable]
       [sources : svec.Vec production.sources]
+      [expanded-test-sources : svec.Vec production.expanded-test-sources]
       (if production.passed
         (let
           ;; Each test-bearing source's test-phase check adds its own
@@ -1132,8 +1157,10 @@
               (& sources)
               (arena.raw-handle test-facts))]
           [inline-status : i64
-            (if (selfhost-check-package-has-inline-tests? (& sources))
-              (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
+            (if (or
+              (selfhost-check-package-has-inline-tests? (& sources))
+              (> (svec.len (& expanded-test-sources)) 0))
+              (test_cli_core.tltest-inline-typecheck-package-sources-forced-with-cfg
                 sources
                 (svec.clone-vec (& options.stdlib-bindings))
                 (string.copy (& manifest-dir))
@@ -1151,7 +1178,9 @@
                   cli-options.debug)
                 (& cli-options.stdlib-roots)
                 "typecheck-prefix-inline-check-package"
-                test-observers)
+                test-observers
+                false
+                (& expanded-test-sources))
               0)]
           [_test-facts : unit (arena.destroy-safe! test-facts)]
           [_test-phase-end : unit
