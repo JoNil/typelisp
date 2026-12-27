@@ -22891,9 +22891,16 @@
       (- 0 1))
     unit))
 
+(define (opt-loop-preheaders-outside-edge?
+  [doms : (& OptDomInfo)]
+  [header-id : i64]
+  [pred-id : i64]) : bool
+  (and
+    (array-ref doms.index.reachable pred-id)
+    (not (opt-dom-info-dominates-id? doms header-id pred-id))))
+
 (define (opt-loop-preheaders-outside-preds
   [doms : (& doms OptDomInfo)]
-  [loop : (& OptNaturalLoop)]
   [id : i64]) : OptLabelSet
   (let
     [index (& doms.index)]
@@ -22907,10 +22914,7 @@
         (let
           [pred : i64 (opt-i32-at index.preds.edges edge)]
           (when
-            (and
-              (array-ref index.reachable pred)
-              (not (opt-natural-loop-body-contains-id? loop pred))
-              (not (opt-dom-info-dominates-id? doms id pred)))
+            (opt-loop-preheaders-outside-edge? doms id pred)
             (set!
               outside
               (opt-label-cons (opt-cfg-index-label index pred) outside))))))
@@ -23129,7 +23133,7 @@
 (defenum OptPreheaderTargets
   (:lifetimes cfg plans)
   (One i64 i64)
-  (Batch (& cfg OptCfgIndex) (& plans OptLoopPreheadersBatch) i64))
+  (Batch (& cfg OptDomInfo) (& plans OptLoopPreheadersBatch) i64))
 
 (define (opt-loop-preheaders-retarget-label
   [targets : (& (OptPreheaderTargets cfg plans))]
@@ -23139,13 +23143,13 @@
       (if (= label header)
         preheader
         label)]
-    [(Batch index batch pred)
-      (match (opt-cfg-index-id index label)
+    [(Batch doms batch pred-id)
+      (match (opt-cfg-index-id (& doms.index) label)
         [(None) label]
         [(Some id)
           (match (& (array-ref batch.headers id))
-            [(Synthesize preheader outside)
-              (if (opt-label-contains outside pred)
+            [(Synthesize preheader _)
+              (if (opt-loop-preheaders-outside-edge? doms id pred-id)
                 preheader
                 label)]
             [(No) label])])]))
@@ -23156,14 +23160,23 @@
   (let
     [slots : (__tl_dyn-array ir.CompilerIrSwitchCase)
       (__tl_make-array ir.CompilerIrSwitchCase cases.len)]
+    [last-header (ir.compiler-ir-label-none)]
+    [last-preheader last-header]
     (for [index (iterator.range 0 cases.len)]
       (match (ir.compiler-ir-switch-case-seq-borrow cases index)
         [(Case tag label)
-          (set!
-            (array-ref slots index)
-            (ir.CompilerIrSwitchCase.Case
-              tag
-              (opt-loop-preheaders-retarget-label targets label)))]))
+          (let
+            [target
+              (if (= label last-header)
+                last-preheader
+                (opt-loop-preheaders-retarget-label targets label))]
+            (when
+              (!= target label)
+              (set! last-header label)
+              (set! last-preheader target))
+            (set!
+              (array-ref slots index)
+              (ir.CompilerIrSwitchCase.Case tag target)))]))
     (ir.compiler-ir-switch-case-seq-of slots cases.len)))
 
 (define (opt-loop-preheaders-retarget-instr
@@ -23379,7 +23392,7 @@
 
 (define (opt-loop-preheaders-apply
   [blocks : ir.CompilerIrBlockList]
-  [index : (& OptCfgIndex)]
+  [doms : (& OptDomInfo)]
   [batch : (& OptLoopPreheadersBatch)]
   [frame : i64]) : OptLoopPreheadersApplyResult
   (let
@@ -23429,12 +23442,12 @@
                 label
                 (if (or (array-ref batch.preds id) fallthrough?)
                   (let
-                    [targets (OptPreheaderTargets.Batch index batch label)]
+                    [targets (OptPreheaderTargets.Batch doms batch id)]
                     [jump
                       (if fallthrough?
                         (opt-loop-preheaders-retarget-label
                           (& targets)
-                          (opt-cfg-index-label index (+ id 1)))
+                          (opt-cfg-index-label (& doms.index) (+ id 1)))
                         (ir.compiler-ir-label-none))]
                     (opt-loop-preheaders-redirect instrs (& targets) jump))
                   instrs))))]))
@@ -23480,7 +23493,7 @@
         [header : i64 (opt-natural-loop-header loop)]
         [index (& context.doms.index)]
         [id (opt-global-block-id (& context.doms) header)]
-        [outside (opt-loop-preheaders-outside-preds (& context.doms) loop id)]
+        [outside (opt-loop-preheaders-outside-preds (& context.doms) id)]
         [n (opt-label-count outside)]
         [reason
           (cond
@@ -23529,7 +23542,7 @@
         [done
           (opt-loop-preheaders-apply
             (ir.clone-compiler-ir-block-list blocks)
-            (& context.doms.index)
+            (& context.doms)
             (& batch)
             frame)]
         (Result done.blocks done.next-var true)))))
@@ -23565,7 +23578,7 @@
                   (if owned?
                     blocks
                     (ir.clone-compiler-ir-block-list (& blocks)))
-                  (& context.doms.index)
+                  (& context.doms)
                   (& batch)
                   frame)]
               [next-blocks : ir.CompilerIrBlockList done.blocks]

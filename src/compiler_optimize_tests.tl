@@ -57030,6 +57030,39 @@ exit:
      }"))
 
 (test
+  preheaders-mixed-switch-and-unreachable-fallthrough
+  (opt-check-preheaders
+    "function @mixed(x=%0:i64, c=%1:bool) -> i64 vars 3 {
+     entry:
+       branch %1, first, exit
+     dead:
+       %2 = mov 1 : i64
+     first:
+       switch %0 base 0 [0:first, 1:second, 2:first] default second : i64
+     second:
+       branch %1, second, exit
+     exit:
+       return 0
+     }"
+    "function @mixed(x=%0:i64, c=%1:bool) -> i64 vars 3 {
+     entry:
+       branch %1, first__preheader, exit
+     dead:
+       %2 = mov 1 : i64
+       jump first
+     first__preheader:
+       jump first
+     first:
+       switch %0 base 0 [0:first, 1:second__preheader, 2:first] default second__preheader : i64
+     second__preheader:
+       jump second
+     second:
+       branch %1, second, exit
+     exit:
+       return 0
+     }"))
+
+(test
   preheaders-entry-and-self-edges
   (opt-check-preheaders
     "function @entry_loop(c=%0:bool) -> i64 vars 1 {
@@ -102086,7 +102119,7 @@ i0.cont:
       (opt.opt-global-block-id (& ctx.doms) header)
       outside
       preheader)
-    (opt.opt-loop-preheaders-apply blocks (& ctx.doms.index) (& batch) frame).blocks))
+    (opt.opt-loop-preheaders-apply blocks (& ctx.doms) (& batch) frame).blocks))
 
 (define (opt-loop-preheaders-blocks [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
@@ -102096,7 +102129,7 @@ i0.cont:
     [copy (ir.clone-compiler-ir-block-list blocks)]
     (if (= (array-length batch.headers) 0)
       copy
-      (opt.opt-loop-preheaders-apply copy (& ctx.doms.index) (& batch) frame).blocks)))
+      (opt.opt-loop-preheaders-apply copy (& ctx.doms) (& batch) frame).blocks)))
 
 (define (opt-loop-preheaders-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
