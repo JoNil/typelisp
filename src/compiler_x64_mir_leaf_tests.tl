@@ -22354,3 +22354,631 @@ offsets:
                 151
                 42)
               "each lane reads its word past the spilled index")))))))
+
+;; The bits of the `i`-th source lane of `spilled-scan-program`; for `bool` 0 or 1,
+;; and rarely the one that decides `op`.
+(define (scan-lane [op : (& str)] [i : i64]) : i64
+  (let
+    [h : i64 (% (* (+ i 3) 7919) 1009)]
+    (cond
+      [(string.eq op "any")
+        (if (= (% h 61) 0)
+          1
+          0)]
+      [(string.eq op "all")
+        (if (= (% h 61) 0)
+          0
+          1)]
+      [else (- h 500)])))
+
+(define (scan-step [op : (& str)] [a : i64] [b : i64]) : i64
+  (cond
+    [(string.eq op "sum") (+ a b)]
+    [(or (string.eq op "min") (string.eq op "all"))
+      (if (< a b)
+        a
+        b)]
+    [else
+      (if (> a b)
+        a
+        b)]))
+
+;; `n` vectors loaded from `src`, then scan `i` of vector `i` with the carry of
+;; vector `i + 1`, and only then the stores: the scans' results, then the vectors.
+;; All of them live at once, so most operands and results are in the frame.
+(define (spilled-scan-program
+  [ty : (& str)]
+  [op : (& str)]
+  [lanes : i64]
+  [n : i64]) : String
+  (let
+    [bool? : bool (string.eq ty "bool")]
+    [tail (str_cat.str-cat " lanes " (string.int->string lanes) " : " ty "\n")]
+    [mask
+      (if bool?
+        " mask %2"
+        "")]
+    [text
+      (str_cat.str-cat
+        "function @scans(dst=%0:(Ptr "
+        ty
+        "), src=%1:(Ptr "
+        ty
+        ")) -> i64 vars "
+        (string.int->string (+ 3 (* 2 n)))
+        " {\nentry:\n")]
+    (when
+      bool?
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %2 = tail_mask 0, "
+          (string.int->string lanes)
+          " lanes "
+          (string.int->string lanes)
+          "\n")))
+    (for [i (iterator.range 0 n)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %"
+          (string.int->string (+ 3 i))
+          (if bool?
+            " = predicated_load %1, "
+            " = vector_load %1, ")
+          (string.int->string (* i lanes))
+          (& mask)
+          (& tail))))
+    (for [i (iterator.range 0 n)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %"
+          (string.int->string (+ 3 (+ n i)))
+          " = vector_prefix_"
+          op
+          " %"
+          (string.int->string (+ 3 i))
+          ", carry %"
+          (string.int->string (+ 3 (% (+ i 1) n)))
+          (& tail))))
+    (for [i (iterator.range 0 (* 2 n))]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          (if bool?
+            "  predicated_store %0, "
+            "  vector_store %0, ")
+          (string.int->string (* i lanes))
+          ", %"
+          (string.int->string (+ 3 (% (+ i n) (* 2 n))))
+          (& mask)
+          (& tail))))
+    (str_cat.str-cat text "  return 0\n}")))
+
+;; Startup code that runs the program on its lanes and exits with 42 when it
+;; stored what a scalar loop computes.
+(define (spilled-scan-stub [op : (& str)] [size : i64] [lanes : i64] [n : i64]) : String
+  (let
+    [row
+      (cond
+        [(= size 8) "    .quad "]
+        [(= size 4) "    .long "]
+        [else "    .byte "])]
+    [src : String ""]
+    [want : String ""]
+    (for [i (iterator.range 0 (* n lanes))]
+      (set!
+        src
+        (str_cat.str-cat src (& row) (string.int->string (scan-lane op i)) "\n")))
+    (for [i (iterator.range 0 n)]
+      (let
+        [acc : i64 (scan-lane op (- (* (+ (% (+ i 1) n) 1) lanes) 1))]
+        (for [l (iterator.range 0 lanes)]
+          (set! acc (scan-step op acc (scan-lane op (+ (* i lanes) l))))
+          (set!
+            want
+            (str_cat.str-cat want (& row) (string.int->string acc) "\n")))))
+    (str_cat.str-cat
+      ".data\nscan_src:\n"
+      (& src)
+      "scan_want:\n"
+      (& want)
+      (& src)
+      "scan_dst:\n    .zero "
+      (string.int->string (* (* 2 size) (* n lanes)))
+      "\n.text
+.globl _tl_start
+_tl_start:
+    leaq scan_dst(%rip), %rdi
+    leaq scan_src(%rip), %rsi
+    call _tl_scans
+    leaq scan_dst(%rip), %rsi
+    leaq scan_want(%rip), %rdx
+    xorl %ecx, %ecx
+    movl $1, %edi
+scan_next:
+    movzbl (%rsi,%rcx,1), %eax
+    cmpb (%rdx,%rcx,1), %al
+    jne scan_exit
+    incq %rcx
+    cmpq $"
+      (string.int->string (* (* 2 size) (* n lanes)))
+      ", %rcx
+    jne scan_next
+    movl $42, %edi
+scan_exit:
+    movl $60, %eax
+    syscall
+")))
+
+;; What `trace-scans` knows of a register or slot: source vector `v` is `v`, and
+;; what came of reading `a` and then `b` is this.
+(define (scan-of [a : i64] [b : i64]) : i64
+  (+ 1000 (+ (* a 64) b)))
+
+(define (trace-key [operand : (& str)]) : String
+  (let
+    [brace : i64 (string.index-of-byte operand 0 (cast 123 : u8))]
+    [bare
+      (if (< brace 0)
+        (string.copy operand)
+        (string.substring operand 0 brace))]
+    (if (string.is-string-prefix-at (& bare) "%xmm" 0)
+      (str_cat.str-cat
+        "%zmm"
+        (string.substring (& bare) 4 (- (string.string-length (& bare)) 4)))
+      bare)))
+
+;; The displacement of `operand` over the vector size, or -1 when its base is not
+;; `base`.
+(define (trace-vector [operand : (& str)] [base : (& str)]) : i64
+  (let
+    [paren : i64 (string.index-of-byte operand 0 (cast 40 : u8))]
+    (cond
+      [(not (string.contains operand base)) -1]
+      [(= paren 0) 0]
+      [else (/ (string.>int (string.substring operand 0 paren)) 64)])))
+
+;; Follows each vector of `spilled-scan-program` through the registers and slots
+;; of its AVX-512 code. The stores that get the vector, or the scan of the two
+;; vectors, that the program names; every one of its `2 * n` when all is well.
+(define (trace-scans [printed : (& str)] [bool? : bool] [n : i64]) : i64
+  (let
+    [tags (str_i64_map.with-capacity 128)]
+    [prev : i64 -1]
+    [last : i64 -1]
+    [good : i64 0]
+    [pos : i64 0]
+    [size : i64 (string.string-length printed)]
+    (while (< pos size)
+      (let
+        [nl : i64 (string.index-of-byte printed pos (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            size
+            nl)]
+        [line : String
+          (string.trim (& (string.substring printed pos (- end pos))))]
+        [space : i64 (string.index-of-byte (& line) 0 (cast 32 : u8))]
+        (set! pos (+ end 1))
+        (when (< space 0) (continue))
+        (let
+          [op (string.substring (& line) 0 space)]
+          [operands : (Array String 4) (array "" "" "" "")]
+          [count : i64 0]
+          [at : i64 (+ space 1)]
+          (when
+            (not
+              (or
+                (string.contains (& line) "mm")
+                (or
+                  (string.contains (& line) "%k")
+                  (string.contains (& line) "%r"))))
+            (continue))
+          (while (and (< at (string.string-length (& line))) (< count 4))
+            (let
+              [comma : i64 (string.index-of-byte (& line) at (cast 44 : u8))]
+              [stop : i64
+                (if (< comma 0)
+                  (string.string-length (& line))
+                  comma)]
+              (set!
+                (array-ref operands count)
+                (string.trim (& (string.substring (& line) at (- stop at)))))
+              (+= count 1)
+              (set! at (+ stop 1))))
+          (when (< count 2) (continue))
+          (let
+            [dst (& (array-ref operands (- count 1)))]
+            [move? : bool
+              (or
+                (string.is-string-prefix-at (& op) "vmov" 0)
+                (or
+                  (string.is-string-prefix-at (& op) "kmov" 0)
+                  (string.eq (& op) "movq")))]
+            [tag : i64 -1]
+            [from : i64
+              (cond
+                [move? 0]
+                ;; A byte vector becomes a mask, and a mask a byte vector.
+                [(string.eq (& op) "vpcmpub") 2]
+                [else -1])]
+            (cond
+              [(>= from 0)
+                (let
+                  [src (& (array-ref operands from))]
+                  (set! tag (trace-vector src "(%rsi)"))
+                  (when
+                    (< tag 0)
+                    (set!
+                      tag
+                      (str_i64_map.get-value-or (& tags) (trace-key src) -1))))]
+              [(string.eq (& op) "vpabsb")
+                (let
+                  [open : i64 (string.index-of-byte dst 0 (cast 123 : u8))]
+                  [close : i64 (string.index-of-byte dst 0 (cast 125 : u8))]
+                  (set!
+                    tag
+                    (str_i64_map.get-value-or
+                      (& tags)
+                      (string.substring dst (+ open 1) (- (- close open) 1))
+                      -1)))]
+              ;; Zeros and ones, whatever the register had.
+              [(or
+                  (string.eq (& op) "vpxord")
+                  (or
+                    (string.eq (& op) "vpternlogd")
+                    (string.eq (& op) "kxnorw")))
+                unit]
+              [else
+                (for [k (iterator.range 0 count)]
+                  (when
+                    (or (< k (- count 1)) (= count 2))
+                    (let
+                      [t : i64
+                        (str_i64_map.get-value-or
+                          (& tags)
+                          (trace-key (& (array-ref operands k)))
+                          -1)]
+                      (when
+                        (and (and (>= t 0) (< t 1000)) (!= t last))
+                        (set! prev last)
+                        (set! last t)))))
+                (set! tag (scan-of prev last))])
+            (let
+              [slot : i64 (trace-vector dst "(%rdi)")]
+              (if (>= slot 0)
+                (when
+                  (=
+                    tag
+                    (cond
+                      [(>= slot n) (- slot n)]
+                      [bool? (scan-of slot (% (+ slot 1) n))]
+                      [else (scan-of (% (+ slot 1) n) slot)]))
+                  (+= good 1))
+                (str_i64_map.insert-or-update-ref!
+                  (&mut tags)
+                  (trace-key dst)
+                  tag)))))))
+    good))
+
+;; Whether `printed` loads a word of the frame into register `reg`.
+(define (reloads? [printed : (& str)] [reg : (& str)]) : bool
+  (or
+    (string.contains printed (str_cat.str-cat "(%rsp), " reg "\n"))
+    (string.contains printed (str_cat.str-cat "(%rbp), " reg "\n"))))
+
+;; A scan of a program is vector code only between a load and a store, with every
+;; register free. SSE2 has none, and no type has one but these.
+(test
+  mir-scans-read-spilled-operands
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [fns (__tl_make-array String 1)]
+    [names : (Array String 8)
+      (array "sum" "min" "max" "sum" "min" "max" "any" "all")]
+    (set! (array-ref fns 0) "_tl_scans")
+    (for [wide? (array false true)]
+      (for [k (iterator.range 0 8)]
+        (let
+          [op (& (array-ref names k))]
+          [bool? : bool (>= k 6)]
+          [size : i64 (cond [(< k 3) 8] [(< k 6) 4] [else 1])]
+          [ty (cond [(< k 3) "i64"] [(< k 6) "i32"] [else "bool"])]
+          [lanes : i64
+            (/
+              (if wide?
+                64
+                32)
+              size)]
+          [n : i64
+            (if (and wide? (not bool?))
+              40
+              20)]
+          [text (spilled-scan-program (& ty) op lanes n)]
+          [u
+            (ir-mode-unit
+              (& text)
+              (be_state.CompilerBackendTarget.Linux)
+              2
+              true
+              false
+              (if wide?
+                (be_state.CompilerBackendMode.Avx512)
+                (be_state.CompilerBackendMode.Avx2)))]
+          [printed (mir_print.mir-object-unit-print-asm (& u))]
+          [what (str_cat.str-cat (& ty) " " op)]
+          (test.assert-true
+            (if (and wide? bool?)
+              (and (reloads? (& printed) "%k7") (reloads? (& printed) "%k0"))
+              (and
+                (reloads?
+                  (& printed)
+                  (if wide?
+                    "%zmm14"
+                    "%ymm14"))
+                (reloads?
+                  (& printed)
+                  (if wide?
+                    "%zmm15"
+                    "%ymm15"))))
+            (str_cat.str-cat "source and carry come from the frame: " (& what)))
+          (when
+            wide?
+            (test.assert-i64-eq
+              (trace-scans (& printed) bool? n)
+              (* 2 n)
+              (str_cat.str-cat "every AVX-512 store has its scan: " (& what))))
+          (when
+            (if wide?
+              (cpu.runs-avx512?)
+              (cpu.runs-avx2?))
+            (test.assert-i64-eq
+              (run-unit-linux
+                "spilled_scans"
+                u
+                (& (spilled-scan-stub op size lanes n))
+                (& fns))
+              42
+              (str_cat.str-cat "the scans match a scalar loop: " (& what)))))))))
+
+;; Nine pairs of loop variables. On the back edge `s` takes `q` and `q` a constant.
+;; Every `q` is read in the loop and wants a register, so an `s` or two of them
+;; stay in the frame.
+(define (edge-pairs-program [want : i64]) : String
+  (let
+    [heads : String ""]
+    [reads : String ""]
+    [acc : i64 1]
+    [at : i64 40]
+    (for [j (iterator.range 0 9)]
+      (let
+        [q (string.int->string (+ 10 j))]
+        [s (string.int->string (+ 20 j))]
+        (set!
+          heads
+          (str_cat.str-cat
+            heads
+            (str_cat.str-cat
+              "  %"
+              (& q)
+              " = phi [%"
+              (string.int->string (+ 30 j))
+              ", entry], ["
+              (string.int->string (+ 201 j))
+              ", loop] : i64\n")
+            (str_cat.str-cat
+              "  %"
+              (& s)
+              " = phi [%0, entry], [%"
+              (& q)
+              ", loop] : i64\n")))
+        ;; acc = ((acc * 3 + q) ^ q) + s
+        (for [part (iterator.range 0 4)]
+          (set!
+            reads
+            (str_cat.str-cat
+              reads
+              "  %"
+              (string.int->string at)
+              (cond
+                [(= part 0) " = mul %"]
+                [(= part 2) " = bit_xor %"]
+                [else " = add %"])
+              (string.int->string acc)
+              ", "
+              (cond
+                [(= part 0) "3"]
+                [(= part 3) (str_cat.str-cat "%" (& s))]
+                [else (str_cat.str-cat "%" (& q))])
+              " : i64\n"))
+          (set! acc at)
+          (+= at 1))))
+    (let
+      [starts : String ""]
+      (for [j (iterator.range 0 9)]
+        (set!
+          starts
+          (str_cat.str-cat
+            starts
+            "  %"
+            (string.int->string (+ 30 j))
+            " = mul %0, "
+            (string.int->string (+ 11 (* 2 j)))
+            " : i64\n")))
+      (str_cat.str-cat
+        (str_cat.str-cat
+          "function @edges(x=%0:i64) -> i64 vars 90 {\nentry:\n"
+          (& starts)
+          "  jump loop\nloop:\n  %1 = phi [7, entry], [%")
+        (string.int->string acc)
+        ", loop] : i64\n  %2 = phi [3, entry], [%80, loop] : i64\n"
+        (& heads)
+        (& reads)
+        (str_cat.str-cat
+          "  %80 = sub %2, 1 : i64\n  %81 = gt %80, 0 : bool\n  branch %81, loop, done\ndone:\n  %82 = eq %"
+          (string.int->string acc)
+          ", "
+          (string.int->string want)
+          " : bool\n  branch %82, same, other\nsame:\n  return 42\nother:\n  return 1\n}")))))
+
+;; What the loop of `edge-pairs-program` computes from `x`.
+(define (edge-pairs-value [x : i64]) : i64
+  (let
+    [acc : i64 7]
+    [q : (Array i64 9) (make-array i64 9)]
+    [s : (Array i64 9) (make-array i64 9)]
+    (for [j (iterator.range 0 9)]
+      (set! (array-ref q j) (* x (+ 11 (* 2 j))))
+      (set! (array-ref s j) x))
+    (for [_ (iterator.range 0 3)]
+      (for [j (iterator.range 0 9)]
+        (set!
+          acc
+          (+
+            (bit-xor (+ (* acc 3) (array-ref q j)) (array-ref q j))
+            (array-ref s j)))
+        (set! (array-ref s j) (array-ref q j))
+        (set! (array-ref q j) (+ 201 j))))
+    acc))
+
+;; The registers `edges` stores to the frame and then sets to one of the loop's
+;; constants with no jump or label between.
+(define (saved-then-set [u : (& mir_obj.MirObjectUnit)]) : i64
+  (let
+    [stored : i64 0]
+    [n : i64 0]
+    (for [i (iterator.range 0 u.fn-instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (cond
+          [(and
+              (= op mir_obj.mir-op-store-r)
+              (= (cast ins.src1 : i64) mir_leaf.r-rsp))
+            (set! stored (bit-or stored (shl 1 (cast ins.src2 : i64))))]
+          [(and
+              (= op mir_obj.mir-op-mov-ri)
+              (and (> ins.imm 200) (< ins.imm 210)))
+            (when (!= (bit-and stored (shl 1 (cast ins.dst : i64))) 0) (+= n 1))]
+          [(or
+              (= op mir_obj.mir-op-label)
+              (or (= op mir_obj.mir-op-jcc) (= op mir_obj.mir-op-jmp)))
+            (set! stored 0)]
+          [else unit])))
+    n))
+
+(test
+  mir-edge-saves-a-register-before-its-constant
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text (edge-pairs-program (edge-pairs-value 5))]
+    [fns (__tl_make-array String 1)]
+    [linux (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [windows (ir-unit (& text) (be_state.CompilerBackendTarget.Windows) 2 true)]
+    (set! (array-ref fns 0) "_tl_edges")
+    (for [u (array (& linux) (& windows))]
+      (let
+        [printed (mir_print.mir-object-unit-print-asm (deref u))]
+        (test.assert-true
+          (> (saved-then-set (deref u)) 0)
+          "a slot takes a register that then gets a constant")
+        (for [reg
+          (array
+            "%rax"
+            "%rbx"
+            "%rcx"
+            "%rdx"
+            "%rsi"
+            "%rdi"
+            "%rbp"
+            "%r8"
+            "%r9"
+            "%r10"
+            "%r11"
+            "%r12"
+            "%r13"
+            "%r14"
+            "%r15")]
+          (test.assert-true
+            (> (fn-asm-count (& printed) "edges" reg) 0)
+            (str_cat.str-cat "the loop needs " reg)))))
+    (test.assert-i64-eq
+      (run-unit-linux
+        "edge_pairs"
+        linux
+        ".text
+.globl _tl_start
+_tl_start:
+    movl $5, %edi
+    call _tl_edges
+    movq %rax, %rdi
+    movl $60, %eax
+    syscall
+"
+        (& fns))
+      42
+      "the loop computes its value on Linux")
+    (test.assert-i64-eq
+      (run-unit-windows
+        "edge_pairs"
+        windows
+        ".text
+.globl _tl_start
+_tl_start:
+    subq $40, %rsp
+    movl $5, %ecx
+    call _tl_edges
+    addq $40, %rsp
+    ret
+")
+      42
+      "and on Windows")))
+
+;; As `run-unit-linux`, for a unit and startup code of the Windows target, which
+;; runs only there.
+(define (run-unit-windows
+  [stem : (& str)]
+  [unit0 : mir_obj.MirObjectUnit]
+  [stub : (& str)]) : i64
+  (let
+    [u : mir_obj.MirObjectUnit unit0]
+    [obj-path (str_cat.str-cat "target/exp/c392-fold-gep-tests/" stem ".obj")]
+    [bin-path (str_cat.str-cat "target/exp/c392-fold-gep-tests/" stem ".exe")]
+    [_mk1 (fs.mkdir-status "target")]
+    [_mk2 (fs.mkdir-status "target/exp")]
+    [_mk3 (fs.mkdir-status "target/exp/c392-fold-gep-tests")]
+    (set! u.legacy-asm (str_cat.str-cat (& u.legacy-asm) stub))
+    (let
+      [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+      (write-test-file (& obj-path) (buf.str-as-bytes (& assembled.bytes))))
+    (match (pe_link.link
+      (& obj-path)
+      (& (process.args-empty))
+      (& (process.args-empty))
+      (& (manifest.default))
+      false
+      false
+      (& bin-path)).result
+      [(Linked image)
+        (write-test-file (& bin-path) (buf.as-bytes (& image.bytes)))]
+      [(NeedsHost why) (io.panic why)]
+      [(Failed f) (io.panic f.message)])
+    (let
+      [code : i64
+        (if (cfg windows true false)
+          (run-and-exit-code (& bin-path))
+          42)]
+      [_rm1 (fs.remove-file-status (& bin-path))]
+      [_rm2 (fs.remove-file-status (& obj-path))]
+      code)))
+
+(define (write-test-file [path : (& str)] [bytes : (& bytes)]) : unit
+  (match (io.try-write-file path bytes)
+    [(OkIoUnit) unit]
+    [(ErrIoUnit e) (io.panic (io.error-message e))]))
