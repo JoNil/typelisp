@@ -398,7 +398,7 @@
 (define (package-cache-verify-entry
   [entry-path : (& str)]
   [key : (& PackageCacheKey)]
-  [policy : (inventory.CheckoutPolicy owner)])
+  [policy : inventory.CheckoutPolicy])
   (:cold) : ResultPackageVerifiedInventory
   ;; Standalone queries own their root. Transaction admission already has
   ;; one open and borrows it through package-cache-verify-checkout.

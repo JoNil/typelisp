@@ -2,7 +2,6 @@
 ;; the inventory root to the lock, reconstructed Git trees bind the record IDs
 ;; to that root, and file contents are checked against their Git blob IDs.
 (import git_checkout_inventory_core as inv)
-(import git_checkout_materialize_core as writer)
 (import git_object_core as git)
 (import git_pack_core as pack)
 (import stdlib.byte_buf as bytes)
@@ -39,8 +38,6 @@
 ;; Entries published by host Git before native checkout may hold a root
 ;; `.git`; a new stage is written by TypeLisp alone and may not.
 (defenum CheckoutPolicy
-  (:lifetimes owner)
-  (Created (& owner writer.Identities))
   (Staged)
   (Cached))
 
@@ -49,7 +46,7 @@
 (defstruct Checkout
   (:lifetimes dir)
   (directory (& dir rooted.Directory))
-  (policy (CheckoutPolicy dir))
+  (policy CheckoutPolicy)
   (cancel (-> fs.RootedReadStep bool)))
 
 (define (package-inventory-build-output? [normalized : (& str)])
@@ -601,44 +598,6 @@
                   false)))]
           [(Err message) (Err (invalid message))])))))
 
-;; Identity evidence is indexed in the same preorder as the authenticated
-;; inventory. Never derive it from a later path lookup or persist it on disk.
-(define (verify-created
-  [checkout : (& (Checkout dir))]
-  [records : (& inv.GitCheckoutInventory)]) : ResultPackageInventoryWalk
-  (let
-    [count (array-length records.entries)]
-    (match checkout.policy
-      [(or (Cached) (Staged)) (Ok count)]
-      [(Created pins)
-        (unless
-          (= count (writer.identity-count pins))
-          (return
-            (Err (invalid "checkout inventory: missing creation identities"))))
-        (for [i (iterator.range 0 count)]
-          (when
-            (checkout.cancel fs.CheckEntry)
-            (return (Err (unavailable "checkout inventory: cancelled"))))
-          (let
-            [status (writer.check-created pins checkout.directory i)]
-            [path (& (array-ref records.entries i).path)]
-            (unless
-              (rooted.ok? status.operation)
-              (return
-                (closed-walk
-                  (Err
-                    (package-inventory-mismatch
-                      "entry identity mismatch"
-                      path
-                      (not (physical-mismatch? status.operation))))
-                  status.close
-                  path)))
-            (when
-              (close-failed? status.close)
-              (return
-                (Err (package-inventory-mismatch "close failed" path true))))))
-        (Ok count)])))
-
 (define (package-inventory-verify
   [checkout : (& (Checkout dir))]
   [commit : (& str)]
@@ -707,7 +666,7 @@
             false
             (&mut walk)))]
       (if (= count (array-length inventory.entries))
-        (verify-created checkout inventory)
+        (Ok count)
         (Err (invalid "checkout inventory: unconsumed records"))))))
 
 (test

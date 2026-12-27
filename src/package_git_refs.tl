@@ -15,7 +15,7 @@
 (import stdlib.byte_buf)
 (cfg test (import stdlib.test))
 (import stdlib.clone)
-(cfg test (import stdlib.fs_rooted as rooted))
+(import stdlib.fs_rooted as rooted)
 (import stdlib.net)
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
@@ -436,8 +436,7 @@
     [(Remote) (Remote)]
     [(or (Unborn) (SymbolicRef)) (MissingRef)]
     [(InvalidPin) (InvalidPin)]
-    [(or (Materialize (PinLimit)) (InvalidLimits) (WireLimit) (RequestLimit)
-         (Protocol (RefLimit)))
+    [(or (InvalidLimits) (WireLimit) (RequestLimit) (Protocol (RefLimit)))
       (Limit)]
     [(or (Plan _) (Materialize (Blob _ _))) (Tree)]
     [(Materialize _) (Write)]
@@ -558,7 +557,7 @@
   [mirror : (& str)]
   [kind : acquire.RefKind]
   [value : (& str)]
-  [stage : (materialize.Target live)]
+  [stage : (& live rooted.Directory)]
   [poll : (-> materialize.Poll bool)]
   [report : (&mut acquire.Report)]
   [observe : (-> acquire.Event unit)]) : ResultCheckout
@@ -602,7 +601,7 @@
   [snapshot : (& SystemDns)]
   [repository : url.HttpUrl]
   [pin : git.GitRevSelector]
-  [stage : (materialize.Target live)]
+  [stage : (& live rooted.Directory)]
   [poll : (-> materialize.Poll (Tuple bool i64))]
   [open-sockets : (-> CheckoutSockets)]
   [report : (&mut acquire.Report)]

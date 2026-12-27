@@ -14,9 +14,9 @@
 (import package_git_events as git_events)
 (import package_policy_core as policy)
 (import git_checkout_materialize_race_tests as races)
-(import stdlib.byte_buf as bytes)
 (cfg linux (import stdlib.process))
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (cfg
   (all linux fs-rooted-linux-test-hooks)
   (import stdlib.fs_rooted_linux as native))
@@ -78,7 +78,7 @@
     [(ErrIoUnit error) (io.panic (& (io.error-message error)))]))
 
 (define (fixture-acquire
-  [directory : (materialize.Target live)]
+  [directory : (& live rooted.Directory)]
   [attempt : (&mut git_events.Attempt)]
   [mode : (& str)]) : build.ResultBuildPackageCheckout
   (set! attempt.step (Checkout))
@@ -121,6 +121,11 @@
         observe)
         [(Ok acquired)
           (when interrupt (io.panic "observer cancellation staged a checkout"))
+          (when
+            (string.eq mode "limit")
+            (require
+              (> acquired.report.entries 4096)
+              "large checkout did not stage >4096 entries"))
           (set! attempt.report acquired.report)
           (let
             [encoded
@@ -156,17 +161,6 @@
                 [_ false])
               "device name reached checkout")
             (return (Err (OperationalFailure "device rejected"))))
-          (when
-            (string.eq mode "limit")
-            (require
-              (match failure.error
-                [(Materialize (PinLimit)) true]
-                [_ false])
-              "pin limit missed")
-            (require
-              (> failure.report.entries materialize.max-pins)
-              "wrong identity budget")
-            (return (Err (OperationalFailure "identity budget"))))
           (require
             (and
               interrupt
@@ -179,9 +173,8 @@
           (set! attempt.step (Stopped (Cancelled)))
           (Err (OperationalFailure "fixture checkout interrupted"))]))))
 
-;; Move only the parent, returning its *original* child. A file-only
-;; comparison would accept this directory substitution.
-(define (replace-parent [stage : (& str)] [junction : bool]) : unit
+;; Replace `src` with a link to a sibling directory holding its child.
+(define (replace-parent-link [stage : (& str)]) : unit
   (let
     [dir (fs.path-join stage "src")]
     [saved (fs.path-join (& (fs.dirname (& (fs.dirname stage)))) "saved")]
@@ -189,22 +182,8 @@
     [held (fs.path-join stage "held")]
     (expect-io (fs.try-rename (& child) (& held)))
     (expect-io (fs.try-rename (& dir) (& saved)))
-    (if junction
-      (begin
-        (expect-io
-          (fs.try-rename (& held) (& (fs.path-join (& saved) "lib.tl"))))
-        (races.make-link (& dir) (& saved)))
-      (begin
-        (expect-io (fs.try-mkdir (& dir)))
-        (expect-io (fs.try-rename (& held) (& child)))))))
-
-(define (replace-file [stage : (& str)] [name : (& str)]) : unit
-  (let
-    [path (fs.path-join stage name)]
-    [copy (fs.path-join stage "copy")]
-    [data (io.read-file (string.copy (& path)))]
-    (expect-io (io.try-write-file (& copy) (bytes.as-bytes (& data))))
-    (expect-io (fs.try-atomic-replace (& copy) (& path)))))
+    (expect-io (fs.try-rename (& held) (& (fs.path-join (& saved) "lib.tl"))))
+    (races.make-link (& dir) (& saved))))
 
 (cfg
   linux
@@ -236,8 +215,7 @@
           (races.make-link (& path) "/dev/null")]
         [else unit]))))
 
-;; Corrupt completed proofs before the admission callback, or change
-;; physical identity alone after that callback, at the first rename poll.
+;; Corrupt completed proofs before the admission callback.
 (define (change-completed
   [phase : tx.Checkpoint]
   [stage : (& str)]
@@ -270,19 +248,12 @@
               (& inventory.package-cache-complete-marker-name)
               "wrong marker"))]
         [else unit])]
-    [(Rename)
-      (cond
-        [(string.eq mode "late-file") (replace-file stage "target/leaf")]
-        [(string.eq mode "late-dir") (replace-parent stage false)]
-        [(string.eq mode "late-proof")
-          (replace-file stage (& inventory.package-cache-inventory-name))]
-        [else unit])]
     [_ unit]))
 
 (define (fixture-populate
   [_alias : String]
   [dep : (& dependency build.BuildGitDependency)]
-  [directory : (materialize.Target stage)]
+  [directory : (& stage rooted.Directory)]
   [stage : String]
   [cancel : (-> tx.Checkpoint bool)]
   [attempt : (&mut attempt git_events.Attempt)]) : build.ResultBuildPackageCheckout
@@ -323,11 +294,9 @@
             (& stage)
             "typelisp.pkg"
             "invalid fixture checkout")))
-      (cond
-        [(string.eq mode "same-file") (replace-file (& stage) "src/lib.tl")]
-        [(string.eq mode "same-dir") (replace-parent (& stage) false)]
-        [(string.eq mode "link-dir") (replace-parent (& stage) true)]
-        [else (cfg linux (change-linux-entry (& stage) mode) unit)])
+      (if (string.eq mode "link-dir")
+        (replace-parent-link (& stage))
+        (cfg linux (change-linux-entry (& stage) mode) unit))
       (when
         (inventory.package-cache-inventory-bookkeeping? (& dep.pin-kind))
         (expect-io
@@ -503,7 +472,7 @@
 (cfg
   (any (all linux fs-rooted-linux-test-hooks) (all windows rooted-windows-test))
   (define (interrupt-and-fail-close [phase : tx.Checkpoint]) : bool
-    ;; The first close on this exit drains a recorded checkout file.
+    ;; The first close on this exit runs during stage cleanup rollback.
     (match phase
       [(ValidateInventory)
         (cfg
@@ -652,13 +621,16 @@
           (let
             [message : String (build.build-package-render-failure failure)]
             (cfg
-              (all windows rooted-windows-test)
+              (any
+                (all linux fs-rooted-linux-test-hooks)
+                (all windows rooted-windows-test))
               (when
                 (string.eq label "close-entry")
-                ;; This Win32 hook fails every close, including the first
-                ;; child removed during rollback. Check the independent error
-                ;; and recover only this attempt's unpublished directory.
-                (native.inject! native.Normal)
+                ;; Failing close inside rollback aborts cleanup of the first
+                ;; child directory. Reset any sticky hook, verify the
+                ;; independent close diagnostic, and move only this attempt's
+                ;; unpublished directory aside for retry.
+                (cfg windows (native.inject! native.Normal) unit)
                 (require
                   (string.contains
                     (& message)
@@ -905,14 +877,6 @@
       "unexpected-target"
       tx.never-cancelled
       "unexpected checkout entries")
-    (for [name
-      (array "same-file" "same-dir" "late-file" "late-dir" "late-proof")]
-      (expect-fetch-failure
-        (& root)
-        (& name)
-        (string.copy (& name))
-        tx.never-cancelled
-        "identity"))
     (expect-fetch-failure
       (& root)
       "link-dir"
@@ -961,7 +925,7 @@
       "limit"
       "limit"
       tx.never-cancelled
-      "identity budget")
+      "checkout commit mismatch")
     (cfg
       (any
         (all linux fs-rooted-linux-test-hooks)
@@ -971,7 +935,7 @@
         "close-entry"
         "rev"
         interrupt-and-fail-close
-        "checkout identity close: close failed"))
+        "cache stage cleanup close: close failed"))
     (fixture-policy-suite (& root))
     (remove-temp-tree (& root))
     42))

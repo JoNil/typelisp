@@ -21043,7 +21043,8 @@
       (& (svec.new))
       (ast.AstMaybeModuleName.No)
       cfgs
-      pools)
+      pools
+      false)
       [(Err message)
         (load.compiler-load-tli-release!)
         (lower.compiler-lower-arena-state-release!
@@ -24045,7 +24046,8 @@
       (& (svec.new))
       (ast.AstMaybeModuleName.No)
       cfgs
-      pools)
+      pools
+      false)
       [(Err message)
         (load.compiler-load-tli-release!)
         (lower.compiler-lower-arena-state-release!
@@ -24255,7 +24257,8 @@
       (& (svec.new))
       (ast.AstMaybeModuleName.No)
       cfgs
-      pools)
+      pools
+      false)
       [(Err message)
         (load.compiler-load-tli-release!)
         (lower.compiler-lower-arena-state-release!

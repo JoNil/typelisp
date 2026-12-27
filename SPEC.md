@@ -1288,8 +1288,14 @@ spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.
-Text that any of these builders makes a name of must be text the reader accepts
-as one symbol (section 2). Otherwise the macro call is rejected with `E0503`.
+Text that `expr-var`, `expr-struct-get`, `expr-struct-set`, `expr-lambda1`,
+`expr-let-scope`, `expr-shared-let-scope`, `expr-resource-scope`,
+`expr-set-var`, `pattern-binding`, `pattern-binding-typed`, `pattern-variant`,
+`pattern-list-bindings`, `module-hook` or `syntax-name-fresh` makes a name of
+must be text the reader accepts as one symbol (section 2) and not a step
+private to the standard library (section 6.1). Otherwise the macro call is
+rejected with `E0503`. A `String` never becomes a lifetime: a generated
+reference type whose lifetime position holds one is rejected with `E0506`.
 Generated matches are still checked by the ordinary typechecker for variant
 resolution, payload arity, arm result types, and exhaustiveness after macro
 expansion.
@@ -4847,8 +4853,8 @@ path.
 selected source, then schedules cases. A compile or staging error in any
 source stops the invocation before any case runs. Results, summaries, and
 exit codes are rendered in selection order and do not depend on the job
-count or completion order. `auto` uses the host worker count, capped at 4 on
-Linux and 1 on Windows; every job count is further capped by the number of
+count or completion order. `auto` uses the host worker count, capped at 4; every job count is further
+capped by the number of
 runnable cases. `--jobs` greater than 1 with `--isolation in-process` is
 rejected when more than one case is runnable. Staging is limited to 2048
 executables and 2 GiB of staged artifacts on Linux (1 GiB on Windows).
@@ -10411,6 +10417,13 @@ runtime contracts:
   write, borrow, replace or move either one, even inside `unsafe`, nor build a
   collection from parts. It uses the module's functions, such as `len`,
   `slots`, `view`, `set-ref!` and `push-ref!`.
+  Only stdlib source may write `__tl_array-take!` or the steps of an owned
+  `for`, `__tl_for-owned-state`, `__tl_for-owned-step` and
+  `__tl_for-owned-step-typed`: these leave their caller to count each element
+  once. In any other file the bare symbol is an `E0103`, in a macro template, an
+  operand and `unsafe` too. `comptime.expr-for-owned-state`, `-step` and
+  `-step-typed` run only in a macro the standard library defines (`E0506`). The
+  code that `for` or `vector` expands to needs no such permission.
 
 ### 6.2 Runtime functions (emitted by the backend)
 

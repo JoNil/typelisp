@@ -266,16 +266,14 @@ if [ "$6" = linux-x86_64 ]; then
                 tries=$((tries + 1)); [ "$tries" -lt 600 ] || exit 1
                 sleep 0.02
             done
-            # Materialization and proof creation are over. Change only the
-            # object behind a name, preserving every file byte and mode.
+            # Materialization and proof creation are over. Tamper a staged
+            # file or substitute a symlinked directory before Staged admission.
             case "$fault" in
                 swapped-file)
-                    cp -p "$stage/src/lib.tl" "$stage/copy"
-                    mv "$stage/copy" "$stage/src/lib.tl" ;;
+                    printf 'tampered\n' > "$stage/src/lib.tl" ;;
                 swapped-dir)
                     mv "$stage/src" "$root/old-src"
-                    mkdir "$stage/src"
-                    mv "$root/old-src/"* "$stage/src/" ;;
+                    ln -s "$root/old-src" "$stage/src" ;;
                 publication) kill -TERM "$child" ;;
             esac
             if [ "$fault" != publication ]; then exec 9>&-; fi
@@ -290,8 +288,14 @@ if [ "$6" = linux-x86_64 ]; then
         test "$status" = 1 && test ! -f "$root/p/typelisp.lock" || exit 1
         if grep -Eq '_staging|dep-[0-9]+-[0-9]+' "$root/$fault.out"; then cat "$root/$fault.out"; exit 1; fi
         if [ "$fault" = swapped-file ] || [ "$fault" = swapped-dir ]; then
-            jq -es --arg reason publication --argjson length 8 -f "$root/failure.jq" "$root/$fault.out" >/dev/null
-            grep -q 'entry identity mismatch' "$root/$fault.out"
+            jq -es --arg reason admission --argjson length 8 -f "$root/failure.jq" "$root/$fault.out" >/dev/null
+            if [ "$fault" = swapped-file ]; then
+                grep -q 'changed file' "$root/$fault.out"
+            else
+                grep -q 'invalid checkout directory' "$root/$fault.out"
+                test -f "$root/old-src/lib.tl"
+                rm -rf "$root/old-src"
+            fi
             test ! -e "${guard%.lock}"
             test -z "$(find "$cache/_staging" -mindepth 1 -print -quit)"
         elif [ "$fault" != cleanup ]; then
@@ -328,6 +332,30 @@ fi
 end-file
 sh CCV_missing=$(printf '%s' "{{first}}" | tr 0-9a-f 1-9a-f0)
 exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{missing}}" "{{first}}" "{{host-target}}"
+stdout empty
+stderr empty
+step large-tree-low-fd-cap
+file large-fetch
+set -eu
+if [ "$5" != linux-x86_64 ] || [ "$6" != sha1 ]; then exit 0; fi
+dir="$1"; native_dir="$2"; compiler="$3"; d="$4"
+blob=$(printf 'hello\n' | git -C "$d" hash-object -w --stdin)
+lib=$(printf '(define answer : i64 42)\n' | git -C "$d" hash-object -w --stdin)
+pkg=$(printf '(package (name "dep") (version "1") (kind staticlib))\n' | git -C "$d" hash-object -w --stdin)
+sub=$(awk -v b="$blob" 'BEGIN { for (i = 0; i < 200; i++) printf "100644 blob %s\tf%03d\n", b, i }' | git -C "$d" mktree)
+src_tree=$(printf '100644 blob %s\tlib.tl\n' "$lib" | git -C "$d" mktree)
+root_tree=$(awk -v s="$sub" -v r="$src_tree" -v p="$pkg" 'BEGIN { for (i = 0; i < 21; i++) printf "040000 tree %s\td%02d\n", s, i; printf "040000 tree %s\tsrc\n100644 blob %s\ttypelisp.pkg\n", r, p }' | git -C "$d" mktree)
+large=$(git -C "$d" -c user.email=fixture@example.invalid -c user.name=Fixture commit-tree "$root_tree" -m large)
+git -C "$d" update-ref refs/heads/large "$large"
+mkdir -p "$dir/large"
+printf '(package (name "large_consumer") (version "1") (kind bin) (dependencies (big (github "a/b" (rev "%s")))))\n' "$large" > "$dir/large/typelisp.pkg"
+(ulimit -n 256 && env PATH="" XDG_CONFIG_HOME="$native_dir/config" APPDATA="$native_dir/config" "$compiler" fetch --manifest-path "$dir/large/typelisp.pkg" --message-format json > "$dir/large.events") || { cat "$dir/large.events" >&2 || true; exit 1; }
+jq -es '([.[] | select(.kind == "git-acquisition" and .phase == "terminal")][0] | .outcome == "success" and .entries == 4224) and .[-1].kind == "command-status" and .[-1].exit_code == 0' "$dir/large.events" >/dev/null || { cat "$dir/large.events" >&2; exit 1; }
+entry="$dir/large/target/typelisp/cache/packages/v2/git/$(printf 'https://github.com/a/b.git#%s' "$large" | sha256sum | cut -d ' ' -f1)"
+test "$(cat "$entry/d20/f199")" = "hello"
+rm -rf "$dir/large/target"
+end-file
+exec sh "{{dir}}/large-fetch" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/d" "{{host-target}}" "{{each}}"
 stdout empty
 stderr empty
 step malformed-fetched-manifest

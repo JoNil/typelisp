@@ -270,13 +270,12 @@
       (with
         ([stage
             (rooted.open-root (& path) rooted.never-cancelled)
-            rooted.drop-directory]
-          [pins (writer.new-identities) writer.drop-identities])
+            rooted.drop-directory])
         (refs.checkout-pin!
           (& (refs.Unloaded))
           repository
           (git.Branch "refs/heads/main")
-          (writer.Target (& stage) (&mut pins))
+          (& stage)
           (lambda ([at : writer.Poll]) : (Tuple bool i64)
             (unsafe
               (cond

@@ -1,7 +1,7 @@
 # Safety corpus cases: no route reaches the slots or liveness bitmap of a generated collection (#12562).
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
-c431_vec_take_reject|check-fail|tests/safety/c431_vec_take_reject.tl|tests/safety/c431_vec_take_reject.tl:17:3|error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec with an opaque field outside its module family; use its module's `len`, `slots`, `view`, `view-mut`, `set-ref!`, `push-ref!`
+c431_vec_take_reject|check-fail|tests/safety/c431_vec_take_reject.tl|tests/safety/c431_vec_take_reject.tl:22:8|error[E0103]: parse: __tl_array-take! is private to the standard library
 c431_vec_live_push_reject|check-fail|tests/safety/c431_vec_live_push_reject.tl|tests/safety/c431_vec_live_push_reject.tl:17:3|error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec with an opaque field outside its module family
 c431_vec_slots_push_reject|check-fail|tests/safety/c431_vec_slots_push_reject.tl|tests/safety/c431_vec_slots_push_reject.tl:17:3|error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec with an opaque field outside its module family
 c431_vec_live_set_reject|check-fail|tests/safety/c431_vec_live_set_reject.tl|tests/safety/c431_vec_live_set_reject.tl:17:3|error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec with an opaque field outside its module family
