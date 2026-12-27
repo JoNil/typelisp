@@ -57,9 +57,9 @@
 (define (record-path [artifact-path : (& str)]) : String
   (cat.str-cat (string.copy artifact-path) (string.copy (& record-suffix))))
 
-;: `<output-dir>/.generations`, with the host separator.
+;: `<output-dir>/.generations`, with the `/` separator of package paths.
 (define (generations-dir [output-dir : (& str)]) : String
-  (gen.join-child output-dir (& generations-child)))
+  (cat.str-cat (string.copy output-dir) "/" (string.copy (& generations-child))))
 
 (define (generation-dir
   [output-dir : (& str)]

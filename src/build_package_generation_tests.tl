@@ -968,3 +968,10 @@
           [(StageFailed why) (test.assert-true false why)]))
       (remove-tree (& outside))
       (remove-tree (& base)))))
+
+(test
+  generations-dir-uses-package-slash-separator
+  (expect
+    (& (pg.generations-dir "D:/pkg/target/dev"))
+    "D:/pkg/target/dev/.generations"
+    "package generations path"))
