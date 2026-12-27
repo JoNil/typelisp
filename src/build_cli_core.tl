@@ -2396,7 +2396,7 @@
             [(Lib) (build-package-native-library-name? (& text))]
             [(Arg) false]
             [(Search)
-              (if made?
+              (if (or made? (string.eq (& member-local) ""))
                 false
                 (let
                   [resolved-local : String
@@ -2698,6 +2698,18 @@
   (match provenance
     [(Local) (Ok "")]
     [(Fetched _ checkout-root subdir _)
+      (unless
+        (fs.path-safe-relative? (& manifest.entry))
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy (& checkout-root))
+              (package_source_core.package-source-fetched-boundary-message
+                (& manifest.name)
+                "entry"
+                (string.copy (& manifest.entry))
+                (& checkout-root))))))
       (let
         [_
           (try

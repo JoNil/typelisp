@@ -2247,6 +2247,102 @@
           [(Ok _) false]))
       (io.panic "build: fetched subdir link confinement test failed"))))
 
+(test
+  build-package-fetched-subdir-edge-cases
+  ;; 1. Extern `(:link-search ...)` from a tracked checkout file outside `subdir`
+  ;; (empty `member-local`) must be rejected even if the path would otherwise
+  ;; normalize under `subdir`.
+  (let
+    [root : String (fs.current-dir)]
+    [inputs : cache.PackageSourceInputs (cache.package-source-inputs-empty)]
+    [empty-inv : inventory.GitCheckoutInventory
+      (inventory.GitCheckoutInventory
+        (Sha1)
+        "0123456789abcdef0123456789abcdef01234567"
+        "0123456789abcdef0123456789abcdef01234567"
+        (__tl_make-array inventory.GitInventoryEntry 0))]
+    [_
+      (cache.package-source-inputs-add! (&mut inputs) (& root) "" (& empty-inv))]
+    [items-arr : (__tl_dyn-array ast.AstExternLinkInput)
+      (__tl_make-array ast.AstExternLinkInput 1)]
+    [_
+      (set!
+        (array-ref items-arr 0)
+        (ast.AstExternLinkInput
+          (Search)
+          "sublib/target"
+          (ast.ast-source-span 1 1 1 1)))]
+    [items : ast.AstExternLinkInputList
+      (ast.AstExternLinkInputList items-arr 1)]
+    [extern-err : String
+      (match (build.build-package-fetched-extern-links
+        (& (array-ref inputs.indexes.slots 0))
+        "packages/sublib"
+        (& root)
+        "sublib"
+        "packages/helper.tl"
+        "packages/helper.tl"
+        "ext_sym"
+        (& items))
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    ;; 2. `build-package-validate-fetched-checkout` must reject escaping or
+    ;; absolute `manifest.entry` paths before joining with `subdir`.
+    [prov : build.BuildPackageSourceProvenance
+      (Fetched
+        "other"
+        (string.copy (& root))
+        "packages/other"
+        (events.CacheRemote "" false))]
+    [escaping-manifest : load.CompilerPkgManifest
+      (load.CompilerPkgManifest
+        "other"
+        "0.1.0"
+        (CompilerPkgKindLib)
+        "../mid/src/lib.tl"
+        (load.compiler-pkg-deps-empty)
+        (load.compiler-pkg-link-empty)
+        (load.compiler-pkg-settings-empty)
+        ""
+        ""
+        ""
+        (load.compiler-pkg-unread-lock))]
+    [abs-manifest : load.CompilerPkgManifest
+      (load.CompilerPkgManifest
+        "other"
+        "0.1.0"
+        (CompilerPkgKindLib)
+        "/src/lib.tl"
+        (load.compiler-pkg-deps-empty)
+        (load.compiler-pkg-link-empty)
+        (load.compiler-pkg-settings-empty)
+        ""
+        ""
+        ""
+        (load.compiler-pkg-unread-lock))]
+    [escaping-err : String
+      (match (build.build-package-validate-fetched-checkout
+        (& prov)
+        (& root)
+        (& escaping-manifest)
+        false)
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    [abs-err : String
+      (match (build.build-package-validate-fetched-checkout
+        (& prov)
+        (& root)
+        (& abs-manifest)
+        false)
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    (unless
+      (and
+        (string.contains (& extern-err) "is not confined to locked checkout")
+        (string.contains (& escaping-err) "is not confined to locked checkout")
+        (string.contains (& abs-err) "is not confined to locked checkout"))
+      (io.panic "build: fetched subdir edge-case confinement test failed"))))
+
 ;; Fetched dependencies may not pass raw linker arguments in any scope; local
 ;; ones still may (#11198).
 (cfg
