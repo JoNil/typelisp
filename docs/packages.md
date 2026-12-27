@@ -334,6 +334,37 @@ the environment, credential-bearing URLs and raw linker arguments with
 `<redacted>`. Unrelated environment variables are outside the configuration
 input set.
 
+### Toolchain profiles
+
+`typelisp toolchain` discovers or imports native C/SDK toolchains into sealed
+profiles stored under `toolchain-profiles` beside the
+[machine-local preferences](#machine-local-preferences). Run
+`typelisp toolchain --help` for the complete option list.
+
+- `discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>] [--store] [--select <mode>]`: probes one GCC or Clang driver in a clean environment inside `--scratch` without running driver link commands; `--runtime-floor` declares the target libc floor (`MAJOR.MINOR[.PATCH]`).
+- `import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]`: pins explicit x64 VC/UCRT/UM library roots and regular tool files (`--compiler`, `--assembler`, `--family <msvc|llvm>`, `--crt-modes <md,mdd,mt,mtd>`, `--profile-id <id>`, `--store`, `--select <mode>`) without executing tools.
+- `discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]`: derives Windows library roots and tools from one Visual Studio installation and SDK root (supporting `--instance <id|path>`, `--prerelease`, `--arch <x64>`, `--probe-crt`, `--family`, `--toolset-version`, `--sdk-version`, `--crt-modes`, `--profile-id`, `--store`, `--select <mode>`).
+- `show [--machine] [--local]`: lists stored profiles in byte order (`--machine` emits version-1 JSON; local root bindings stay redacted unless `--local`).
+- `select (<id> | --clear <linux|windows>)`: selects a stored profile (`<profile-id>.<mode>`) for builds of its target, or clears that target's selection.
+
+Saving (`--store`) does not select a profile for builds; pass `--select <mode>`
+with `--store`, run `typelisp toolchain select <id>`, or override one command
+with `build`/`run`/`test --toolchain-profile <id>`. Under a selected profile,
+sealed files are revalidated before first tool use and `CC`,
+`TYPELISP_LINUX_CC`, `TYPELISP_WINDOWS_LINK`, `PATH`, `LIB`/`LIBRARY_PATH`,
+and MSVC discovery are ignored; reimport and reselect after moving or updating
+a toolchain.
+
+```sh
+mkdir -p "$PWD/probes"
+typelisp toolchain discover-linux --driver /usr/bin/gcc --dialect gcc \
+  --scratch "$PWD/probes" --runtime-floor 2.17 --profile-id workstation \
+  --store --select dyn-nonpie
+typelisp toolchain show
+typelisp build app.tl --link-lib m
+typelisp toolchain select --clear linux
+```
+
 ### Explain lint configuration
 
 Run `typelisp config show --lint` to see effective rule levels in registry order,
@@ -361,7 +392,9 @@ Use `(baseline disabled)` or `(baseline MODE "path")`, with mode `check`,
 `ratchet`, or `generate`. Check reports stale entries and ratchet fails on
 them. Both require an existing baseline. Generate selects canonical baseline
 output. Relative paths bind to the directory of the declaring manifest.
-`config show` leaves the baseline file untouched.
+`config show` leaves the baseline file untouched. See
+[SPEC.md §10](../SPEC.md) for the `typelisp lint` baseline flags and exit
+status.
 
 ### Machine-local preferences
 
