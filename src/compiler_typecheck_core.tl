@@ -124206,13 +124206,11 @@
     (let
       [state (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
       [data (tc-macro-call-site-state-data state)]
+      [key (ci.intern (macro-decl-name-display macro-name-id module-id))]
       (in-arena
         (unsafe
           (arena.from-raw-handle data.fixed-storage-arena))
-        (tc_i64_i64_map.insert-ref!
-          (&mut data.definition-paths)
-          (ci.intern (macro-decl-name-display macro-name-id module-id))
-          path-id)
+        (tc_i64_i64_map.insert-ref! (&mut data.definition-paths) key path-id)
         (tc-macro-call-site-state-data-set! state data)))))
 
 (define (macro-definition-path-note-decl!
