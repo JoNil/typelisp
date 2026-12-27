@@ -74045,6 +74045,247 @@
           (tc-sync-bind-pattern-names! bound (& (array-ref list.slots i)))))]
     [_ unit]))
 
+;; Whether declaration `declared` is a cleanup-owning nominal type or a
+;; callable whose return type reaches a cleanup obligation. Fails closed on
+;; invalid/unknown declarations.
+(define (tc-sync-decl-reaches-cleanup?
+  [ctx : TcContext]
+  [declared : i64]
+  [depth : i64]) : bool
+  (when
+    (or
+      (< declared 0)
+      (> depth 16)
+      (not
+        (csym.compiler-symbols-decl-valid-index?
+          (tc-context-symbols ctx)
+          declared)))
+    (return true))
+  (let
+    [owner : TcContext
+      (tc-context-with-nominal-owner-index-module ctx declared)]
+    [prev-provider : i64 (tc-context-provider-id owner)]
+    [prev-prov-id : i64 (tc-context-provider-provenance-id owner)]
+    [helper-prov-id : i64
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols owner)
+        declared
+        -1)]
+    [_set : unit (tc-context-set-provenance-id! owner helper-prov-id)]
+    [res : bool
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        (tc-context-symbols owner)
+        declared)
+        [(or (DefStruct _ _ _ cleanup fields)
+             (DefStructLifetimes _ _ _ _ cleanup fields))
+          (if (ast.ast-struct-cleanup? cleanup)
+            true
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 fields.len)]
+                (match (ast.ast-field-def-list-get
+                  fields
+                  i
+                  (ast.ast-field-def-fallback))
+                  [(Def _ field-ty _ _)
+                    (when
+                      (tc-type-reaches-cleanup?
+                        owner
+                        (tc-resolve-type owner field-ty))
+                      (set! found true))]))
+              found))]
+        [(or (DefEnum _ _ cleanup variants)
+             (DefEnumLifetimes _ _ _ cleanup variants))
+          (if (ast.ast-enum-cleanup? cleanup)
+            true
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 variants.len)]
+                (match (ast.ast-variant-def-list-get
+                  variants
+                  i
+                  (ast.ast-variant-def-fallback))
+                  [(Def _ payloads _)
+                    (for [j (iterator.range 0 payloads.len)]
+                      (let
+                        [ty : ast.AstType
+                          (tc-resolve-type
+                            owner
+                            (ast.ty-node-get
+                              (ast.ast-type-list-get
+                                (& payloads)
+                                j
+                                (ast.ast-type-id-fallback))))]
+                        (when
+                          (tc-type-reaches-cleanup? owner ty)
+                          (set! found true))))]))
+              found))]
+        [(DefFn _ _ _ ret _ _)
+          (tc-type-reaches-cleanup? owner (tc-resolve-type owner ret))]
+        [(Extern _ _ (Function) _ ty)
+          (match (tc-type-strip-region (tc-resolve-type owner ty))
+            [(Func _ ret)
+              (tc-type-reaches-cleanup?
+                owner
+                (tc-resolve-type owner (ast.ty-node-get ret)))]
+            [_ true])]
+        [(DefDispatch _ _ variants)
+          (if (= variants.len 0)
+            true
+            (let
+              [ids : (__tl_dyn-array i64)
+                (tc-dispatch-variant-decl-indices owner variants)]
+              [any? : bool false]
+              (for [i (iterator.range 0 variants.len)]
+                (let
+                  [vi : i64 (array-ref ids i)]
+                  (when
+                    (or
+                      (< vi 0)
+                      (tc-sync-decl-reaches-cleanup? owner vi (+ depth 1)))
+                    (set! any? true))))
+              any?))]
+        [_ true])]
+    [_restore : unit
+      (tc-context-restore-provider! owner prev-provider prev-prov-id)]
+    res))
+
+;; Whether borrowing `id` (`(& id)` / `(&mut id)`) may materialize a temporary
+;; value carrying a `:cleanup` obligation whose disposer runs at the end of the
+;; enclosing call/statement. Places (locals, globals, projections) return false;
+;; non-trivial or unresolved temporaries fail closed (true).
+(define (tc-sync-borrow-temp-may-cleanup?
+  [ctx : TcContext]
+  [bound : (& bound effect_words.Vec)]
+  [id : i64]
+  [depth : i64]) : bool
+  (when (or (< id 0) (> depth 32)) (return true))
+  (let
+    [expr : ast.AstExpr
+      (ast.ast-expr-segment-bases-get-unspanned (tc-context-expr-bases ctx) id)]
+    (match (& expr)
+      [(Ann inner _)
+        (tc-sync-borrow-temp-may-cleanup? ctx bound inner (+ depth 1))]
+      [(or (StructGet _ _) (TupleRef _ _) (ArrayRef _ _) (BoxGet _) (BoxTake _))
+        false]
+      [(or (Literal _) (Binary _ _ _) (Unary _ _) (Cast _ _) (PtrNull _)
+           (PtrNullCheck _) (PtrAddrOf _) (PtrToInt _) (IntToPtr _ _)
+           (StringData _) (StringFromBytes _ _) (ArrayData _) (SpmdProgramIndex)
+           (SpmdProgramCount) (ProgramArgc) (ProgramArgv) (ProgramEnvp))
+        false]
+      [(Var name)
+        (when (tc-sync-words-contains? bound name) (return false))
+        (let
+          [leading : i64 (tc-global-effect-name-part ctx name true)]
+          (when
+            (and (>= leading 0) (tc-sync-words-contains? bound leading))
+            (return false))
+          (let
+            [handle : i64 (tc-callee-symbol-handle ctx name)]
+            (if (csym.compiler-symbols-handle-found? handle)
+              (let
+                [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+                (cond
+                  [(or
+                      (= kind (csym.compiler-symbol-kind-value-define))
+                      (= kind (csym.compiler-symbol-kind-extern)))
+                    false]
+                  [(= kind (csym.compiler-symbol-kind-enum-variant))
+                    (tc-sync-decl-reaches-cleanup?
+                      ctx
+                      (csym.compiler-registry-handle-owner-index handle)
+                      0)]
+                  [else true]))
+              (if (not (tc-borrow-variant-candidate? ctx name))
+                false
+                (let
+                  [vh : i64 (tc-expression-variant-handle ctx name -1)]
+                  (if (and
+                    (csym.compiler-symbols-handle-found? vh)
+                    (=
+                      (csym.compiler-symbol-handle-kind vh)
+                      (csym.compiler-symbol-kind-enum-variant)))
+                    (tc-sync-decl-reaches-cleanup?
+                      ctx
+                      (csym.compiler-registry-handle-owner-index vh)
+                      0)
+                    true))))))]
+      [(or (Tuple items) (Array items) (DynArray items))
+        (for [i (iterator.range 0 items.len)]
+          (when
+            (tc-sync-borrow-temp-may-cleanup?
+              ctx
+              bound
+              (ast.ast-expr-list-get items i -1)
+              (+ depth 1))
+            (return true)))
+        false]
+      [(Box inner)
+        (tc-sync-borrow-temp-may-cleanup? ctx bound inner (+ depth 1))]
+      [(or (Begin items) (Unsafe items))
+        (if (= items.len 0)
+          false
+          (tc-sync-borrow-temp-may-cleanup?
+            ctx
+            bound
+            (ast.ast-expr-list-get items (- items.len 1) -1)
+            (+ depth 1)))]
+      [(If _ then-id else-id)
+        (or
+          (tc-sync-borrow-temp-may-cleanup? ctx bound then-id (+ depth 1))
+          (tc-sync-borrow-temp-may-cleanup? ctx bound else-id (+ depth 1)))]
+      [(Call callee _)
+        (let
+          [name : i64 (tc-sync-direct-var ctx callee)]
+          (when (< name 0) (return true))
+          (when (tc-sync-words-contains? bound name) (return true))
+          (let
+            [leading : i64 (tc-global-effect-name-part ctx name true)]
+            (when
+              (and (>= leading 0) (tc-sync-words-contains? bound leading))
+              (return true))
+            (let
+              [handle : i64 (tc-callee-symbol-handle ctx name)]
+              (if (csym.compiler-symbols-handle-found? handle)
+                (let
+                  [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+                  (cond
+                    [(or
+                        (= kind (csym.compiler-symbol-kind-defstruct))
+                        (= kind (csym.compiler-symbol-kind-function-define))
+                        (= kind (csym.compiler-symbol-kind-extern))
+                        (= kind (csym.compiler-symbol-kind-defdispatch)))
+                      (tc-sync-decl-reaches-cleanup?
+                        ctx
+                        (csym.compiler-symbol-handle-index handle)
+                        0)]
+                    [(= kind (csym.compiler-symbol-kind-enum-variant))
+                      (tc-sync-decl-reaches-cleanup?
+                        ctx
+                        (csym.compiler-registry-handle-owner-index handle)
+                        0)]
+                    [else true]))
+                (cond
+                  [(or
+                      (= name cbi.compiler-builtin-id-string-append)
+                      (= name cbi.compiler-builtin-id-string-concat))
+                    false]
+                  [(>= leading 0)
+                    (let
+                      [vh : i64 (tc-expression-variant-handle ctx name -1)]
+                      (if (and
+                        (csym.compiler-symbols-handle-found? vh)
+                        (=
+                          (csym.compiler-symbol-handle-kind vh)
+                          (csym.compiler-symbol-kind-enum-variant)))
+                        (tc-sync-decl-reaches-cleanup?
+                          ctx
+                          (csym.compiler-registry-handle-owner-index vh)
+                          0)
+                        true))]
+                  [else true])))))]
+      [_ true])))
+
 ;; Whether evaluating `id` (including any nested lambda body it creates or
 ;; invokes, any indirect call, or any non-safe extern) may transitively switch
 ;; or invalidate the active arena.
@@ -74179,6 +74420,10 @@
               (return true)))
           (set! bound.len mark)
           false)]
+      [(Borrow _ _ place)
+        (or
+          (tc-sync-expr-switches-arena? ctx memo bound place depth)
+          (tc-sync-borrow-temp-may-cleanup? ctx bound place 0))]
       [(Call callee args)
         (for [i (iterator.range 0 args.len)]
           (when
@@ -74221,15 +74466,13 @@
                     [else true]))
                 (if (>= leading 0)
                   (let
-                    [lead-handle : i64 (tc-callee-symbol-handle ctx leading)]
-                    (and
-                      (csym.compiler-symbols-handle-found? lead-handle)
-                      (let
-                        [lk : i64
-                          (csym.compiler-symbol-handle-kind lead-handle)]
-                        (or
-                          (= lk (csym.compiler-symbol-kind-value-define))
-                          (= lk (csym.compiler-symbol-kind-extern))))))
+                    [vh : i64 (tc-expression-variant-handle ctx name -1)]
+                    (not
+                      (and
+                        (csym.compiler-symbols-handle-found? vh)
+                        (=
+                          (csym.compiler-symbol-handle-kind vh)
+                          (csym.compiler-symbol-kind-enum-variant)))))
                   false)))))]
       [_
         (let
@@ -75742,6 +75985,23 @@
               (unsafe
                 (deref (tc-global-call-effects-ensure! ctx)).typed-temporaries)]
             (when (< (tc_i64_i64_map.get-value-or (& ts) sn 0) 0) (return true)))]
+        [(Borrow _ _ place)
+          (let
+            [ts : tc_i64_i64_map.Map
+              (unsafe
+                (deref (tc-global-call-effects-ensure! ctx)).typed-temporaries)]
+            (when
+              (> (tc_i64_i64_map.get-value-or (& ts) place 0) 0)
+              (return true))
+            (let
+              [bound : effect_words.Vec (effect_words.new)]
+              (for [i (iterator.range 0 (array-length body.binders))]
+                (let
+                  [bn : i64 (array-ref body.binders i).name]
+                  (when (>= bn 0) (effect_words.push-ref! (&mut bound) bn))))
+              (when
+                (tc-sync-borrow-temp-may-cleanup? ctx (& bound) place 0)
+                (return true))))]
         [(CloneOut _ step)
           (let
             [bound : effect_words.Vec (effect_words.new)]
