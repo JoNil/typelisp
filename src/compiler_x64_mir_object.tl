@@ -408,10 +408,13 @@
 
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
-;; One function that fell back from typed MIR to the legacy text backend.
+;; One function that typed MIR refused, which ends the emission with an internal
+;; error.
 (defstruct MirFallbackEntry
   (symbol String)
-  (reason String))
+  (reason String)
+  ;; The IR text of the refused instruction, "" when no single one is to blame.
+  (instr String))
 
 (import (vector.vector MirFallbackEntry core) as mir_fallbacks)
 
@@ -654,7 +657,8 @@
 (define (mir-sink-record-fallback!
   [handle : MirDataSinkHandle]
   [symbol : (& str)]
-  [reason : (& str)]) : unit
+  [reason : (& str)]
+  [instr : (& str)]) : unit
   (when (= handle.address 0) (return unit))
   (let
     [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
@@ -666,8 +670,29 @@
           [fallbacks : mir_fallbacks.Vec (deref ptr).fn-fallbacks]
           (mir_fallbacks.push-ref!
             (&mut fallbacks)
-            (MirFallbackEntry (string.copy symbol) (string.copy reason)))
+            (MirFallbackEntry
+              (string.copy symbol)
+              (string.copy reason)
+              (string.copy instr)))
           (set! (deref ptr).fn-fallbacks fallbacks))))))
+
+;; The last function typed MIR refused.
+(define (mir-sink-last-fallback [handle : MirDataSinkHandle])
+  (:cold) : MirFallbackEntry
+  (let
+    [fallbacks
+      : mir_fallbacks.Vec
+      ;; unsafe: the handle owns the live sink.
+      (unsafe
+        (deref (mir-data-sink-ptr handle)).fn-fallbacks)]
+    (if (= fallbacks.len 0)
+      (MirFallbackEntry "" "lower:other" "")
+      (let
+        [e (& (array-ref fallbacks.slots (- fallbacks.len 1)))]
+        (MirFallbackEntry
+          (string.copy (& e.symbol))
+          (string.copy (& e.reason))
+          (string.copy (& e.instr)))))))
 
 (define (mir-data-sink-append-raw-str-range!
   [handle : MirDataSinkHandle]

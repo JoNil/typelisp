@@ -669,7 +669,7 @@ sh attempt=0; while [ "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -
 step package-graph-github-cache-independent-stages
 test "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -name 'dep-*' | wc -l)" -eq 2
 test -z "$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete -print -quit)"
-sh rm "{{dir}}/fetch-pause-1" && wait "{{first}}"
+sh : > "{{dir}}/fetch-release-1" && wait "{{first}}"
 step package-graph-github-cache-published-winner
 in file {{dir}}/cache-first.err
 empty
@@ -682,7 +682,7 @@ test "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -name 'dep-*' | wc
 sh cp "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata" && cp "{{winner}}/.typelisp-cache-inventory" "{{dir}}/winner-inventory"
 sh mkdir -p "{{winner}}/target" && printf 'generated\n' > "{{winner}}/target/after-publication"
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/fetch-paused-2" paused "{{second}}" cache-second
-sh rm "{{dir}}/fetch-pause-2" && wait "{{second}}"
+sh : > "{{dir}}/fetch-release-2" && wait "{{second}}"
 step package-graph-github-cache-revalidated-winner
 in file {{dir}}/cache-second.err
 empty

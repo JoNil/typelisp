@@ -728,6 +728,7 @@ if [ "$CI_VERIFY_JOBS" -gt 1 ] && [ -z "$CI_VERIFY_MEMORY_MIB" ]; then
     echo "--jobs $CI_VERIFY_JOBS needs --memory-mib: the memory the running gates may reserve at once" >&2
     exit 2
 fi
+export BOOTSTRAP_JOBS=$CI_VERIFY_JOBS
 
 # Local-only acceleration that only scripts/ci-affected.sh --run requests;
 # hosted CI fails closed if it ever sees it.

@@ -5,14 +5,11 @@
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
 (import compiler_backend_state as be_state)
-(import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
 (import compiler_ir_types as ir)
 (import compiler_lower as lower)
 (import compiler_profile_state as profile_state)
-(import compiler_str_cat as str_cat)
 (import compiler_x64_mir_object as mir_obj)
-(import stdlib.string)
 (import stdlib.text_buf)
 
 (define (finish-program
@@ -22,17 +19,7 @@
   [emitted : be_state.ResultCompilerBackendBuffer]) : be_state.ResultCompilerBackendBuffer
   (match (mir_obj.mir-data-sink-detach-and-finish state sink emitted)
     [(Ok unit-out)
-      (if (> unit-out.fn-fallbacks.len 0)
-        (let
-          [refused (& (array-ref unit-out.fn-fallbacks.slots 0))]
-          [symbol : String (string.copy (& refused.symbol))]
-          [reason : String (string.copy (& refused.reason))]
-          (Err
-            (box
-              (cdiag.compiler-diagnostic-at-start
-                ""
-                (str_cat.str-cat "MIR refused " symbol ": " reason)))))
-        (backend.compiler-backend-print-mir-asm-buf state target (& unit-out)))]
+      (backend.compiler-backend-print-mir-asm-buf state target (& unit-out))]
     [(Err diag) (Err diag)]))
 
 (define (emit-program-with-state

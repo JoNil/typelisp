@@ -168,7 +168,7 @@ stdout contains missing/program.obj
 test ! -e "{{dir}}/results.plan"
 
 case emission-explanation
-each E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0722 E0723 E0724 E0725 E0730
+each E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0722 E0723 E0724 E0725 E0726 E0730
 run explain {{each}}
 exit 0
 stdout contains {{each}}:

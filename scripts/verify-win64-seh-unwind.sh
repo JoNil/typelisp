@@ -14,6 +14,8 @@ set -eu
 #    --opt-level 2 must keep seh-victim-framed as a described rbp frame and
 #    seh-victim-fpo as a push prologue, and seh-victim-anchored must reach the
 #    probe through a cold %rbp-anchored frame below 1 KiB (UWOP_SET_FPREG).
+#    seh-victim-value and seh-victim-extern-value reach it through function
+#    values.
 #    Linked with driver.s.in, its probe
 #    unwinds through each victim with RtlVirtualUnwind and must recover every
 #    nonvolatile register the driver seeded, and the driver's %rsp and %rip.
@@ -178,6 +180,8 @@ cat "$WORK/run.out"
     && grep -q '^framed mismatch=0 ' "$WORK/run.out" \
     && grep -q '^fpo mismatch=0 ' "$WORK/run.out" \
     && grep -q '^anchored mismatch=0 ' "$WORK/run.out" \
+    && grep -q '^value mismatch=0 ' "$WORK/run.out" \
+    && grep -q '^extern-value mismatch=0 ' "$WORK/run.out" \
     || fail "virtual unwind through the win64 SEH fixture did not recover the seeded registers (exit $status)"
 echo "win64 SEH virtual unwind recovered every seeded register"
 

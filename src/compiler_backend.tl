@@ -4,6 +4,7 @@
 (import compiler_linux_asm_resolve as asm_resolve)
 (import compiler_linux_asm_symbols as asm_sym)
 (import compiler_backend_calls as be_calls)
+(import compiler_tli_types)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
 (import compiler_backend_simd as be_simd)
@@ -32,6 +33,7 @@
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
 (import compiler_intern as ci)
+(import compiler_intern_state as cis)
 (import stdlib.arena)
 (import stdlib.clone)
 (import stdlib.hashmap)
@@ -24114,6 +24116,121 @@
         ""
         (be_state.compiler-backend-raw-syscall-diagnostic)))))
 
+;; The file part of the display name of an imported function
+;; (`file.tl::module/name`), else "", which stands for the root file. Lowering
+;; records a function's file only for --debug.
+(define (compiler-backend-imported-function-file [name : (& str)])
+  (:cold) : String
+  (let
+    [colon : i64 (string.index-of-byte name 0 58)]
+    (if (and (> colon 0) (> (string.index-of-byte name colon 47) (+ colon 2)))
+      (string.substring name 0 colon)
+      "")))
+
+;; Where `spans` put the instruction of `name` that prints as `text`, if they kept
+;; its position; they keep few of them without --debug.
+(define (compiler-backend-refused-instr-location
+  [type-segment-bases : i64]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
+  [name : i64]
+  [body : (& compiler_ir_types.CompilerIrBlockList)]
+  [text : (& str)])
+  (:cold) : compiler_ir_types.CompilerMaybeSourceLocation
+  (match body
+    [(Array blocks)
+      (for [b (iterator.range 0 blocks.len)]
+        (match (& (array-ref blocks.slots b))
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (let
+                [instr (& (array-ref instrs.slots i))]
+                (when
+                  (string.eq
+                    (string.trim
+                      (&
+                        (compiler_ir_types.compiler-ir-instr-render
+                          (cis.InternStructuralSessionHandle 0)
+                          type-segment-bases
+                          instr)))
+                    text)
+                  (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
+                    spans
+                    (compiler_ir_types.compiler-ir-symbol-typed-id name)
+                    instr)
+                    [(Some location) (return (Some location))]
+                    [(No) unit]))))]))])
+  (No))
+
+;; The error for `func`, which typed MIR refused: a bug of this compiler, whatever
+;; the program does. It names the function, the instruction when one is to blame,
+;; and the reason code, at the best position known.
+(define (compiler-backend-mir-refusal-diagnostic
+  [type-segment-bases : i64]
+  [backend-state : be_state.CompilerBackendState]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [func : (& compiler_ir_types.CompilerIrFunction)]
+  [body : (& compiler_ir_types.CompilerIrBlockList)])
+  (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
+  (let
+    [refused : mir_obj.MirFallbackEntry
+      (mir_obj.mir-sink-last-fallback
+        (mir_obj.mir-data-sink-from-address
+          (be_state.compiler-backend-state-mir-data-sink-address backend-state)))]
+    [name : i64
+      (match func
+        [(Function id _ _ _ _ _ _) id])]
+    [display : String
+      (compiler_tli_types.tli-package-display-name
+        (be_state.compiler-backend-symbol-text-state backend-state name))]
+    [message : String
+      (str_cat.str-cat
+        "internal compiler error: no machine code for function `"
+        (string.copy (& display))
+        "` ("
+        refused.reason
+        ")")]
+    [at : compiler_diagnostic.CompilerDiagnostic
+      (match (match (compiler-backend-refused-instr-location
+        type-segment-bases
+        spans
+        name
+        body
+        (& refused.instr))
+        [(Some location)
+          (compiler_ir_types.CompilerMaybeSourceLocation.Some location)]
+        [(No)
+          (be_state.compiler-backend-source-span-index-lookup-location
+            spans
+            span-index
+            (compiler_ir_types.compiler-ir-symbol-typed-id name))])
+        [(Some (compiler_ir_types.CompilerSourceLocation path-id span))
+          (compiler_diagnostic.compiler-diagnostic-from-ast-span
+            (if (> path-id 0)
+              (ci.intern-compat-state-str
+                (be_state.compiler-backend-state-intern backend-state)
+                path-id)
+              (compiler-backend-imported-function-file (& display)))
+            span
+            "")]
+        [(No) (compiler_diagnostic.compiler-diagnostic-at-start "" "")])]
+    [diag : compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-with-primary-span
+        (& (compiler_diagnostic.compiler-diagnostic-internal-at-start message))
+        (compiler_diagnostic.compiler-diagnostic-primary-span (& at)))]
+    [diag2 : compiler_diagnostic.CompilerDiagnostic
+      (if (string.eq (& refused.instr) "")
+        diag
+        (compiler_diagnostic.compiler-diagnostic-with-note
+          diag
+          (str_cat.str-cat "refused instruction: " refused.instr)))]
+    (box
+      (compiler_diagnostic.compiler-diagnostic-emission
+        (MirRefusal)
+        (compiler_diagnostic.compiler-diagnostic-with-note
+          diag2
+          "this is a bug in the compiler, not in your program")))))
+
 (define (compiler-backend-emit-function-seq-into
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -24448,6 +24565,13 @@
                       functions
                       index)]
                   [func (& (array-ref functions.slots index))]
+                  [syscall? : bool
+                    (and
+                      (not
+                        (be_state.compiler-backend-state-emission-target-policy
+                          backend-state).linux-syscall)
+                      (compiler_ir_types.compiler-ir-blocks-have-syscall?
+                        (& body)))]
                   [emitted
                     (begin
                       (when
@@ -24459,36 +24583,44 @@
                         compile-profile
                         (be_state.compiler-backend-profile-detail-start
                           program-index.profile-state))
-                      ;; MIR refuses a raw syscall for another target.
-                      (if (and
-                        (not
-                          (be_state.compiler-backend-state-emission-target-policy
-                            backend-state).linux-syscall)
-                        (compiler_ir_types.compiler-ir-blocks-have-syscall?
-                          (& body)))
-                        (be_state.ResultCompilerBackend.Err
-                          (compiler-backend-syscall-target-diagnostic))
-                        (compiler-backend-emit-function-escaping
-                          type-segment-bases
-                          target
-                          (match func
-                            [(Function _ _ _ _ _ abi _)
-                              (be_simd.compiler-backend-function-mode
-                                mode
-                                abi
-                                (& body))])
-                          func
-                          body
-                          functions
-                          globals
-                          externs
-                          plan
-                          program-index
-                          spans
-                          span-index
-                          emit-entry
-                          crt-entry
-                          scratch)))]
+                      (cond
+                        ;; MIR refuses a raw syscall for another target.
+                        [syscall?
+                          (be_state.ResultCompilerBackend.Err
+                            (compiler-backend-syscall-target-diagnostic))]
+                        ;; Only an emission without a sink, which no compiler
+                        ;; route is, still takes the text generator.
+                        [mir-leaf-active?
+                          (be_state.ResultCompilerBackend.Err
+                            (compiler-backend-mir-refusal-diagnostic
+                              type-segment-bases
+                              backend-state
+                              spans
+                              span-index
+                              func
+                              (& body)))]
+                        [else
+                          (compiler-backend-emit-function-escaping
+                            type-segment-bases
+                            target
+                            (match func
+                              [(Function _ _ _ _ _ abi _)
+                                (be_simd.compiler-backend-function-mode
+                                  mode
+                                  abi
+                                  (& body))])
+                            func
+                            body
+                            functions
+                            globals
+                            externs
+                            plan
+                            program-index
+                            spans
+                            span-index
+                            emit-entry
+                            crt-entry
+                            scratch)]))]
                   (cfg
                     compile-profile
                     (be_state.compiler-backend-profile-detail-finish

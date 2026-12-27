@@ -361,6 +361,11 @@ bootstrap_bg_run() {
 trap 'bootstrap_cleanup_bg' EXIT
 trap 'trap "" HUP INT TERM; bootstrap_cleanup_bg; exit 1' HUP INT TERM
 
+bootstrap_wait_bg() {
+    wait "$BOOTSTRAP_BG_PID" || BOOTSTRAP_BG_STATUS=$?
+    BOOTSTRAP_BG_PID=
+}
+
 # bootstrap_start_bg NAME COMMAND...: run COMMAND in the background with its own
 # logs and timing rows, which bootstrap_join_bg LABEL [LOG] waits for and replays.
 bootstrap_start_bg() {
@@ -375,24 +380,26 @@ bootstrap_start_bg() {
         "$@"
     ) > "$BOOTSTRAP_BG_LOG.stdout" 2> "$BOOTSTRAP_BG_LOG.stderr" &
     BOOTSTRAP_BG_PID=$!
+    BOOTSTRAP_BG_STATUS=0
+    if [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+        bootstrap_wait_bg
+    fi
 }
 
 bootstrap_join_bg() {
     _bjb_label=$1
     _bjb_log=${2:-$BOOTSTRAP_BG_LOG}
-    _bjb_rc=0
     if [ -n "$BOOTSTRAP_BG_PID" ]; then
-        wait "$BOOTSTRAP_BG_PID" || _bjb_rc=$?
-        BOOTSTRAP_BG_PID=
+        bootstrap_wait_bg
     fi
     [ ! -s "$_bjb_log.stdout" ] || cat "$_bjb_log.stdout"
     [ ! -s "$_bjb_log.stderr" ] || cat "$_bjb_log.stderr" >&2
     if ci_timing_enabled && [ -s "$_bjb_log.timing" ]; then
         cat "$_bjb_log.timing" >> "$TYPELISP_CI_TIMING_FILE"
     fi
-    if [ "$_bjb_rc" -ne 0 ]; then
-        echo "[bootstrap] overlapped step failed ($_bjb_label, exit $_bjb_rc)" >&2
-        return "$_bjb_rc"
+    if [ "$BOOTSTRAP_BG_STATUS" -ne 0 ]; then
+        echo "[bootstrap] overlapped step failed ($_bjb_label, exit $BOOTSTRAP_BG_STATUS)" >&2
+        return "$BOOTSTRAP_BG_STATUS"
     fi
 }
 
@@ -963,7 +970,11 @@ bootstrap_stage3_join_bg() {
 # compiler's sysroot in $WORKDIR/lib.
 BOOTSTRAP_SYSROOT_TARGET=${TYPELISP_BOOTSTRAP_SYSROOT_TARGET:-}
 BOOTSTRAP_SYSROOT_JOBS=${TYPELISP_BOOTSTRAP_SYSROOT_JOBS:-1}
+if [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    BOOTSTRAP_SYSROOT_JOBS=1
+fi
 BOOTSTRAP_SYSROOT_STAGE2_DIR="$WORKDIR/stage2-sysroot"
+BOOTSTRAP_SYSROOT_BG_STATUS=
 BOOTSTRAP_SYSROOT_STATUS=0
 BOOTSTRAP_SYSROOT_IMAGE_KEY=
 
@@ -991,13 +1002,16 @@ bootstrap_start_sysroot() {
     mkdir -p "$BOOTSTRAP_SYSROOT_STAGE2_DIR"
     bootstrap_start_bg stage2-sysroot build_bootstrap_sysroot "$STAGE2_BIN" "$BOOTSTRAP_SYSROOT_STAGE2_DIR"
     BOOTSTRAP_SYSROOT_PID=$BOOTSTRAP_BG_PID
+    BOOTSTRAP_SYSROOT_BG_STATUS=$BOOTSTRAP_BG_STATUS
     BOOTSTRAP_BG_PID=
 }
 
 bootstrap_join_sysroot() {
-    [ -n "$BOOTSTRAP_SYSROOT_PID" ] || return 0
+    [ -n "$BOOTSTRAP_SYSROOT_BG_STATUS" ] || return 0
     BOOTSTRAP_BG_PID=$BOOTSTRAP_SYSROOT_PID
     BOOTSTRAP_SYSROOT_PID=
+    BOOTSTRAP_BG_STATUS=$BOOTSTRAP_SYSROOT_BG_STATUS
+    BOOTSTRAP_SYSROOT_BG_STATUS=
     BOOTSTRAP_SYSROOT_STATUS=0
     bootstrap_join_bg "stage2 sysroot" "$WORKDIR/bg-stage2-sysroot" ||
         BOOTSTRAP_SYSROOT_STATUS=$?

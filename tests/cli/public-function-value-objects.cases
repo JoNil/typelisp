@@ -1,0 +1,83 @@
+# A library and its application take the same functions as function values, so
+# both objects hold the code a closure call enters each function by. The link
+# accepts that and every call reaches the function: a TypeLisp one, one whose
+# arguments use the stack, an extern and one of the standard library.
+do none
+target -
+opt 0 1 2 s
+
+case function-value-in-two-objects
+file base/typelisp.pkg
+(package (name "fvbase") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file base/src/lib.tl
+(import stdlib.string)
+
+(defstruct Pair (x i64) (y i64))
+
+(define (mix [a : i64] [b : f64] [c : i64]) : i64
+  (+ (* a 100) (* c 10) (cast b : i64)))
+
+(define (wide
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [p : Pair]
+  [e : i64]
+  [q : Pair]) : i64
+  (+ a (* 2 b) (* 3 c) (* 4 d) (* 5 p.x) (* 6 p.y) (* 7 e) (* 8 q.x) (* 9 q.y)))
+
+(extern (scaled [a : i64] [b : f64] [c : i64]) : i64 (:symbol "fv_scaled"))
+
+(define mix-value : (-> i64 f64 i64 i64) mix)
+(define wide-value : (-> i64 i64 i64 i64 Pair i64 Pair i64) wide)
+(define scaled-value : (-> i64 f64 i64 i64) scaled)
+(define text-value : (-> i64 String) string.int->string)
+end-file
+file scale/typelisp.pkg
+(package (name "fvscale") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file scale/src/lib.tl
+(define (scaled [a : i64] [b : f64] [c : i64])
+  (:export-symbol "fv_scaled") : i64
+  (+ (* a (cast b : i64)) c))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (fvbase "../base") (fvscale "../scale")))
+end-file
+file app/src/main.tl
+(import fvbase.src.lib as base)
+(import fvscale.src.lib as scale)
+(import stdlib.string)
+
+(define (check-three [f : (-> i64 f64 i64 i64)] [want : i64]) : bool
+  (= (f 4 2.0 3) want))
+
+(define (check-wide
+  [f : (-> i64 i64 i64 i64 base.Pair i64 base.Pair i64)]) : bool
+  (= (f 1 2 3 4 (base.Pair 5 6) 7 (base.Pair 8 9)) 285))
+
+(define (check-text [f : (-> i64 String)]) : bool
+  (string.eq (f 4711) "4711"))
+
+(define (main) : i64
+  (cond
+    [(not (check-three base.mix-value 432)) 1]
+    [(not (check-three base.mix 432)) 2]
+    [(not (check-wide base.wide-value)) 3]
+    [(not (check-wide base.wide)) 4]
+    [(not (check-three base.scaled-value 11)) 5]
+    [(not (check-three base.scaled 11)) 6]
+    [(not (check-text base.text-value)) 7]
+    [(not (check-text string.int->string)) 8]
+    [(!= (scale.scaled 4 2.0 3) 11) 9]
+    [else 42]))
+end-file
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stderr empty
+step run
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42

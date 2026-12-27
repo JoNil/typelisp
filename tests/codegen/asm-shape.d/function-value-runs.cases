@@ -1,0 +1,136 @@
+# Calls through function values, run where the integration manifest cannot: at
+# -Os, inside a shared object and under a fatal backtrace.
+
+# Function values made, called and taken inside a shared object. `twice` is the
+# executable's function and `apply_add` calls a value the executable made.
+file dso.tl
+(defstruct Pair (x i64) (y i64))
+(extern (twice [x : i64]) : i64 (:symbol "host_twice"))
+
+(define (add [a : i64] [b : f64] [c : i64]) : i64
+  (+ a (cast b : i64) c))
+(define (wide [a : i64] [b : i64] [c : i64] [d : i64] [p : Pair] [e : i64] [q : Pair]) : i64
+  (+ a b c d p.x (* 2 p.y) e (* 3 q.x) (* 5 q.y)))
+(define (third [a : i64] [t : (Tuple i64 i64 i64)] [b : f64]) : i64
+  (+ a (tuple-ref t 2) (cast b : i64)))
+
+(define hook : (-> i64 f64 i64 i64) add)
+(define host-hook : (-> i64 i64) twice)
+
+(define (call-wide [f : (-> i64 i64 i64 i64 Pair i64 Pair i64)] [a : i64]) (:cold) : i64
+  (+ 1 (f a 2 3 4 (Pair 5 6) 7 (Pair 8 9))))
+(define (call-third [f : (-> i64 (Tuple i64 i64 i64) f64 i64)] [a : i64]) (:cold) : i64
+  (+ 1 (f a (tuple 4 5 6) 7.0)))
+(define (adder [k : i64]) (:cold) : (-> i64 i64)
+  (lambda ([x : i64]) : i64 (+ x k)))
+
+(define (apply-add [f : (Ptr (-> i64 f64 i64 i64))]) (:export-symbol "dso_apply") : i64
+  ((unsafe (ptr-read f)) 1 2.0 3))
+(define (run [a : i64]) (:export-symbol "dso_run") : i64
+  (cond
+    [(!= (hook a 2.0 3) (+ a 5)) 1]
+    [(!= (call-wide wide a) (+ a 103)) 2]
+    [(!= (call-third third a) (+ a 14)) 3]
+    [(!= (host-hook a) (* 2 a)) 4]
+    [(!= ((adder a) 5) (+ a 5)) 5]
+    [else 42]))
+end-file
+
+# The shared-object model hides every definition, so a second object exports.
+file entry.tl
+(extern (run [a : i64]) : i64 (:symbol "dso_run"))
+(extern (apply-add [f : (Ptr (-> i64 f64 i64 i64))]) : i64 (:symbol "dso_apply"))
+(define (probe [a : i64]) (:export-symbol "probe") : i64 (run a))
+(define (probe-apply [f : (Ptr (-> i64 f64 i64 i64))]) (:export-symbol "probe_apply") : i64
+  (apply-add f))
+end-file
+
+file driver.tl
+(extern (probe [a : i64]) : i64)
+(extern (probe-apply [f : (Ptr (-> i64 f64 i64 i64))]) : i64 (:symbol "probe_apply"))
+(define (twice [x : i64]) (:export-symbol "host_twice") : i64 (* 2 x))
+(define (mix [a : i64] [b : f64] [c : i64]) : i64
+  (+ (* 100 a) (* 10 (cast b : i64)) c))
+(define (main) : i64
+  (let
+    [f : (-> i64 f64 i64 i64) mix]
+    (if (=
+      (probe-apply
+        (unsafe (ptr-cast (ptr-addr-of f) : (Ptr (-> i64 f64 i64 i64)))))
+      123)
+      (probe 9)
+      6)))
+end-file
+
+# A panic below a call through a function value: the code that forwards the
+# call has no name of its own, so at most one unnamed frame stands between the
+# function and its caller, and the caller is still found.
+file backtrace.tl
+(import stdlib.io)
+
+(defstruct Pair (x i64) (y i64))
+
+(define (leaf [a : i64] [t : (Tuple i64 i64 i64)] [p : Pair]) : i64
+  (if (= a 1)
+    (io.panic "through a function value")
+    (+ a (tuple-ref t 1) p.y)))
+
+(define (call-value
+  [f : (-> i64 (Tuple i64 i64 i64) Pair i64)]
+  [a : i64]) : i64
+  (+ 1 (f a (tuple 1 2 3) (Pair 4 5))))
+
+(define (main) : i64
+  (call-value leaf 1))
+end-file
+
+file -x build-dso
+set -eu
+"$1" compile ../entry.tl --no-entry --opt-level 2 -o entry.s
+"$1" assemble entry.s -o entry.o
+for opt in 0 1 2 s; do
+    TYPELISP_BACKEND_CODE_MODEL=shared-object "$1" compile ../dso.tl --no-entry --opt-level "$opt" --stdlib-root "{{root}}/stdlib" -o "dso-$opt.s"
+    "$1" assemble "dso-$opt.s" -o "dso-$opt.o"
+    ld -shared -z text "dso-$opt.o" entry.o -o "probe-$opt.so"
+done
+end-file
+prepare build-dso
+
+case function-value-runs-os
+target linux-x86_64
+opt s
+source tests/integration/closure_adapter_arity/arity.tl
+do build-run
+exit 0
+stdout contains 5801
+stdout contains 96829
+
+case function-value-aggregates-os
+target linux-x86_64
+opt s
+source tests/integration/fn_value_aggregate_args.tl
+do build-run
+exit 42
+
+case function-value-backtrace
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run build "{{work}}/backtrace.tl" --backtrace --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main"
+step run
+exec env TYPELISP_BACKTRACE=full "{{dir}}/main"
+exit 134
+stdout empty
+in stderr
+contains panic: through a function value
+match ^  0: backtrace\.tl::leaf at .*backtrace\.tl:6:3$
+match ^  [12]: backtrace\.tl::call-value at .*backtrace\.tl:13:3$
+
+case function-value-shared-object
+target linux-x86_64
+opt 0 1 2 s
+source {{work}}/driver.tl
+args --link-arg {{fixture}}/probe-{{opt}}.so
+do build-run
+exit 42

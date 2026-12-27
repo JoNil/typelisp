@@ -15354,9 +15354,33 @@ entry:
         11)
       valid-ok)))
 
+;; Whether `diag` is the error for `main` refused with `reason` because of the
+;; instruction printed as `instr`.
+(define (compiler-backend-refused?
+  [diag : (& cdiag.CompilerDiagnostic)]
+  [reason : (& str)]
+  [instr : (& str)]) : bool
+  (let
+    [text : String (cdiag.compiler-diagnostic-render diag)]
+    (and
+      (string.eq (cdiag.compiler-diagnostic-code-or-empty diag) "E0726")
+      (string.contains
+        (& text)
+        (&
+          (str_cat.str-cat
+            "internal compiler error: no machine code for function `main` ("
+            (string.copy reason)
+            ")")))
+      (string.contains
+        (& text)
+        (& (str_cat.str-cat "refused instruction: " (string.copy instr)))))))
+
+;; Typed MIR refuses `instr` in `main` with `reason` and names it as `want-instr`,
+;; at the position of the instruction, not of the function.
 (define (compiler-backend-instr-diagnostic-case-ok?
   [instr : ir.CompilerIrInstr]
-  [want-message : String]
+  [want-reason : (& str)]
+  [want-instr : (& str)]
   [want-line : i64]
   [want-col : i64]) : bool
   (let
@@ -15397,9 +15421,7 @@ entry:
       true)
       [(Err diag)
         (and
-          (string.eq
-            (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-            want-message)
+          (compiler-backend-refused? (& (deref diag)) want-reason want-instr)
           (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) want-line)
           (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) want-col))]
       [(Ok _) false])))
@@ -16112,9 +16134,10 @@ entry:
   (match (mir_text.emit-program-linux
     (compiler-backend-switch-bad-shape-program))
     [(Err diag)
-      (string.eq
-        (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-        (be_facts.compiler-backend-switch-shape-message))]
+      (compiler-backend-refused?
+        (& (deref diag))
+        "lower:scratch-guard"
+        "switch %0")]
     [(Ok _) false]))
 
 (define (compiler-backend-switch-phi-program) : ir.CompilerIrProgram
@@ -16273,9 +16296,10 @@ entry:
   (match (mir_text.emit-program-linux
     (compiler-backend-switch-bad-shape-program))
     [(Err diag)
-      (string.eq
-        (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-        (be_facts.compiler-backend-switch-shape-message))]
+      (compiler-backend-refused?
+        (& (deref diag))
+        "lower:scratch-guard"
+        "switch %0")]
     [(Ok _) false]))
 
 (define (compiler-backend-switch-phi-object-ok?) : bool
@@ -16336,7 +16360,8 @@ entry:
     (compiler-backend-forwarded-diagnostic-ok?)
     (compiler-backend-instr-diagnostic-case-ok?
       (Mov 0 (F64 (compiler-backend-test-f64-bits "1.0")) (I64))
-      "backend: f64 values are not supported yet"
+      "precheck:instr-shape"
+      "%0 = mov float-bits:4607182418800017408 : i64"
       21
       7)
     (compiler-backend-instr-diagnostic-case-ok?
@@ -16346,13 +16371,15 @@ entry:
         (F64 (compiler-backend-test-f64-bits "1.0"))
         (F64 (compiler-backend-test-f64-bits "2.0"))
         (F64))
-      "backend: unsupported float binary op"
+      "precheck:instr-shape"
+      "%1 = mod float-bits:4607182418800017408"
       34
       9)
     ;; An unsupported f64 unary op is rejected. Neg and Sqrt have f64 lowering.
     (compiler-backend-instr-diagnostic-case-ok?
       (UnOp 2 (Not) (F64 (compiler-backend-test-f64-bits "1.0")) (F64))
-      "backend: unsupported f64 unary op"
+      "precheck:instr-shape"
+      "%2 = not float-bits:4607182418800017408"
       40
       11)
     (compiler-backend-switch-asm-ok?)
@@ -16373,7 +16400,8 @@ entry:
     (compiler-backend-switch-phi-object-ok?)
     (compiler-backend-instr-diagnostic-case-ok?
       (ir.ir-instr-vector-bin-op 3 (Mod) (Var 0) (Var 1) 8 (I64))
-      "backend: unsupported AVX-512 vector binary op"
+      "precheck:instr-shape"
+      "%3 = vector_mod %0, %1 lanes 8"
       44
       13)))
 
@@ -21328,9 +21356,10 @@ entry:
           true)
           [(Err diag)
             (and
-              (string.eq
-                (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-                "backend: f64 values are not supported yet")
+              (compiler-backend-refused?
+                (& (deref diag))
+                "lower:scratch-guard"
+                "%0 = mov float-bits:4607182418800017408")
               (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 55)
               (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 13))]
           [(Ok _) false])])))
