@@ -41177,6 +41177,16 @@
       [_ unit]))
   (No))
 
+(define (opt-lftr-def-index
+  [entry : (& (OptLoopEntry blocks index))]
+  [id : i64]
+  [var : i64]) : i64
+  (let
+    [pos (counted.loop-def-position (& entry.defs) var)]
+    (if (and (= pos.block id) (= (opt-loop-edit entry var) 0))
+      pos.at
+      -1)))
+
 ;; An induction phi of the same loop other than the counter: seeded from the
 ;; preheader and advanced by a constant, strictly positive step in the latch.
 (define (opt-lftr-pointer-from-phi
@@ -41184,7 +41194,7 @@
   [entry : (& (OptLoopEntry blocks index))]
   [latch-instrs : (& latch-instrs ir.CompilerIrInstrSeq)]
   [preheader : i64]
-  [latch : i64]
+  [latch-id : i64]
   [counter-phi : i64]
   [instr : (& ir.CompilerIrInstr)]) : OptLftrMaybePointer
   (match instr
@@ -41193,11 +41203,14 @@
         (!= phi counter-phi)
         (opt-i64-type? ty)
         (= (opt-loop-edit entry phi) 0))
-        (match (opt-induction-phi-inputs (& inputs) preheader latch)
+        (match (opt-induction-phi-inputs
+          (& inputs)
+          preheader
+          (opt-cfg-index-label entry.index latch-id))
           [(Some (Var seed) next)
             (let
-              [at : i64 (opt-bce-mb-def-index latch-instrs next)]
-              (if (or (< at 0) (!= (opt-loop-edit entry next) 0))
+              [at : i64 (opt-lftr-def-index entry latch-id next)]
+              (if (or (< at 0) (>= at latch-instrs.len))
                 (No)
                 (match (ir.compiler-ir-instr-seq-borrow latch-instrs at)
                   [(Gep _ (Var base) (I64 step) gep-ty)
@@ -41240,15 +41253,16 @@
   [entry : (& (OptLoopEntry blocks index))]
   [body : (& OptLoopBody)]
   [counter : (& OptLftrCounter)]
+  [id : i64]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptLftrMaybeTest
   (when (= instrs.len 0) (return (No)))
   (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
     [(Branch (Var cond) yes no)
       (let
-        [at : i64 (opt-bce-mb-def-index instrs cond)]
+        [at : i64 (opt-lftr-def-index entry id cond)]
         (if (or
           (< at 0)
-          (!= (opt-loop-edit entry cond) 0)
+          (>= at instrs.len)
           (not (opt-loop-body-label-member? body entry.index yes))
           (opt-loop-body-label-member? body entry.index no))
           (No)
@@ -41738,7 +41752,7 @@
   [header-instrs : (& ir.CompilerIrInstrSeq)]
   [latch-instrs : (& ir.CompilerIrInstrSeq)]
   [preheader : i64]
-  [latch : i64]
+  [latch-id : i64]
   [counter : (& OptLftrCounter)]
   [test : (& OptLftrTest)]
   [in-latch? : bool]) : OptLftrMaybePointer
@@ -41753,7 +41767,7 @@
               (& batch.entry)
               latch-instrs
               preheader
-              latch
+              latch-id
               phi-var
               (ir.compiler-ir-instr-seq-borrow header-instrs at))
               [(Some pointer)
@@ -41791,18 +41805,20 @@
   (let
     [index batch.entry.index]
     [blocks batch.blocks]
+    [header-id
+      (match (opt-cfg-index-id index header)
+        [(Some id) id]
+        [(None) (return unit)])]
+    [latch-id
+      (match (opt-cfg-index-id index latch)
+        [(Some id) id]
+        [(None) (return unit)])]
     [header-instrs
-      (match (opt-cfg-index-find-block-in blocks index header)
-        [(Some block)
-          (match block
-            [(Block _ instrs) instrs])]
-        [(No) (return unit)])]
+      (match (opt-cfg-index-block-at blocks index header-id)
+        [(Block _ instrs) instrs])]
     [latch-instrs
-      (match (opt-cfg-index-find-block-in blocks index latch)
-        [(Some block)
-          (match block
-            [(Block _ instrs) instrs])]
-        [(No) (return unit)])]
+      (match (opt-cfg-index-block-at blocks index latch-id)
+        [(Block _ instrs) instrs])]
     [counter
       (match (opt-lftr-find-counter
         (& batch.entry)
@@ -41813,10 +41829,14 @@
         [(Some found) found]
         [(No) (return unit)])]
     (for [in-latch? (array true false)]
+      (when (and (not in-latch?) (= header-id latch-id)) (break))
       (match (opt-lftr-exit-test
         (& batch.entry)
         body
         (& counter)
+        (if in-latch?
+          latch-id
+          header-id)
         (if in-latch?
           latch-instrs
           header-instrs))
@@ -41827,7 +41847,7 @@
             header-instrs
             latch-instrs
             preheader
-            latch
+            latch-id
             (& counter)
             (& test)
             in-latch?)

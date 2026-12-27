@@ -4106,6 +4106,44 @@
         1
         "all seeds must be below the bound and the first available partner wins"))))
 
+(test
+  lftr-partner-latch-definition
+  (for [in-latch? (array true false)]
+    (let
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @partner(q=%0:i64) -> i64 vars 8 {
+             entry:
+               jump header
+             header:
+               %1 = phi [0, entry], [%3, latch] : i64
+               %2 = phi [%0, entry], ["
+            (if in-latch?
+              "%5"
+              "%4")
+            ", latch] : i64
+               %4 = add %2, 5 : i64
+               jump latch
+             latch:
+               %3 = add %1, 1 : i64
+               %6 = mov %0 : i64
+               %5 = add %2, 3 : i64
+               %7 = lt %3, 5 : i64
+               branch %7, header, done
+             done:
+               return %2
+           }"))]
+      [_ (smoke-assert-verified (& func))]
+      [out (smoke-lftr func)]
+      (smoke-assert-verified (& out))
+      (test.assert-i64-eq
+        (opt.opt-function-frame (& out))
+        (if in-latch?
+          11
+          8)
+        "the update must be in the latch even at matching instruction positions"))))
+
 (test lftr (smoke-require-42 (ot.compiler-optimize-lftr-self-test)))
 
 (test lftr-sum (smoke-require-42 (ot.compiler-optimize-lftr-sum-self-test)))

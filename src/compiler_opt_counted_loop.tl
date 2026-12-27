@@ -54,24 +54,32 @@
   (defs (& defs LoopDefs))
   (members (& members (__tl_dyn-array bool))))
 
+(defstruct LoopDefPosition
+  (block i64)
+  (at i64))
+
+(define (loop-def-position [defs : (& LoopDefs)] [var : i64]) : LoopDefPosition
+  (if (or (< var 0) (>= var (array-length defs.slots)))
+    (LoopDefPosition -1 -1)
+    (let
+      [slot : i64 (array-ref defs.slots var)]
+      (cond
+        [(= slot -2) (LoopDefPosition 0 -1)]
+        [(<= slot 0) (LoopDefPosition -1 -1)]
+        [else (LoopDefPosition (- (shr slot 32) 1) (bit-and slot 4294967295))]))))
+
 ;; The position of the block that holds VAR's only definition; the entry block for a
 ;; parameter; -1 when the var has no definition or several.
 (define (loop-def-block [body : (& (LoopBody blocks defs members))] [var : i64]) : i64
-  (if (or (< var 0) (>= var (array-length body.defs.slots)))
-    -1
-    (let
-      [slot : i64 (array-ref body.defs.slots var)]
-      (cond [(= slot -2) 0] [(<= slot 0) -1] [else (- (shr slot 32) 1)]))))
+  (loop-def-position body.defs var).block)
 
 ;; Whether a block of the loop holds the var's definition, or one of several.
 (define (loop-defines? [body : (& (LoopBody blocks defs members))] [var : i64]) : bool
   (let
-    [block : i64 (loop-def-block body var)]
+    [pos (loop-def-position body.defs var)]
     (cond
-      [(and (>= block 0) (< block (array-length body.members)))
-        (and
-          (!= (array-ref body.defs.slots var) -2)
-          (array-ref body.members block))]
+      [(and (>= pos.block 0) (< pos.block (array-length body.members)))
+        (and (>= pos.at 0) (array-ref body.members pos.block))]
       [else true])))
 
 (defenum LoopDef
@@ -84,16 +92,12 @@
 (define (loop-def-of [body : (& (LoopBody blocks defs members))] [var : i64]) : (LoopDef
     blocks)
   (let
-    [at : i64 (loop-def-block body var)]
-    (if (or (< at 0) (= (array-ref body.defs.slots var) -2))
+    [pos (loop-def-position body.defs var)]
+    (if (< pos.at 0)
       (No)
-      (match (& (array-ref body.blocks at))
+      (match (& (array-ref body.blocks pos.block))
         [(Block _ instrs)
-          (Some
-            at
-            (ir.compiler-ir-instr-seq-borrow
-              instrs
-              (bit-and (array-ref body.defs.slots var) 4294967295)))]))))
+          (Some pos.block (ir.compiler-ir-instr-seq-borrow instrs pos.at))]))))
 
 ;; The loop's own definition of VALUE, `No` for anything defined outside it.
 (define (loop-def
