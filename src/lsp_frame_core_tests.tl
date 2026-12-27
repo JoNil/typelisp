@@ -4623,6 +4623,46 @@
 
 (cfg
   test
+  (define (lsp-test-workspace-state [root : (& str)]) : lvf.LspServerState
+    (lsp.lsp-server-state-initialize-workspaces
+      (lsp.lsp-server-state-new)
+      (lsp.lsp-json-obj
+        "params"
+        (lsp.lsp-json-obj
+          "rootUri"
+          (JsonString (lsp.lsp-resolved-path-to-file-uri root))))
+      (& (lsp.lsp-default-compiler-options)))))
+
+(cfg
+  test
+  (define (lsp-test-workspace-request
+    [uri : (& str)]
+    [column : i64]
+    [method : String]) : json.Json
+    (let
+      [rename (string.eq method "textDocument/rename")]
+      (lsp.lsp-json-obj
+        "jsonrpc"
+        (JsonString "2.0")
+        "id"
+        (lsp.lsp-json-number 1)
+        "method"
+        (JsonString method)
+        "params"
+        (lsp.lsp-json-obj
+          "textDocument"
+          (lsp.lsp-json-obj "uri" (JsonString (string.copy uri)))
+          "position"
+          (lsp.lsp-position 2 column)
+          (if rename
+            "newName"
+            "context")
+          (if rename
+            (JsonString "renamed")
+            (lsp.lsp-json-obj "includeDeclaration" (JsonBool true))))))))
+
+(cfg
+  test
   (define (lsp-test-workspace-membership [missing-root : bool]) : unit
     (compiler_load.compiler-load-session-cache-disable-for-test!)
     (lsp.lsp-frame-session-cache-enable!)
@@ -4645,15 +4685,7 @@
       (lsp-dep-view-test-mkdir (& extra))
       (when missing-root (lsp-dep-view-test-write (& caller) (& other)))
       (let
-        [state
-          (lsp.lsp-server-state-initialize-workspaces
-            (lsp.lsp-server-state-new)
-            (lsp.lsp-json-obj
-              "params"
-              (lsp.lsp-json-obj
-                "rootUri"
-                (JsonString (lsp.lsp-resolved-path-to-file-uri (& root)))))
-            (& (lsp.lsp-default-compiler-options)))]
+        [state (lsp-test-workspace-state (& root))]
         [warm-rows : i64 0]
         (lsp.lsp-workspace-roots-add-uri!
           (&mut state.workspace.roots)
@@ -4687,34 +4719,16 @@
                 (if (= step 1)
                   (= pass 1)
                   (= pass 0))]
-              [params
-                (lsp.lsp-json-obj
-                  "textDocument"
-                  (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
-                  "position"
-                  (lsp.lsp-position 2 27)
-                  (if rename
-                    "newName"
-                    "context")
-                  (if rename
-                    (JsonString "renamed")
-                    (lsp.lsp-json-obj "includeDeclaration" (JsonBool true))))]
               (set!
                 state
                 (lsp-test-deliver
                   state
-                  (lsp.lsp-json-obj
-                    "jsonrpc"
-                    (JsonString "2.0")
-                    "id"
-                    (lsp.lsp-json-number 1)
-                    "method"
-                    (JsonString
-                      (if rename
-                        "textDocument/rename"
-                        "textDocument/references"))
-                    "params"
-                    params)
+                  (lsp-test-workspace-request
+                    uri
+                    27
+                    (if rename
+                      "textDocument/rename"
+                      "textDocument/references"))
                   transport
                   job))
               (when
@@ -4766,3 +4780,102 @@
 (test
   lsp-workspace-membership-failed-root-and-recovery
   (lsp-test-workspace-membership true))
+
+(cfg
+  test
+  (define (lsp-test-workspace-import-recovery [remove-extra : bool]) : unit
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [root
+        (match (fs.try-create-temp-dir "lsp import")
+          [(OkIoString dir) dir]
+          [(ErrIoString error) (io.panic (io.error-message error))])]
+      [lib (fs.path-join (& root) "lib.tl")]
+      [caller (fs.path-join (& root) "main.tl")]
+      [extra (fs.path-join (& root) "extra.tl")]
+      [uri (lsp.lsp-resolved-path-to-file-uri (& lib))]
+      [transport : arena.Arena (arena.make)]
+      [job (tc.tc-job-state-new)]
+      [source "(module lib)\n(define (bar) : i64 42)"]
+      (lsp-dep-view-test-write (& lib) (& source))
+      (lsp-dep-view-test-write
+        (& caller)
+        "(import lib)\n(define (main) : i64 (lib.bar))")
+      (let
+        [state (lsp-test-workspace-state (& root))]
+        [methods
+          (array
+            "textDocument/references"
+            "textDocument/prepareRename"
+            "textDocument/rename")]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event "textDocument/didOpen" uri source 7)
+            transport
+            job))
+        (for [step (iterator.range 0 3)]
+          (cond
+            [(= step 1)
+              (fs.try-remove-file (& lib))
+              (lsp-dep-view-test-write (& extra) "(define (f) : i64 0)")]
+            [(= step 2)
+              (lsp-dep-view-test-write (& lib) (& source))
+              (when
+                remove-extra
+                (match (fs.try-remove-file (& extra))
+                  [(OkIoUnit) unit]
+                  [(ErrIoUnit error) (io.panic (io.error-message error))]))]
+            [else unit])
+          (for [method (& methods)]
+            (let
+              [owner state.owner-arena]
+              (set!
+                state
+                (lsp-test-deliver
+                  state
+                  (lsp-test-workspace-request uri 10 (string.copy method))
+                  transport
+                  job))
+              (let
+                [out (lsp.lsp-frame-memory-copy-stdout)]
+                (if (= step 1)
+                  (unless
+                    (and
+                      (string.contains out "\"code\":-32803")
+                      (not (string.contains out "\"result\"")))
+                    (io.panic
+                      "unreadable import allowed a partial workspace query"))
+                  (unless
+                    (and
+                      (string.contains out "\"result\"")
+                      (if (string.eq method "textDocument/prepareRename")
+                        (string.contains out "\"placeholder\":\"bar\"")
+                        (and
+                          (string.contains out "/lib.tl")
+                          (string.contains out "/main.tl")))
+                      (or
+                        (string.eq method "textDocument/references")
+                        (= owner state.owner-arena)))
+                    (io.panic
+                      "restored import did not produce a complete warm workspace query")))))))
+        (lsp.lsp-server-state-destroy! state))
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!)
+      (fs.try-remove-file (& extra))
+      (fs.try-remove-file (& caller))
+      (fs.try-remove-file (& lib))
+      (fs.try-remove-dir (& root))
+      unit)))
+
+(test
+  lsp-workspace-membership-restored-import
+  (lsp-test-workspace-import-recovery false))
+
+(test
+  lsp-workspace-membership-restored-import-and-removed-source
+  (lsp-test-workspace-import-recovery true))

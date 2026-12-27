@@ -761,6 +761,22 @@
         (Ok acc)
         (package-source-entry-error command child-path error))]
     [(OkFsFileKind kind)
+      (cfg
+        (not windows)
+        (when
+          (and
+            workspace
+            (string.contains (& child-relative) "\\")
+            (or
+              (fs.file-kind-directory? kind)
+              (and
+                (fs.file-kind-regular? kind)
+                (source_text.ends-with? (& child-relative) ".tl"))))
+          (return
+            (package-source-entry-error
+              command
+              child-path
+              (IoInvalidPath child-relative)))))
       (cond
         [(fs.file-kind-directory? kind)
           (when

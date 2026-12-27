@@ -8668,39 +8668,23 @@
         (set! hash-b (% (+ (* hash-b 137) value) modulus-b))))
     (+ (* hash-a modulus-b) hash-b)))
 
-(define (lsp-workspace-semantic-index-overlay-mismatch?
-  [index : (& index sem.CompilerSemanticSourceIndex)]
-  [docs : (& docs lsp_document_vec.Vec)])
-  (:cold) : bool
-  (let
-    [doc-index : i64 0]
-    [mismatch : bool false]
-    (while (and (< doc-index (lsp_document_vec.len docs)) (not mismatch))
+(define (lsp-workspace-semantic-index-matches-overlays
+  [index : (& sem.CompilerSemanticSourceIndex)]
+  [docs : (& lsp_document_vec.Vec)])
+  (:cold) : io.ResultIoBool
+  (for [doc (lsp_document_vec.view docs)]
+    (when
+      (and
+        (>= doc.version 0)
+        (sem.compiler-semantic-source-index-contains-path?
+          index
+          (string.copy (& doc.path))))
       (let
-        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
-        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
-        (when
-          (and
-            (>= doc.version 0)
-            (sem.compiler-semantic-source-index-contains-path?
-              index
-              (string.copy (& doc.path))))
-          (match (io.try-read-file (& doc.path))
-            [(OkIoBytes contents)
-              (let
-                [text : String (byte_buf.to-string contents)]
-                (unless
-                  (and
-                    (=
-                      (lsp-workspace-semantic-source-fingerprint text)
-                      (lsp-workspace-semantic-source-fingerprint doc.text))
-                    (=
-                      (string.string-length text)
-                      (string.string-length doc.text)))
-                  (set! mismatch true)))]
-            [(ErrIoBytes _) (set! mismatch true)]))
-        (+= doc-index 1)))
-    mismatch))
+        [contents (try (io.try-read-file (& doc.path)))]
+        (unless
+          (string.eq (byte_buf.to-string contents) (& doc.text))
+          (return (OkIoBool false))))))
+  (OkIoBool true))
 
 (define (lsp-workspace-semantic-cache-install!
   [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
@@ -9016,16 +9000,29 @@
       result)
     ,body))
 
+(define (lsp-workspace-read-failed?
+  [diagnostics : (& cdiag.CompilerDiagnosticList)]) : bool
+  (any? [diag diagnostics]
+    (or
+      (cdiag.compiler-diagnostic-source-read-failure? diag)
+      (string.eq
+        (cdiag.compiler-diagnostic-code-or-empty diag)
+        (cdiag.compiler-diagnostic-code-load-include-read)))))
+
 (define (lsp-check-workspace-source
   [workspace : (& lvf.LspWorkspaceIndex)]
   [path : (& str)]
   [text : (& str)]
-  [stdlib-roots : (& lsp_svec.Vec)]) : sem.CompilerSemanticSourceIndex
+  [stdlib-roots : (& lsp_svec.Vec)]
+  [retry : (&mut bool)]) : sem.CompilerSemanticSourceIndex
   (let
     [snapshot (sem.compiler-semantic-source-index-empty)]
     (lsp-with-edit
       (match (lsp-resolve-compiler-config workspace path stdlib-roots)
-        [(Err _) unit]
+        [(Err diag)
+          (set!
+            (deref retry)
+            (cdiag.compiler-diagnostic-source-read-failure? (& (deref diag))))]
         [(Ok resolved project _)
           (let
             [cfgs (lsp-begin-semantic-check! (& resolved))]
@@ -9049,8 +9046,16 @@
               compiler_check_core.CompilerCheckObserver.Unobserved
               false
               error-limit)
-              [(or (Ok _ index) (Partial _ index)) (set! snapshot index)]
-              [(Err _) unit])
+              [(Ok _ index) (set! snapshot index)]
+              [(Partial diagnostics index)
+                (set!
+                  (deref retry)
+                  (lsp-workspace-read-failed? (& (deref diagnostics))))
+                (set! snapshot index)]
+              [(Err failure)
+                (set!
+                  (deref retry)
+                  (lsp-workspace-read-failed? (& (deref failure.diagnostics))))])
             (when
               (compiler_load.compiler-load-session-cache-enabled?)
               (compiler_load.compiler-load-session-reset-pools-to-reader-floor!
@@ -9080,6 +9085,7 @@
               (array-ref previous.slots existing).source-fingerprint
               fingerprint)
             (= (array-ref previous.slots existing).source-len source-len))]
+        [retry false]
         [semantic-index : sem.CompilerSemanticSourceIndex
           (if fresh
             (replace!
@@ -9089,21 +9095,28 @@
               workspace
               (& source.path)
               (& text)
-              stdlib-roots))]
+              stdlib-roots
+              (&mut retry)))]
         (when
-          (and
-            (> semantic-index.owner-arena 0)
-            (lsp-workspace-semantic-index-overlay-mismatch?
-              (& semantic-index)
-              docs))
+          (and (not retry) (> semantic-index.owner-arena 0))
+          (match (lsp-workspace-semantic-index-matches-overlays
+            (& semantic-index)
+            docs)
+            [(ErrIoBool _) (set! retry true)]
+            [(OkIoBool matches)
+              (unless
+                matches
+                (sem.compiler-semantic-source-index-release!
+                  (&mut semantic-index))
+                (set! semantic-index (sem.compiler-semantic-source-index-empty)))]))
+        (if retry
           (sem.compiler-semantic-source-index-release! (&mut semantic-index))
-          (set! semantic-index (sem.compiler-semantic-source-index-empty)))
-        (lsp-workspace-semantic-cache-install!
-          cache
-          source
-          fingerprint
-          source-len
-          semantic-index)
+          (lsp-workspace-semantic-cache-install!
+            cache
+            source
+            fingerprint
+            source-len
+            semantic-index))
         (if fresh
           0
           1))]))

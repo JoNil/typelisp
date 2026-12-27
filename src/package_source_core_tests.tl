@@ -921,3 +921,50 @@
         (fs.try-remove-dir-if-exists (& sub))
         (fs.try-remove-dir-if-exists (& root))
         unit)]))
+
+(cfg
+  (not windows)
+  (test
+    package-source-workspace-rejects-ambiguous-paths
+    (let
+      [root
+        (match (fs.try-create-temp-dir "workspace paths")
+          [(OkIoString dir) dir]
+          [(ErrIoString error) (io.panic (io.error-message error))])]
+      [main (fs.path-join (& root) "main.tl")]
+      [dir (fs.path-join (& root) ".\\.")]
+      [cases (array false true)]
+      (unless
+        (package-source-binding-test-write main "(define (main) : i64 0)")
+        (io.panic "cannot create workspace entry"))
+      (for [nested (& cases)]
+        (let
+          [path
+            (if (deref nested)
+              (match (fs.try-mkdir-if-missing dir)
+                [(OkIoUnit) (fs.path-join (& dir) "main.tl")]
+                [(ErrIoUnit error) (io.panic (io.error-message error))])
+              (fs.path-join (& root) ".\\main.tl"))]
+          (unless
+            (package-source-binding-test-write
+              path
+              "(import lib.*)\n(define (main) : i64 (bar))")
+            (io.panic "cannot create colliding workspace entry"))
+          (match (pkgsrc.package-source-discover-root-for "lsp" root)
+            [(Ok _)
+              (io.panic
+                "workspace merged distinct files before checking callers")]
+            [(Err _) unit])
+          (match (pkgsrc.package-source-scan-root "build" root "main.tl")
+            [(Err message) (io.panic message)]
+            [(Ok items)
+              (unless
+                (package-source-vanish-test-only?
+                  items
+                  (compiler_load.compiler-load-normalize-path main))
+                (io.panic "workspace path check changed CLI discovery"))])
+          (package-source-binding-test-remove path)))
+      (package-source-binding-test-remove main)
+      (fs.try-remove-dir (& dir))
+      (fs.try-remove-dir (& root))
+      unit)))
