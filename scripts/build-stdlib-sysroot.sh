@@ -139,9 +139,10 @@ if [ "$TARGET" = "$NL_BOOTSTRAP_TARGET" ] &&
     [ "${TYPELISP_SYSROOT_NO_TLCI:-0}" != 1 ] &&
     [ -s "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci" ] &&
     [ -s "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.tlch" ] &&
+    [ -s "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.obj" ] &&
     [ -s "$ROOT/target/embedded-stdlib-tlci/source-hash.txt" ]; then
     TLCI_CFG_ARGS="--cfg embedded-stdlib-tlci"
-    TLCI_HASH=$(ci_compiler_artifact_sha256_stdin < "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci")
+    TLCI_HASH=$(cd "$ROOT/target/embedded-stdlib-tlci" && sha256sum -b stdlib.tlci stdlib.tlci.tlch stdlib.tlci.obj source-hash.txt)
 fi
 
 # Cache the compiled host builder tool under target/build-stdlib-sysroot/tools.

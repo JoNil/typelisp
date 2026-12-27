@@ -60,6 +60,20 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import sym_i64_env)
 
+(cfg
+  embedded-stdlib-tlci
+  (include-bin windows-runtime "../target/embedded-stdlib-tlci/stdlib.tlci.obj"))
+
+(define (source-tool-windows-runtime [selected : bool]) : (__tl_dyn-array u8)
+  (if selected
+    (cfg
+      embedded-stdlib-tlci
+      (byte_buf.to-array
+        (byte_buf.from-bytes
+          (__tl_bytes-view windows-runtime 0 (array-length windows-runtime))))
+      (io.panic "missing embedded Windows runtime"))
+    (__tl_make-array u8 0)))
+
 (defenum SourceToolCommandStatus
   (:must-use)
   (Ok)
@@ -110,6 +124,7 @@
 ;; Windows manifest.
 (defstruct SourceToolNativeLink
   (facts nlf.NativeLinkFacts)
+  (win64-runtime bool)
   ;; Declared Windows application manifest policy (`Unset` means `Default`).
   ;; Manifest schema v1 has no event for it, so it is outside the canonical
   ;; bytes: a freshness key made from them (#7424) must add this field.
@@ -128,6 +143,7 @@
     (set! facts.root-path (string.copy (& inputs.facts.root-path)))
     (SourceToolNativeLink
       facts
+      inputs.win64-runtime
       (load.clone-compiler-pkg-windows-manifest (& inputs.windows-manifest))
       (nlf.clone-native-link-origin (& inputs.windows-manifest-origin))
       (string.copy (& inputs.explain-path)))))
@@ -227,6 +243,7 @@
   (:cold) : SourceToolNativeLink
   (SourceToolNativeLink
     (nlf.native-link-facts-empty)
+    false
     (load.compiler-pkg-windows-manifest-unset)
     (nlf.NativeLinkOrigin.Undeclared)
     ""))
@@ -866,6 +883,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
   [strict : bool]
+  [can-link-runtime? : bool]
   [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   ;; One source-tool compile is one job: it owns a pooled driver state,
@@ -908,6 +926,7 @@
           mode
           (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
           lint
+          can-link-runtime?
           link-inputs))]
     (opt.compiler-opt-debug-leave! previous-debug)
     (when
@@ -928,9 +947,16 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
+  [can-link-runtime? : bool]
   [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (let
+    [backend-state (compiler_driver_core.compiler-driver-state-backend state)]
+    [win64?
+      (and
+        can-link-runtime?
+        (be_state.compiler-backend-target-coff? target)
+        (cfg embedded-stdlib-tlci true false))]
     [telemetry-source : String
       (if (events.compiler-telemetry?)
         (string.copy (& source))
@@ -999,6 +1025,10 @@
                   (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                     (deref diag))
                   rendered)))])])
+    (unsafe
+      (set!
+        (deref (be_state.compiler-backend-state-ptr backend-state)).win64-runtime
+        win64?))
     (match (compiler_driver_core.compiler-driver-emit-lowered-result
       (compiler_driver_core.CompilerDriverOutputRoute.MirObject)
       (& source)
@@ -1011,6 +1041,12 @@
       (source-tool-linux-crt-entry? target link-inputs)
       (source-tool-link-inputs-empty? link-inputs))
       [(Emitted (MirObject unit-out) advisories)
+        (set!
+          link-inputs.win64-runtime
+          (and
+            win64?
+            (unsafe
+              (deref (be_state.compiler-backend-state-view backend-state)).runtime-member)))
         (compiler_driver_core.compiler-driver-print-advisories (& advisories))
         (events.compiler-cache-lookup!
           "prebuilt-stdlib"
@@ -1543,6 +1579,22 @@
   (:cold) : String
   (str_cat.str-cat (string.copy obj-path) ".manifest.res"))
 
+(define (source-tool-windows-runtime-path [obj-path : (& str)]) : String
+  (str_cat.str-cat obj-path ".runtime.obj"))
+
+(define (source-tool-remove-link-file [path : String]) : unit
+  (if (string.eq (& path) "")
+    0
+    (fs.remove-file-status-owned path))
+  unit)
+
+(define (source-tool-stage-pe-input
+  [path : (& str)]
+  [bytes : (__tl_dyn-array u8)]) : SourceToolCommandStatus
+  (match (io.try-write-file path (__tl_bytes-view bytes 0 (array-length bytes)))
+    [(OkIoUnit) (Ok)]
+    [(ErrIoUnit error) (Err (io.error-message error))]))
+
 (define (source-tool-windows-linker-args
   [obj-path : String]
   [bin-path : String]
@@ -1575,12 +1627,16 @@
                   (process.args-append
                     (source-tool-link-args true rows)
                     (source-tool-windows-link-libs))))))))]
+    [objects
+      (if link-inputs.win64-runtime
+        (process.args-cons (source-tool-windows-runtime-path (& obj-path)) tail)
+        tail)]
     [args : process.ProcessStringList
       (process.args-cons
         obj-path
         (if include-manifest?
-          (process.args-cons manifest tail)
-          tail))]
+          (process.args-cons manifest objects)
+          objects))]
     (process.args-cons
       "/NOLOGO"
       ;; The image timestamp and debug GUID derive from the inputs, so linking
@@ -2331,6 +2387,7 @@
                     (& link-inputs)
                     (static_pe.link
                       (& obj-path)
+                      (source-tool-windows-runtime link-inputs.win64-runtime)
                       (& native.archives)
                       (& native.resources)
                       (& manifest-request)
@@ -2383,8 +2440,15 @@
             (match (& manifest-request.mode)
               [(None) false]
               [_ true])]
-          [manifest-path : String
-            (source-tool-windows-manifest-path (& obj-path))]
+          [runtime? link-inputs.win64-runtime]
+          [manifest-path
+            (if include-manifest?
+              (source-tool-windows-manifest-path (& obj-path))
+              "")]
+          [runtime-path
+            (if runtime?
+              (source-tool-windows-runtime-path (& obj-path))
+              "")]
           [command
             (try
               (source-tool-windows-linker-command
@@ -2394,36 +2458,34 @@
                 (& link-inputs)
                 debug?
                 pdb-name))]
-          (when
-            include-manifest?
-            (let
-              [manifest : byte_buf.ByteBuf
-                (byte_buf.from-array
-                  (pe_manifest.res (& manifest-request) false))]
-              (match (io.try-write-file
-                (& manifest-path)
-                (byte_buf.as-bytes (& manifest)))
-                [(OkIoUnit) unit]
-                [(ErrIoUnit error) (return (Err (io.error-message error)))])))
-          (let
-            [result : SourceToolCommandStatus
-              (match (source-tool-run-command-for
-                tools
-                target
-                command
-                link-inputs
-                cancel)
-                [(Ok) (Ok)]
-                [(Err message)
-                  (Err
-                    (str_cat.str-cat
-                      message
-                      "\nnote: Windows host linker selected for "
-                      reason))])]
-            (if include-manifest?
-              (fs.remove-file-status (& manifest-path))
-              0)
-            result)))]))
+          (with
+            ([manifest manifest-path source-tool-remove-link-file]
+              [runtime runtime-path source-tool-remove-link-file])
+            (when
+              include-manifest?
+              (try
+                (source-tool-stage-pe-input
+                  (& manifest)
+                  (pe_manifest.res (& manifest-request) false))))
+            (when
+              runtime?
+              (try
+                (source-tool-stage-pe-input
+                  (& runtime)
+                  (source-tool-windows-runtime true))))
+            (match (source-tool-run-command-for
+              tools
+              target
+              command
+              link-inputs
+              cancel)
+              [(Ok) (Ok)]
+              [(Err message)
+                (Err
+                  (str_cat.str-cat
+                    message
+                    "\nnote: Windows host linker selected for "
+                    reason))]))))]))
 
 (define (source-tool-assemble-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -2910,6 +2972,7 @@
   [target : be_state.CompilerBackendTarget]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
+  [can-link-runtime? : bool]
   [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (match program
@@ -2923,6 +2986,7 @@
         cfgs
         lint
         strict
+        can-link-runtime?
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
       (match (compiler_driver_core.compiler-driver-emit-lowered-fresh
@@ -2976,6 +3040,7 @@
         target
         opt-level
         mode
+        (not debug-info)
         (&mut link-inputs))
         [(Err message) (Err message)]
         [(Ok object-unit)
