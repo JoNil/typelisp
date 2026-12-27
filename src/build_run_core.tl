@@ -2713,7 +2713,7 @@
     [member-count (cond [(= count 0) 1] [else (+ count id-count)])]
     (when
       (> member-count native_lower.max-members)
-      (return (Err "Error: cannot archive: more than 8192 archive members")))
+      (return (Err "Error: cannot archive: more than 65535 archive members")))
     (let
       [members (__tl_make-array archive_object.Member member-count)]
       [bytes-left archive.max-archive-bytes]

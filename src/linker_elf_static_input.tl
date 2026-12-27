@@ -1395,7 +1395,7 @@
     bytes
     (archive.ArchiveIdentity (cast 1 : u64) (cast 0 : u64))
     (GnuSystemV)
-    (archive.ArchiveLimits max-input 16384 67108864 4 1048576 1 536870912))
+    (archive.ArchiveLimits max-input 65539 67108864 4 1048576 1 536870912))
     [(ReadFailed error)
       (match error.kind
         [(Container
