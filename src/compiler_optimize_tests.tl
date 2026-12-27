@@ -113098,6 +113098,46 @@ return %3"]
       (str_cat.str-cat "`" body "` gave: " (& got)))))
 
 (test
+  operand-types-distinguish-unit-placeholders
+  (opt-operand-type-expect "" "%0 = mov unit : Empty
+return 0" "")
+  (opt-operand-type-expect
+    ""
+    "%0 = mov unit : i64
+return 0"
+    "operand unit is read as 1 x i64")
+  (opt-operand-type-expect
+    ""
+    "return 0
+dead:
+store_ptr 0, unit : i64
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "store_ptr %0, unit : i64
+return 0"
+    "operand unit is read as 1 x i64")
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t() -> i64 vars 1 {
+entry:
+  %0 = mov 0 : i32
+  return 0
+dead:
+  %0 = mov 0 : i32
+  store_ptr %0, unit : i64
+  return 0
+}")]
+    [got : String (opt-operand-type-verdict (& func) true)]
+    (test.assert-true
+      (string.contains
+        (& got)
+        "operand %0 is defined as 1 x i32 but read as 1 x i64")
+      got)))
+
+(test
   operand-types-distinguish-an-absent-prefix-carry
   (opt-operand-type-expect
     ""

@@ -13856,6 +13856,7 @@
   (bases i64)
   (result i64)
   (clash String)
+  (reachable? bool)
   (vectors? bool))
 
 ;; What a tag means to a register: the width of an integer, handle or address,
@@ -14075,6 +14076,7 @@
               opt-vty-unjudged
               (opt-vty-of bases ret-ty))
             ""
+            true
             true)]
         (for [var (iterator.range 0 vars)]
           (set! (array-ref types.codes var) -1))
@@ -14136,8 +14138,11 @@
                 " but read as "
                 (opt-vty-name stated))))))]
     [(Unit)
-      (unless
-        (or (= stated opt-vty-unit) (= stated opt-vty-unjudged))
+      (when
+        (and
+          types.reachable?
+          (!= stated opt-vty-unit)
+          (!= stated opt-vty-unjudged))
         (return
           (Err
             (str_cat.str-cat
@@ -14226,6 +14231,7 @@
                 (& (ir.compiler-ir-binop-shift-count-type op)))]
             [else own])
           rhs))]
+    [(Mov _ (Unit) (or (Struct _) (StructArgs _ _))) (Ok)]
     [(Mov dst value _)
       (opt-verify-operand-type types (array-ref types.codes dst) value)]
     [(or (Load _ value _) (TotalEnumSwitch value _ _ _ _) (Xgetbv _ value))
@@ -14271,6 +14277,7 @@
 ;; runs (`opt-verify-gate`) must not depend on `--verify-ir`.
 (define (opt-verify-operand-types
   [bases : i64]
+  [cfg : (& OptCfgIndex)]
   [func : (& ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (unless compiler-opt-debug-verify-ir (return (Ok)))
   (let
@@ -14281,6 +14288,7 @@
         (for [block (iterator.range 0 seq.len)]
           (match (ir.compiler-ir-block-seq-borrow seq block)
             [(Block label instrs)
+              (set! types.reachable? (array-ref cfg.reachable block))
               (for [index (iterator.range 0 instrs.len)]
                 (match (opt-verify-instr-types
                   (& types)
@@ -14967,7 +14975,9 @@
             unit
             (try
               (opt-verify-defined-before-uses params vars (& doms.index) blocks)))]
-        [_ (try (opt-verify-operand-types type-segment-bases func))]
+        [_
+          (try
+            (opt-verify-operand-types type-segment-bases (& doms.index) func))]
         (if check-dead-phis?
           (opt-verify-no-dead-phis vars blocks)
           (Ok)))]))
@@ -15657,6 +15667,7 @@
         [_ (try (opt-verify-address-taken func))]
         (opt-verify-operand-types
           (ast.ast-node-pool-reader-type-segment-bases)
+          (& context.doms.index)
           func))]))
 
 (define (opt-instr-divide-marked? [instr : (& ir.CompilerIrInstr)]) : bool
