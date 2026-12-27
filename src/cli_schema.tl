@@ -184,13 +184,11 @@ Summary:
     ""
     "Usage:
     typelisp clean [<file.tl>] [--manifest-path <typelisp.pkg>] [--dry-run]
-    typelisp clean --experiments [--manifest-path <typelisp.pkg>] [--dry-run]
 
 Summary:
-    Remove source, package, or dedicated ad-hoc experiment artifacts.
+    Remove source or package build artifacts.
 "
     "    --dry-run\t                      List artifacts without deleting them
-    --experiments\t                  Remove only target/exp at the package root
     --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward
     --message-format <human|json>\t  Write versioned NDJSON events to stdout in json mode
 "
@@ -462,7 +460,7 @@ Summary:
   "    --lib\t                           Scaffold a static library (default binary)
     --layout <src|flat>\t             Place source under src/ (default) or in the package root
     --readme\t                        Include a README
-    --license 0BSD\t                  Include the Zero-Clause BSD license
+    --license <id>\t                  Include a LICENSE file for an SPDX license identifier
     --ci github\t                     Include Linux and Windows GitHub Actions checks
     --no-tests\t                      Omit the sample inline test
     --lint-policy\t                   Set the project redundant-begin rule to deny

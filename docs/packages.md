@@ -36,8 +36,8 @@ Existing unrelated files and a regular `.gitignore` are preserved.
 | `--lint-policy` | Add `(lint (rule redundant-begin deny))` to the manifest. Inspect its project origin with `typelisp config show --lint`. |
 | `--no-tests` | Omit the sample inline test. |
 | `--readme` | Write a README with the entry path and local project commands. |
-| `--license 0BSD` | Add the Zero-Clause BSD license. Omit the option to leave licensing to the author. |
-| `--ci github` | Add a GitHub Actions workflow for Linux and Windows. Each job builds the CLI from the toolchain checkout using the published seed, then runs check, test, fmt --check, lint --check and build. |
+| `--license <id>` | Write a `LICENSE` file for an SPDX license identifier (full text for `0BSD`, `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, and `Unlicense`, or an `SPDX-License-Identifier` header for any other valid SPDX identifier). Omit the option to leave licensing to the author. |
+| `--ci github` | Add a GitHub Actions workflow for Linux and Windows that runs `typelisp` from `PATH` (`check`, `test`, `fmt --check`, `lint --check`, and `build`). |
 | `--dry-run` | Check for conflicts and list each file that would be written, in publication order. |
 | `--message-format json` | Emit one NDJSON record per planned or published file and a final command status. |
 
@@ -1128,8 +1128,6 @@ The resolver records debug mode per invocation. The compiler job carries it
 into lowering, optimizer span handling, backend emission, and native linking.
 Pass dumps, tracing, and IR verification use the active compilation's
 diagnostic settings and restore the enclosing settings when the job ends.
-A lock transaction receives the test controls captured by its submitting
-command. The relative release-file path is bound to the invocation directory.
 
 | Environment input | Use |
 | --- | --- |
@@ -1144,7 +1142,6 @@ command. The relative release-file path is bound to the invocation directory.
 | `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Machine-local preference file discovery on the host. |
 | `TMPDIR`, `TEMP`, `TMP` | Machine-local temporary directories. |
 | `TYPELISP_DEPENDENCY_TLCI_VERIFY`, `TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE` | Dependency verification controls in builds that enable that instrumentation. |
-| `TYPELISP_PACKAGE_LOCK_TEST_FAULT`, `TYPELISP_PACKAGE_LOCK_TEST_PAUSE`, `TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE` | Package-lock test controls. |
 
 Environment inputs cannot replace the selected target, profile, backend,
 optimization level, debug mode, cfgs, or declared roots. A stdlib fallback is

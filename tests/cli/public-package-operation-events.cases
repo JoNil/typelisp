@@ -207,35 +207,18 @@ stderr empty
 sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0401" and (.[0].message | contains("cannot read package manifest")) and .[0].primary.path == "typelisp.pkg" and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 end-if
 
-case clean-experiments-events
+case clean-experiments-rejected
 file typelisp.pkg
 (package (name "app") (version "0.1.0") (kind bin))
 end-file
-# Create in reverse lexical order. The refused path stops traversal after a.
-file target/exp/z/last
-third
+file target/exp/keep
+preserved
 end-file
-file target/exp/a/first
-first
-end-file
-file target/exp/m/.git/keep
-protected
-end-file
-exec "{{compiler}}" clean --experiments --manifest-path "{{dir}}/typelisp.pkg" --message-format json > "{{dir}}/events"
-exit 1
-sh jq -e -s 'map(.kind) == ["artifact-removed","artifact-removed","command-error","command-status"] and (.[0].path | (split("\\") | join("/")) | endswith("/exp/a/first")) and (.[1].path | (split("\\") | join("/")) | endswith("/exp/a")) and (.[2].message | contains("refusing VCS metadata path")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
-test ! -e "{{dir}}/target/exp/a"
-test -f "{{dir}}/target/exp/z/last"
-test -f "{{dir}}/target/exp/m/.git/keep"
-if-host linux
-step root-probe-error
-sh ln -s exp "{{dir}}/target/loop" && mv "{{dir}}/target/exp" "{{dir}}/target/saved" && mv "{{dir}}/target/loop" "{{dir}}/target/exp"
 exec "{{compiler}}" clean --experiments --manifest-path "{{dir}}/typelisp.pkg" --message-format json > "{{dir}}/events"
 exit 1
 stderr empty
-sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("failed to inspect") and contains("target/exp")) and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
-test -L "{{dir}}/target/exp"
-end-if
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("unknown flag --experiments")) and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/target/exp/keep"
 
 case scaffold-projects
 cwd .
@@ -256,12 +239,49 @@ contains (entry "lib.tl")
 contains (lint (rule redundant-begin deny))
 in file {{dir}}/parent/with spaces/.github/workflows/typelisp.yml
 contains [ubuntu-latest, windows-latest]
-contains cd target/toolchain && scripts/fetch-stage0.sh && target/stage0/typelisp build --release --stdlib-root stdlib
-contains target/toolchain/target/release:$PATH
-contains target/toolchain/stdlib
+contains typelisp check
+contains typelisp test
+contains typelisp fmt --check
 contains typelisp lint --check
+contains typelisp build
+not-contains JoNil/typelisp
+not-contains target/toolchain
+not-contains fetch-stage0
 in file {{dir}}/parent/with spaces/LICENSE
 contains SPDX-License-Identifier: 0BSD
+step license-spdx-variants
+run new mit_app --license MIT
+in file {{dir}}/mit_app/LICENSE
+contains SPDX-License-Identifier: MIT
+contains Permission is hereby granted, free of charge
+run new apache_app --license Apache-2.0
+in file {{dir}}/apache_app/LICENSE
+contains SPDX-License-Identifier: Apache-2.0
+contains Apache License
+run new bsd2_app --license BSD-2-Clause
+in file {{dir}}/bsd2_app/LICENSE
+contains SPDX-License-Identifier: BSD-2-Clause
+contains Redistributions of source code
+run new bsd3_app --license BSD-3-Clause
+in file {{dir}}/bsd3_app/LICENSE
+contains SPDX-License-Identifier: BSD-3-Clause
+contains Neither the name of the copyright holder
+run new isc_app --license ISC
+in file {{dir}}/isc_app/LICENSE
+contains SPDX-License-Identifier: ISC
+contains Permission to use, copy, modify
+run new unlicense_app --license Unlicense
+in file {{dir}}/unlicense_app/LICENSE
+contains SPDX-License-Identifier: Unlicense
+contains public domain
+run new mpl_app --license MPL-2.0
+in file {{dir}}/mpl_app/LICENSE
+contains SPDX-License-Identifier: MPL-2.0
+step invalid-license
+run new bad_license_app --license "not valid!"
+exit 2
+stderr contains --license requires a valid SPDX license identifier
+test ! -e "{{dir}}/bad_license_app"
 step reproduce
 run new second --lib --name math --lint-policy --layout flat --readme --license 0BSD --ci github
 sh diff -r "{{dir}}/parent/with spaces" "{{dir}}/second"

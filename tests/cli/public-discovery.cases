@@ -232,6 +232,11 @@ run __complete --prefix= new destination --ci
 stdout contains github
 run __complete --prefix= init --license
 stdout contains 0BSD
+stdout contains MIT
+stdout contains Apache-2.0
+run __complete --prefix=-- clean
+stdout contains --dry-run
+stdout not-contains --experiments
 run __complete --prefix= new --message-format
 stdout contains human
 stdout contains json

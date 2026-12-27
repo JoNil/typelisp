@@ -141,42 +141,14 @@ stdout empty
 stderr empty
 sh mkdir -p "{{dir}}/target/exp/measure-parser" "{{dir}}/target/stage0" "{{dir}}/target/release"
 sh : > "{{dir}}/target/exp/measure-parser/result.txt" && : > "{{dir}}/target/stage0/keep.txt" && : > "{{dir}}/target/release/keep.txt"
-step experiment-clean-invalid-manifest
-run clean --experiments --manifest-path "{{dir}}/src/main.tl"
-exit nonzero
-stdout empty
-stderr contains invalid package manifest
-test -f "{{dir}}/target/exp/measure-parser/result.txt"
-step experiment-clean-dry-run
-run clean --experiments --dry-run --manifest-path "{{dir}}/typelisp.pkg"
-stderr empty
-stdout contains Would remove:
-stdout contains target/exp
-test -f "{{dir}}/target/exp/measure-parser/result.txt"
-test -f "{{dir}}/target/stage0/keep.txt"
-test -f "{{dir}}/target/release/keep.txt"
-step experiment-clean
-cwd src
-run clean --experiments
-stderr empty
-stdout contains Removed:
-test ! -e "{{dir}}/target/exp"
-test -f "{{dir}}/target/stage0/keep.txt"
-test -f "{{dir}}/target/release/keep.txt"
-cwd -
-step experiment-clean-idempotent
-run clean --experiments --manifest-path "{{dir}}/typelisp.pkg"
-stdout empty
-stderr empty
-if-host linux
-sh mkdir -p "{{dir}}/target/exp" && ln -s "{{dir}}/target/stage0" "{{dir}}/target/exp/stage0-link"
-step experiment-clean-symlink-refusal
+step experiment-clean-rejected
 run clean --experiments --manifest-path "{{dir}}/typelisp.pkg"
 exit nonzero
 stdout empty
-stderr contains refusing symbolic link or special filesystem node
+stderr contains clean: unknown flag --experiments
+test -f "{{dir}}/target/exp/measure-parser/result.txt"
 test -f "{{dir}}/target/stage0/keep.txt"
-end-if
+test -f "{{dir}}/target/release/keep.txt"
 
 # The root builds its target artifacts and every package's host TLCI image;
 # a metadata-only dependency image carries no code.

@@ -658,17 +658,26 @@
         "TYPELISP_DEPENDENCY_TLCI_VERIFY"
         "compiler default")]
     [(LockFault)
-      (if (string.eq paths.lock-controls.fault "")
-        "compiler default"
-        "TYPELISP_PACKAGE_LOCK_TEST_FAULT")]
+      (cfg
+        package-lock-test-controls
+        (if (string.eq paths.lock-controls.fault "")
+          "compiler default"
+          "TYPELISP_PACKAGE_LOCK_TEST_FAULT")
+        "compiler default")]
     [(LockPause)
-      (if (string.eq paths.lock-controls.pause "")
-        "compiler default"
-        "TYPELISP_PACKAGE_LOCK_TEST_PAUSE")]
+      (cfg
+        package-lock-test-controls
+        (if (string.eq paths.lock-controls.pause "")
+          "compiler default"
+          "TYPELISP_PACKAGE_LOCK_TEST_PAUSE")
+        "compiler default")]
     [(LockReleaseFile)
-      (match (& paths.lock-controls.release-file)
-        [(EnvNoString) "compiler default"]
-        [(EnvSomeString _) "TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE"])]
+      (cfg
+        package-lock-test-controls
+        (match (& paths.lock-controls.release-file)
+          [(EnvNoString) "compiler default"]
+          [(EnvSomeString _) "TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE"])
+        "compiler default")]
     [(ForceDependencySource)
       (if paths.force-dependency-source
         "TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE"
