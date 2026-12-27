@@ -512,8 +512,12 @@
             (unless
               (and
                 (name_map.contains-borrowed? (& actual) name)
-                (< (string.index-of-byte name 0 (cast 92 : u8)) 0)
-                (< (string.index-of-byte name 0 (cast 58 : u8)) 0))
+                (cfg
+                  windows
+                  (and
+                    (< (string.index-of-byte name 0 (cast 92 : u8)) 0)
+                    (< (string.index-of-byte name 0 (cast 58 : u8)) 0))
+                  true))
               (return
                 (Err
                   (package-inventory-mismatch

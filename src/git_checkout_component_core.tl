@@ -1,4 +1,5 @@
-;# Portable v1 admission of one native Git tree-entry name.
+;# Host-scoped v1 admission of one native Git tree-entry name.
+(import stdlib.byte_buf)
 (import stdlib.format)
 (import stdlib.git_checkout_unicode_key as unicode_key)
 (import stdlib.iterator)
@@ -8,10 +9,14 @@
 (defstruct Limits
   (max-input-bytes i64)
   (max-utf16-units i64)
-  (max-key-bytes i64))
+  (max-key-bytes i64)
+  (windows? bool))
+
+(define (v1-limits-for [windows? : bool]) : Limits
+  (Limits 255 255 16384 windows?))
 
 (define (v1-limits) : Limits
-  (Limits 255 255 16384))
+  (v1-limits-for (cfg windows true false)))
 
 ;: Owned storage in the caller's active arena. Accessors expose shared views.
 (defstruct Component
@@ -86,10 +91,12 @@
 (define (within? [requested : i64] [maximum : i64]) : bool
   (and (>= requested 0) (<= requested maximum)))
 
-(define (forbidden? [scalar : u32]) : bool
-  (match scalar
-    [(or 34 42 47 58 60 62 63 92 124) true]
-    [_ (< scalar 32)]))
+(define (forbidden? [scalar : u32] [windows? : bool]) : bool
+  (if windows?
+    (match scalar
+      [(or 34 42 47 58 60 62 63 92 124) true]
+      [_ (< scalar 32)])
+    (or (= scalar 0) (= scalar 47))))
 
 (defenum ScanResult
   (:must-use)
@@ -98,7 +105,7 @@
 
 ;; Unicode key admission reports decoder errors. Stop this scan when there
 ;; is no further decoded scalar or when its first local candidate is known.
-(define (scan [text : (& str)] [max-units : i64]) : ScanResult
+(define (scan [text : (& str)] [max-units : i64] [windows? : bool]) : ScanResult
   (let
     [offset : i64 0]
     [units : i64 0]
@@ -106,7 +113,7 @@
       (match (utf8.decode-at text offset)
         [(utf8.Scalar scalar next)
           (when
-            (forbidden? scalar.value)
+            (forbidden? scalar.value windows?)
             (return (Issue (ForbiddenScalar scalar.value) offset)))
           (let
             [width : i64
@@ -114,7 +121,7 @@
                 2
                 1)]
             (when
-              (> width (- max-units units))
+              (and windows? (> width (- max-units units)))
               (return (Issue (Utf16Limit) offset)))
             (set! units (+ units width)))
           (set! offset next)]
@@ -186,6 +193,54 @@
       (ascii-fold-prefix-eq? text end "conout$")
       (numbered-device? text end))))
 
+(define (ascii-fold-string [text : (& str)]) : String
+  (let
+    [n : i64 (string.string-length text)]
+    [out : byte_buf.ByteBuf (byte_buf.with-capacity n)]
+    (set! out.len n)
+    (for [i (iterator.range 0 n)]
+      (set!
+        (array-ref out.slots i)
+        (ascii-fold (cast (string.string-ref text i) : u8))))
+    (byte_buf.to-string out)))
+
+(define (unicode-policy-error? [kind : (& unicode_key.KeyErrorKind)]) : bool
+  (match kind
+    [(or (unicode_key.Noncharacter) (unicode_key.Unassigned)) true]
+    [_ false]))
+
+(define (finish-admit
+  [text : (& str)]
+  [size : i64]
+  [units : i64]
+  [collision-key : String]
+  [windows? : bool]
+  [ctx : bool]) : Admission
+  (let
+    [byte : u8 (cast (string.string-ref text (- size 1)) : u8)]
+    [key-length : i64 (string.string-length (& collision-key))]
+    (cond
+      [(or (string.eq text ".") (string.eq text ".."))
+        (reject text (DotComponent) 0)]
+      [(and windows? (or (= byte 32) (= byte 46)))
+        (reject text (TrailingSpaceOrDot) (- size 1))]
+      [(and windows? (device? text)) (reject text (DeviceName) 0)]
+      [(or
+          (string.eq (& collision-key) ".git")
+          (and windows? (string.eq (& collision-key) "git~1")))
+        (reject text (GitControlName) 0)]
+      [else
+        (Admitted
+          (Component
+            (string.copy text)
+            collision-key
+            size
+            units
+            key-length
+            (if ctx
+              (format.format-debug-string-core text)
+              "")))])))
+
 ;: Admit exact Git bytes under v1 or a tightened profile. The key is an
 ;: opaque comparison value. Materialization must use the original spelling.
 (define (admit-raw [text : (& str)] [limits : Limits] [ctx : bool]) : Admission
@@ -199,16 +254,49 @@
       (return (Rejected (AdmissionError (InvalidLimits) 0 "" 0)))))
   (let
     [size : i64 (string.string-length text)]
+    [windows? : bool limits.windows?]
     (when (= size 0) (return (reject text (Empty) 0)))
     (when
       (> size limits.max-input-bytes)
       (return (reject text (InputLimit) limits.max-input-bytes)))
     (let
-      [scanned : ScanResult (scan text limits.max-utf16-units)]
+      [scanned : ScanResult (scan text limits.max-utf16-units windows?)]
       (match (unicode_key.key
         text
         (unicode_key.Limits limits.max-input-bytes 16384 limits.max-key-bytes))
         [(unicode_key.Error failure)
+          (when
+            (and (not windows?) (unicode-policy-error? (& failure.kind)))
+            (match (utf8.validate text)
+              [(Invalid err)
+                (match scanned
+                  [(Issue kind offset)
+                    (when
+                      (< offset err.failure-offset)
+                      (return (reject text kind offset)))]
+                  [_ unit])
+                (return
+                  (reject
+                    text
+                    (UnicodeKey (unicode_key.InvalidUtf8 err))
+                    err.failure-offset))]
+              [(Valid)
+                (return
+                  (match scanned
+                    [(Issue kind offset) (reject text kind offset)]
+                    [(Count units)
+                      (if (> size limits.max-key-bytes)
+                        (reject
+                          text
+                          (UnicodeKey (unicode_key.OutputLimit))
+                          limits.max-key-bytes)
+                        (finish-admit
+                          text
+                          size
+                          units
+                          (ascii-fold-string text)
+                          false
+                          ctx))]))]))
           (match scanned
             [(Issue kind offset)
               (unless
@@ -220,30 +308,7 @@
           (match scanned
             [(Issue kind offset) (reject text kind offset)]
             [(Count units)
-              (let
-                [byte : u8 (cast (string.string-ref text (- size 1)) : u8)]
-                [key-length (string.string-length (& collision-key))]
-                (cond
-                  [(or (string.eq text ".") (string.eq text ".."))
-                    (reject text (DotComponent) 0)]
-                  [(or (= byte 32) (= byte 46))
-                    (reject text (TrailingSpaceOrDot) (- size 1))]
-                  [(device? text) (reject text (DeviceName) 0)]
-                  [(or
-                      (string.eq (& collision-key) ".git")
-                      (string.eq (& collision-key) "git~1"))
-                    (reject text (GitControlName) 0)]
-                  [else
-                    (Admitted
-                      (Component
-                        (string.copy text)
-                        collision-key
-                        size
-                        units
-                        key-length
-                        (if ctx
-                          (format.format-debug-string-core text)
-                          "")))]))])]))))
+              (finish-admit text size units collision-key windows? ctx)])]))))
 
 (define (admit [text : (& str)] [limits : Limits]) : Admission
   (admit-raw text limits true))

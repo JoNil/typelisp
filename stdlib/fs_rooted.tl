@@ -202,7 +202,7 @@
           (native.linux-rooted-open-root path cancel))
         Ok))))
 
-;: Extend the Linux leaf's byte-shape checks with the shared UTF-8 decoder and colon rejection.
+;: Extend the Linux leaf's byte-shape checks with the shared UTF-8 decoder.
 (cfg
   (not windows)
   (define (linux-component-outcome [name : (& str)]) : Outcome
@@ -211,10 +211,7 @@
           (string.string-length name)
           native.fs-linux-rooted-component-max-bytes)
         NameTooLong]
-      [(or
-          (not (native.linux-rooted-component-valid? name))
-          (>= (string.index-of-byte name 0 (cast ':' : u8)) 0))
-        InvalidComponent]
+      [(not (native.linux-rooted-component-valid? name)) InvalidComponent]
       [else
         (match (string_utf8.validate name)
           [(Valid) Ok]

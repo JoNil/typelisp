@@ -37,10 +37,14 @@
 (define fixture-pack : String
   "5041434b0000000200000007900a789c958b410ac2301045f739c5ec0599d1c63620e2aaf7489a3f1868ac84a9f4f816f402bed55bbc670da090943b4ed27915e91588fd45ce3924e0245396e0d50f43828bab3d964663d96c6da0ab7ee58e2dd6d78c6379bee35cf28d84990ebce3a6a5d66286ff2ef76bdc0741123411a706789c3331000285e2a26486ea3e490bbbcb575abca7889c886ad0bce911f193d7042c5b9258949e5ac270485a3b658af5a1d4ef6ef9f783650582cb44b92f191a1898999828945416a4e6641617e81564a733dc29cff02c9cb46fb1e486e7b38fb63cd0dbd622af0b0093ee27e9b404789cd328484cce4e4c4f55d0c84bcc4d5550cacc2b4bcd2bc92faa8c4fcbac28292d4a55d254d0284b2d2acecccf53503204f1b233f352148a4b124b32937332933435b90032ca16f4a002789c33343030333151c8494d4c63d8f6c727893bfd66fc54ab1819218355ab63b72edc0000acaf0c3335789ccb48cdc9c90700062c0215a202789c33343030333151c8c94cd22bc961387bf6c085473be7f31cafb8c2f8e7577216d3fdc56c00eb260f66bb01789cd348494dcbcc4b55d048cc2b2e4f2dd254b052c83433513031d2e402007931079b3a3d3f3f0fc3d8e25fdc5277baaf64eabd075623")
 
-;; Real packs for the portable device-name rejection and for a tree with
-;; 16 + 256 + 4096 directories (only four distinct tree objects).
+;; Real packs for component rejections (`.git` on all hosts, Windows device
+;; name on Windows) and for a tree with 16 + 256 + 4096 directories.
 (define (fixture-input [mode : (& str)]) : (Tuple String String)
   (cond
+    [(string.eq mode "dotgit")
+      (tuple
+        "eb80e5c32fec691cf90a21e0a1cfa7425c016fe7"
+        "5041434b0000000200000003900a789c958b410ac2301045f739c5ec05999ab17540a4abde234d7f30d0580953e9f12be805fa566ff19e5580545b517fedd4433b014b9a4689cc22ed4dbc88471a232e8d0bab3d974a43de6cada07bfa498f2d94f78c737e7dc29ca70735cc74e22f2e2ea564331cbbdcbf713bab863300a002789c33343030333151d04bcf2c6170b996d47327b39d7d45e942d6f905f235c9335cd70200abe40bf733789c4b4a4c0100024f012867e4d1d8dd4e091f297bf5a3cefcf55e21116def")]
     [(string.eq mode "device")
       (tuple
         "82011dfe3fed349723e1e119f284a79e4bd459a9"
@@ -130,6 +134,17 @@
                 acquired.inventory
                 encoded)))]
         [(Err failure)
+          (when
+            (string.eq mode "dotgit")
+            (require
+              (match failure.error
+                [(Plan (fields class))
+                  (match class
+                    [(Component (GitControlName) _) true]
+                    [_ false])]
+                [_ false])
+              "git control name reached checkout")
+            (return (Err (OperationalFailure "dotgit rejected"))))
           (when
             (string.eq mode "device")
             (require
@@ -929,10 +944,18 @@
       "commit proof")
     (expect-fetch-failure
       (& root)
-      "device"
-      "device"
+      "dotgit"
+      "dotgit"
       tx.never-cancelled
-      "device rejected")
+      "dotgit rejected")
+    (cfg
+      windows
+      (expect-fetch-failure
+        (& root)
+        "device"
+        "device"
+        tx.never-cancelled
+        "device rejected"))
     (expect-fetch-failure
       (& root)
       "limit"

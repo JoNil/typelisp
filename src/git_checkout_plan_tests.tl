@@ -253,6 +253,12 @@
         (tree-item! (&mut out) "100644" "­" (& plain))
         (tree-item! (&mut out) "100644" "／＼：" (& plain))]
       [21 (tree-item! (&mut out) "100644" "ﷺ" (& plain))]
+      [22
+        (tree-item! (&mut out) "100644" "é" (& plain))
+        (tree-item! (&mut out) "100644" "é" (& plain))]
+      [23
+        (tree-item! (&mut out) "100644" "Foo͸" (& plain))
+        (tree-item! (&mut out) "100644" "foo͸" (& plain))]
       [_ unit])
     (set!
       (array-ref records 0)
@@ -464,7 +470,9 @@
           [4 (-= low.blob-bytes 1)]
           [5 (-= low.total-blob-bytes 1)]
           [6 (-= low.component.max-input-bytes 1)]
-          [7 (-= low.component.max-utf16-units 1)]
+          [7
+            (-= low.component.max-utf16-units 1)
+            (set! low.component.windows? true)]
           [8 (-= low.component.max-key-bytes 1)]
           [9 (-= low.path-bytes 1)]
           [10 (-= low.retained-name-bytes 1)]
@@ -480,7 +488,16 @@
                   [(FrozenLimit) true]
                   [_ false])
                 "one byte below frozen usage rejects with FrozenLimit"))]
-          [(Ok _) (io.panic "one-past limit accepted")])))))
+          [(Ok _) (io.panic "one-past limit accepted")]))
+      (when
+        (= i 7)
+        (let
+          [linux-utf16 : plan.Limits (plan.copy-limits (& limits))]
+          (-= linux-utf16.component.max-utf16-units 1)
+          (set! linux-utf16.component.windows? false)
+          (match (build-plan commit linux-utf16 source)
+            [(Ok _) unit]
+            [(Err _) (io.panic "utf16 limit rejected on Linux")]))))))
 
 (define (test-mutation
   [result : (& planned plan.Plan)]
@@ -505,7 +522,10 @@
       [(Err (ObjectIdentity)) unit]
       [_ (io.panic "changed blob returned usable data")])))
 
-(define (test-invalid-profile [profile : i64]) : unit
+(define (windows-only-profile? [profile : i64]) : bool
+  (or (= profile 9) (= profile 11) (= profile 12) (= profile 14) (= profile 15)))
+
+(define (test-invalid-profile-for [profile : i64] [windows? : bool]) : unit
   (let
     [format : git.GitObjectFormat (git.Sha1)]
     [records : (__tl_dyn-array FixtureObject) (fixture format profile)]
@@ -515,28 +535,48 @@
     [source : Source (fixture-source lookup digest)]
     [commit : git.GitVerifiedCommit
       (resolve (& (array-ref records 0).id) lookup digest)]
-    (match (build-plan (& commit) (plan.v1-limits) (& source))
-      [(Ok _) (io.panic "invalid tree yielded a plan")]
+    [limits : plan.Limits (plan.v1-limits)]
+    (set! limits.component.windows? windows?)
+    (match (build-plan (& commit) limits (& source))
+      [(Ok walk)
+        (check
+          (and (not windows?) (windows-only-profile? profile))
+          "invalid tree yielded a plan")
+        (check
+          (= (plan.plan-usage (& walk)).entries 1)
+          "Linux-admitted profile should have one entry")]
       [(Err failure)
+        (check
+          (or windows? (not (windows-only-profile? profile)))
+          "Windows-only rule rejected on Linux")
         (check
           (match (& failure.class)
             [(ActiveAncestor)
               (and (= profile 3) (= failure.depth 1) (= failure.entry-index 0))]
             [(Collision issue)
               (match (& issue.class)
-                [(KeyAlias) (= profile 4)]
+                [(KeyAlias)
+                  (or
+                    (= profile 4)
+                    (= profile 22)
+                    (and (not windows?) (= profile 23)))]
                 [(KindConflict) (= profile 18)]
                 [_ false])]
             [(UnsupportedMode) (and (>= profile 5) (<= profile 7))]
             [(MalformedTree) (or (= profile 17) (= profile 19))]
             [(Component _ offset)
               (and
-                (>= profile 8)
-                (<= profile 16)
+                (or
+                  (and (>= profile 8) (<= profile 16))
+                  (and windows? (= profile 23)))
                 (>= offset 0)
                 (= (array-ref failure.component.escaped 0) (cast 92 : u8)))]
             [_ false])
           "wrong failure class")])))
+
+(define (test-invalid-profile [profile : i64]) : unit
+  (test-invalid-profile-for profile true)
+  (test-invalid-profile-for profile false))
 
 (define (test-all) : i64
   (golden-case (git.Sha1) 0 (& golden.git-inventory-sha1-empty))
@@ -546,6 +586,8 @@
   (test-shared)
   (for [profile (iterator.range 3 20)]
     (test-invalid-profile profile))
+  (test-invalid-profile 22)
+  (test-invalid-profile 23)
   (test-key-framing 20)
   (test-key-framing 21)
   (for [profile (iterator.range 0 7)]
