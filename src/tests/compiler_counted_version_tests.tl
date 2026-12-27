@@ -171,6 +171,20 @@
 (test
   counted-version-counter-rules
   (refuses
+    (tail-loop "%7 = sub %6, -1 : i64
+       %8 = lt %7, %0 : i64")
+    "subtraction instead of addition")
+  (refuses
+    (tail-loop "%7 = add %6, 1 : i64
+       %8 = lt %7, %0 : bool")
+    "a bool comparison type")
+  (refuses
+    (tail-loop
+      "%7 = add %6, 1 : i64
+       %20 = add %6, 1 : i64
+       %8 = lt %20, %0 : i64")
+    "an equivalent update that is not the backedge value")
+  (refuses
     (tail-loop "%7 = add %6, 2 : i64
        %8 = lt %7, %0 : i64")
     "step two")

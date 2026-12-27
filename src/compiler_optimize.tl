@@ -76462,11 +76462,6 @@
       (No)
       (Some (+ a b)))))
 
-;; The peel result: the remaining core variable and the accumulated literal.
-(defenum OptBceVersionStridedCore
-  (No)
-  (Some i64 i64))
-
 ;; Relabel the loop phis' outside-pred inputs to the guard block.
 (define (opt-relabel-phi-instrs
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -76496,11 +76491,6 @@
 
 ;; --- multi-block loop recognition ---------------------------------------------
 ;;
-;; The latch result carries its condition and exit label.
-(defenum OptBceMbMaybeLatch
-  (No)
-  (Some i64 i64))
-
 ;; The counter of a loop that runs again while `inext < bound`, a signed compare:
 ;; iphi, seed, inext and bound, with `inext = iphi + 1`.
 (defenum OptBceMbMaybeCounter
@@ -76625,31 +76615,6 @@
 
 ;; --- shape scan ---------------------------------------------------------------
 ;;
-;; The latch ends on the loop test: `Branch c header exit`. The other arm order
-;; leaves where `c` holds, so its test means the opposite, and it is refused.
-(define (opt-bce-mb-latch-branch
-  [block : (& block ir.CompilerIrBlock)]
-  [header : i64]
-  [body-labels : OptLabelSet]) : OptBceMbMaybeLatch
-  (match block
-    [(Block _ instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (if (< count 1)
-          (No)
-          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-            [(Branch cond then-label else-label)
-              (match cond
-                [(Var cond-var)
-                  (cond
-                    [(and
-                        (= then-label header)
-                        (not (opt-label-contains body-labels else-label)))
-                      (Some cond-var else-label)]
-                    [else (No)])]
-                [_ (No)])]
-            [_ (No)])))]))
-
 ;; The counter that `cond-var`, the latch's condition, tests: `next < bound`,
 ;; signed, where `next` peels to the header phi plus one, the phi's seed comes from
 ;; the preheader, and the loop does not define `bound`. A bound copied in the loop
@@ -76660,77 +76625,76 @@
   [latch : i64]
   [preheader : i64]
   [cond-var : i64]) : OptBceMbMaybeCounter
+  (when (= preheader latch) (return (No)))
   (match (opt-bce-mb-find-def
     (ir.compiler-ir-block-list-view body-blocks)
     cond-var)
-    [(No) (No)]
     [(Some instr)
       (match instr
-        [(BinOp _ (Lt) lhs rhs ty)
+        [(BinOp _ (Lt) (Var next) rhs ty)
           (unless (or (ir.ir-type-i64? ty) (ir.ir-type-bool? ty)) (return (No)))
           (match (opt-bce-mb-invariant-operand body-blocks defs rhs)
-            [(No) (No)]
             [(Some bound)
-              (match (opt-bce-mb-strided-peel body-blocks lhs 0 8)
-                [(No) (No)]
-                [(Some iphi k)
-                  (if (= k 1)
-                    (opt-bce-mb-counter-from-phi
-                      body-blocks
-                      latch
-                      preheader
-                      iphi
-                      bound)
-                    (No))])])]
-        [_ (No)])]))
+              (opt-unroll-mb-counter body-blocks latch preheader next 0 8 bound)]
+            [(No) (No)])]
+        [_ (No)])]
+    [(No) (No)]))
 
-;; `iphi` as a counter: an i64 phi, seeded from the preheader, that the latch gives
-;; its own value plus one.
-(define (opt-bce-mb-counter-from-phi
-  [body-blocks : (& ir.CompilerIrBlockList)]
+(define (opt-unroll-mb-counter
+  [blocks : (& ir.CompilerIrBlockList)]
   [latch : i64]
   [preheader : i64]
-  [iphi : i64]
+  [var : i64]
+  [offset : i64]
+  [fuel : i64]
   [bound : ir.CompilerIrValue]) : OptBceMbMaybeCounter
-  (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view body-blocks) iphi)
-    [(No) (No)]
-    [(Some instr)
-      (match instr
-        [(Phi _ inputs (I64))
-          (match (opt-unroll-split-phi-inputs inputs latch)
-            [(No) (No)]
-            [(Split seed back pred)
-              (match back
-                [(Var raw)
-                  (let
-                    [inext : i64 (opt-bce-mb-resolve body-blocks raw 16)]
-                    (if (and
-                      (= pred preheader)
-                      (opt-bce-mb-increments? body-blocks inext iphi))
-                      (Some iphi seed inext bound)
-                      (No)))]
-                [_ (No)])])]
-        [_ (No)])]))
-
-;; Whether `inext` is `iphi + 1`, written as an add or as a subtraction.
-(define (opt-bce-mb-increments?
-  [body-blocks : (& ir.CompilerIrBlockList)]
-  [inext : i64]
-  [iphi : i64]) : bool
-  (match (opt-bce-mb-find-def
-    (ir.compiler-ir-block-list-view body-blocks)
-    inext)
-    [(No) false]
-    [(Some instr)
-      (match instr
-        [(BinOp _ op (Var src) (I64 k) ty)
-          (and
-            (ir.ir-type-i64? ty)
-            (or
-              (and (= k 1) (opt-binop-eq op (& (Add))))
-              (and (= k -1) (opt-binop-eq op (& (Sub)))))
-            (= (opt-bce-mb-resolve body-blocks src 16) iphi))]
-        [_ false])]))
+  (let
+    [instr
+      (match (opt-unroll-resolved-def blocks var)
+        [(Some def) def]
+        [(No) (return (No))])]
+    (match instr
+      [(BinOp _ op lhs rhs ty)
+        (when (<= fuel 0) (return (No)))
+        (match (if (and
+          (opt-binop-eq op (& (Add)))
+          (opt-value-int-literal? lhs))
+          (counted.loop-offset op rhs lhs ty)
+          (counted.loop-offset op lhs rhs ty))
+          [(Some src delta)
+            (match (opt-bce-version-k-add offset delta)
+              [(Some k)
+                (opt-unroll-mb-counter
+                  blocks
+                  latch
+                  preheader
+                  src
+                  k
+                  (- fuel 1)
+                  bound)]
+              [(No) (No)])]
+          [(No) (No)])]
+      [(Phi phi inputs (I64))
+        (unless (= offset 1) (return (No)))
+        (match (counted.loop-phi inputs preheader latch)
+          [(Some seed (Var back))
+            (let
+              [update
+                (match (opt-unroll-resolved-def blocks back)
+                  [(Some def) def]
+                  [(No) (return (No))])]
+              (match update
+                [(BinOp next op lhs rhs ty)
+                  (unless (ir.ir-type-i64? ty) (return (No)))
+                  (match (counted.loop-offset op lhs rhs ty)
+                    [(Some src 1)
+                      (if (= (opt-bce-mb-resolve blocks src 16) phi)
+                        (Some phi seed next bound)
+                        (No))]
+                    [_ (No)])]
+                [_ (No)]))]
+          [_ (No)])]
+      [_ (No)])))
 
 ;; Every header phi must split as (preheader, latch): the header then has
 ;; exactly the two expected predecessors.
@@ -76742,9 +76706,8 @@
   (for [index (iterator.range 0 phi-count)]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(Phi _ inputs _)
-        (match (opt-unroll-split-phi-inputs (& inputs) latch)
-          [(Split _ _ pred-label)
-            (unless (= pred-label preheader) (return false))]
+        (match (counted.loop-phi inputs preheader latch)
+          [(Some _ _) unit]
           [(No) (return false)])]
       [_ (return false)]))
   true)
@@ -77003,70 +76966,6 @@
     (match instr
       [(BinOp _ op _ rhs ty) (opt-dce-binop-traps? (& op) (& rhs) ty)]
       [_ false])))
-
-;; Peel literal Add/Sub addends off an index expression across the loop's blocks,
-;; returning the remaining core variable and the accumulated literal.
-;; Peeling stops at the first definition that is not a literal addend link
-;; (a var+var Add, a phi, a load, ...); a non-variable expression rejects.
-;; The word-loader fan `((start + i) + k)` is the shape this exists for:
-;; without the peel only the k = 0 fan member's index derives.
-(define (opt-bce-mb-strided-peel
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [value : (& value ir.CompilerIrValue)]
-  [k : i64]
-  [fuel : i64]) : OptBceVersionStridedCore
-  (match value
-    [(Var raw)
-      (let
-        [id : i64 (opt-bce-mb-resolve body-blocks raw 16)]
-        (if (<= fuel 0)
-          (Some id k)
-          (match (opt-bce-mb-find-def
-            (ir.compiler-ir-block-list-view body-blocks)
-            id)
-            [(No) (Some id k)]
-            [(Some instr)
-              (match instr
-                [(BinOp _ op lhs rhs ty)
-                  (if (not (ir.ir-type-i64-or-u64? ty))
-                    (Some id k)
-                    (match op
-                      [(Add)
-                        (match (opt-affine-var-const lhs rhs)
-                          [(Some src c)
-                            (match (opt-bce-version-k-add k c)
-                              [(No) (No)]
-                              [(Some next)
-                                (let
-                                  [value (ir.CompilerIrValue.Var src)]
-                                  (opt-bce-mb-strided-peel
-                                    body-blocks
-                                    value
-                                    next
-                                    (- fuel 1)))])]
-                          [(No) (Some id k)])]
-                      [(Sub)
-                        (match lhs
-                          [(Var src)
-                            (match rhs
-                              [(I64 c)
-                                (if (= c (- (- 0 9223372036854775807) 1))
-                                  (Some id k)
-                                  (match (opt-bce-version-k-add k (- 0 c))
-                                    [(No) (No)]
-                                    [(Some next)
-                                      (let
-                                        [value (ir.CompilerIrValue.Var src)]
-                                        (opt-bce-mb-strided-peel
-                                          body-blocks
-                                          value
-                                          next
-                                          (- fuel 1)))]))]
-                              [_ (Some id k)])]
-                          [_ (Some id k)])]
-                      [_ (Some id k)]))]
-                [_ (Some id k)])])))]
-    [_ (No)]))
 
 ;; Even a unique backedge into the first block says nothing about the
 ;; implicit function entry. Checks in the block itself still hold on exit.
@@ -78636,54 +78535,50 @@
   [entry-label : i64]
   [loop : (& OptNaturalLoop)]) : OptUnrollMbMaybeShape
   (match loop
-    [(Loop header latch _ preheader latch-count)
-      (match preheader
-        [(No) (No)]
-        [(Some pred)
-          (let
-            [body-labels : OptLabelSet (opt-natural-loop-body loop)]
-            (if (or
-              (not (= latch-count 1))
-              (= header entry-label)
-              (not (= (opt-label-count body-labels) 4)))
-              (No)
-              (match (opt-cfg-find-block-ref blocks latch)
-                [(No) (No)]
-                [(Some latch-block)
-                  (match (opt-bce-mb-latch-branch
-                    latch-block
-                    header
-                    body-labels)
-                    [(No) (No)]
-                    [(Some cond-var exit-label)
-                      (let
-                        ;; The counter is read from a block list of the loop's
-                        ;; own, which the shape keeps for the unrolled clone.
-                        [body-blocks : ir.CompilerIrBlockList
-                          (opt-loop-body-clone-blocks
-                            blocks
-                            index
-                            (opt-natural-loop-body-info loop))]
-                        [defs : opt_i64_i64_map.Map
-                          (opt-bce-mb-collect-defs
-                            (ir.compiler-ir-block-list-view (& body-blocks))
-                            (opt_i64_i64_map.with-capacity 64))]
-                        [counter : OptBceMbMaybeCounter
-                          (opt-bce-mb-counter-step
-                            (& body-blocks)
-                            defs
-                            latch
-                            pred
-                            cond-var)]
-                        (opt-unroll-mb-shape-finish
+    [(Loop header latch _ (Some pred) 1)
+      (let
+        [body-labels : OptLabelSet (opt-natural-loop-body loop)]
+        (when
+          (or (= header entry-label) (!= (opt-label-count body-labels) 4))
+          (return (No)))
+        (match (opt-cfg-find-block-ref blocks latch)
+          [(No) (No)]
+          [(Some latch-block)
+            (match latch-block
+              [(Block _ instrs)
+                (match (opt-unroll-self-latch header instrs 1)
+                  [(No) (No)]
+                  [(Some cond-var exit-label)
+                    (when
+                      (opt-label-contains body-labels exit-label)
+                      (return (No)))
+                    (let
+                      [body-blocks : ir.CompilerIrBlockList
+                        (opt-loop-body-clone-blocks
                           blocks
-                          header
+                          index
+                          (opt-natural-loop-body-info loop))]
+                      [defs : opt_i64_i64_map.Map
+                        (opt-bce-mb-collect-defs
+                          (ir.compiler-ir-block-list-view (& body-blocks))
+                          (opt_i64_i64_map.with-capacity 64))]
+                      [counter : OptBceMbMaybeCounter
+                        (opt-bce-mb-counter-step
+                          (& body-blocks)
+                          defs
                           latch
                           pred
-                          body-labels
-                          body-blocks
-                          counter
-                          exit-label))])])))])]))
+                          cond-var)]
+                      (opt-unroll-mb-shape-finish
+                        blocks
+                        header
+                        latch
+                        pred
+                        body-labels
+                        body-blocks
+                        counter
+                        exit-label))])])]))]
+    [_ (No)]))
 
 (define (opt-unroll-mb-clone-header-phi
   [instr : (& instr ir.CompilerIrInstr)]
@@ -78694,9 +78589,9 @@
   [copy : i64]) : ir.CompilerIrInstr
   (match instr
     [(Phi dst inputs ty)
-      (match (opt-unroll-split-phi-inputs inputs shape.latch)
+      (match (counted.loop-phi inputs shape.preheader shape.latch)
         [(No) (ir.clone-compiler-ir-instr instr)]
-        [(Split init back _)
+        [(Some init back)
           (if (= copy 0)
             (Phi
               (opt-bce-mb-remap-dst remap0 dst)
@@ -78907,22 +78802,21 @@
 ;; keeps its outside seed (relabeled to G) and drops its old latch input.
 (define (opt-unroll-mb-peel-header-instrs
   [instrs : (& ir.CompilerIrInstrSeq)]
-  [index : i64]
-  [latch : i64]
+  [shape : (& OptUnrollMbShape)]
   [guard-label : i64]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
-    (for [next (iterator.range index count)]
+    (for [next (iterator.range 0 count)]
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs next)]
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
           (match instr
             [(Phi dst inputs ty)
-              (match (opt-unroll-split-phi-inputs inputs latch)
-                [(Split init _ _)
+              (match (counted.loop-phi inputs shape.preheader shape.latch)
+                [(Some init _)
                   (ir.CompilerIrInstr.Phi
                     dst
                     (ir.compiler-ir-phi-input-seq-prepend
@@ -78980,8 +78874,7 @@
                         copy1-count)
                       (opt-unroll-mb-peel-header-instrs
                         instrs
-                        0
-                        shape.latch
+                        shape
                         (opt-unroll-mb-guard-label shape.header))]
                     [(= label shape.preheader)
                       (opt-unroll-retarget-instrs
