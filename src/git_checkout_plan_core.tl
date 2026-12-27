@@ -1,6 +1,7 @@
 ;; Pure preflight of a single verified commit. Only successful traversal can
 ;; issue an opaque plan. Filesystem consumers walk indices and components.
 (import git_object_core as git)
+(import git_pack_core as pack)
 (import git_checkout_component_core as component)
 (import git_checkout_collision_core as collision)
 (import git_checkout_inventory_core as inventory)
@@ -125,6 +126,7 @@
 (defenum SourceResult
   (:must-use)
   (Object git.GitObjectRecord i64)
+  (Verified pack.VerifiedObject)
   (Missing)
   (Cancelled)
   (OverLimit))
@@ -285,6 +287,7 @@
 (defenum CheckedObject
   (:must-use)
   (Verified String)
+  (Trusted String)
   (Invalid ErrorClass))
 
 ;; Check one lookup result for `id` against its kind and byte ceiling.
@@ -294,33 +297,45 @@
   [found : SourceResult]
   [ceiling : i64]
   [limit-error : ErrorClass]) : CheckedObject
-  (match found
-    [(Missing) (Invalid (MissingObject))]
-    [(Cancelled) (Invalid (LookupCancelled))]
-    [(OverLimit) (Invalid limit-error)]
-    [(Object record declared)
-      (let
-        [actual : i64 (string.string-length (& record.content))]
-        (unless
-          (git.git-object-record-id-matches? (object-format id) id (& record))
-          (return (Invalid (ObjectIdentity))))
-        (unless
-          (match (& record.kind)
-            [(Tree)
-              (match kind
-                [(Tree) true]
-                [_ false])]
-            [(Blob)
-              (match kind
-                [(Blob) true]
-                [_ false])]
-            [_ false])
-          (return (Invalid (ObjectKind))))
-        (when
-          (or (< declared 0) (!= declared actual))
-          (return (Invalid (ObjectLength))))
-        (when (> actual ceiling) (return (Invalid limit-error)))
-        (Verified record.content))]))
+  (let
+    [trusted : bool false]
+    [declared : i64 -1]
+    [record : git.GitObjectRecord
+      (match found
+        [(Missing) (return (Invalid (MissingObject)))]
+        [(Cancelled) (return (Invalid (LookupCancelled)))]
+        [(OverLimit) (return (Invalid limit-error))]
+        [(Verified obj)
+          (set! trusted true)
+          (pack.verified-record obj)]
+        [(Object rec len)
+          (set! declared len)
+          rec])]
+    [actual : i64 (string.string-length (& record.content))]
+    (unless
+      (if trusted
+        (string.eq (& record.id.binary) (& id.binary))
+        (git.git-object-record-id-matches? (object-format id) id (& record)))
+      (return (Invalid (ObjectIdentity))))
+    (unless
+      (match (& record.kind)
+        [(Tree)
+          (match kind
+            [(Tree) true]
+            [_ false])]
+        [(Blob)
+          (match kind
+            [(Blob) true]
+            [_ false])]
+        [_ false])
+      (return (Invalid (ObjectKind))))
+    (when
+      (and (not trusted) (or (< declared 0) (!= declared actual)))
+      (return (Invalid (ObjectLength))))
+    (when (> actual ceiling) (return (Invalid limit-error)))
+    (if trusted
+      (Trusted record.content)
+      (Verified record.content))))
 
 ;; True when raw digest bytes name `id`.
 (define (digest-names? [id : (& git.GitObjectId)] [output : (& str)]) : bool
@@ -333,28 +348,33 @@
   [at : (& Location)]
   [object : CheckedObject]
   [output : (& str)]) : i64
-  (match object
-    [(Invalid class)
-      (record-error! build at class)
-      -1]
-    [(Verified content)
-      (unless
-        (digest-names? (& at.id) output)
-        (record-error! build at (ObjectIdentity))
-        (return -1))
-      (let
-        [size : i64 (string.string-length (& content))]
-        (+= build.usage.blob-bytes size)
-        size)]))
+  (let
+    [trusted
+      (match (& object)
+        [(Trusted _) true]
+        [_ false])]
+    (match object
+      [(Invalid class)
+        (record-error! build at class)
+        -1]
+      [(or (Verified content) (Trusted content))
+        (unless
+          (or trusted (digest-names? (& at.id) output))
+          (record-error! build at (ObjectIdentity))
+          (return -1))
+        (let
+          [size : i64 (string.string-length (& content))]
+          (+= build.usage.blob-bytes size)
+          size)])))
 
 (define (scoped-blob-length!
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [at : (& Location)]
   [lookup : (-> String i64 SourceResult)]
   [digest : (-> String String)]) : i64
-  (with-scratch
-    ;; The caller's callbacks run here by name, outside `unsafe`. The frame
-    ;; exports only the size and a fixed-size error, if any.
+  (with-escape
+    leaf
     (let
       [remaining : i64 (- build.limits.total-blob-bytes build.usage.blob-bytes)]
       [ceiling : i64
@@ -372,7 +392,7 @@
         (match (& object)
           [(Verified content)
             (digest (git.git-object-preimage (git.Blob) (& content)))]
-          [(Invalid _) ""])]
+          [_ ""])]
       ;; Unchecked only for the accounting stores through `build`.
       (unsafe
         (blob-length-in-scope build at object (& output))))))
@@ -392,25 +412,29 @@
   (when
     (= (inventory.git-inventory-kind-tag (& row.kind)) 1)
     (return (Err (ObjectKind))))
-  (match (check-found
-    (& row.id)
-    (git.Blob)
-    found
-    row.blob-length
-    (ObjectLength))
-    [(Invalid class) (Err class)]
-    [(Verified content)
-      (cond
-        [(!= (string.string-length (& content)) row.blob-length)
-          (Err (ObjectLength))]
-        [(git.git-object-record-digest-matches?
-            (object-format (& row.id))
-            (& row.id)
-            (git.Blob)
-            (& content)
-            digest)
-          (Ok content)]
-        [else (Err (ObjectIdentity))])]))
+  (let
+    [checked
+      (check-found (& row.id) (git.Blob) found row.blob-length (ObjectLength))]
+    [trusted
+      (match (& checked)
+        [(Trusted _) true]
+        [_ false])]
+    (match checked
+      [(Invalid class) (Err class)]
+      [(or (Verified content) (Trusted content))
+        (cond
+          [(!= (string.string-length (& content)) row.blob-length)
+            (Err (ObjectLength))]
+          [(or
+              trusted
+              (git.git-object-record-digest-matches?
+                (object-format (& row.id))
+                (& row.id)
+                (git.Blob)
+                (& content)
+                digest))
+            (Ok content)]
+          [else (Err (ObjectIdentity))])])))
 
 (define entry-bytes : i64
   (comptime (size-of (type Entry))))
@@ -555,6 +579,7 @@
 ;; above the current frame participate, so siblings may share a verified tree.
 (define (visit-tree
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -575,9 +600,6 @@
         (array-ref active at.depth)
         (git.git-object-id-copy (object-format (& at.id)) (& at.id))))
     (with-scratch
-      ;; Tree decoding has local storage. All retained rows and index
-      ;; allocations explicitly target build.arena. The caller's callbacks
-      ;; run here by name, outside `unsafe`.
       (let
         [tree-room : i64 (- build.limits.tree-bytes build.usage.tree-bytes)]
         [work-room : i64 (/ (- build.limits.work build.usage.work) 16)]
@@ -595,11 +617,12 @@
           (match (& object)
             [(Verified content)
               (digest (git.git-object-preimage (git.Tree) (& content)))]
-            [(Invalid _) ""])]
+            [_ ""])]
         ;; Unchecked only for the row and index stores through `build`.
         (unsafe
           (read-tree!
             build
+            leaf
             current
             handle
             active
@@ -611,6 +634,7 @@
 
 (define (read-tree!
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -621,16 +645,20 @@
   [digest : (-> String String)]) : bool
   (let
     [at : (& position Location) (& current.location)]
+    [trusted
+      (match (& object)
+        [(Trusted _) true]
+        [_ false])]
     (match object
       [(Invalid class) (fail build at class)]
-      [(Verified content)
+      [(or (Verified content) (Trusted content))
         (let
           [size : i64 (string.string-length (& content))]
           [available : i64 (- build.limits.entries build.usage.entries)]
           (unless (reserve-work! build at (* 16 size)) (return false))
           (+= build.usage.tree-bytes size)
           (unless
-            (digest-names? (& at.id) output)
+            (or trusted (digest-names? (& at.id) output))
             (return (fail build at (ObjectIdentity))))
           (match (git.git-object-decode-tree
             (object-format (& at.id))
@@ -651,21 +679,15 @@
             [(Ok tree)
               (for [i (iterator.range 0 (array-length tree.entries))]
                 (unless
-                  (with-arena
-                    child-scope
-                    ;; The entry frame exports no references to its own
-                    ;; path, admitted key, object record, or decoded subtree.
-                    ;; Unchecked only for the row and index stores through
-                    ;; `build`; the callbacks are checked where they run.
-                    (unsafe
-                      (visit-entry
-                        build
-                        current
-                        handle
-                        active
-                        lookup
-                        digest
-                        (& (array-ref tree.entries i)))))
+                  (visit-entry
+                    build
+                    leaf
+                    current
+                    handle
+                    active
+                    lookup
+                    digest
+                    (& (array-ref tree.entries i)))
                   (return false)))
               (when
                 (>= at.index 0)
@@ -683,6 +705,7 @@
 
 (define (visit-entry
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [parent : (& Position)]
   [parent-handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -732,7 +755,7 @@
         (return false))
       (let
         [inserted : collision.GitCollisionInsert
-          (match (component.admit
+          (match (component.admit-key
             (& child.name)
             (component.Limits
               build.limits.component.max-input-bytes
@@ -748,7 +771,7 @@
             [(DirectoryAdded _) 0]
             [(FileAdded)
               (if (preflight-lookup! build (& at))
-                (scoped-blob-length! build (& at) lookup digest)
+                (scoped-blob-length! build leaf (& at) lookup digest)
                 -1)])]
         (when (< length 0) (return false))
         (in-arena
@@ -766,7 +789,7 @@
             (let
               [path : String (path-copy-at build at.index)]
               [next : Position (Position at path)]
-              (visit-tree build (& next) handle active lookup digest))]
+              (visit-tree build leaf (& next) handle active lookup digest))]
           [_ true])))))
 
 (define (copy-kind [row : (& Entry)]) : inventory.GitInventoryKind
@@ -878,6 +901,7 @@
 
 (define (traverse-root!
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [root : (& git.GitObjectId)]
   [lookup : (-> String i64 SourceResult)]
   [digest : (-> String String)]) : bool
@@ -892,7 +916,7 @@
           ""))]
     [active : (Array git.GitObjectId 129) (make-array git.GitObjectId 129)]
     (in-arena build.arena (init-row-chunks! build))
-    (visit-tree build (& top) handle (&mut active) lookup digest)))
+    (visit-tree build leaf (& top) handle (&mut active) lookup digest)))
 
 (define (build-plan
   [verified : (& binding git.GitVerifiedCommit)]
@@ -921,49 +945,48 @@
       (when
         (> size lim.work)
         (return (Err (plan-error (WorkLimit) -1 0 (& root.binary) ""))))
-      (let
-        [scratch : arena.Arena (arena.make)]
-        [result : ResultPlan
-          (match (in-arena scratch (new-index (& lim)))
-            [(Err issue)
-              (Err
-                (plan-error
-                  (Collision (clone.deep issue))
-                  -1
-                  0
-                  (& root.binary)
-                  ""))]
-            [(Ok index)
-              (let
-                [initial : Error (plan-error (InvalidBinding) -1 0 "" "")]
-                [build : Builder
-                  (in-arena
-                    scratch
-                    (Builder
-                      (arena.current)
-                      lim
-                      (Usage 0 0 0 0 0 0 0 frozen size size)
-                      (__tl_make-array (__tl_dyn-array Entry) 0)
-                      index
-                      initial))]
-                (if (traverse-root! (&mut build) root lookup digest)
-                  (let
-                    [used : collision.GitCollisionLimits
-                      (collision.git-collision-usage (& build.index))]
-                    [encoded : String
-                      (in-arena scratch (write-inventory verified (& build)))]
-                    (set! build.usage.collision-key-bytes used.key-bytes)
-                    (set!
-                      build.usage.collision-allocation-bytes
-                      used.allocation-bytes)
-                    (Ok
-                      (Plan
-                        (git.git-object-id-copy (object-format commit) commit)
-                        (git.git-object-id-copy (object-format root) root)
-                        (copy-limits (& build.limits))
-                        (copy-rows (& build))
-                        (copy-usage (& build.usage))
-                        (string.copy (& encoded)))))
-                  (Err (clone.deep build.error))))])]
-        (arena.destroy-safe! scratch)
-        result))))
+      (with
+        ([scratch (arena.make) arena.destroy-safe!]
+          [leaf (arena.make) arena.destroy-safe!])
+        (match (in-arena scratch (new-index (& lim)))
+          [(Err issue)
+            (Err
+              (plan-error
+                (Collision (clone.deep issue))
+                -1
+                0
+                (& root.binary)
+                ""))]
+          [(Ok index)
+            (let
+              [initial : Error (plan-error (InvalidBinding) -1 0 "" "")]
+              [build : Builder
+                (in-arena
+                  scratch
+                  (Builder
+                    (arena.current)
+                    lim
+                    (Usage 0 0 0 0 0 0 0 frozen size size)
+                    (__tl_make-array (__tl_dyn-array Entry) 0)
+                    index
+                    initial))]
+              [leaf-ref (in-arena leaf (arena.current))]
+              (if (traverse-root! (&mut build) leaf-ref root lookup digest)
+                (let
+                  [used : collision.GitCollisionLimits
+                    (collision.git-collision-usage (& build.index))]
+                  [encoded : String
+                    (in-arena scratch (write-inventory verified (& build)))]
+                  (set! build.usage.collision-key-bytes used.key-bytes)
+                  (set!
+                    build.usage.collision-allocation-bytes
+                    used.allocation-bytes)
+                  (Ok
+                    (Plan
+                      (git.git-object-id-copy (object-format commit) commit)
+                      (git.git-object-id-copy (object-format root) root)
+                      (copy-limits (& build.limits))
+                      (copy-rows (& build))
+                      (copy-usage (& build.usage))
+                      (string.copy (& encoded)))))
+                (Err (clone.deep build.error))))])))))

@@ -27,7 +27,6 @@
 (import compiler_abi)
 (import compiler_regalloc)
 (import compiler_liveness)
-(import compiler_parallel_move as pmove)
 (import compiler_profile_state as profile_state)
 (import compiler_backend_runtime_common as runtime_common)
 (import stdlib.text_buf)
@@ -2439,13 +2438,19 @@
               source-instr
               ctx.func-diag)]
           [(or (Alloc _ _) (Phi _ _ _)) (Ok "")]
-          [(AddrOf dst src _storage-words)
+          [(or (AddrOf dst src _) (Lend dst (Var src) _))
             (compiler-backend-with-instr-diagnostic
               (compiler-backend-emit-addr-of assignments dst src backend-state)
               ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
+          ;; The verifier wants a var (`opt-verify-address-taken`).
+          [(Lend _ _ _)
+            (Err
+              (box
+                (compiler_diagnostic.compiler-diagnostic-internal-at-start
+                  "backend: a lent constant has no home in the frame")))]
           [(Gep dst base offset elem-ty)
             (compiler-backend-with-instr-diagnostic
               (let
@@ -2558,8 +2563,6 @@
               (be_scalar.compiler-backend-emit-binop
                 ctx.type-segment-bases
                 types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
                 assignments
                 dst
                 op
@@ -3147,7 +3150,7 @@
                     (be_scalar.compiler-backend-emit-group-copy
                       ctx.type-segment-bases
                       assignments
-                      (& (Global name))
+                      (& (GlobalAddr name))
                       value
                       ctx.vars
                       ty
@@ -3927,7 +3930,7 @@
         [dst : i64 -1]
         [src : i64 -1]
         (match instr
-          [(AddrOf d r _)
+          [(or (AddrOf d r _) (Lend d (Var r) _))
             (set! kind 1)
             (set! dst d)
             (set! src r)]
@@ -4086,7 +4089,6 @@
   [index : i64]
   [load-dst : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]) : bool
   (if (< index instrs.len)
     (let
@@ -4104,7 +4106,6 @@
             (not
               (be_scalar.compiler-backend-binop-f64?
                 types
-                representations
                 lhs
                 rhs
                 (& (be-ir-ty cmp-ty)))))
@@ -4382,7 +4383,6 @@
 
 (define (compiler-backend-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : bool
@@ -4391,7 +4391,6 @@
       (and
         (be_scalar.compiler-backend-rax-forwardable-binop?
           types
-          representations
           assignments
           op
           lhs
@@ -4412,7 +4411,6 @@
 
 (define (compiler-backend-rest-starts-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
@@ -4422,7 +4420,6 @@
       [instr (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
       (compiler-backend-rax-forwardable-consumer?
         types
-        representations
         assignments
         rax-var
         instr))
@@ -4474,8 +4471,6 @@
               (when
                 (compiler-backend-rax-forwardable-consumer?
                   types
-                  (be_state.compiler-backend-program-index-representations-borrow
-                    program-index)
                   assignments
                   rax-var
                   instr)
@@ -4489,8 +4484,6 @@
                       (be_scalar.compiler-backend-emit-binop-with-rax-value
                         ctx.type-segment-bases
                         types
-                        (be_state.compiler-backend-program-index-representations-borrow
-                          program-index)
                         assignments
                         rax-var
                         dst
@@ -4649,14 +4642,7 @@
         backend-state)
       (let
         [operand-ty : compiler_ast_types.AstType
-          (be_scalar.compiler-backend-binop-operand-ty
-            types
-            (be_state.compiler-backend-program-index-representations-borrow
-              program-index)
-            op
-            lhs
-            rhs
-            ty)]
+          (be_scalar.compiler-backend-binop-operand-ty types op lhs rhs ty)]
         ;; Cross-edge flags carry: this comparison, the block's own first
         ;; instruction when `index` is 2, either spends the flags the
         ;; layout-previous block's tail branch left live or records its own for the
@@ -4953,7 +4939,6 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset0 : (& offset0 compiler_ir_types.CompilerIrValue)]
@@ -5044,13 +5029,7 @@
                 8)
               (not (be_operand.compiler-backend-float-type? load-ty0))
               (not (be_operand.compiler-backend-float-type? load-ty1))
-              (not
-                (be_scalar.compiler-backend-binop-f64?
-                  types
-                  representations
-                  lhs
-                  rhs
-                  ty))
+              (not (be_scalar.compiler-backend-binop-f64? types lhs rhs ty))
               (be_simd.compiler-backend-var-single-use? use-counts load-dst0)
               (be_simd.compiler-backend-var-single-use? use-counts load-dst1)
               (or
@@ -5517,8 +5496,6 @@
                                     ctx.type-segment-bases
                                     assignments
                                     types
-                                    (be_state.compiler-backend-program-index-representations-borrow
-                                      program-index)
                                     (compiler-backend-ctx-use-counts ctx)
                                     base
                                     offset
@@ -5616,7 +5593,6 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset : (& offset compiler_ir_types.CompilerIrValue)]
@@ -5692,18 +5668,12 @@
                     assignments
                     offset)]
                 [binop-float? : bool
-                  (be_scalar.compiler-backend-binop-f64?
-                    types
-                    representations
-                    lhs
-                    rhs
-                    ty)]
+                  (be_scalar.compiler-backend-binop-f64? types lhs rhs ty)]
                 [operand-size : i64
                   (let
                     [ty-arg
                       (be_scalar.compiler-backend-binop-operand-ty
                         types
-                        representations
                         op
                         lhs
                         rhs
@@ -6669,9 +6639,9 @@
   [a : (& a compiler_ir_types.CompilerIrValue)]
   [b : (& compiler_ir_types.CompilerIrValue)]) : bool
   (match a
-    [(Global x)
+    [(GlobalAddr x)
       (match b
-        [(Global y) (= x y)]
+        [(GlobalAddr y) (= x y)]
         [_ false])]
     [(Var x)
       (match b
@@ -7292,13 +7262,7 @@
                         cmp-ty)
                       8))
                   (not
-                    (be_scalar.compiler-backend-binop-f64?
-                      types
-                      (be_state.compiler-backend-program-index-representations-borrow
-                        program-index)
-                      lhs
-                      rhs
-                      cmp-ty)))
+                    (be_scalar.compiler-backend-binop-f64? types lhs rhs cmp-ty)))
                   (let
                     [other : compiler_ir_types.CompilerIrValue
                       (if mem-is-lhs?
@@ -7768,7 +7732,7 @@
             gep-fold-disp)]
         [inline-base? : bool
           (match (& base)
-            [(Global _) (not (string.eq direct-addr ""))]
+            [(GlobalAddr _) (not (string.eq direct-addr ""))]
             [_ false])]
         [home-staged-base : String
           (compiler-backend-gep-load-cmp-staged-base ctx load-dst)]
@@ -7842,8 +7806,6 @@
           type-segment-bases
           assignments
           types
-          (be_state.compiler-backend-program-index-representations-borrow
-            program-index)
           use-counts
           (& base)
           (& offset)
@@ -8129,13 +8091,7 @@
                 index)]
             (if (or
               (< after-store 0)
-              (be_scalar.compiler-backend-binop-f64?
-                types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
-                lhs
-                rhs
-                alu-ty)
+              (be_scalar.compiler-backend-binop-f64? types lhs rhs alu-ty)
               ;; g2's displacement decides whether the store really addresses the
               ;; word the load read. Peeked, not consumed: a mismatch must decline
               ;; without touching the cursor.
@@ -8281,13 +8237,7 @@
                   (if (or
                     (< after-store 0)
                     (string.eq stage "")
-                    (be_scalar.compiler-backend-binop-f64?
-                      types
-                      (be_state.compiler-backend-program-index-representations-borrow
-                        program-index)
-                      lhs
-                      rhs
-                      alu-ty)
+                    (be_scalar.compiler-backend-binop-f64? types lhs rhs alu-ty)
                     (compiler-backend-gep-rmw-address-uses-register?
                       backend-state
                       assignments
@@ -8582,8 +8532,6 @@
                                               after-load2
                                               load-dst2
                                               types
-                                              (be_state.compiler-backend-program-index-representations-borrow
-                                                program-index)
                                               use-counts)
                                             ;; M6-A: `.ptr` and `.len` of the same
                                             ;; string/vector are the canonical pair, and
@@ -8614,8 +8562,6 @@
                                         type-segment-bases
                                         assignments
                                         types
-                                        (be_state.compiler-backend-program-index-representations-borrow
-                                          program-index)
                                         use-counts
                                         (& base)
                                         (& offset)
@@ -8953,12 +8899,7 @@
       vars
       program-index.backend-state)
       [(Ok args-asm)
-        (if (and
-          (be_calls.compiler-backend-tls-current-arena-call-id? name)
-          (not
-            (be_operand.compiler-backend-index-function-defines?
-              program-index
-              name)))
+        (if (be_calls.compiler-backend-inline-arena-tls? name program-index)
           (match (be_calls.compiler-backend-tls-current-arena-inline-asm
             target
             convention
@@ -11006,7 +10947,7 @@
             ;; The pointer-chase and compare special cases stage the pointer in a
             ;; register. Let the zero-offset GEP path consume an inline base directly.
             (match (& ptr)
-              [(Global g)
+              [(GlobalAddr g)
                 (not
                   (and
                     (be_state.compiler-backend-inline-aggregate-global?
@@ -11059,8 +11000,6 @@
                       (not
                         (be_scalar.compiler-backend-binop-f64?
                           types
-                          (be_state.compiler-backend-program-index-representations-borrow
-                            program-index)
                           lhs
                           rhs
                           (& (be-ir-ty cmp-ty)))))
@@ -11655,120 +11594,6 @@
           index
           out))]))
 
-;; ============================================================================
-;; M6-I: memory-operand compare for a scalar GLOBAL read.
-;;
-;; A scalar global read lowers to `Mov dst @g` and renders as
-;; `movq g(%rip), %r`. When that register's ONLY reader is the compare right
-;; behind it, x86 reads the cell through the compare itself:
-;;
-;;     movq g(%rip), %r8 ; cmpq %rax, %r8 ; jne L
-;;  -> cmpq g(%rip), %rax ; jne L
-;;
-;; This is the M6-B wide arm with a rip-relative `addr` in place of a SIB
-;; triple, and every rail it runs on is one M6-B already owns:
-;;
-;;   * the moved var must be single-use, so dropping the `Mov` leaves nothing
-;;     observing its home -- the same condition that retires the fused load in
-;;     the Gep+Load arm;
-;;   * `compiler-backend-cmp-fold-walk` admits only size-preserving casts
-;;     between the read and the compare, so no store, call or flag write can
-;;     land inside the window and the cell is read at the same point in the
-;;     program it was read at before. A store to the global (or anywhere) ends
-;;     the walk at itself and the probe then finds no compare, so it declines;
-;;   * the compare's OTHER operand must be an immediate or a register home
-;;     (`compiler-backend-gep-load-cmp-other-operand`), because `cmp mem, mem`
-;;     is illegal -- a spilled operand declines;
-;;   * the compare and its branch are consumed as one contiguous run, so the
-;;     flags the jcc reads are the ones this `cmp` set, and the operand order
-;;     (and the condition-swap an equality compare permits) is decided by
-;;     `compiler-backend-gep-load-wide-cmp-asm`, unchanged.
-;;
-;; A rip-relative operand names no base and no index register, so none of
-;; M6-D's staging and none of M6-H's scavenging applies: the address is always
-;; spellable, and the fold retires one instruction and one register write with
-;; nothing added.
-;;
-;; Only a full-word non-group global takes this path. A narrow global read
-;; carries the load's own extension into the register, which is the M6-C width
-;; table's business and not this arm's; a group-typed move is two words and
-;; never a compare operand.
-;;
-;; Windows spells a global read identically -- the `Global` arm of
-;; `compiler-backend-emit-load-value-into` is target-independent --
-;; so the fold needs no target split.
-(define (compiler-backend-mov-global-cmp-address
-  [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
-  [src : (& compiler_ir_types.CompilerIrValue)]
-  [ty : (& compiler_ast_types.AstType)]) : String
-  (match ctx
-    [(fields backend-state)
-      (be_scalar.compiler-backend-value-global-memory-operand
-        backend-state
-        ctx.type-segment-bases
-        src
-        ty)]))
-
-(define (compiler-backend-emit-mov-global-cmp-step
-  [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
-  [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [dst : i64]
-  [src : (& compiler_ir_types.CompilerIrValue)]
-  [ty : (& compiler_ast_types.AstType)]
-  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
-  [index : i64]
-  [out : (&mut out be_state.CompilerBackendAsmBuf)]) : CompilerBackendMaybeGepLoadCmpEmission
-  (match ctx
-    [(fields backend-state function-state program-index)
-      (let
-        [addr : String (compiler-backend-mov-global-cmp-address ctx src ty)]
-        (if (or
-          (string.eq addr "")
-          (>= index instrs.len)
-          (be_facts.compiler-backend-copy-group?
-            ctx.type-segment-bases
-            program-index
-            ty
-            dst
-            src)
-          (not
-            (be_simd.compiler-backend-var-single-use?
-              (compiler-backend-ctx-use-counts ctx)
-              dst)))
-          (No)
-          (match (compiler-backend-gep-load-cmp-branch-probe
-            ctx
-            addr
-            dst
-            ty
-            instrs
-            index)
-            [(Some
-                cmp-asm
-                true-jcc
-                false-jcc
-                true-label
-                false-label
-                after-branch)
-              (Some
-                (compiler-backend-emit-fused-result-rest
-                  function-state
-                  backend-state
-                  (compiler-backend-gep-load-cmp-branch-emit
-                    ctx
-                    cmp-asm
-                    true-jcc
-                    false-jcc
-                    true-label
-                    false-label
-                    (compiler-backend-fused-compare-fallthrough
-                      instrs
-                      after-branch
-                      fallthrough))
-                  after-branch
-                  out))]
-            [(No) (No)])))]))
-
 ;; The source kinds the dead-Mov skip is allowed to swallow: a var-to-var copy
 ;; and the integer-family immediates. Everything else -- an f64 immediate above
 ;; all -- is a value the emitter DIAGNOSES rather than emits, and a skip must
@@ -11816,27 +11641,16 @@
         (be_state.compiler-backend-emit-instrs-continue-normal!
           function-state
           index)
-        (match (compiler-backend-emit-mov-global-cmp-step
+        (compiler-backend-emit-mov-step-tail
           ctx
           fallthrough
+          instr
           dst
           src
           ty
           instrs
           index
-          out)
-          [(Some result) result]
-          [(No)
-            (compiler-backend-emit-mov-step-tail
-              ctx
-              fallthrough
-              instr
-              dst
-              src
-              ty
-              instrs
-              index
-              out)]))]))
+          out))]))
 
 (define (compiler-backend-emit-mov-step-tail
   [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
@@ -11910,8 +11724,6 @@
                                 (be_scalar.compiler-backend-emit-binop
                                   type-segment-bases
                                   types
-                                  (be_state.compiler-backend-program-index-representations-borrow
-                                    program-index)
                                   assignments
                                   bin-dst
                                   op
@@ -11962,8 +11774,6 @@
                         (be_scalar.compiler-backend-emit-binop
                           type-segment-bases
                           types
-                          (be_state.compiler-backend-program-index-representations-borrow
-                            program-index)
                           assignments
                           bin-dst
                           op
@@ -12287,8 +12097,6 @@
                                     (not
                                       (be_scalar.compiler-backend-binop-f64?
                                         types
-                                        (be_state.compiler-backend-program-index-representations-borrow
-                                          program-index)
                                         lhs
                                         rhs
                                         (& (be-ir-ty cmp-ty)))))
@@ -13928,14 +13736,7 @@
         [eff-op op]
         [op-ty
           (if cmp?
-            (be_scalar.compiler-backend-binop-operand-ty
-              types
-              (be_state.compiler-backend-program-index-representations-borrow
-                program-index)
-              op
-              lhs
-              rhs
-              ty)
+            (be_scalar.compiler-backend-binop-operand-ty types op lhs rhs ty)
             (deref ty))]
         [matched
           (if cmp?
@@ -13989,13 +13790,7 @@
         (match matched
           [(Some _ tl fl after)
             (unless
-              (be_scalar.compiler-backend-binop-f64?
-                types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
-                lhs
-                rhs
-                ty)
+              (be_scalar.compiler-backend-binop-f64? types lhs rhs ty)
               (let
                 [head (try (compiler-backend-emit-instr ctx (No) instr))]
                 [ok?
@@ -14065,8 +13860,6 @@
           (be_simd.compiler-backend-var-single-use? use-counts dst)
           (be_scalar.compiler-backend-rax-forwardable-binop?
             types
-            (be_state.compiler-backend-program-index-representations-borrow
-              program-index)
             assignments
             op
             lhs
@@ -14074,8 +13867,6 @@
             ty)
           (compiler-backend-rest-starts-rax-forwardable-consumer?
             types
-            (be_state.compiler-backend-program-index-representations-borrow
-              program-index)
             assignments
             dst
             instrs
@@ -14086,8 +13877,6 @@
                 (be_scalar.compiler-backend-emit-binop-to-rax
                   type-segment-bases
                   types
-                  (be_state.compiler-backend-program-index-representations-borrow
-                    program-index)
                   assignments
                   dst
                   op
@@ -14114,13 +13903,7 @@
                   (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
                 [after-branch : i64 (+ index 1)]
                 [float? : bool
-                  (be_scalar.compiler-backend-binop-f64?
-                    types
-                    (be_state.compiler-backend-program-index-representations-borrow
-                      program-index)
-                    lhs
-                    rhs
-                    ty)]
+                  (be_scalar.compiler-backend-binop-f64? types lhs rhs ty)]
                 (match next
                   [(Return maybe)
                     (if (or (< after-branch instrs.len) float?)
@@ -14139,8 +13922,6 @@
                                   source-function
                                   blocks
                                   types
-                                  (be_state.compiler-backend-program-index-representations-borrow
-                                    program-index)
                                   assignments
                                   vars
                                   op
@@ -14215,8 +13996,6 @@
                             rhs
                             (be_scalar.compiler-backend-binop-operand-ty
                               types
-                              (be_state.compiler-backend-program-index-representations-borrow
-                                program-index)
                               op
                               lhs
                               rhs
@@ -14988,437 +14767,11 @@
 (define (compiler-backend-spmd-active-mask-param? [name : (& name str)]) : bool
   (be_operand.compiler-backend-string-prefix-at? name "__tl_spmd_active_mask" 0))
 
-;; Private AVX-512 helper masks arrive together in %k1-%k6, but the allocator
-;; chooses their local homes independently of ABI order.  Keep the complete
-;; register permutation as one graph: a sequential prologue can otherwise
-;; overwrite an incoming value before its later parameter reads it.
-(defenum CompilerBackendSpmdMaskEntryMove
-  (SpmdMaskEntryMove i64 i64))
-
-(defstruct CompilerBackendSpmdMaskEntryMoveSeq
-  (slots (__tl_dyn-array CompilerBackendSpmdMaskEntryMove))
-  (len i64))
-
-(defenum CompilerBackendMaybeSpmdMaskEntryMove
-  (NoSpmdMaskEntryMove)
-  (SomeSpmdMaskEntryMove CompilerBackendSpmdMaskEntryMove))
-
-(defstruct CompilerBackendSpmdMaskEntryPlan
-  (moves CompilerBackendSpmdMaskEntryMoveSeq)
-  (destinations (__tl_dyn-array i64))
-  (destination-count i64)
-  (spill-asm String))
-
-(define (compiler-backend-spmd-mask-entry-move-seq-with-capacity
-  [capacity : i64]) : CompilerBackendSpmdMaskEntryMoveSeq
-  (CompilerBackendSpmdMaskEntryMoveSeq
-    (__tl_make-array CompilerBackendSpmdMaskEntryMove capacity)
-    0))
-
-(define (compiler-backend-spmd-mask-entry-move-seq-copy-range!
-  [dst : (&mut dst (__tl_dyn-array CompilerBackendSpmdMaskEntryMove))]
-  [src : (& src (__tl_dyn-array CompilerBackendSpmdMaskEntryMove))]
-  [count : i64]) : unit
-  (for [index (iterator.range 0 count)]
-    (set! (array-ref dst index) (array-ref src index))))
-
-(define (compiler-backend-spmd-mask-entry-move-seq-push!
-  [seq : (&mut seq CompilerBackendSpmdMaskEntryMoveSeq)]
-  [move : CompilerBackendSpmdMaskEntryMove]) : unit
-  (if (< seq.len (array-length seq.slots))
-    unit
-    (let
-      [bigger : (__tl_dyn-array CompilerBackendSpmdMaskEntryMove)
-        (__tl_make-array
-          CompilerBackendSpmdMaskEntryMove
-          (be_state.compiler-backend-seq-capacity (array-length seq.slots)))]
-      (compiler-backend-spmd-mask-entry-move-seq-copy-range!
-        (&mut bigger)
-        (& seq.slots)
-        seq.len)
-      (set! seq.slots bigger)))
-  (let
-    [index : i64 seq.len]
-    (set! (array-ref seq.slots index) move)
-    (set! seq.len (+ index 1))))
-
-(define (compiler-backend-spmd-mask-entry-error [message : String]) : be_state.ResultCompilerBackend
-  (Err
-    (box (compiler_diagnostic.compiler-diagnostic-internal-at-start message))))
-
-(define (compiler-backend-spmd-mask-entry-abi-reg? [reg : i64]) : bool
-  (and
-    (>= reg (compiler_abi.compiler-abi-mask-register-id 1))
-    (<= reg (compiler_abi.compiler-abi-mask-register-id 6))))
-
-(define (compiler-backend-spmd-mask-entry-move-duplicate-destination-before?
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]
-  [index : i64]
-  [destination : i64]) : bool
-  (for [cursor (iterator.range 0 index)]
-    (match (array-ref moves.slots cursor)
-      [(SpmdMaskEntryMove _ earlier)
-        (when (= earlier destination) (return true))]))
-  false)
-
-(define (compiler-backend-spmd-mask-entry-moves-validate-from
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : be_state.ResultCompilerBackend
-  (for [index (iterator.range 0 moves.len)]
-    (match (array-ref moves.slots index)
-      [(SpmdMaskEntryMove source destination)
-        (cond
-          [(not (compiler-backend-spmd-mask-entry-abi-reg? source))
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: private AVX-512 SPMD mask entry source is not %k1-%k6"))]
-          [(= destination (compiler_abi.compiler-abi-mask-register-id 7))
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: private AVX-512 SPMD mask allocator assigned reserved %k7 home"))]
-          [(not (compiler-backend-spmd-mask-entry-abi-reg? destination))
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: private AVX-512 SPMD mask entry destination is not %k1-%k6"))]
-          [(compiler-backend-spmd-mask-entry-move-duplicate-destination-before?
-              moves
-              index
-              destination)
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: duplicate live private AVX-512 SPMD mask entry destination"))]
-          [else unit])]))
-  (Ok ""))
-
-(define (compiler-backend-spmd-mask-entry-move-parallel-edge
-  [move : CompilerBackendSpmdMaskEntryMove]) : pmove.CompilerParallelMoveEdge
-  (match move
-    [(SpmdMaskEntryMove source destination)
-      (let
-        [destination-resource : i64
-          (be_calls.compiler-backend-parallel-reg-id-resource destination)]
-        (ParallelMoveEdge
-          destination-resource
-          destination-resource
-          0
-          (be_calls.compiler-backend-parallel-reg-id-resource source)
-          0))]))
-
-(define (compiler-backend-spmd-mask-entry-move-parallel-edges
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : pmove.CompilerParallelMoveEdgeSeq
-  (let
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (pmove.compiler-parallel-move-edge-seq-with-capacity moves.len)]
-    (for [index (iterator.range 0 moves.len)]
-      (pmove.compiler-parallel-move-edge-push!
-        (&mut edges)
-        (compiler-backend-spmd-mask-entry-move-parallel-edge
-          (array-ref moves.slots index))))
-    edges))
-
-(define (compiler-backend-spmd-mask-entry-move-decision
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : pmove.CompilerParallelMoveDecision
-  (let
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (compiler-backend-spmd-mask-entry-move-parallel-edges moves)]
-    (pmove.compiler-parallel-move-decision edges edges)))
-
-(define (compiler-backend-spmd-mask-entry-move-find
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]
-  [wanted : i64]) : CompilerBackendMaybeSpmdMaskEntryMove
-  (for [index (iterator.range 0 moves.len)]
-    (let
-      [move : CompilerBackendSpmdMaskEntryMove (array-ref moves.slots index)]
-      (match move
-        [(SpmdMaskEntryMove _ destination)
-          (when
-            (=
-              (be_calls.compiler-backend-parallel-reg-id-resource destination)
-              wanted)
-            (return (SomeSpmdMaskEntryMove move)))])))
-  NoSpmdMaskEntryMove)
-
-(define (compiler-backend-spmd-mask-entry-move-remove
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]
-  [destination : i64]) : CompilerBackendSpmdMaskEntryMoveSeq
-  (let
-    [out : CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-spmd-mask-entry-move-seq-with-capacity moves.len)]
-    [removed : bool false]
-    (for [index (iterator.range 0 moves.len)]
-      (let
-        [move : CompilerBackendSpmdMaskEntryMove (array-ref moves.slots index)]
-        (match move
-          [(SpmdMaskEntryMove _ next-destination)
-            (if (and (not removed) (= next-destination destination))
-              (set! removed true)
-              (compiler-backend-spmd-mask-entry-move-seq-push! (&mut out) move))])))
-    out))
-
-(define (compiler-backend-spmd-mask-entry-move-redirect
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]
-  [old-source : i64]
-  [new-source : i64]) : CompilerBackendSpmdMaskEntryMoveSeq
-  (let
-    [out : CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-spmd-mask-entry-move-seq-with-capacity moves.len)]
-    (for [index (iterator.range 0 moves.len)]
-      (match (array-ref moves.slots index)
-        [(SpmdMaskEntryMove source destination)
-          (compiler-backend-spmd-mask-entry-move-seq-push!
-            (&mut out)
-            (SpmdMaskEntryMove
-              (if (= source old-source)
-                new-source
-                source)
-              destination))]))
-    out))
-
-(define (compiler-backend-emit-spmd-mask-entry-move
-  [move : CompilerBackendSpmdMaskEntryMove]) : String
-  (match move
-    [(SpmdMaskEntryMove source destination)
-      (if (= source destination)
-        ""
-        (str_cat.str-cat
-          "    kmovq "
-          (compiler_abi.compiler-abi-register-spelling source)
-          ", "
-          (compiler_abi.compiler-abi-register-spelling destination)
-          "\n"))]))
-
-(define (compiler-backend-emit-spmd-mask-entry-moves-unchecked
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-spmd-mask-entry-move-decision moves)
-    [(CompilerParallelMoveDone) (Ok "")]
-    [(CompilerParallelMoveUnblocked move-id)
-      (match (compiler-backend-spmd-mask-entry-move-find moves move-id)
-        [(SomeSpmdMaskEntryMove move)
-          (match move
-            [(SpmdMaskEntryMove _ destination)
-              (let
-                [tail
-                  (try
-                    (compiler-backend-emit-spmd-mask-entry-moves-unchecked
-                      (compiler-backend-spmd-mask-entry-move-remove
-                        moves
-                        destination)))]
-                (Ok
-                  (str_cat.str-cat
-                    (compiler-backend-emit-spmd-mask-entry-move move)
-                    tail)))])]
-        [(NoSpmdMaskEntryMove)
-          (be_calls.compiler-backend-parallel-move-missing
-            "SPMD mask entry"
-            move-id)])]
-    [(CompilerParallelMoveCycle move-id)
-      (match (compiler-backend-spmd-mask-entry-move-find moves move-id)
-        [(SomeSpmdMaskEntryMove move)
-          (match move
-            [(SpmdMaskEntryMove source _)
-              (let
-                [tail
-                  (try
-                    (compiler-backend-emit-spmd-mask-entry-moves-unchecked
-                      (compiler-backend-spmd-mask-entry-move-redirect
-                        moves
-                        source
-                        (compiler_abi.compiler-abi-mask-register-id 7))))]
-                (Ok
-                  (str_cat.str-cat
-                    "    kmovq "
-                    (compiler_abi.compiler-abi-register-spelling source)
-                    ", %k7\n"
-                    tail)))])]
-        [(NoSpmdMaskEntryMove)
-          (be_calls.compiler-backend-parallel-move-missing
-            "SPMD mask entry"
-            move-id)])]))
-
-(define (compiler-backend-emit-spmd-mask-entry-moves
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]) : be_state.ResultCompilerBackend
-  (let
-    [_ (try (compiler-backend-spmd-mask-entry-moves-validate-from moves))]
-    (compiler-backend-emit-spmd-mask-entry-moves-unchecked moves)))
-
-(define (compiler-backend-spmd-mask-entry-plan-empty) : CompilerBackendSpmdMaskEntryPlan
-  (CompilerBackendSpmdMaskEntryPlan
-    (compiler-backend-spmd-mask-entry-move-seq-with-capacity 6)
-    (__tl_make-array i64 6)
-    0
-    ""))
-
-(define (compiler-backend-spmd-mask-entry-plan-has-destination?
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [destination : i64]) : bool
-  (for [index (iterator.range 0 plan.destination-count)]
-    (when (= (array-ref plan.destinations index) destination) (return true)))
-  false)
-
-(define (compiler-backend-spmd-mask-entry-plan-record-destination!
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [destination : i64]) : be_state.ResultCompilerBackend
-  (cond
-    [(compiler-backend-spmd-mask-entry-plan-has-destination? plan destination)
-      (compiler-backend-spmd-mask-entry-error
-        "backend: duplicate live private AVX-512 SPMD mask entry destination")]
-    [(>= plan.destination-count (array-length plan.destinations))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask entry plan exceeds destination capacity")]
-    [else
-      (set! (array-ref plan.destinations plan.destination-count) destination)
-      (+= plan.destination-count 1)
-      (Ok "")]))
-
-(define (compiler-backend-spmd-mask-entry-plan-add-register!
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [source : i64]
-  [destination : i64]) : be_state.ResultCompilerBackend
-  (cond
-    [(not (compiler-backend-spmd-mask-entry-abi-reg? source))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask entry source is not %k1-%k6")]
-    [(= destination (compiler_abi.compiler-abi-mask-register-id 7))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask allocator assigned reserved %k7 home")]
-    [(not (compiler-backend-spmd-mask-entry-abi-reg? destination))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask entry destination is not %k1-%k6")]
-    [else
-      (let
-        [_
-          (try
-            (compiler-backend-spmd-mask-entry-plan-record-destination!
-              plan
-              (be_calls.compiler-backend-parallel-reg-id-resource destination)))]
-        (compiler-backend-spmd-mask-entry-move-seq-push!
-          (&mut plan.moves)
-          (SpmdMaskEntryMove source destination))
-        (Ok ""))]))
-
-(define (compiler-backend-spmd-mask-entry-plan-add-spill!
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [source : i64]
-  [destination-resource : i64]
-  [operand : String]) : be_state.ResultCompilerBackend
-  (if (not (compiler-backend-spmd-mask-entry-abi-reg? source))
-    (compiler-backend-spmd-mask-entry-error
-      "backend: private AVX-512 SPMD mask entry source is not %k1-%k6")
-    (let
-      [_
-        (try
-          (compiler-backend-spmd-mask-entry-plan-record-destination!
-            plan
-            destination-resource))]
-      ;; KMOVQ supports a direct opmask-to-memory store, so spilling does
-      ;; not consume %k7 or mutate any still-live incoming ABI register.
-      (set!
-        plan.spill-asm
-        (str_cat.str-cat
-          (string.copy (& plan.spill-asm))
-          "    kmovq "
-          (compiler_abi.compiler-abi-register-spelling source)
-          ", "
-          operand
-          "\n"))
-      (Ok ""))))
-
-(define (compiler-backend-emit-spmd-mask-entry-plan
-  [plan : CompilerBackendSpmdMaskEntryPlan]) : be_state.ResultCompilerBackend
-  (let
-    [register-asm
-      (try (compiler-backend-emit-spmd-mask-entry-moves plan.moves))]
-    (Ok (str_cat.str-cat plan.spill-asm register-asm))))
-
-(define (compiler-backend-spmd-mask-entry-plan-collect!
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (let
-    [mask-index : i64 0]
-    (for [param-index (iterator.range 0 params.len)]
-      (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
-        [(Param name _ var-id)
-          (let
-            [active? : bool (compiler-backend-spmd-active-mask-param? name)]
-            [mask? : bool (compiler-backend-spmd-mask-param? name)]
-            (when
-              (and
-                (or active? mask?)
-                (not
-                  (be_calls.compiler-backend-var-never-used?
-                    backend-state
-                    var-id)))
-              (let
-                [source : i64
-                  (if active?
-                    (compiler_abi.compiler-abi-mask-register-id 1)
-                    (if (< mask-index 5)
-                      (compiler_abi.compiler-abi-mask-register-id
-                        (+ mask-index 2))
-                      compiler_abi.compiler-reg-id-invalid))]
-                (when
-                  (= source compiler_abi.compiler-reg-id-invalid)
-                  (return
-                    (be_state.compiler-backend-private-argument-error
-                      (&
-                        (compiler_diagnostic.compiler-diagnostic-at-start "" ""))
-                      "backend: private AVX-512 SPMD call supports at most 5 varying bool arguments")))
-                (match (be_operand.compiler-backend-emit-assignment-lookup
-                  backend-state
-                  assignments
-                  var-id)
-                  [(Some location)
-                    (match location
-                      [(Register home)
-                        (let
-                          [_
-                            (try
-                              (compiler-backend-spmd-mask-entry-plan-add-register!
-                                plan
-                                source
-                                home))]
-                          unit)]
-                      [(Spill offset)
-                        (let
-                          [_
-                            (try
-                              (compiler-backend-spmd-mask-entry-plan-add-spill!
-                                plan
-                                source
-                                (be_calls.compiler-backend-parallel-spill-resource
-                                  offset)
-                                (be_operand.compiler-backend-frame-offset-with-backend-state
-                                  backend-state
-                                  offset)))]
-                          unit)]
-                      [_
-                        (return
-                          (compiler-backend-spmd-mask-entry-error
-                            (be_operand.compiler-backend-mask-home-unavailable
-                              "private SPMD helper mask parameter")))])]
-                  [(No)
-                    (let
-                      [_
-                        (try
-                          (compiler-backend-spmd-mask-entry-plan-add-spill!
-                            plan
-                            source
-                            (be_calls.compiler-backend-parallel-spill-resource
-                              (- 0 (* 8 (+ var-id 1))))
-                            (be_operand.compiler-backend-slot-with-backend-state
-                              backend-state
-                              var-id)))]
-                      unit)])))
-            (when mask? (+= mask-index 1)))]))
-    (Ok "")))
-
 (define (compiler-backend-emit-spmd-private-special-param
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [name : (& str)]
   [ty : (& compiler_ast_types.AstType)]
   [var-id : i64]
-  [vector-index : i64]
   [special-index : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_calls.compiler-backend-var-never-used? backend-state var-id)
@@ -15497,55 +14850,57 @@
               (box
                 (compiler_diagnostic.compiler-diagnostic-at-start "" message)))])]
       [(compiler-backend-spmd-varying-param? name)
-        (let
-          [incoming : String
-            (be_calls.compiler-backend-spmd-private-vector-arg-reg vector-index)]
-          (if (= (string.string-length incoming) 0)
+        (match (be_simd.compiler-backend-vector-dst-reg
+          assignments
+          var-id
+          "private SPMD helper parameter"
+          "zmm"
+          "%zmm14"
+          backend-state)
+          [(Ok home)
+            (Ok
+              (str_cat.str-cat
+                "    vmovdqu64 "
+                (string.int->string (* 64 special-index))
+                "(%r10), "
+                home
+                "\n"
+                (be_simd.compiler-backend-vector-store-dst
+                  assignments
+                  var-id
+                  "zmm"
+                  ty
+                  home
+                  backend-state)))]
+          [(Err message)
             (Err
               (box
-                (compiler_diagnostic.compiler-diagnostic-emission
-                  (PrivateArguments)
-                  (compiler_diagnostic.compiler-diagnostic-at-start
-                    ""
-                    "backend: private AVX-512 SPMD call supports at most 8 varying value arguments"))))
-            (match (be_simd.compiler-backend-vector-dst-reg
-              assignments
-              var-id
-              "private SPMD helper parameter"
-              "zmm"
-              (string.copy (& incoming))
-              backend-state)
-              [(Ok home)
-                (Ok
-                  (str_cat.str-cat
-                    (if (string.eq incoming home)
-                      ""
-                      (str_cat.str-cat
-                        "    "
-                        (be_operand.compiler-backend-avx512-vector-move ty)
-                        " "
-                        incoming
-                        ", "
-                        (string.copy (& home))
-                        "\n"))
-                    (be_simd.compiler-backend-vector-store-dst
-                      assignments
-                      var-id
-                      "zmm"
-                      ty
-                      home
-                      backend-state)))]
-              [(Err message)
-                (Err
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-at-start
-                      ""
-                      message)))])))]
+                (compiler_diagnostic.compiler-diagnostic-at-start "" message)))])]
       [else
-        ;; The opmask prepass owns all active/varying-bool entry moves as one
-        ;; parallel graph. Emitting one here would reintroduce source-order
-        ;; clobbers.
-        (Ok "")])))
+        (match (be_simd.compiler-backend-avx512-mask-dst-reg
+          assignments
+          var-id
+          "private SPMD helper mask parameter"
+          "%k7"
+          backend-state)
+          [(Ok home)
+            (Ok
+              (str_cat.str-cat
+                "    kmovq "
+                (string.int->string (* 64 special-index))
+                "(%r10), "
+                home
+                "\n"
+                (be_simd.compiler-backend-avx512-mask-store-dst
+                  assignments
+                  var-id
+                  64
+                  home
+                  backend-state)))]
+          [(Err message)
+            (Err
+              (box
+                (compiler_diagnostic.compiler-diagnostic-at-start "" message)))])])))
 
 ;; The active mask and the varying and mask arguments of a private SPMD helper,
 ;; which its caller passes outside the ordinary argument walk.
@@ -15562,7 +14917,6 @@
   (let
     [out : be_state.CompilerBackendAsmBuf
       (be_state.compiler-backend-asm-buf-with-capacity 0)]
-    [vector-index : i64 0]
     [special-index : i64 0]
     (for [param-index (iterator.range 0 params.len)]
       (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
@@ -15577,13 +14931,9 @@
                     name
                     ty
                     var-id
-                    vector-index
                     special-index
                     backend-state))]
               (be_state.compiler-backend-asm-append (&mut out) asm))
-            (when
-              (compiler-backend-spmd-varying-param? name)
-              (+= vector-index 1))
             (+= special-index 1))]))
     (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
 
@@ -15620,41 +14970,16 @@
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [mask-plan : CompilerBackendSpmdMaskEntryPlan
-      (compiler-backend-spmd-mask-entry-plan-empty)]
-    [opmask? : bool
-      (not
-        (or
-          (be_state.compiler-backend-current-mode-avx2?
-            (be_state.compiler-backend-state-function-state backend-state))
-          (be_state.compiler-backend-current-mode-sse2?
-            (be_state.compiler-backend-state-function-state backend-state))))]
-    [_
-      (try
-        (if opmask?
-          (compiler-backend-spmd-mask-entry-plan-collect!
-            assignments
-            params
-            (&mut mask-plan)
-            backend-state)
-          (be_state.ResultCompilerBackend.Ok "")))]
-    [mask-asm
-      (try
-        (if opmask?
-          (compiler-backend-emit-spmd-mask-entry-plan mask-plan)
-          (be_state.ResultCompilerBackend.Ok "")))]
     [special-asm
       (try
         (compiler-backend-emit-spmd-private-special-params
           assignments
           params
           backend-state))]
-    ;; #9302: entry copies run ahead of the opmask plan and every
-    ;; special-parameter load. #9301: float uniforms are homed before a varying
-    ;; destination can overwrite an unread incoming XMM alias; their XMM0-XMM15
-    ;; bank is disjoint from incoming AVX-512 ZMM17-ZMM24. Integer uniforms are
-    ;; homed after the special loads, which read the caller's block through
-    ;; %r10.
+    ;; #9302: entry copies run ahead of every special-parameter load. #9301:
+    ;; float uniforms are homed before a varying destination can overwrite an
+    ;; unread incoming XMM alias. Integer uniforms are homed after the special
+    ;; loads, which read the caller's block through %r10.
     (compiler-backend-emit-param-spills-around
       type-segment-bases
       target
@@ -15666,7 +14991,6 @@
       0
       0
       false
-      (& mask-asm)
       (& special-asm)
       program-index
       vars
@@ -15817,7 +15141,7 @@
       [_ (return remaining)]))
   (match instr
     [(TailCallIndirect _ _ _) (return 0)]
-    [(AddrOf _ src _)
+    [(or (AddrOf _ src _) (Lend _ (Var src) _))
       (when
         (and
           (>= src 0)
@@ -17051,7 +16375,6 @@
   [position : i64]
   [stack-idx : i64]
   [narrow-bool? : bool]
-  [before : (& str)]
   [special : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
@@ -17113,7 +16436,6 @@
     (Ok
       (str_cat.str-cat
         (be_state.compiler-backend-asm-buf-finish (& entry))
-        before
         (be_state.compiler-backend-asm-buf-finish (& phase1))
         xmm-asm
         special
@@ -17144,7 +16466,6 @@
     position
     stack-idx
     narrow-bool?
-    ""
     ""
     program-index
     vars
@@ -26246,9 +25567,6 @@ tl_shared_object_init:
 ;; glibc defines the first and only the startup files the second, so an ELF object
 ;; does not link where the constructor would not run. The loader always runs a
 ;; shared object's, so that model omits the second.
-;; Windows has no runtime member, so no C program links an allocating library
-;; there. `__xc_a` keeps a COFF object from linking without the CRT that walks
-;; the table.
 (define (compiler-backend-library-init
   [target : be_state.CompilerBackendTarget]
   [shared-object? : bool]
@@ -26550,6 +25868,7 @@ tl_shared_object_init:
             strings
             str-descs
             bytes
+            (& collections.bytes-descs)
             floats
             uses-avx2-i64-lane-id
             uses-avx512-i64-lane-id
@@ -26920,7 +26239,7 @@ tl_shared_object_init:
         [(Program globals _ _ _)
           (for [i (iterator.range 0 globals.len)]
             (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
-              [(Global name _ (RuntimeGlobal _) _)
+              [(Global name _ (Runtime _) _)
                 (return
                   (Err
                     (compiler-backend-pic-error
@@ -27019,7 +26338,7 @@ tl_shared_object_init:
                 (be_data.compiler-backend-preemit-plan-and-collections
                   backend-state
                   (& globals)
-                  (& functions)
+                  (&mut functions)
                   (& externs))]
               [plan : be_state.CompilerBackendRuntimePlan preemit.plan]
               [runtime-index : be_state.CompilerBackendRuntimeIndex
@@ -28594,147 +27913,6 @@ tl_shared_object_init:
         "tl_int_to_string"
         (String)))
     (compiler_ir_types.CompilerIrReturnStorageAuthority.None)))
-
-(define (compiler-backend-windows-driver-runtime-source) : String
-  "(extern (arg-count) : i64 (:symbol \"tl_arg_count\"))
-(extern (io.arg [arg0 : i64]) : String (:symbol \"tl_arg\"))
-(extern (raw-read-file [arg0 : String]) : String (:symbol \"tl_read_file\"))
-(extern (raw-write-file [arg0 : String] [arg1 : String]) : unit (:symbol \"tl_write_file\"))
-(extern (io.file-exists? [arg0 : String]) : bool (:symbol \"tl_file_exists\"))
-(extern (io.print-error [arg0 : String]) : unit (:symbol \"tl_print_err\"))
-(extern (string.eq [arg0 : String] [arg1 : String]) : bool (:symbol \"tl_string_eq\"))
-(extern (string.>int [arg0 : String]) : i64 (:symbol \"tl_string_to_int\"))
-(extern (string.int->string [arg0 : i64]) : String (:symbol \"tl_int_to_string\"))
-(define (main) : i64
-  (if (< (arg-count) 3)
-    (begin
-      (io.print-error \"runtime driver: expected input and output paths\")
-      2)
-    (let [input : String (io.arg 1)]
-      [output : String (io.arg 2)]
-      (let [content : String (raw-read-file (io.arg 1))]
-        (if (io.file-exists? input)
-          (let [n : i64 (string.>int content)]
-            (let [rendered : String (string.int->string (+ n 1))]
-              (begin
-                (if (string.eq (raw-read-file (io.arg 1)) \"41\")
-                  (io.print-error \"ok\")
-                  (io.print-error \"mismatch\"))
-                (raw-write-file output rendered)
-                42)))
-          3)))))")
-
-(define (compiler-backend-windows-driver-runtime-ok?) : bool
-  (match (compiler-backend-emit-source-for-target
-    (compiler-backend-windows-driver-runtime-source)
-    (be_state.CompilerBackendTarget.Windows))
-    [(Ok asm)
-      (and
-        (be_state.backend-and8
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".extern tl_arg_count\n")
-          (be_operand.compiler-backend-string-contains? asm ".extern tl_arg\n")
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".extern tl_read_file\n")
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".extern tl_write_file\n")
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".extern tl_file_exists\n")
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".extern tl_print_err\n")
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".extern tl_string_eq\n")
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".extern tl_string_to_int\n"))
-        (be_operand.compiler-backend-string-contains?
-          asm
-          "    call tl_int_to_string\n")
-        (not
-          (be_operand.compiler-backend-string-contains?
-            asm
-            "tl_int_to_string:\n"))
-        (be_operand.compiler-backend-string-contains?
-          asm
-          ".extern tl_int_to_string\n")
-        (be_operand.compiler-backend-string-contains?
-          asm
-          "    movq %rcx, .L_tl_argc(%rip)\n")
-        (be_state.backend-and4
-          (not
-            (be_operand.compiler-backend-string-contains?
-              asm
-              ".L_tl_arg_count:\n"))
-          (not
-            (be_operand.compiler-backend-string-contains? asm ".L_tl_arg:\n"))
-          (not
-            (be_operand.compiler-backend-string-contains? asm "tl_print_err:\n"))
-          (not
-            (be_operand.compiler-backend-string-contains?
-              asm
-              ".L_tl_read_file:\n")))
-        (not
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".L_tl_write_file:\n"))
-        (not
-          (be_operand.compiler-backend-string-contains?
-            asm
-            ".L_tl_file_exists:\n"))
-        (not
-          (be_operand.compiler-backend-string-contains? asm "tl_string_eq:\n"))
-        (not
-          (be_operand.compiler-backend-string-contains?
-            asm
-            "tl_string_to_int:\n"))
-        (not
-          (be_operand.compiler-backend-string-contains? asm "    call _open\n"))
-        (not (be_operand.compiler-backend-string-contains? asm "syscall\n")))]
-    [(Err _) false]))
-
-(define (compiler-backend-extern-metadata-symbol-ok?) : bool
-  (let
-    [target-ok?
-      (lambda ([target : be_state.CompilerBackendTarget]) : bool
-        (match (compiler-backend-emit-source-for-target
-          (str_cat.str-cat
-            "(extern (local-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))\n"
-            "(define (normal) : i64 1)\n"
-            "(define (main) : i64 (+ (local-call 7) (normal)))")
-          target)
-          [(Ok asm)
-            (and
-              (be_operand.compiler-backend-string-contains?
-                asm
-                ".extern foreign_exact\n")
-              (be_operand.compiler-backend-string-contains?
-                asm
-                "    call foreign_exact\n")
-              (or
-                (be_operand.compiler-backend-string-contains?
-                  asm
-                  "    call _tl_normal")
-                (be_operand.compiler-backend-string-contains?
-                  asm
-                  "    call _tl_f"))
-              (not
-                (be_operand.compiler-backend-string-contains?
-                  asm
-                  ".extern local-call\n"))
-              (not
-                (be_operand.compiler-backend-string-contains?
-                  asm
-                  "    call local-call\n")))]
-          [(Err _) false]))]
-    (and
-      (target-ok? (be_state.CompilerBackendTarget.Linux))
-      (target-ok? (be_state.CompilerBackendTarget.Windows)))))
 
 (define (compiler-backend-test-get-compiler-backend-rsp-rebase-no-push) : (__tl_dyn-array
     String)

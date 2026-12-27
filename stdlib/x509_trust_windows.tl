@@ -422,7 +422,7 @@
         (when
           (> (strings.len (& ordered)) limits.max-anchors)
           (return (ListErr (store-error (trust.LimitExceeded) index))))
-        (string-sort.sort! (&mut ordered) sort.string-less?)
+        (string-sort.sort! (&mut ordered))
         (ListOk ordered))]))
 
 ;: True when `value` equals a DER in `disallowed`.

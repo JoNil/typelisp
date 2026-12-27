@@ -1,0 +1,538 @@
+# A helper with a uniform `bool` result as a condition in a `foreach` (#11884). The
+# call left a scalar where masked code takes a lane mask, so a SIMD mode rejected
+# every helper too large to inline: `slow?` has uniform arguments, `first?` also a
+# varying one that it doesn't use. Each form runs as a `foreach` body and as the
+# body of a plain loop; the exit code is the number of the first form that differs.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file uniform_bool_i64.tl
+(define (big? [x : i64] [y : i64]) : bool (> (+ x y) 3))
+;; Too large to inline.
+(define (slow? [x : i64] [y : i64]) (:cold) : bool
+  (> (- (+ (- (+ (- (+ (- (+ x y) y) y) y) y) y) y) y) (- (+ (- (+ 3 y) y) y) (+ y y))))
+(define (keep? [c : bool] [d : bool]) : bool (and c d))
+(define (on? [x : i64]) : bool true)
+(define (first? [x : i64] [y : i64]) (:cold) : bool (if (and (>= x 0) (< x 2)) false (> (- (+ (- (+ (- (+ x 1) 1) 1) 1) 1) 1) 0)))
+(defmacro (form-when [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (big? ,k 1) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-unless [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(unless (big? ,k 1) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-cold [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (slow? ,k 1) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-if [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(if (big? ,k 1) (set! (array-ref ,o ,i) (array-ref ,a ,i)) (set! (array-ref ,o ,i) (+ (array-ref ,a ,i) 1))))
+(defmacro (form-value [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(set! (array-ref ,o ,i) (if (big? ,k 1) (array-ref ,a ,i) (+ (array-ref ,a ,i) 2))))
+(defmacro (form-not [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (not (big? ,k 1)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-and-left [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (big? ,k 1) (> (array-ref ,a ,i) 4)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-and-right [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (> (array-ref ,a ,i) 4) (big? ,k 1)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-or-left [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (or (big? ,k 1) (> (array-ref ,a ,i) 4)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-or-right [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (or (> (array-ref ,a ,i) 4) (big? ,k 1)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-two [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (big? ,k 1) (slow? ,k 2)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (or (not (big? ,k 1)) (and (slow? ,k 2) (> (array-ref ,a ,i) 6))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-nested [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (> (array-ref ,a ,i) 2) (when (big? ,k 1) (set! (array-ref ,o ,i) (array-ref ,a ,i)))))
+(defmacro (form-if-cond [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (if (> (array-ref ,a ,i) 3) (big? ,k 1) (slow? ,k 0)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-local [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(let [c : bool (big? ,k 1)] (when c (set! (array-ref ,o ,i) (array-ref ,a ,i)))))
+(defmacro (form-store [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(set! (array-ref ,b ,i) (big? ,k 1)))
+(defmacro (form-store-masked [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (> (array-ref ,a ,i) 2) (set! (array-ref ,b ,i) (big? ,k 1))))
+(defmacro (form-argument [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (keep? (big? ,k 1) (> (array-ref ,a ,i) 3)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-loop [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(begin (set! (array-ref ,o ,i) (array-ref ,a ,i)) (while (and (big? ,k 1) (< (array-ref ,o ,i) 9)) (set! (array-ref ,o ,i) (+ (array-ref ,o ,i) 1)))))
+(defmacro (form-constant [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (on? (array-ref ,a ,i)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-args [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (first? ,k (array-ref ,a ,i)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-not [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (not (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-and [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (> (array-ref ,a ,i) 4) (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-value [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(set! (array-ref ,o ,i) (if (first? ,k (array-ref ,a ,i)) (array-ref ,a ,i) (+ (array-ref ,a ,i) 2))))
+(define (differs? [o : (& (Slice i64))] [p : (& (Slice i64))] [b : (& (Slice bool))] [c : (& (Slice bool))]) (:cold) : bool
+  (let [i : i64 0] [bad : bool false]
+    (while (< i 40)
+      (begin
+        (when (or (!= (array-ref o i) (array-ref p i)) (!= (array-ref b i) (array-ref c i))) (set! bad true))
+        (set! i (+ i 1))))
+    bad))
+(defmacro (twice [form : Expr] [o : Expr] [p : Expr] [b : Expr] [c : Expr] [a : Expr] [n : Expr] [k : Expr]) : Expr
+  `(begin
+     (foreach ([i : i64 0 ,n]) (,form ,o ,b ,a i ,k))
+     (let [j : i64 0] (while (< j ,n) (begin (,form ,p ,c ,a j ,k) (set! j (+ j 1)))))))
+(define (run-when [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-when o p b c a n k))
+(define (run-unless [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-unless o p b c a n k))
+(define (run-cold [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-cold o p b c a n k))
+(define (run-if [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-if o p b c a n k))
+(define (run-value [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-value o p b c a n k))
+(define (run-not [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-not o p b c a n k))
+(define (run-and-left [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-and-left o p b c a n k))
+(define (run-and-right [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-and-right o p b c a n k))
+(define (run-or-left [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-or-left o p b c a n k))
+(define (run-or-right [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-or-right o p b c a n k))
+(define (run-two [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-two o p b c a n k))
+(define (run-mixed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-mixed o p b c a n k))
+(define (run-nested [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-nested o p b c a n k))
+(define (run-if-cond [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-if-cond o p b c a n k))
+(define (run-local [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-local o p b c a n k))
+(define (run-store [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-store o p b c a n k))
+(define (run-store-masked [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-store-masked o p b c a n k))
+(define (run-argument [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-argument o p b c a n k))
+(define (run-loop [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-loop o p b c a n k))
+(define (run-constant [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-constant o p b c a n k))
+(define (run-mixed-args [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-mixed-args o p b c a n k))
+(define (run-mixed-not [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-mixed-not o p b c a n k))
+(define (run-mixed-and [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-mixed-and o p b c a n k))
+(define (run-mixed-value [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (twice form-mixed-value o p b c a n k))
+(define (main) : i64
+  (let [a (make-array i64 40)] [n : i64 0] [x : i64 0] [bad : i64 0]
+    (while (< n 40) (begin (set! (array-ref a n) x) (set! x (+ x 1)) (set! n (+ n 1))))
+    (while (> n 0)
+      (begin
+        (set! n (- n 7))
+        (let [k : i64 0]
+          (while (< k 6)
+            (begin
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-when (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 1)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-unless (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 2)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-cold (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 3)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-if (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 4)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-value (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 5)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-not (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 6)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-and-left (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 7)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-and-right (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 8)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-or-left (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 9)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-or-right (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 10)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-two (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 11)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 12)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-nested (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 13)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-if-cond (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 14)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-local (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 15)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-store (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 16)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-store-masked (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 17)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-argument (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 18)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-loop (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 19)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-constant (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 20)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-args (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 21)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-not (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 22)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-and (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 23)))
+              (let [o (make-array i64 40)] [p (make-array i64 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-value (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 24)))
+              (set! k (+ k 1)))))))
+    0))
+end-file
+
+file uniform_bool_i32.tl
+(define (big? [x : i32] [y : i32]) : bool (> (+ x y) (cast 3 : i32)))
+;; Too large to inline.
+(define (slow? [x : i32] [y : i32]) (:cold) : bool
+  (> (- (+ (- (+ (- (+ (- (+ x y) y) y) y) y) y) y) y) (- (+ (- (+ (cast 3 : i32) y) y) y) (+ y y))))
+(define (keep? [c : bool] [d : bool]) : bool (and c d))
+(define (first? [x : i32] [y : i32]) (:cold) : bool (if (and (>= x (cast 0 : i32)) (< x (cast 2 : i32))) false (> (- (+ (- (+ (- (+ x (cast 1 : i32)) (cast 1 : i32)) (cast 1 : i32)) (cast 1 : i32)) (cast 1 : i32)) (cast 1 : i32)) (cast 0 : i32))))
+(defmacro (form-cold [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (slow? ,k (cast 1 : i32)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-two [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (big? ,k (cast 1 : i32)) (slow? ,k (cast 2 : i32))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (or (not (big? ,k (cast 1 : i32))) (and (slow? ,k (cast 2 : i32)) (> (array-ref ,a ,i) (cast 6 : i32)))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-if-cond [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (if (> (array-ref ,a ,i) (cast 3 : i32)) (big? ,k (cast 1 : i32)) (slow? ,k (cast 0 : i32))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-loop [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(begin (set! (array-ref ,o ,i) (array-ref ,a ,i)) (while (and (big? ,k (cast 1 : i32)) (< (array-ref ,o ,i) (cast 9 : i32))) (set! (array-ref ,o ,i) (+ (array-ref ,o ,i) (cast 1 : i32))))))
+(defmacro (form-mixed-args [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (first? ,k (array-ref ,a ,i)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-not [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (not (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-and [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (> (array-ref ,a ,i) (cast 4 : i32)) (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-value [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(set! (array-ref ,o ,i) (if (first? ,k (array-ref ,a ,i)) (array-ref ,a ,i) (+ (array-ref ,a ,i) (cast 2 : i32)))))
+(define (differs? [o : (& (Slice i32))] [p : (& (Slice i32))] [b : (& (Slice bool))] [c : (& (Slice bool))]) (:cold) : bool
+  (let [i : i64 0] [bad : bool false]
+    (while (< i 40)
+      (begin
+        (when (or (!= (array-ref o i) (array-ref p i)) (!= (array-ref b i) (array-ref c i))) (set! bad true))
+        (set! i (+ i 1))))
+    bad))
+(defmacro (twice [form : Expr] [o : Expr] [p : Expr] [b : Expr] [c : Expr] [a : Expr] [n : Expr] [k : Expr]) : Expr
+  `(begin
+     (foreach ([i : i64 0 ,n]) (,form ,o ,b ,a i ,k))
+     (let [j : i64 0] (while (< j ,n) (begin (,form ,p ,c ,a j ,k) (set! j (+ j 1)))))))
+(define (run-cold [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-cold o p b c a n k))
+(define (run-two [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-two o p b c a n k))
+(define (run-mixed [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-mixed o p b c a n k))
+(define (run-if-cond [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-if-cond o p b c a n k))
+(define (run-loop [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-loop o p b c a n k))
+(define (run-mixed-args [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-mixed-args o p b c a n k))
+(define (run-mixed-not [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-mixed-not o p b c a n k))
+(define (run-mixed-and [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-mixed-and o p b c a n k))
+(define (run-mixed-value [o : (&mut (Slice i32))] [p : (&mut (Slice i32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice i32))] [n : i64] [k : i32]) (:cold) : unit
+  (twice form-mixed-value o p b c a n k))
+(define (main) : i64
+  (let [a (make-array i32 40)] [n : i64 0] [x : i32 (cast 0 : i32)] [bad : i64 0]
+    (while (< n 40) (begin (set! (array-ref a n) x) (set! x (+ x (cast 1 : i32))) (set! n (+ n 1))))
+    (while (> n 0)
+      (begin
+        (set! n (- n 7))
+        (let [k : i32 (cast 0 : i32)]
+          (while (< k (cast 6 : i32))
+            (begin
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-cold (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 1)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-two (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 2)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 3)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-if-cond (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 4)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-loop (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 5)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-args (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 6)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-not (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 7)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-and (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 8)))
+              (let [o (make-array i32 40)] [p (make-array i32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-value (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 9)))
+              (set! k (+ k (cast 1 : i32))))))))
+    0))
+end-file
+
+file uniform_bool_u8.tl
+(define (big? [x : u8] [y : u8]) : bool (> (+ x y) (cast 3 : u8)))
+;; Too large to inline.
+(define (slow? [x : u8] [y : u8]) (:cold) : bool
+  (> (- (+ (- (+ (- (+ (- (+ x y) y) y) y) y) y) y) y) (- (+ (- (+ (cast 3 : u8) y) y) y) (+ y y))))
+(define (keep? [c : bool] [d : bool]) : bool (and c d))
+(define (first? [x : u8] [y : u8]) (:cold) : bool (if (and (>= x (cast 0 : u8)) (< x (cast 2 : u8))) false (> (- (+ (- (+ (- (+ x (cast 1 : u8)) (cast 1 : u8)) (cast 1 : u8)) (cast 1 : u8)) (cast 1 : u8)) (cast 1 : u8)) (cast 0 : u8))))
+(defmacro (form-cold [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (slow? ,k (cast 1 : u8)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-two [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (big? ,k (cast 1 : u8)) (slow? ,k (cast 2 : u8))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (or (not (big? ,k (cast 1 : u8))) (and (slow? ,k (cast 2 : u8)) (> (array-ref ,a ,i) (cast 6 : u8)))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-if-cond [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (if (> (array-ref ,a ,i) (cast 3 : u8)) (big? ,k (cast 1 : u8)) (slow? ,k (cast 0 : u8))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-loop [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(begin (set! (array-ref ,o ,i) (array-ref ,a ,i)) (while (and (big? ,k (cast 1 : u8)) (< (array-ref ,o ,i) (cast 9 : u8))) (set! (array-ref ,o ,i) (+ (array-ref ,o ,i) (cast 1 : u8))))))
+(defmacro (form-mixed-args [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (first? ,k (array-ref ,a ,i)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-not [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (not (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-and [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (> (array-ref ,a ,i) (cast 4 : u8)) (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-value [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(set! (array-ref ,o ,i) (if (first? ,k (array-ref ,a ,i)) (array-ref ,a ,i) (+ (array-ref ,a ,i) (cast 2 : u8)))))
+(define (differs? [o : (& (Slice u8))] [p : (& (Slice u8))] [b : (& (Slice bool))] [c : (& (Slice bool))]) (:cold) : bool
+  (let [i : i64 0] [bad : bool false]
+    (while (< i 40)
+      (begin
+        (when (or (!= (array-ref o i) (array-ref p i)) (!= (array-ref b i) (array-ref c i))) (set! bad true))
+        (set! i (+ i 1))))
+    bad))
+(defmacro (twice [form : Expr] [o : Expr] [p : Expr] [b : Expr] [c : Expr] [a : Expr] [n : Expr] [k : Expr]) : Expr
+  `(begin
+     (foreach ([i : i64 0 ,n]) (,form ,o ,b ,a i ,k))
+     (let [j : i64 0] (while (< j ,n) (begin (,form ,p ,c ,a j ,k) (set! j (+ j 1)))))))
+(define (run-cold [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-cold o p b c a n k))
+(define (run-two [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-two o p b c a n k))
+(define (run-mixed [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-mixed o p b c a n k))
+(define (run-if-cond [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-if-cond o p b c a n k))
+(define (run-loop [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-loop o p b c a n k))
+(define (run-mixed-args [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-mixed-args o p b c a n k))
+(define (run-mixed-not [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-mixed-not o p b c a n k))
+(define (run-mixed-and [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-mixed-and o p b c a n k))
+(define (run-mixed-value [o : (&mut (Slice u8))] [p : (&mut (Slice u8))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice u8))] [n : i64] [k : u8]) (:cold) : unit
+  (twice form-mixed-value o p b c a n k))
+(define (main) : i64
+  (let [a (make-array u8 40)] [n : i64 0] [x : u8 (cast 0 : u8)] [bad : i64 0]
+    (while (< n 40) (begin (set! (array-ref a n) x) (set! x (+ x (cast 1 : u8))) (set! n (+ n 1))))
+    (while (> n 0)
+      (begin
+        (set! n (- n 7))
+        (let [k : u8 (cast 0 : u8)]
+          (while (< k (cast 6 : u8))
+            (begin
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-cold (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 1)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-two (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 2)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 3)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-if-cond (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 4)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-loop (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 5)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-args (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 6)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-not (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 7)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-and (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 8)))
+              (let [o (make-array u8 40)] [p (make-array u8 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-value (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 9)))
+              (set! k (+ k (cast 1 : u8))))))))
+    0))
+end-file
+
+file uniform_bool_f32.tl
+(define (big? [x : f32] [y : f32]) : bool (> (+ x y) (cast 3.0 : f32)))
+;; Too large to inline.
+(define (slow? [x : f32] [y : f32]) (:cold) : bool
+  (> (- (+ (- (+ (- (+ (- (+ x y) y) y) y) y) y) y) y) (- (+ (- (+ (cast 3.0 : f32) y) y) y) (+ y y))))
+(define (keep? [c : bool] [d : bool]) : bool (and c d))
+(define (first? [x : f32] [y : f32]) (:cold) : bool (if (and (>= x (cast 0.0 : f32)) (< x (cast 2.0 : f32))) false (> (- (+ (- (+ (- (+ x (cast 1.0 : f32)) (cast 1.0 : f32)) (cast 1.0 : f32)) (cast 1.0 : f32)) (cast 1.0 : f32)) (cast 1.0 : f32)) (cast 0.0 : f32))))
+(defmacro (form-cold [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (slow? ,k (cast 1.0 : f32)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-two [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (big? ,k (cast 1.0 : f32)) (slow? ,k (cast 2.0 : f32))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (or (not (big? ,k (cast 1.0 : f32))) (and (slow? ,k (cast 2.0 : f32)) (> (array-ref ,a ,i) (cast 6.0 : f32)))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-if-cond [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (if (> (array-ref ,a ,i) (cast 3.0 : f32)) (big? ,k (cast 1.0 : f32)) (slow? ,k (cast 0.0 : f32))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-loop [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(begin (set! (array-ref ,o ,i) (array-ref ,a ,i)) (while (and (big? ,k (cast 1.0 : f32)) (< (array-ref ,o ,i) (cast 9.0 : f32))) (set! (array-ref ,o ,i) (+ (array-ref ,o ,i) (cast 1.0 : f32))))))
+(defmacro (form-mixed-args [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (first? ,k (array-ref ,a ,i)) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-not [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (not (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-and [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(when (and (> (array-ref ,a ,i) (cast 4.0 : f32)) (first? ,k (array-ref ,a ,i))) (set! (array-ref ,o ,i) (array-ref ,a ,i))))
+(defmacro (form-mixed-value [o : Expr] [b : Expr] [a : Expr] [i : Expr] [k : Expr]) : Expr
+  `(set! (array-ref ,o ,i) (if (first? ,k (array-ref ,a ,i)) (array-ref ,a ,i) (+ (array-ref ,a ,i) (cast 2.0 : f32)))))
+(define (differs? [o : (& (Slice f32))] [p : (& (Slice f32))] [b : (& (Slice bool))] [c : (& (Slice bool))]) (:cold) : bool
+  (let [i : i64 0] [bad : bool false]
+    (while (< i 40)
+      (begin
+        (when (or (!= (array-ref o i) (array-ref p i)) (!= (array-ref b i) (array-ref c i))) (set! bad true))
+        (set! i (+ i 1))))
+    bad))
+(defmacro (twice [form : Expr] [o : Expr] [p : Expr] [b : Expr] [c : Expr] [a : Expr] [n : Expr] [k : Expr]) : Expr
+  `(begin
+     (foreach ([i : i64 0 ,n]) (,form ,o ,b ,a i ,k))
+     (let [j : i64 0] (while (< j ,n) (begin (,form ,p ,c ,a j ,k) (set! j (+ j 1)))))))
+(define (run-cold [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-cold o p b c a n k))
+(define (run-two [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-two o p b c a n k))
+(define (run-mixed [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-mixed o p b c a n k))
+(define (run-if-cond [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-if-cond o p b c a n k))
+(define (run-loop [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-loop o p b c a n k))
+(define (run-mixed-args [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-mixed-args o p b c a n k))
+(define (run-mixed-not [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-mixed-not o p b c a n k))
+(define (run-mixed-and [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-mixed-and o p b c a n k))
+(define (run-mixed-value [o : (&mut (Slice f32))] [p : (&mut (Slice f32))] [b : (&mut (Slice bool))] [c : (&mut (Slice bool))] [a : (& (Slice f32))] [n : i64] [k : f32]) (:cold) : unit
+  (twice form-mixed-value o p b c a n k))
+(define (main) : i64
+  (let [a (make-array f32 40)] [n : i64 0] [x : f32 (cast 0.0 : f32)] [bad : i64 0]
+    (while (< n 40) (begin (set! (array-ref a n) x) (set! x (+ x (cast 1.0 : f32))) (set! n (+ n 1))))
+    (while (> n 0)
+      (begin
+        (set! n (- n 7))
+        (let [k : f32 (cast 0.0 : f32)]
+          (while (< k (cast 6.0 : f32))
+            (begin
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-cold (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 1)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-two (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 2)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 3)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-if-cond (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 4)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-loop (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 5)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-args (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 6)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-not (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 7)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-and (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 8)))
+              (let [o (make-array f32 40)] [p (make-array f32 40)] [b (make-array bool 40)] [c (make-array bool 40)]
+                (run-mixed-value (&mut o) (&mut p) (&mut b) (&mut c) (& a) n k)
+                (when (differs? (& o) (& p) (& b) (& c)) (return 9)))
+              (set! k (+ k (cast 1.0 : f32))))))))
+    0))
+end-file
+
+case c449-uniform-bool-i64
+source {{work}}/uniform_bool_i64.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-uniform-bool-i64-ir
+source {{work}}/uniform_bool_i64.tl
+args --verify-ir
+do compile
+
+case c449-uniform-bool-i32
+source {{work}}/uniform_bool_i32.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-uniform-bool-i32-ir
+source {{work}}/uniform_bool_i32.tl
+args --verify-ir
+do compile
+
+case c449-uniform-bool-u8
+source {{work}}/uniform_bool_u8.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-uniform-bool-u8-ir
+source {{work}}/uniform_bool_u8.tl
+args --verify-ir
+do compile
+
+case c449-uniform-bool-f32
+source {{work}}/uniform_bool_f32.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-uniform-bool-f32-ir
+source {{work}}/uniform_bool_f32.tl
+args --verify-ir
+do compile

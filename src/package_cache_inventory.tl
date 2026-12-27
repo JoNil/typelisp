@@ -4,9 +4,9 @@
 (import git_checkout_inventory_core as inv)
 (import git_checkout_materialize_core as writer)
 (import git_object_core as git)
+(import git_pack_core as pack)
 (import stdlib.byte_buf as bytes)
 (import stdlib.byte_buf_core as buffer)
-(import stdlib.crypto_sha1_git as sha1)
 (import stdlib.crypto_sha256 as sha256)
 (cfg windows (import stdlib.env))
 (import stdlib.fs)
@@ -41,6 +41,7 @@
 (defenum CheckoutPolicy
   (:lifetimes owner)
   (Created (& owner writer.Identities))
+  (Staged)
   (Cached))
 
 ;; Acquisition and close belong to the transaction (or a standalone cache
@@ -87,32 +88,6 @@
     (Sha1)
     (Sha256)))
 
-(define (package-inventory-sha1 [preimage : String])
-  (:cold) : String
-  (match (sha1.git-digest (bytes.str-as-bytes (& preimage)))
-    [(GitSha1FinalizeErr _) ""]
-    [(GitSha1FinalizeOk digest)
-      (let
-        [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-with-capacity 20)]
-        (for [i (iterator.range 0 20)]
-          (buffer.byte-buf-builder-push
-            (&mut out)
-            (sha1.digest-byte (& digest) i)))
-        (buffer.byte-buf-builder-finish-string (& out)))]))
-
-(define (package-inventory-sha256 [preimage : String])
-  (:cold) : String
-  (match (sha256.digest (bytes.str-as-bytes (& preimage)))
-    [(Sha256FinalizeErr _) ""]
-    [(Sha256FinalizeOk digest)
-      (let
-        [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-with-capacity 32)]
-        (for [i (iterator.range 0 32)]
-          (buffer.byte-buf-builder-push
-            (&mut out)
-            (sha256.digest-byte (& digest) i)))
-        (buffer.byte-buf-builder-finish-string (& out)))]))
-
 (define (package-inventory-digest [preimage : (& str)])
   (:cold) : String
   (match (sha256.digest (bytes.str-as-bytes preimage))
@@ -124,11 +99,14 @@
   [kind : git.GitObjectKind]
   [content : (& str)])
   (:cold) : git.ResultGitObjectId
-  (match format
-    [(Sha1)
-      (git.git-object-identity (Sha1) kind content package-inventory-sha1)]
-    [(Sha256)
-      (git.git-object-identity (Sha256) kind content package-inventory-sha256)]))
+  (match (pack.identity
+    (match format
+      [(Sha1) (Sha1)]
+      [(Sha256) (Sha256)])
+    kind
+    content)
+    [(Ok id) (Ok id)]
+    [(Err _) (Err "checkout inventory: object identity failed")]))
 
 (define (package-inventory-verified-commit [commit : (& str)] [raw : (& str)])
   (:cold) : git.ResultGitCommit
@@ -149,49 +127,6 @@
     [(Directory) "40000 "]
     [(Regular) "100644 "]
     [(Executable) "100755 "]))
-
-(defstruct PackageBlobHash
-  (sha1 sha1.GitSha1State)
-  (sha256 sha256.Sha256State)
-  (use-sha1 bool))
-
-(define (package-blob-update!
-  [state : (&mut PackageBlobHash)]
-  [data : (& bytes)])
-  (:cold) : bool
-  (if state.use-sha1
-    (match (sha1.update! (&mut state.sha1) data)
-      [(GitSha1UpdateOk) true]
-      [_ false])
-    (match (sha256.update! (&mut state.sha256) data)
-      [(Sha256UpdateOk) true]
-      [_ false])))
-
-(define (package-blob-finished?
-  [state : (&mut PackageBlobHash)]
-  [expected : (& str)])
-  (:cold) : bool
-  (if state.use-sha1
-    (match (sha1.finalize! (&mut state.sha1))
-      [(GitSha1FinalizeErr _) false]
-      [(GitSha1FinalizeOk digest)
-        (for [i (iterator.range 0 20)]
-          (when
-            (!=
-              (cast (sha1.digest-byte (& digest) i) : i64)
-              (git.git-object-byte expected i))
-            (return false)))
-        true])
-    (match (sha256.finalize! (&mut state.sha256))
-      [(Sha256FinalizeErr _) false]
-      [(Sha256FinalizeOk digest)
-        (for [i (iterator.range 0 32)]
-          (when
-            (!=
-              (cast (sha256.digest-byte (& digest) i) : i64)
-              (git.git-object-byte expected i))
-            (return false)))
-        true])))
 
 (defenum BlobVerification
   (:must-use)
@@ -227,16 +162,15 @@
     [metadata (rooted.check-reader file entry.blob-length executable cancel)]
     (unless (rooted.ok? metadata) (return (blob-failure metadata))))
   (let
-    [state : PackageBlobHash (PackageBlobHash (sha1.new) (sha256.new) use-sha1)]
-    [size : String (string.int->string entry.blob-length)]
-    [prefix : String (str_cat.str-cat-scoped "blob " size)]
-    [end : bytes.ByteBuf (bytes.push (bytes.with-capacity 1) (cast 0 : u8))]
+    [format : git.GitObjectFormat
+      (if use-sha1
+        (Sha1)
+        (Sha256))]
+    [state : pack.PackHash (pack.hash-new format)]
     [remaining : i64 entry.blob-length]
     [capacity : i64 (bytes.len chunk)]
     (unless
-      (and
-        (package-blob-update! (&mut state) (bytes.str-as-bytes (& prefix)))
-        (package-blob-update! (&mut state) (bytes.as-bytes (& end))))
+      (pack.hash-object-header! (&mut state) (git.Blob) entry.blob-length)
       (return BlobUnavailable))
     ;; A short read is progress. Require EOF even after exactly the promised
     ;; length so a growing file cannot be admitted by its matching prefix.
@@ -256,15 +190,22 @@
         [(Ok count)
           (when
             (= count 0)
-            (return
-              (if (and
-                (= remaining 0)
-                (package-blob-finished? (&mut state) (& entry.object-id)))
-                BlobMatches
-                BlobMismatch)))
+            (let
+              [out : bytes.ByteBuf
+                (bytes.from-array
+                  (__tl_make-array u8 (git.git-object-id-bytes format)))]
+              (return
+                (if (and
+                  (= remaining 0)
+                  (pack.hash-finish! (&mut state) (&mut out))
+                  (string.eq
+                    (bytes.bytes-to-string (bytes.as-bytes (& out)))
+                    (& entry.object-id)))
+                  BlobMatches
+                  BlobMismatch))))
           (when (> count remaining) (return BlobMismatch))
           (unless
-            (package-blob-update!
+            (pack.hash-update!
               (&mut state)
               (bytes.bytes-slice-view (bytes.as-bytes chunk) 0 count))
             (return BlobUnavailable))
@@ -278,23 +219,35 @@
   [entry : (& inv.GitInventoryEntry)]
   [chunk : (&mut bytes.ByteBuf)]
   [cancel : (-> fs.RootedReadStep bool)])
-  (:cold) : (Tuple BlobVerification rooted.Outcome)
+  (:cold) : ResultPackageInventoryWalk
   (with
     ([file (rooted.open-reader parent name cancel) rooted.drop-reader])
     (let
       [opened (rooted.reader-status (& file))]
-      (unless
-        (rooted.ok? opened.operation)
-        (return (tuple (blob-failure opened.operation) opened.close)))
-      (let
-        [result
+      [ok (rooted.ok? opened.operation)]
+      [verdict
+        (if ok
           (package-blob-hash-matches?
             (&mut file)
             (= (inv.git-inventory-format-tag format) 1)
             entry
             chunk
-            cancel)]
-        (tuple result (rooted.close-reader! (&mut file)))))))
+            cancel)
+          (blob-failure opened.operation))]
+      [path (& entry.path)]
+      (closed-walk
+        (match verdict
+          [(BlobMatches) (Ok 0)]
+          [(BlobMismatch)
+            (Err (package-inventory-mismatch "changed file" path false))]
+          [(BlobUnavailable)
+            (Err (package-inventory-mismatch "cannot read file" path true))]
+          [(BlobCancelled)
+            (Err (package-inventory-mismatch "cancelled" path true))])
+        (if ok
+          (rooted.close-reader! (&mut file))
+          opened.close)
+        path))))
 
 (defstruct VerificationError
   (reason String)
@@ -496,8 +449,8 @@
     [cancel checkout.cancel]
     [cached
       (match checkout.policy
-        [(Created _) false]
-        [(Cached) true])]
+        [(Cached) true]
+        [_ false])]
     [root : bool (= depth 0)]
     [display : String (package-inventory-directory-kind relative root)]
     [listing
@@ -576,51 +529,28 @@
                 (Err
                   (package-inventory-mismatch "cancelled" (& entry.path) true))))
             (if directory
-              (let
-                [next
-                  (try
-                    (package-inventory-child
-                      inventory
-                      dir
-                      name
-                      entry
-                      cursor
-                      (+ depth 1)
-                      checkout
-                      (or derived target)
-                      walk))]
-                (set! cursor next))
-              (let
-                [checked
+              (set!
+                cursor
+                (try
+                  (package-inventory-child
+                    inventory
+                    dir
+                    name
+                    entry
+                    cursor
+                    (+ depth 1)
+                    checkout
+                    (or derived target)
+                    walk)))
+              (begin
+                (try
                   (package-inventory-check-blob
                     (& inventory.format)
                     dir
                     name
                     entry
                     (&mut walk.chunk)
-                    cancel)]
-                [result : ResultPackageInventoryWalk
-                  (match (tuple-ref checked 0)
-                    [(BlobMatches) (Ok cursor)]
-                    [(BlobMismatch)
-                      (Err
-                        (package-inventory-mismatch
-                          "changed file"
-                          (& entry.path)
-                          false))]
-                    [(BlobUnavailable)
-                      (Err
-                        (package-inventory-mismatch
-                          "cannot read file"
-                          (& entry.path)
-                          true))]
-                    [(BlobCancelled)
-                      (Err
-                        (package-inventory-mismatch
-                          "cancelled"
-                          (& entry.path)
-                          true))])]
-                (try (closed-walk result (tuple-ref checked 1) (& entry.path)))
+                    cancel))
                 unit))
             (buffer.byte-buf-builder-append-string
               (&mut raw)
@@ -671,7 +601,7 @@
   (let
     [count (array-length records.entries)]
     (match checkout.policy
-      [(Cached) (Ok count)]
+      [(or (Cached) (Staged)) (Ok count)]
       [(Created pins)
         (unless
           (= count (writer.identity-count pins))
@@ -705,7 +635,8 @@
   [checkout : (& (Checkout dir))]
   [commit : (& str)]
   [raw : (& str)]
-  [inventory : (& inv.GitCheckoutInventory)])
+  [inventory : (& inv.GitCheckoutInventory)]
+  [full-tree : bool])
   (:cold) : ResultPackageInventoryWalk
   (let
     [decoded
@@ -729,6 +660,27 @@
         (Err
           (invalid
             "checkout inventory does not match the locked commit and tree"))))
+    (unless
+      full-tree
+      (for [i (iterator.range 0 (array-length inventory.entries))]
+        (when
+          (and
+            (string.eq (& (array-ref inventory.entries i).path) "typelisp.pkg")
+            (!=
+              (inv.git-inventory-kind-tag
+                (& (array-ref inventory.entries i).kind))
+              1))
+          (let
+            [chunk (bytes.from-array (__tl_make-array u8 4096))]
+            (return
+              (package-inventory-check-blob
+                (& inventory.format)
+                checkout.directory
+                "typelisp.pkg"
+                (& (array-ref inventory.entries i))
+                (&mut chunk)
+                checkout.cancel)))))
+      (return (Ok 0)))
     (let
       ;; Share the owned-tree cleanup work limit across every directory,
       ;; including excluded names and additional cached output.

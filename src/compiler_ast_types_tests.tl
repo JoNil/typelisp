@@ -378,8 +378,7 @@
           [body : ast.AstExpr (ast.ast-node-get body-id)]
           (and
             (compiler-ast-nested-pattern-box-ok? pattern)
-            (compiler-ast-begin-expr? body)))]
-      [_ false])))
+            (compiler-ast-begin-expr? body)))])))
 
 (define (compiler-ast-nested-expr-box-ok? [expr : ast.AstExpr]) : bool
   (match expr
@@ -399,8 +398,7 @@
                     [init : ast.AstExpr (ast.ast-node-get init-box)]
                     (and
                       (= name cbi.compiler-builtin-id-fix-x)
-                      (compiler-ast-begin-expr? init)))]
-                [_ false])
+                      (compiler-ast-begin-expr? init)))])
               (match body
                 [(If cond-box then-box else-box)
                   (let

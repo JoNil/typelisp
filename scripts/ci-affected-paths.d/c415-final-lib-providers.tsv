@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/cli/c415-final-lib-providers.cases	stage2-c415-final-lib-providers	@corpus	Final library stdlib provider cases.

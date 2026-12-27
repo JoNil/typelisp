@@ -401,6 +401,7 @@
       (ast.AstType.MutRef
         (tli-hydrate-name life)
         (tli-hydrate-type-id (& (deref inner))))]
+    [(ElemPtr size) (ast.AstType.ElemPtr size)]
     [(Invalidate life inner)
       (ast.ast-ty-invalidate-id
         (tli-hydrate-name life)
@@ -519,9 +520,8 @@
 
 ;; Stdlib-affecting cfg atoms. Only these atoms can alter any declaration or
 ;; body in `stdlib/` (excluding `stdlib/tests/`), so unrelated user or tooling
-;; `--cfg` flags (such as `selfhost-compile-manifest` or
-;; `compiler-dependency-audit`) do not cause spurious `CfgFingerprintMismatch`
-;; source-stdlib fallbacks.
+;; `--cfg` flags (such as `selfhost-compile-manifest` or a user-defined flag)
+;; do not cause spurious `CfgFingerprintMismatch` source-stdlib fallbacks.
 (define (tli-hydrate-stdlib-cfg-atom? [name : (& str)]) : bool
   (or
     (string.eq name "linux")

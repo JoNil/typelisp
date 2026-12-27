@@ -328,9 +328,11 @@ check_backend_memory() {
     cat "$memory_dir/backend-tests.memory"
 }
 
-# Each producer's extraction peaks near 2.5 GiB. Both fit beside an 8 GiB
-# ownership check in the four-worker pool (8192 + 2 * 3072 = 14336 MiB).
-SRC_CORE_TLI_CAP_MIB=3072
+# Each producer's extraction peaks near 2466 MB (2351 MiB) after #12992,
+# leaving ~319 MB (305 MiB) of headroom. Raising this cap needs an
+# investigated cause. Both fit beside an 8 GiB ownership check in the
+# four-worker pool (8192 + 2 * 2656 = 13504 <= 14336 MiB).
+SRC_CORE_TLI_CAP_MIB=2656
 
 extract_src_core_tli() {
     tli_producer=$1
@@ -887,7 +889,7 @@ run_batched_comparison() {
     # Rows of `rank|producer|weight|order|job|cap` and
     # `rank|weight|order|left|right|cases`, sorted into the queue and the
     # comparison order below. The opt1-built codegen smoke (8 GiB, rank 0)
-    # starts first alongside both src_core.tli extractions (3 GiB each, rank 2).
+    # starts first alongside both src_core.tli extractions (2656 MiB each, rank 2).
     # Placing backend-tests (8 GiB) at rank 4 (after the 3 GiB selfhost/smoke
     # compiles and before the 2 GiB chunks) lets the fourth worker wake up as
     # soon as opt1-built codegen smoke finishes, and then pairs backend-tests

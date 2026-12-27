@@ -642,9 +642,9 @@
     (compiler-diagnostic-parse-kind-row-is? (MalformedToken) 25)
     (compiler-diagnostic-parse-kind-row-is? (MalformedForm) 26)
     (compiler-diagnostic-parse-kind-row-is? (InvalidPattern) 27)
-    (compiler-diagnostic-parse-kind-row-is? (UnknownKeyword) 81)
-    (compiler-diagnostic-parse-kind-row-is? (DuplicateMetadata) 82)
-    (compiler-diagnostic-parse-kind-row-is? (RemovedSyntax) 83)
+    (compiler-diagnostic-parse-kind-row-is? (UnknownKeyword) 80)
+    (compiler-diagnostic-parse-kind-row-is? (DuplicateMetadata) 81)
+    (compiler-diagnostic-parse-kind-row-is? (RemovedSyntax) 82)
     (not
       (cdiag.compiler-diagnostic-parse-code?
         (& (cdiag.compiler-diagnostic-code-typecheck))))
@@ -804,7 +804,7 @@
   (let
     [count : i64 (cdiag.compiler-diagnostic-code-registry-count)]
     [index : i64 0]
-    [ok : bool (= count 84)]
+    [ok : bool (= count 83)]
     (while (and ok (< index count))
       (let
         [code : String (cdiag.compiler-diagnostic-code-registry-code index)]

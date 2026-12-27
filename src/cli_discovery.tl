@@ -111,7 +111,7 @@
     [(OkIoStringVector entries)
       (let
         [sorted : fs.FsStringVector entries]
-        (name_sort.sort! (&mut sorted.items) sort.string-less?)
+        (name_sort.sort! (&mut sorted.items))
         (for [name (& sorted.items)]
           (when
             (safe-directory-name? name)

@@ -103,14 +103,17 @@ expect_42() {
     [ "$status" -eq 42 ] || fail "expected exit 42, got $status from $1"
 }
 member="000_${name}_src_lib.o"
-[ "$("$AR" t "$linux" | tr -d '\r')" = "$member" ] || fail "archive tool did not list the long GNU name"
+pkg_id="zzz_package_id_owned_5farchive_5fwith_5flong_5fmember_5fname.o"
+expected_members=$(printf '%s\n%s' "$member" "$pkg_id")
+[ "$("$AR" t "$linux" | tr -d '\r')" = "$expected_members" ] || fail "archive tool did not list the long GNU name and package id"
 "$AR" p "$linux" "$member" > "$WORK/linux-member.o"
+"$AR" p "$linux" "$pkg_id" > "$WORK/$pkg_id"
 "$NM" --print-armap "$linux" > "$WORK/gnu-map"
 cp "$WORK/linux-member.o" "$WORK/$member"
 if [ "$NL_HOST_OS" = windows ]; then
-    "$AR" --format=gnu crsD "$WORK/gnu-reference.a" "$WORK/$member"
+    "$AR" --format=gnu crsD "$WORK/gnu-reference.a" "$WORK/$member" "$WORK/$pkg_id"
 else
-    "$AR" crsD "$WORK/gnu-reference.a" "$WORK/$member"
+    "$AR" crsD "$WORK/gnu-reference.a" "$WORK/$member" "$WORK/$pkg_id"
 fi
 "$NM" --print-armap "$WORK/gnu-reference.a" > "$WORK/reference-map"
 awk '$2 == "in"' "$WORK/gnu-map" > "$WORK/index.actual"
@@ -145,11 +148,11 @@ else
     expect_42 "$WORK/app/target/dev/owned_archive_consumer.exe"
 fi
 if [ -n "$LLVM_AR" ] && [ -n "$LLVM_NM" ]; then
-    [ "$("$LLVM_AR" t "$linux" | tr -d '\r')" = "$member" ] || fail "LLVM ar did not list the long name"
+    [ "$("$LLVM_AR" t "$linux" | tr -d '\r')" = "$expected_members" ] || fail "LLVM ar did not list the long name and package id"
     "$LLVM_AR" p "$linux" "$member" > "$WORK/llvm-member.o"
     cmp "$WORK/linux-member.o" "$WORK/llvm-member.o"
     if [ "$NL_HOST_OS" = linux ]; then
-        "$LLVM_AR" --format=gnu rcsD "$WORK/llvm-reference.a" "$WORK/$member"
+        "$LLVM_AR" --format=gnu rcsD "$WORK/llvm-reference.a" "$WORK/$member" "$WORK/$pkg_id"
         "$LLVM_NM" --print-armap "$WORK/llvm-reference.a" > "$WORK/llvm-reference-map"
         awk '$2 == "in"' "$WORK/llvm-reference-map" > "$WORK/index.llvm"
         cmp "$WORK/index.expected" "$WORK/index.llvm"
@@ -159,7 +162,8 @@ if [ -n "$LLVM_AR" ] && [ -n "$LLVM_NM" ]; then
     grep -F "$base in $member" "$WORK/llvm-map"
 
     member="000_${name}_src_lib.obj"
-    [ "$("$LLVM_AR" t "$windows" | tr -d '\r')" = "$member" ] || fail "LLVM ar did not list the long COFF name"
+    expected_win_members=$(printf '%s\n%s' "$member" "zzz_package_id_owned_5farchive_5fwith_5flong_5fmember_5fname.obj")
+    [ "$("$LLVM_AR" t "$windows" | tr -d '\r')" = "$expected_win_members" ] || fail "LLVM ar did not list the long COFF name and package id"
     "$LLVM_NM" --print-armap "$windows" > "$WORK/coff-map"
     grep -F "$answer in $member" "$WORK/coff-map"
     grep -F "$base in $member" "$WORK/coff-map"

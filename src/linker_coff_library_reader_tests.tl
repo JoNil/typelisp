@@ -582,6 +582,10 @@
     "x.lib member 1 index entry 0 at byte 186: archive index offset does not name a member header"
     "second index member offset")
   (rejects
+    (patched (& llvm-lib) 194 4 false 1450)
+    "x.lib member 1 index entry 2 at byte 194: archive index offset does not name a member header"
+    "second index member offset past archive")
+  (rejects
     (patched (& llvm-lib) 202 2 false 3)
     "x.lib member 1 index entry 0 at byte 202: invalid archive index size or mapping"
     "second index member number")
@@ -590,9 +594,73 @@
     "x.lib member 1 index entry 0 at byte 202: invalid archive index size or mapping"
     "second index member number zero")
   (rejects
+    (patched (& llvm-lib) 204 2 false 4)
+    "x.lib member 1 index entry 1 at byte 204: invalid archive index size or mapping"
+    "second index member number past ordinary count")
+  (rejects
     (patched-text (& llvm-lib) 208 "lib_second")
     "x.lib member 1 index entry 0 at byte 212: invalid archive index size or mapping"
     "second index strings out of order")
+  (rejects
+    (patched-text
+      (&
+        (bytes-of
+          (&
+            (patched-text
+              (&
+                (bytes-of
+                  (&
+                    (patched
+                      (& (bytes-of (& (patched (& llvm-lib) 202 2 false 2))))
+                      204
+                      2
+                      false
+                      1))))
+              208
+              "lib_second"))))
+      219
+      "lib_answer")
+    "x.lib member 1 index entry 0 at byte 202: invalid archive index size or mapping"
+    "second index swapped entries unsorted")
+  (rejects
+    (patched-text
+      (& (bytes-of (& (patched (& llvm-lib) 204 2 false 1))))
+      219
+      "lib_answer")
+    "x.lib member 1 index entry 1 at byte 204: invalid archive index size or mapping"
+    "second index duplicated entry")
+  (let
+    [cut-raw
+      (cat.str-cat
+        (string.substring (& (text-of (& llvm-lib))) 0 170)
+        "18"
+        (string.substring (& (text-of (& llvm-lib))) 172 28)
+        (string.substring
+          (& (text-of (& llvm-lib)))
+          246
+          (- (array-length (& llvm-lib)) 246)))]
+    [shifted
+      (patched
+        (&
+          (bytes-of
+            (&
+              (patched
+                (&
+                  (bytes-of
+                    (&
+                      (patched (& (bytes-of (& cut-raw))) 72 4 true (- 334 46)))))
+                76
+                4
+                true
+                (- 720 46)))))
+        80
+        4
+        true
+        (- 1068 46))]
+    (rejects
+      shifted
+      "x.lib member 1 at byte 198: invalid archive index size or mapping"
+      "second index truncated before strings"))
   (rejects
     (patched (& llvm-lib) 198 4 false 4)
     "x.lib member 1 at byte 198: invalid archive index size or mapping"

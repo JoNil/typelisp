@@ -607,8 +607,8 @@ f2:
   (let
     [mir-rows : String ""]
     [legacy-rows : String ""]
-    (name_sort.sort! (&mut mir.rows) sort.string-less?)
-    (name_sort.sort! (&mut legacy.rows) sort.string-less?)
+    (name_sort.sort! (&mut mir.rows))
+    (name_sort.sort! (&mut legacy.rows))
     (for [f (& mir.rows)]
       (set! mir-rows (str_cat.str-cat mir-rows f "\n")))
     (for [f (& legacy.rows)]
@@ -1401,13 +1401,13 @@ f2:
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
       0
-      30
+      31
       "")
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
       0
-      45
+      46
       "")
     (emit-debug-source-parity!
       (& line-src)
@@ -1425,13 +1425,13 @@ f2:
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
       1
-      30
+      31
       "_tl_debug_parity_clamp=0 _tl_debug_parity_die=0 _tl_stdlib_runtime_stdlib_runtime_string_length=0 _tl_stdlib_runtime_stdlib_runtime_ptr_arg=0 _tl_stdlib_runtime_stdlib_runtime_abort_site_word=0")
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
       1
-      46
+      47
       "")
     (emit-debug-source-parity!
       (& stack-src)
@@ -1805,30 +1805,18 @@ f2:
     (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
     (assert-formals! (& mir) (& legacy) "__tl_lambda_main_0" "hv")))
 
-;; A shuffle in a `foreach` still goes through legacy text: one object describes
-;; both.
+;; Typed MIR refuses a plain function with a vector helper's name: one object
+;; describes it, in legacy text, and the others.
 (test
   mir-debug-o0-unit-mixes-mir-and-text
   (let
     [src
-      "(define (scale
-  [xs : (& a (__tl_dyn-array i64))]
-  [out : (&mut out (__tl_dyn-array i64))]
-  [n : i64]
-  [k : i64]) : unit
-  (foreach
-    ([i : i64 0 n])
-    (set!
-      (array-ref out i)
-      (+ (spmd-shuffle (array-ref xs i) (- 3 (program-index))) k))))
+      "(define (__tl_spmd_ret_uniform_scale [n : i64] [k : i64]) : i64
+  (+ (* n k) 1))
 (define (plain [a : i64] [b : i64]) : i64
   (+ (* a 3) b))
 (define (main) : i64
-  (let
-    [xs : (__tl_dyn-array i64) (__tl_make-array i64 9)]
-    [ys : (__tl_dyn-array i64) (__tl_make-array i64 9)]
-    (scale (& xs) (&mut ys) 9 2)
-    (plain (array-ref ys 8) 5)))
+  (plain (__tl_spmd_ret_uniform_scale 9 2) 5))
 "]
     [fallbacks : names.Vec (names.new)]
     [mir
@@ -1850,15 +1838,15 @@ f2:
         (be_state.CompilerBackendMode.Sse2)
         false
         (&mut fallbacks))]
-    (test.assert-i64-eq fallbacks.len 1 "only the kernel falls back")
+    (test.assert-i64-eq fallbacks.len 1 "only the helper name falls back")
     (test.assert-true
-      (string.contains (& (names.get (& fallbacks) 0 "")) "scale")
-      "the kernel falls back")
+      (string.eq (& (names.get (& fallbacks) 0 "")) "_tl_f0")
+      "the helper, the first function, falls back")
     (assert-formals! (& mir) (& legacy-sse2) "plain" "vv")
     (test.assert-true
       (string.eq
-        (& (dwarf-fn-text (& mir) "scale"))
-        (& (dwarf-fn-text (& legacy) "scale")))
+        (& (dwarf-fn-text (& mir) "__tl_spmd_ret_uniform_scale"))
+        (& (dwarf-fn-text (& legacy) "__tl_spmd_ret_uniform_scale")))
       "the fallback keeps its legacy subprogram")
     (test.assert-i64-eq
       (count-text (& mir) ".tl_dwarf_function ")

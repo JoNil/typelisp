@@ -228,6 +228,7 @@
     [(Ptr elem) (tli.TliType.Ptr (box (tli-extract-child-in ctx roots elem)))]
     [(MutPtr elem)
       (tli.TliType.MutPtr (box (tli-extract-child-in ctx roots elem)))]
+    [(ElemPtr size) (tli.TliType.ElemPtr size)]
     [(Slice elem)
       (tli.TliType.Slice (box (tli-extract-child-in ctx roots elem)))]
     [(Region life inner)
@@ -721,7 +722,18 @@
   ;; signature type ids of every call through a function value it reaches; -1
   ;; stands for the whole union or a node no call site typed.
   (plain-types i64_map.Map)
-  (plain-calls (__tl_dyn-array indices.Vec)))
+  (plain-calls (__tl_dyn-array indices.Vec))
+  ;; Per declaration: sync return origin (0 unknown, 1 static, 2 fresh) and
+  ;; whether the declaration may transitively switch the active arena.
+  (sync-return-origin (__tl_dyn-array i64))
+  (sync-switches-arena (__tl_dyn-array bool)))
+
+(define (tli-extract-sync-return-flag [origin : i64])
+  (:cold) : i64
+  (cond
+    [(= origin 1) tli.tli-fn-sync-return-static]
+    [(= origin 2) tli.tli-fn-sync-return-fresh]
+    [else 0]))
 
 ;; A declaration is impure on its own when comptime code may not run it: it is
 ;; unsafe or extern, or its body fails the comptime-purity walk.
@@ -735,7 +747,16 @@
     index)
     [(Ok decl)
       (match decl
-        [(or (Unsafe _) (Extern _ _ _ _ _)) true]
+        [(or (Unsafe _) (DefDispatch _ _ _)) true]
+        [(Extern _ _ _ _ _)
+          (let
+            [canonical-id : i64
+              (tc.tc-tli-hydrated-decl-canonical-id ctx index)]
+            [flags : i64
+              (if (>= canonical-id 0)
+                (tc.tc-tli-hydrated-fn-summary-flags ctx canonical-id)
+                -1)]
+            (not (and (>= flags 0) (!= (bit-and flags 4) 0))))]
         [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _))
           (not
             (tc.tc-comptime-pure-decl?
@@ -835,10 +856,32 @@
       (let
         [indirect : (__tl_dyn-array i64) (effects.summary! (&mut graph) count)]
         ;; Every locally impure declaration writes one synthetic key, so its
-        ;; summary marks each function that can reach impure code. A declaration
-        ;; already marked indirect or writing a global (and every transitive
-        ;; caller via `graph`) is already non-pure, so skip the purity walk for
-        ;; it and run each remaining walk in a scratch arena.
+        ;; summary marks each function that can reach impure code. Readers of
+        ;; any written (mutable) global are marked with the same key so `PURE`
+        ;; (bit 4) stays true only for immutable-global readers (such as
+        ;; `stdlib.math` lookup tables). A declaration already marked indirect
+        ;; or writing a global (and every transitive caller via `graph`) is
+        ;; already non-pure, so skip the purity walk for it and run each
+        ;; remaining walk in a scratch arena.
+        [impure-key : i64 (tc.tc-global-effect-borrow-key count count)]
+        [seen-readers : (__tl_dyn-array i64)
+          (__tl_make-array i64 (array-length indirect))]
+        (for [global (iterator.range 0 count)]
+          (when
+            (effects.written? (& graph) global)
+            (let
+              [readers
+                (effects.reach!
+                  (& graph)
+                  (tc.tc-global-effect-read-key count global)
+                  (&mut seen-readers))]
+              (for [k (iterator.range 0 (effect_words.len (& readers)))]
+                (let
+                  [node (effect_words.get (& readers) k 0)]
+                  (set! (array-ref seen-readers node) 0)
+                  (when
+                    (< node count)
+                    (effects.add-write! (&mut graph) node impure-key)))))))
         (for [index (iterator.range 0 count)]
           (when
             (and
@@ -848,7 +891,7 @@
                 ;; unsafe: interned names live in the persistent intern arena, not this scratch arena.
                 (unsafe
                   (tli-extract-locally-impure? ctx env index))))
-            (effects.add-write! (&mut graph) index (+ count 1))))
+            (effects.add-write! (&mut graph) index impure-key)))
         ;; Name each arena-store union node by a synthetic negative key, so a
         ;; summary marks every declaration that calls into it.
         ;; Declarations, then the union nodes: indirect, wild and buckets.
@@ -918,35 +961,40 @@
                             (i64_map.insert-ref! (&mut children) key next))
                           (set! (array-ref sets index) next))
                         (set! (array-ref any index) 1))))))))
-          (TliExtractEffects
-            global-writes
-            writes-global
-            global-symbols
-            spawn-writes
-            spawn-reads
-            spawn-calls
-            (__tl_make-array spawn)
-            spawn-callbacks
-            routed-indirect
-            indirect
-            (effects.summary!
-              (&mut arena-graph)
-              (tc.tc-arena-store-global-key count))
-            (effects.summary!
-              (&mut arena-graph)
-              (tc.tc-arena-store-argument-key count))
-            (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
-            (effects.summary! (&mut graph) (+ count 1))
-            arena-graph
-            (tc.tc-fnflow-export ctx count)
-            any
-            sets
-            parent
-            bucket-of
-            calls
-            (tc.tc-call-flow-rows ctx count)
-            plain-types
-            plain-calls))))))
+          (let
+            [sync-batch : tc.TcSyncOriginBatch
+              (tc.tc-sync-return-origins ctx count)]
+            (TliExtractEffects
+              global-writes
+              writes-global
+              global-symbols
+              spawn-writes
+              spawn-reads
+              spawn-calls
+              (__tl_make-array spawn)
+              spawn-callbacks
+              routed-indirect
+              indirect
+              (effects.summary!
+                (&mut arena-graph)
+                (tc.tc-arena-store-global-key count))
+              (effects.summary!
+                (&mut arena-graph)
+                (tc.tc-arena-store-argument-key count))
+              (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
+              (effects.summary! (&mut graph) impure-key)
+              arena-graph
+              (tc.tc-fnflow-export ctx count)
+              any
+              sets
+              parent
+              bucket-of
+              calls
+              (tc.tc-call-flow-rows ctx count)
+              plain-types
+              plain-calls
+              sync-batch.origins
+              sync-batch.switches-arena)))))))
 
 ;; Per node of `graph`, the globals it reaches through key `base + global`:
 ;; writes at base 0, reads past `tc-global-effect-read-key`. Each entry packs
@@ -1637,7 +1685,15 @@
           tli.tli-fn-spawn-callback)
         (tli-extract-flag
           (tli-extract-spawn-calls-any? (& (array-ref facts.spawn-calls index)))
-          tli.tli-fn-spawn-calls-any))
+          tli.tli-fn-spawn-calls-any)
+        (if comptime-only
+          0
+          (+
+            (tli-extract-sync-return-flag
+              (array-ref facts.sync-return-origin index))
+            (tli-extract-flag
+              (array-ref facts.sync-switches-arena index)
+              tli.tli-fn-sync-switches-arena))))
       mask
       (tli-extract-finish-vector i64 extra)
       call-set
@@ -1941,10 +1997,11 @@
     found))
 
 ;; A dispatch call runs exactly one of its variants, so its summary is their
-;; join: PURE and NEVER only when every variant has them, every other effect
-;; and arena-argument store when any variant has it. An unresolved variant
-;; keeps only conservative facts. ARENA_CALLBACK is the dispatch's own: its
-;; value escapes when a union node of the arena-store graph calls it.
+;; join: NEVER only when every variant has it (a runtime dispatch is never
+;; comptime PURE), every other effect and arena-argument store when any variant
+;; has it. An unresolved variant keeps only conservative facts. ARENA_CALLBACK
+;; is the dispatch's own: its value escapes when a union node of the arena-store
+;; graph calls it.
 (define (tli-extract-dispatch-summary
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1965,7 +2022,13 @@
       (match sig
         [(Func _ result-id) (ast.ty-node-get result-id)]
         [_ (ast.AstType.Unit)])]
-    [all-flags : i64 12]
+    [all-flags : i64 8]
+    [sync-origin : i64 (array-ref facts.sync-return-origin index)]
+    [sync-switches? : bool (array-ref facts.sync-switches-arena index)]
+    [sync-mask : i64
+      (bit-or
+        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)
+        tli.tli-fn-sync-switches-arena)]
     [any-flags : i64
       (+
         (tli-extract-flag unsafe-decl 1)
@@ -2027,8 +2090,10 @@
                     (bit-or
                       12
                       (bit-or
-                        tli.tli-fn-arena-callback
-                        tli.tli-fn-spawn-callback))))))
+                        sync-mask
+                        (bit-or
+                          tli.tli-fn-arena-callback
+                          tli.tli-fn-spawn-callback)))))))
             (set! mask (bit-or mask row.arena-arg-store-mask))
             (let
               [buckets : indices.Vec (indices.new)]
@@ -2066,7 +2131,11 @@
                   (&mut spawn-calls-out)
                   (indices.get calls k -1))))))))
     (tli.TliFnSummary
-      (bit-or any-flags all-flags)
+      (bit-or
+        (bit-or any-flags all-flags)
+        (+
+          (tli-extract-sync-return-flag sync-origin)
+          (tli-extract-flag sync-switches? tli.tli-fn-sync-switches-arena)))
       mask
       (tli-extract-finish-vector i64 extra)
       (if (or
@@ -2159,7 +2228,19 @@
   (tli.TliConst.Bytes
     (byte_buf.to-array (byte_buf.from-bytes (byte_buf.str-as-bytes text)))))
 
-(define (tli-extract-const [value : (& ir.CompilerIrValue)] [ty : ast.AstType])
+(define (tli-extract-const
+  [init : (& ir.CompilerIrGlobalInit)]
+  [ty : ast.AstType])
+  (:cold) : tli.TliConst
+  (match init
+    [(Const value) (tli-extract-value-const (& value) ty)]
+    [(StaticArray bytes)
+      (tli-extract-bytes (& (ir.compiler-ir-payload-text bytes)))]
+    [(Runtime _) (tli.TliConst.None)]))
+
+(define (tli-extract-value-const
+  [value : (& ir.CompilerIrValue)]
+  [ty : ast.AstType])
   (:cold) : tli.TliConst
   (match value
     [(I64 n)
@@ -2186,8 +2267,7 @@
     [(String value)
       (tli.TliConst.String
         (string.copy (& (ir.compiler-ir-payload-text value))))]
-    [(or (Bytes value) (StaticArray value))
-      (tli-extract-bytes (& (ir.compiler-ir-payload-text value)))]
+    [(Bytes value) (tli-extract-bytes (& (ir.compiler-ir-payload-text value)))]
     [_ (tli.TliConst.None)]))
 
 (define (tli-extract-macro-params
@@ -2396,13 +2476,13 @@
             [(Err message) (io.panic message)])])]
     [const : tli.TliConst (tli.TliConst.None)]
     [runtime-init : bool false]
-    (match (lower.lower-global-value
+    (match (lower.lower-global-init
       ctx
       (tli-extract-mode roots.windows)
-      names
-      (tc.tc-context-expr-get ctx expr)
+      (& names)
+      (& (tc.tc-context-expr-get ctx expr))
       (tc.tc-type-without-regions (deref (& ty))))
-      [(Ok value) (set! const (tli-extract-const (& value) (deref (& ty))))]
+      [(Ok init) (set! const (tli-extract-const (& init) (deref (& ty))))]
       [(Err _) (set! runtime-init (= (bit-and flags 1) 0))])
     (when runtime-init (set! out.flags (bit-or out.flags 1)))
     (values.push-ref!
@@ -4384,7 +4464,6 @@
   (:cold) : unit
   (match value
     [(ir.CompilerIrValue.Function name) (tli-partition-note-ref! refs name)]
-    [(ir.CompilerIrValue.Global name) (tli-partition-note-ref! refs name)]
     [(ir.CompilerIrValue.GlobalAddr name) (tli-partition-note-ref! refs name)]
     [_ unit]))
 
@@ -4475,7 +4554,7 @@
               (set! (array-ref gl-kept i) true)
               (set! changed true)
               (match (& value)
-                [(ir.CompilerIrValue.RuntimeGlobal init)
+                [(ir.CompilerIrGlobalInit.Runtime init)
                   (tli-partition-note-ref! (&mut refs) init)
                   (let
                     [wrapper : i64
@@ -4492,7 +4571,9 @@
                           "tli-partition: no startup init for global "
                           (ir.compiler-ir-symbol-text name))))
                     (tli-partition-note-ref! (&mut refs) wrapper))]
-                [_ (tli-partition-collect-value-refs! (&mut refs) (& value))]))]))
+                [(ir.CompilerIrGlobalInit.Const initial)
+                  (tli-partition-collect-value-refs! (&mut refs) (& initial))]
+                [(ir.CompilerIrGlobalInit.StaticArray _) unit]))]))
       (for [i (iterator.range 0 functions.len)]
         (match (& (array-ref functions.slots i))
           [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
@@ -4565,8 +4646,9 @@
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [gi (iterator.range 0 globals.len)]
       (match (& (array-ref globals.slots gi))
-        [(ir.CompilerIrGlobal.Global _ _ value _)
-          (tli-partition-collect-value-refs! (&mut refs) (& value))]))
+        [(ir.CompilerIrGlobal.Global _ _ (Const value) _)
+          (tli-partition-collect-value-refs! (&mut refs) (& value))]
+        [_ unit]))
     (for [fi (iterator.range 0 functions.len)]
       (match (& (array-ref functions.slots fi))
         [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
@@ -4711,7 +4793,9 @@
             job-state
             (let
               [owner-context : spec.SpecOwnerContext
-                (spec.spec-owner-context-new pools (& intern-state))]
+                (spec.spec-owner-context-with-comptime-fuel
+                  (spec.spec-owner-context-new pools (& intern-state))
+                  (tc.tc-job-state-comptime-fuel job-state))]
               [generated-result : spec.ResultGenProgramWithPaths
                 (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
                   (& program)
@@ -4987,8 +5071,7 @@
                              (ir.CompilerIrInstr.TailCallIndirect _ _ _))
                           (set! ok false)]
                         [_ unit])))])))
-          ok))]
-    [_ false]))
+          ok))]))
 
 (define (tli-partition-strings [items : (& strings.Vec)])
   (:cold) : (__tl_dyn-array String)

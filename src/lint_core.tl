@@ -393,31 +393,31 @@
         (lint-rule-nested-if-ladder-id)
         (lint-rule-nested-if-ladder-message)
         (lint-rule-nested-if-ladder-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-nested-let-id)
         (lint-rule-nested-let-message)
         (lint-rule-nested-let-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-single-begin-id)
         (lint-rule-single-begin-message)
         (lint-rule-single-begin-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-return-path-chain-id)
         (lint-rule-return-path-chain-message)
         (lint-rule-return-path-chain-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-unit-if-guard-id)
         (lint-rule-unit-if-guard-message)
         (lint-rule-unit-if-guard-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-no-effect-id)
@@ -455,13 +455,13 @@
         (lint-rule-nested-str-cat-id)
         (lint-rule-nested-str-cat-message)
         (lint-rule-nested-str-cat-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-performance-mask))
       (LintRule
         (lint-rule-cascading-and-or-id)
         (lint-rule-cascading-and-or-message)
         (lint-rule-cascading-and-or-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-complexity-mask))
       (LintRule
         (lint-rule-unused-import-id)
@@ -473,7 +473,7 @@
         (lint-rule-redundant-import-alias-id)
         (lint-rule-redundant-import-alias-message)
         (lint-rule-redundant-import-alias-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-redundant-function-name-id)
@@ -497,19 +497,19 @@
         (lint-rule-copy-on-update-struct-id)
         (lint-rule-copy-on-update-struct-message)
         (lint-rule-copy-on-update-struct-suggestion)
-        Warn
+        Allow
         lint-group-performance-mask)
       (LintRule
         (lint-rule-prefer-dynamic-array-literal-id)
         (lint-rule-prefer-dynamic-array-literal-message)
         (lint-rule-prefer-dynamic-array-literal-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-performance-mask))
       (LintRule
         (lint-rule-single-element-array-cell-id)
         (lint-rule-single-element-array-cell-message)
         (lint-rule-single-element-array-cell-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-style-mask lint-group-performance-mask))
       (LintRule
         (lint-rule-unused-variable-id)
@@ -527,7 +527,7 @@
         (lint-rule-raw-arena-op-id)
         (lint-rule-raw-arena-op-message)
         (lint-rule-raw-arena-op-suggestion)
-        Warn
+        Allow
         (bit-or lint-group-correctness-mask lint-group-unsafe-mask))
       (LintRule
         (lint-rule-transitional-core-macro-qualifier-id)
@@ -583,7 +583,7 @@
         (lint-rule-noncanonical-boolean-expression-id)
         (lint-rule-noncanonical-boolean-expression-message)
         (lint-rule-noncanonical-boolean-expression-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-identical-if-branches-id)
@@ -601,7 +601,7 @@
         (lint-rule-redundant-reborrow-id)
         (lint-rule-redundant-reborrow-message)
         (lint-rule-redundant-reborrow-suggestion)
-        Warn
+        Allow
         lint-group-style-mask)
       (LintRule
         (lint-rule-unknown-string-escape-id)
@@ -2588,8 +2588,8 @@
 
 (define (lint-type-names [ty : (& ty ast.AstType)] [names : LintNames]) : LintNames
   (match ty
-    [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
+    [(or (ElemPtr _) (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32)
+         (Bool) (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
       names]
     [(Func args ret)
       (lint-type-id-names
@@ -9042,6 +9042,39 @@
           0)]
       [else (lint-walk-expr-list args threshold callee-findings 0)])))
 
+;; A place expression whose borrowed target changes if wrapped in a
+;; single-expression `(begin place)` (which borrows a temporary copy instead
+;; of the place directly, #12629).
+(define (lint-borrow-place-expr? [expr : (& ast.AstExpr)]) : bool
+  (match expr
+    [(Spanned inner-box _)
+      (lint-borrow-place-expr? (& (ast.ast-node-get inner-box)))]
+    [(or (Var _) (StructGet _ _) (ArrayRef _ _) (TupleRef _ _) (BoxGet _)
+         (BoxTake _))
+      true]
+    [_ false]))
+
+(define (lint-walk-borrow-target
+  [expr : (& ast.AstExpr)]
+  [span : ast.AstSourceSpan]
+  [threshold : i64]
+  [acc : LintFindings]) : LintFindings
+  (match expr
+    [(Spanned inner-box inner-span)
+      (lint-walk-borrow-target
+        (& (ast.ast-node-get inner-box))
+        inner-span
+        threshold
+        acc)]
+    [(Begin exprs)
+      (if (and
+        (= exprs.len 1)
+        (lint-borrow-place-expr?
+          (& (ast.ast-node-get (ast.ast-expr-list-get exprs 0 0)))))
+        (lint-walk-sequence exprs false true threshold acc false 0)
+        (lint-walk-spanned-form expr span false threshold acc))]
+    [_ (lint-walk-spanned-form expr span false threshold acc)]))
+
 ;: Walk `expr`, collecting active lint findings while recursing into all
 ;: sub-expressions. Spanned expressions pass their wrapper span to rules that
 ;: need source locations.
@@ -9062,6 +9095,12 @@
         acc)]
     [(or (If _ _ _) (Let _) (Call _ _) (Begin _))
       (lint-walk-spanned-form expr (lint-no-span) false threshold acc)]
+    [(Borrow _ _ target-id)
+      (lint-walk-borrow-target
+        (& (ast.ast-node-get target-id))
+        (lint-no-span)
+        threshold
+        acc)]
     [(ForOwnedState payload)
       (lint-walk-expr
         (& (ast.ast-node-get (ast.ast-for-owned-state-body payload)))

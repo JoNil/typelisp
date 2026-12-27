@@ -3406,7 +3406,7 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (define (ctfe-fuel-limit) : i64
-  100000)
+  cdiag.compiler-comptime-fuel-default)
 
 ;; Build a diagnostic anchored at the (possibly spanned) expression.
 (define (ctfe-diagnostic-at-span
@@ -5856,6 +5856,7 @@
         "region_"
         (ctfe-type-key-name session region)
         (ctfe-type-key-child session pools infos inner))]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
@@ -5917,6 +5918,7 @@
     [(Ref _ _) "ref"]
     [(MutRef _ _) "mut-ref"]
     [(Region _ _) "region"]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate _ _) "invalidate"]
     [(or (Enum _) (EnumArgs _ _)) "enum"]
     [(or (Struct _) (StructArgs _ _)) "struct"]
@@ -6721,7 +6723,8 @@
   [memo : (&mut memo ctfe_key_map.Map)]
   [ty : (& ast.AstType)]) : CtfeTypeLayout
   (match ty
-    [(or (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _) (CFunc _ _))
+    [(or (ElemPtr _) (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _)
+         (CFunc _ _))
       (CtfeTypeLayout 8 8)]
     [(Tuple elems)
       (ctfe-tuple-layout
@@ -12523,29 +12526,38 @@
 ;; CTFE loops evaluate only compiler-owned values, share the normal evaluator
 ;; fuel counter, and return unit. A non-terminating loop therefore reaches the
 ;; existing deterministic fuel diagnostic instead of relying on host state.
+;; Iteration stays flat on the host stack so high `--comptime-fuel` budgets
+;; never overflow the compiler's call stack.
 (define (ctfe-eval-while
   [cond-id : i64]
   [body : (& ast.AstExprList)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval-id cond-id (& env) fuel)
-    [(Ok cond-value cond-fuel)
-      (match cond-value
-        [(Bool keep-going)
-          (if keep-going
-            (match (ctfe-eval-begin-at
-              body
-              0
-              env
-              cond-fuel
-              (& (ast.AstMaybeType.No)))
-              [(Ok _ body-fuel)
-                (ctfe-eval-while cond-id body origin env body-fuel)]
-              [(Err diag) (Err diag)])
-            (Ok (Unit) cond-fuel))]
-        [_ (ctfe-eval-error origin "comptime 'while' condition must be bool")])]
-    [(Err diag) (Err diag)]))
+  (let
+    [current-fuel : i64 fuel]
+    (while true
+      (match (compiler-ctfe-eval-id cond-id (& env) current-fuel)
+        [(Ok cond-value cond-fuel)
+          (match cond-value
+            [(Bool keep-going)
+              (if keep-going
+                (match (ctfe-eval-begin-at
+                  body
+                  0
+                  env
+                  cond-fuel
+                  (& (ast.AstMaybeType.No)))
+                  [(Ok _ body-fuel) (set! current-fuel body-fuel)]
+                  [(Err diag) (return (Err diag))])
+                (return (Ok (Unit) cond-fuel)))]
+            [_
+              (return
+                (ctfe-eval-error
+                  origin
+                  "comptime 'while' condition must be bool"))])]
+        [(Err diag) (return (Err diag))]))
+    (Ok (Unit) current-fuel)))
 
 ;; CTFE assignment is intentionally limited to the mutable cells created for
 ;; lexical `let` bindings above. The right-hand side has already been evaluated
@@ -13509,6 +13521,7 @@
       (ctfe-type-lifetime-syntax (ctfe-builtin "&mut") region elem env)]
     [(Region region elem)
       (ctfe-type-lifetime-syntax (ctfe-builtin "in") region elem env)]
+    [(ElemPtr _) (ctfe-type-syntax-name-id (ctfe-builtin "u64") env)]
     [(Invalidate lifetime elem)
       (ctfe-type-lifetime-syntax
         (cbi.compiler-builtin-ctfe ":invalidate")
@@ -15015,8 +15028,7 @@
     [(Unit)
       (match b
         [(Unit) true]
-        [_ false])]
-    [_ false]))
+        [_ false])]))
 
 (define (ctfe-maybe-type-eq-in-env
   [env : (& env CtfeEnv)]

@@ -1,1 +1,0 @@
-benchmark/typelisp/opt_crc32	+125000	the wide literal globals keep their value in other registers around the CRC loop: two more instructions per outer round (60000 rounds), none in the inner loop. Measured +120004, rounded up

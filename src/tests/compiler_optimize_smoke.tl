@@ -1667,7 +1667,7 @@
         (Var 0)
         (ir.compiler-ir-label "bounds_ok.1")
         (ir.compiler-ir-instr-seq-empty))
-      (irt.instr "%98 = load %1 : (* i64)")
+      (irt.instr "%98 = load %1 : (ElemPtr 8)")
       (irt.instr "%99 = gep %98, %0 : i64")
       (ir.CompilerIrInstr.StorePtr store-ptr (I64 7) (I64)))))
 
@@ -3329,7 +3329,6 @@
   (let
     [func (irt.func text)]
     (smoke-assert-verified (& func))
-    (opt.opt-function-addr-taken-invalidate!)
     (match (opt.opt-join-select-final-pass
       (ast.ast-node-pool-reader-type-segment-bases)
       (&mut (opt.opt-use-cache-new))
@@ -3431,7 +3430,6 @@
            return %3
        }")]
     (smoke-assert-verified (& func))
-    (opt.opt-function-addr-taken-invalidate!)
     (let
       [out
         (ot.opt-join-select-function
@@ -3739,10 +3737,6 @@
   (smoke-require-42 (ot.compiler-optimize-bounds-dom-slice-word-self-test)))
 
 (test
-  bounds-dom-addr-taken
-  (smoke-require-42 (ot.compiler-optimize-bounds-dom-addr-taken-self-test)))
-
-(test
   range-merge
   (smoke-require-42 (ot.compiler-optimize-range-merge-self-test)))
 
@@ -3769,10 +3763,6 @@
   (smoke-require-42 (smoke-rotated-literal-bce-self-test)))
 
 (test sccp (smoke-require-42 (ot.compiler-optimize-sccp-self-test)))
-
-(test
-  addr-taken-forwarding
-  (smoke-require-42 (ot.compiler-optimize-addr-taken-forwarding-self-test)))
 
 (test
   global-value-number

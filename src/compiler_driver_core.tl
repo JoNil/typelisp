@@ -428,6 +428,10 @@
           (compiler_load.compiler-load-session-state-max-errors
             (& load-session)))
         (compiler-driver-begin-error-budget! typecheck-state)
+        (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+          typecheck-state
+          (compiler_load.compiler-load-session-state-comptime-fuel
+            (& load-session)))
         (let
           [parser-state : compiler_parse_core.CompilerParseState
             (compiler_parse_core.compiler-parse-state-new-with-intern-state
@@ -575,6 +579,14 @@
       (compiler_typecheck_core.tc-job-state-error-budget parent)))
   (compiler-driver-begin-error-budget! job))
 
+;; A nested job evaluates comptime code with its parent's `--comptime-fuel`.
+(define (compiler-driver-inherit-comptime-fuel!
+  [job : compiler_typecheck_core.TcJobState]
+  [parent : compiler_typecheck_core.TcJobState]) : unit
+  (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+    job
+    (compiler_typecheck_core.tc-job-state-comptime-fuel parent)))
+
 ;; A command sets its `--max-errors` once on the serial job it compiles with;
 ;; that also starts the first root's budget.
 (define (compiler-driver-use-error-limit! [limit : i64]) : unit
@@ -584,6 +596,12 @@
     limit)
   (compiler-driver-begin-error-budget!
     (compiler_typecheck_core.tc-serial-job-state)))
+
+;; A command sets its `--comptime-fuel` once on the serial job it compiles with.
+(define (compiler-driver-use-comptime-fuel! [fuel : i64]) : unit
+  (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+    (compiler_typecheck_core.tc-serial-job-state)
+    fuel))
 
 (define (compiler-driver-state-reset-typecheck!
   [state : (& CompilerDriverState)]) : unit
@@ -1782,6 +1800,7 @@
   (compiler_load.compiler-load-tli-release!)
   (compiler-driver-clear-last-hydrated-archive-path!)
   (compiler-driver-clear-pending-external-summaries!)
+  (compiler_ast_types.ast-node-pool-reader-clear!)
   (compiler_load.compiler-load-session-reset-pools!)
   (compiler_load.compiler-load-session-reset-interns!)
   (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)
@@ -3441,6 +3460,57 @@
     (env.var-value "TYPELISP_MIR_ROUTE_REPORT")
     ""))
 
+;; `TYPELISP_IR_REPORT=<path>` writes the verified optimized IR of an ordinary
+;; compile, in the text of `--dump-ir`, so that one run gives the IR, the MIR
+;; route report and the program. "" without the variable.
+(define (compiler-driver-ir-report-path)
+  (:cold) : String
+  (if (env.var-exists? "TYPELISP_IR_REPORT")
+    (env.var-value "TYPELISP_IR_REPORT")
+    ""))
+
+;; Turns the checks of `--verify-ir` on or off for a command without that flag.
+(define (compiler-driver-state-set-verify-ir!
+  [state : (& CompilerDriverState)]
+  [verify : bool])
+  (:cold) : unit
+  (compiler_lower.compiler-lower-state-debug-verify-set!
+    (compiler-driver-state-owned-lower-state state)
+    verify)
+  (compiler_typecheck_core.tc-job-state-set-verify-ir!
+    (compiler-driver-state-typecheck state)
+    verify))
+
+;; The message that stops the compile, or "".
+(define (compiler-driver-write-ir-report
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [optimized : (& compiler_ir_types.CompilerIrProgram)]
+  [typecheck-state : compiler_typecheck_core.TcJobState]
+  [path : (& str)])
+  (:cold) : String
+  (let
+    [verify-error : String
+      (compiler_optimize.compiler-opt-debug-verification-error)]
+    (if (> (string.string-length verify-error) 0)
+      (str_cat.str-cat "IR verification failed: " verify-error)
+      (let
+        [text : String
+          (compiler_ir_types.compiler-ir-program-render
+            (cis.intern-structural-session-handle-from-source-names
+              (compiler_typecheck_core.tc-macro-state-source-names
+                (compiler_typecheck_core.tc-job-state-macro-state
+                  typecheck-state)))
+            (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
+            optimized)]
+        (match (io.try-write-file path (byte_buf.str-as-bytes (& text)))
+          [(OkIoUnit) ""]
+          [(ErrIoUnit error)
+            (str_cat.str-cat
+              "ir-report: cannot write report "
+              (string.copy path)
+              ": "
+              (io.error-message error))])))))
+
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3476,14 +3546,30 @@
         (Err
           (box (compiler-driver-ty-node-pool-exhausted-diagnostic input-path)))]
       [(Program optimized optimized-spans)
+        (when
+          (>= optimize-start -1)
+          (events.compiler-phase-finish! optimize-start "optimize" input-path))
         (let
-          [_finish-optimize : unit
-            (when
-              (>= optimize-start -1)
-              (events.compiler-phase-finish!
-                optimize-start
-                "optimize"
-                input-path))]
+          [ir-report : String (compiler-driver-ir-report-path)]
+          (when
+            (> (string.string-length (& ir-report)) 0)
+            (let
+              [message : String
+                (compiler-driver-write-ir-report
+                  pools
+                  (& optimized)
+                  typecheck-state
+                  (& ir-report))]
+              (when
+                (> (string.string-length (& message)) 0)
+                (compiler-driver-release-optimize-output!)
+                (return
+                  (Err
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-at-start
+                        (string.copy input-path)
+                        message))))))))
+        (let
           [emit-target : be_state.CompilerBackendTarget
             (if has-target
               target

@@ -175,7 +175,8 @@
   (expr-segment-bases i64)
   (intern-state spec_ci.InternCompatState)
   (generated-symbol-records (__tl_dyn-array SpecGeneratedSymbolRecords))
-  (profile-state profile_state.CompilerProfileState))
+  (profile-state profile_state.CompilerProfileState)
+  (comptime-fuel i64))
 
 (define (spec-owner-context-new-with-profile-state
   [pools : ast.AstNodePoolContext]
@@ -198,7 +199,16 @@
       expr-segment-bases
       owned-intern-state
       records
-      _state)))
+      _state
+      (ctfe.ctfe-fuel-limit))))
+
+(define (spec-owner-context-with-comptime-fuel
+  [owner : SpecOwnerContext]
+  [fuel : i64]) : SpecOwnerContext
+  (let
+    [updated : SpecOwnerContext owner]
+    (set! updated.comptime-fuel fuel)
+    updated))
 
 (define (spec-owner-context-new
   [pools : ast.AstNodePoolContext]
@@ -335,7 +345,8 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defstruct SpecComptimeChecker
-  (start (-> (& ast.AstProgram) (& ast.AstDeclPathList) ResultSpecComptimeEval)))
+  (start (-> (& ast.AstProgram) (& ast.AstDeclPathList) ResultSpecComptimeEval))
+  (comptime-fuel i64))
 
 ;; The specialization cache maps a canonical structural-key handle directly to
 ;; its session-owned generated-symbol handle.
@@ -1810,6 +1821,7 @@
         (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) region)
         "_"
         (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
@@ -1973,9 +1985,17 @@
   ;; The enclosing structural tag defines the value domain. Canonicalizing the
   ;; bytes here deliberately ignores parser/generated provenance, matching the
   ;; old rendered-key equivalence without using a mangled String as identity.
-  (let
-    [intern-state (spec-owner-intern-state-mut owner)]
-    (spec_ci.intern-compat-state-intern intern-state text)))
+  ;; Keep unseen generated spellings out of the source-name pool so later
+  ;; source-name sessions (such as test-harness expansion after discovery
+  ;; expansion) never mistake a generated declaration name for parsed source.
+  (match (spec_ci.intern-compat-state-lookup
+    (spec-owner-intern-state owner)
+    text)
+    [(InternLookupFound id) id]
+    [(InternLookupMissing)
+      (spec_ci.intern-compat-state-generated-canonical-name
+        (spec-owner-intern-state-mut owner)
+        (string.copy text))]))
 
 (define (spec-structural-generated-text-atom-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -1983,14 +2003,16 @@
   (match (spec_ci.intern-compat-state-lookup
     (spec-owner-intern-state owner)
     text)
-    [(InternLookupFound _) unit]
+    [(InternLookupFound id) id]
     [(InternLookupMissing)
       (cfg
         (any compile-profile test)
         (spec-profile-note-generated-text-materialized
           (spec-owner-profile-metrics owner))
-        unit)])
-  (spec_ci.intern-compat-state-intern (spec-owner-intern-state-mut owner) text))
+        unit)
+      (spec_ci.intern-compat-state-generated-canonical-name
+        (spec-owner-intern-state-mut owner)
+        (string.copy text))]))
 
 (define (spec-type-list-structural-key-at-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -2224,6 +2246,7 @@
                 (spec-owner-intern-state owner)
                 region)))
           (spec-structural-key-raw inner-key)))]
+    [(ElemPtr size) (spec-structural-node-with-owner owner -140 size 0)]
     [(Invalidate lifetime inner)
       (let
         [inner-key : SpecStructuralKey
@@ -3291,14 +3314,14 @@
   [env : (&mut env GenLazyCtfeEnv)]
   [program : (& program ast.AstProgram)]) : ResultGenKey
   (if (> (string.string-length meta-key) 0)
-    (Ok (string.copy meta-key) (ctfe.ctfe-fuel-limit))
+    (Ok (string.copy meta-key) owner.comptime-fuel)
     (begin
       (gen-lazy-ctfe-env-force! owner env program)
       (gen-key-exprs-with-owner
         owner
         args
         (& (array-ref env.env 0))
-        (ctfe.ctfe-fuel-limit)))))
+        owner.comptime-fuel))))
 
 (define (gen-rewrite-generated-decl-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -5790,10 +5813,12 @@
   [checker : SpecComptimeChecker]) : ResultSpecProgramWithPaths
   (let
     [owner : SpecOwnerContext
-      (spec-owner-context-new-with-profile-state
-        pools
-        intern-state
-        profile-state)]
+      (spec-owner-context-with-comptime-fuel
+        (spec-owner-context-new-with-profile-state
+          pools
+          intern-state
+          profile-state)
+        checker.comptime-fuel)]
     (match (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
       program
       paths

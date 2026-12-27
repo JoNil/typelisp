@@ -176,7 +176,7 @@ target linux-x86_64 windows-x86_64
 opt 2
 mode avx2
 in fn _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_0
-match ^[[:space:]]+vmovdqu %ymm[0-9]+, %ymm0$
+match ^[[:space:]]+vmov(dqu|ups) %ymm[0-9]+, %ymm0$
 count = 1 ^[[:space:]]+ret$
 count = 0 ^[[:space:]]+vzeroupper$
 

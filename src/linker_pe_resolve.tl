@@ -18,10 +18,11 @@
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
-(import (hashmap.hashmap String SymbolHint) as hints)
 (import (vector.vector Member core) as members)
+(import (vector.vector HintEntry core) as entries)
 (import (vector.vector Library core) as files)
 (import (vector.vector Object core) as objects)
+(import (vector.vector i64 core) as ints)
 
 (defstruct Object
   (origin input.ObjectOrigin)
@@ -93,15 +94,107 @@
   (entry u32)
   (offset u32))
 
+(defstruct HintEntry
+  (hint SymbolHint)
+  (hash i64)
+  (name-size u32)
+  (next i32))
+
+;; Zero-copy chained hint table keyed by byte spans in `libs.files` (load <= 0.5).
+(defstruct HintTable
+  (heads (__tl_dyn-array i32))
+  (mask i64)
+  (entries entries.Vec))
+
 (defstruct Libraries
   (files files.Vec)
   (members members.Vec)
-  (index hints.Map)
+  (index HintTable)
   (policy rc.Policy)
   (bytes i64))
 
 (define (new) : Libraries
-  (Libraries (files.new) (members.new) (hints.with-capacity 256) (rc.new) 0))
+  (let
+    [empty (HintTable (__tl_make-array i32 0) -1 (entries.new))]
+    (Libraries (files.new) (members.new) empty (rc.new) 0)))
+
+;; Full-string avalanched hash of `text[start..start+n)` in 8-byte words.
+(define (hint-hash [text : (& str)] [start : i64] [n : i64]) : i64
+  (string.substring-bounds-check text start n)
+  (let
+    [m1 : u64 (cast -4658895280553007687 : u64)]
+    [m2 : u64 (cast -7723592293110705685 : u64)]
+    [h : u64 (bit-xor (cast -3750763034362895579 : u64) (cast n : u64))]
+    [i : i64 0]
+    (unsafe
+      (let
+        [p (ptr-offset (string-data text) start)]
+        (while (<= (+ i 8) n)
+          (let
+            [w (ptr-read (ptr-cast (ptr-offset p i) : (Ptr u64)))]
+            (set! h (* (bit-xor h w) m1)))
+          (+= i 8))
+        (while (< i n)
+          (let
+            [b (cast (ptr-read (ptr-offset p i)) : u64)]
+            (set! h (* (bit-xor h b) m1)))
+          (+= i 1))))
+    (set! h (* (bit-xor h (shr h (cast 30 : u64))) m1))
+    (set! h (* (bit-xor h (shr h (cast 27 : u64))) m2))
+    (cast (bit-xor h (shr h (cast 31 : u64))) : i64)))
+
+(define (reserve-heads! [t : (&mut HintTable)] [extra : i64]) : unit
+  (let
+    [need (* (+ t.entries.len extra) 2)]
+    (when (<= need (array-length t.heads)) (return unit))
+    (let
+      [buckets : i64 16]
+      (while (< buckets need)
+        (set! buckets (* buckets 2)))
+      (set! t.heads (__tl_make-array i32 buckets))
+      (set! t.mask (- buckets 1))
+      (for [i (iterator.range 0 t.entries.len)]
+        (let
+          [e (&mut (array-ref t.entries.slots i))]
+          [b (bit-and e.hash t.mask)]
+          (set! e.next (array-ref t.heads b))
+          (set! (array-ref t.heads b) (cast (+ i 1) : i32)))))))
+
+(define (probe-hint
+  [libs : (& Libraries)]
+  [file : i64]
+  [raw : (& str)]
+  [name : (& str)]
+  [h : i64]) : SymbolHint
+  (when (= libs.index.entries.len 0) (return (SymbolHint -1 0 0)))
+  (let
+    [n (string.string-length name)]
+    [cur (cast (array-ref libs.index.heads (bit-and h libs.index.mask)) : i64)]
+    (while (> cur 0)
+      (let
+        [e (& (array-ref libs.index.entries.slots (- cur 1)))]
+        (when
+          (and (= e.hash h) (= (cast e.name-size : i64) n))
+          (let
+            [f (array-ref libs.members.slots e.hint.member).file]
+            [off (cast e.hint.offset : i64)]
+            (when
+              (if (= f file)
+                (string.eq (string.substring-view raw off n) name)
+                (and
+                  (< f libs.files.len)
+                  (string.eq
+                    (string.substring-view
+                      (& (array-ref libs.files.slots f).bytes)
+                      off
+                      n)
+                    name)))
+              (return (SymbolHint e.hint.member e.hint.entry e.hint.offset)))))
+        (set! cur (cast e.next : i64))))
+    (SymbolHint -1 0 0)))
+
+(define (find-hint [libs : (& Libraries)] [name : (& str)]) : SymbolHint
+  (probe-hint libs -1 "" name (hint-hash name 0 (string.string-length name))))
 
 (define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
   (let
@@ -124,20 +217,38 @@
                   member.payload-offset
                   member.payload-size
                   false))))
+          (reserve-heads! (&mut libs.index) (array-length library.hints))
           (for [i (iterator.range 0 (array-length library.hints))]
             (let
               [hint (& (array-ref library.hints i))]
-              [name : String
-                (string.substring raw hint.name-offset hint.name-size)]
+              [off hint.name-offset]
+              [len hint.name-size]
+              [h (hint-hash raw off len)]
+              [b (bit-and h libs.index.mask)]
+              [head (array-ref libs.index.heads b)]
               (unless
-                (hints.contains-borrowed? (& libs.index) (& name))
-                (hints.insert-ref!
-                  (&mut libs.index)
-                  name
-                  (SymbolHint
-                    (+ base hint.target.ordinal)
-                    (cast i : u32)
-                    (cast hint.name-offset : u32))))))
+                (and
+                  (> (cast head : i64) 0)
+                  (>=
+                    (probe-hint
+                      libs
+                      file
+                      raw
+                      (string.substring-view raw off len)
+                      h).member
+                    0))
+                (let
+                  [sym
+                    (SymbolHint
+                      (+ base hint.target.ordinal)
+                      (cast i : u32)
+                      (cast off : u32))]
+                  (entries.push-ref!
+                    (&mut libs.index.entries)
+                    (HintEntry sym h (cast len : u32) head))
+                  (set!
+                    (array-ref libs.index.heads b)
+                    (cast libs.index.entries.len : i32))))))
           (Ok))])))
 
 ;; Index one archive's bytes under `path`.
@@ -172,10 +283,7 @@
   [file : i64]
   [symbol : (& str)]) : mslib.CoffMember
   (let
-    [hint
-      (hints.lookup-value-or
-        (hints.get-borrowed (& libs.index) symbol)
-        (SymbolHint -1 0 0))]
+    [hint (find-hint libs symbol)]
     (if (or
       (< hint.member 0)
       (!= (array-ref libs.members.slots hint.member).file file))
@@ -332,6 +440,20 @@
     [(Ok) (Ok)]
     [(Err _) (Err "reference to discarded COFF section")]))
 
+;; Archive hint `define!` would extract for `name`, or member -1.
+(define (lookup-hint [libs : (& Libraries)] [name : (& str)] [alias : i64]) : SymbolHint
+  (let
+    [none (SymbolHint -1 0 0)]
+    (unless (rc.searchable? (& libs.policy) name) (return none))
+    (let
+      [h (find-hint libs name)]
+      (if (and
+        (>= h.member 0)
+        (>= alias 0)
+        (array-ref libs.members.slots h.member).loaded)
+        none
+        h))))
+
 ;; Define `name`, which a live reference from GC node `node` (or -1) needs:
 ;; extract the archive member that defines it unless a weak external hid the
 ;; name from archive search first, else bind its weak or /ALTERNATENAME
@@ -355,22 +477,9 @@
           " is cyclic or deeper than "
           (string.int->string rc.max-alias-depth)))))
   (let
-    [hint
-      (if (rc.searchable? (& libs.policy) name)
-        (hints.lookup-value-or
-          (hints.get-borrowed (& libs.index) name)
-          (SymbolHint -1 0 0))
-        (SymbolHint -1 0 0))]
     [alias (rc.alias-of (& libs.policy) name)]
+    [hint (lookup-hint libs name alias)]
     [first g.symbols.len]
-    ;; A loaded member that the index names only for a weak external.
-    [_
-      (when
-        (and
-          (>= hint.member 0)
-          (>= alias 0)
-          (array-ref libs.members.slots hint.member).loaded)
-        (set! hint.member -1))]
     (cond
       [(>= hint.member 0)
         (let
@@ -425,24 +534,15 @@
           (try (select-symbol! g s (&mut libs.policy.replaceable) i node)))))
     (try (rebind! g libs s node))
     (try (graph.flush-roots! g))
-    (try (include! g libs s inspect))
     ;; The archive index lists a weak external as a definition; a member
-    ;; extracted for it may bring only that alias.
+    ;; extracted for it (or for an alias target) may bring only an alias.
+    ;; Return without eagerly binding so `mark!` re-ranks `name` in archive
+    ;; order.
     (when
       (and
-        (>= hint.member 0)
         (< (graph.global g name) 0)
         (>= (rc.alias-of (& libs.policy) name) 0))
-      (try
-        (bind-alias!
-          g
-          libs
-          s
-          inspect
-          node
-          name
-          (rc.alias-of (& libs.policy) name)
-          depth)))
+      (return (Ok)))
     (when
       (< (graph.global g name) 0)
       (when
@@ -485,7 +585,8 @@
     (when
       (< id 0)
       (try (define! g libs s inspect node (& target) (+ depth 1)))
-      (set! id (alias-target g (& libs.policy) alias)))
+      (set! id (alias-target g (& libs.policy) alias))
+      (when (< id 0) (return (Ok))))
     (rc.bound! (&mut libs.policy) g.symbols.len alias)
     (graph.add-symbol!
       g
@@ -565,6 +666,19 @@
               (try (select-symbol! g s (&mut libs.policy.replaceable) b node)))))))
     (Ok)))
 
+;; Root defined symbol `id` for `reason` and flush its section into GC.
+(define (root-defined!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut Libraries)]
+  [s : (&mut imp.State)]
+  [id : i64]
+  [reason : gc.Root]) : graph.Status
+  (when
+    (>= (array-ref g.symbols.slots id).section 0)
+    (graph.root! g (array-ref g.symbols.slots id).section reason))
+  (try (select-symbol! g s (&mut libs.policy.replaceable) id -1))
+  (graph.flush-roots! g))
+
 ;; Root `name` for `reason`, defining it first, like the entry point.
 (define (root!
   [g : (&mut graph.Graph)]
@@ -573,28 +687,9 @@
   [inspect : (&mut Inspection)]
   [name : (& str)]
   [reason : gc.Root]) : graph.Status
-  (when (< (graph.global g name) 0) (try (define! g libs s inspect -1 name 0)))
-  (let
-    [id (graph.global g name)]
-    (when
-      (>= (array-ref g.symbols.slots id).section 0)
-      (graph.root! g (array-ref g.symbols.slots id).section reason))
-    (try (select-symbol! g s (&mut libs.policy.replaceable) id -1))
-    (graph.flush-roots! g)))
-
-;; Root every /INCLUDE symbol admitted so far. Members loaded for one may add
-;; more.
-(define (include!
-  [g : (&mut graph.Graph)]
-  [libs : (&mut Libraries)]
-  [s : (&mut imp.State)]
-  [inspect : (&mut Inspection)]) : graph.Status
-  (let
-    [name (rc.next-include! (&mut libs.policy))]
-    (while (> (string.string-length (& name)) 0)
-      (try (root! g libs s inspect (& name) (gc.Forced)))
-      (set! name (rc.next-include! (&mut libs.policy))))
-    (Ok)))
+  (while (< (graph.global g name) 0)
+    (try (define! g libs s inspect -1 name 0)))
+  (root-defined! g libs s (graph.global g name) reason))
 
 ;; Marking drives archive extraction: an unresolved relocation loads its
 ;; member, whose sections enter as typed roots before the walk continues.
@@ -610,35 +705,138 @@
     (when
       (or (< start 0) (< (array-ref g.symbols.slots start).section 0))
       (return (Err "missing _tl_start")))
-    (graph.root! g (array-ref g.symbols.slots start).section (gc.Entry))
-    (try (select-symbol! g s (&mut libs.policy.replaceable) start -1))
-    (try (graph.flush-roots! g)))
-  (try (include! g libs s inspect))
+    (try (root-defined! g libs s start (gc.Entry))))
   (mark! g libs s inspect))
 
-;; Walk every pending root.
+;; Priority for undefined `name`: direct or weak-external archive member
+;; (0..n-1) < /ALTERNATENAME member (n..2n-1) < defined alias, _tls_index,
+;; or builtin (2n) < unresolved (2n+1).
+(define (rank
+  [g : (& graph.Graph)]
+  [libs : (& Libraries)]
+  [s : (& imp.State)]
+  [name : (& str)]
+  [alt? : bool]
+  [d : i64]) : i64
+  (let
+    [n libs.members.len]
+    [alias (rc.alias-of (& libs.policy) name)]
+    [h (lookup-hint libs name alias)]
+    (cond
+      [(> d rc.max-alias-depth) (+ (* n 2) 1)]
+      [(and (>= h.member 0) alt?) (+ n h.member)]
+      [(>= h.member 0) h.member]
+      [(>= alias 0)
+        (let
+          [a (& (array-ref libs.policy.aliases.slots alias))]
+          (cond
+            [(>= (alias-target g (& libs.policy) alias) 0) (* n 2)]
+            [(< a.symbol 0) (rank g libs s (& a.target) true (+ d 1))]
+            [else
+              (rank
+                g
+                libs
+                s
+                (& (array-ref g.symbols.slots a.symbol).name)
+                alt?
+                (+ d 1))]))]
+      [(or
+          (string.eq name "_tls_index")
+          (if (string.is-string-prefix-at name "__imp_" 0)
+            (names.contains-borrowed?
+              (& s.providers)
+              (& (string.substring name 6 (- (string.string-length name) 6))))
+            (names.contains-borrowed? (& s.providers) name)))
+        (* n 2)]
+      [else (+ (* n 2) 1)])))
+
+;; Walk every pending root and /INCLUDE, draining defined edges first and
+;; extracting unresolved ones in archive and member order.
 (define (mark!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
   [s : (&mut imp.State)]
   [inspect : (&mut Inspection)]) : graph.Status
   (let
-    [node (gc.next! (&mut g.gc))]
-    (while (>= node 0)
-      (try (coff-status (gc.expand! (&mut g.gc) node)))
+    [pending (ints.new)]
+    (while true
+      (while (< libs.policy.included libs.policy.includes.len)
+        (ints.push-ref! (&mut pending) -1)
+        (ints.push-ref! (&mut pending) libs.policy.included)
+        (+= libs.policy.included 1))
       (let
-        [e (array-ref g.sections.slots (gc.subject (& g.gc) node)).first-edge]
-        (while (>= e 0)
+        [node (gc.next! (&mut g.gc))]
+        (while (>= node 0)
+          (try (coff-status (gc.expand! (&mut g.gc) node)))
           (let
-            [ref (array-ref g.edges.slots e).symbol]
-            [id (graph.winner g ref)]
-            (when
-              (< id 0)
+            [e
+              (array-ref g.sections.slots (gc.subject (& g.gc) node)).first-edge]
+            (while (>= e 0)
               (let
-                [name (string.copy (& (array-ref g.symbols.slots ref).name))]
-                (try (define! g libs s inspect node (& name) 0))
-                (set! id (graph.winner g ref))))
-            (try (select-symbol! g s (&mut libs.policy.replaceable) id node))
-            (set! e (array-ref g.edges.slots e).next))))
-      (set! node (gc.next! (&mut g.gc))))
-    (Ok)))
+                [ref (array-ref g.edges.slots e).symbol]
+                [id (graph.winner g ref)]
+                (if (< id 0)
+                  (begin
+                    (ints.push-ref! (&mut pending) node)
+                    (ints.push-ref! (&mut pending) ref))
+                  (try
+                    (select-symbol! g s (&mut libs.policy.replaceable) id node)))
+                (set! e (array-ref g.edges.slots e).next))))
+          (set! node (gc.next! (&mut g.gc)))))
+      (let
+        [kept : i64 0]
+        [best : i64 -1]
+        [best-rank (+ (* libs.members.len 2) 2)]
+        [i : i64 0]
+        (while (< i pending.len)
+          (let
+            [node (array-ref pending.slots i)]
+            [ref (array-ref pending.slots (+ i 1))]
+            [id
+              (if (< node 0)
+                (graph.global
+                  g
+                  (& (array-ref libs.policy.includes.slots ref).name))
+                (graph.winner g ref))]
+            (+= i 2)
+            (when
+              (>= id 0)
+              (try
+                (if (< node 0)
+                  (root-defined! g libs s id (gc.Forced))
+                  (select-symbol! g s (&mut libs.policy.replaceable) id node)))
+              (continue))
+            (set! (array-ref pending.slots kept) node)
+            (set! (array-ref pending.slots (+ kept 1)) ref)
+            (when
+              (and (= (+ kept 2) i) (> best-rank 0))
+              (let
+                [r
+                  (if (< node 0)
+                    (rank
+                      g
+                      libs
+                      s
+                      (& (array-ref libs.policy.includes.slots ref).name)
+                      false
+                      0)
+                    (rank
+                      g
+                      libs
+                      s
+                      (& (array-ref g.symbols.slots ref).name)
+                      false
+                      0))]
+                (when (< r best-rank) (set! best-rank r) (set! best kept))))
+            (+= kept 2)))
+        (when (< kept pending.len) (set! pending.len kept) (continue))
+        (when (< best 0) (return (Ok)))
+        (let
+          [node (array-ref pending.slots best)]
+          [ref (array-ref pending.slots (+ best 1))]
+          [name
+            (if (< node 0)
+              (string.copy (& (array-ref libs.policy.includes.slots ref).name))
+              (string.copy (& (array-ref g.symbols.slots ref).name)))]
+          (try (define! g libs s inspect node (& name) 0))))))
+  (Ok))

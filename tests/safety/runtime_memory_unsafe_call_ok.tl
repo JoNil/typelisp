@@ -77,9 +77,13 @@
   (unsafe
     (runtime.oob-abort-at site index length)))
 
-(define (raw-div [site : (Ptr i64)] [dividend : i64] [divisor : i64]) : never
+(define (raw-div
+  [site : (Ptr i64)]
+  [dividend : i64]
+  [divisor : i64]
+  [unsigned? : bool]) : never
   (unsafe
-    (runtime.div-abort-at site dividend divisor)))
+    (runtime.div-abort-at site dividend divisor unsigned?)))
 
 (define (raw-shift
   [site : (Ptr i64)]

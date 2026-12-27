@@ -160,7 +160,7 @@
     [(OkIoStringVector entries)
       (let
         [sorted : fs.FsStringVector entries]
-        (clean_sort.sort! (&mut sorted.items) sort.string-less?)
+        (clean_sort.sort! (&mut sorted.items))
         (let
           [status : i64 (clean-remove-tree-entries path sorted)]
           (if (= status 0)

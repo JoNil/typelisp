@@ -10,8 +10,7 @@
 
 (define (versioned [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      (opt.opt-function-addr-taken-install! frame blocks)
+    [(Function _ _ _ _ blocks _ _)
       (match (opt.opt-counted-version-function
         (&mut (opt.opt-clone-spans-empty))
         0
@@ -141,6 +140,14 @@
 
 (test
   counted-version-takes
+  (takes
+    (entry-loop "%20 = mov %0 : i64
+       %21 = lend %20 : i64" "0" "%1" "%20")
+    "a lent limit")
+  (takes
+    (entry-loop "%20 = mov %1 : i64
+       %21 = lend %20 : i64" "0" "%20" "%0")
+    "a lent length")
   (takes (index-loop "" "%6") "the counter")
   (takes (index-loop "%20 = add %6, 5 : i64" "%20") "counter plus a literal")
   (takes (index-loop "%20 = sub %6, 5 : i64" "%20") "counter minus a literal")
@@ -212,11 +219,33 @@
     "a length loaded in the loop")
   (takes (entry-loop "" "0" "100" "100") "literals that fit")
   (refuses (entry-loop "" "0" "20" "100") "literals that never fit")
-  (refuses (entry-loop "" "0" "%1" "@limit_cell") "a limit read from a global")
+  ;; A global is read by its load alone: before the loop that is one value, and in
+  ;; the loop a new one on every trip.
+  (takes
+    (entry-loop "%20 = load &@limit_cell : i64" "0" "%1" "%20")
+    "a limit read from a global before the loop")
+  (takes
+    (entry-loop "%20 = load &@length_cell : i64" "0" "%20" "%0")
+    "a length read from a global before the loop")
+  (takes
+    (entry-loop "%20 = load &@seed_cell : i64" "%20" "%1" "%0")
+    "a seed read from a global before the loop")
   (refuses
-    (entry-loop "" "0" "@length_cell" "%0")
-    "a length read from a global")
-  (refuses (entry-loop "" "@seed_cell" "%1" "%0") "a seed read from a global")
+    (tail-loop
+      "%7 = add %6, 1 : i64
+       %20 = load &@limit_cell : i64
+       %8 = lt %7, %20 : i64")
+    "a limit read from a global in the loop")
+  (refuses
+    (one-loop
+      ""
+      "0"
+      ""
+      "%20 = load &@length_cell : i64"
+      "%6"
+      "%20"
+      (plain-tail))
+    "a length read from a global in the loop")
   (refuses (entry-loop "" "0" "%1" "%30") "a limit that nothing defines")
   (refuses (entry-loop "" "0" "%30" "%0") "a length that nothing defines")
   (refuses (entry-loop "" "%30" "%1" "%0") "a seed that nothing defines")
@@ -232,15 +261,7 @@
   (refuses
     (entry-loop "%20 = mov %0 : i64
        %20 = mov %4 : i64" "0" "%1" "%20")
-    "a limit with two definitions")
-  (refuses
-    (entry-loop "%20 = mov %0 : i64
-       %21 = addr_of %20" "0" "%1" "%20")
-    "an address-taken limit")
-  (refuses
-    (entry-loop "%20 = mov %1 : i64
-       %21 = addr_of %20" "0" "%20" "%0")
-    "an address-taken length"))
+    "a limit with two definitions"))
 
 (define (cursor [update : String]) : i64
   (cursor-from "0" "%2" update))
@@ -441,7 +462,7 @@
     (str_cat.str-cat
       "function @kept(n=%0:i64, len=%1:i64, m=%2:i64) -> i64 vars 24 {
        entry:
-       %3 = mov @limit_cell : i64
+       %3 = load &@limit_cell : i64
        %4 = load %1 : i64
        jump outer
        outer:
@@ -469,8 +490,7 @@
 (test
   counted-version-phi-of-global
   (takes (kept-global "%4") "a phi of a loaded value")
-  (refuses (kept-global "@limit_cell") "a phi of the global")
-  (refuses (kept-global "%3") "a phi of a copy of the global"))
+  (takes (kept-global "%3") "a phi of a value loaded from a global"))
 
 ;; The outer header is also the preheader, and the inner loop leaves straight to it.
 (test

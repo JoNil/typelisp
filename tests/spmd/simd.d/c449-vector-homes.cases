@@ -10,14 +10,16 @@ exit 42
 in stderr
 empty
 
-# A splat reads a cell without a register from the global again.
+# The local that names a cell's value has a slot, and the splat reads that. A splat of
+# a cell itself: mir-splat-reads-a-cell-without-a-register (compiler_x64_mir_leaf_tests).
 case c449-vector-cell-reads-shape
 source tests/spmd/c449_vector_cell_reads.tl
 opt 0
 mode avx2
 in fn _tl_c449_vector_cell_reads_fill
 after ^[[:space:]]+movq _tl_c449_vector_cell_reads_g4[(]%rip[)], %rax$
-next-line ^[[:space:]]+vmovq %rax, %xmm[0-9]+$
+next-line ^[[:space:]]+movq %rax, 96[(]%rsp[)]$
+match ^[[:space:]]+vpbroadcastq 96[(]%rsp[)], %ymm[0-9]+$
 
 # An SSE2 masked access whose array base is spilled needs a scratch register for
 # the base besides its two for the mask and the lanes. `.Lmir_fn_end` is only in

@@ -71,7 +71,7 @@ source tests/spmd/foreach_active_masks.tl
 mode sse2 avx2 avx512
 do compile
 in fn _tl_foreach_active_masks_count_lanes
-order active_done || active_lane || bsrq || subq $1,
+order active_lane || bsrq || leaq -1(
 contains leaq -1(
 match ^[[:space:]]+andq %
 

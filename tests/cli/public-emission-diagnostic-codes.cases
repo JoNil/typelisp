@@ -95,10 +95,6 @@ step native-collision
 run compile "{{dir}}/symbols.tl" --target {{each}} -o "{{dir}}/symbols.s"
 exit 1
 stderr contains error[E0720]: backend: duplicate emitted function symbol same
-step private-abi
-run compile "{{root}}/tests/spmd/private_helper_uniform_stack_f64_wide.tl" --backend-mode avx512 --target {{each}} -o "{{dir}}/wide.s"
-exit 1
-stderr contains error[E0721]: backend: private AVX-512 SPMD call supports at most 8 varying value arguments
 step missing-main
 run compile "{{dir}}/library.tl" --target {{each}} -o "{{dir}}/library.s"
 exit 1
@@ -172,7 +168,7 @@ stdout contains missing/program.obj
 test ! -e "{{dir}}/results.plan"
 
 case emission-explanation
-each E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0721 E0722 E0723 E0724 E0725 E0730
+each E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0722 E0723 E0724 E0725 E0730
 run explain {{each}}
 exit 0
 stdout contains {{each}}:

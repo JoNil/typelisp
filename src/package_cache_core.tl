@@ -496,7 +496,8 @@
           (& checkout)
           (& key.commit)
           (& raw)
-          (& decoded))
+          (& decoded)
+          true)
           [(Ok _) (Ok (PackageVerifiedInventory decoded digest))]
           [(Err message) (Err message)])))))
 

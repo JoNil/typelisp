@@ -1665,7 +1665,6 @@
           (i64_map.with-capacity 1)
           fn-skip
           (__tl_make-array bool 0)
-          (__tl_make-array bool 0)
           fn-links
           (__tl_make-array String 0))]
       [pools : ast.AstNodePoolContext
@@ -2274,7 +2273,7 @@
     [linux-with-tooling : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-enable
         (cfg_core.compiler-cfg-enable linux-base "selfhost-compile-manifest")
-        "compiler-dependency-audit")]
+        "user-custom-flag")]
     [linux-with-test : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-enable linux-base "test")]
     [linux-with-profile : sym_i64_env.SymI64Env
@@ -2299,7 +2298,7 @@
     [full-linux-tooling : (Array u8 32)
       (hydrate.tli-hydrate-cfg-digest linux-with-tooling)]
     [names-tooling : (__tl_dyn-array String)
-      (__tl_make-array "selfhost-compile-manifest" "compiler-dependency-audit")]
+      (__tl_make-array "selfhost-compile-manifest" "user-custom-flag")]
     [names-test : (__tl_dyn-array String) (__tl_make-array "test")]
     [d-names-linux : (Array u8 32)
       (hydrate.tli-hydrate-stdlib-cfg-digest-for-names

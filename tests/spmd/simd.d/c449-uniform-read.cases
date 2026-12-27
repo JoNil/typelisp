@@ -1,0 +1,140 @@
+# A call with the same arguments in every lane reads what earlier iterations stored (#12964).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+# Every element starts as 5. Iteration 4 stores 6 or more, which iterations 5 to 15 read.
+file read.tl
+(define g : (Array i64 32) (make-array i64 32))
+(define (at [o : (& (__tl_dyn-array i64))] [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (array-ref o k)))
+(define (at-two [o : (& (__tl_dyn-array i64))] [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (at o k)))
+(define (at-global [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (array-ref g k)))
+(define (fourth) (:cold) : i64 (let [k : i64 4] (while (< k 0) unit) (array-ref g k)))
+(define (same [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) k))
+(define (sum [o : (& (__tl_dyn-array i64))]) (:cold) : i64
+  (let [t : i64 0] [k : i64 4] (while (< k 5) (set! t (+ t (array-ref o k))) (set! k (+ k 1))) t))
+(define (mix [o : (& (__tl_dyn-array i64))] [i : i64]) (:cold) : i64 (begin (while (< i 0) unit) (+ (at o 4) (- i i))))
+(defmacro (store [a : Expr] [i : Expr] [v : Expr]) : Expr
+  `(if (> ,i 0) (set! (array-ref ,a ,i) (+ ,v 1)) (set! (array-ref ,a ,i) 0)))
+(define (fill [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (cfg after
+    (foreach ([i : i64 0 n]) (begin (if (> i 0) (set! (array-ref o i) (+ i 6)) (set! (array-ref o i) 0)) (let [v (at o 4)] (store g i v))))
+    (foreach ([i : i64 0 n])
+      (let [v (cfg direct (at o 4) (cfg deep (at-two o 4) (cfg global (at-global 4) (cfg no-argument (fourth) (cfg nested (at o (same 4)) (cfg sum (sum o) (mix o i)))))))]
+        (cfg (any global no-argument) (store g i v) (store o i v))))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 32)] [k : i64 0]
+    (while (< k 32) (set! (array-ref o k) 5) (set! (array-ref g k) 5) (set! k (+ k 1)))
+    (fill (&mut o) 16) (cfg (any after global no-argument) (array-ref g (cfg after 1 5)) (array-ref o 5))))
+end-file
+
+# A lane identity needs a gang, so the loop cannot run in scalar order.
+file identity.tl
+(define (at [x : (& (__tl_dyn-array i64))] [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (array-ref x k)))
+(define (fill [o : (&mut (__tl_dyn-array i64))] [x : (& (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v (+ (at x 4) (program-index))] (if (> i 0) (set! (array-ref o i) v) (set! (array-ref o i) 0)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 32)] [x : (__tl_dyn-array i64) (__tl_make-array i64 32)] (fill (&mut o) (& x) 16) (array-ref o 0)))
+end-file
+
+file element.tl
+(defmacro (define-for [Elem : type]) : Decls
+  `(begin
+    (define (at [o : (& (__tl_dyn-array ,Elem))] [k : i64]) (:cold) : ,Elem (begin (while (< k 0) unit) (array-ref o k)))
+    (define (fill [o : (&mut (__tl_dyn-array ,Elem))] [n : i64]) (:cold) : unit
+      (foreach ([i : i64 0 n]) (let [v : ,Elem (at o 4)] (if (> i 0) (set! (array-ref o i) (+ v (cast 1 : ,Elem))) (set! (array-ref o i) (cast 0 : ,Elem))))))
+    (define (main) : i64 (let [o : (__tl_dyn-array ,Elem) (__tl_make-array ,Elem 32)] (fill (&mut o) 16) (cast (array-ref o 5) : i64)))))
+(cfg i32 (define-for i32))
+(cfg f32 (define-for f32))
+(cfg f64 (define-for f64))
+(cfg u8 (define-for u8))
+end-file
+
+# A numeric intrinsic reads no storage: a helper of only those keeps the gangs.
+file numbers.tl
+(import stdlib.math)
+(define (run [o : (&mut (__tl_dyn-array f64))] [xs : (& (__tl_dyn-array f64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (math.f64-copy-sign (math.f64-abs 3.0) (array-ref xs i)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array f64) (__tl_make-array f64 16)] [xs : (__tl_dyn-array f64) (__tl_make-array f64 16)]
+    (set! (array-ref xs 5) -1.0) (run (&mut o) (& xs) 13) (if (and (= (array-ref o 5) -3.0) (= (array-ref o 12) 3.0)) 42 1)))
+end-file
+
+# A `sqrt` of a number and a bit cast read no storage either, but a helper that calls one may.
+file root.tl
+(import stdlib.math)
+(define g : (Array f64 32) (make-array f64 32))
+(define (root-of [k : i64]) (:cold) : f64 (math.f64-sqrt (array-ref g k)))
+(define (scale [o : (&mut (__tl_dyn-array f64))] [x : (& (__tl_dyn-array f64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (* (array-ref x i) (math.f64-sqrt 2.0)))))
+(define (cast-bits [o : (&mut (__tl_dyn-array f64))] [x : (& (__tl_dyn-array f64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (* (array-ref x i) (math.f64-from-bits 0x4000000000000000)))))
+(define (store-roots [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v (root-of 4)] (if (> i 0) (set! (array-ref g i) (+ v 1.0)) (set! (array-ref g i) 0.0)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array f64) (__tl_make-array f64 16)] [x : (__tl_dyn-array f64) (__tl_make-array f64 16)]
+    (set! (array-ref x 5) 3.0) (scale (&mut o) (& x) 13) (when (!= (array-ref o 5) (* 3.0 (math.f64-sqrt 2.0))) (return 1))
+    (cast-bits (&mut o) (& x) 13) (when (!= (array-ref o 5) 6.0) (return 2))
+    (set! (array-ref g 4) 9.0) (store-roots 16)
+    (if (and (= (array-ref g 4) 4.0) (= (array-ref g 5) 3.0)) 42 3)))
+end-file
+
+case c449-read-{{each}}
+each direct deep global no-argument nested sum varying
+source {{work}}/read.tl
+do link-run
+args --cfg {{each}}
+exit 7
+
+# A store before the call: iteration 1 reads element 4 before iteration 4 stores it.
+case c449-read-after
+source {{work}}/read.tl
+do link-run
+args --cfg after
+exit 6
+
+case c449-read-element-{{each}}
+each i32 f32 f64 u8
+source {{work}}/element.tl
+do link-run
+args --cfg {{each}}
+exit 2
+
+case c449-read-numbers
+source {{work}}/numbers.tl
+do link-run
+exit 42
+
+case c449-read-numbers-gangs
+source {{work}}/numbers.tl
+mode avx2 avx512
+do compile
+in fn _tl_numbers_run
+match [yz]mm
+
+case c449-read-identity
+source {{work}}/identity.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains which has an effect or may read what the loop stores
+
+case c449-read-root
+source {{work}}/root.tl
+do link-run
+exit 42
+
+case c449-read-root-gangs
+source {{work}}/root.tl
+mode avx2
+opt 2
+do compile
+in fn _tl_root_scale
+contains vsqrtpd %ymm
+contains vmulpd %ymm
+in fn _tl_root_cast_bits
+contains vmulpd %ymm
+in fn _tl_root_store_roots
+not-contains %ymm

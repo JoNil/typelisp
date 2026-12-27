@@ -610,7 +610,14 @@
   ;; the owner of lifetime `r` (#6670). The first operand is the lifetime name,
   ;; the second the inner type id. It is part of the callable's identity but
   ;; lowers exactly as T. Appended so every established AstType tag is stable.
-  (Invalidate i64 i64))
+  (Invalidate i64 i64)
+  ;; IR only, no source type: the data pointer of a dynamic array or slice, as
+  ;; safe code reads it from the header or slice word. The operand is the element
+  ;; size in bytes. A raw pointer into the same buffer stays `Ptr` or `MutPtr`.
+  ;; Only a `load`, `word` 0 and the `store_ptr` of a header or of a packed argument
+  ;; name it. A `mov`, `phi` or `lend` of one is `U64`: a pass can replace what it
+  ;; reads without looking at it. Before the backend it becomes `U64` everywhere.
+  (ElemPtr i64))
 
 (defstruct AstTypeList
   (slots (__tl_dyn-array i64))
@@ -4114,7 +4121,8 @@
     [(Ptr inner) (hash.combine 33 inner)]
     [(MutPtr inner) (hash.combine 34 inner)]
     [(Slice elem) (hash.combine 37 elem)]
-    [(Invalidate name inner) (hash.combine (hash.combine 39 name) inner)]))
+    [(Invalidate name inner) (hash.combine (hash.combine 39 name) inner)]
+    [(ElemPtr size) (hash.combine 40 size)]))
 
 ;; Shallow structural equality between a stored node and a candidate node. Child
 ;; ids compare as plain integers because children are themselves deduplicated.
@@ -10032,7 +10040,8 @@
            (AstType.MutRef _ inner))
         (,c ,s (,t ,@x inner))]
       [(or (AstType.Enum _) (AstType.EnumArgs _ _) (AstType.Struct _)
-           (AstType.StructArgs _ _) (AstType.Var _) (AstType.VarArgs _ _))
+           (AstType.StructArgs _ _) (AstType.Var _) (AstType.VarArgs _ _)
+           (AstType.ElemPtr _))
         ,s]
       [(or (AstType.Ptr elem) (AstType.MutPtr elem) (AstType.Slice elem))
         (,c ,s (,t ,@x elem))]
@@ -10133,7 +10142,8 @@
       [(AstType.MutPtr elem) (AstType.MutPtr (,t ,@x elem))]
       [(AstType.Slice elem) (AstType.Slice (,t ,@x elem))]
       [(AstType.CFunc signature mode) (AstType.CFunc (,t ,@x signature) mode)]
-      [(AstType.Invalidate name inner) (AstType.Invalidate name (,t ,@x inner))])))
+      [(AstType.Invalidate name inner) (AstType.Invalidate name (,t ,@x inner))]
+      [(AstType.ElemPtr size) (AstType.ElemPtr size)])))
 
 ;; `ast-type-children-eq?` is structural equality of two nodes: the same
 ;; variant, equal non-child payloads, and child ids equal pairwise by the hook.
@@ -10345,6 +10355,10 @@
         (match ,r
           [(AstType.Invalidate b-name b-inner)
             (and (= a-name b-name) (,t ,@x a-inner b-inner))]
+          [_ false])]
+      [(AstType.ElemPtr a-size)
+        (match ,r
+          [(AstType.ElemPtr b-size) (= a-size b-size)]
           [_ false])])))
 
 ;; Hooks: child ids compare equal as ids (hash-consed pools), or by structure
@@ -13386,7 +13400,8 @@
     [(StructArgs _ _) 33]
     [(VarArgs _ _) 34]
     [(Slice _) 37]
-    [(Invalidate _ _) 39]))
+    [(Invalidate _ _) 39]
+    [(ElemPtr _) 40]))
 
 ;; The inner id of the source-span wrapper at ID, or -1 when ID is not one,
 ;; read through the row's tag and inner-id words without copying the row.

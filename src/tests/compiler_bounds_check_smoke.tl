@@ -7,6 +7,7 @@
 ;; parameters), so the program emits as library code with no entry (#7071).
 (import compiler_backend_operands as be_operand)
 (import compiler_backend)
+(import tests.backend_mir_text as mir_text)
 (import compiler_optimize)
 (import compiler_ir_types as ir)
 
@@ -60,7 +61,7 @@
 
 (define (main) : i64
   (cbi.compiler-builtin-initialize-for-parse!)
-  (match (compiler_backend.compiler-backend-emit-program-target-with-mode
+  (match (mir_text.emit-program-target-with-mode
     (match (compiler_optimize.optimize-program-with-spans-and-level
       (& (bounds-check-smoke-program))
       (ir.compiler-source-spans-empty)

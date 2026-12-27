@@ -1,0 +1,199 @@
+# A call with the same arguments in every lane runs only if a lane is active (#12925).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+# `sh` aborts if its shift count is out of range. `a` repeats 0 1 2 3 4, so no element is
+# above 4. The exit code is a sum over the output.
+file guard.tl
+(define (sh [x : i64] [y : i64]) (:cold) : i64 (- (+ (- (+ (- (+ (- (+ (shl x y) 1) 1) 1) 1) 1) 1) 1) 1))
+(define (ok? [x : i64] [y : i64]) (:cold) : bool (> (- (+ (- (+ (- (+ (- (+ (shl x y) 1) 1) 1) 1) 1) 1) 1) 1) 0))
+(define (two [x : i64] [y : i64]) (:cold) : i64 (- (+ (- (+ (- (+ (- (+ (sh x y) 1) 1) 1) 1) 1) 1) 1) 1))
+(define (check [x : i64]) (:cold) : unit (let [_v (sh 1 x)] unit))
+(define (f [a : (& (__tl_dyn-array i64))] [o : (&mut (__tl_dyn-array i64))] [n : i64] [k : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (cfg sh-none (when (> (array-ref a i) 9) (set! (array-ref o i) (sh 1 k)))
+    (cfg sh-some (when (> (array-ref a i) 2) (set! (array-ref o i) (sh 1 k)))
+    (cfg sh-uni (when (< k 9) (set! (array-ref o i) (sh 1 k)))
+    (cfg two-none (when (> (array-ref a i) 9) (set! (array-ref o i) (two 1 k)))
+    (cfg two-some (when (> (array-ref a i) 2) (set! (array-ref o i) (two 1 k)))
+    (cfg two-uni (when (< k 9) (set! (array-ref o i) (two 1 k)))
+    (cfg nest-none (when (> (array-ref a i) 9) (set! (array-ref o i) (sh (sh 1 k) 1)))
+    (cfg nest-some (when (> (array-ref a i) 2) (set! (array-ref o i) (sh (sh 1 k) 1)))
+    (cfg nest-uni (when (< k 9) (set! (array-ref o i) (sh (sh 1 k) 1)))
+    (cfg arg-none (when (> (array-ref a i) 9) (set! (array-ref o i) (sh 1 (+ k 1))))
+    (cfg arg-some (when (> (array-ref a i) 2) (set! (array-ref o i) (sh 1 (+ k 1))))
+    (cfg arg-uni (when (< k 9) (set! (array-ref o i) (sh 1 (+ k 1))))
+    (cfg argtrap-none (when (> (array-ref a i) 9) (set! (array-ref o i) (sh (shl 1 k) 1)))
+    (cfg argtrap-some (when (> (array-ref a i) 2) (set! (array-ref o i) (sh (shl 1 k) 1)))
+    (cfg argtrap-uni (when (< k 9) (set! (array-ref o i) (sh (shl 1 k) 1)))
+    (cfg nested-when (when (> (array-ref a i) 1) (when (> (array-ref a i) 9) (set! (array-ref o i) (sh 1 k))))
+    (cfg nested-lane (when (> (array-ref a i) 2) (when (< (array-ref a i) 2) (set! (array-ref o i) (sh 1 k))))
+    (cfg else (if (> (array-ref a i) -1) (set! (array-ref o i) 5) (set! (array-ref o i) (sh 1 k)))
+    (cfg value (set! (array-ref o i) (if (> (array-ref a i) 9) (sh 1 k) 4))
+    (cfg and (when (and (> (array-ref a i) 9) (ok? 1 k)) (set! (array-ref o i) 1))
+    (cfg or (when (or (> (array-ref a i) -1) (ok? 1 k)) (set! (array-ref o i) 1))
+    (cfg not (when (> (array-ref a i) 9) (when (not (ok? 1 k)) (set! (array-ref o i) 1)))
+    (cfg ifcond (when (> (array-ref a i) 9) (if (ok? 1 k) (set! (array-ref o i) 1) (set! (array-ref o i) 2)))
+    (cfg unit (when (> (array-ref a i) 9) (begin (check k) (set! (array-ref o i) 1)))
+    (cfg let (when (> (array-ref a i) 9) (let [v (sh 1 k)] (set! (array-ref o i) (+ v (* v (array-ref a i))))))
+    (cfg shift-by (when (> (array-ref a i) 9) (set! (array-ref o i) (shl (array-ref a i) (sh 1 k))))
+    (cfg cmp (when (and (> (array-ref a i) 9) (< (array-ref a i) (sh 1 k))) (set! (array-ref o i) 7))
+    (cfg and-run (when (and (> (array-ref a i) 2) (ok? 1 k)) (set! (array-ref o i) 1))
+    (cfg or-run (when (or (> (array-ref a i) 2) (ok? 1 k)) (set! (array-ref o i) 1))
+    (cfg not-run (when (> (array-ref a i) 2) (when (not (ok? 1 k)) (set! (array-ref o i) 1)))
+    (cfg ifcond-run (when (> (array-ref a i) 2) (if (ok? 1 k) (set! (array-ref o i) 1) (set! (array-ref o i) 2)))
+    (cfg unit-run (when (> (array-ref a i) 2) (begin (check k) (set! (array-ref o i) 1)))
+    (cfg let-run (when (> (array-ref a i) 2) (let [v (sh 1 k)] (set! (array-ref o i) (+ v (* v (array-ref a i))))))
+    (cfg shift-by-run (when (> (array-ref a i) 2) (set! (array-ref o i) (shl (array-ref a i) (sh 1 k))))
+    (cfg cmp-run (when (and (> (array-ref a i) 2) (< (array-ref a i) (sh 1 k))) (set! (array-ref o i) 7))
+    (cfg twice (begin (when (> (array-ref a i) 2) (set! (array-ref o i) (sh 1 k))) (when (> (array-ref a i) 9) (set! (array-ref o i) (sh 1 k))) (when (> (array-ref a i) 1) (set! (array-ref o i) (+ (sh 1 k) 1))))
+    (cfg twice0 (begin (when (> (array-ref a i) 8) (set! (array-ref o i) (sh 1 k))) (when (> (array-ref a i) 9) (set! (array-ref o i) (sh 1 k))))
+    (cfg while (begin (set! (array-ref o i) 0) (while (< (array-ref o i) (array-ref a i)) (set! (array-ref o i) (+ (array-ref o i) (sh 1 k)))))
+    (cfg while0 (begin (set! (array-ref o i) 9) (while (< (array-ref o i) (array-ref a i)) (set! (array-ref o i) (+ (array-ref o i) (sh 1 k)))))
+    (cfg unguarded (set! (array-ref o i) (sh 1 k))
+    unit))))))))))))))))))))))))))))))))))))))))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 20)] [a : (__tl_dyn-array i64) (__tl_make-array i64 20)] [k : i64 0] [s : i64 0]
+    (while (< k 20) (set! (array-ref a k) (% k 5)) (set! k (+ k 1)))
+    (f (& a) (&mut o) 17 (cfg trap 99 (cfg one 1 2))) (f (& a) (&mut o) 0 99) (set! k 0)
+    (while (< k 20) (set! s (+ (* s 3) (array-ref o k))) (set! k (+ k 1))) (% s 101)))
+end-file
+
+# A float result.
+file float.tl
+(define (shf [x : i64] [y : i64]) (:cold) : f64 (- (+ (- (+ (- (+ (- (+ (if (= (shl x y) 0) 0.5 2.0) 1.0) 1.0) 1.0) 1.0) 1.0) 1.0) 1.0) 1.0))
+(define (f [a : (& (__tl_dyn-array i64))] [o : (&mut (__tl_dyn-array f64))] [n : i64] [g : i64] [k : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (when (> (array-ref a i) g) (set! (array-ref o i) (shf 8 k)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array f64) (__tl_make-array f64 20)] [a : (__tl_dyn-array i64) (__tl_make-array i64 20)]
+    (set! (array-ref a 3) 1) (f (& a) (&mut o) 17 4 99) (when (!= (array-ref o 3) 0.0) (return 1))
+    (f (& a) (&mut o) 17 0 2) (if (and (= (array-ref o 3) 2.0) (= (array-ref o 4) 0.0)) 42 2)))
+end-file
+
+case c449-guard-trap-92-{{each}}
+each else
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}} --cfg trap
+exit 92
+
+case c449-guard-trap-79-{{each}}
+each or
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}} --cfg trap
+exit 79
+
+case c449-guard-trap-0-{{each}}
+each sh-none sh-uni two-none two-uni nest-none nest-uni arg-none arg-uni argtrap-none argtrap-uni nested-when nested-lane and not ifcond unit let shift-by cmp twice0
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}} --cfg trap
+exit 0
+
+case c449-guard-trap-13-{{each}}
+each value
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}} --cfg trap
+exit 13
+
+case c449-guard-trap-4-{{each}}
+each while0
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}} --cfg trap
+exit 4
+
+case c449-guard-run-75-{{each}}
+each and-run ifcond-run unit-run
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 75
+
+case c449-guard-run-15-{{each}}
+each cmp-run
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 15
+
+case c449-guard-run-63-{{each}}
+each let-run
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 63
+
+case c449-guard-run-95-{{each}}
+each nest-some arg-some argtrap-some
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 95
+
+case c449-guard-run-0-{{each}}
+each not-run
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 0
+
+case c449-guard-run-79-{{each}}
+each or-run
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 79
+
+case c449-guard-run-98-{{each}}
+each sh-some two-some
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 98
+
+case c449-guard-run-62-{{each}}
+each shift-by-run
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 62
+
+case c449-guard-run-32-{{each}}
+each twice
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 32
+
+case c449-guard-run-13-{{each}}
+each unguarded
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}}
+exit 13
+
+case c449-guard-run-88-{{each}}
+each while
+source {{work}}/guard.tl
+do link-run
+args --cfg {{each}} --cfg one
+exit 88
+
+case c449-guard-float
+source {{work}}/float.tl
+do link-run
+exit 42
+
+# The loop keeps its gangs.
+case c449-guard-gangs
+source {{work}}/guard.tl
+mode avx2
+opt 2
+do compile
+args --cfg sh-some
+in fn _tl_guard_f
+match vpmaskmovq|vmaskmovpd

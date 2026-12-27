@@ -663,9 +663,11 @@ inspect_msvc_archive() (
     archive_win=$(to_windows_path "$ARCHIVE_LIB")
     export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
 
+    # MSVC lib.exe /LIST prints archive members in reverse archive order.
     MSVC_MEMBERS="$ARCHIVE_WORKDIR/msvc-members.txt"
+    expected_msvc_members=$(printf '%s\n%s' zzz_package_id_archive_5flib.obj 000_archive_lib_src_lib.obj)
     if ! "$msvc_tools/lib.exe" /NOLOGO /LIST "$archive_win" > "$MSVC_MEMBERS" 2>&1 ||
-        [ "$(tr -d '\r' < "$MSVC_MEMBERS" | awk 'NF { print $1 }')" != 000_archive_lib_src_lib.obj ]; then
+        [ "$(tr -d '\r' < "$MSVC_MEMBERS" | awk 'NF { print $1 }')" != "$expected_msvc_members" ]; then
         cat "$MSVC_MEMBERS" >&2
         fail "MSVC lib.exe did not list the expected archive member"
     fi

@@ -659,7 +659,7 @@
             [next : tlci.TlciSpmdSpecialization
               (tlci.tlci-spmd-specializations-ref emitted 1)]
             (and
-              (string.eq item.abi "spmd-call-v1")
+              (string.eq item.abi "spmd-call-v2")
               (string.eq item.backend "scalar")
               (= item.lanes 1)
               (string.eq item.args "uv")

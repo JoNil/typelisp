@@ -51,6 +51,8 @@
     [(or (I64) (U64)) (= lanes 2)]
     [_ false]))
 
+;; Two vectors of qword lane numbers (the second for a gather of dwords), then one
+;; each of dword, word and byte lane numbers.
 (define (compiler-backend-avx512-i64-lane-id-data) : String
   "    .quad 0
     .quad 1
@@ -68,6 +70,30 @@
     .quad 13
     .quad 14
     .quad 15
+    .quad 0x0000000100000000
+    .quad 0x0000000300000002
+    .quad 0x0000000500000004
+    .quad 0x0000000700000006
+    .quad 0x0000000900000008
+    .quad 0x0000000b0000000a
+    .quad 0x0000000d0000000c
+    .quad 0x0000000f0000000e
+    .quad 0x0003000200010000
+    .quad 0x0007000600050004
+    .quad 0x000b000a00090008
+    .quad 0x000f000e000d000c
+    .quad 0x0013001200110010
+    .quad 0x0017001600150014
+    .quad 0x001b001a00190018
+    .quad 0x001f001e001d001c
+    .quad 0x0706050403020100
+    .quad 0x0f0e0d0c0b0a0908
+    .quad 0x1716151413121110
+    .quad 0x1f1e1d1c1b1a1918
+    .quad 0x2726252423222120
+    .quad 0x2f2e2d2c2b2a2928
+    .quad 0x3736353433323130
+    .quad 0x3f3e3d3c3b3a3938
 ")
 
 (define (compiler-backend-avx2-i64-lane-id-data) : String
@@ -79,6 +105,18 @@
     .quad 5
     .quad 6
     .quad 7
+    .quad 0x0000000100000000
+    .quad 0x0000000300000002
+    .quad 0x0000000500000004
+    .quad 0x0000000700000006
+    .quad 0x0003000200010000
+    .quad 0x0007000600050004
+    .quad 0x000b000a00090008
+    .quad 0x000f000e000d000c
+    .quad 0x0706050403020100
+    .quad 0x0f0e0d0c0b0a0908
+    .quad 0x1716151413121110
+    .quad 0x1f1e1d1c1b1a1918
 ")
 
 (define (compiler-backend-tail-mask-table-data) : String
@@ -86,6 +124,10 @@
     .quad 0xffffffffffffffff
     .quad 0xffffffffffffffff
     .quad 0xffffffffffffffff
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
     .quad 0
     .quad 0
     .quad 0
@@ -132,7 +174,12 @@
           (text_buf.append
             buf
             (be_operand.compiler-backend-rodata-section target))
-          "    .balign 32\n")
+          "    .balign 32
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+")
         (compiler-backend-tail-mask-table-label))
       ":\n")
     (compiler-backend-tail-mask-table-data)))
@@ -871,6 +918,7 @@
 ;; definition of the same name takes precedence. Builtin ids name nothing in an
 ;; intern table they were not loaded for.
 (define (compiler-backend-seed-runtime-platform-call-names
+  [host-arena? : bool]
   [function-ids : (& function-ids backend_i64_i64_map.Map)]) : unit
   (when
     (cbi.compiler-builtin-table-current?)
@@ -884,7 +932,11 @@
             (when
               (and
                 (>= id 0)
-                (cbi.compiler-builtin-backend-runtime-platform-id? id)
+                (or
+                  (cbi.compiler-builtin-backend-runtime-platform-id? id)
+                  (and
+                    host-arena?
+                    (cbi.compiler-builtin-backend-tls-current-arena-call-id? id)))
                 (not
                   (backend_i64_i64_map.contains?
                     function-ids
@@ -1018,7 +1070,9 @@
         functions
         0)]
     [_seed-runtime-platform-calls : unit
-      (compiler-backend-seed-runtime-platform-call-names (& function-ids))]
+      (compiler-backend-seed-runtime-platform-call-names
+        (be_state.compiler-backend-state-host-arena? backend-state)
+        (& function-ids))]
     [extern-signature-ids : backend_i64_i64_map.Map
       (compiler-backend-program-index-extern-signature-seq-into
         type-segment-bases
@@ -3180,15 +3234,24 @@
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
   [lanes : i64]
   [elem-ty : (& compiler_ast_types.AstType)]) : unit
-  (if (compiler-backend-lane-id-avx512-i64-shape-ok? elem-ty lanes)
-    (be_state.compiler-backend-program-collections-mark-avx512-i64-lane-id!
-      collections)
-    (when
-      (or
-        (compiler-backend-lane-id-avx2-i64-shape-ok? elem-ty lanes)
-        (compiler-backend-lane-id-sse2-i64-shape-ok? elem-ty lanes))
-      (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id!
-        collections))))
+  (let
+    [bytes : i64
+      (*
+        lanes
+        (match elem-ty
+          [(or (I64) (U64)) 8]
+          [(or (I32) (U32)) 4]
+          [(or (I16) (U16)) 2]
+          [(or (I8) (U8)) 1]
+          [_ 0]))]
+    (cond
+      [(= bytes 64)
+        (be_state.compiler-backend-program-collections-mark-avx512-i64-lane-id!
+          collections)]
+      [(or (= bytes 16) (= bytes 32))
+        (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id!
+          collections)]
+      [else unit])))
 
 (define (compiler-backend-collect-lane-offset-gather-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
@@ -3237,11 +3300,6 @@
       (be_state.compiler-backend-program-collections-add-function!
         collections
         name)]
-    [(Global name)
-      (be_state.compiler-backend-program-collections-add-reference!
-        collections
-        name
-        be_state.compiler-backend-reference-data)]
     [(GlobalAddr name)
       (compiler-backend-collect-global-addr-collections!
         collections
@@ -3266,18 +3324,9 @@
     [(Bytes text)
       (let
         [text : String (compiler_ir_types.compiler-ir-payload-text text)]
-        (be_state.compiler-backend-program-collections-add-bytes!
+        (be_state.compiler-backend-program-collections-add-bytes-desc!
           collections
           (string.copy (& text))))]
-    [(StaticArray payload)
-      (let
-        [payload : String (compiler_ir_types.compiler-ir-payload-text payload)]
-        [relocs : (__tl_dyn-array compiler_ir_types.CompilerIrStaticDataReloc)
-          (compiler_ir_types.compiler-ir-static-data-relocs (& payload))]
-        (for [reloc (& relocs)]
-          (be_state.compiler-backend-program-collections-add-string!
-            collections
-            (string.copy (& reloc.text)))))]
     [_ unit]))
 
 (define (compiler-backend-collect-2-values!
@@ -3591,7 +3640,8 @@
     [(or (Mov _ index _) (Branch index _ _) (TotalEnumBranch index _ _)
          (Load _ index _) (Bitcast _ index _ _) (Splat _ index _ _)
          (VectorReduce _ _ index _ _) (MaskNot _ index _)
-         (MaskReduce _ _ index _) (Xgetbv _ index) (Word _ index _ _))
+         (MaskReduce _ _ index _) (Xgetbv _ index) (Word _ index _ _)
+         (Lend _ index _))
       (compiler-backend-collect-value-collections! collections index)]))
 
 ;; By-value adapter for unit tests that inspect one instruction's facts.
@@ -3621,12 +3671,14 @@
 ;; The single pre-emission whole-program IR sweep over `functions -> blocks ->
 ;; instrs`. Populates `collections`, `runtime-index.defines`/`calls`,
 ;; `copy-counts` (for functions containing a returning call), SPMD presence
-;; flags, and `collections.switch-functions` in one pass.
+;; flags, `collections.switch-functions`, and the function, block and index of
+;; every instruction that names an `ElemPtr` in one pass.
 (define (compiler-backend-preemit-scan-functions!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
   [runtime-index : (&mut be_state.CompilerBackendRuntimeIndex)]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [copy-counts : (&mut (__tl_dyn-array i64))]) : unit
+  [copy-counts : (&mut (__tl_dyn-array i64))]
+  [elem-ptrs : (&mut compiler_ir_types.CompilerIrIdList)]) : unit
   (let
     [collect-copy-counts? : bool (> (array-length copy-counts) 0)]
     [pending-copy-buckets : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -3654,18 +3706,33 @@
                   (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
                     [(Block _ instrs)
                       (for [i (iterator.range 0 instrs.len)]
-                        (compiler-backend-preemit-scan-instr!
-                          collections
-                          (&mut runtime-index.calls)
-                          (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            i)
-                          (&mut has-returning-call)
-                          (&mut has-switch)
-                          collect-copy-counts?
-                          copy-counts
-                          (&mut pending-copy-buckets)
-                          (&mut pending-copy-len)))]))])
+                        (let
+                          [instr
+                            (compiler_ir_types.compiler-ir-instr-seq-borrow
+                              instrs
+                              i)]
+                          (when
+                            (compiler_ir_types.compiler-ir-instr-elem-ptr?
+                              instr)
+                            (compiler_ir_types.compiler-ir-id-list-push
+                              elem-ptrs
+                              f)
+                            (compiler_ir_types.compiler-ir-id-list-push
+                              elem-ptrs
+                              b)
+                            (compiler_ir_types.compiler-ir-id-list-push
+                              elem-ptrs
+                              i))
+                          (compiler-backend-preemit-scan-instr!
+                            collections
+                            (&mut runtime-index.calls)
+                            instr
+                            (&mut has-returning-call)
+                            (&mut has-switch)
+                            collect-copy-counts?
+                            copy-counts
+                            (&mut pending-copy-buckets)
+                            (&mut pending-copy-len))))]))])
             (when
               (and has-returning-call (> pending-copy-len 0))
               (for [k (iterator.range 0 pending-copy-len)]

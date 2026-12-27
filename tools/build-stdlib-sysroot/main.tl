@@ -13,6 +13,7 @@
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as common)
 (import compiler_backend_runtime_linux as linux)
+(import compiler_backend_runtime_windows as windows)
 (import compiler_backend_state as be_state)
 (import compiler_cfg_core as cfg_core)
 (import compiler_diagnostic as diag)
@@ -27,6 +28,8 @@
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
 (import compiler_x64_mir_shrink as mir_shrink)
+(import source_text_core as source)
+(import stdlib.text_buf)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.fs)
@@ -85,6 +88,320 @@
       ""
       "-s")))
 
+(define (windows-host-body [body : (& str)]) : String
+  (let
+    [out (text_buf.empty)]
+    [active false]
+    [size (string.string-length body)]
+    [stack ""]
+    [skip ""]
+    [at : i64 0]
+    (while (< at size)
+      (let
+        [start at]
+        [end (source.line-end body at)]
+        [line (string.slice body at (- end at))]
+        [n (- end at)]
+        (set! at (+ end 1))
+        (unless
+          (string.eq (& skip) "")
+          (unless (string.eq (& skip) (& line)) (continue))
+          (set! skip ""))
+        (when
+          (and
+            active
+            (or
+              (source.starts-with? (& line) "    .globl ")
+              (string.eq (& line) "    .data")
+              (string.eq (& line) ".Ltl_memcpy_small:")
+              (string.eq (& line) ".L_tl_alloc8:")
+              (string.eq (& line) ".L_tl_alloc_atomic_new_arena_entry:")))
+          (text_buf.append! out "    .seh_endproc\n")
+          (set! active false))
+        (when
+          (string.eq (& line) "    .data")
+          (text_buf.append! out (string.slice body start (- size start)))
+          (break))
+        (when
+          (and
+            (not active)
+            (or
+              (source.starts-with? (& line) "    push")
+              (string.eq (& line) "    movq %rdi, %rax")))
+          (let
+            [name (str_cat.str-cat ".L_host_frame_" (string.int->string at))]
+            (text_buf.append!
+              out
+              (str_cat.str-cat "    .seh_proc " (& name) "\n" name ":\n")))
+          (set! active true)
+          (set! stack ""))
+        (let
+          [row
+            (match line
+              [(or "tl_arena_current:" "tl_arena_set:" "tl_region_mark:"
+                   "tl_region_reset:" "tl_alloc:" "tl_alloc_tail:"
+                   "tl_alloc_aligned:" "tl_alloc_zeroed:" "tl_alloc_global:"
+                   "tl_array_zero:")
+                (let
+                  [name (string.slice (& line) 0 (- n 1))]
+                  (str_cat.str-cat (windows-host-entry (& name)) ".L_" line))]
+              ["    call tl_alloc" "    call .L_tl_alloc"]
+              ["    jmp tl_alloc" "    jmp .L_tl_alloc"]
+              ["    call tl_array_zero" "    call .L_tl_array_zero"]
+              ["    movq %rdi, %rax" "    pushq %rdi\n    .seh_pushreg %rdi"]
+              ["    movq %rsi, %r10"
+                "    pushq %rsi\n    .seh_pushreg %rsi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue"]
+              ["    movq %rax, %rdi" "    addq $8, %rsp\n    popq %rsi"]
+              ["    movq %r10, %rsi" "    popq %rdi"]
+              ["    jmp .Ltl_memcpy_fwd"
+                "    testq %rcx, %rcx\n    jnz .Ltl_memcpy_fwd\n    ud2"]
+              [(or "    jle .Ltl_mem_copy_fwd_done"
+                   "    jle .Ltl_mem_copy8_fwd_done")
+                "    jle .Ltl_memcpy_small_done"]
+              ["tl_arena_make:"
+                (set! skip "    .globl tl_arena_make_small")
+                "tl_arena_make:
+    movl $0x4000000, %ecx
+    jmp .L_host_make"]
+              ["tl_arena_make_small:"
+                "tl_arena_make_small:\n    movl $0x1000000, %ecx\n.L_host_make:"]
+              ["    movq $0x1000000, %rsi" "    movq %rcx, %rsi"]
+              [".L_tl_alloc_atomic_new_arena_entry:"
+                (set! skip ".L_tl_alloc_enter_abort:")
+                ".L_tl_alloc_atomic_new_arena_entry:
+    movl $1, %eax
+    jmp .L_host_grow
+.L_tl_alloc_new_arena_entry:
+    xorl %eax, %eax
+    jmp .L_host_grow"]
+              [".L_tl_alloc_enter_abort:"
+                ".L_tl_alloc_enter_abort:\n    movl $2, %eax\n.L_host_grow:"]
+              ["    jmp .L_tl_alloc_abort"
+                (if (string.is-string-prefix-at
+                  body
+                  ".L_tl_alloc_atomic_new_arena:"
+                  at)
+                  "    cmpl $2, %eax\n    je .L_tl_alloc_abort\n    testl %eax, %eax\n    jz .L_tl_alloc_new_arena"
+                  line)]
+              ["    sub $80, %rsp"
+                (set! stack "80")
+                "    subq $80, %rsp\n    .seh_stackalloc 80\n    .seh_endprologue"]
+              ["    subq $112, %rsp"
+                (set! stack "112")
+                "    subq $112, %rsp\n    .seh_stackalloc 112\n    .seh_endprologue"]
+              ["    sub $48, %rsp"
+                "    subq $48, %rsp\n    .seh_stackalloc 48\n    .seh_endprologue"]
+              [(or "    sub $40, %rsp" "    subq $40, %rsp")
+                (if active
+                  "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
+                  line)]
+              [(or "    push %rbp" "    pushq %rbp" "    pushq %rbx"
+                   "    push %rbx" "    push %rsi" "    push %r12"
+                   "    push %r13" "    pushq %r13")
+                (str_cat.str-cat
+                  (& line)
+                  "\n    .seh_pushreg "
+                  (string.slice (& line) (- n 4) 4))]
+              ["    pushq %rcx"
+                "    pushq %rcx\n    .seh_stackalloc 8\n    .seh_endprologue"]
+              ["    pushq %rdi"
+                "    pushq %rdi\n    .seh_pushreg %rdi\n    .seh_endprologue"]
+              ["    push %r14"
+                "    push %r14\n    .seh_pushreg %r14\n    subq $32, %rsp\n    .seh_stackalloc 32\n    .seh_endprologue"]
+              [(or "    mov %rbp, %rsp" "    movq %rbp, %rsp")
+                (str_cat.str-cat "    addq $" (& stack) ", %rsp")]
+              [(or "    sub $32, %rsp" "    add $32, %rsp") ""]
+              ["    pop %r14" "    addq $32, %rsp\n    pop %r14"]
+              ["    call tl_oom_abort" "    call tl_oom_abort\n    ud2"]
+              [_
+                (when
+                  (or
+                    (source.starts-with? (& line) "    push")
+                    (and
+                      (source.starts-with? (& line) "    sub")
+                      (source.ends-with? (& line) ", %rsp")))
+                  (io.panic "unexpected hosted runtime stack adjustment"))
+                line])]
+          (text_buf.append! out (str_cat.str-cat row "\n")))))
+    (when
+      (or active (not (string.eq (& skip) "")))
+      (io.panic "invalid hosted runtime frame"))
+    (for [i (iterator.range 1 9)]
+      (let
+        [name (common.compiler-backend-runtime-fast-alloc-label (* 8 i) true)]
+        (text_buf.append! out (str_cat.str-cat "    .globl " (& name) "\n"))
+        (text_buf.append! out (windows-host-entry (& name)))))
+    (text_buf.render out)))
+
+(define (windows-host-entry [name : (& str)]) : String
+  (str_cat.str-cat
+    name
+    ":\n    leaq .L_"
+    name
+    "(%rip), %r11\n    jmp .L_tl_host_call\n"))
+
+(define (windows-runtime-member
+  [features : (& common.CompilerBackendRuntimeFeatures)]) : String
+  (let
+    [body
+      (common.compiler-backend-runtime-sub3
+        (windows.compiler-backend-runtime-functions-for-executable
+          features
+          false
+          false)
+        (& (windows.compiler-backend-runtime-windows-stack-probe))
+        ""
+        "    leaq .L_tl_null_arena(%rip), %rax\n    movq %rax, %gs:0x28\n"
+        ""
+        "%gs:0x28"
+        "%r15")]
+    (str_cat.str-cat
+      (windows.compiler-backend-runtime-data features false)
+      "    .section .CRT$XCB,\"dr\"
+    .balign 8
+    .quad .L_tl_host_args
+    .section .rdata,\"dr\"
+    .quad __xc_a
+    .data
+    .balign 8
+.L_tl_host_once:
+    .quad 0
+.L_tl_host_index:
+    .long -1
+    .text
+    .seh_proc .L_tl_host_args
+.L_tl_host_args:
+    pushq %rbx
+    .seh_pushreg %rbx
+    pushq %rsi
+    .seh_pushreg %rsi
+    pushq %rdi
+    .seh_pushreg %rdi
+    subq $80, %rsp
+    .seh_stackalloc 80
+    .seh_endprologue
+    call __p___argc
+    movl (%rax), %ebx
+    testl %ebx, %ebx
+    js .L_tl_host_args_failed
+    movq %rbx, __tl_argc(%rip)
+    call __p___argv
+    movq (%rax), %rdi
+    testq %rdi, %rdi
+    jnz .L_tl_host_save_args
+    call __p___wargv
+    movq (%rax), %rsi
+    leaq 1(%rbx), %rcx
+    movl $8, %edx
+    call calloc
+    testq %rax, %rax
+    jz .L_tl_host_args_failed
+    movq %rax, %rdi
+.L_tl_host_next_arg:
+    subq $1, %rbx
+    jc .L_tl_host_save_args
+    testq %rsi, %rsi
+    jz .L_tl_host_args_failed
+    movl $0, 64(%rsp)
+.L_tl_host_convert:
+    movl $65001, %ecx
+    movl $128, %edx
+    movq (%rsi,%rbx,8), %r8
+    movl $-1, %r9d
+    movq (%rdi,%rbx,8), %rax
+    movq %rax, 32(%rsp)
+    movl 64(%rsp), %eax
+    movl %eax, 40(%rsp)
+    movq $0, 48(%rsp)
+    movq $0, 56(%rsp)
+    call WideCharToMultiByte
+    testl %eax, %eax
+    jz .L_tl_host_args_failed
+    cmpl $0, 64(%rsp)
+    jne .L_tl_host_next_arg
+    movl %eax, 64(%rsp)
+    movl %eax, %ecx
+    call malloc
+    testq %rax, %rax
+    jz .L_tl_host_args_failed
+    movq %rax, (%rdi,%rbx,8)
+    jmp .L_tl_host_convert
+.L_tl_host_save_args:
+    movq %rdi, __tl_argv(%rip)
+    addq $80, %rsp
+    popq %rdi
+    popq %rsi
+    popq %rbx
+    ret
+.L_tl_host_args_failed:
+    movl $134, %ecx
+    call ExitProcess
+    ud2
+    .seh_endproc
+
+    .seh_proc .L_tl_host_init
+.L_tl_host_init:
+    subq $40, %rsp
+    .seh_stackalloc 40
+    .seh_endprologue
+    xorl %ecx, %ecx
+    call FlsAlloc
+    movl %eax, .L_tl_host_index(%rip)
+    cmpl $-1, %eax
+    setne %al
+    movzbl %al, %eax
+    addq $40, %rsp
+    ret
+    .seh_endproc
+
+    .seh_proc .L_tl_host_call
+.L_tl_host_call:
+    pushq %r15
+    .seh_pushreg %r15
+    subq $64, %rsp
+    .seh_stackalloc 64
+    .seh_endprologue
+    movq %rcx, 32(%rsp)
+    movq %rdx, 40(%rsp)
+    movq %r11, 48(%rsp)
+    leaq .L_tl_host_once(%rip), %rcx
+    leaq .L_tl_host_init(%rip), %rdx
+    xorl %r8d, %r8d
+    xorl %r9d, %r9d
+    call InitOnceExecuteOnce
+    testl %eax, %eax
+    jz .L_tl_host_failed
+    movl .L_tl_host_index(%rip), %ecx
+    call FlsGetValue
+    leaq .L_tl_null_arena(%rip), %r15
+    testq %rax, %rax
+    cmovnzq %rax, %r15
+    movq %r15, 56(%rsp)
+    movq 32(%rsp), %rcx
+    movq 40(%rsp), %rdx
+    call *48(%rsp)
+    cmpq 56(%rsp), %r15
+    je .L_tl_host_return
+    movq %rax, 32(%rsp)
+    movl .L_tl_host_index(%rip), %ecx
+    movq %r15, %rdx
+    call FlsSetValue
+    testl %eax, %eax
+    jz .L_tl_host_failed
+    movq 32(%rsp), %rax
+.L_tl_host_return:
+    addq $64, %rsp
+    popq %r15
+    ret
+.L_tl_host_failed:
+    movl $134, %ecx
+    call ExitProcess
+    ud2
+    .seh_endproc
+
+"
+      (windows-host-body (& body)))))
+
 ;; Finalize the registered recipes just as the executable emitter does.
 (define (runtime-member!
   [asm-dir : (& str)]
@@ -105,24 +422,102 @@
         63)]
     [path (fs.path-join (& (variant-path asm-dir pass)) "tl_runtime.s")]
     [text
-      (common.compiler-backend-runtime-replace-ref
-        (backend.compiler-backend-whole-text-finish
-          (str_cat.str-cat
-            (linux.compiler-backend-runtime-data (& features) true true)
-            (be_data.compiler-backend-runtime-functions-for-target
-              backend-target
-              features
-              false
-              (= pass 1)
-              true
-              true))
-          backend-target)
-        ".L_tl_null_arena"
-        "__tl_null_arena")]
+      (if (be_state.compiler-backend-target-coff? backend-target)
+        (windows-runtime-member (& features))
+        (common.compiler-backend-runtime-replace-ref
+          (backend.compiler-backend-whole-text-finish
+            (str_cat.str-cat
+              (linux.compiler-backend-runtime-data (& features) true true)
+              (be_data.compiler-backend-runtime-functions-for-target
+                backend-target
+                features
+                false
+                (= pass 1)
+                true
+                true))
+            backend-target)
+          ".L_tl_null_arena"
+          "__tl_null_arena"))]
     (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
     (io.append-file
       (& (variant-path manifest-out pass))
       (byte_buf.str-as-bytes "tl_runtime.s\n"))))
+
+;; Emit `tl_stdlib_id.s` defining `__tl_stdlib_build_<32hex>` from the first
+;; 16 bytes of `stdlib.tli`'s `content_sha256` at [80..112], and prepend it to
+;; both manifests so it is the first symbol in `/` (#12585).
+(define (hex-digit [n : i64]) : u8
+  (cast
+    (if (< n 10)
+      (+ 48 n)
+      (+ 87 n))
+    : u8))
+
+(define (id-member!
+  [tli-path : (& str)]
+  [asm-dir : (& str)]
+  [manifest-out : (& str)]
+  [windows? : bool]) : unit
+  (let
+    [sym : String
+      (match (io.file-open tli-path (io.OpenMode.OpenRead))
+        [(ErrIoFile _)
+          (io.panic "build-stdlib-sysroot: cannot open stdlib.tli")]
+        [(OkIoFile handle)
+          (let
+            [res : io.ResultIoRead
+              (io.file-read-chunk (& handle) tli.tli-index-digest-offset)]
+            (io.file-close handle)
+            (match res
+              [(ErrIoRead _)
+                (io.panic "build-stdlib-sysroot: cannot read stdlib.tli header")]
+              [(OkIoRead read)
+                (let
+                  [hdr : byte_buf.ByteBuf (io.file-read-bytes read)]
+                  (when
+                    (< hdr.len tli.tli-index-digest-offset)
+                    (io.panic
+                      "build-stdlib-sysroot: truncated stdlib.tli header"))
+                  (let
+                    [out : byte_buf.ByteBuf (byte_buf.with-capacity 50)]
+                    (set!
+                      out
+                      (byte_buf.append-bytes
+                        out
+                        (byte_buf.str-as-bytes "__tl_stdlib_build_")))
+                    (for [i (iterator.range 0 16)]
+                      (let
+                        [byte : i64
+                          (cast
+                            (array-ref
+                              hdr.slots
+                              (+ tli.tli-content-digest-offset i))
+                            : i64)]
+                        (set! out (byte_buf.push out (hex-digit (/ byte 16))))
+                        (set! out (byte_buf.push out (hex-digit (% byte 16))))))
+                    (byte_buf.to-string out)))]))])]
+    [section : String
+      (if windows?
+        "    .section .rdata,\"dr\"\n"
+        "    .section .rodata\n")]
+    [text : String
+      (str_cat.str-cat
+        section
+        "    .globl "
+        (string.copy (& sym))
+        "\n"
+        (string.copy (& sym))
+        ":\n    .byte 0\n")]
+    (for [pass (iterator.range 0 2)]
+      (let
+        [asm-path : String
+          (fs.path-join (& (variant-path asm-dir pass)) "tl_stdlib_id.s")]
+        [manifest-path : String (variant-path manifest-out pass)]
+        [existing : String
+          (byte_buf.to-string (io.read-file (string.copy (& manifest-path))))]
+        [updated : String (str_cat.str-cat "tl_stdlib_id.s\n" existing)]
+        (io.write-file (& asm-path) (byte_buf.str-as-bytes (& text)))
+        (io.write-file (& manifest-path) (byte_buf.str-as-bytes (& updated)))))))
 
 (define (build-sysroot!
   [tli-out : (& str)]
@@ -347,10 +742,9 @@
           (cfg
             embedded-stdlib-tlci
             (tlci.compiler-embedded-stdlib-tlci-session-close!))]))
-    (unless
-      windows?
-      (for [pass (iterator.range 0 2)]
-        (runtime-member! asm-dir manifest-out backend-target pass)))))
+    (id-member! tli-out asm-dir manifest-out windows?)
+    (for [pass (iterator.range 0 2)]
+      (runtime-member! asm-dir manifest-out backend-target pass))))
 
 (define (archive-target [name : (& str)]) : be_state.CompilerBackendTarget
   (cond
@@ -419,7 +813,11 @@
         (let
           [row (& (array-ref decoded.members 0))]
           [member (- (array-length decoded.directory.members) 1)]
-          [count (array-length decoded.first)]
+          [inventory
+            (match target
+              [(Windows) (& decoded.second)]
+              [(Linux) (& decoded.first)])]
+          [count (array-length inventory)]
           (unless
             (string.eq (& name) (archive.member-name (& decoded) row))
             (archive-failure
@@ -441,7 +839,7 @@
           (let
             [names : i64 0]
             (for [i (iterator.range 0 count)]
-              (+= names (array-ref decoded.first i).name-size))
+              (+= names (array-ref inventory i).name-size))
             (when
               (> names budget.names)
               (archive-failure
@@ -459,9 +857,7 @@
             (for [i (iterator.range 0 count)]
               (match (object.record-export!
                 (&mut exports)
-                (archive.export-name
-                  (& decoded)
-                  (& (array-ref decoded.first i)))
+                (archive.export-name (& decoded) (& (array-ref inventory i)))
                 i)
                 [(Ok) unit]
                 [(Err reason)
@@ -470,7 +866,7 @@
                       path
                       0
                       i
-                      (array-ref decoded.first i).name-offset
+                      (array-ref inventory i).name-offset
                       reason))]))
             (object.Member
               name
@@ -564,9 +960,34 @@
     [size (decode-staged-archive target size-path (& size-bytes))]
     [count (array-length speed.members)]
     [shared : i64 0]
+    [expected-id-member : String
+      (match target
+        [(Linux) "tl_stdlib_id.o"]
+        [(Windows) "tl_stdlib_id.obj"])]
     (unless
       (= count (array-length size.members))
       (archive-failure "staged archives differ in their modules"))
+    (unless
+      (and
+        (string.eq
+          (& expected-id-member)
+          (archive.member-name (& speed) (& (array-ref speed.members 0))))
+        (string.eq
+          (& expected-id-member)
+          (archive.member-name (& size) (& (array-ref size.members 0))))
+        (> (array-length speed.first) 0)
+        (> (array-length size.first) 0))
+      (archive-failure "staged archives missing tl_stdlib_id first member"))
+    (let
+      [speed-id (archive.export-name (& speed) (& (array-ref speed.first 0)))]
+      [size-id (archive.export-name (& size) (& (array-ref size.first 0)))]
+      (unless
+        (and
+          (= (string.string-length speed-id) 50)
+          (string.is-string-prefix-at speed-id "__tl_stdlib_build_" 0)
+          (string.eq speed-id size-id))
+        (archive-failure
+          "staged archives carry invalid or mismatched id symbol")))
     (for [i (iterator.range 0 count)]
       (let
         [a (& (array-ref speed.members i))]

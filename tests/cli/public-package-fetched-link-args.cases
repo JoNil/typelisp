@@ -294,7 +294,7 @@ in file {{dir}}/local/target/dev/local_app.runtime-inputs
 count-fixed = 1 runtime artifact tool 23:typelisp-dynamic-elf-v1
 count-fixed = 1 native-link-value 15:-Wl,--as-needed
 count-fixed = 1 native-link-value 18:-Wl,--no-undefined
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # With a fetched package in the build, an `extern` that a macro makes outside it
@@ -458,7 +458,7 @@ sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --op
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 sh cd "{{dir}}" && XDG_CONFIG_HOME="{{native-dir}}/config" sh "{{dir}}/forms.sh" "{{compiler}}"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # A fetched library follows the same stdlib rule as a local one (#12757): it
@@ -530,5 +530,5 @@ exit 42
 step application-root-source
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/plain/typelisp.pkg" --target linux-x86_64 --opt-level 0 --no-prebuilt-stdlib
 exit 42
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"

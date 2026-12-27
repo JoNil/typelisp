@@ -2,8 +2,6 @@
 # flagged when discarded, accepted with an underscore binding or match, and
 # the 18 optional CompilerBackendMaybe* probes stay discardable. A present
 # ResultCompilerBackend inside a nested Maybe wrapper is still checked.
-# compiler-backend-must-use-inventory in src/compiler_backend_must_use_tests.tl
-# checks the marks themselves.
 do none
 target -
 opt -
@@ -230,7 +228,6 @@ file handled.tl
   (backend.CompilerBackendMaybeDivmodPolish.No)
   (backend.CompilerBackendMaybeBitTest.No)
   (backend.CompilerBackendMaybeFlagsBranch.No)
-  (backend.CompilerBackendMaybeSpmdMaskEntryMove.NoSpmdMaskEntryMove)
   (backend.CompilerBackendMaybeVarImm.No)
   (backend.CompilerBackendMaybePlacement.No)
   (be_calls.CompilerBackendMaybeArgMove.BackendNoArgMove)

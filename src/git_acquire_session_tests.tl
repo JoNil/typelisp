@@ -14,6 +14,8 @@
 (import git_checkout_plan_core as plan)
 (import git_http_transport_core as gh)
 (import git_object_core as git)
+(import git_pkt_line_core as pkt)
+(import git_protocol_core as proto)
 (import git_protocol_tests as wire_fixture)
 (import git_ssh_transport_core as gs)
 (import stdlib.byte_buf)
@@ -125,17 +127,75 @@
         "\r\n\r\n"
         (string.copy payload)))))
 
-;; Answer with the transcripts `suite.v2` scripted last.
+(define legacy-mode : bool
+  false)
+(define legacy-transcript : (Array String 3)
+  (make-array String 3))
+(define legacy-outbound : (Array String 2)
+  (make-array String 2))
+(define legacy-round : i64
+  0)
+(define legacy-offset : i64
+  0)
+
+(define (active-transcript [index : i64]) : String
+  (if legacy-mode
+    (string.copy (& (array-ref legacy-transcript index)))
+    (string.copy (& (array-ref suite.transcript index)))))
+
+(define (active-outbound [index : i64]) : String
+  (if legacy-mode
+    (string.copy (& (array-ref legacy-outbound index)))
+    (string.copy (& (array-ref suite.outbound index)))))
+
+(define (legacy-read [max-bytes : i64]) : acquire.Input
+  (let
+    [wire (& (array-ref legacy-transcript legacy-round))]
+    [remaining (- (string.string-length wire) legacy-offset)]
+    (cond
+      [(= remaining 0)
+        (if (= legacy-round 1)
+          (End)
+          (ReadFailed))]
+      [else
+        (let
+          [size
+            (if (< remaining 7)
+              remaining
+              (if (< max-bytes 7)
+                max-bytes
+                7))]
+          [chunk (string.substring wire legacy-offset size)]
+          (+= legacy-offset size)
+          (Chunk chunk))])))
+
+(define (legacy-write [request : (& str)]) : bool
+  (fixture.require (< legacy-round 1) "unexpected legacy upload request")
+  (fixture.require
+    (=
+      legacy-offset
+      (string.string-length (& (array-ref legacy-transcript legacy-round))))
+    "legacy request preceded response boundary")
+  (fixture.require
+    (string.eq request (& (array-ref legacy-outbound legacy-round)))
+    "unexpected legacy upload request bytes")
+  (+= legacy-round 1)
+  (set! legacy-offset 0)
+  true)
+
+(define (legacy-continue) : bool
+  true)
+
+(define legacy-wire : acquire.Wire
+  (acquire.Wire legacy-read legacy-write legacy-continue))
+
+;; Answer with the active transcripts.
 (define (respond!) : unit
   (set!
     (array-ref responses 0)
-    (response "advertisement" (& (array-ref suite.transcript 0))))
-  (set!
-    (array-ref responses 1)
-    (response "result" (& (array-ref suite.transcript 1))))
-  (set!
-    (array-ref responses 2)
-    (response "result" (& (array-ref suite.transcript 2)))))
+    (response "advertisement" (& (active-transcript 0))))
+  (set! (array-ref responses 1) (response "result" (& (active-transcript 1))))
+  (set! (array-ref responses 2) (response "result" (& (active-transcript 2)))))
 
 ;; Serve the transcripts `suite.v2` scripted last with 200 responses.
 (define (serve!) : unit
@@ -155,7 +215,9 @@
   (set! connects 0)
   (set! closes 0)
   (set! waits 0)
-  (set! refuse false))
+  (set! refuse false)
+  (set! allow-cancel true)
+  (set! cancel-after-waits 100000))
 
 ;; Copy at most `read-limit` unserved bytes of `input`.
 (define (fill! [input : (& str)] [output : (&mut bytes)]) : i64
@@ -182,7 +244,7 @@
       (&
         (if (= context 1)
           "\r\n\r\n"
-          (string.copy (& (array-ref suite.outbound (- context 2)))))))
+          (active-outbound (- context 2)))))
     (return (exchange.HttpExchangeWouldBlock)))
   (let
     [count : i64 (fill! (& (array-ref responses (- context 1))) output)]
@@ -237,17 +299,22 @@
             http-close
             (body.HttpBodyPlainTransport)))))))
 
+(define allow-cancel : bool
+  true)
+(define cancel-after-waits : i64
+  100000)
+
 (define (http-wait [_interest : exchange.HttpExchangeInterest] [wire : i64]) : exchange.HttpExchangeControl
   (fixture.require (>= wire last-wire) "HTTP wire progress is monotonic")
   (set! last-wire wire)
   (when (> wire max-wire) (set! max-wire wire))
   (+= waits 1)
-  (if (< waits 100000)
+  (if (< waits cancel-after-waits)
     (exchange.HttpExchangeContinue)
     (exchange.HttpExchangeCancel)))
 
 (define (keep-going) : bool
-  true)
+  allow-cancel)
 
 (define (link) : http.Link
   (http.Link
@@ -282,7 +349,10 @@
   [report : (&mut acquire.Report)]) : acquire.ResultVerified
   (suite.clear-events)
   (match transport
-    [(Pkt) (acquire.acquire request (& suite.script) report suite.record)]
+    [(Pkt)
+      (if legacy-mode
+        (acquire.acquire request (& legacy-wire) report suite.record)
+        (acquire.acquire request (& suite.script) report suite.record))]
     [(Http) (http.fetch (link) request report suite.record)]))
 
 (define (fetched
@@ -455,6 +525,7 @@
     (http-chunked-length (& (array-ref suite.transcript 2)))))
 
 (define (script! [wide : bool] [kind : i64] [body : (& str)]) : unit
+  (set! legacy-mode false)
   (let
     [id (suite.commit-id wide)]
     (cond
@@ -958,6 +1029,410 @@
       [(Transport (Redirect)) unit]
       [_ (io.panic "HTTP redirect bound lost")])))
 
+;; --- legacy v0/v1 fallback ---------------------------------------------------
+(define (version-matches? [version : (& proto.GitProtocolVersion)] [want : i64]) : bool
+  (match version
+    [(V0) (= want 0)]
+    [(V1) (= want 1)]
+    [(V2) (= want 2)]))
+
+(define (legacy-caps [wide : bool] [shallow : bool] [extra : (& str)]) : String
+  (str_cat.str-cat
+    "side-band-64k"
+    (if shallow
+      " shallow"
+      "")
+    (if wide
+      " object-format=sha256"
+      "")
+    (string.copy extra)))
+
+;; Build a v0 or v1 upload-pack transcript for `kind` (0 branch, 1 peeled tag,
+;; 2 exact commit). Legacy skips ls-refs, so HTTP makes two exchanges.
+(define (legacy-script!
+  [v1 : bool]
+  [wide : bool]
+  [shallow : bool]
+  [preamble : bool]
+  [kind : i64]
+  [extra-caps : (& str)]
+  [boundary : (& str)]
+  [body : (& str)]) : unit
+  (set! legacy-mode true)
+  (set! legacy-round 0)
+  (set! legacy-offset 0)
+  (let
+    [id (suite.commit-id wide)]
+    [tag (suite.tag-id wide)]
+    [caps (legacy-caps wide shallow extra-caps)]
+    [want (cond [(= kind 1) (string.copy (& tag))] [else (string.copy (& id))])]
+    [first-ref
+      (cond
+        [(= kind 1)
+          (str_cat.str-cat
+            (string.copy (& tag))
+            " refs/tags/outer"
+            (wire_fixture.gp-byte 0)
+            caps)]
+        [(= kind 2)
+          (str_cat.str-cat
+            (suite.other-id wide)
+            " refs/heads/main"
+            (wire_fixture.gp-byte 0)
+            caps)]
+        [else
+          (str_cat.str-cat
+            (string.copy (& id))
+            " refs/heads/main"
+            (wire_fixture.gp-byte 0)
+            caps)])]
+    [peel-line
+      (if (= kind 1)
+        (wire_fixture.gp-line
+          (str_cat.str-cat (string.copy (& id)) " refs/tags/outer^{}"))
+        "")]
+    [service
+      (if preamble
+        (str_cat.str-cat
+          (wire_fixture.gp-line "# service=git-upload-pack")
+          (pkt.git-pkt-flush))
+        "")]
+    [version-line
+      (if v1
+        (wire_fixture.gp-line "version 1")
+        "")]
+    [send-shallow (> (string.string-length boundary) 0)]
+    (set!
+      (array-ref legacy-transcript 0)
+      (str_cat.str-cat
+        service
+        version-line
+        (wire_fixture.gp-line first-ref)
+        peel-line
+        (pkt.git-pkt-flush)))
+    (set!
+      (array-ref legacy-outbound 0)
+      (str_cat.str-cat
+        (wire_fixture.gp-line
+          (str_cat.str-cat
+            "want "
+            (string.copy (& want))
+            " side-band-64k"
+            (if shallow
+              " shallow"
+              "")
+            (if wide
+              " object-format=sha256"
+              "")))
+        (if shallow
+          (wire_fixture.gp-line "deepen 1")
+          "")
+        (pkt.git-pkt-flush)
+        (wire_fixture.gp-line "done")))
+    (set!
+      (array-ref legacy-transcript 1)
+      (str_cat.str-cat
+        (if send-shallow
+          (str_cat.str-cat
+            (wire_fixture.gp-line
+              (str_cat.str-cat "shallow " (string.copy boundary)))
+            (pkt.git-pkt-flush))
+          "")
+        (wire_fixture.gp-line "NAK")
+        (suite.packets body)))
+    (set! (array-ref legacy-transcript 2) "")
+    (serve!)))
+
+;; Stage a legacy transcript and assert the negotiated protocol version and
+;; deepen flag alongside the verified commit and checkout contents.
+(define (legacy-staged
+  [v1 : bool]
+  [shallow : bool]
+  [transport : (& Transport)]
+  [pin : (& git.GitRevSelector)]
+  [want : (& str)]) : String
+  (let
+    [path (fixture.temp "." "git-acquire-session-legacy")]
+    [stage (fixture.child (& path) "stage")]
+    [acquired
+      (match (stage-run transport pin (plan.v1-limits) never (& path))
+        [(Ok acquired) acquired]
+        [(Err _) (io.panic "legacy staged acquisition failed")])]
+    [expect-version : i64
+      (if v1
+        1
+        0)]
+    (suite.require-events 123456 6 "legacy acquisition and checkout events")
+    (fixture.require
+      (match (& acquired.report.negotiation)
+        [(Agreed facts)
+          (and
+            (version-matches? (& facts.version) expect-version)
+            (= facts.deepen shallow))]
+        [(Pending) false])
+      "legacy negotiation version or deepen mismatch")
+    (fixture.require
+      (= (phase-code (& acquired.report.phase)) 7)
+      "legacy done phase")
+    (fixture.require
+      (string.eq (& acquired.commit.hex) want)
+      "legacy staged commit mismatch")
+    (fixture.check-file
+      (& (fixture.child (& stage) "typelisp.pkg"))
+      "(package \"fixture\")\n"
+      false)
+    (fixture.check-absent (& (fixture.child (& stage) "unselected")))
+    (suite.remove-tree (& stage))
+    (fixture.require-io (fs.try-remove-dir (& path)))
+    (str_cat.str-cat
+      (string.copy (& acquired.commit.hex))
+      " "
+      (string.int->string acquired.report.pack-bytes)
+      " "
+      (string.int->string acquired.report.objects)
+      " "
+      (string.copy (& acquired.raw))
+      " "
+      (encoded (& acquired)))))
+
+(define (legacy-agree [v1 : bool] [wide : bool] [shallow : bool] [kind : i64]) : unit
+  (let
+    [pin (pin-for wide kind)]
+    [want (suite.commit-id wide)]
+    [body (suite.full-pack wide)]
+    [extra
+      (if (= kind 2)
+        (if v1
+          " allow-tip-sha1-in-want"
+          " allow-reachable-sha1-in-want")
+        "")]
+    [boundary
+      (if shallow
+        (string.copy (& want))
+        "")]
+    (legacy-script! v1 wide shallow true kind (& extra) (& boundary) (& body))
+    (let
+      [over-pkt (legacy-staged v1 shallow (& (Pkt)) (& pin) (& want))]
+      (legacy-script! v1 wide shallow true kind (& extra) (& boundary) (& body))
+      (let
+        [over-http (legacy-staged v1 shallow (& (Http)) (& pin) (& want))]
+        (fixture.require
+          (string.eq (& over-pkt) (& over-http))
+          "legacy pkt and HTTP sessions staged different results")
+        (fixture.require
+          (and (= connects 2) (= closes 2))
+          "legacy HTTP uses two closed exchanges without ls-refs")
+        (fixture.require
+          (ends-with? (& (request-text 1)) (& (array-ref legacy-outbound 0)))
+          "legacy HTTP POST body mismatch")))))
+
+(define (legacy-tests) : unit
+  (let
+    [body (suite.full-pack false)]
+    [id (suite.commit-id false)]
+    [other (suite.other-id false)]
+    [branch (pin-for false 0)]
+    [exact (pin-for false 2)]
+    ;; Accepted v0 and v1 fallbacks across SHA-1, SHA-256, branch, peeled
+    ;; annotated tag, exact commit, and shallow vs unbounded negotiation.
+    (for [v1-code (iterator.range 0 2)]
+      (let
+        [v1 (= v1-code 1)]
+        (legacy-agree v1 false false 0)
+        (legacy-agree v1 false true 0)
+        (legacy-agree v1 false false 1)
+        (legacy-agree v1 false false 2)
+        (legacy-agree v1 true false 0)
+        (legacy-agree v1 true true 0)
+        (legacy-agree v1 true false 1)
+        (legacy-agree v1 true false 2)
+        ;; Bare legacy advertisement (no `# service` preamble) is accepted on
+        ;; pkt streams and rejected by the smart-HTTP preamble guard.
+        (legacy-script! v1 false false false 0 "" "" (& body))
+        (let
+          [_ (legacy-staged v1 false (& (Pkt)) (& branch) (& id))]
+          unit)
+        (legacy-script! v1 false false false 0 "" "" (& body))
+        (match (fails (& branch) (plan.v1-limits) never).error
+          [(Transport (Framing)) unit]
+          [_
+            (io.panic "HTTP accepted legacy response without service preamble")])
+        (fixture.require
+          (and (= connects 1) (= closes 1))
+          "legacy preamble close")
+        ;; Unadvertised branch stops before any POST.
+        (legacy-script! v1 false false true 0 "" "" (& body))
+        (let
+          [failure
+            (fails (& (git.Branch "refs/heads/other")) (plan.v1-limits) never)]
+          (match failure.error
+            [(Unadvertised) unit]
+            [_ (io.panic "legacy unadvertised branch error")])
+          (stopped-in (& failure) 0 "legacy unadvertised branch phase")
+          (suite.require-events 0 0 "legacy unadvertised branch events")
+          (fixture.require
+            (and (= connects 1) (= closes 1))
+            "legacy unadvertised branch sent a POST"))
+        ;; allow-any-sha1-in-want alone never authorizes an exact want.
+        (legacy-script!
+          v1
+          false
+          false
+          true
+          2
+          " allow-any-sha1-in-want"
+          ""
+          (& body))
+        (match (fails (& exact) (plan.v1-limits) never).error
+          [(Unadvertised) unit]
+          [_ (io.panic "legacy allow-any authorized exact want")])
+        (fixture.require
+          (and (= connects 1) (= closes 1))
+          "legacy allow-any sent a POST")
+        ;; Unrequested shallow boundary fails before verification.
+        (legacy-script! v1 false false true 0 "" (& id) (& body))
+        (match (fails (& branch) (plan.v1-limits) never).error
+          [(Protocol _) unit]
+          [_ (io.panic "legacy unrequested shallow accepted")])
+        ;; Wrong shallow boundary fails after pack arrival, before verification.
+        (legacy-script! v1 false true true 0 "" (& other) (& body))
+        (let
+          [failure (fails (& branch) (plan.v1-limits) never)]
+          (match failure.error
+            [(Capability (UnexpectedShallow)) unit]
+            [_ (io.panic "legacy wrong shallow boundary accepted")])
+          (stopped-in (& failure) 3 "legacy wrong shallow phase")
+          (suite.require-events 123 3 "legacy wrong shallow events"))
+        ;; Two shallow boundaries fail on arrival before pack bytes.
+        (legacy-script! v1 false true true 0 "" (& id) (& body))
+        (set!
+          (array-ref legacy-transcript 1)
+          (str_cat.str-cat
+            (wire_fixture.gp-line
+              (str_cat.str-cat "shallow " (string.copy (& id))))
+            (wire_fixture.gp-line
+              (str_cat.str-cat "shallow " (string.copy (& other))))
+            (pkt.git-pkt-flush)
+            (wire_fixture.gp-line "NAK")
+            (suite.packets (& body))))
+        (respond!)
+        (let
+          [failure (fails (& branch) (plan.v1-limits) never)]
+          (match failure.error
+            [(Capability (UnexpectedShallow)) unit]
+            [_ (io.panic "legacy second shallow boundary accepted")])
+          (stopped-in (& failure) 2 "legacy second shallow phase")
+          (suite.require-events 12 2 "legacy second shallow events"))
+        ;; Remote ERR stops as Remote without retrying.
+        (legacy-script! v1 false false true 0 "" "" (& body))
+        (set!
+          (array-ref legacy-transcript 1)
+          (wire_fixture.gp-line "ERR upload-pack: not our ref"))
+        (respond!)
+        (match (fails (& branch) (plan.v1-limits) never).error
+          [(Remote) unit]
+          [_ (io.panic "legacy remote ERR error")])
+        (fixture.require
+          (and (= connects 2) (= closes 2))
+          "legacy remote ERR retried")))
+    ;; Unknown protocol version is rejected before any POST.
+    (set! legacy-mode true)
+    (set! legacy-round 0)
+    (set! legacy-offset 0)
+    (set!
+      (array-ref legacy-transcript 0)
+      (str_cat.str-cat
+        (wire_fixture.gp-line "# service=git-upload-pack")
+        (pkt.git-pkt-flush)
+        (wire_fixture.gp-line "version 3")
+        (pkt.git-pkt-flush)))
+    (serve!)
+    (match (fails (& branch) (plan.v1-limits) never).error
+      [(Protocol (UnsupportedVersion)) unit]
+      [_ (io.panic "unsupported protocol version accepted")])
+    (fixture.require
+      (and (= connects 1) (= closes 1))
+      "unsupported version close")))
+
+;; Session cancellation across keep-going and HTTP wait hooks, plus HTTP
+;; selector errors that must close their connections cleanly.
+(define (cancel-continue) : bool
+  false)
+
+(define (session-cancellation) : unit
+  (let
+    [body (suite.full-pack false)]
+    [branch (pin-for false 0)]
+    [cancel-wire
+      (acquire.Wire suite.read-chunk suite.write-chunk cancel-continue)]
+    ;; Pkt session cancelled before reading the first byte.
+    (script! false 0 (& body))
+    (suite.clear-events)
+    (let
+      [report (acquire.new-report)]
+      (match (acquire.acquire
+        (request (& branch))
+        (& cancel-wire)
+        (&mut report)
+        suite.record)
+        [(Err (Cancelled)) unit]
+        [_ (io.panic "pkt keep-going cancellation lost")])
+      (fixture.require (= (phase-code (& report.phase)) 0) "pkt cancel phase")
+      (suite.require-events 0 0 "pkt cancel events"))
+    ;; HTTP session cancelled via keep-going on first step.
+    (script! false 0 (& body))
+    (set! allow-cancel false)
+    (let
+      [failure (fails (& branch) (plan.v1-limits) never)]
+      (match failure.error
+        [(Cancelled) unit]
+        [_ (io.panic "HTTP keep-going cancellation lost")])
+      (fixture.require (= connects closes) "HTTP cancel leaked connection"))
+    ;; HTTP wait hook cancels after the first wait.
+    (script! false 0 (& body))
+    (set! cancel-after-waits 1)
+    (let
+      [failure (fails (& branch) (plan.v1-limits) never)]
+      (match failure.error
+        [(Cancelled) unit]
+        [_ (io.panic "HTTP wait cancellation lost")])
+      (fixture.require (= connects closes) "HTTP wait cancel leaked connection"))
+    ;; Invalid advertised peel and wrong object kind over HTTP close cleanly.
+    (let
+      [tag (suite.tag-id false)]
+      [selector (git.GitRevSelector.Tag "refs/tags/outer")]
+      (set! legacy-mode false)
+      (suite.v2
+        false
+        ""
+        "refs/tags/outer"
+        (wire_fixture.gp-line
+          (str_cat.str-cat
+            (string.copy (& tag))
+            " refs/tags/outer peeled:"
+            (suite.other-id false)))
+        (& tag)
+        (& body))
+      (serve!)
+      (match (fails (& selector) (plan.v1-limits) never).error
+        [(InvalidPeel) unit]
+        [_ (io.panic "HTTP invalid peel error")])
+      (fixture.require
+        (= connects closes)
+        "HTTP invalid peel leaked connection")
+      (suite.v2
+        false
+        ""
+        "refs/heads/main"
+        (suite.ref-line (suite.blob-id false) "refs/heads/main")
+        (& (suite.blob-id false))
+        (& body))
+      (serve!)
+      (match (fails (& branch) (plan.v1-limits) never).error
+        [(WrongKind) unit]
+        [_ (io.panic "HTTP wrong kind error")])
+      (fixture.require (= connects closes) "HTTP wrong kind leaked connection"))))
+
 ;; Remote text and credentials never reach a coordinator error.
 (define (faults) : unit
   (match (http.fault (gh.GitHttpRemoteFailed "fatal: token=secret"))
@@ -982,5 +1457,7 @@
   (cumulative-wire-limits)
   (tighter-caps)
   (checkout-bounds)
+  (legacy-tests)
+  (session-cancellation)
   (faults)
   42)

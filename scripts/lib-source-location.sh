@@ -64,38 +64,3 @@ resolve_source_locations() {
     ' < /dev/null
 }
 
-# Owned by scripts/verify-integration-manifest-validator.sh, the one entry point
-# that runs it on both hosts. Use a new child directory; retain all probe evidence.
-source_location_self_test() (
-    set -eu
-    mkdir -p "$1"
-    sl_test_root=$(mktemp -d "$1/probe.XXXXXX")
-    printf 'prefix\n  (anchor)\ntail\n' > "$sl_test_root/site.tl"
-    sl_test_spec='before @loc{site.tl;3;  (anchor)} after'
-    sl_test_actual=$(resolve_source_locations "$sl_test_spec" "$sl_test_root")
-    [ "$sl_test_actual" = 'before site.tl:2:3 after' ]
-    [ "$(resolve_source_locations "$sl_test_spec" "$sl_test_root" variants)" = "$(printf 'before site.tl:2:3 after\nbefore site.tl:3:3 after\nbefore site.tl:2:4 after')" ]
-    [ "$(resolve_source_locations 'literal\\n' "$sl_test_root" variants)" = 'literal\\n' ]
-    printf 'prefix\n\n  (anchor)\ntail\n' > "$sl_test_root/site.tl"
-    [ "$(resolve_source_locations "$sl_test_spec" "$sl_test_root")" = 'before site.tl:3:3 after' ]
-    printf 'prefix\r\n  (anchor)\r\ntail\r\n' > "$sl_test_root/site.tl"
-    [ "$(resolve_source_locations "$sl_test_spec" "$sl_test_root")" = "$sl_test_actual" ]
-    [ "$(resolve_source_locations 'literal\\n' "$sl_test_root")" = 'literal\\n' ]
-    [ "$(resolve_source_locations '@loc{site.tl;3;  (anchor)} @loc{site.tl;4;  (anchor)}' "$sl_test_root")" = 'site.tl:2:3 site.tl:2:4' ]
-    for sl_test_bad in \
-        '@loc{site.tl;3;missing}' '@loc{absent.tl;3;  (anchor)}' \
-        '@loc{site.tl;0;  (anchor)}' '@loc{site.tl;99;  (anchor)}' \
-        '@loc{../site.tl;3;  (anchor)}' '@loc{/site.tl;3;  (anchor)}' \
-        '@loc{site.tl;3;}' '@loc{site.tl;3;  (anchor)' '@loc{site.tl}'; do
-        if resolve_source_locations "$sl_test_bad" "$sl_test_root" > "$sl_test_root/bad.out" 2> "$sl_test_root/bad.err"; then
-            echo "source location self-test accepted: $sl_test_bad" >&2
-            exit 1
-        fi
-    done
-    printf '  (anchor)\n  (anchor)\n' > "$sl_test_root/site.tl"
-    if resolve_source_locations "$sl_test_spec" "$sl_test_root" > "$sl_test_root/duplicate.out" 2> "$sl_test_root/duplicate.err"; then
-        echo 'source location self-test accepted duplicate anchor' >&2
-        exit 1
-    fi
-    echo 'source location expectation self-test passed'
-)

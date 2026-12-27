@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/cli/c415-cross-check-stdlib.cases	stage2-c415-cross-check-stdlib	@corpus	Cross-target check stdlib module cases.

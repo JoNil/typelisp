@@ -272,6 +272,7 @@ classify_http_failure() {
     _chf_hdr=$3
     _chf_body=$4
     _chf_err=$5
+    _chf_allow_html_403=${6:-0}
 
     LAST_HTTP_STATUS=
     LAST_HTTP_REASON=
@@ -283,6 +284,7 @@ classify_http_failure() {
     _chf_retry_after=$(header_value "$_chf_hdr" "retry-after")
     _chf_rl_rem=$(header_value "$_chf_hdr" "x-ratelimit-remaining")
     _chf_rl_reset=$(header_value "$_chf_hdr" "x-ratelimit-reset")
+    _chf_content_type=$(header_value "$_chf_hdr" "content-type")
     _chf_snippet=$(summarize_error_body "$_chf_body")
 
     case "$_chf_code" in
@@ -340,12 +342,37 @@ classify_http_failure() {
                     LAST_HTTP_REASON="HTTP 403 (rate limit)"
                 fi
             else
-                LAST_RETRYABLE=0
-                LAST_AUTH_FAILURE=1
-                if [ -n "$_chf_snippet" ]; then
-                    LAST_HTTP_REASON="HTTP 403 (permission/auth error: $_chf_snippet)"
+                _chf_is_html=0
+                if [ "$_chf_allow_html_403" -eq 1 ]; then
+                    if [ -n "$_chf_content_type" ] &&
+                        printf '%s\n' "$_chf_content_type" | grep -Eiq '^text/html([[:space:]]*;|$)'; then
+                        _chf_is_html=1
+                    elif ! printf '%s\n' "$_chf_content_type" | grep -Eiq '^application/json([[:space:]]*;|$)' &&
+                        [ -s "$_chf_body" ] &&
+                        { head -c 4096 "$_chf_body" 2>/dev/null; printf '\n'; } | tr '\r\n' '  ' |
+                        grep -Eiq '^[[:space:]]*(<!doctype[[:space:]]+html|<html([[:space:]>]|$))'; then
+                        _chf_is_html=1
+                    fi
+                fi
+                if [ "$_chf_is_html" -eq 1 ]; then
+                    LAST_RETRYABLE=1
+                    LAST_TRANSIENT_HTTP=1
+                    if [ -n "$_chf_retry_after" ]; then
+                        LAST_RETRY_AFTER=$(parse_retry_after_seconds "$_chf_retry_after")
+                    fi
+                    if [ -n "$_chf_snippet" ]; then
+                        LAST_HTTP_REASON="HTTP 403 (transient HTML error: $_chf_snippet)"
+                    else
+                        LAST_HTTP_REASON="HTTP 403 (transient HTML error)"
+                    fi
                 else
-                    LAST_HTTP_REASON="HTTP 403 (permission/auth error)"
+                    LAST_RETRYABLE=0
+                    LAST_AUTH_FAILURE=1
+                    if [ -n "$_chf_snippet" ]; then
+                        LAST_HTTP_REASON="HTTP 403 (permission/auth error: $_chf_snippet)"
+                    else
+                        LAST_HTTP_REASON="HTTP 403 (permission/auth error)"
+                    fi
                 fi
             fi
             ;;
@@ -423,7 +450,9 @@ http_get_to_file() {
         esac
     fi
 
-    classify_http_failure "$_hgtf_rc" "$_hgtf_code" "$_hgtf_hdr" "$_hgtf_out" "$_hgtf_err"
+    _hgtf_allow_html_403=1
+    [ "$_hgtf_use_token" -eq 0 ] || _hgtf_allow_html_403=0
+    classify_http_failure "$_hgtf_rc" "$_hgtf_code" "$_hgtf_hdr" "$_hgtf_out" "$_hgtf_err" "$_hgtf_allow_html_403"
     rm -f "$_hgtf_raw_hdr" "$_hgtf_hdr" "$_hgtf_err" "$_hgtf_out"
     return 1
 }

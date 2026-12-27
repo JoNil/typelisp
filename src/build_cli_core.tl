@@ -841,6 +841,8 @@
         [else (set! has-source true)]))
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
@@ -933,7 +935,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
             --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
@@ -1016,7 +1018,8 @@
           (lock_controls.empty)
           (native_tools.empty)
           (pkg_policy.package-policy-default)
-          compiler_diagnostic.compiler-error-budget-default))]
+          compiler_diagnostic.compiler-error-budget-default
+          compiler_diagnostic.compiler-comptime-fuel-default))]
     (when
       (= count (+ idx 1))
       (build_run_core.source-tool-read-worker-header!
@@ -1315,6 +1318,8 @@
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(not has-manifest)
@@ -2166,7 +2171,35 @@
   (home arena.Arena)
   (invocation (& p cli_option.CompilerInvocationPaths))
   (inputs build_run_core.SourceToolNativeLink)
-  (admitted ResultBuildPackageString))
+  (admitted ResultBuildPackageString)
+  (expanded-test-paths cli_svec.Vec))
+
+(define (build-package-collect-expanded-test-paths
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(ast.AstDecl.Test _ _ _ _)
+          (let
+            [path : String (ast.ast-decl-path-list-get paths index "")]
+            (when
+              (> (string.string-length (& path)) 0)
+              (let
+                [seen? : bool false]
+                (for [j (iterator.range 0 (cli_svec.len (& out)))]
+                  (when
+                    (string.eq (& (cli_svec.get (& out) j "")) (& path))
+                    (set! seen? true)))
+                (unless
+                  seen?
+                  (cli_svec.push-ref! (&mut out) (string.copy (& path)))))))]
+        [_ unit]))
+    out))
 
 (define (build-package-observe-links
   [context : i64]
@@ -2190,7 +2223,10 @@
             paths))
         (set!
           (deref slot).inputs
-          (build_run_core.source-tool-link-inputs-from-decls decls paths))))))
+          (build_run_core.source-tool-link-inputs-from-decls decls paths))
+        (set!
+          (deref slot).expanded-test-paths
+          (build-package-collect-expanded-test-paths decls paths))))))
 
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
@@ -2222,7 +2258,8 @@
 
 (define (build-package-validate-fetched-checkout
   [provenance : (& BuildPackageSourceProvenance)]
-  [manifest : (& load.CompilerPkgManifest)])
+  [manifest : (& load.CompilerPkgManifest)]
+  [audit : bool])
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
@@ -2237,14 +2274,12 @@
                 "entry"
                 (string.copy (& manifest.entry))
                 (string.copy (& checkout-root)))))]
-        (let
-          [_
-            (try
-              (build-package-checkout-result
-                (& checkout-root)
-                (package_source_core.package-source-fetched-checkout-audit
-                  (string.copy (& manifest.name))
-                  (string.copy (& checkout-root)))))]
+        (if audit
+          (build-package-checkout-result
+            checkout-root
+            (package_source_core.package-source-fetched-checkout-audit
+              (string.copy (& manifest.name))
+              (string.copy checkout-root)))
           (Ok "")))]))
 
 (define (build-package-validate-graph-node-checkout
@@ -2252,7 +2287,8 @@
   (:cold) : ResultBuildPackageString
   (build-package-validate-fetched-checkout
     (& node.provenance)
-    (& node.manifest)))
+    (& node.manifest)
+    true))
 
 (defmacro (build-git-dep-error [alias : Expr] [message : Expr]) : Expr
   `(str_cat.str-cat
@@ -2803,7 +2839,8 @@
       (& (cache_tx.stage-checkout attempt cancel cache_tx.ValidateInventory))
       (& key.commit)
       (& checkout.raw)
-      inventory)
+      inventory
+      false)
       [(Err failure)
         (return
           (Err
@@ -3118,6 +3155,9 @@
               published.outcome)
             (Ok commit)]
           [(Err message)
+            (when
+              (string.contains (& message) "validate cache stage: ")
+              (set! attempt.step (Admission)))
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
 ;; The loader normalizes the checkout while rooted I/O retains the
@@ -3662,10 +3702,40 @@
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
-  [fetch : (& BuildPackageCacheFetch)])
+  [policy : (& pkg_policy.PackagePolicy)]
+  [source : BuildPackageCacheSource]
+  [mask : i64])
   (:cold) : ResultBuildPackageString
   (let
-    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [injected source.cancel]
+    [os-polls : i64 0]
+    [p
+      (unsafe
+        (ptr->int (ptr-addr-of os-polls)))]
+    [cancel
+      (lambda ([phase : cache_tx.Checkpoint]) : bool
+        (or
+          (injected phase)
+          (and
+            (match phase
+              [(or (ValidateInventory) (ValidateStage))
+                (unsafe
+                  (let
+                    [cell : (MutPtr i64) (int->ptr p : (MutPtr i64))]
+                    [n (ptr-read cell)]
+                    (ptr-write! cell (+ n 1))
+                    (= (bit-and n 63) 0)))]
+              [_
+                (unsafe
+                  (ptr-write! (int->ptr p : (MutPtr i64)) 0))
+                true])
+            (build-package-publication-cancelled? mask))))]
+    [fetch
+      (BuildPackageCacheFetch
+        (pkg_policy.clone-package-policy policy)
+        source
+        mask
+        cancel)]
     [_ (try (build-package-cache-checkpoint cancel cache_tx.Root alias path))]
     [_
       (if (pkg_policy.package-policy-frozen? (& fetch.policy))
@@ -3694,7 +3764,7 @@
               alias
               dep
               expected
-              fetch
+              (& fetch)
               path
               (& root))
             (Err (build-package-cache-problem alias path error)))]
@@ -3734,14 +3804,6 @@
           (OperationalFailure
             (build-git-dep-error alias "could not monitor cancellation")))))
     (let
-      [injected source.cancel]
-      [fetch
-        (BuildPackageCacheFetch
-          (pkg_policy.clone-package-policy policy)
-          source
-          mask
-          (lambda ([phase : cache_tx.Checkpoint]) : bool
-            (or (injected phase) (build-package-publication-cancelled? mask))))]
       [result
         (build-package-cache-transaction
           sources
@@ -3750,7 +3812,9 @@
           alias
           dep
           expected
-          (& fetch))]
+          policy
+          source
+          mask)]
       [interrupted
         (cfg
           windows
@@ -4533,7 +4597,8 @@
       (try
         (build-package-validate-fetched-checkout
           (& provenance)
-          (& dep-manifest)))]
+          (& dep-manifest)
+          false))]
     (when
       (load.compiler-pkg-settings-stdlib-root? (& dep-manifest.settings))
       (return
@@ -5313,7 +5378,7 @@
         (ci.intern-generated-canonical-name logical-symbol)]
       [item : tlci.TlciSpmdSpecialization
         (tlci.tlci-make-spmd-specialization
-          "spmd-call-v1"
+          "spmd-call-v2"
           (lower.lower-spmd-package-backend-name spmd-backend)
           lanes
           args
@@ -6057,7 +6122,8 @@
     [size : i64 (string.string-length header)]
     [marker : i64 (string.string-length "\nwarnings\n")]
     (when (= size 0) (return Clean))
-    (match (load.compiler-load-try-read-file-text
+    ;; The lint stamp is the build's own file, which a fetched checkout does not track.
+    (match (load.compiler-load-try-read-disk-text
       (& (build-package-lint-stamp-path artifact-path)))
       [(ErrIoString _) Unreplayable]
       [(OkIoString text)
@@ -6951,27 +7017,59 @@
 ;; paths from an old fingerprint cannot reveal new, higher-priority matches.
 (define (build-package-lib-source-transcript
   [base : (& str)]
-  [ledger : (& source_overlay.CompilerSourceLedger)]) : String
+  [ledger : (& source_overlay.CompilerSourceLedger)]
+  [load-state : (& load.CompilerLoadSessionState)]
+  [cwd : (& str)]
+  [stdlib-roots : (& cli_svec.Vec)]
+  [std-ids : (&mut cli_svec.Vec)]) : String
   (if (source_overlay.compiler-source-ledger-failed? ledger)
     ""
     (let
       [buf : text_buf.TextBuf
         (text_buf.append (text_buf.empty) (string.copy base))]
+      [seen-std : cli_svec.Vec (cli_svec.new)]
       (for [i
         (iterator.range 0 (source_overlay.compiler-source-ledger-count ledger))]
         (let
           [entry : source_overlay.CompilerSourceLedgerEntry
             (source_overlay.compiler-source-ledger-get ledger i)]
-          (match entry.class
-            [(Disk)
-              (set!
-                buf
-                (text_buf.append
+          [owned : String
+            (match entry.class
+              [(Disk)
+                (set!
                   buf
-                  (build-package-transcript-field
-                    (str_cat.str-cat "resolved-source-sha256:" entry.path)
-                    entry.content.sha256)))]
-            [_ unit])))
+                  (text_buf.append
+                    buf
+                    (build-package-transcript-field
+                      (str_cat.str-cat "resolved-source-sha256:" (& entry.path))
+                      (string.copy (& entry.content.sha256)))))
+                (let
+                  [sid : i64
+                    (load.compiler-load-session-state-stdlib-suffix-id
+                      load-state
+                      (& entry.path))]
+                  (cond
+                    [(>= sid 0) (str_cat.str-cat "stdlib/" (ci.intern-str sid))]
+                    [else
+                      (load.compiler-load-stdlib-owned-path-at
+                        load-state
+                        cwd
+                        (string.copy (& entry.path))
+                        stdlib-roots)]))]
+              [_ (string.copy (& entry.logical-path))])]
+          [norm : String (load.compiler-load-normalize-path (& owned))]
+          (when
+            (load.compiler-load-stdlib-import? (& norm))
+            (let
+              [rel : String (load.compiler-load-stdlib-suffix (& norm))]
+              (unless
+                (cli_svec.contains? (& seen-std) (& rel))
+                (cli_svec.push-ref! (&mut seen-std) (string.copy (& rel)))
+                (cli_svec.push-ref!
+                  std-ids
+                  (build_run_core.source-tool-identity-entry
+                    (& rel)
+                    (& entry.content.sha256))))))))
       (text_buf.render buf))))
 
 (define (build-package-lib-member-transcript [members : (& cli_svec.Vec)])
@@ -7021,8 +7119,9 @@
       (let
         [archive-bytes (byte_buf.as-bytes (& contents))]
         [digest (build-package-content-digest archive-bytes)]
+        ;; The runtime inputs are the build's own file, which a fetched checkout does not track.
         [old : String
-          (match (load.compiler-load-try-read-file-text fingerprint-path)
+          (match (load.compiler-load-try-read-disk-text fingerprint-path)
             [(OkIoString text) text]
             [(ErrIoString _) (return (Stale))])]
         (match (build-package-lib-output-fingerprint
@@ -8389,7 +8488,11 @@
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
     [session : (&mut BuildPackageLintSession)]
-    [lint : (& check_cli_core.SelfhostCheckLint)])
+    [lint : (& check_cli_core.SelfhostCheckLint)]
+    [check-expanded : bool]
+    [reachable-files : (& cli_svec.Vec)]
+    [already-preflighted : (& cli_svec.Vec)]
+    [expanded-preflight-out : (&mut cli_svec.Vec)])
     (:cold) : i64
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
@@ -8410,7 +8513,8 @@
               scope.home
               paths
               (build_run_core.source-tool-link-inputs-empty)
-              (Ok ""))))]
+              (Ok "")
+              (cli_svec.new))))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -8440,16 +8544,47 @@
           [(Err failure)
             (build-package-print-failure failure)
             false])]
-      ;; A refused link row or a denied lint result of the checked program
-      ;; stops the build before any assembly, object, or fingerprint is
-      ;; written.
+      ;; A refused link row, an unpreflighted expanded test, or a denied lint
+      ;; result stops the build before any assembly, object, or fingerprint is
+      ;; written. Check expanded tests before publishing lint so a preflight
+      ;; retry does not print non-denied warnings twice.
       [_gate : unit
         (match (& lowered)
           [(Ok _ _ _ _ _ _ lower-state)
+            (unless
+              admitted
+              (build-package-lint-abandon! session)
+              (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+                lower-state)
+              (build-package-runtime-scope-release! scope)
+              (return 1))
             (when
-              (or
-                (not admitted)
-                (build-package-lint-gate! session lint (& entry-path)))
+              check-expanded
+              (let
+                [observed-test-paths : cli_svec.Vec
+                  (replace!
+                    (array-ref observed 0).expanded-test-paths
+                    (cli_svec.new))]
+                [expanded-tests : cli_svec.Vec
+                  (build-package-filter-unpreflighted-sources
+                    (test_cli_core.tltest-match-expanded-test-package-sources
+                      (& observed-test-paths)
+                      reachable-files
+                      manifest-dir
+                      (& name)
+                      stdlib-roots)
+                    already-preflighted)]
+                (when
+                  (> (cli_svec.len (& expanded-tests)) 0)
+                  (set! (deref expanded-preflight-out) expanded-tests)
+                  (build-package-lint-abandon! session)
+                  (ast.ast-node-pool-reader-clear!)
+                  (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+                    lower-state)
+                  (build-package-runtime-scope-release! scope)
+                  (return 0))))
+            (when
+              (build-package-lint-gate! session lint (& entry-path))
               (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
                 lower-state)
               (build-package-runtime-scope-release! scope)
@@ -8457,6 +8592,7 @@
           [_
             (unless
               admitted
+              (build-package-lint-abandon! session)
               (build-package-runtime-scope-release! scope)
               (return 1))])]
       [observed-inputs : build_run_core.SourceToolNativeLink
@@ -9317,6 +9453,7 @@
     [stage : BuildPackageStagePaths]
     [mods-dir : String]
     [emitted : tli_extract.TliPartitionedEmitResult]
+    [identity-entries : cli_svec.Vec]
     [target : be_state.CompilerBackendTarget]
     [fingerprint-path : String]
     [tlci-text : String]
@@ -9347,6 +9484,14 @@
                 (return 1)]))))
       (let
         [asm-text : String (text_buf.render combined-asm)]
+        [asm-count : i64 (array-length emitted.asm-files)]
+        [providers? : bool false]
+        [hash-buf : text_buf.TextBuf
+          (text_buf.append
+            (text_buf.empty)
+            (str_cat.str-cat (& request.manifest.name) "\n"))]
+        [len : i64 (string.string-length (& asm-text))]
+        [pos : i64 0]
         (match (build_run_core.source-tool-write-file
           (& stage.asm)
           (& asm-text)
@@ -9356,7 +9501,44 @@
             (build-package-lib-clean-mods-dir! (& mods-dir))
             (build-package-clean-stage (& stage))
             (events.report-error message)
-            (return 1)])))
+            (return 1)])
+        (when
+          (and request.embed-providers (> asm-count 0))
+          (let
+            [last-asm (& (array-ref emitted.asm-files (- asm-count 1)))]
+            [plen : i64 (- (string.string-length last-asm) 19)]
+            (when
+              (and
+                (> plen 0)
+                (string.is-string-prefix-at last-asm "_stdlib-providers.s" plen))
+              (set! providers? true)
+              (for [i (iterator.range 0 plen)]
+                (let
+                  [ch : char (string.string-ref last-asm i)]
+                  (unless (and (>= ch '0') (<= ch '9')) (set! providers? false)))))))
+        (unless providers? (set! identity-entries (cli_svec.new)))
+        (while (< pos len)
+          (let
+            [nl : i64 (string.index-of-byte (& asm-text) pos (cast 10 : u8))]
+            [end : i64 (cond [(< nl 0) len] [else (+ nl 1)])]
+            [line (string.substring-view (& asm-text) pos (- end pos))]
+            [trim (string.trim-view line)]
+            (unless
+              (or
+                (string.is-string-prefix-at trim ".file " 0)
+                (string.is-string-prefix-at trim ".cv_file " 0))
+              (set! hash-buf (text_buf.append hash-buf (string.copy line))))
+            (set! pos end)))
+        (let
+          [hash-input : String (text_buf.render hash-buf)]
+          (match (sha256.digest (byte_buf.str-as-bytes (& hash-input)))
+            [(Sha256FinalizeOk digest)
+              (cli_svec.push-ref!
+                (&mut identity-entries)
+                (build_run_core.source-tool-identity-entry
+                  (& request.manifest.name)
+                  (& (sha256.to-hex (& digest)))))]
+            [_ unit]))))
     (match (build_run_core.source-tool-assemble-module-archive
       target
       (& mods-dir)
@@ -9366,7 +9548,8 @@
         (tli_extract.tli-partition-sanitize-module-filename
           (& request.manifest.name))
         ".s")
-      (& stage.artifact))
+      (& stage.artifact)
+      (& identity-entries))
       [(Err message)
         (build-package-lib-clean-mods-dir! (& mods-dir))
         (build-package-clean-stage (& stage))
@@ -9392,10 +9575,15 @@
     [request : (& BuildPackageEmitRequest)]
     [session : (&mut BuildPackageLintSession)]
     [input-transcript : String]
+    [stdlib-ids : cli_svec.Vec]
     [decls : ast.AstDeclList]
     [raw-paths : ast.AstDeclPathList]
     [owned-paths : ast.AstDeclPathList]
-    [cfgs : sym_i64_env.SymI64Env])
+    [cfgs : sym_i64_env.SymI64Env]
+    [check-expanded : bool]
+    [reachable-files : (& cli_svec.Vec)]
+    [already-preflighted : (& cli_svec.Vec)]
+    [expanded-preflight-out : (&mut cli_svec.Vec)])
     (:cold) : i64
     (let
       [output-dir : String
@@ -9526,6 +9714,30 @@
               (events.report-error message)
               1)]
           [(Ok _ ctx env checked-paths)
+            ;; Check expanded tests before publishing lint so a preflight retry
+            ;; does not print non-denied warnings twice.
+            (when
+              check-expanded
+              (let
+                [expanded-tests : cli_svec.Vec
+                  (build-package-filter-unpreflighted-sources
+                    (test_cli_core.tltest-job-expanded-test-package-sources
+                      job
+                      reachable-files
+                      (& request.manifest-dir)
+                      (& request.manifest.name)
+                      (& request.resolved.stdlib-bindings))
+                    already-preflighted)]
+                (when
+                  (> (cli_svec.len (& expanded-tests)) 0)
+                  (set! (deref expanded-preflight-out) expanded-tests)
+                  (build-package-lint-abandon! session)
+                  (tc_core.tc-global-call-effects-finish! job)
+                  (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                  (build-package-runtime-scope-release! scope)
+                  (build-package-lib-clean-mods-dir! (& mods-dir))
+                  (build-package-clean-stage (& stage))
+                  (return 0))))
             ;; A denied lint result stops the library before extraction,
             ;; lowering, or any staged artifact is committed.
             (when
@@ -9776,6 +9988,7 @@
                               stage
                               mods-dir
                               emitted
+                              stdlib-ids
                               target
                               fingerprint-path
                               tlci-text
@@ -9966,7 +10179,8 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defenum ResultBuildPackageEmit
     (Finished i64)
-    (Preflight cli_svec.Vec bool)
+    (StaticPreflight cli_svec.Vec bool)
+    (ExpandedPreflight cli_svec.Vec)
     ;; The archive predicted fresh was stale: retry with the lint scanned.
     (Rescan)))
 
@@ -9987,15 +10201,51 @@
     (:cold) : ResultBuildPackageEmit
     (match value
       [(Finished status) (Finished status)]
-      [(Preflight inline-sources doctests)
-        (Preflight (cli_svec.clone-vec inline-sources) doctests)]
+      [(StaticPreflight inline-sources doctests)
+        (StaticPreflight (cli_svec.clone-vec inline-sources) doctests)]
+      [(ExpandedPreflight inline-sources)
+        (ExpandedPreflight (cli_svec.clone-vec inline-sources))]
       [(Rescan) (Rescan)])))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-filter-unpreflighted-sources
+    [candidates : cli_svec.Vec]
+    [already-preflighted : (& cli_svec.Vec)])
+    (:cold) : cli_svec.Vec
+    (let
+      [already-count : i64 (cli_svec.len already-preflighted)]
+      (when (<= already-count 0) (return candidates))
+      (let
+        [out : cli_svec.Vec (cli_svec.new)]
+        (for [index (iterator.range 0 (cli_svec.len (& candidates)))]
+          (let
+            [candidate : String (cli_svec.get (& candidates) index "")]
+            [candidate-norm : String
+              (load.compiler-load-normalize-path (& candidate))]
+            [seen? : bool false]
+            (for [j (iterator.range 0 already-count)]
+              (unless
+                seen?
+                (let
+                  [prior : String (cli_svec.get already-preflighted j "")]
+                  (when
+                    (or
+                      (string.eq (& candidate) (& prior))
+                      (string.eq
+                        (& candidate-norm)
+                        (& (load.compiler-load-normalize-path (& prior)))))
+                    (set! seen? true)))))
+            (unless seen? (cli_svec.push-ref! (&mut out) candidate))))
+        out))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt-unlocked
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
     [predict : bool])
     (:cold) : ResultBuildPackageEmit
     (let
@@ -10016,7 +10266,9 @@
                 (build-package-emit-one-in-runtime-scope
                   scope
                   request
-                  check-closure
+                  check-static
+                  check-expanded
+                  preflighted-sources
                   predict)))]
           result)))))
 
@@ -10032,7 +10284,9 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool])
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)])
     (:cold) : ResultBuildPackageEmit
     (let
       ;; A dependency's archive has its own directory but shares the interface,
@@ -10058,13 +10312,22 @@
           (build-mkdir-ok? (& archive-dir)))
           (match (build-package-emit-attempt-unlocked
             request
-            check-closure
+            check-static
+            check-expanded
+            preflighted-sources
             true)
             [(Rescan)
-              (build-package-emit-attempt-unlocked request check-closure false)]
+              (build-package-emit-attempt-unlocked
+                request
+                check-static
+                check-expanded
+                preflighted-sources
+                false)]
             [(Finished status) (Finished status)]
-            [(Preflight inline-sources doctests)
-              (Preflight inline-sources doctests)])
+            [(StaticPreflight inline-sources doctests)
+              (StaticPreflight inline-sources doctests)]
+            [(ExpandedPreflight inline-sources)
+              (ExpandedPreflight inline-sources)])
           (begin
             (events.report-error
               (str_cat.str-cat
@@ -10101,54 +10364,113 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-run-inline-preflight
+    [request : (& BuildPackageEmitRequest)]
+    [inline-sources : cli_svec.Vec])
+    (:cold) : i64
+    (let
+      [status : i64
+        (test_cli_core.tltest-inline-typecheck-package-sources-forced-with-cfg
+          inline-sources
+          (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
+          (string.copy (& request.manifest-dir))
+          (string.copy (& request.manifest.name))
+          (load.clone-compiler-pkg-deps (& request.validation-deps))
+          (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
+          (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
+          (& request.graph-roots)
+          "typecheck-prefix-inline-build-package"
+          test_cli_core.TlTestInlineObserve.Unobserved
+          true
+          (& (cli_svec.new)))]
+      (when (not (= status 0)) (return status))
+      (compiler_driver_core.compiler-driver-reset-file-state!)
+      (ci.intern-persistent-arena-reset!)
+      0)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-with-surface
     [request : (& BuildPackageEmitRequest)])
     (:cold) : i64
-    (match (build-package-emit-attempt request request.validate-tests)
-      [(Finished status) status]
-      [(Preflight inline-sources doctests)
-        (let
-          [inline-status : i64
-            (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
-              inline-sources
-              (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
-              (string.copy (& request.manifest-dir))
-              (string.copy (& request.manifest.name))
-              (load.clone-compiler-pkg-deps (& request.validation-deps))
-              (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
-              (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
-              (& request.graph-roots)
-              "typecheck-prefix-inline-build-package"
-              test_cli_core.TlTestInlineObserve.Unobserved)]
-          (when (not (= inline-status 0)) (return inline-status))
-          (compiler_driver_core.compiler-driver-reset-file-state!)
-          (ci.intern-persistent-arena-reset!)
-          (when
-            doctests
-            (let
-              [status : i64
-                (build-package-run-doctest-worker
-                  (& request.resolved)
-                  (string.copy (& request.manifest-path))
-                  ;; The worker receives the exact validation view.
-                  (&
-                    (build-package-manifest-with-deps
-                      (load.clone-compiler-pkg-manifest (& request.manifest))
-                      (load.clone-compiler-pkg-deps (& request.validation-deps))))
-                  (& request.graph-cfgs)
-                  (& request.graph-roots)
-                  (& request.invocation))]
-              (when (not (= status 0)) (return status))
-              (compiler_driver_core.compiler-driver-reset-file-state!)
-              (ci.intern-persistent-arena-reset!)))
-          (match (build-package-emit-attempt request false)
-            [(Finished status) status]
-            [(or (Preflight _ _) (Rescan))
-              (events.report-error "build: package preflight did not complete")
-              1]))]
-      [(Rescan)
-        (events.report-error "build: package lint rescan did not complete")
-        1])))
+    (let
+      [empty-preflighted : cli_svec.Vec (cli_svec.new)]
+      (match (build-package-emit-attempt
+        request
+        request.validate-tests
+        request.validate-tests
+        (& empty-preflighted))
+        [(Finished status) status]
+        [(StaticPreflight inline-sources doctests)
+          (let
+            [preflighted : cli_svec.Vec (cli_svec.clone-vec (& inline-sources))]
+            [inline-status : i64
+              (build-package-run-inline-preflight request inline-sources)]
+            (when (not (= inline-status 0)) (return inline-status))
+            (when
+              doctests
+              (let
+                [status : i64
+                  (build-package-run-doctest-worker
+                    (& request.resolved)
+                    (string.copy (& request.manifest-path))
+                    ;; The worker receives the exact validation view.
+                    (&
+                      (build-package-manifest-with-deps
+                        (load.clone-compiler-pkg-manifest (& request.manifest))
+                        (load.clone-compiler-pkg-deps
+                          (& request.validation-deps))))
+                    (& request.graph-cfgs)
+                    (& request.graph-roots)
+                    (& request.invocation))]
+                (when (not (= status 0)) (return status))
+                (compiler_driver_core.compiler-driver-reset-file-state!)
+                (ci.intern-persistent-arena-reset!)))
+            (match (build-package-emit-attempt
+              request
+              false
+              true
+              (& preflighted))
+              [(Finished status) status]
+              [(ExpandedPreflight expanded-sources)
+                (let
+                  [expanded-status : i64
+                    (build-package-run-inline-preflight
+                      request
+                      expanded-sources)]
+                  (when (not (= expanded-status 0)) (return expanded-status))
+                  (match (build-package-emit-attempt
+                    request
+                    false
+                    false
+                    (& empty-preflighted))
+                    [(Finished status) status]
+                    [(or (StaticPreflight _ _) (ExpandedPreflight _) (Rescan))
+                      (events.report-error
+                        "build: package preflight did not complete")
+                      1]))]
+              [(or (StaticPreflight _ _) (Rescan))
+                (events.report-error
+                  "build: package preflight did not complete")
+                1]))]
+        [(ExpandedPreflight expanded-sources)
+          (let
+            [expanded-status : i64
+              (build-package-run-inline-preflight request expanded-sources)]
+            (when (not (= expanded-status 0)) (return expanded-status))
+            (match (build-package-emit-attempt
+              request
+              false
+              false
+              (& empty-preflighted))
+              [(Finished status) status]
+              [(or (StaticPreflight _ _) (ExpandedPreflight _) (Rescan))
+                (events.report-error
+                  "build: package preflight did not complete")
+                1]))]
+        [(Rescan)
+          (events.report-error "build: package lint rescan did not complete")
+          1]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10163,6 +10485,20 @@
     ;; Whether a configured lint skipped its scan for an archive predicted
     ;; fresh.
     (pending bool)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Abandon the artifact's observed check without publishing findings.
+  (define (build-package-lint-abandon!
+    [session : (&mut BuildPackageLintSession)])
+    (:cold) : unit
+    (compiler_check_core.compiler-check-observer-abandon!
+      (replace!
+        session.state
+        compiler_check_core.CompilerCheckObserverState.Idle))
+    (lint_driver_core.selfhost-lint-collector-finish-unsafe!
+      (&mut session.collector)
+      false)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10198,7 +10534,9 @@
   (define (build-package-emit-one-in-runtime-scope
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
     [predict : bool])
     (:cold) : ResultBuildPackageEmit
     (let
@@ -10239,7 +10577,9 @@
         (build-package-emit-one-observed
           scope
           request
-          check-closure
+          check-static
+          check-expanded
+          preflighted-sources
           (&mut session))]
       ;; A check that ended before the gate delivers nothing. A failure path
       ;; that released the runtime scope released its job with it; the flag
@@ -10259,7 +10599,7 @@
           (unsafe
             ;; unsafe: restores the enclosing load session before the scratch arena ends
             (match (& result)
-              [(Preflight _ _)
+              [(or (StaticPreflight _ _) (ExpandedPreflight _))
                 (compiler_driver_core.compiler-driver-package-runtime-scope-release!
                   (&mut live-scope))]
               [_ (build-package-runtime-scope-release! live-scope)]))
@@ -10292,7 +10632,8 @@
             [(Unreplayable) false]
             [(or (Clean) (Warnings _)) true]))
         (return false))
-      (match (load.compiler-load-try-read-file-text (& fingerprint-path))
+      ;; The runtime inputs are the build's own file, which a fetched checkout does not track.
+      (match (load.compiler-load-try-read-disk-text (& fingerprint-path))
         [(ErrIoString _) false]
         [(OkIoString text)
           (let
@@ -10328,7 +10669,9 @@
   (define (build-package-emit-one-observed
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
     [session : (&mut BuildPackageLintSession)])
     (:cold) : BuildPackageObservedEmit
     (let
@@ -10384,6 +10727,7 @@
               (cfg_core.compiler-cfg-remove-id
                 load-cfgs
                 (ci.intern "compiler-backtrace"))))]
+        [stdlib-ids : cli_svec.Vec (cli_svec.new)]
         [input-transcript : String
           (if capture-inputs
             (let
@@ -10396,7 +10740,11 @@
                     (string.copy (& request.lib-input-transcript))
                     (build-package-stdlib-transcript
                       (& scope.state.load-session))))
-                (& ledger)))
+                (& ledger)
+                (& scope.state.load-session)
+                (& request.invocation.cwd)
+                (& request.resolved.stdlib-bindings)
+                (&mut stdlib-ids)))
             "")]
         [verify-lib-deps? : bool
           (cfg
@@ -10484,10 +10832,9 @@
             ;; A stale archive needs the lint the skipped scan would have
             ;; collected.
             (when session.pending (return (ObservedLive (Rescan) scope)))
-            (when
-              check-closure
-              (let
-                [files : cli_svec.Vec
+            (let
+              [files : cli_svec.Vec
+                (if (or check-static check-expanded)
                   (package_source_core.package-source-reachable-owned-files
                     (&
                       (load.compiler-load-package-reachable-paths
@@ -10496,65 +10843,76 @@
                         seen))
                     (& request.manifest-dir)
                     (& request.resolved.stdlib-bindings)
-                    (& request.invocation))]
-                [inline-sources : cli_svec.Vec (cli_svec.new)]
-                [doctests : bool false]
-                (for [index (iterator.range 0 (cli_svec.len (& files)))]
-                  (let
-                    [path : String (cli_svec.get (& files) index "")]
-                    (match (test_cli_core.tltest-discover-inline-tests (& path))
-                      [(Readable found)
-                        (when
-                          found
-                          (cli_svec.push-ref!
-                            (&mut inline-sources)
-                            (string.copy (& path))))]
-                      [(Unreadable)
-                        (events.report-error
-                          (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                            (deref
-                              (load.compiler-load-source-read-diagnostic
-                                (& path)))))
-                        (return (ObservedLive (Finished 1) scope))])
-                    (unless
-                      doctests
-                      (match (doc_test.doc-test-discover-package-file (& path))
-                        [(Readable has-examples) (set! doctests has-examples)]
+                    (& request.invocation))
+                  (cli_svec.new))]
+              (when
+                check-static
+                (let
+                  [inline-sources : cli_svec.Vec (cli_svec.new)]
+                  [doctests : bool false]
+                  (for [index (iterator.range 0 (cli_svec.len (& files)))]
+                    (let
+                      [path : String (cli_svec.get (& files) index "")]
+                      (match (test_cli_core.tltest-discover-inline-tests
+                        (& path))
+                        [(Readable found)
+                          (when
+                            found
+                            (cli_svec.push-ref!
+                              (&mut inline-sources)
+                              (string.copy (& path))))]
                         [(Unreadable)
                           (events.report-error
                             (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                               (deref
                                 (load.compiler-load-source-read-diagnostic
                                   (& path)))))
-                          (return (ObservedLive (Finished 1) scope))]))))
-                (when
-                  (or doctests (> (cli_svec.len (& inline-sources)) 0))
-                  (return
-                    (ObservedLive (Preflight inline-sources doctests) scope)))))
-            (let
-              [owned-paths : ast.AstDeclPathList
-                (load.compiler-load-package-owned-paths-for-decls
-                  (& request.manifest.name)
-                  (& request.manifest-dir)
-                  (& request.resolved.stdlib-bindings)
-                  (& request.entry-path)
-                  request.emit-entry
-                  (& decls)
-                  (& paths))]
-              (if is-lib
-                (ObservedReleased
-                  (Finished
+                          (return (ObservedLive (Finished 1) scope))])
+                      (unless
+                        doctests
+                        (match (doc_test.doc-test-discover-package-file
+                          (& path))
+                          [(Readable has-examples) (set! doctests has-examples)]
+                          [(Unreadable)
+                            (events.report-error
+                              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
+                                (deref
+                                  (load.compiler-load-source-read-diagnostic
+                                    (& path)))))
+                            (return (ObservedLive (Finished 1) scope))]))))
+                  (when
+                    (or doctests (> (cli_svec.len (& inline-sources)) 0))
+                    (return
+                      (ObservedLive
+                        (StaticPreflight inline-sources doctests)
+                        scope)))))
+              (let
+                [owned-paths : ast.AstDeclPathList
+                  (load.compiler-load-package-owned-paths-for-decls
+                    (& request.manifest.name)
+                    (& request.manifest-dir)
+                    (& request.resolved.stdlib-bindings)
+                    (& request.entry-path)
+                    request.emit-entry
+                    (& decls)
+                    (& paths))]
+                [expanded-preflight : cli_svec.Vec (cli_svec.new)]
+                [status : i64
+                  (if is-lib
                     (build-package-emit-lib-tli!
                       scope
                       request
                       session
                       input-transcript
+                      stdlib-ids
                       decls
                       paths
                       owned-paths
-                      cfgs)))
-                (ObservedReleased
-                  (Finished
+                      cfgs
+                      check-expanded
+                      (& files)
+                      preflighted-sources
+                      (&mut expanded-preflight))
                     (build-package-finish-bin-artifacts
                       request.resolved.values.debug
                       (& request.invocation)
@@ -10590,7 +10948,16 @@
                       cfgs
                       (& request.resolved.stdlib-bindings)
                       session
-                      (& request.lint))))))])))))
+                      (& request.lint)
+                      check-expanded
+                      (& files)
+                      preflighted-sources
+                      (&mut expanded-preflight)))]
+                (if (and
+                  (= status 0)
+                  (> (cli_svec.len (& expanded-preflight)) 0))
+                  (ObservedReleased (ExpandedPreflight expanded-preflight))
+                  (ObservedReleased (Finished status)))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -11811,25 +12178,37 @@
   (lint check_cli_core.SelfhostCheckLint)
   (collector lint_driver_core.SelfhostLintMustUseCollector)
   (path String)
-  (source String))
+  (source String)
+  (inline-checked bool)
+  (needs-inline-preflight bool))
 
 ;: The rendered lint result of the source build whose `BuildSourceLint` is at
 ;: `address`, as `Err` when the configured policy denies it.
-(define (build-source-lint-report [address : i64])
+(define (build-source-lint-report
+  [address : i64]
+  [expanded-source-tests : bool])
   (:cold) : build_run_core.ResultSourceToolString
   (let
+    [ptr : (MutPtr BuildSourceLint)
+      (unsafe
+        (int->ptr (cast address : u64) : (MutPtr BuildSourceLint)))]
     [state : BuildSourceLint
       (unsafe
-        (ptr-read (int->ptr (cast address : u64) : (Ptr BuildSourceLint))))]
+        (ptr-read (ptr-cast ptr : (Ptr BuildSourceLint))))]
     [report : check_cli_core.SelfhostCheckLintReport
       (check_cli_core.selfhost-check-lint-report
         (& state.lint)
         state.collector
         (& state.path)
         (& state.source))]
-    (if report.denied
-      (build_run_core.ResultSourceToolString.Err report.rendered)
-      (build_run_core.ResultSourceToolString.Ok report.rendered))))
+    (cond
+      [report.denied
+        (build_run_core.ResultSourceToolString.Err report.rendered)]
+      [(and (not state.inline-checked) expanded-source-tests)
+        (unsafe
+          (set! (deref ptr).needs-inline-preflight true))
+        (build_run_core.ResultSourceToolString.Err "")]
+      [else (build_run_core.ResultSourceToolString.Ok report.rendered)])))
 
 (define (build-doctest-build-source
   [source : String]
@@ -11878,12 +12257,13 @@
 
 ;: Build or run `source`, publishing the lint `typelisp lint` and `typelisp
 ;: check` resolve for it from the build's own production check.
-(define (build-source-linted
+(define (build-source-linted-attempt
   [source : String]
   [resolved : load.ResolvedCompilerConfig]
   [paths : (& cli_option.CompilerInvocationPaths)]
   [link-inputs : build_run_core.SourceToolNativeLink]
-  [action : BuildSourceAction])
+  [action : BuildSourceAction]
+  [inline-checked : bool])
   (:cold) : i64
   (let
     [config : lint_config.ResolvedLintConfig
@@ -11909,11 +12289,11 @@
     [lint : check_cli_core.SelfhostCheckLint
       (check_cli_core.SelfhostCheckLint.Enabled config.policy run)]
     [compiler : load.ResolvedCompilerConfig config.compiler]
-    [values : load.ResolvedCompilerValues compiler.values]
     [target : be_state.CompilerBackendTarget
-      (build_run_core.source-tool-backend-target values.target)]
+      (build_run_core.source-tool-backend-target
+        (target_cfg.clone-compiler-target-cfg (& compiler.values.target)))]
     [mode : be_state.CompilerBackendMode
-      (build_run_core.source-tool-backend-mode values.backend-mode)]
+      (build_run_core.source-tool-backend-mode compiler.values.backend-mode)]
     [text : String
       (match (load.compiler-load-try-read-file-text (& source))
         [(OkIoString text) text]
@@ -11933,7 +12313,13 @@
         (arena.raw-handle facts-arena))]
     [state : (__tl_dyn-array BuildSourceLint)
       (__tl_make-array
-        (BuildSourceLint lint collector (string.copy (& source)) text))]
+        (BuildSourceLint
+          lint
+          collector
+          (string.copy (& source))
+          text
+          inline-checked
+          false))]
     [observed : build_run_core.SourceToolLint
       (build_run_core.SourceToolLint.Observed
         observer
@@ -11941,33 +12327,75 @@
           (cast (ptr->int (__tl_array-data state)) : i64))
         build-source-lint-report)]
     [status : i64
-      (match action
+      (match (& action)
         [(Build output has-output)
           (build_run_core.source-tool-build-source
-            source
-            output
+            (string.copy (& source))
+            (string.copy output)
             has-output
-            target
-            compiler.stdlib-bindings
-            values.cfgs
-            values.opt-level
+            (be_state.clone-compiler-backend-target (& target))
+            (cli_svec.clone-vec (& compiler.stdlib-bindings))
+            (cli_svec.clone-vec (& compiler.values.cfgs))
+            compiler.values.opt-level
             mode
-            link-inputs
+            (build_run_core.clone-source-tool-link-inputs (& link-inputs))
             observed)]
         [(Run runtime-args)
           (build_run_core.source-tool-run-source-linted
-            source
-            target
-            compiler.stdlib-bindings
-            values.cfgs
-            runtime-args
-            values.opt-level
+            (string.copy (& source))
+            (be_state.clone-compiler-backend-target (& target))
+            (cli_svec.clone-vec (& compiler.stdlib-bindings))
+            (cli_svec.clone-vec (& compiler.values.cfgs))
+            (process.clone-process-string-list runtime-args)
+            compiler.values.opt-level
             mode
-            link-inputs
+            (build_run_core.clone-source-tool-link-inputs (& link-inputs))
             true
             observed)])]
+    [needs-inline-preflight : bool (array-ref state 0).needs-inline-preflight]
     (arena.destroy-safe! facts-arena)
-    status))
+    (if needs-inline-preflight
+      (let
+        [inline-status : i64
+          (test_cli_core.tltest-inline-typecheck-file-with-cfg-forced
+            (& source)
+            (& compiler.stdlib-bindings)
+            target
+            (& compiler.values.cfgs)
+            (match (& action)
+              [(Build _ _) "typecheck-prefix-inline-build"]
+              [(Run _) "typecheck-prefix-inline-run"])
+            true)]
+        (if (= inline-status 0)
+          (begin
+            (compiler_driver_core.compiler-driver-reset-file-state!)
+            (build-source-linted-attempt
+              source
+              compiler
+              paths
+              link-inputs
+              action
+              true))
+          inline-status))
+      status)))
+
+(define (build-source-linted
+  [source : String]
+  [resolved : load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [link-inputs : build_run_core.SourceToolNativeLink]
+  [action : BuildSourceAction])
+  (:cold) : i64
+  (let
+    [inline-checked : bool
+      (test_cli_core.tltest-readable-source-has-inline-tests? (& source))]
+    (build-source-linted-attempt
+      source
+      resolved
+      paths
+      link-inputs
+      action
+      inline-checked)))
 
 (define (build-package-graph-options
   [manifest : (& load.CompilerPkgManifest)]
@@ -12469,7 +12897,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace -o <exe> --backend-mode <mode>
            --manifest-path <file> --profile --release --locked --update-lock "
           (tli_cli.tli-sysroot-cli-options)
@@ -12526,6 +12954,8 @@
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [has-source

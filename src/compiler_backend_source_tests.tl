@@ -1,6 +1,7 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
 (import compiler_backend as backend)
+(import tests.backend_mir_text as mir_text)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_lower as lower)
@@ -67,7 +68,7 @@
 (define (assemble-source-for-target
   [source : String]
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (match (backend.compiler-backend-emit-source-for-target source target)
+  (match (mir_text.emit-source-for-target source target)
     [(Err error) (Err error)]
     [(Ok text)
       (match (assemble-for-target (& text) target)
@@ -261,7 +262,7 @@
     [(Ok program spans owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             target
             (Scalar)

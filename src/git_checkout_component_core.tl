@@ -188,7 +188,7 @@
 
 ;: Admit exact Git bytes under v1 or a tightened profile. The key is an
 ;: opaque comparison value. Materialization must use the original spelling.
-(define (admit [text : (& str)] [limits : Limits]) : Admission
+(define (admit-raw [text : (& str)] [limits : Limits] [ctx : bool]) : Admission
   (let
     [maximum : Limits (v1-limits)]
     (unless
@@ -221,27 +221,32 @@
             [(Issue kind offset) (reject text kind offset)]
             [(Count units)
               (let
-                [last : i64 (- size 1)]
-                [byte : u8 (cast (string.string-ref text last) : u8)]
+                [byte : u8 (cast (string.string-ref text (- size 1)) : u8)]
+                [key-length (string.string-length (& collision-key))]
                 (cond
                   [(or (string.eq text ".") (string.eq text ".."))
                     (reject text (DotComponent) 0)]
                   [(or (= byte 32) (= byte 46))
-                    (reject text (TrailingSpaceOrDot) last)]
+                    (reject text (TrailingSpaceOrDot) (- size 1))]
                   [(device? text) (reject text (DeviceName) 0)]
                   [(or
                       (string.eq (& collision-key) ".git")
                       (string.eq (& collision-key) "git~1"))
                     (reject text (GitControlName) 0)]
                   [else
-                    (let
-                      [key-length : i64
-                        (string.string-length (& collision-key))]
-                      (Admitted
-                        (Component
-                          (string.copy text)
-                          collision-key
-                          size
-                          units
-                          key-length
-                          (format.format-debug-string-core text))))]))])]))))
+                    (Admitted
+                      (Component
+                        (string.copy text)
+                        collision-key
+                        size
+                        units
+                        key-length
+                        (if ctx
+                          (format.format-debug-string-core text)
+                          "")))]))])]))))
+
+(define (admit [text : (& str)] [limits : Limits]) : Admission
+  (admit-raw text limits true))
+
+(define (admit-key [text : (& str)] [limits : Limits]) : Admission
+  (admit-raw text limits false))

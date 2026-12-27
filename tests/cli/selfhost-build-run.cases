@@ -1,7 +1,7 @@
 # Public build/run of the freshly bootstrapped compiler: source and package
 # builds, the root package (the compiler itself), package graphs, git
-# dependencies, the package cache and lock, scaffolding, run, REPL and the
-# work-queue chooser (gate stage2-cli-build-run-and-chooser-smoke).
+# dependencies, the package cache and lock, scaffolding, run, and REPL
+# (gate stage2-cli-build-run-smoke).
 do none
 target -
 opt -
@@ -539,7 +539,7 @@ in file {{note}}
 contains ordinary checkout data
 sh CCV_checkout=$(dirname "$(dirname "{{note}}")")
 test ! -e "{{checkout}}/target/typelisp/locks/package-lock.writer-lock"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
@@ -850,7 +850,7 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 stderr empty
 stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
 sh cc_dir_unlink "{{entry}}/target/outside-link"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # typelisp.lock: --locked needs an entry, the first build writes it, an
@@ -1118,7 +1118,7 @@ contains lock changed since resolution; rerun against the current lock
 in file {{dir}}/root/typelisp.lock
 contains (commit "{{rev3}}")
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # A shared dependency of two dependencies is built once.
@@ -1302,7 +1302,7 @@ test -z "{{entry}}"
 sh CCV_staged=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -print -quit)
 test -z "{{staged}}"
 test ! -e "{{dir}}/root/typelisp.lock"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case selfhost-cli-package-graph-bad-kind
@@ -1576,62 +1576,6 @@ run repl unexpected
 exit 1
 stdout empty
 stderr contains Error: repl does not accept arguments
-
-case selfhost-cli-work-queue-chooser
-file chooser.json
-{"prs":[],"issues":[{"number":7,"title":"Fallback issue","labels":[]}]}
-end-file
-file claimed.expected
-wait: review claims; review-claimed: 1; recheck when PR labels, checks, draft/base state, or issue readiness change
-end-file
-file at-cap.expected
-implement issue #7000: Ready issue
-end-file
-file over-cap.expected
-wait: queue saturated; review: 9 PRs in flight; implement: 1 ready issue held back; research/triage: 0 claimed
-end-file
-file -n blocked-only.expected
-Error: no eligible candidates were provided
-end-file
-step selfhost-cli-work-queue-chooser
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{dir}}/chooser.json"
-stderr empty
-stdout contains research/triage issue #7: Fallback issue
-step selfhost-cli-work-queue-claimed
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/claimed-wait.json"
-stderr empty
-same "{{dir}}/claimed.expected" "{{stdout}}"
-step selfhost-cli-work-queue-invalid-labels
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/malformed-labels.json"
-exit 1
-stdout empty
-stderr contains Error: invalid input: prs[0].labels must be an array of objects with string name fields; omit labels only for legacy snapshots
-
-step selfhost-cli-work-queue-chooser-at-cap
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/at-cap-ready.json"
-stderr empty
-same "{{dir}}/at-cap.expected" "{{stdout}}"
-
-step selfhost-cli-work-queue-chooser-over-cap
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/over-cap-wait.json"
-stderr empty
-same "{{dir}}/over-cap.expected" "{{stdout}}"
-
-step selfhost-cli-work-queue-review-first
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/review-first.json"
-stderr empty
-stdout is review pr #40: Review
-
-step selfhost-cli-work-queue-blocked-fallback
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/blocked-fallback.json"
-stderr empty
-stdout is implement issue #7000: Ready issue
-
-step selfhost-cli-work-queue-blocked-only
-run run "{{root}}/tools/work-queue-chooser/chooser.tl" --stdlib-root "{{root}}/stdlib" < "{{root}}/tools/work-queue-chooser/fixtures/blocked-only.json"
-exit 1
-stdout empty
-same "{{dir}}/blocked-only.expected" "{{stderr}}"
 
 case common-build-source-cfg
 file selected.tl

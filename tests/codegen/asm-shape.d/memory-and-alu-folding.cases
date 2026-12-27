@@ -73,8 +73,9 @@ in fn _tl_global_cmp_mem_fold_probe_refused
 match ^[[:space:]]+movq _tl_global_cmp_mem_fold_gcmp_gen\(%rip\), %r
 not-match ^[[:space:]]+cmpq .*_tl_global_cmp_mem_fold_gcmp_gen\(%rip\)
 
-# BE-6 / CANON-G: a global read on either side of an add folds into its
-# rip-relative source operand; a twice-read local refuses.
+# BE-6: a global read on the right of an add folds into its rip-relative source
+# operand. On the left it is loaded into the result's register, which costs the
+# same three instructions, and a twice-read local refuses.
 case global-add-mem-fold
 source tests/integration/global_add_mem_fold.tl
 target linux-x86_64 windows-x86_64
@@ -82,29 +83,26 @@ in fn _tl_global_add_mem_fold_probe_rhs
 count = 1 ^[[:space:]]+addq _tl_global_add_mem_fold_gadd_k\(%rip\), %r[a-z0-9]+$
 not-match ^[[:space:]]+movq _tl_global_add_mem_fold_gadd_k\(%rip\), %r
 in fn _tl_global_add_mem_fold_probe_lhs
-count = 1 ^[[:space:]]+addq _tl_global_add_mem_fold_gadd_m\(%rip\), %r[a-z0-9]+$
-not-match ^[[:space:]]+movq _tl_global_add_mem_fold_gadd_m\(%rip\), %r
+count-fixed = 1 _tl_global_add_mem_fold_gadd_m(%rip)
+capture result ^[[:space:]]+movq _tl_global_add_mem_fold_gadd_m\(%rip\), (%r[a-z0-9]+)$
+match ^[[:space:]]+addq %r[a-z0-9]+, {{result}}$
 in fn _tl_global_add_mem_fold_probe_refused
 match ^[[:space:]]+movq _tl_global_add_mem_fold_gadd_k\(%rip\), %r
 not-match ^[[:space:]]+addq _tl_global_add_mem_fold_gadd_k\(%rip\), %r
 
-# BE-3: with inline 16-byte global DynArrays (#7963), the global's address
-# hoists into the preheader (`leaq`), the bounds check compares the length
-# through that handle register, reads the data word through the same register,
-# and still has its located abort tail.
+# BE-3: with inline 16-byte global DynArrays (#7963), the bounds check compares
+# the length word in the global's own cell and reads the data word next to it, so
+# no register holds the address, and it still has its located abort tail.
 case global-len-fold
 source tests/integration/global_len_fold.tl
 target linux-x86_64 windows-x86_64
 in fn _tl_global_len_fold_probe_sum
-count = 1 ^[[:space:]]+leaq _tl_global_len_fold_glf_items\(%rip\), %r[a-z0-9]+$
-count = 2 ^[[:space:]]+cmpq (8\(%r[a-z0-9]+\), %r[a-z0-9]+|%r[a-z0-9]+, 8\(%r[a-z0-9]+\))$
-capture handle ^[[:space:]]+leaq _tl_global_len_fold_glf_items\(%rip\), (%r[a-z0-9]+)$
-capture handle_reg ^[[:space:]]+leaq _tl_global_len_fold_glf_items\(%rip\), %(r[a-z0-9]+)$
-match ^[[:space:]]+cmpq (8\({{handle}}\), %r[a-z0-9]+|%r[a-z0-9]+, 8\({{handle}}\))$
-match ^[[:space:]]+movq \({{handle}}\), %r
+count = 1 ^[[:space:]]+cmpq (_tl_global_len_fold_glf_items\+8\(%rip\), %r[a-z0-9]+|%r[a-z0-9]+, _tl_global_len_fold_glf_items\+8\(%rip\))$
+count = 1 ^[[:space:]]+movq _tl_global_len_fold_glf_items\(%rip\), %r
+not-match ^[[:space:]]+leaq _tl_global_len_fold_glf_items
 narrow from:^\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold:$
-# The length staging uses the hoisted handle (directly or via shared thunk).
-match ^[[:space:]]+(call tl_abort_thunk\.o\.(.*_)?(pushq\.8P{{handle_reg}}Q|movq\.8P{{handle_reg}}QC\.r8)(_|$)|movq 8\({{handle}}\), %r)
+# The abort tail reads the length from the cell again.
+match ^[[:space:]]+movq _tl_global_len_fold_glf_items\+8\(%rip\), %r
 
 # RMW-2 / INL-6: each `g = g op k` update of a global cell is one
 # memory-operand instruction with no staging load before or store after it,

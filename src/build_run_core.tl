@@ -34,6 +34,7 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
 (import compiler_opt_level as opt_level)
+(import compiler_optimize as opt)
 (import linker_pe_static as static_pe)
 (import linker_pe_manifest as pe_manifest)
 (import linker_pe_pair as pe_pair)
@@ -587,7 +588,7 @@
 (define (build-package-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+    "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
     (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)
@@ -635,7 +636,7 @@
   (Observed
     compiler_check_core.CompilerCheckObserver
     i64
-    (-> i64 ResultSourceToolString)))
+    (-> i64 bool ResultSourceToolString)))
 
 (define (source-tool-report-lint [rendered : String])
   (:cold) : unit
@@ -646,7 +647,48 @@
 (defstruct SourceToolObservedLinks
   ;; Lowering may retire the arena it expands the program in.
   (home arena.Arena)
-  (inputs SourceToolNativeLink))
+  (inputs SourceToolNativeLink)
+  (expanded-test-paths cli_svec.Vec))
+
+(define (source-tool-collect-expanded-test-paths
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(ast.AstDecl.Test _ _ _ _)
+          (let
+            [path : String (ast.ast-decl-path-list-get paths index "")]
+            (when
+              (> (string.string-length (& path)) 0)
+              (cli_svec.push-ref! (&mut out) (string.copy (& path)))))]
+        [_ unit]))
+    out))
+
+(define (source-tool-expanded-test-paths-match-source?
+  [source : (& str)]
+  [paths : (& cli_svec.Vec)])
+  (:cold) : bool
+  (let
+    [count : i64 (cli_svec.len paths)]
+    (when (<= count 0) (return false))
+    (let
+      [target : String (load.compiler-load-normalize-path source)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [path : String (cli_svec.get paths index "")]
+          (when
+            (or
+              (string.eq (& path) source)
+              (string.eq
+                (& (load.compiler-load-normalize-path (& path)))
+                (& target)))
+            (return true)))))
+    false))
 
 (define (source-tool-observe-links
   [context : i64]
@@ -662,7 +704,10 @@
         (deref slot).home
         (set!
           (deref slot).inputs
-          (source-tool-link-inputs-from-decls decls paths))))))
+          (source-tool-link-inputs-from-decls decls paths))
+        (set!
+          (deref slot).expanded-test-paths
+          (source-tool-collect-expanded-test-paths decls paths))))))
 
 ;; Lower `source` and add the link rows of its expanded program, which holds
 ;; the externs its macros made, to `link-inputs`.
@@ -675,7 +720,8 @@
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
   [link-inputs : (&mut SourceToolNativeLink)]
-  [observing : (& compiler_check_core.CompilerCheckObserverState)])
+  [observing : (& compiler_check_core.CompilerCheckObserverState)]
+  [expanded-source-tests-out : (&mut bool)])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
     [cfgs : sym_i64_env.SymI64Env
@@ -689,7 +735,9 @@
       (__tl_make-array
         (SourceToolObservedLinks
           (arena.current)
-          (source-tool-link-inputs-empty)))]
+          (source-tool-link-inputs-empty)
+          (cli_svec.new)))]
+    [_reset-tests : unit (set! (deref expanded-source-tests-out) false)]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
@@ -704,6 +752,15 @@
           (unsafe
             (cast (ptr->int (__tl_array-data observed)) : i64))
           source-tool-observe-links))]
+    [_note-tests : unit
+      (set!
+        (deref expanded-source-tests-out)
+        (match (& lowered)
+          [(Ok _ _ _ _ _ _ _)
+            (source-tool-expanded-test-paths-match-source?
+              source
+              (& (array-ref observed 0).expanded-test-paths))]
+          [_ false]))]
     ;; A source compile links equal raw arguments once, wherever they were
     ;; declared.
     [inputs : SourceToolNativeLink
@@ -821,6 +878,24 @@
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
       (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
     [_strict : unit (set! scope.state.sysroot-strict strict)]
+    [ir-report? : bool
+      (>
+        (string.string-length
+          (& (compiler_driver_core.compiler-driver-ir-report-path)))
+        0)]
+    [_verify : unit
+      (when
+        ir-report?
+        (compiler_driver_core.compiler-driver-state-set-verify-ir!
+          (& scope.state)
+          true))]
+    [previous-debug : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter!
+        (compiler_driver_core.compiler-driver-state-entry-structural-session
+          (& scope.state))
+        false
+        ""
+        ir-report?)]
     [result : mir_obj.ResultMirObjectEmit
       (compiler_driver_core.compiler-driver-profile-total
         (compiler_driver_core.compiler-driver-state-profile (& scope.state))
@@ -834,6 +909,12 @@
           (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
           lint
           link-inputs))]
+    (opt.compiler-opt-debug-leave! previous-debug)
+    (when
+      ir-report?
+      (compiler_driver_core.compiler-driver-state-set-verify-ir!
+        (& scope.state)
+        false))
     (compiler_driver_core.compiler-driver-package-runtime-scope-release!
       (&mut scope))
     result))
@@ -861,6 +942,7 @@
           [(Observed observer _ _) observer]
           [(SourceToolLint.Disabled)
             compiler_check_core.CompilerCheckObserver.Unobserved]))]
+    [expanded-source-tests : bool false]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (source-tool-lower-source
         state
@@ -871,14 +953,15 @@
         mode
         cfgs
         link-inputs
-        (& observing))]
+        (& observing)
+        (&mut expanded-source-tests))]
     [_observed : unit
       (compiler_check_core.compiler-check-observer-finish! observing)]
     ;; The lint result of the production check: warnings are printed, and a
     ;; denied result stops the build before any assembly is emitted.
     [verdict : ResultSourceToolString
       (match lint
-        [(Observed _ context report) (report context)]
+        [(Observed _ context report) (report context expanded-source-tests)]
         [(SourceToolLint.Disabled) (Ok "")])]
     [failed : bool
       (match (& lowered)
@@ -900,6 +983,7 @@
       [(Err rendered)
         (match lowered
           [(Ok _ _ _ _ _ _ lower-state)
+            (ast.ast-node-pool-reader-clear!)
             (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
               lower-state)
             (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
@@ -2135,6 +2219,14 @@
               (if (= (nlf.native-link-facts-len (& archives)) 1)
                 (string.copy (& (array-ref archives.rows.slots 0).value))
                 "")]
+            [live-stdlib? : bool
+              (and
+                (= (nlf.native-link-facts-len (& archives)) 1)
+                (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
+                (string.eq
+                  (& archive)
+                  (&
+                    (compiler_driver_core.compiler-driver-last-hydrated-archive-path))))]
             (match (with-scratch
               (source-tool-explained-elf
                 (& link-inputs)
@@ -2147,7 +2239,8 @@
                     (static_elf.RequireDwarf)
                     (static_elf.Preserve))
                   (opt_level.opt-level-size? opt-level)
-                  (source-tool-explaining? (& link-inputs)))))
+                  (source-tool-explaining? (& link-inputs))
+                  live-stdlib?)))
               [(Linked)
                 (source-tool-native-event! target "typelisp-static-elf-v1" 0)
                 (return (Ok))]
@@ -2445,10 +2538,11 @@
               (source-tool-target-name target)
               reason))))]))
 
-(define (source-tool-assemble-archive-member
+(define (source-tool-assemble-archive-member-with-suffix
   [target : be_state.CompilerBackendTarget]
   [name : String]
-  [asm-path : (& str)])
+  [asm-path : (& str)]
+  [asm-suffix : (& str)])
   (:cold) : archive_object.ResultMember
   (with-scratch
     (match (io.try-read-file asm-path)
@@ -2466,7 +2560,14 @@
           target
           name
           asm-path
-          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))])))
+          (& (str_cat.str-cat (byte_buf.to-string contents) asm-suffix)))])))
+
+(define (source-tool-assemble-archive-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm-path : (& str)])
+  (:cold) : archive_object.ResultMember
+  (source-tool-assemble-archive-member-with-suffix target name asm-path ""))
 
 ;; The members an archive's manifest lists, in its order.
 (define (source-tool-lower-archive!
@@ -2555,24 +2656,37 @@
       obj-path
       archive-path)))
 
-(define (source-tool-assemble-module-member
-  [target : be_state.CompilerBackendTarget]
-  [name : String]
-  [path : (& str)]
-  [bytes-left : i64]
-  [symbols-left : i64]
-  [names-left : i64])
-  (:cold) : archive_object.ResultMember
+;; Encode one identity guard entry as "<name>:<16-hex-digest>".
+(define (source-tool-identity-entry [name : (& str)] [sha256-hex : (& str)]) : String
+  (str_cat.str-cat name ":" (string.substring sha256-hex 0 16)))
+
+;; Injective escaping so distinct names ("my-pkg" vs "my_pkg") never collide.
+(define (source-tool-identity-escape [name : (& str)]) : String
   (let
-    [member (try (source-tool-assemble-archive-member target name path))]
-    (when
-      (or
-        (> (string.string-length (& member.object.bytes)) bytes-left)
-        (> member.object.exports.symbols.len symbols-left)
-        (> member.object.exports.name-bytes names-left))
-      (return
-        (Err "Error: combined archive objects exceed archive resource limits")))
-    (Ok member)))
+    [escaped ""]
+    (for [idx (iterator.range 0 (string.string-length name))]
+      (let
+        [ch (string.string-ref name idx)]
+        [safe?
+          (and (be_state.compiler-backend-symbol-safe-char? ch) (!= ch '_'))]
+        (set!
+          escaped
+          (str_cat.str-cat
+            escaped
+            (cond
+              [safe? (string.substring name idx 1)]
+              [else
+                (str_cat.str-cat
+                  "_"
+                  (be_state.compiler-backend-hex-byte
+                    (bit-and (cast ch : i64) 255)))])))))
+    escaped))
+
+;; Define one hidden (on ELF) global byte symbol for an identity guard.
+(define (source-tool-identity-sym-def [windows? : bool] [sym : (& str)]) : String
+  (let
+    [vis (cond [windows? ""] [else (str_cat.str-cat ".hidden " sym "\n")])]
+    (str_cat.str-cat vis ".globl " sym "\n" sym ":\n.byte 0\n")))
 
 (defenum ResultSourceToolArchiveMembers
   (:must-use)
@@ -2590,23 +2704,77 @@
   [asm-dir : (& dir str)]
   [asm-files : (& files (__tl_dyn-array String))]
   [empty-name : String]
-  [archive-path : (& path str)])
+  [archive-path : (& path str)]
+  [identity-entries : (& cli_svec.Vec)])
   (:cold) : ResultSourceToolArchiveMembers
   (let
     [count (array-length asm-files)]
+    [id-count (cond [(= count 0) 0] [else (cli_svec.len identity-entries)])]
+    [member-count (cond [(= count 0) 1] [else (+ count id-count)])]
     (when
-      (> count native_lower.max-members)
+      (> member-count native_lower.max-members)
       (return (Err "Error: cannot archive: more than 8192 archive members")))
     (let
-      [members
-        (__tl_make-array
-          archive_object.Member
-          (if (= count 0)
-            1
-            count))]
+      [members (__tl_make-array archive_object.Member member-count)]
       [bytes-left archive.max-archive-bytes]
       [symbols-left archive_object.max-symbols]
       [names-left archive_object.max-name-bytes]
+      [windows? (be_facts.compiler-backend-target-windows? target)]
+      [digest-len : i64 16]
+      [guard-sec
+        (cond
+          [windows? ".section .rdata,\"dr\"\n"]
+          [else ".section .rodata.tl_pkg_id,\"a\",@progbits\n"])]
+      [guard-tail
+        (cond
+          [windows? ""]
+          [else "\n.section .note.GNU-stack,\"\",@progbits\n"])]
+      [ref-head
+        (cond
+          [windows? "\n.section .drectve,\"yn\"\n.ascii \" /INCLUDE:"]
+          [else
+            "\n.section .rodata.tl_pkg_ref,\"a\",@progbits\n.balign 4\n.long "])]
+      [ref-tail (cond [windows? " \"\n"] [else "-.\n"])]
+      [pkg-ref-suffix ""]
+      [stdlib-refs ""]
+      ;; Entries are "<name>:<16-hex-digest>", stdlib modules then package last.
+      (for [id-index (iterator.range 0 id-count)]
+        (let
+          [is-pkg? (= id-index (- id-count 1))]
+          [entry-spec (cli_svec.get identity-entries id-index "")]
+          [name-end (- (string.string-length (& entry-spec)) (+ digest-len 1))]
+          [escaped
+            (source-tool-identity-escape
+              (& (string.substring (& entry-spec) 0 name-end)))]
+          [digest (string.substring (& entry-spec) (+ name-end 1) digest-len)]
+          [prefix (cond [is-pkg? "__tl_pkg_"] [else "__tl_stdlib_"])]
+          [id-sym (str_cat.str-cat prefix "id_" (& escaped))]
+          [build-sym
+            (str_cat.str-cat prefix "build_" (& escaped) "_" (& digest))]
+          [asm-name
+            (str_cat.str-cat
+              (cond [is-pkg? "zzz_package_id_"] [else "zzz_stdlib_id_"])
+              (& escaped)
+              ".s")]
+          [guard-asm
+            (str_cat.str-cat
+              (& guard-sec)
+              (source-tool-identity-sym-def windows? (& id-sym))
+              (source-tool-identity-sym-def windows? (& build-sym))
+              (cond [is-pkg? (string.copy (& stdlib-refs))] [else ""])
+              (& guard-tail))]
+          [ref-asm (str_cat.str-cat (& ref-head) (& build-sym) (& ref-tail))]
+          (set!
+            (array-ref members (+ count id-index))
+            (try
+              (source-tool-assemble-archive-member-text
+                target
+                (source-tool-archive-member-name (& asm-name) target)
+                (& asm-name)
+                (& guard-asm))))
+          (cond
+            [is-pkg? (set! pkg-ref-suffix ref-asm)]
+            [else (set! stdlib-refs (str_cat.str-cat stdlib-refs ref-asm))])))
       (if (= count 0)
         (set!
           (array-ref members 0)
@@ -2620,26 +2788,28 @@
           (let
             [asm-name : (& files str) (& (array-ref asm-files i))]
             [path (fs.path-join asm-dir asm-name)]
-            [member
+            (set!
+              (array-ref members i)
               (try
-                (with-scratch
-                  (source-tool-assemble-module-member
-                    target
-                    (source-tool-archive-member-name asm-name target)
-                    (& path)
-                    bytes-left
-                    symbols-left
-                    names-left)))]
+                (source-tool-assemble-archive-member-with-suffix
+                  target
+                  (source-tool-archive-member-name asm-name target)
+                  (& path)
+                  (& pkg-ref-suffix)))))))
+      (let
+        [names : cli_svec.Vec (cli_svec.with-capacity member-count)]
+        (for [i (iterator.range 0 member-count)]
+          (let
+            [member (& (array-ref members i))]
             (-= bytes-left (string.string-length (& member.object.bytes)))
             (-= symbols-left member.object.exports.symbols.len)
             (-= names-left member.object.exports.name-bytes)
-            (set! (array-ref members i) member))))
-      (let
-        [names : cli_svec.Vec (cli_svec.with-capacity (array-length members))]
-        (for [i (iterator.range 0 (array-length members))]
-          (cli_svec.push-ref!
-            (&mut names)
-            (string.copy (& (array-ref members i).name))))
+            (cli_svec.push-ref! (&mut names) (string.copy (& member.name)))))
+        (when
+          (or (< bytes-left 0) (< symbols-left 0) (< names-left 0))
+          (return
+            (Err
+              "Error: combined archive objects exceed archive resource limits")))
         (try (source-tool-write-owned-archive target members archive-path))
         (Ok names)))))
 
@@ -2648,7 +2818,8 @@
   [asm-dir : (& dir str)]
   [asm-files : (& files (__tl_dyn-array String))]
   [empty-name : String]
-  [archive-path : (& path str)])
+  [archive-path : (& path str)]
+  [identity-entries : (& cli_svec.Vec)])
   (:cold) : ResultSourceToolArchiveMembers
   (with-scratch
     (source-tool-assemble-module-archive-staged
@@ -2656,7 +2827,8 @@
       asm-dir
       asm-files
       empty-name
-      archive-path)))
+      archive-path
+      identity-entries)))
 
 ;; --- One link route ----------------------------------------------------------
 ;;
@@ -3104,7 +3276,9 @@
             link-inputs
             (& files))
             [(Err message)
-              (events.report-error message)
+              (when
+                (> (string.string-length (& message)) 0)
+                (events.report-error message))
               1]
             [(Ok)
               (match (source-tool-publish-linked-output
@@ -3235,7 +3409,9 @@
         (process.env-empty)
         stream-output)
         [(LinkFailed message)
-          (events.report-error message)
+          (when
+            (> (string.string-length (& message)) 0)
+            (events.report-error message))
           1]
         [(Ran output)
           (let
@@ -3603,6 +3779,12 @@
         out
         "--max-errors"
         (string.int->string paths.max-errors)))
+    (set!
+      out
+      (source-tool-worker-append-option
+        out
+        "--comptime-fuel"
+        (string.int->string paths.comptime-fuel)))
     (set!
       out
       (source-tool-worker-append-option

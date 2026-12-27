@@ -1,6 +1,6 @@
 # C392 PR10b: the AVX-512 forms of the masked foreach kernels of
 # c392-spmd-mask-mir lower through typed MIR at -O1/-O2/-Os: EVEX zmm ops,
-# i64x8 lane compares into opmasks (`vpcmpq $0`) combined with `kandw`,
+# i64x8 lane compares into opmasks (`vpcmpq $0`) combined with `kandq`,
 # selects as an opmask-merged `vmovdqu64`, the tail mask built in an opmask
 # from the byte table (`pmovmskb` + `kmovw`), zero-masked loads and sqrt and
 # opmask-merged stores. As the text backend, no `vzeroupper`.
@@ -13,7 +13,7 @@ mode avx512
 opt 1 2 s
 in fn _tl_c392_spmd_mask_mir_mk_odd
 contains vpcmpq $0, %zmm
-contains kandw %k
+contains kandq %k
 contains .L_tl_tail_mask_bytes
 match ^[[:space:]]+pmovmskb %xmm0, %e[a-z]+|^[[:space:]]+pmovmskb %xmm0, %r[0-9]+d$
 contains kmovw %

@@ -697,14 +697,52 @@ cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
     (fixture (github "t/l" (rev "$cache_rev")))))
 EOF_MANIFEST
 
+cache_fetch() {
+    env PATH="" XDG_CONFIG_HOME="$cache_root_native/config" APPDATA="$cache_root_native/config" "$COMPILER" fetch \
+        --manifest-path "$cache_app/typelisp.pkg" \
+        --target "$NL_BOOTSTRAP_TARGET" "$@"
+}
+
+cache_build_path=$PATH
+case "$NL_BOOTSTRAP_TARGET" in
+    linux*)
+        # Keep only the host linker on PATH so no git, ssh or curl is visible.
+        cache_no_net_bin="$cache_fixture/no-net-bin"
+        mkdir -p "$cache_no_net_bin"
+        cache_ld=$(command -v ld) || fail "ld not found for empty-net build"
+        ln -s "$cache_ld" "$cache_no_net_bin/ld"
+        for tool in git ssh curl; do
+            if PATH="$cache_no_net_bin" command -v "$tool" >/dev/null 2>&1; then
+                fail "$tool unexpectedly visible in no-net PATH"
+            fi
+        done
+        cache_build_path=$cache_no_net_bin
+        ;;
+esac
+
 cache_build() {
-    XDG_CONFIG_HOME="$cache_root_native/config" APPDATA="$cache_root_native/config" "$COMPILER" build \
+    env PATH="$cache_build_path" XDG_CONFIG_HOME="$cache_root_native/config" APPDATA="$cache_root_native/config" "$COMPILER" build \
         --manifest-path "$cache_app/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" --backend-mode scalar --opt-level 0 "$@"
 }
 
-cache_build > "$cache_fixture/first.out" 2> "$cache_fixture/first.err" ||
+cache_fetch > "$cache_fixture/fetch.out" 2> "$cache_fixture/fetch.err" ||
+    { cat "$cache_fixture/fetch.err" >&2; fail "empty-PATH remote fetch failed"; }
+grep -F "(commit \"$cache_rev\")" "$cache_app/typelisp.lock" >/dev/null ||
+    fail "empty-PATH remote fetch did not lock commit $cache_rev"
+cp "$cache_fixture/requests" "$cache_fixture/requests.before-warm"
+cp "$cache_app/typelisp.lock" "$cache_fixture/lock.before-warm"
+cache_fetch --frozen > "$cache_fixture/warm.out" 2> "$cache_fixture/warm.err" ||
+    { cat "$cache_fixture/warm.err" >&2; fail "empty-PATH warm fetch failed"; }
+cmp "$cache_fixture/requests.before-warm" "$cache_fixture/requests" >/dev/null ||
+    fail "empty-PATH warm fetch contacted the server"
+cmp "$cache_fixture/lock.before-warm" "$cache_app/typelisp.lock" >/dev/null ||
+    fail "empty-PATH warm fetch changed typelisp.lock"
+
+cache_build --locked > "$cache_fixture/first.out" 2> "$cache_fixture/first.err" ||
     { cat "$cache_fixture/first.err" >&2; fail "remote fixture population failed"; }
+cmp "$cache_fixture/requests.before-warm" "$cache_fixture/requests" >/dev/null ||
+    fail "empty-PATH locked build contacted the server after fetch"
 cache_manifest=$(find "$cache_app/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print -quit)
 [ -f "$cache_manifest" ] || fail "verified cache entry is missing"
 cache_entry=$(dirname "$cache_manifest")
