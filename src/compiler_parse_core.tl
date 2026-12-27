@@ -5365,8 +5365,7 @@
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [s : reader.SpannedSexpr]
-  [allow-cleanup : bool]
-  [allow-align : bool]) : ResultAstFieldParts
+  [allow-cleanup : bool]) : ResultAstFieldParts
   (match (reader.sexpr-view s)
     [(List (slice (Sym name _) ty & rest))
       (let
@@ -5377,7 +5376,6 @@
           parsed-ty
           rest
           allow-cleanup
-          allow-align
           false
           (No)
           false
@@ -5387,14 +5385,13 @@
         (parse-kind-message (MalformedForm) "parse: malformed field definition"))]))
 
 ;; Each field marker may appear once. Opacity composes with a cleanup marker
-;; in a cleanup struct or with declared alignment in a repr-c struct.
+;; and with declared alignment.
 (define (parse-ast-field-metadata
   [dispatch : sym_i64_env.SymI64Env]
   [name : ci.InternSyntaxId]
   [ty : ast.AstType]
   [items : (& program (Slice reader.SpannedSexpr))]
   [allow-cleanup : bool]
-  [allow-align : bool]
   [opaque? : bool]
   [cleanup : ast.AstFieldCleanup]
   [seen-cleanup : bool]
@@ -5420,7 +5417,6 @@
                   ty
                   rest
                   allow-cleanup
-                  allow-align
                   true
                   cleanup
                   seen-cleanup
@@ -5434,13 +5430,6 @@
                   "parse: field :opaque expects no arguments"))])]
         [(parse-ast-align-metadata? meta)
           (cond
-            [(not allow-align)
-              (parse-ast-field-metadata-error
-                dispatch
-                meta
-                (parse-kind-message
-                  (MalformedForm)
-                  "parse: field :align metadata requires struct (:repr c) metadata"))]
             [(> align 0)
               (parse-ast-field-metadata-error
                 dispatch
@@ -5459,7 +5448,6 @@
                     ty
                     rest
                     allow-cleanup
-                    allow-align
                     opaque?
                     cleanup
                     seen-cleanup
@@ -5487,7 +5475,6 @@
                   ty
                   rest
                   allow-cleanup
-                  allow-align
                   opaque?
                   parsed-cleanup
                   true
@@ -5646,8 +5633,7 @@
       dispatch
       pools
       head
-      (ast.ast-struct-cleanup? cleanup)
-      (ast.ast-struct-repr-c? (& field-repr)))
+      (ast.ast-struct-cleanup? cleanup))
       [(Ok parsed-field field-align)
         (let
           [field-index : i64 fields.len]
@@ -5687,32 +5673,14 @@
       [(Err message) (Err message)])))
 
 ;; Struct metadata is order-independent, so a struct-level `(:align N)` joins
-;; `(:repr c)` only once every metadata form before the fields has been read.
+;; the repr once every metadata form before the fields has been read.
 ;; A pending alignment of 0 leaves the repr unchanged.
-(define (parse-ast-defstruct-align-needs-repr-c) : String
-  (parse-kind-message
-    (MalformedForm)
-    "parse: defstruct :align metadata requires (:repr c) metadata"))
-
-;; Note the span of the first `(:align ...)` item before the fields.
-(define (parse-ast-defstruct-note-align-form!
-  [dispatch : sym_i64_env.SymI64Env]
-  [items : (& program (Slice reader.SpannedSexpr))]) : unit
-  (match items
-    [(slice head & tail)
-      (if (parse-ast-align-metadata? head)
-        (parse-ast-error-span-note! dispatch (reader.spanned-sexpr-span head))
-        (parse-ast-defstruct-note-align-form! dispatch tail))]
-    [_ unit]))
-
 (define (parse-ast-defstruct-resolve-repr
   [repr : ast.AstStructRepr]
   [align : i64]) : ResultAstStructRepr
-  (cond
-    [(= align 0) (Ok repr)]
-    [(ast.ast-struct-repr-c? (& repr))
-      (Ok (ast.ast-struct-repr-with-align repr align))]
-    [else (Err (parse-ast-defstruct-align-needs-repr-c))]))
+  (if (= align 0)
+    (Ok repr)
+    (Ok (ast.ast-struct-repr-with-align repr align))))
 
 (define (parse-ast-defstruct-items
   [dispatch : sym_i64_env.SymI64Env]
@@ -10763,13 +10731,7 @@
                       cleanup
                       parsed-fields)
                     markers))))]
-          [(Err message)
-            ;; Only the walk's end knows a struct `(:align N)` lacks
-            ;; `(:repr c)`; locate the error at that form.
-            (when
-              (string.eq message (parse-ast-defstruct-align-needs-repr-c))
-              (parse-ast-defstruct-note-align-form! dispatch fields))
-            (Err message)]))]
+          [(Err message) (Err message)]))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed defstruct"))]))
 
 (define (parse-ast-defdispatch

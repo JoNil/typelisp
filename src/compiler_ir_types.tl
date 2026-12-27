@@ -10812,6 +10812,7 @@
     (>= name 0)
     (or
       (compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
+      (= name cbi.compiler-builtin-id-tl-alloc-aligned)
       (= name cbi.compiler-builtin-id-tl-int-to-string)
       (= name cbi.compiler-builtin-id-tl-substring)
       (= name cbi.compiler-builtin-id-tl-string-concat)

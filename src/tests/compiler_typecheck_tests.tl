@@ -1640,17 +1640,33 @@
   (:align 8)
   (x unit))"
       "typecheck: repr c struct Empty declares (:align 8) but its fields occupy 0 bytes")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-ok?
       "(defstruct Wide
   (:repr c)
   (:align 16)
-  (x i64))"
-      "typecheck: repr c struct Wide declares (:align 16); storage cannot yet place values aligned above 8")
-    (compiler-typecheck-error-ok?
-      "(defstruct Wide
+  (x i64))")
+    (compiler-typecheck-ok? "(defstruct Wide
   (:repr c)
-  (x u8 (:align 32)))"
-      "typecheck: repr c struct Wide field x declares (:align 32); storage cannot yet place values aligned above 8")
+  (x u8 (:align 32)))")
+    (compiler-typecheck-ok?
+      "(defstruct PageAligned
+  (:align 4096)
+  (tag u8)
+  (payload i64 (:align 64)))")
+    (compiler-typecheck-error-ok?
+      "(defstruct OrdinaryWeak
+  (:align 4)
+  (x i64))"
+      "typecheck: struct OrdinaryWeak declares (:align 4) below the alignment its fields require, 8")
+    (compiler-typecheck-error-ok?
+      "(defstruct OrdinaryWeakField
+  (x i64 (:align 4)))"
+      "typecheck: struct OrdinaryWeakField field x declares (:align 4) below its type's natural alignment 8")
+    (compiler-typecheck-error-ok?
+      "(defstruct OrdinaryEmpty
+  (:align 16)
+  (x unit))"
+      "typecheck: struct OrdinaryEmpty declares (:align 16) but its fields occupy 0 bytes")
     (compiler-typecheck-error-location-ok?
       "(define (f) : i64 1)
 (defstruct Weak

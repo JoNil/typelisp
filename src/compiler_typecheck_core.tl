@@ -55616,17 +55616,17 @@
   [fields : (& fields ast.AstFieldDefList)]) : ResultTcUnit
   (let
     [_ (try (tc-source-default-aggregate-layout-finite-ok ctx name-id))]
-    (if (ast.ast-struct-repr-c? repr)
-      (tc-repr-c-declared-align-ok ctx name-id repr fields)
+    (if (ast.ast-struct-repr-declares-align? repr)
+      (tc-struct-declared-align-ok ctx name-id repr fields)
       Ok)))
 
-;; Storage placement guarantees 8-byte alignment for every owned instance
-;; (stack slots, `tl_alloc`, and data cells), so a declared alignment above it
-;; has no sound placement yet and is rejected.
+;; Storage placement guarantees alignment up to one page (4096 bytes) across
+;; stack storage, `tl_alloc_aligned` heap/arena allocations, and global data.
 (define tc-declared-align-storage-max : i64
-  8)
+  4096)
 
 (define (tc-declared-align-message
+  [repr-c? : bool]
   [struct-id : i64]
   [field-id : i64]
   [declared : i64]
@@ -55634,7 +55634,9 @@
   [limit : i64])
   (:cold) : String
   (str_cat.str-cat
-    "typecheck: repr c struct "
+    (if repr-c?
+      "typecheck: repr c struct "
+      "typecheck: struct ")
     (tc-env-key-name-text struct-id)
     (if (< field-id 0)
       ""
@@ -55645,22 +55647,24 @@
     problem
     (string.int->string limit)))
 
-;; A `(:repr c)` struct's declared alignments, checked against the natural
-;; layout once every field type is known: like C11 `_Alignas`, a field's
-;; `(:align N)` may not weaken its type's alignment and a struct's may not
-;; weaken the alignment its fields already require. A struct whose fields
-;; are all zero-sized has no storage to align.
-(define (tc-repr-c-declared-align-ok
+;; A struct's declared alignments, checked against the natural layout once every
+;; field type is known: like C11 `_Alignas`, a field's `(:align N)` may not
+;; weaken its type's alignment and a struct's may not weaken the alignment its
+;; fields already require. A struct whose fields are all zero-sized has no
+;; storage to align.
+(define (tc-struct-declared-align-ok
   [ctx : TcContext]
   [name-id : i64]
   [repr : (& repr ast.AstStructRepr)]
   [fields : (& fields ast.AstFieldDefList)]) : ResultTcUnit
   (let
+    [repr-c? : bool (ast.ast-struct-repr-c? repr)]
     [declared : i64 (ast.ast-struct-repr-declared-align repr)]
-    (match (tc-repr-c-declared-field-align-ok
+    (match (tc-struct-declared-field-align-ok
       ctx
       name-id
       repr
+      repr-c?
       fields
       (> declared 0)
       0
@@ -55673,6 +55677,7 @@
             (Err
               (str_cat.str-cat
                 (tc-declared-align-message
+                  repr-c?
                   name-id
                   -1
                   declared
@@ -55682,6 +55687,7 @@
           [(< declared field-align)
             (Err
               (tc-declared-align-message
+                repr-c?
                 name-id
                 -1
                 declared
@@ -55690,6 +55696,7 @@
           [(> declared tc-declared-align-storage-max)
             (Err
               (tc-declared-align-message
+                repr-c?
                 name-id
                 -1
                 declared
@@ -55702,10 +55709,11 @@
 ;; and the largest effective field alignment. Natural layouts are computed
 ;; only for fields that declare an alignment, or for every field when the
 ;; struct itself declares one.
-(define (tc-repr-c-declared-field-align-ok
+(define (tc-struct-declared-field-align-ok
   [ctx : TcContext]
   [struct-id : i64]
   [repr : (& repr ast.AstStructRepr)]
+  [repr-c? : bool]
   [fields : (& fields ast.AstFieldDefList)]
   [need-all : bool]
   [index : i64]
@@ -55721,10 +55729,11 @@
         (let
           [declared : i64 (ast.ast-struct-repr-field-declared-align repr index)]
           (if (and (= declared 0) (not need-all))
-            (tc-repr-c-declared-field-align-ok
+            (tc-struct-declared-field-align-ok
               ctx
               struct-id
               repr
+              repr-c?
               fields
               need-all
               (+ index 1)
@@ -55739,10 +55748,11 @@
                 (tc-max-i64 field-bytes (tc-layout-info-size info))]
               (cond
                 [(= declared 0)
-                  (tc-repr-c-declared-field-align-ok
+                  (tc-struct-declared-field-align-ok
                     ctx
                     struct-id
                     repr
+                    repr-c?
                     fields
                     need-all
                     (+ index 1)
@@ -55751,6 +55761,7 @@
                 [(< declared natural)
                   (Err
                     (tc-declared-align-message
+                      repr-c?
                       struct-id
                       (ci.intern-syntax-id-value name)
                       declared
@@ -55759,16 +55770,18 @@
                 [(> declared tc-declared-align-storage-max)
                   (Err
                     (tc-declared-align-message
+                      repr-c?
                       struct-id
                       (ci.intern-syntax-id-value name)
                       declared
                       "; storage cannot yet place values aligned above "
                       tc-declared-align-storage-max))]
                 [else
-                  (tc-repr-c-declared-field-align-ok
+                  (tc-struct-declared-field-align-ok
                     ctx
                     struct-id
                     repr
+                    repr-c?
                     fields
                     need-all
                     (+ index 1)
@@ -88180,24 +88193,25 @@
 (define (tc-inline-aggregate-layout-register-resident?
   [layout : (& layout TcInlineAggregateLayout)]) : bool
   (match layout
-    [(Struct size _ fields)
+    [(Struct size align fields)
       ;; An integer-class struct of 1 word (8 B) or 2 words (16 B) whose
       ;; fields are all supported register classes is register-resident --
       ;; carried in one or two register-class words end-to-end. Beyond the
       ;; INTEGER-only gate, exact f64 SSE eightbytes and homogeneous packed
       ;; f32 SSE eightbytes are admitted while mixed int/float words stay
-      ;; memory-backed.
-      (if (or (= size 8) (= size 16))
+      ;; memory-backed. Over-aligned structs (> 8 B) stay memory-backed so
+      ;; their inline/global/stack storage honors their declared alignment.
+      (if (and (<= align 8) (or (= size 8) (= size 16)))
         (and
           (< (tc-inline-fields-word-register-class-at fields 0 -1 0) 2)
           (< (tc-inline-fields-word-register-class-at fields 1 -1 0) 2))
         false)]
     ;; An enum is register-resident at 1 word (size 8 -- necessarily
     ;; nullary, the tag word) or 2 words (size 16 -- tag in word0, a single
-    ;; supported register-class payload in word1). Larger or unsupported
-    ;; aggregate-payload enums keep the memory path.
-    [(Enum size _ variants)
-      (if (or (= size 8) (= size 16))
+    ;; supported register-class payload in word1). Larger, over-aligned, or
+    ;; unsupported aggregate-payload enums keep the memory path.
+    [(Enum size align variants)
+      (if (and (<= align 8) (or (= size 8) (= size 16)))
         (< (tc-inline-enum-register-payload-class-at variants -1 0) 2)
         false)]))
 

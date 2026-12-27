@@ -1986,7 +1986,9 @@
                 (ast.ast-struct-repr-c-with
                   row.repr-align
                   (tli-hydrate-field-aligns fields))
-                (ast.ast-struct-repr-default))]
+                (ast.ast-struct-repr-default-with
+                  row.repr-align
+                  (tli-hydrate-field-aligns fields)))]
             [cleanup : ast.AstStructCleanup
               (tli-hydrate-struct-cleanup (& row.cleanup))]
             [flist : ast.AstFieldDefList (ast.AstFieldDefList fslots fcount)]

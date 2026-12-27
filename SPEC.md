@@ -892,8 +892,8 @@ type.
   (Failed i64))
 ```
 
-A `(:repr c)` struct may raise its own alignment, and the alignment of any of
-its fields, with a literal `(:align N)` form:
+A `defstruct` (ordinary or `(:repr c)`) may raise its own alignment, and the
+alignment of any of its fields, with a literal `(:align N)` form:
 
 ```lisp test=ignore name=repr-c-explicit-alignment-syntax reason="layout metadata example"
 (defstruct CanFrame
@@ -910,16 +910,19 @@ its fields, with a literal `(:align N)` form:
   (:align 8)
   (kind u8)
   (schedule u8 (:align 8)))
+
+(defstruct CacheLineCounter
+  (:align 64)
+  (value i64))
 ```
 
 `N` is one integer literal, a power of two from 1 through 4096. The
 struct-level form appears with the other metadata before the first field, in
 any order relative to it, at most once. The field-level form follows the field
-type, at most once per field; it is independent of field cleanup metadata,
-which `(:repr c)` structs cannot carry. Both forms require `(:repr c)`: an
-`(:align N)` on a struct without it (including a `:cleanup` struct), on an
-enum, or after the first field is rejected, as are duplicate, malformed,
-non-literal, zero, negative, non-power-of-two, and out-of-range values.
+type, at most once per field; on ordinary structs it composes with `:cleanup`,
+`:lifetimes`, `:must-use`, and `:opaque` metadata. An `(:align N)` on an enum
+or after the first field is rejected, as are duplicate, malformed, non-literal,
+zero, negative, non-power-of-two, and out-of-range values.
 
 Field alignment places that field at the next offset that is a multiple of
 `max(natural field alignment, N)` and raises the containing struct's
@@ -936,12 +939,15 @@ reports for the equivalent declaration.
 An explicit alignment never weakens a layout: a field's `N` below its type's
 natural alignment, a struct's `N` below the largest effective alignment of its
 fields, and a struct-level `N` on a struct whose fields occupy no bytes are
-rejected rather than ignored. Storage placement guarantees 8-byte alignment
-for every owned instance (stack storage, heap allocations, and global data),
-so a declared alignment above 8 is currently rejected with a diagnostic. The
-compile-time queries `type-declared-align` and `struct-field-declared-align`
-(section 5.17) return the literal declared values; the layout queries of
-section 5.18 return the effective layout.
+rejected rather than ignored. Storage placement guarantees declared alignment
+up to 4096 bytes for every owned instance across stack storage, heap/arena
+allocations (`Box`, dynamic arrays, captures, and `with-escape` clone-out),
+and global data (`.data` and `.bss`). Passing or returning a struct with
+alignment above 8 bytes by value across the C FFI boundary (`extern` /
+`export-c`) is rejected; pass a pointer instead. The compile-time queries
+`type-declared-align` and `struct-field-declared-align` (section 5.17) return
+the literal declared values; the layout queries of section 5.18 return the
+effective layout.
 
 TypeLisp enum layout is a tagged union by default. The tag is an 8-byte
 integer at offset 0. Variant payload storage starts at offset 8; payloads are
@@ -8744,7 +8750,7 @@ Primitive names and signatures are fixed as follows:
 | `(struct-field-name type-expr index-expr)` | `String` | Zero-based field name. |
 | `(struct-field-type type-expr index-expr)` | `type` | Zero-based field type. |
 | `(struct-field-declared-align type-expr index-expr)` | `i64` | Literal `(:align N)` of the zero-based field, or 0 when it declares none. Requires a struct type. Interpreter-answered; no host callback yet. |
-| `(type-declared-align type-expr)` | `i64` | Literal struct-level `(:align N)`, or 0 when absent. Every type other than a `(:repr c)` struct with that metadata answers 0. Interpreter-answered; no host callback yet. |
+| `(type-declared-align type-expr)` | `i64` | Literal struct-level `(:align N)`, or 0 when absent. Every type other than a struct with that metadata answers 0. Interpreter-answered; no host callback yet. |
 | `(enum-variant-count type-expr)` | `i64` | Requires an enum type. |
 | `(enum-variant-name type-expr index-expr)` | `String` | Zero-based variant constructor name. |
 | `(enum-variant-payload-count type-expr index-expr)` | `i64` | Number of payload fields for that variant. |
@@ -12962,7 +12968,7 @@ import-alias  ::= "as" ident
 defenum       ::= "(" "defenum" ident enum-meta* variant+ ")"
 defstruct     ::= "(" "defstruct" ident struct-meta* field+ ")"
 struct-meta   ::= "(" ":repr" "c" ")"
-                | align-meta                        ; requires (:repr c)
+                | align-meta
                 | aggregate-lifetime-meta
                 | aggregate-cleanup-meta
 enum-meta     ::= aggregate-lifetime-meta
@@ -12976,7 +12982,7 @@ param         ::= "[" ident ":" type "]"
 field         ::= "(" ident type field-meta* ")"
 field-meta    ::= "(" ":cleanup" ident ")"
                 | "(" ":owned" ")"
-                | align-meta                        ; (:repr c) struct fields only
+                | align-meta                        ; struct fields only
 align-meta    ::= "(" ":align" integer ")"          ; power of two, 1 through 4096
 variant       ::= "(" ident variant-payload* ")"
 variant-payload ::= type field-meta*               ; no align-meta

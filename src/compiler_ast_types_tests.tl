@@ -2147,7 +2147,7 @@
                     (ptr->int (__tl_array-data fields.slots)))
                   56)
                 "the copy lies in the dirty span"))]
-          [(Default)
+          [(Default _ _)
             (dirty_support.test-dirty-require
               false
               "an aligned struct keeps its layout")])
