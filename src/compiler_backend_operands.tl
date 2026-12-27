@@ -3533,23 +3533,6 @@
           (string-data lit)
           ln)))))
 
-(define (compiler-backend-peephole-ranges-eq?
-  [left : (Ptr u8)]
-  [ls : i64]
-  [le : i64]
-  [right : (Ptr u8)]
-  [rs : i64]
-  [re : i64]) : bool
-  (let
-    [len : i64 (- le ls)]
-    (and
-      (= len (- re rs))
-      (unsafe
-        (compiler-backend-peephole-bytes-eq?
-          (ptr-offset left ls)
-          (ptr-offset right rs)
-          len)))))
-
 (define (compiler-backend-string-prefix-at?
   [text : (& text str)]
   [prefix : (& prefix str)]
@@ -3619,36 +3602,6 @@
               false
               (string.string-bytes-eq lp rp n))))))))
 
-;; SCAV2: true iff line [start,end) is `call <F>` where F is a runtime NORETURN
-;; abort helper (including the location-aware `_at` variants). A noreturn call
-;; never returns, so the textual fall-through into the next line is dead.
-(define (compiler-backend-peephole-line-noreturn-abort?
-  [data : (Ptr u8)]
-  [start : i64]
-  [end : i64]) : bool
-  (let
-    [i : i64 (compiler-backend-cold-line-first data start end)]
-    [e : i64 (compiler-backend-abort-call-end data i end)]
-    (or
-      (compiler-backend-peephole-prefix-eq? data i e "call .L_tl_abort_tl_")
-      (and
-        (compiler-backend-peephole-prefix-eq? data i e "call tl_")
-        (or
-          (compiler-backend-peephole-prefix-eq? data i e "call tl_abort_thunk.")
-          (compiler-backend-peephole-range-eq? data i e "call tl_oob_abort")
-          (compiler-backend-peephole-range-eq? data i e "call tl_oob_abort_at")
-          (compiler-backend-peephole-range-eq? data i e "call tl_shift_abort")
-          (compiler-backend-peephole-range-eq?
-            data
-            i
-            e
-            "call tl_shift_abort_at")
-          (compiler-backend-peephole-range-eq? data i e "call tl_div_abort")
-          (compiler-backend-peephole-range-eq? data i e "call tl_div_abort_at")
-          (compiler-backend-peephole-range-eq? data i e "call tl_panic_at")
-          (compiler-backend-peephole-range-eq? data i e "call tl_region_abort")
-          (compiler-backend-peephole-range-eq? data i e "call tl_oom_abort"))))))
-
 ;; First non-space byte of the record's line, or its end.
 (define (compiler-backend-cold-line-first
   [data : (Ptr u8)]
@@ -3715,19 +3668,3 @@
                 56))))
         (+= rest 8)))
     (compiler-backend-peephole-scan-byte-range data rest end 32)))
-
-;; End of the call in an abort record, which may carry its `ud2` as well.
-(define (compiler-backend-abort-call-end
-  [data : (Ptr u8)]
-  [first : i64]
-  [end : i64]) : i64
-  (let
-    [trap : i64 (- end 8)]
-    (compiler-backend-cold-line-last
-      data
-      first
-      (if (and
-        (> trap first)
-        (compiler-backend-peephole-range-eq? data trap end "\n    ud2"))
-        trap
-        end))))

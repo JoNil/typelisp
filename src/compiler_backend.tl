@@ -1203,8 +1203,8 @@
       (& (array-ref compiler-backend-cold-callees 0)))))
 
 ;; ============================================================================
-;; Bottom-up IPRA: Tarjan SCC emission order + 100%-sound final-text
-;; physical GP/XMM clobber scanner + caller-side arg/ret/staging mask builder.
+;; Bottom-up IPRA: callees are emitted before their callers (Tarjan's order of
+;; call cycles), so a call can use the registers its callee really changes.
 ;; ============================================================================
 (defstruct CompilerBackendIpraSccPlan
   (order (__tl_dyn-array i64))
@@ -1213,8 +1213,7 @@
   (scc-max-callee (__tl_dyn-array i64))
   (scc-count i64)
   (scc-id (__tl_dyn-array i64))
-  (has-caller (__tl_dyn-array bool))
-  (has-tail-indirect (__tl_dyn-array bool)))
+  (has-caller (__tl_dyn-array bool)))
 
 (define (compiler-backend-ipra-build-scc
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : CompilerBackendIpraSccPlan
@@ -1228,7 +1227,6 @@
         (__tl_make-array i64 0)
         0
         (__tl_make-array i64 0)
-        (__tl_make-array bool 0)
         (__tl_make-array bool 0))
       (let
         [name-to-idx : backend_label_i64_map.Map
@@ -1237,7 +1235,6 @@
               8
               n))]
         [has-caller : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [has-tail-indirect : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [fn-cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [last-seen : (__tl_dyn-array i64) (__tl_make-array i64 n)]
         [edge-bucket : (__tl_dyn-array i64) (__tl_make-array i64 n)]
@@ -1324,10 +1321,6 @@
                                               [(or (array-ref fn-cold v) bc?) 0]
                                               [bl? 2]
                                               [else 1]))))]
-                                    [(TailCallIndirect _ _ _)
-                                      (set!
-                                        (array-ref has-tail-indirect u)
-                                        true)]
                                     [_ unit])))])))])])
               (unsafe
                 (arena.rewind mark))
@@ -1473,8 +1466,7 @@
                 scc-max-callee
                 scc-count
                 scc-id
-                has-caller
-                has-tail-indirect))))))))
+                has-caller))))))))
 
 (define (compiler-backend-ipra-callee-eligible?
   [backend-state : be_state.CompilerBackendState]
@@ -1912,7 +1904,6 @@
           (__tl_make-array i64 0)
           0
           (__tl_make-array i64 0)
-          (__tl_make-array bool 0)
           (__tl_make-array bool 0)))]
     [sym-to-fn-cell : (__tl_dyn-array backend_string_i64_map.Map)
       (unsafe
@@ -1982,7 +1973,7 @@
       (if ipra-enabled?
         scc-plan.scc-count
         fn-count)]
-    [scc-needs-scan : (__tl_dyn-array bool)
+    [scc-needs-summary : (__tl_dyn-array bool)
       (unsafe
         (in-arena
           (arena.from-raw-handle ipra-arena-handle)
@@ -2049,13 +2040,11 @@
         (unsafe
           (in-arena
             (arena.from-raw-handle ipra-arena-handle)
-            (x64_ipra.mir-ipra-stream-fold-ctx-new
-              (__tl_array-data scc-needs-scan)
+            (x64_ipra.mir-ipra-context-new
               (__tl_array-data scc-gp)
               (__tl_array-data scc-xmm)
               (__tl_array-data scc-fail)
               (__tl_array-data fn-seen)
-              (__tl_array-data scc-plan.has-tail-indirect)
               (__tl_array-data sym-to-fn-cell)
               (__tl_array-data scc-plan.scc-id)
               (__tl_array-data emitted-known)
@@ -2082,7 +2071,7 @@
       (let
         [wave-phase : arena.ArenaPhase (arena.phase wave-arena)]
         [batch-s-hi : i64 (+ batch-s-lo 1)]
-        [batch-any-needs-scan? : bool false]
+        [batch-any-needs-summary? : bool false]
         ;; Extend the batch across consecutive SCCs while each added SCC has no
         ;; direct call edge into [batch-s-lo .. batch-s-hi) (sv < batch-s-lo
         ;; since Tarjan outputs callees before callers).
@@ -2092,7 +2081,9 @@
               (-
                 (array-ref scc-plan.scc-ends batch-s-lo)
                 (array-ref scc-plan.scc-starts batch-s-lo))]
-            (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))
+            (set!
+              batch-any-needs-summary?
+              (array-ref scc-needs-summary batch-s-lo))
             (while (and
               (< batch-s-hi scc-total)
               (< (array-ref scc-plan.scc-max-callee batch-s-hi) batch-s-lo))
@@ -2105,22 +2096,15 @@
                   (begin
                     (+= batch-fns next-fns)
                     (when
-                      (array-ref scc-needs-scan batch-s-hi)
-                      (set! batch-any-needs-scan? true))
+                      (array-ref scc-needs-summary batch-s-hi)
+                      (set! batch-any-needs-summary? true))
                     (+= batch-s-hi 1))
-                  (break))))
-            (when
-              (and streaming? batch-any-needs-scan?)
-              (x64_ipra.mir-ipra-stream-fold-ctx-set-batch!
-                ipra-ctx-addr
-                batch-s-lo
-                batch-s-hi)
-              (be_state.compiler-backend-stream-set-ipra-fold-ctx!
-                stream
-                ipra-ctx-addr)))
+                  (break)))))
           (when
             ipra-enabled?
-            (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))))
+            (set!
+              batch-any-needs-summary?
+              (array-ref scc-needs-summary batch-s-lo))))
         (for [si (iterator.range batch-s-lo batch-s-hi)]
           (let
             [s-lo : i64
@@ -2131,8 +2115,8 @@
               (if ipra-enabled?
                 (array-ref scc-plan.scc-ends si)
                 (+ si 1))]
-            [scc-needs-scan? : bool
-              (and ipra-enabled? (array-ref scc-needs-scan si))]
+            [scc-needs-summary? : bool
+              (and ipra-enabled? (array-ref scc-needs-summary si))]
             [scc-acc : x64_ipra.MirIpraClobberAcc
               (x64_ipra.MirIpraClobberAcc 0 0 false)]
             (for [pos (iterator.range s-lo s-hi)]
@@ -2174,7 +2158,7 @@
                     span-index)
                     [(Some clobber)
                       (when
-                        scc-needs-scan?
+                        scc-needs-summary?
                         (let
                           [gp : i64 (bit-and clobber 0xffff)]
                           [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
@@ -2217,15 +2201,12 @@
                         func))]
                   (when
                     streaming?
-                    (be_state.compiler-backend-stream-set-ipra-fold-ctx!
-                      stream
-                      0)
                     (unsafe
                       (arena.set! caller-arena)))
                   (arena.destroy-safe! wave-arena)
                   (return (Err refusal)))))
             (when
-              (and (not streaming?) scc-needs-scan?)
+              (and (not streaming?) scc-needs-summary?)
               (compiler-backend-ipra-record-scc!
                 type-segment-bases
                 target
@@ -2248,12 +2229,10 @@
         (arena.rewind-safe! wave-phase)
         (set! wave.hi 0)
         (when
-          (and ipra-enabled? streaming? batch-any-needs-scan?)
-          (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-          (be_state.compiler-backend-stream-set-ipra-fold-ctx! stream 0)
+          (and ipra-enabled? streaming? batch-any-needs-summary?)
           (for [si (iterator.range batch-s-lo batch-s-hi)]
             (when
-              (array-ref scc-needs-scan si)
+              (array-ref scc-needs-summary si)
               (let
                 [s-lo : i64 (array-ref scc-plan.scc-starts si)]
                 [s-hi : i64 (array-ref scc-plan.scc-ends si)]
@@ -4138,11 +4117,6 @@ tl_shared_object_init:
             (be_peephole.compiler-backend-expand-stack-probes
               (text_buf.render group)
               policy.linux))))]
-    [ipra-ctx : i64 (be_state.compiler-backend-stream-ipra-fold-ctx stream)]
-    [_ipra : unit
-      (when
-        (!= ipra-ctx 0)
-        (x64_ipra.mir-ipra-fold-text! ipra-ctx (& kept) backend-state))]
     [finished : text_buf.TextBuf
       (unsafe
         (in-arena

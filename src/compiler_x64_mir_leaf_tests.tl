@@ -667,28 +667,23 @@
 (test
   mir-leaf-ipra-summary-hook
   (let
-    [scc-needs (__tl_make-array bool 1)]
     [scc-gp (__tl_make-array i64 1)]
     [scc-xmm (__tl_make-array i64 1)]
     [scc-fail (__tl_make-array bool 1)]
     [fn-seen (__tl_make-array bool 1)]
-    [has-tail (__tl_make-array bool 1)]
     [syms-cell (__tl_make-array (str_i64_map.with-capacity 2))]
     [scc-id (__tl_make-array i64 1)]
     [known (__tl_make-array bool 1)]
     [gp (__tl_make-array i64 1)]
     [xmm (__tl_make-array i64 1)]
-    (set! (array-ref scc-needs 0) true)
     (let
       [ctx
         (unsafe
-          (mir_ipra.mir-ipra-stream-fold-ctx-new
-            (__tl_array-data scc-needs)
+          (mir_ipra.mir-ipra-context-new
             (__tl_array-data scc-gp)
             (__tl_array-data scc-xmm)
             (__tl_array-data scc-fail)
             (__tl_array-data fn-seen)
-            (__tl_array-data has-tail)
             (__tl_array-data syms-cell)
             (__tl_array-data scc-id)
             (__tl_array-data known)

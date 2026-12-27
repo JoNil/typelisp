@@ -174,9 +174,7 @@
   ;; the emission's home arena and is recreated by `assembly-stream-start!`.
   (win64-xdata-ids backend_string_i64_map.Map)
   (win64-xdata-count i64)
-  (win64-unwind-end-count i64)
-  ;; Active streaming IPRA fold context pointer (0 when inactive).
-  (ipra-fold-ctx i64))
+  (win64-unwind-end-count i64))
 
 (defstruct CompilerBackendStreamState
   (address i64))
@@ -1499,7 +1497,6 @@
           false
           (backend_string_i64_map.with-capacity 1)
           0
-          0
           0))]
     (CompilerBackendStreamState
       (cast
@@ -1509,17 +1506,6 @@
               (__tl_array-data cell)
               : (Ptr CompilerBackendStreamStateData))))
         : i64))))
-
-(define (compiler-backend-stream-ipra-fold-ctx
-  [stream : CompilerBackendStreamState]) : i64
-  (unsafe
-    (deref (compiler-backend-stream-state-view stream)).ipra-fold-ctx))
-
-(define (compiler-backend-stream-set-ipra-fold-ctx!
-  [stream : CompilerBackendStreamState]
-  [ctx : i64]) : unit
-  (unsafe
-    (set! (deref (compiler-backend-stream-state-ptr stream)).ipra-fold-ctx ctx)))
 
 (define (compiler-backend-state-copy-thunk-xmm-masks
   [state : CompilerBackendState]) : (__tl_dyn-array i64)
