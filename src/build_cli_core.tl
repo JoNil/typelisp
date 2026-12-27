@@ -2688,7 +2688,7 @@
     (->
       String
       (& dependency BuildGitDependency)
-      (git_checkout.Target stage)
+      (& stage rooted.Directory)
       String
       (-> cache_tx.Checkpoint bool)
       (&mut attempt git_events.Attempt)
@@ -2719,7 +2719,7 @@
   [dns : (& git_refs.SystemDns)]
   [alias : (& label str)]
   [dep : (& BuildGitDependency)]
-  [stage : (git_checkout.Target live)]
+  [stage : (& live rooted.Directory)]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut git_events.Attempt)])
   (:cold) : git_refs.ResultCheckout
@@ -2759,7 +2759,7 @@
 (define (build-package-cache-checkout
   [alias : String]
   [dep : (& dependency BuildGitDependency)]
-  [stage : (git_checkout.Target stage)]
+  [stage : (& stage rooted.Directory)]
   [path : String]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut attempt git_events.Attempt)])
@@ -3059,7 +3059,7 @@
         (populate
           (string.copy alias)
           dep
-          (cache_tx.stage-target stage)
+          (cache_tx.stage-directory stage)
           (string.copy (& path))
           cancel
           attempt))]

@@ -12,6 +12,7 @@
 (import git_pkt_line_core as pkt)
 (import git_protocol_core as proto)
 (import stdlib.byte_buf as bytes)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.iterator)
 (import stdlib.string)
 
@@ -822,7 +823,7 @@
 ;; one `stage` owner. The stage is never published or removed here.
 (define (materialize!
   [source : (& source Verified)]
-  [stage : (checkout.Target live)]
+  [stage : (& live rooted.Directory)]
   [limits : plan.Limits]
   [options : checkout.Options]
   [cancel : (-> checkout.Poll bool)]
@@ -903,7 +904,7 @@
   [report : Report]
   [plan-limits : plan.Limits]
   [options : checkout.Options]
-  [stage : (checkout.Target live)]
+  [stage : (& live rooted.Directory)]
   [cancel : (-> checkout.Poll bool)]
   [observe : (-> Event unit)]) : ResultAcquired
   (let
