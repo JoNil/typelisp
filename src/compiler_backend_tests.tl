@@ -2987,7 +2987,7 @@
         (asm-has?
           asm
           "    cmpq %r12, %rbx\n    jae .Lf0_str_bounds_ok.0.cold\n"
-          ".Lf0_str_bounds_ok.0.cold:\n    movq %r12, %rdx\n    movq %rbx, %rsi\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n")
+          ".Lf0_str_bounds_ok.0.cold:\n    movq %r12, %rdx\n    movq %rbx, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n")
         (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_oob_abort:\n")
         (asm-has? asm "    .quad 2\n")
@@ -13426,8 +13426,8 @@ entry:
         ;; Both aborts are out of line and set their operands up directly.
         (asm-has?
           asm
-          ".Lf0_bounds_ok.0.cold:\n    movq %rdx, %rsi\n    movl $3, %edx\n    call .L_tl_abort_tl_oob_abort_at\n"
-          ".Lf0_bounds_ok.1.cold:\n    movq %r9, %rsi\n    movl $3, %edx\n    call .L_tl_abort_tl_oob_abort_at\n")
+          ".Lf0_bounds_ok.0.cold:\n    movq %rdx, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n"
+          ".Lf0_bounds_ok.1.cold:\n    movq %r9, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         ;; The index is checked before the value; the scalar element's
         ;; address is formed at the store, inside its operand.
@@ -13459,7 +13459,7 @@ entry:
         (asm-has?
           asm
           "    jae .Lf0_bounds_ok.0.cold\n"
-          ".Lf0_bounds_ok.0.cold:\n    movq %r12, %rsi\n    movl $3, %edx\n    call .L_tl_abort_tl_oob_abort_at\n")
+          ".Lf0_bounds_ok.0.cold:\n    movq %r12, %rsi\n    movl $3, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         (not
           (let
