@@ -38,6 +38,45 @@
           (not (git_remote.git-remote? raw))
           "rejected URL must not satisfy git-remote?")])))
 
+(cfg
+  test
+  (define (expect-normalized-loopback [raw : (& str)] [expected : (& str)]) : unit
+    (match (git_remote.normalize-git-remote-with-loopback raw true)
+      [(Ok actual)
+        (test.assert-string-eq
+          (& actual)
+          expected
+          "normalized loopback remote mismatch")
+        (test.assert-true
+          (git_remote.git-remote-with-loopback? (& actual) true)
+          "normalized loopback remote must satisfy git-remote-with-loopback? true")
+        (test.assert-true
+          (not (git_remote.git-remote-with-loopback? (& actual) false))
+          "loopback http remote must not pass default strict https check")]
+      [(Err message)
+        (test.assert-true
+          false
+          (string.concat3-borrowed
+            "expected normalized loopback URL, got error: "
+            (& message)
+            ""))])))
+
+(cfg
+  test
+  (define (expect-rejected-loopback [raw : (& str)]) : unit
+    (match (git_remote.normalize-git-remote-with-loopback raw true)
+      [(Ok actual)
+        (test.assert-true
+          false
+          (string.concat3-borrowed
+            "expected loopback URL rejection, got: "
+            (& actual)
+            ""))]
+      [(Err _)
+        (test.assert-true
+          (not (git_remote.git-remote-with-loopback? raw true))
+          "rejected URL must not satisfy git-remote-with-loopback?")])))
+
 (test
   package-git-remote-normalization
   (expect-normalized
@@ -52,21 +91,24 @@
   (expect-normalized
     "https://Git.Example.Test:8443/team/lib/"
     "https://git.example.test:8443/team/lib.git")
-  (expect-normalized
-    "https://git.example.test:8443/team/lib.git?token=drop#frag"
-    "https://git.example.test:8443/team/lib.git")
-  (expect-normalized
+  ;; Loopback IP literals require explicit opt-in and are rejected by default.
+  (expect-rejected "http://127.0.0.1:8080/team/lib")
+  (expect-rejected "http://127.0.0.1:80/team/lib")
+  (expect-rejected "http://[::1]:8443/team/lib.git")
+  (expect-normalized-loopback
     "http://127.0.0.1:8080/team/lib"
     "http://127.0.0.1:8080/team/lib.git")
-  (expect-normalized
+  (expect-normalized-loopback
     "http://127.0.0.1:80/team/lib"
     "http://127.0.0.1/team/lib.git")
-  (expect-normalized
+  (expect-normalized-loopback
     "http://[::1]:8443/team/lib.git"
     "http://[::1]:8443/team/lib.git")
-  (expect-normalized
-    "http://LOCALHOST:9000/org/repo"
-    "http://localhost:9000/org/repo.git")
+  ;; localhost is NEVER accepted for cleartext http://, even with loopback opt-in.
+  (expect-rejected "http://localhost:9000/org/repo")
+  (expect-rejected "http://LOCALHOST:9000/org/repo")
+  (expect-rejected-loopback "http://localhost:9000/org/repo")
+  (expect-rejected-loopback "http://LOCALHOST:9000/org/repo")
   ;; Non-normalized forms must not pass git-remote? directly.
   (test.assert-true
     (not (git_remote.git-remote? "https://GIT.EXAMPLE.TEST/team/lib.git"))
@@ -93,11 +135,24 @@
   (expect-rejected "https://user:pass@git.example.test/team/lib.git")
   (expect-rejected "https://token@github.com/owner/repo.git")
   (expect-rejected "http://user@127.0.0.1:8080/team/lib.git")
-  ;; Non-loopback http:// and non-http schemes
+  (expect-rejected-loopback "http://user@127.0.0.1:8080/team/lib.git")
+  ;; Query strings and fragments must be rejected (no credential smuggling).
+  (expect-rejected "https://git.example.test:8443/team/lib.git?token=secret")
+  (expect-rejected "https://git.example.test:8443/team/lib.git#frag")
+  (expect-rejected "https://git.example.test:8443/team/lib?token=secret#frag")
+  (expect-rejected "https://github.com/owner/repo.git?token=secret")
+  (expect-rejected-loopback "http://127.0.0.1:8080/team/lib?token=secret")
+  ;; Non-loopback http://, un-opted-in loopback http://, localhost, and non-http schemes
   (expect-rejected "http://git.example.test/team/lib.git")
   (expect-rejected "http://github.com/owner/repo.git")
+  (expect-rejected "http://127.0.0.1:8080/team/lib.git")
+  (expect-rejected "http://[::1]:8080/team/lib.git")
   (expect-rejected "http://127.0.0.2:8080/team/lib.git")
+  (expect-rejected-loopback "http://127.0.0.2:8080/team/lib.git")
+  (expect-rejected "http://localhost:8080/team/lib.git")
+  (expect-rejected-loopback "http://localhost:8080/team/lib.git")
   (expect-rejected "http://localhost.example.test/team/lib.git")
+  (expect-rejected-loopback "http://localhost.example.test/team/lib.git")
   (expect-rejected "ssh://git.example.test/team/lib.git")
   (expect-rejected "git://git.example.test/team/lib.git")
   (expect-rejected "file:///tmp/repo.git")

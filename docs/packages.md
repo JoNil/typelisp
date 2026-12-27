@@ -425,6 +425,7 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
 | `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
 | `github-refs-origin` | Trusted mirror for GitHub ref lookups and checkouts. The default is `https://github.com`. Use an HTTPS origin with an optional port and no credentials, path, query or fragment. Plain HTTP is accepted only for `127.0.0.1` or `[::1]`. |
+| `git-loopback-http` | Boolean (default `false`). Machine-local opt-in for plain `http://` `(git ...)` remotes pointing strictly to literal loopback IPs `127.0.0.1` or `[::1]` (intended for local test fixtures; `http://localhost` is always rejected). |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
@@ -435,11 +436,13 @@ hexadecimal object IDs (40 digits for SHA-1, or 64 for SHA-256). Use `tag` or
 `branch` for a named ref. Lock commits use the same format. General Git remotes
 use `(git "URL" (rev|tag|branch "V") [(subdir "P")])`, and `(github "owner/repo"
 (rev|tag|branch "V") [(subdir "P")])` stays shorthand for GitHub repositories.
-Remote URLs require `https://` (`http://` is accepted only for loopback hosts
-`127.0.0.1`, `[::1]`, or `localhost`), must not contain credentials (`userinfo@`),
-and are normalized deterministically: lowercase scheme and host, `:443` stripped
-for `https` (non-default ports preserved), query and fragment stripped, dot
-segments (`.`/`..`), empty segments, `.git` segments, backslashes, and control
+Remote URLs require `https://` (plain `http://` is accepted only for literal
+loopback IPs `127.0.0.1` or `[::1]` when the machine-local `config.json`
+explicitly sets `"git-loopback-http": true`; `http://localhost` is always
+rejected), must not contain credentials (`userinfo@`), query strings, or
+fragments, and are normalized deterministically: lowercase scheme and host,
+`:443` stripped for `https` (non-default ports preserved), dot segments
+(`.`/`..`), empty segments, `.git` segments, backslashes, and control
 characters rejected, and a canonical `.git` suffix ensured. An active checkout is
 fetched natively over smart HTTP(S), with platform trust, no redirects and no
 credentials. TypeLisp runs no host
@@ -456,8 +459,10 @@ alternates, local object reuse or incremental fetches are used) and is verified
 as that commit before its tree is written.
 
 Optional `(subdir "P")` selects a package located at `<checkout>/<P>/typelisp.pkg`
-inside the repository while keeping full checkout verification and confinement
-over the repository checkout. `P` must be a clean relative POSIX path with no
+inside the repository while keeping full checkout verification, committed
+inventory verification of native link search paths and Windows resources, and
+confinement over `<checkout>/<P>` (forbidding `..` escapes out of `P` and any
+derived `target/` directory). `P` must be a clean relative POSIX path with no
 leading or trailing `/`, no empty segments, no `.` or `..`, no `\`, no `:`, no
 `.git` segment, and no control characters. `typelisp.lock` (version 2) stores an
 optional `(subdir "P")` field when present and omits it otherwise.

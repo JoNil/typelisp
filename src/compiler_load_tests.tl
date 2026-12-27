@@ -4019,7 +4019,7 @@
 
 (define (compiler-load-manifest-git-and-subdir-deps-ok?) : bool
   (match (compiler-load-parse-manifest
-    "(package (name \"git_demo\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (dependencies (ext (git \"https://Git.Example.Test:8443/Team/Lib?q=1#frag\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"packages/sublib\"))) (local_http (git \"http://127.0.0.1:8080/team/lib\" (branch \"main\"))) (gh_sub (github \"JoNil-Botta/mono\" (tag \"v2\") (subdir \"libs/core\")))))")
+    "(package (name \"git_demo\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (dependencies (ext (git \"https://Git.Example.Test:8443/Team/Lib/\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"packages/sublib\"))) (port443 (git \"HTTPS://Git.Example.Test:443/team/lib\" (branch \"main\"))) (gh_sub (github \"JoNil-Botta/mono\" (tag \"v2\") (subdir \"libs/core\")))))")
     [(Ok m)
       (let
         [deps : load.CompilerPkgDeps m.deps]
@@ -4035,9 +4035,9 @@
             "packages/sublib")
           (compiler-load-manifest-dep-path-is?
             (& deps)
-            "local_http"
-            "http://127.0.0.1:8080/team/lib.git#branch=main")
-          (compiler-load-manifest-dep-subdir-is? (& deps) "local_http" "")
+            "port443"
+            "https://git.example.test/team/lib.git#branch=main")
+          (compiler-load-manifest-dep-subdir-is? (& deps) "port443" "")
           (compiler-load-manifest-dep-path-is?
             (& deps)
             "gh_sub"
@@ -4418,7 +4418,19 @@
       "manifest dependency `ext` remote URL must not contain credentials")
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
-      "manifest dependency `ext` remote URL must use https:// (http:// is allowed only for loopback hosts 127.0.0.1, [::1], or localhost)")
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://127.0.0.1:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://localhost:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git?token=secret\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a query string")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git#frag\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a fragment")
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/../lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
       "manifest dependency `ext` remote URL path must be non-empty and must not contain `.`, `..`, empty segments, or `.git`")

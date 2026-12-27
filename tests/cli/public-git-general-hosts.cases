@@ -25,6 +25,9 @@ sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --op
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 sh CCV_origin=$(cat "{{dir}}/origin")
+sh CCV_port=$(printf '%s' "{{origin}}" | sed 's|.*:||')
+sh mkdir -p "{{dir}}/loopback-cfg/typelisp"
+sh printf '{"version":1,"git-loopback-http":true}\n' > "{{dir}}/loopback-cfg/typelisp/config.json"
 sh CCV_mono_entry="{{dir}}/app/target/typelisp/cache/packages/v2/git/$(printf '%s/org/group/mono.git#%s' "{{origin}}" "{{mono_rev}}" | sha256sum | cut -d ' ' -f1)"
 
 file app/src/main.tl
@@ -34,8 +37,9 @@ file app/src/main.tl
   (+ (team.answer) (sub.bonus)))
 end-file
 
-# Direct loopback non-GitHub URLs (without any github-refs-origin mirror!) at
-# repo root and inside a monorepo subdir without a root typelisp.pkg.
+# Direct loopback non-GitHub URLs (with explicit machine-local git-loopback-http
+# opt-in, without any github-refs-origin mirror) at repo root and inside a
+# monorepo subdir without a root typelisp.pkg.
 step fetch-lock-build-run
 file -x app/typelisp.pkg
 (package
@@ -46,7 +50,7 @@ file -x app/typelisp.pkg
     (team (git "{{origin}}/team/lib" (rev "{{root_rev}}")))
     (sub (git "{{origin}}/org/group/mono/" (branch "main") (subdir "packages/sublib")))))
 end-file
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg"
 stderr empty
 in file {{dir}}/app/typelisp.lock
 contains (version "v2")
@@ -57,27 +61,27 @@ contains (commit "{{root_rev}}")
 contains (commit "{{mono_rev}}")
 sh test "$(grep -c '(subdir ' "{{dir}}/app/typelisp.lock")" = 1
 
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" tree --manifest-path "{{dir}}/app/typelisp.pkg"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" tree --manifest-path "{{dir}}/app/typelisp.pkg"
 stderr empty
 stdout contains team -> team_lib 1 (git "{{origin}}/team/lib.git" rev "{{root_rev}}") locked {{root_rev}}  active
 stdout contains sub -> sub_lib 1 (git "{{origin}}/org/group/mono.git" branch "main" (subdir "packages/sublib")) locked {{mono_rev}}  active
 
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" metadata --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/meta.json"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" metadata --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/meta.json"
 stderr empty
 sh jq -e '.schema_version == 1 and ([.packages[] | select(.name == "team_lib") | .availability] == ["available"]) and ([.packages[] | select(.name == "sub_lib") | .availability] == ["available"]) and ([.packages[] | select(.name == "sub_lib") | .manifest | endswith("/packages/sublib/typelisp.pkg")] == [true])' "{{dir}}/meta.json" > /dev/null
 
-exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --locked --opt-level 0
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --locked --opt-level 0
 stderr empty
 sh CCV_rc=0; "{{dir}}/app/target/dev/general_git_app{{exe}}" || CCV_rc=$?; test "$CCV_rc" = 49
 
 # Warm build, check (via dependency worker), & cache verify must accept the
 # derived packages/sublib/target/ output directory created by building the subdir dependency.
 step warm-and-cache-verify
-exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --frozen --opt-level 0
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --frozen --opt-level 0
 stderr empty
-exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --frozen
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --frozen
 stderr empty
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" cache verify --manifest-path "{{dir}}/app/typelisp.pkg"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" cache verify --manifest-path "{{dir}}/app/typelisp.pkg"
 stderr empty
 stdout contains [integrity verified
 
@@ -85,11 +89,52 @@ stdout contains [integrity verified
 # subdir checkout must fail cache verification on --frozen build.
 step subdir-confinement
 sh printf '(define (extra) : i64 0)\n' > "{{mono_entry}}/packages/sublib/src/extra.tl"
-exec env XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --frozen --opt-level 0
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --frozen --opt-level 0
 exit 1
 stderr contains error[E0410]:
 stderr contains unexpected checkout entries
 sh rm "{{mono_entry}}/packages/sublib/src/extra.tl"
+
+# Confinement: fetched subdir packages must not escape subdir or target
+# derived target/ directories via manifest `(link (search-paths ...))` or
+# source `(:link-search ...)`.
+step subdir-link-confinement
+sh mkdir -p "{{dir}}/git/org/sublink-manifest/packages/sublib/src" "{{dir}}/git/org/sublink-extern/packages/sublib/src"
+sh printf '(package (name "sublink_manifest") (version "1") (kind staticlib) (link (search-paths "../sublib/target")))\n' > "{{dir}}/git/org/sublink-manifest/packages/sublib/typelisp.pkg"
+sh printf '(define (v) : i64 1)\n' > "{{dir}}/git/org/sublink-manifest/packages/sublib/src/lib.tl"
+sh git init -q --initial-branch=main "{{dir}}/git/org/sublink-manifest"
+sh git -C "{{dir}}/git/org/sublink-manifest" add -A && git -C "{{dir}}/git/org/sublink-manifest" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m init
+sh CCV_slm_rev=$(git -C "{{dir}}/git/org/sublink-manifest" rev-parse HEAD)
+
+sh printf '(package (name "sublink_extern") (version "1") (kind staticlib))\n' > "{{dir}}/git/org/sublink-extern/packages/sublib/typelisp.pkg"
+sh printf '(unsafe (extern (abs [x : i32]) : i32 (:link-search "../target") (:link-lib "m")))\n(define (v) : i64 (unsafe (cast (abs -1) : i64)))\n' > "{{dir}}/git/org/sublink-extern/packages/sublib/src/lib.tl"
+sh git init -q --initial-branch=main "{{dir}}/git/org/sublink-extern"
+sh git -C "{{dir}}/git/org/sublink-extern" add -A && git -C "{{dir}}/git/org/sublink-extern" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m init
+sh CCV_sle_rev=$(git -C "{{dir}}/git/org/sublink-extern" rev-parse HEAD)
+
+file slm-app/src/main.tl
+(import sub.src.lib as sub)
+(define (main) : i64 (sub.v))
+end-file
+file -x slm-app/typelisp.pkg
+(package (name "slm_app") (version "1") (kind bin)
+  (dependencies (sub (git "{{origin}}/org/sublink-manifest" (rev "{{slm_rev}}") (subdir "packages/sublib")))))
+end-file
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" build --manifest-path "{{dir}}/slm-app/typelisp.pkg" --opt-level 0
+exit 1
+stderr contains is not confined to locked checkout
+
+file sle-app/src/main.tl
+(import sub.src.lib as sub)
+(define (main) : i64 (sub.v))
+end-file
+file -x sle-app/typelisp.pkg
+(package (name "sle_app") (version "1") (kind bin)
+  (dependencies (sub (git "{{origin}}/org/sublink-extern" (rev "{{sle_rev}}") (subdir "packages/sublib")))))
+end-file
+exec env XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" build --manifest-path "{{dir}}/sle-app/typelisp.pkg" --opt-level 0
+exit 1
+stderr contains is not confined to locked checkout
 
 # Changing subdir makes the lock stale under --locked.
 step stale-subdir-lock
@@ -102,7 +147,7 @@ file -x app/typelisp.pkg
     (team (git "{{origin}}/team/lib" (rev "{{root_rev}}")))
     (sub (git "{{origin}}/org/group/mono" (branch "main") (subdir "packages/other")))))
 end-file
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg" --locked
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/app/typelisp.pkg" --locked
 exit 1
 stderr contains error[E0407]:
 
@@ -131,8 +176,8 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 stderr empty
 sh CCV_rc=0; "{{dir}}/ghapp/target/dev/gh_subdir_app{{exe}}" || CCV_rc=$?; test "$CCV_rc" = 1
 
-# Non-GitHub HTTPS remote with uppercase host, explicit non-default port, query,
-# and subdir normalizes cleanly in lock/tree/metadata.
+# Non-GitHub HTTPS remote with uppercase host, explicit non-default port,
+# trailing slash, and subdir normalizes cleanly in lock/tree/metadata.
 step https-port-normalization
 file norm/src/main.tl
 (define (main) : i64 0)
@@ -143,7 +188,7 @@ file -x norm/typelisp.pkg
   (version "1")
   (kind bin)
   (dependencies
-    (ext (git "https://Git.Example.Test:8443/team/lib?q=drop#frag" (rev "{{root_rev}}") (subdir "packages/sublib")) (context test))))
+    (ext (git "https://Git.Example.Test:8443/team/lib/" (rev "{{root_rev}}") (subdir "packages/sublib")) (context test))))
 end-file
 exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/norm/typelisp.pkg"
 stderr empty
@@ -154,7 +199,8 @@ exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-di
 stderr empty
 stdout contains (git "https://git.example.test:8443/team/lib.git" rev "{{root_rev}}" (subdir "packages/sublib"))
 
-# Security rejections: credentials, non-loopback http://, .. in URL/subdir,
+# Security rejections: credentials, query/fragment smuggling, un-opted-in
+# loopback http://, http://localhost, non-loopback http://, .. in URL/subdir,
 # full URL in (github ...), and HTTP redirects.
 step security-rejections
 file bad/src/main.tl
@@ -173,9 +219,46 @@ sh jq -es 'any(.[]; .kind == "diagnostic" and (.message | contains("remote URL m
 
 file -x bad/typelisp.pkg
 (package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "https://git.example.test:8443/team/lib?token=querysecret" (rev "{{root_rev}}")))))
+end-file
+exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains remote URL must not contain a query string
+exec "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/bad/typelisp.pkg" > "{{dir}}/query-events"
+exit 1
+sh jq -es 'any(.[]; .kind == "diagnostic" and (.message | contains("remote URL must not contain a query string")) and (.message | contains("querysecret") | not)) and .[-1].exit_code == 1' "{{dir}}/query-events" > /dev/null
+
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "https://git.example.test:8443/team/lib#fragsecret" (rev "{{root_rev}}")))))
+end-file
+exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains remote URL must not contain a fragment
+
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
   (dependencies (d (git "http://git.example.test/team/lib.git" (rev "{{root_rev}}")))))
 end-file
 exec "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains remote URL must use https://
+
+# Un-opted-in loopback http://127.0.0.1 must be rejected in default production mode.
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "{{origin}}/team/lib.git" (rev "{{root_rev}}")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stderr contains remote URL must use https://
+
+# http://localhost must be rejected even when git-loopback-http is enabled.
+file -x bad/typelisp.pkg
+(package (name "bad") (version "1") (kind bin)
+  (dependencies (d (git "http://localhost:{{port}}/team/lib.git" (rev "{{root_rev}}")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/bad/typelisp.pkg"
 exit 1
 stderr contains remote URL must use https://
 
@@ -213,7 +296,7 @@ file -x redir/typelisp.pkg
   (dependencies (d (git "{{origin}}/team/lib.git" (rev "{{root_rev}}")))))
 end-file
 sh printf 'HTTP/1.1 302 Found\r\nLocation: http://evil.example/team/lib.git\r\nContent-Length: 0\r\n\r\n' > "{{dir}}/GET"
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/empty-cfg" APPDATA="{{native-dir}}/empty-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/redir/typelisp.pkg"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/loopback-cfg" APPDATA="{{native-dir}}/loopback-cfg" "{{compiler}}" fetch --manifest-path "{{dir}}/redir/typelisp.pkg"
 exit 1
 stderr contains refused a redirect
 sh rm -f "{{dir}}/GET"

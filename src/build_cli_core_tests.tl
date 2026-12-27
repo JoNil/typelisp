@@ -2207,6 +2207,53 @@
           "path `target/dev` is outside the committed checkout inventory"))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
 
+(test
+  build-package-fetched-subdir-link-confinement
+  (let
+    [root : String (fs.current-dir)]
+    [escape-self-target : fs.FsStringVector (fs.string-vector-new)]
+    [escape-other-target : fs.FsStringVector (fs.string-vector-new)]
+    [subdir-target : fs.FsStringVector (fs.string-vector-new)]
+    (fs.string-vector-push! (&mut escape-self-target) "../sublib/target")
+    (fs.string-vector-push! (&mut escape-other-target) "../other/target")
+    (fs.string-vector-push! (&mut subdir-target) "target/dev")
+    (unless
+      (and
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& escape-self-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is not confined to locked checkout")]
+          [(Ok _) false])
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& escape-other-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is not confined to locked checkout")]
+          [(Ok _) false])
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& subdir-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is outside the committed checkout inventory")]
+          [(Ok _) false]))
+      (io.panic "build: fetched subdir link confinement test failed"))))
+
 ;; Fetched dependencies may not pass raw linker arguments in any scope; local
 ;; ones still may (#11198).
 (cfg
@@ -2450,7 +2497,7 @@
             (string.eq git.pin-value "0123"))]
         [_ false])
       (match (package_dep_core.package-dep-source-from-location
-        "https://Git.Example.Test:8443/team/kit?q=1#tag=v1.0")
+        "https://Git.Example.Test:8443/team/kit/#tag=v1.0")
         [(Ok (PackageDepGit git))
           (and
             (string.eq git.remote "https://git.example.test:8443/team/kit.git")
@@ -2458,13 +2505,17 @@
             (string.eq git.pin-value "v1.0"))]
         [_ false])
       (match (package_dep_core.package-dep-source-from-location
+        "https://Git.Example.Test:8443/team/kit?q=1#tag=v1.0")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
         "http://127.0.0.1:8080/team/kit#branch=main")
-        [(Ok (PackageDepGit git))
-          (and
-            (string.eq git.remote "http://127.0.0.1:8080/team/kit.git")
-            (string.eq git.pin-kind "branch")
-            (string.eq git.pin-value "main"))]
-        [_ false])
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://localhost:8080/team/kit#branch=main")
+        [(Err _) true]
+        [(Ok _) false])
       (match (package_dep_core.package-dep-source-from-location
         "http://git.example.test/team/kit.git#rev=0123")
         [(Err _) true]

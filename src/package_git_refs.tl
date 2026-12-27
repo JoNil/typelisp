@@ -840,18 +840,32 @@
           "http://127.0.0.1:9"))
       "https://git.example.test:8443/team/lib.git"
       "GitHub mirror must not rewrite non-GitHub remotes")
+    ;; Loopback http:// is rejected by default (strict https://) and localhost is always rejected.
+    (test.assert-string-eq
+      (& (repository-target "http://127.0.0.1:8080/team/lib.git" ""))
+      ""
+      "loopback IPv4 http remote must be rejected without explicit opt-in")
+    (test.assert-string-eq
+      (& (repository-target "http://[::1]:8080/team/lib.git" ""))
+      ""
+      "loopback IPv6 http remote must be rejected without explicit opt-in")
+    (test.assert-string-eq
+      (& (repository-target "http://localhost:8080/team/lib.git" ""))
+      ""
+      "localhost http remote must be rejected")
+    (git_remote.set-git-remote-loopback-http! true)
     (test.assert-string-eq
       (& (repository-target "http://127.0.0.1:8080/team/lib.git" ""))
       "http://127.0.0.1:8080/team/lib.git"
-      "loopback IPv4 http remote must be accepted")
+      "loopback IPv4 http remote must be accepted when opted in")
     (test.assert-string-eq
       (& (repository-target "http://[::1]:8080/team/lib.git" ""))
       "http://[::1]:8080/team/lib.git"
-      "loopback IPv6 http remote must be accepted")
+      "loopback IPv6 http remote must be accepted when opted in")
     (test.assert-string-eq
       (& (repository-target "http://localhost:8080/team/lib.git" ""))
-      "http://localhost:8080/team/lib.git"
-      "loopback localhost http remote must be accepted")
+      ""
+      "localhost http remote must remain rejected even when loopback opt-in is enabled")
     ;; Reject non-loopback http://, credentials, and unnormalized URLs.
     (test.assert-string-eq
       (& (repository-target "http://git.example.test/team/lib.git" ""))
@@ -881,6 +895,7 @@
           [(Err message) message])
         "could not load the system resolver")
       "direct IPv4 loopback remote consulted the system resolver")
+    (git_remote.set-git-remote-loopback-http! false)
     (test.assert-string-eq
       (&
         (match (resolve

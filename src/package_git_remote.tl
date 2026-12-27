@@ -64,11 +64,22 @@
     (= (git-remote-ascii-lower (string.string-ref seg 2)) 'i')
     (= (git-remote-ascii-lower (string.string-ref seg 3)) 't')))
 
+;; Machine-local opt-in installed by `user_config_core` (`git-loopback-http`).
+;; Off by default so production `(git ...)` remotes require `https://`.
+(define git-remote-loopback-http-enabled : bool
+  false)
+
+(define (set-git-remote-loopback-http! [enabled : bool]) : unit
+  (set! git-remote-loopback-http-enabled enabled))
+
+(define (git-remote-loopback-http-enabled?) : bool
+  git-remote-loopback-http-enabled)
+
 (define (git-remote-loopback-host? [host : (& url.UrlHost)]) : bool
   (match host
     [(UrlHostIpv4 _) (string.eq (& (url.url-host-to-string host)) "127.0.0.1")]
     [(UrlHostIpv6 _) (string.eq (& (url.url-host-to-string host)) "[::1]")]
-    [(UrlHostName name) (string.eq name "localhost")]))
+    [(UrlHostName _) false]))
 
 ;; Reject empty paths, empty segments (`//`), dot segments (`.` / `..`),
 ;; `.git` segments, and encoded path separators (`%2F` / `%5C`).
@@ -107,13 +118,17 @@
       false)))
 
 ;; Deterministically normalize a Git remote URL:
-;; - `https://` only (`http://` allowed only for loopback 127.0.0.1, [::1], localhost)
-;; - rejects credentials (`userinfo@`), control chars, NUL, backslashes, invalid ports
-;; - lowercases scheme and host, strips default port (:443 for https, :80 for loopback http),
-;;   preserves explicit non-default ports
+;; - `https://` only (`http://` allowed only for loopback IP literals 127.0.0.1
+;;   or [::1] when ALLOW-LOOPBACK-HTTP is explicitly enabled)
+;; - rejects credentials (`userinfo@`), query strings, fragments, control chars,
+;;   NUL, backslashes, invalid ports
+;; - lowercases scheme and host, strips default port (:443 for https, :80 for
+;;   loopback http), preserves explicit non-default ports
 ;; - rejects empty path, `.`, `..`, empty segments, `.git` segments
-;; - strips query and fragment cleanly, strips one trailing `/`, appends canonical `.git` suffix
-(define (normalize-git-remote [raw : (& str)]) : ResultGitRemote
+;; - strips one trailing `/`, appends canonical `.git` suffix
+(define (normalize-git-remote-with-loopback
+  [raw : (& str)]
+  [allow-loopback-http : bool]) : ResultGitRemote
   (match (url.parse-uri-reference raw (url.default-url-limits))
     [(UriReferenceErr error)
       (Err
@@ -133,15 +148,22 @@
                 [(string.eq name "https") (url.HttpSchemeHttps)]
                 [(string.eq name "http")
                   (if (and
+                    allow-loopback-http
                     ref.authority
                     (git-remote-loopback-host? (& ref.host)))
                     (url.HttpSchemeHttp)
-                    (return
-                      (Err
-                        "remote URL must use https:// (http:// is allowed only for loopback hosts 127.0.0.1, [::1], or localhost)")))]
+                    (return (Err "remote URL must use https://")))]
                 [else (return (Err "remote URL must use https://"))])]
             [(UrlPartAbsent) (return (Err "remote URL must use https://"))])]
         (unless ref.authority (return (Err "remote URL must include a host")))
+        (match (& ref.query)
+          [(UrlPartPresent _)
+            (return (Err "remote URL must not contain a query string"))]
+          [(UrlPartAbsent) unit])
+        (match (& ref.fragment)
+          [(UrlPartPresent _)
+            (return (Err "remote URL must not contain a fragment"))]
+          [(UrlPartAbsent) unit])
         (unless
           (git-remote-path-valid? (& ref.path))
           (return
@@ -174,15 +196,33 @@
               (url.UrlPartAbsent))]
           (Ok (url.http-url-to-string (& canonical)))))]))
 
+(define (normalize-git-remote [raw : (& str)]) : ResultGitRemote
+  (normalize-git-remote-with-loopback raw git-remote-loopback-http-enabled))
+
 ;; Whether TEXT is already in canonical normalized Git remote URL form.
-(define (git-remote? [text : (& str)]) : bool
-  (match (normalize-git-remote text)
+(define (git-remote-with-loopback?
+  [text : (& str)]
+  [allow-loopback-http : bool]) : bool
+  (match (normalize-git-remote-with-loopback text allow-loopback-http)
     [(Ok normalized) (string.eq (& normalized) text)]
     [(Err _) false]))
 
-;; Normalize the URL prefix `location[0..hash)` of a normalized manifest location.
+(define (git-remote? [text : (& str)]) : bool
+  (git-remote-with-loopback? text git-remote-loopback-http-enabled))
+
+;; Normalize the URL prefix `location[0..hash)` of a normalized manifest
+;; location. Legacy raw `"https://github.com/owner/repo?query#pin=..."` string
+;; locations strip `?query` here while `(git ...)` rejects queries at parse time.
 (define (git-remote-from-location [location : (& str)] [hash : i64]) : ResultGitRemote
-  (normalize-git-remote (string.substring-view location 0 hash)))
+  (let
+    [raw (string.substring-view location 0 hash)]
+    (if (string.is-string-prefix-at raw (& package-dep-github-prefix) 0)
+      (let
+        [q : i64 (string.index-of-byte raw 0 (cast '?' : u8))]
+        (if (>= q 0)
+          (normalize-git-remote (string.substring-view raw 0 q))
+          (normalize-git-remote raw)))
+      (normalize-git-remote raw))))
 
 ;; Validate optional `(subdir "P")`: a clean non-empty relative POSIX path
 ;; with no leading/trailing `/`, no `//`, no `.` or `..` segments, no `\`,

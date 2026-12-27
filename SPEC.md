@@ -5036,15 +5036,18 @@ Example:
   `rev` must be a full lowercase hexadecimal object ID (40 digits for SHA-1, or
   64 for SHA-256); abbreviations and ref names require `tag` or `branch`
   instead. General remote URLs require `https://` (`http://` is permitted only
-  for loopback hosts `127.0.0.1`, `[::1]`, or `localhost`), reject credentials
-  (`userinfo@`), control characters, NUL, backslashes, empty paths, empty
-  segments, `.`, `..`, and `.git` segments, lowercase the scheme and host,
-  strip `:443` for `https` (preserving non-default ports), strip queries and
-  fragments, and append a canonical `.git` suffix when absent. Optional
-  `(subdir "P")` must be a clean relative POSIX path (no leading/trailing `/`,
-  no `.` or `..` segments, no `\`, no `:`, no `.git` segment, no control
-  characters) and loads `<checkout>/<P>/typelisp.pkg` while keeping fetched
-  package verification and confinement over the repository checkout.
+  for literal loopback IPs `127.0.0.1` or `[::1]` when the machine-local user
+  config explicitly sets `"git-loopback-http": true`; `http://localhost` is
+  always rejected), reject credentials (`userinfo@`), query strings, fragments,
+  control characters, NUL, backslashes, empty paths, empty segments, `.`, `..`,
+  and `.git` segments, lowercase the scheme and host, strip `:443` for `https`
+  (preserving non-default ports), and append a canonical `.git` suffix when
+  absent. Optional `(subdir "P")` must be a clean relative POSIX path (no
+  leading/trailing `/`, no `.` or `..` segments, no `\`, no `:`, no `.git`
+  segment, no control characters) and loads `<checkout>/<P>/typelisp.pkg` while
+  keeping fetched package verification, native link/resource inventory checks,
+  and `subdir` path confinement (forbidding `..` escapes out of `<P>` and any
+  derived `target/` directory) over the repository checkout.
   GitHub shorthand normalizes to a git remote URL with a pin fragment such as
   `https://github.com/owner/repo.git#rev=0123456789abcdef0123456789abcdef01234567`.
 - Dependency aliases use the same character rules as package names: ASCII

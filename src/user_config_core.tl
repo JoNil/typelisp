@@ -1,4 +1,5 @@
 (import cli_event_core as events)
+(import package_git_remote as git_remote)
 
 ;; Operational preferences captured once by the CLI before dispatch.
 (import stdlib.byte_buf)
@@ -17,14 +18,17 @@
   (verbosity String)
   (cache-dir String)
   ;; Override only inactive ref lookups. Lock and cache identities stay canonical.
-  (github-refs-origin String))
+  (github-refs-origin String)
+  ;; Explicit machine-local opt-in for plain http:// to literal loopback IPs
+  ;; (127.0.0.1 / [::1]) in `(git ...)` remotes (default false).
+  (git-loopback-http bool))
 
 (defenum ResultUserConfig
   (Ok UserConfig)
   (Err String))
 
 (define user-config-active : UserConfig
-  (UserConfig 0 "" "" "" ""))
+  (UserConfig 0 "" "" "" "" false))
 
 (define (user-config-absolute-path? [path : (& str)]) : bool
   (cfg
@@ -89,8 +93,9 @@
   [path : (& str)]
   [members : (& members json.JsonMemberSeq)]) : ResultUserConfig
   (let
-    [out : UserConfig (UserConfig 0 "" "" "" "")]
+    [out : UserConfig (UserConfig 0 "" "" "" "" false)]
     [version-seen : bool false]
+    [git-loopback-http-seen : bool false]
     (for [index (iterator.range 0 (json.member-list-count-ref members))]
       (let
         [member : (& members json.JsonMember)
@@ -193,6 +198,20 @@
               [_
                 (return
                   (user-config-error path "github-refs-origin must be a string"))])]
+          [(string.eq (& member.key) "git-loopback-http")
+            (match (& member.value)
+              [(JsonBool value)
+                (when
+                  git-loopback-http-seen
+                  (return
+                    (user-config-error
+                      path
+                      "expected one boolean git-loopback-http value")))
+                (set! out.git-loopback-http value)
+                (set! git-loopback-http-seen true)]
+              [_
+                (return
+                  (user-config-error path "git-loopback-http must be a boolean"))])]
           [else
             (return
               (user-config-error
@@ -209,7 +228,7 @@
 
 (define (user-config-read [path : (& str)]) : ResultUserConfig
   (if (string.eq path "")
-    (Ok (UserConfig 0 "" "" "" ""))
+    (Ok (UserConfig 0 "" "" "" "" false))
     (match (io.try-read-file path)
       [(OkIoBytes bytes)
         (match (json.parse (& (byte_buf.to-string bytes)))
@@ -220,10 +239,11 @@
           [_ (user-config-error path "invalid JSON")])]
       [(ErrIoBytes error)
         (if (io.error-not-found? error)
-          (Ok (UserConfig 0 "" "" "" ""))
+          (Ok (UserConfig 0 "" "" "" "" false))
           (user-config-error path "could not read user configuration"))])))
 
 (define (user-config-install! [config : UserConfig]) : unit
+  (git_remote.set-git-remote-loopback-http! config.git-loopback-http)
   (set! user-config-active config))
 
 (define (user-config-initialize!) : i64
@@ -241,7 +261,8 @@
     (string.copy (& user-config-active.colour))
     (string.copy (& user-config-active.verbosity))
     (string.copy (& user-config-active.cache-dir))
-    (string.copy (& user-config-active.github-refs-origin))))
+    (string.copy (& user-config-active.github-refs-origin))
+    user-config-active.git-loopback-http))
 
 (define (user-config-jobs) : i64
   user-config-active.jobs)
@@ -257,6 +278,9 @@
 
 (define (user-config-github-refs-origin) : String
   (string.copy (& user-config-active.github-refs-origin)))
+
+(define (user-config-git-loopback-http?) : bool
+  user-config-active.git-loopback-http)
 
 (define (user-config-colour-label [label : String] [code : (& str)]) : String
   (if (user-config-colour?)

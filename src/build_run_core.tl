@@ -4126,7 +4126,7 @@
 ;; Keep only the subcommand, worker selector and header byte count on argv.
 ;; Manifest bytes follow the JSON header in the order declared by its options.
 (define worker-preference-count : i64
-  6)
+  7)
 
 (define (source-tool-frame-worker-command
   [command : process.ProcessCommand]
@@ -4158,6 +4158,12 @@
           [(events.compiler-telemetry?) "json-telemetry"]
           [else "json"])))
     (set! (array-ref items 5) (json.JsonString prefs.github-refs-origin))
+    (set!
+      (array-ref items 6)
+      (json.JsonString
+        (if prefs.git-loopback-http
+          "true"
+          "false")))
     (for [i (iterator.range prefix count)]
       (set!
         (array-ref items (+ worker-preference-count (- i prefix)))
@@ -4208,7 +4214,8 @@
                 (cli_svec.get (& args.framed) 1 "")
                 (cli_svec.get (& args.framed) 2 "")
                 (cli_svec.get (& args.framed) 3 "")
-                (cli_svec.get (& args.framed) 5 "")))
+                (cli_svec.get (& args.framed) 5 "")
+                (string.eq (& (cli_svec.get (& args.framed) 6 "")) "true")))
             (let
               [format : String (cli_svec.get (& args.framed) 4 "")]
               (cond

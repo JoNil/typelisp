@@ -1761,6 +1761,43 @@
           (build-package-check-edit-guard-absent
             (& (fs.path-join (& checkout-root) (& subdir))))))]))
 
+(define (build-package-fetched-under-package-target?
+  [root : (& str)]
+  [subdir : (& str)]
+  [checkout-rel : (& str)])
+  (:cold) : bool
+  (let
+    [n : i64 (string.string-length checkout-rel)]
+    [start : i64 0]
+    (while (< start n)
+      (let
+        [slash : i64 (string.index-of-byte checkout-rel start (cast '/' : u8))]
+        [seg-end : i64
+          (if (< slash 0)
+            n
+            slash)]
+        [seg (string.substring-view checkout-rel start (- seg-end start))]
+        (when
+          (cache_inventory.package-inventory-build-output? seg)
+          (if (= start 0)
+            (return true)
+            (let
+              [parent : String (string.substring checkout-rel 0 (- start 1))]
+              (when
+                (or
+                  (and
+                    (> (string.string-length subdir) 0)
+                    (string.eq (& parent) subdir))
+                  (io.file-exists?
+                    (fs.path-join
+                      (& (fs.path-join root (& parent)))
+                      "typelisp.pkg")))
+                (return true))
+              unit)))
+        (when (< slash 0) (return false))
+        (set! start (+ slash 1))))
+    false))
+
 (define (build-package-fetched-search-paths
   [root : (& str)]
   [subdir : (& str)]
@@ -1772,51 +1809,74 @@
     (let
       [path : String (fs.string-vector-get paths index "")]
       [local-norm : String (fs.path-normalize (& path))]
-      [checkout-rel : String
-        (fs.path-normalize (& (git_remote.entry-relative-path subdir (& path))))]
-      (unless
-        (and
-          (cache_inventory.package-inventory-native-search-path? (& local-norm))
-          (cache_inventory.package-inventory-native-search-path?
-            (& checkout-rel)))
+      (when
+        (or
+          (fs.path-absolute? (& path))
+          (fs.path-drive-qualified? (& path))
+          (fs.path-normalized-escapes? (& local-norm)))
         (return
           (Err
             (build-package-failure
               CacheIntegrity
               (string.copy root)
-              (str_cat.str-cat-scoped
-                "build: fetched package `"
-                (string.copy name)
-                "` field `"
+              (package_source_core.package-source-fetched-boundary-message
+                name
                 (string.copy field)
-                "` path `"
-                (string.copy (& path))
-                "` is outside the committed checkout inventory")))))
+                path
+                root)))))
       (let
-        [_
-          (try
-            (build-package-checkout-result
-              root
-              (package_source_core.package-source-confined-existing-path
-                (string.copy name)
-                (string.copy field)
-                (string.copy (& checkout-rel))
-                (string.copy root)
-                (Directory))))]
+        [checkout-rel : String
+          (fs.path-normalize
+            (& (git_remote.entry-relative-path subdir (& path))))]
         (unless
-          (package_source_core.package-source-fetched-directory-spelling?
-            root
-            (& checkout-rel))
+          (and
+            (cache_inventory.package-inventory-native-search-path?
+              (& local-norm))
+            (cache_inventory.package-inventory-native-search-path?
+              (& checkout-rel))
+            (not
+              (build-package-fetched-under-package-target?
+                root
+                subdir
+                (& checkout-rel))))
           (return
             (Err
               (build-package-failure
                 CacheIntegrity
                 (string.copy root)
-                (package_source_core.package-source-fetched-boundary-message
-                  name
+                (str_cat.str-cat-scoped
+                  "build: fetched package `"
+                  (string.copy name)
+                  "` field `"
                   (string.copy field)
-                  path
-                  root))))))))
+                  "` path `"
+                  (string.copy (& path))
+                  "` is outside the committed checkout inventory")))))
+        (let
+          [_
+            (try
+              (build-package-checkout-result
+                root
+                (package_source_core.package-source-confined-existing-path
+                  (string.copy name)
+                  (string.copy field)
+                  (string.copy (& checkout-rel))
+                  (string.copy root)
+                  (Directory))))]
+          (unless
+            (package_source_core.package-source-fetched-directory-spelling?
+              root
+              (& checkout-rel))
+            (return
+              (Err
+                (build-package-failure
+                  CacheIntegrity
+                  (string.copy root)
+                  (package_source_core.package-source-fetched-boundary-message
+                    name
+                    (string.copy field)
+                    path
+                    root)))))))))
   (Ok ""))
 
 (define (build-package-native-library-name? [name : (& str)])
@@ -1902,13 +1962,78 @@
     (let
       [path : String (fs.string-vector-get paths index "")]
       [local-norm : String (fs.path-normalize (& path))]
+      (when
+        (or
+          (fs.path-absolute? (& path))
+          (fs.path-drive-qualified? (& path))
+          (fs.path-normalized-escapes? (& local-norm)))
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (package_source_core.package-source-fetched-boundary-message
+                name
+                (string.copy field)
+                path
+                root)))))
+      (let
+        [checkout-rel : String
+          (fs.path-normalize
+            (& (git_remote.entry-relative-path subdir (& path))))]
+        (unless
+          (and
+            (cache_inventory.package-inventory-native-search-path?
+              (& local-norm))
+            (cache_inventory.package-inventory-native-search-path?
+              (& checkout-rel))
+            (not
+              (build-package-fetched-under-package-target?
+                root
+                subdir
+                (& checkout-rel))))
+          (return
+            (Err
+              (build-package-failure
+                CacheIntegrity
+                (string.copy root)
+                (str_cat.str-cat-scoped
+                  "build: fetched package `"
+                  (string.copy name)
+                  "` field `"
+                  (string.copy field)
+                  "` path `"
+                  (string.copy (& path))
+                  "` is outside the committed checkout inventory")))))
+        (let
+          [_
+            (try
+              (build-package-checkout-result
+                root
+                (package_source_core.package-source-confined-existing-path
+                  (string.copy name)
+                  (string.copy field)
+                  (string.copy (& checkout-rel))
+                  (string.copy root)
+                  (package_source_core.PackageSourceConfinedPathKind.File))))]
+          unit))))
+  (Ok ""))
+
+(define (build-package-fetched-search-paths-inventory
+  [root : (& str)]
+  [subdir : (& str)]
+  [name : (& str)]
+  [field : (& str)]
+  [paths : (& fs.FsStringVector)]
+  [inventory : (& inventory_codec.GitCheckoutInventory)])
+  (:cold) : ResultBuildPackageString
+  (for [index (iterator.range 0 (fs.string-vector-len paths))]
+    (let
+      [path : String (fs.string-vector-get paths index "")]
       [checkout-rel : String
         (fs.path-normalize (& (git_remote.entry-relative-path subdir (& path))))]
       (unless
-        (and
-          (cache_inventory.package-inventory-native-search-path? (& local-norm))
-          (cache_inventory.package-inventory-native-search-path?
-            (& checkout-rel)))
+        (inventory_codec.git-inventory-dir? inventory (& checkout-rel))
         (return
           (Err
             (build-package-failure
@@ -1921,20 +2046,99 @@
                 (string.copy field)
                 "` path `"
                 (string.copy (& path))
-                "` is outside the committed checkout inventory")))))
-      (let
-        [_
-          (try
-            (build-package-checkout-result
-              root
-              (package_source_core.package-source-confined-existing-path
-                (string.copy name)
-                (string.copy field)
-                (string.copy (& checkout-rel))
-                (string.copy root)
-                (package_source_core.PackageSourceConfinedPathKind.File))))]
-        unit)))
+                "` is outside the committed checkout inventory")))))))
   (Ok ""))
+
+(define (build-package-fetched-files-inventory
+  [root : (& str)]
+  [subdir : (& str)]
+  [name : (& str)]
+  [field : (& str)]
+  [paths : (& fs.FsStringVector)]
+  [inventory : (& inventory_codec.GitCheckoutInventory)])
+  (:cold) : ResultBuildPackageString
+  (for [index (iterator.range 0 (fs.string-vector-len paths))]
+    (let
+      [path : String (fs.string-vector-get paths index "")]
+      [checkout-rel : String
+        (fs.path-normalize (& (git_remote.entry-relative-path subdir (& path))))]
+      (when
+        (string.eq
+          (inventory_codec.git-inventory-file-id inventory (& checkout-rel))
+          "")
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (str_cat.str-cat-scoped
+                "build: fetched package `"
+                (string.copy name)
+                "` field `"
+                (string.copy field)
+                "` path `"
+                (string.copy (& path))
+                "` is outside the committed checkout inventory")))))))
+  (Ok ""))
+
+(define (build-package-validate-fetched-native-link-inventory
+  [root : (& str)]
+  [subdir : (& str)]
+  [manifest : (& load.CompilerPkgManifest)]
+  [inventory : (& inventory_codec.GitCheckoutInventory)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [_
+      (try
+        (build-package-fetched-search-paths-inventory
+          root
+          subdir
+          (& manifest.name)
+          "search-paths"
+          (& manifest.link.all.search-paths)
+          inventory))]
+    [_
+      (try
+        (build-package-fetched-search-paths-inventory
+          root
+          subdir
+          (& manifest.name)
+          "linux-search-paths"
+          (& manifest.link.linux.search-paths)
+          inventory))]
+    [_
+      (try
+        (build-package-fetched-search-paths-inventory
+          root
+          subdir
+          (& manifest.name)
+          "windows-search-paths"
+          (& manifest.link.windows.search-paths)
+          inventory))]
+    [_
+      (try
+        (build-package-fetched-files-inventory
+          root
+          subdir
+          (& manifest.name)
+          "windows-resources"
+          (& manifest.link.windows-resources)
+          inventory))]
+    (match (& manifest.link.windows-manifest.mode)
+      [(File)
+        (let
+          [paths : fs.FsStringVector (fs.string-vector-new)]
+          (fs.string-vector-push!
+            (&mut paths)
+            (string.copy (& manifest.link.windows-manifest.path)))
+          (build-package-fetched-files-inventory
+            root
+            subdir
+            (& manifest.name)
+            "windows-manifest"
+            (& paths)
+            inventory))]
+      [_ (Ok "")])))
 
 (define (build-package-validate-fetched-native-link
   [root : (& str)]
@@ -2106,10 +2310,61 @@
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
+(define (build-package-fetched-subdir-from-manifest-rel
+  [manifest-rel : (& str)])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length manifest-rel)]
+    (if (and
+      (> n 13)
+      (string.is-string-prefix-at manifest-rel "/typelisp.pkg" (- n 13)))
+      (string.substring manifest-rel 0 (- n 13))
+      "")))
+
+(define (build-package-fetched-member-local
+  [subdir : (& str)]
+  [member : (& str)])
+  (:cold) : String
+  (let
+    [sn : i64 (string.string-length subdir)]
+    [mn : i64 (string.string-length member)]
+    (cond
+      [(= sn 0) (string.copy member)]
+      [(and
+          (> mn (+ sn 1))
+          (string.is-string-prefix-at member subdir 0)
+          (= (string.string-ref member sn) '/'))
+        (string.substring member (+ sn 1) (- mn (+ sn 1)))]
+      [else ""])))
+
+(define (build-package-fetched-index-dir-tracked?
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [checkout-rel : (& str)])
+  (:cold) : bool
+  (match (package_cache_core.package-cache-read-proof-file
+    (& index.root)
+    (& cache_inventory.package-cache-inventory-name))
+    [(Ok encoded)
+      (when
+        (and
+          (> (string.string-length (& index.digest)) 0)
+          (not
+            (string.eq
+              (& (cache_inventory.package-inventory-digest (& encoded)))
+              (& index.digest))))
+        (return false))
+      (match (inventory_codec.git-inventory-decode (& encoded))
+        [(Ok records)
+          (inventory_codec.git-inventory-dir? (& records) checkout-rel)]
+        [(Err _) false])]
+    [(Err _) false]))
+
 ;; `member` is the declaring file below the checkout `root`. It is "" for rows
 ;; that a macro made outside every checkout: code of a fetched package can have
 ;; taken part in them, so they may only name libraries (SPEC 4.3).
 (define (build-package-fetched-extern-links
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [subdir : (& str)]
   [root : (& str)]
   [name : (& str)]
   [decl-path : (& str)]
@@ -2117,87 +2372,103 @@
   [symbol : String]
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
-  (for [i (iterator.range 0 items.len)]
-    (let
-      [text : String (string.copy (& (array-ref items.slots i).text))]
-      [span : ast.AstSourceSpan
-        (ast.clone-ast-source-span (& (array-ref items.slots i).span))]
-      [made? : bool (string.eq member "")]
-      [key : String
-        (match (& (array-ref items.slots i).kind)
-          [(Lib) ":link-lib"]
-          [(Search) ":link-search"]
-          [(Arg) ":link-arg"])]
-      [admitted? : bool
-        (match (& (array-ref items.slots i).kind)
-          [(Lib) (build-package-native-library-name? (& text))]
-          [(Arg) false]
-          [(Search)
-            (let
-              [paths : fs.FsStringVector (fs.string-vector-new)]
-              (fs.string-vector-push!
-                (&mut paths)
-                (build_run_core.source-tool-link-resolve-search-path
-                  (& (load.compiler-load-dirname member))
-                  (string.copy (& text))))
-              (match (build-package-fetched-search-paths
-                root
-                ""
-                name
-                (& key)
-                (& paths))
-                [(Ok _) (not made?)]
-                [(Err _) false]))])]
-      (unless
-        admitted?
-        (return
-          (Err
-            (build-package-failure-at
-              (if (or made? (string.eq key ":link-arg"))
-                DependencyPolicy
-                CacheIntegrity)
-              (string.copy decl-path)
-              ;; A row read from a `.tli` has no span.
-              (if (= (ast.ast-source-span-start-line span) 0)
-                (ast.ast-source-span 1 1 1 1)
-                span)
-              (cond
-                [made?
-                  (str_cat.str-cat-scoped
-                    "build: a macro makes extern `"
-                    symbol
-                    "` with `("
-                    (& key)
-                    " \""
-                    text
-                    "\")`. This build has a fetched package, `"
-                    (string.copy name)
-                    "`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library")]
-                [(string.eq key ":link-arg")
-                  (build-package-fetched-raw-args-message
+  (let
+    [member-local : String (build-package-fetched-member-local subdir member)]
+    (for [i (iterator.range 0 items.len)]
+      (let
+        [text : String (string.copy (& (array-ref items.slots i).text))]
+        [span : ast.AstSourceSpan
+          (ast.clone-ast-source-span (& (array-ref items.slots i).span))]
+        [made? : bool (string.eq member "")]
+        [key : String
+          (match (& (array-ref items.slots i).kind)
+            [(Lib) ":link-lib"]
+            [(Search) ":link-search"]
+            [(Arg) ":link-arg"])]
+        [admitted? : bool
+          (match (& (array-ref items.slots i).kind)
+            [(Lib) (build-package-native-library-name? (& text))]
+            [(Arg) false]
+            [(Search)
+              (if made?
+                false
+                (let
+                  [resolved-local : String
+                    (build_run_core.source-tool-link-resolve-search-path
+                      (& (load.compiler-load-dirname (& member-local)))
+                      (string.copy (& text)))]
+                  [paths : fs.FsStringVector (fs.string-vector-new)]
+                  (fs.string-vector-push!
+                    (&mut paths)
+                    (string.copy (& resolved-local)))
+                  (match (build-package-fetched-search-paths
+                    root
+                    subdir
                     name
-                    (str_cat.str-cat-scoped
-                      "extern `"
-                      symbol
-                      "` `(:link-arg ...)`"))]
-                [else
-                  (str_cat.str-cat-scoped
-                    "build: fetched package `"
-                    (string.copy name)
-                    "` extern `"
-                    symbol
-                    "` `"
                     (& key)
-                    (if (string.eq key ":link-lib")
-                      "` requires a plain native library name, got `"
-                      "` path `")
-                    text
-                    (if (string.eq key ":link-lib")
-                      "`"
+                    (& paths))
+                    [(Ok _)
+                      (let
+                        [checkout-rel : String
+                          (fs.path-normalize
+                            (&
+                              (git_remote.entry-relative-path
+                                subdir
+                                (& resolved-local))))]
+                        (build-package-fetched-index-dir-tracked?
+                          index
+                          (& checkout-rel)))]
+                    [(Err _) false])))])]
+        (unless
+          admitted?
+          (return
+            (Err
+              (build-package-failure-at
+                (if (or made? (string.eq key ":link-arg"))
+                  DependencyPolicy
+                  CacheIntegrity)
+                (string.copy decl-path)
+                ;; A row read from a `.tli` has no span.
+                (if (= (ast.ast-source-span-start-line span) 0)
+                  (ast.ast-source-span 1 1 1 1)
+                  span)
+                (cond
+                  [made?
+                    (str_cat.str-cat-scoped
+                      "build: a macro makes extern `"
+                      symbol
+                      "` with `("
+                      (& key)
+                      " \""
+                      text
+                      "\")`. This build has a fetched package, `"
+                      (string.copy name)
+                      "`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library")]
+                  [(string.eq key ":link-arg")
+                    (build-package-fetched-raw-args-message
+                      name
                       (str_cat.str-cat-scoped
-                        "` is not confined to locked checkout `"
-                        (string.copy root)
-                        "`")))])))))))
+                        "extern `"
+                        symbol
+                        "` `(:link-arg ...)`"))]
+                  [else
+                    (str_cat.str-cat-scoped
+                      "build: fetched package `"
+                      (string.copy name)
+                      "` extern `"
+                      symbol
+                      "` `"
+                      (& key)
+                      (if (string.eq key ":link-lib")
+                        "` requires a plain native library name, got `"
+                        "` path `")
+                      text
+                      (if (string.eq key ":link-lib")
+                        "`"
+                        (str_cat.str-cat-scoped
+                          "` is not confined to locked checkout `"
+                          (string.copy root)
+                          "`")))]))))))))
   (Ok ""))
 
 (define (build-package-validate-fetched-extern-links
@@ -2258,6 +2529,16 @@
                           (& canonical)
                           start
                           (- (string.string-length (& canonical)) start))]
+                      [manifest-rel : String
+                        (build-package-fetched-manifest-rel
+                          (&
+                            (array-ref
+                              invocation.fetched-sources.indexes.slots
+                              checkout))
+                          (& member))]
+                      [subdir : String
+                        (build-package-fetched-subdir-from-manifest-rel
+                          (& manifest-rel))]
                       [name : String
                         (try
                           (build-package-fetched-checkout-name
@@ -2271,6 +2552,11 @@
                       [_
                         (try
                           (build-package-fetched-extern-links
+                            (&
+                              (array-ref
+                                invocation.fetched-sources.indexes.slots
+                                checkout))
+                            (& subdir)
                             (& root)
                             (& name)
                             (& path)
@@ -2360,13 +2646,18 @@
       alias)
       [(Ok manifest)
         (let
+          [entry-local : String (fs.path-normalize (& manifest.entry))]
           [entry-rel : String
             (fs.path-normalize
               (& (git_remote.entry-relative-path subdir (& manifest.entry))))]
           (when
-            (string.eq
-              (inventory_codec.git-inventory-file-id inventory (& entry-rel))
-              "")
+            (or
+              (fs.path-absolute? (& manifest.entry))
+              (fs.path-drive-qualified? (& manifest.entry))
+              (fs.path-normalized-escapes? (& entry-local))
+              (string.eq
+                (inventory_codec.git-inventory-file-id inventory (& entry-rel))
+                ""))
             (return
               (Err
                 (build-package-failure
@@ -2378,7 +2669,18 @@
                     "` field `entry` path `"
                     manifest.entry
                     "` does not name a committed file in the checkout inventory"))))))
-        (build-package-validate-fetched-native-link root subdir (& manifest))]
+        (let
+          [_
+            (try
+              (build-package-validate-fetched-native-link
+                root
+                subdir
+                (& manifest)))]
+          (build-package-validate-fetched-native-link-inventory
+            root
+            subdir
+            (& manifest)
+            inventory))]
       [(Err failure) (Err failure)])))
 
 (define (build-package-validate-fetched-checkout
@@ -5239,7 +5541,39 @@
                 subdir
                 (& node.manifest))
                 [(Err failure) (return (Err failure))]
-                [(Ok _) unit])])
+                [(Ok _) unit])
+              (when
+                (io.file-exists?
+                  (fs.path-join
+                    checkout-root
+                    (& cache_inventory.package-cache-inventory-name)))
+                (match (package_cache_core.package-cache-read-proof-file
+                  checkout-root
+                  (& cache_inventory.package-cache-inventory-name))
+                  [(Ok encoded)
+                    (match (inventory_codec.git-inventory-decode (& encoded))
+                      [(Ok records)
+                        (match (build-package-validate-fetched-native-link-inventory
+                          checkout-root
+                          subdir
+                          (& node.manifest)
+                          (& records))
+                          [(Err failure) (return (Err failure))]
+                          [(Ok _) unit])]
+                      [(Err _)
+                        (return
+                          (Err
+                            (build-package-failure
+                              CacheIntegrity
+                              (string.copy checkout-root)
+                              "build: cannot verify fetched checkout inventory")))])]
+                  [(Err _)
+                    (return
+                      (Err
+                        (build-package-failure
+                          CacheIntegrity
+                          (string.copy checkout-root)
+                          "build: cannot verify fetched checkout inventory")))]))])
           (when
             (and
               (be_facts.compiler-backend-target-windows? target)
