@@ -1350,7 +1350,7 @@
           false
           (ast.ast-source-span 0 0 0 0))])
     (match (ast.ast-node-pool-context-expr-get pools child)
-      [(Literal _) child]
+      [(Literal (or (Int _ _) (Float _) (Bool _) (Char _) (Unit))) child]
       [_
         (ctfe-expr-rewrap-macro-expansions-with-span
           pools
@@ -5193,11 +5193,14 @@
       (ctfe-materialize-generated-name-id (string.copy text)))))
 
 (define (ctfe-value-string-literal-id
-  [session : cis.InternStructuralSessionHandle]
+  [_session : cis.InternStructuralSessionHandle]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
-    [(String _ string-id) (Some string-id)]
-    [(Name text name-id) (Some (ctfe-name-text-id session (& text) name-id))]
+    [(or (String text id) (Name text id))
+      (Some
+        (if (ci.intern-generated-id-active? id)
+          id
+          (ctfe-materialize-generated-name-id (string.copy text))))]
     [_ (None)]))
 
 ;; Binding-oriented syntax constructors preserve an inspected or explicitly

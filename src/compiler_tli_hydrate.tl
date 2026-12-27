@@ -1505,7 +1505,8 @@
           (ast.AstExternLinkInput
             (ast.ast-extern-link-kind-from-tag row.kind)
             (string.copy (& row.name))
-            (ast.ast-source-span 0 0 0 0)))))
+            (ast.ast-source-span 0 0 0 0)
+            false))))
     (ast.AstExternLinkInputList slots count)))
 
 (define (tli-hydrate-const-expr

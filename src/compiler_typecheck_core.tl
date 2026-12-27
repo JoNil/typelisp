@@ -124161,25 +124161,31 @@
   [ctx : TcContext]
   [macro-display-name-id : i64]) : i64
   (let
-    [state : TcMacroCallSiteState
-      (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
-    [data : TcMacroCallSiteStateData (tc-macro-call-site-state-data state)]
+    [state (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
+    [data (tc-macro-call-site-state-data state)]
     (match (tc_i64_i64_map.get (& data.definition-paths) macro-display-name-id)
       [(LookupFound path-id) path-id]
-      [(LookupMissing) (macro-active-decl-path-id ctx)])))
+      [(LookupMissing)
+        (if (cload.compiler-load-fetched-packages?)
+          -1
+          (macro-active-decl-path-id ctx))])))
 
 ;; The file the module macro call of the active import is written in: the file
 ;; of the macro that generated the import, or else the import's own file.
 (define (macro-import-call-path [ctx : TcContext])
   (:cold) : String
   (let
-    [active : TcMacroCallSiteActiveDecl
+    [active
       (tc-macro-call-site-state-active-decl
         (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
-    (ci.intern-str
+    [p
       (if (< active.generator-id 0)
+        -1
+        (macro-definition-path-id ctx active.generator-id))]
+    (ci.intern-str
+      (if (< p 0)
         active.path-id
-        (macro-definition-path-id ctx active.generator-id)))))
+        p))))
 
 ;; DIAG from expanding the active import of a module macro's output, located in
 ;; the file of its call. SPAN in PATH is the source call that led to it, which
@@ -124207,6 +124213,87 @@
         false
         located))))
 
+(define (macro-fetched-path? [path-id : i64]) : bool
+  (and
+    (cload.compiler-load-fetched-packages?)
+    (or
+      (not (ci.intern-renderable-id? path-id))
+      (cload.compiler-load-origin-path-untrusted? (& (ci.intern-str path-id))))))
+
+(define (macro-def-fetched? [ctx : TcContext] [name : (& str)]) : bool
+  (macro-fetched-path? (macro-definition-path-id ctx (ci.intern-borrowed name))))
+
+(define (macro-expr-list-fetched?
+  [p : (& ast.AstNodePoolContext)]
+  [xs : (& ast.AstExprList)]) : bool
+  (unless (cload.compiler-load-fetched-packages?) (return false))
+  (for [i (iterator.range 0 xs.len)]
+    (when
+      (macro-expr-fetched? p (ast.ast-expr-list-get xs i -1) true)
+      (return true)))
+  false)
+
+(define (macro-expr-fetched?
+  [p : (& ast.AstNodePoolContext)]
+  [id : i64]
+  [w : bool]) : bool
+  (unless
+    (and (>= id 0) (cload.compiler-load-fetched-packages?))
+    (return false))
+  (let
+    [e (ast.ast-node-pool-context-expr-get (deref p) id)]
+    (match (& e)
+      [(MacroExpansion inner prov _)
+        (or
+          (macro-fetched-path? (macro-expansion-origin-path-id prov))
+          (macro-expr-fetched? p inner w))]
+      [(Spanned inner _) (macro-expr-fetched? p inner w)]
+      [_
+        (and
+          w
+          (let
+            [ch (ast.ast-expr-list-with-capacity 4)]
+            (ast.ast-expr-ref-child-ids-into! (& e) (&mut ch))
+            (macro-expr-list-fetched? p (& ch))))])))
+
+(define (macro-site-fetched?
+  [ctx : TcContext]
+  [call : i64]
+  [args : (& ast.AstExprList)]) : bool
+  (let
+    [p (tc-context-pools-ref (& ctx))]
+    (or (macro-expr-fetched? p call false) (macro-expr-list-fetched? p args))))
+
+(define (macro-definition-path-note-id!
+  [ctx : TcContext]
+  [mod : i64]
+  [name : i64]
+  [path : i64]) : unit
+  (when
+    (>= name 0)
+    (let
+      [s (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
+      [d (tc-macro-call-site-state-data s)]
+      [k (ci.intern (macro-decl-name-display name mod))]
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle d.fixed-storage-arena))
+        (tc_i64_i64_map.insert-ref! (&mut d.definition-paths) k path)
+        (tc-macro-call-site-state-data-set! s d)))))
+
+(define (macro-call-origin
+  [ctx : TcContext]
+  [name : (& str)]
+  [fetched? : bool]
+  [v : (& ctfe_support.CompilerCtfeValue)]) : i64
+  (if (or
+    fetched?
+    (match v
+      [(Expr n _) (macro-expr-fetched? (tc-context-pools-ref (& ctx)) n true)]
+      [_ false]))
+    -1
+    (macro-definition-path-id ctx (ci.intern-borrowed name))))
+
 (define (macro-definition-path-note-decl!
   [ctx : TcContext]
   [module-id : i64]
@@ -124214,57 +124301,51 @@
   [path : (& str)]) : unit
   (match decl
     [(DefMacro _ name _ ret body-id)
-      (let
-        [origin-id : i64
-          (if (or
-            (tc-macro-result-decls? (& ret))
-            (tc-macro-result-module? (& ret)))
-            (let
-              [spanned-inner : i64
-                (tc-context-span-wrapper-inner (& ctx) body-id)]
-              [target-id : i64
-                (if (>= spanned-inner 0)
-                  spanned-inner
-                  body-id)]
-              (match (tc-context-expr-get ctx target-id)
-                [(MacroExpansion _ provenance-id _)
-                  (macro-expansion-origin-path-id provenance-id)]
-                [_ -1]))
-            -1)]
-        [macro-name-id : i64 name]
-        (if (< macro-name-id 0)
-          unit
+      (macro-definition-path-note-id!
+        ctx
+        module-id
+        name
+        (if (macro-expr-fetched? (tc-context-pools-ref (& ctx)) body-id false)
+          -1
           (let
-            [state : TcMacroCallSiteState
-              (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
-            [data : TcMacroCallSiteStateData
-              (tc-macro-call-site-state-data state)]
-            [display : String (macro-decl-name-display macro-name-id module-id)]
-            [owner : arena.Arena
-              (unsafe
-                (arena.from-raw-handle data.fixed-storage-arena))]
-            (in-arena
-              owner
-              (tc_i64_i64_map.insert-ref!
-                (&mut data.definition-paths)
-                (ci.intern display)
-                (if (< origin-id 0)
-                  (ci.intern-borrowed path)
-                  origin-id))
-              ;; Hash-table growth must remain owned by the job state. Indexing also
-              ;; runs inside per-declaration generations, which are destroyed after
-              ;; each splice; retaining their current arena would leave stale slots.
-              (tc-macro-call-site-state-data-set! state data)))))]
+            [in (tc-context-span-wrapper-inner (& ctx) body-id)]
+            (match (tc-context-expr-get
+              ctx
+              (if (>= in 0)
+                in
+                body-id))
+              [(MacroExpansion _ prov _)
+                (let
+                  [o (macro-expansion-origin-path-id prov)]
+                  (if (and
+                    (>= o 0)
+                    (or
+                      (tc-macro-result-decls? (& ret))
+                      (tc-macro-result-module? (& ret))))
+                    o
+                    (ci.intern-borrowed path)))]
+              [_ (ci.intern-borrowed path)]))))]
     [(Unsafe inner) (macro-definition-path-note-decl! ctx module-id inner path)]
+    [(ModuleBody nested body)
+      (for [i (iterator.range 0 (ast.ast-decl-list-len body))]
+        (macro-definition-path-note-decl!
+          ctx
+          nested
+          (ast.ast-decl-list-ref-borrowed body i)
+          path))]
     [_ unit]))
 
 (define (macro-definition-paths-index!
   [ctx : TcContext]
   [decls : (& decls ast.AstDeclList)]
-  [paths : (& paths ast.AstDeclPathList)]) : unit
+  [paths : (& paths ast.AstDeclPathList)]
+  [start-mod : i64]) : unit
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    [module-id : i64
+      (if (< start-mod 0)
+        cbi.compiler-builtin-id-fix-empty
+        start-mod)]
     (for [index (iterator.range 0 count)]
       (match (ast.ast-decl-list-unwrapped-ref-at decls index)
         [(Module name) (set! module-id name)]
@@ -126783,31 +126864,30 @@
   [macro-name-id : i64]
   [span : ast.AstSourceSpan]) : ast.AstDecl
   (match decl
-    [(Import meta (Spec (MacroDecls info) path expected alias _))
-      (Import
-        (ast.clone-ast-decl-meta meta)
-        (Spec
-          (ast.ast-import-kind-macro-decls
-            (ast.ast-expr-macro-expansion
-              info.call
-              (macro-expansion-provenance-id path-id origin-path-id)
-              macro-name-id)
-            (ast.clone-ast-maybe-module-name (& info.context)))
-          (string.copy path)
-          expected
-          alias
-          (box span)))]
     [(Import meta (Spec kind path expected alias _))
       ;; Generated declaration paths belong to the requesting expansion. Keep
       ;; the import span in that same source file, even for an imported macro.
-      (Import
-        (ast.clone-ast-decl-meta meta)
-        (Spec
-          (ast.clone-ast-import-kind kind)
-          (string.copy path)
-          expected
-          alias
-          (box span)))]
+      (let
+        [prov (macro-expansion-provenance-id path-id origin-path-id)]
+        (Import
+          (ast.clone-ast-decl-meta meta)
+          (Spec
+            (match kind
+              [(MacroDecls info)
+                (ast.ast-import-kind-macro-decls
+                  (ast.ast-expr-macro-expansion info.call prov macro-name-id)
+                  (ast.clone-ast-maybe-module-name (& info.context)))]
+              [(Macro info)
+                (if (macro-fetched-path? origin-path-id)
+                  (ast.ast-import-kind-macro
+                    (ast.ast-expr-macro-expansion info.call prov macro-name-id)
+                    (ast.clone-ast-maybe-module-name (& info.context)))
+                  (ast.clone-ast-import-kind kind))]
+              [_ (ast.clone-ast-import-kind kind)])
+            (string.copy path)
+            expected
+            alias
+            (box span))))]
     [(Def meta name maybe-ty expr-id)
       (Def
         (ast.clone-ast-decl-meta meta)
@@ -126872,7 +126952,10 @@
             [rows : ast.AstExternLinkInputList
               (ast.clone-ast-extern-link-input-list links)]
             (for [index (iterator.range 0 rows.len)]
-              (set! (array-ref rows.slots index).span span))
+              (set! (array-ref rows.slots index).span span)
+              (when
+                (macro-fetched-path? origin-path-id)
+                (set! (array-ref rows.slots index).source-literal? false)))
             (Extern
               (ast.clone-ast-decl-meta meta)
               name
@@ -139715,8 +139798,8 @@
 (cfg
   embedded-stdlib-tlci
   (define (macro-try-stdlib-tlci-native-resolved
+    [ctx : TcContext]
     [host-pools : ast.AstNodePoolContext]
-    [route-state : TcMacroState]
     [identity : (& str)]
     [catalog : (& MacroTlciResolvedCatalog)]
     [params : (& ast.AstMacroParamList)]
@@ -139730,6 +139813,13 @@
     (if (not (macro-tlci-resolved-catalog-open? catalog))
       No
       (let
+        [route-state : TcMacroState (tc-context-macro-state ctx)]
+        [cookie : i64
+          (if (and
+            (macro-tlci-resolved-catalog-dependency? catalog)
+            (macro-def-fetched? ctx identity))
+            (- 0 (macro-stdlib-tlci-native-cookie))
+            (macro-stdlib-tlci-native-cookie))]
         [count : i64
           (if prepared
             prepared-count
@@ -139764,7 +139854,7 @@
               operands
               count
               fuel
-              (macro-stdlib-tlci-native-cookie)
+              cookie
               env)
             (cfg
               compile-profile
@@ -139779,10 +139869,7 @@
               tc-dependency-tlci-native-dispatches)
             (let
               [dispatch-result : tlci_loader_support.ResultTlciMacroDispatch
-                (macro-tlci-resolved-catalog-dispatch
-                  catalog
-                  identity
-                  (macro-stdlib-tlci-native-cookie))]
+                (macro-tlci-resolved-catalog-dispatch catalog identity cookie)]
               (begin
                 (cfg
                   compile-profile
@@ -140046,8 +140133,8 @@
         declaration-id)
         [(Resolved catalog)
           (macro-try-stdlib-tlci-native-resolved
+            ctx
             (tc-context-pools ctx)
-            (tc-context-macro-state ctx)
             identity
             catalog
             params
@@ -140279,8 +140366,8 @@
                 (match (let
                   [native-result : MacroNativeStdlibTlciResult
                     (macro-try-stdlib-tlci-native-resolved
+                      ctx
                       syntax-pools
-                      (tc-context-macro-state ctx)
                       identity
                       catalog
                       params
@@ -141070,7 +141157,10 @@
               (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
                 (string.copy (& path))
                 (& text)
-                (macro-tli-fallback-cfgs (& entry.source-cfg-names))
+                (cload.compiler-load-source-parse-cfgs
+                  (& cload.compiler-load-active-session-state)
+                  (& path)
+                  (macro-tli-fallback-cfgs (& entry.source-cfg-names)))
                 pools)
                 [(Err _) (Unavailable unavailable)]
                 [(Ok prog)
@@ -141148,17 +141238,26 @@
   [decls : (& ast.AstDeclList)]
   [params : (& ast.AstMacroParamList)]
   [body-id : i64]
-  [depth : i64]) : ResultMacroExpr
+  [depth : i64]
+  [name-id : i64]) : ResultMacroExpr
   (let
-    [env : TcTypeEnv
+    [env
       (tc-bind-macro-params-at ctx (tc-macro-helper-env top-env) (& params) 0)]
-    [state : TcMacroState (tc-context-macro-state ctx)]
-    [saved : TcDefmacroTransformerScope
-      (tc-defmacro-transformer-enter! state params)]
-    [result : ResultMacroExpr
-      (macro-expand-firing-node ctx env decls depth body-id false)]
-    (tc-defmacro-transformer-leave! state saved)
-    result))
+    [state (tc-context-macro-state ctx)]
+    [saved (tc-defmacro-transformer-enter! state params)]
+    [result (macro-expand-firing-node ctx env decls depth body-id false)]
+    [_leave (tc-defmacro-transformer-leave! state saved)]
+    [id (try result)]
+    [p (ast.ast-node-pool-context-capture-active)]
+    (if (macro-expr-fetched? (& p) id true)
+      (begin
+        (macro-definition-path-note-id! ctx ctx.module-id name-id -1)
+        (Ok
+          (ast.ast-expr-macro-expansion
+            id
+            (macro-expansion-provenance-id (macro-active-decl-path-id ctx) -1)
+            name-id)))
+      (Ok id))))
 
 ;; Rejects the output of a transformer that made an unreadable name (#12591).
 (define (macro-check-made-names [ctx : TcContext] [site : TcMaybeAstSourceSpan]) : ResultMacroCheck
@@ -141295,7 +141394,8 @@
                               (& (deref definition-decls))
                               params
                               (ast.ast-node-push source-body)
-                              (+ depth 1))]))]
+                              (+ depth 1)
+                              macro-name-id)]))]
                     (tc-context-capture-active-pools! ctx)
                     (ctfe_support.ctfe-env-adopt-active-pools! (& literal-env))
                     (ctfe_support.ctfe-env-publish-owning-pools!
@@ -141303,6 +141403,9 @@
                     (tc-context-expr-get ctx id))
                   source-body)]))
           source-body)]
+      (when
+        (macro-expr-fetched? (tc-context-pools-ref (& ctx)) body-id false)
+        (macro-definition-path-note-id! ctx fallback-module-id macro-name-id -1))
       (ctfe_support.ctfe-begin-macro-expansion!
         (tc-context-ctfe-macro-state ctx)
         (tc-context-module-id ctx))
@@ -142143,7 +142246,8 @@
   [args : (& ast.AstExprList)]
   [depth : i64]
   [call-id : i64]
-  [call-expr : (& ast.AstExpr)]) : ResultMacroValue
+  [call-expr : (& ast.AstExpr)]
+  [fetched? : (&mut bool)]) : ResultMacroValue
   ;; Expand ordinary operands first so a macro call passed as an argument (e.g.
   ;; a nested `str_cat.str-cat`) is reduced before it is typechecked. A
   ;; binding-prefix transformer is different: only its clause initializers are
@@ -142177,27 +142281,32 @@
     [_restore : unit
       (tc-macro-walk-set! state macro-expression-operand-depth operand-depth)]
     [expanded-args (try expanded-result)]
-    [_capture : unit
-      (tc-macro-walk-set! state macro-expression-capture-roots roots)]
-    [result
-      (macro-eval-transformer-expanded
-        ctx
-        decls
-        fallback-module
-        fallback-module-id
-        type-env
-        macro-name-id
-        declaration-id
-        macro-name
-        params
-        ret
-        body
-        depth
-        expanded-args
-        call-id
-        call-expr)]
-    (tc-macro-walk-set! state macro-expression-capture-roots saved)
-    result))
+    (when
+      (macro-expr-list-fetched?
+        (tc-context-pools-ref (& ctx))
+        (& expanded-args))
+      (set! (deref fetched?) true))
+    (tc-macro-walk-set! state macro-expression-capture-roots roots)
+    (let
+      [result
+        (macro-eval-transformer-expanded
+          ctx
+          decls
+          fallback-module
+          fallback-module-id
+          type-env
+          macro-name-id
+          declaration-id
+          macro-name
+          params
+          ret
+          body
+          depth
+          expanded-args
+          call-id
+          call-expr)]
+      (tc-macro-walk-set! state macro-expression-capture-roots saved)
+      result)))
 
 (define (macro-generated-type-param-expr-list
   [pools : ast.AstNodePoolContext]
@@ -142874,138 +142983,6 @@
     (cfg compile-profile (compiler-tc-walk-rewalk-finish!))
     rewalk-result))
 
-(define (macro-expand-call-unframed
-  [ctx : TcContext]
-  [type-env : TcTypeEnv]
-  [decls : (& ast.AstDeclList)]
-  [macro-name-id : i64]
-  [declaration-id : i64]
-  [macro-name : (& str)]
-  [definition-module : String]
-  [definition-module-id : i64]
-  [params : ast.AstMacroParamList]
-  [ret : ast.AstType]
-  [body : ast.AstExpr]
-  [args : (& ast.AstExprList)]
-  [depth : i64]
-  [call-id : i64]
-  [call-expr : (& ast.AstExpr)]
-  [expected : ast.AstMaybeType]) : ResultMacroExpr
-  (if (tc-macro-result-module? ret)
-    (Err
-      (box
-        (ctfe_support.ctfe-diagnostic-at-expr-id
-          (MacroUse)
-          (tc-context-pools-ref (& ctx))
-          call-id
-          "typecheck: Module macro can only be used in import position")))
-    (if (tc-macro-result-decls? ret)
-      (Err
-        (box
-          (ctfe_support.ctfe-diagnostic-at-expr-id
-            (MacroUse)
-            (tc-context-pools-ref (& ctx))
-            call-id
-            "typecheck: Decls macro can only be used at module scope")))
-      (let
-        ;; The produced code is rewalked as written in the macro's file. A
-        ;; private place bridge splices its operands without a caller-origin
-        ;; marker, so its expansion keeps the caller's file.
-        [private-bridge? : bool (macro-private-place-bridge-name? macro-name)]
-        [definition-path-id : i64
-          (if private-bridge?
-            -1
-            (macro-definition-path-id ctx (ci.intern-borrowed macro-name)))]
-        [_counted : unit
-          (cfg
-            test
-            (set!
-              tc-macro-transformer-run-count
-              (+ tc-macro-transformer-run-count 1))
-            unit)]
-        [deferred-mark : i64
-          (tc-macro-walk-field
-            (tc-context-macro-state ctx)
-            macro-deferred-bool-operands).len]
-        [value
-          (match (macro-eval-transformer
-            ctx
-            type-env
-            decls
-            definition-module
-            definition-module-id
-            macro-name-id
-            declaration-id
-            macro-name
-            params
-            ret
-            body
-            args
-            depth
-            call-id
-            call-expr)
-            [(Ok value) value]
-            ;; An operand check would have preceded the failure.
-            [(Err diag)
-              (try
-                (macro-check-deferred-bool-operands
-                  ctx
-                  type-env
-                  deferred-mark
-                  -1))
-              (return (Err diag))])]
-        (match value
-          [(Expr expanded produced)
-            (macro-expand-call-rewalk
-              ctx
-              type-env
-              decls
-              macro-name-id
-              declaration-id
-              definition-module-id
-              ret
-              depth
-              call-id
-              call-expr
-              expected
-              private-bridge?
-              definition-path-id
-              (tc-context-type-pools ctx)
-              expanded
-              produced
-              deferred-mark)]
-          [(CapturedExpr expanded produced pools)
-            (ast.ast-node-pool-context-adopt-newer!
-              (tc-context-pools-live ctx)
-              pools)
-            (tc-context-install-pools! ctx)
-            (macro-expand-call-rewalk
-              ctx
-              type-env
-              decls
-              macro-name-id
-              declaration-id
-              definition-module-id
-              ret
-              depth
-              call-id
-              call-expr
-              expected
-              private-bridge?
-              definition-path-id
-              pools
-              expanded
-              produced
-              deferred-mark)]
-          [_
-            (try
-              (macro-check-deferred-bool-operands ctx type-env deferred-mark -1))
-            (Err
-              (macro-diag-box
-                (MacroOutput)
-                call-expr
-                "macro transformer did not produce an Expr"))])))))
-
 (define (macro-expand-call
   [ctx : TcContext]
   [type-env : TcTypeEnv]
@@ -143024,29 +143001,117 @@
   [call-expr : (& ast.AstExpr)]
   [expected : ast.AstMaybeType]) : ResultMacroExpr
   (let
-    [state : TcMacroState (tc-context-macro-state ctx)]
-    [outer-observed : bool
-      (tc-macro-walk-field state macro-expression-observed)]
-    [_start : unit (tc-macro-walk-set! state macro-expression-observed false)]
-    [result
-      (macro-expand-call-unframed
-        ctx
-        type-env
-        decls
-        macro-name-id
-        declaration-id
-        macro-name
-        definition-module
-        definition-module-id
-        params
-        ret
-        body
-        args
-        depth
-        call-id
-        call-expr
-        expected)]
-    [pending? : bool
+    [state (tc-context-macro-state ctx)]
+    [outer-observed (tc-macro-walk-field state macro-expression-observed)]
+    [_start (tc-macro-walk-set! state macro-expression-observed false)]
+    [arg-fetched? false]
+    [private-bridge? (macro-private-place-bridge-name? macro-name)]
+    [result : ResultMacroExpr
+      (cond
+        [(tc-macro-result-module? ret)
+          (Err
+            (box
+              (ctfe_support.ctfe-diagnostic-at-expr-id
+                (MacroUse)
+                (tc-context-pools-ref (& ctx))
+                call-id
+                "typecheck: Module macro can only be used in import position")))]
+        [(tc-macro-result-decls? ret)
+          (Err
+            (box
+              (ctfe_support.ctfe-diagnostic-at-expr-id
+                (MacroUse)
+                (tc-context-pools-ref (& ctx))
+                call-id
+                "typecheck: Decls macro can only be used at module scope")))]
+        [else
+          (let
+            [_counted
+              (cfg
+                test
+                (set!
+                  tc-macro-transformer-run-count
+                  (+ tc-macro-transformer-run-count 1))
+                unit)]
+            [deferred-mark
+              (tc-macro-walk-field state macro-deferred-bool-operands).len]
+            (match (macro-eval-transformer
+              ctx
+              type-env
+              decls
+              definition-module
+              definition-module-id
+              macro-name-id
+              declaration-id
+              macro-name
+              params
+              ret
+              body
+              args
+              depth
+              call-id
+              call-expr
+              (&mut arg-fetched?))
+              [(Err diag)
+                (match (macro-check-deferred-bool-operands
+                  ctx
+                  type-env
+                  deferred-mark
+                  -1)
+                  [(Ok) (Err diag)]
+                  [(Err d) (Err d)])]
+              [(Ok value)
+                (let
+                  [definition-path-id
+                    (if (or private-bridge? arg-fetched?)
+                      -1
+                      (macro-definition-path-id
+                        ctx
+                        (ci.intern-borrowed macro-name)))]
+                  [rewalk-pools
+                    (match (& value)
+                      [(CapturedExpr _ _ pools)
+                        (ast.ast-node-pool-context-adopt-newer!
+                          (tc-context-pools-live ctx)
+                          pools)
+                        (tc-context-install-pools! ctx)
+                        pools]
+                      [_ (tc-context-type-pools ctx)])]
+                  (match value
+                    [(or (Expr expanded produced)
+                         (CapturedExpr expanded produced _))
+                      (macro-expand-call-rewalk
+                        ctx
+                        type-env
+                        decls
+                        macro-name-id
+                        declaration-id
+                        definition-module-id
+                        ret
+                        depth
+                        call-id
+                        call-expr
+                        expected
+                        private-bridge?
+                        definition-path-id
+                        rewalk-pools
+                        expanded
+                        produced
+                        deferred-mark)]
+                    [_
+                      (match (macro-check-deferred-bool-operands
+                        ctx
+                        type-env
+                        deferred-mark
+                        -1)
+                        [(Ok)
+                          (Err
+                            (macro-diag-box
+                              (MacroOutput)
+                              call-expr
+                              "macro transformer did not produce an Expr"))]
+                        [(Err d) (Err d)])]))]))])]
+    [pending?
       (and
         (> (tc-macro-walk-field state macro-expression-operand-depth) 0)
         (tc-macro-walk-field state macro-expression-observed)
@@ -143064,19 +143129,17 @@
     (match result
       [(Ok expanded)
         (Ok
-          (if (macro-private-place-bridge-name? macro-name)
-            ;; These private one-epoch source bridges only materialize parser AST
-            ;; operations. Keeping their expansion transparent avoids treating an
-            ;; implementation spelling as a user-facing diagnostic frame and
-            ;; preserves nested place operands in the caller pool.
+          (if (and (not arg-fetched?) private-bridge?)
             expanded
             (let
-              [display-id : i64 (ci.intern-borrowed macro-name)]
+              [display-id (ci.intern-borrowed macro-name)]
               (ast.ast-expr-macro-expansion
                 expanded
                 (ast.ast-checked-syntax-origin
                   (macro-invocation-path-id ctx)
-                  (macro-definition-path-id ctx display-id)
+                  (if arg-fetched?
+                    -1
+                    (macro-definition-path-id ctx display-id))
                   pending?)
                 display-id))))]
       [(Err diag)
@@ -146707,13 +146770,16 @@
               (Ok (ast.ast-node-push (ast.AstExpr.DynArray nexprs))))]
           [_ (macro-expand-expr-children ctx env decls depth expr)])))))
 
+(define (macro-bare-call-id [ctx : TcContext] [id : i64]) : i64
+  (tuple-ref (macro-expansion-bare-call ctx id -1) 0))
+
 (define (macro-expand-module-call-position
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
   [call-id : i64]
   [import-position : bool]) : ResultMacroDecl
   (let
-    [call-expr : ast.AstExpr (tc-context-expr-get ctx call-id)]
+    [call-expr (tc-context-expr-get ctx (macro-bare-call-id ctx call-id))]
     [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
     [uview (ast.ast-expr-unspan-view-with-pools (& pools) (& call-expr))]
     (match (ast.ast-expr-unspan-view-ref (& uview))
@@ -146908,7 +146974,8 @@
                 decls
                 (& params)
                 body-id
-                0))]
+                0
+                name))]
           (Ok (DefMacro decl-meta name params ret expanded)))]
       [(Import _ (Spec (Macro info) _ _ _ _))
         (macro-expand-module-call-position ctx decls (deref info).call true)]
@@ -147233,7 +147300,7 @@
   [call-id : i64]
   [context : ast.AstMaybeModuleName]) : TcMaybeNameId
   (let
-    [call-expr : ast.AstExpr (tc-context-expr-get ctx call-id)]
+    [call-expr (tc-context-expr-get ctx (macro-bare-call-id ctx call-id))]
     [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
     [uview (ast.ast-expr-unspan-view-with-pools (& pools) (& call-expr))]
     (match (ast.ast-expr-unspan-view-ref (& uview))
@@ -147277,6 +147344,12 @@
                           0
                           args)
                           [(Ok expanded-args)
+                            (when
+                              (macro-site-fetched?
+                                call-ctx
+                                call-id
+                                (& expanded-args))
+                              (return (TcMaybeNameId.No)))
                             (match (macro-module-identity
                               call-ctx
                               orig-decls
@@ -147855,8 +147928,9 @@
   [decl-path : (& str)]
   [replaying : bool]) : ResultMacroDeclExpansion
   (let
-    [call-expr : ast.AstExpr (tc-context-expr-get ctx call-id)]
     [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
+    [bare-call-id (macro-bare-call-id ctx call-id)]
+    [call-expr : ast.AstExpr (tc-context-expr-get ctx bare-call-id)]
     [uview (ast.ast-expr-unspan-view-with-pools (& pools) (& call-expr))]
     (match (ast.ast-expr-unspan-view-ref (& uview))
       [(Call func-box args)
@@ -147903,6 +147977,11 @@
                               orig-decls
                               0
                               args))]
+                        [call-fetched?
+                          (macro-site-fetched?
+                            call-ctx
+                            call-id
+                            (& expanded-args))]
                         [identity-module-id : i64
                           (if is-module
                             definition-module
@@ -147927,6 +148006,11 @@
                               (and
                                 is-module
                                 (not replaying)
+                                (not call-fetched?)
+                                (not
+                                  (macro-def-fetched?
+                                    call-ctx
+                                    (& macro-display)))
                                 (macro-generated-identity-shortcut-safe-params-at?
                                   call-ctx
                                   (& def-mod-str)
@@ -147991,7 +148075,7 @@
                               call-ctx
                               global-env
                               decl-path
-                              call-id
+                              bare-call-id
                               (if is-module
                                 (No)
                                 (Some span))
@@ -148011,7 +148095,7 @@
                                 body
                                 0
                                 expanded-args
-                                call-id
+                                bare-call-id
                                 call-expr)
                                 [(Ok value macro-env)
                                   (let
@@ -148022,7 +148106,7 @@
                                           (ci.intern-borrowed (& macro-display))
                                           (macro-invocation-path-id call-ctx)
                                           (tc-context-pools-ref (& call-ctx))
-                                          call-id
+                                          bare-call-id
                                           (ci.intern-borrowed decl-path)
                                           span))]
                                     [parse-dispatch : sym_i64_env.SymI64Env
@@ -148105,9 +148189,11 @@
                                         (& params)
                                         0)]
                                     [def-path-id : i64
-                                      (macro-definition-path-id
+                                      (macro-call-origin
                                         call-ctx
-                                        (ci.intern-borrowed (& macro-display)))]
+                                        (& macro-display)
+                                        call-fetched?
+                                        (& hyg-val))]
                                     (if is-module
                                       (let
                                         [generated
@@ -148131,7 +148217,8 @@
                                           definition-module
                                           macro-env
                                           needs-ctx
-                                          true
+                                          (not
+                                            (macro-fetched-path? def-path-id))
                                           generated
                                           call-expr
                                           replaying))
@@ -148180,7 +148267,7 @@
                                             module-id
                                             identity
                                             wrapped
-                                            call-id)))))]
+                                            bare-call-id)))))]
                                 [(Err diag) (Err diag)]))]
                           [(Err diag) (Err diag)]))
                       (Err
@@ -148289,7 +148376,7 @@
       orig-decls
       module
       module-id
-      (tuple-ref site 0)
+      call-id
       context
       span
       cfgs
@@ -150679,7 +150766,8 @@
                   (macro-definition-paths-index!
                     next-ctx
                     (& (deref decls-box))
-                    next-paths)]))]
+                    next-paths
+                    -1)]))]
           (tc-macro-walk-set! state macro-expand-active-module "")
           (macro-expand-set-macro-names!
             state
@@ -151856,6 +151944,13 @@
       generated-ext
       alias-inert?)
       [(Ok next-ctx next-top-env)
+        (when
+          incremental?
+          (macro-definition-paths-index!
+            next-ctx
+            (& spliced-decls)
+            (& spliced-paths)
+            cur-module-id))
         (when
           extend-ctfe-metadata?
           (match (compiler-typecheck-ctfe-env-extend-for-splice!
@@ -153125,7 +153220,7 @@
                           source-names)
                         (TcSemanticObserver 0))]
                     [_definition-paths : unit
-                      (macro-definition-paths-index! ctx decls paths)]
+                      (macro-definition-paths-index! ctx decls paths -1)]
                     (match (tc-stdlib-comptime-surface-ok-for-macro ctx)
                       [(Ok)
                         (match (tc-build-top-env-for-phase ctx program true)

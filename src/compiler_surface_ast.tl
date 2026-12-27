@@ -483,7 +483,8 @@
           (ast.AstExternLinkInput
             (ast.ast-extern-link-kind-from-tag tag)
             (codec.surface-ast-read-string! reader)
-            (codec.surface-ast-read-span! reader)))))
+            (codec.surface-ast-read-span! reader)
+            false))))
     (ast.AstExternLinkInputList slots count)))
 
 (cfg
