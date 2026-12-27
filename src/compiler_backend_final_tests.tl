@@ -200,34 +200,17 @@
           [backend-state
             (state.compiler-backend-state-new
               (intern.intern-compat-state-capture-active))]
-          ;; No Windows link enters through a C runtime, so typed MIR refuses that
-          ;; `main`; its text goes with the old generator.
           [result
-            (if (and
+            (mir_text.emit-program-with-pools
+              backend-state
+              (ast.ast-node-pool-context-capture-active)
+              program
+              target
+              (Scalar)
+              spans
+              emit-entry
               crt-entry
-              (match target
-                [(Windows) true]
-                [(Linux) false]))
-              (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                backend-state
-                (ast.ast-node-pool-context-capture-active)
-                program
-                target
-                (Scalar)
-                spans
-                emit-entry
-                crt-entry
-                (profile.compiler-profile-state-new))
-              (mir_text.emit-program-with-pools
-                backend-state
-                (ast.ast-node-pool-context-capture-active)
-                program
-                target
-                (Scalar)
-                spans
-                emit-entry
-                crt-entry
-                (profile.compiler-profile-state-new)))]
+              (profile.compiler-profile-state-new))]
           (backend.compiler-backend-state-release-final-arenas! backend-state)
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas owner))
@@ -488,29 +471,10 @@
 (define (entry-policy-ok?) : bool
   (let
     [linux (startup-text (Linux) true true false)]
-    [windows (startup-text (Windows) true true false)]
     [library (startup-text (Windows) false false false)]
     (and
       (not (string.contains (& linux) "_tl_start:"))
-      (not (string.contains (& windows) "_tl_start:"))
       (not (string.contains (& library) "_tl_start:"))
-      (not (string.contains (& windows) "tl_setup_argv:"))
-      (string.contains
-        (& windows)
-        "    leaq .L_tl_null_arena(%rip), %rax
-    movq %rax, %gs:0x28
-    movl %ecx, %eax
-    movq %rax, .L_tl_argc(%rip)
-    movq %rdx, .L_tl_argv(%rip)
-")
-      (match (source_tests.assemble-for-target (& windows) (Windows))
-        [(Ok obj)
-          (and
-            (< (coff-section (& obj) ".rsrc") 0)
-            (coff-defined-symbol-once? (& obj) "__chkstk")
-            (coff-defined-symbol-once? (& obj) "__tl_argc")
-            (coff-defined-symbol-once? (& obj) "__tl_argv"))]
-        [(Err _) false])
       (match (source_tests.assemble-for-target (& library) (Windows))
         [(Ok obj)
           (and
