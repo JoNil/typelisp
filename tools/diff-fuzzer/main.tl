@@ -2837,8 +2837,16 @@
 
 (define (usage) : i64
   (io.print-error
-    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n  diff-fuzzer --vector <seed> <stem> <none|wrong|drop> [\" id... \"]\n  diff-fuzzer --vector-each <seed> <stem> none \" id... \"\n")
+    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n  diff-fuzzer --vector <seed> <stem> <none|wrong|drop> <scalar|sse2|avx2|avx512> [\" id... \"]\n  diff-fuzzer --vector-each <seed> <stem> none <scalar|sse2|avx2|avx512> \" id... \"\n")
   2)
+
+;; The vector bytes of a backend mode, 0 for `scalar`.
+(define (mode-bytes [mode : (& str)]) : i64
+  (cond
+    [(string.eq mode "sse2") 16]
+    [(string.eq mode "avx2") 32]
+    [(string.eq mode "avx512") 64]
+    [else 0]))
 
 ;; Write program `seed` of the vector campaign as `stem`.tl, .expect and .items
 ;; and print its label.
@@ -2846,10 +2854,11 @@
   [seed : i64]
   [stem : String]
   [mutation : (& mutation str)]
+  [vector-bytes : i64]
   [chosen : (& chosen str)]) : i64
   (let
     [program : vector_sweep.Program
-      (vector_sweep.generate seed mutation chosen)]
+      (vector_sweep.generate seed mutation vector-bytes chosen)]
     [source : String (str_cat.str-cat (string.copy (& stem)) ".tl")]
     [expect : String (str_cat.str-cat (string.copy (& stem)) ".expect")]
     [items : String (str_cat.str-cat stem ".items")]
@@ -2863,6 +2872,7 @@
 (define (run-vector-each
   [seed : i64]
   [stem : (& stem str)]
+  [vector-bytes : i64]
   [chosen : (& chosen str)]) : i64
   (let
     [ids : svec.Vec (vector_sweep.chosen-ids seed chosen)]
@@ -2873,6 +2883,7 @@
           (vector_sweep.generate
             seed
             "none"
+            vector-bytes
             (& (str_cat.str-cat " " (string.copy (& id)) " ")))]
         [path : String (str_cat.str-cat (string.copy stem) id ".tl")]
         (write-text (& path) (& program.source))))
@@ -2944,28 +2955,33 @@
   (let
     [argc : i64 (io.arg-count)]
     (cond
-      [(and (or (= argc 5) (= argc 6)) (string.eq (& (io.arg 1)) "--vector"))
+      [(and (or (= argc 6) (= argc 7)) (string.eq (& (io.arg 1)) "--vector"))
         (let
           [seed-s : String (io.arg 2)]
           [mutation : String (io.arg 4)]
           [chosen : String
-            (if (= argc 6)
-              (io.arg 5)
+            (if (= argc 7)
+              (io.arg 6)
               "")]
           (if (is-decimal-int? (& seed-s))
             (run-vector
               (string.>int (& seed-s))
               (io.arg 3)
               (& mutation)
+              (mode-bytes (& (io.arg 5)))
               (& chosen))
             (usage)))]
-      [(and (= argc 6) (string.eq (& (io.arg 1)) "--vector-each"))
+      [(and (= argc 7) (string.eq (& (io.arg 1)) "--vector-each"))
         (let
           [seed-s : String (io.arg 2)]
           [stem : String (io.arg 3)]
-          [chosen : String (io.arg 5)]
+          [chosen : String (io.arg 6)]
           (if (is-decimal-int? (& seed-s))
-            (run-vector-each (string.>int (& seed-s)) (& stem) (& chosen))
+            (run-vector-each
+              (string.>int (& seed-s))
+              (& stem)
+              (mode-bytes (& (io.arg 5)))
+              (& chosen))
             (usage)))]
       [(or (= argc 5) (= argc 6))
         (let

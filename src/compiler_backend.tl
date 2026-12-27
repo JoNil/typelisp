@@ -8899,12 +8899,7 @@
       vars
       program-index.backend-state)
       [(Ok args-asm)
-        (if (and
-          (be_calls.compiler-backend-tls-current-arena-call-id? name)
-          (not
-            (be_operand.compiler-backend-index-function-defines?
-              program-index
-              name)))
+        (if (be_calls.compiler-backend-inline-arena-tls? name program-index)
           (match (be_calls.compiler-backend-tls-current-arena-inline-asm
             target
             convention
@@ -25572,9 +25567,6 @@ tl_shared_object_init:
 ;; glibc defines the first and only the startup files the second, so an ELF object
 ;; does not link where the constructor would not run. The loader always runs a
 ;; shared object's, so that model omits the second.
-;; Windows has no runtime member, so no C program links an allocating library
-;; there. `__xc_a` keeps a COFF object from linking without the CRT that walks
-;; the table.
 (define (compiler-backend-library-init
   [target : be_state.CompilerBackendTarget]
   [shared-object? : bool]

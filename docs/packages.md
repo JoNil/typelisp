@@ -144,16 +144,21 @@ and C++ constructors. Nothing needs to be called. On Windows the program must
 link the C runtime, which runs that constructor. On Linux a library with globals
 to initialize needs a program linked with glibc and its normal startup code;
 with musl, `-nostartfiles` or `-nostdlib` the link fails. A shared library
-linked that way fails when it is loaded instead. Reading the program arguments
-(`stdlib.args`, `io.arg-count`) needs the constructor, so a library with no
-global to initialize fails to link on `__tl_argc`. With the prebuilt stdlib that
-holds for any use of `stdlib.io`, even `io.println`. A `bin` that links the
-library still initializes each global once.
+linked that way fails when it is loaded instead. On Linux, reading the program
+arguments (`stdlib.args`, `io.arg-count`) needs the constructor, so a library
+with no global to initialize fails to link on `__tl_argc`. With the prebuilt
+stdlib that holds for any use of `stdlib.io`, even `io.println`. On Windows
+the sysroot runtime reads the C runtime's arguments before library initializers
+run, even if the library has no globals. When a host such as `wmain` supplies
+only wide arguments, the library receives a UTF-8 copy of each argument.
+The host keeps its original arguments. Allocation or conversion failure exits
+with code 134. A `bin` that links the library still initializes each global once.
 
-On Linux an exported function may allocate on any thread, including one that C
-created, and needs no setup call. Wrap the body of such a function in
-`with-scratch` or `with-arena`, and return a scalar or copy the result into the
-caller's memory:
+On Linux and Windows an exported function may allocate on any thread,
+including one that C created, and needs no setup call. **On short-lived C
+threads, wrap temporary allocations in `with-scratch` or `with-arena`.** The
+default arena survives thread exit on both platforms. Return a scalar or
+copy the result into the caller's memory before leaving the scope.
 
 ```lisp
 (import stdlib.str_cat as sc)
@@ -168,15 +173,14 @@ caller's memory:
 Everything the call allocated is then freed when it returns. The limits:
 
 - Memory that an export allocates without such a scope belongs to the calling
-  thread's own arena and is never freed. A million calls that each build two
-  short strings grew a program by 23 MiB, and by less than 0.1 MiB with
-  `with-scratch`.
-- A thread's arena is not freed when the thread exits
-  ([#12600](https://github.com/JoNil/typelisp/issues/12600)). Each exited
-  thread that allocated without a scope leaves about 4 KiB of memory and 64
-  MiB of reserved address space. Threads that allocated only inside a scope
-  leave nothing that adds up.
-- A thread that the library itself starts has no C thread-local data. A C
+  thread's default arena and normally lasts for the life of the program
+  ([#12600](https://github.com/JoNil/typelisp/issues/12600)). On Linux a million
+  calls that each built two short strings grew a program by 23 MiB, and by
+  less than 0.1 MiB with `with-scratch`. On Linux each exited thread that
+  allocated without a scope left about 4 KiB of memory and 64 MiB of reserved
+  address space. Threads that allocated only inside a scope left no measurable
+  growth.
+- On Linux a thread that the library itself starts has no C thread-local data. A C
   function called on such a thread must not use `errno` or a `__thread`
   variable; many functions of the C library set `errno`.
 - A library that allocates needs `libstdlib.a` (`libstdlib-s.a` for `-Os`) after
@@ -190,11 +194,10 @@ Everything the call allocated is then freed when it returns. The limits:
   link. One that does not allocate links with `-Wl,-Bsymbolic` or
   `-Wl,--exclude-libs,ALL`, and then works when a program links it or opens it
   with `dlopen`.
-- On Windows a library that needs TypeLisp's own runtime, for example to
-  allocate, does not link into a C program yet
-  ([#12599](https://github.com/JoNil/typelisp/issues/12599)): the link fails
-  on an undefined `tl_` or `__tl_` symbol. One that needs none of it links and
-  works.
+- On Windows link the same sysroot archive for program arguments. For example,
+  `clang main.c example.lib libstdlib.a -o example.exe` uses the normal C
+  startup code. The library stores the current arena in Windows fiber-local
+  storage and leaves the host's arbitrary-user pointer alone.
 - Libraries linked into one C program need distinct package names: each static
   archive embeds a package identity guard symbol (`__tl_pkg_id_<package>`, and
   `__tl_stdlib_id_<module>` for `--no-prebuilt-stdlib` providers), so linking
@@ -323,13 +326,44 @@ array value when no entries are configured. With `--verbose` the document
 also includes a `shadowed` array in the same record format. Stdlib roots are
 shown as the paths the loader uses on this machine. Native tool rows identify
 the selected target default, toolchain discovery, environment override or
-[selected toolchain profile](native-link-v1.md#select-a-profile-for-builds)
+selected toolchain profile
 (`cli` for `--toolchain-profile`, `user` for `toolchain select`).
 The in-process assemblers and archive producers have a `builtin` origin.
 Both formats replace executable selections, configuration values taken from
 the environment, credential-bearing URLs and raw linker arguments with
 `<redacted>`. Unrelated environment variables are outside the configuration
 input set.
+
+### Toolchain profiles
+
+`typelisp toolchain` discovers or imports native C/SDK toolchains into sealed
+profiles stored under `toolchain-profiles` beside the
+[machine-local preferences](#machine-local-preferences). Run
+`typelisp toolchain --help` for the complete option list.
+
+- `discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>] [--store] [--select <mode>]`: probes one GCC or Clang driver in a clean environment inside `--scratch` without running driver link commands; `--runtime-floor` declares the target libc floor (`MAJOR.MINOR[.PATCH]`).
+- `import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]`: pins explicit x64 VC/UCRT/UM library roots and regular tool files (`--compiler`, `--assembler`, `--family <msvc|llvm>`, `--crt-modes <md,mdd,mt,mtd>`, `--profile-id <id>`, `--store`, `--select <mode>`) without executing tools.
+- `discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]`: derives Windows library roots and tools from one Visual Studio installation and SDK root (supporting `--instance <id|path>`, `--prerelease`, `--arch <x64>`, `--probe-crt`, `--family`, `--toolset-version`, `--sdk-version`, `--crt-modes`, `--profile-id`, `--store`, `--select <mode>`).
+- `show [--machine] [--local]`: lists stored profiles in byte order (`--machine` emits version-1 JSON; local root bindings stay redacted unless `--local`).
+- `select (<id> | --clear <linux|windows>)`: selects a stored profile (`<profile-id>.<mode>`) for builds of its target, or clears that target's selection.
+
+Saving (`--store`) does not select a profile for builds; pass `--select <mode>`
+with `--store`, run `typelisp toolchain select <id>`, or override one command
+with `build`/`run`/`test --toolchain-profile <id>`. Under a selected profile,
+sealed files are revalidated before first tool use and `CC`,
+`TYPELISP_LINUX_CC`, `TYPELISP_WINDOWS_LINK`, `PATH`, `LIB`/`LIBRARY_PATH`,
+and MSVC discovery are ignored; reimport and reselect after moving or updating
+a toolchain.
+
+```sh
+mkdir -p "$PWD/probes"
+typelisp toolchain discover-linux --driver /usr/bin/gcc --dialect gcc \
+  --scratch "$PWD/probes" --runtime-floor 2.17 --profile-id workstation \
+  --store --select dyn-nonpie
+typelisp toolchain show
+typelisp build app.tl --link-lib m
+typelisp toolchain select --clear linux
+```
 
 ### Explain lint configuration
 
@@ -358,12 +392,11 @@ Use `(baseline disabled)` or `(baseline MODE "path")`, with mode `check`,
 `ratchet`, or `generate`. Check reports stale entries and ratchet fails on
 them. Both require an existing baseline. Generate selects canonical baseline
 output. Relative paths bind to the directory of the declaring manifest.
-`config show` leaves the baseline file untouched.
+`config show` leaves the baseline file untouched. See
+[SPEC.md §10](../SPEC.md) for the `typelisp lint` baseline flags and exit
+status.
 
 ### Machine-local preferences
-
-For the adjacent `toolchain-profiles` directory, see
-[Save and inspect imported profiles](native-link-v1.md#save-and-inspect-imported-profiles).
 
 On Linux, use `$XDG_CONFIG_HOME/typelisp/config.json`. When
 `XDG_CONFIG_HOME` is unset, empty or relative, use
@@ -616,7 +649,7 @@ its inline tests are validated only when the library is itself the root.
 revision before cache lookup. A matching tag or branch pin can replay its
 recorded commit even after the ref moves. An inactive dependency is never
 fetched or checked out. It uses the manifest revision, a matching named pin's
-recorded commit, or native [smart HTTPS ref discovery](git-http-transport.md)
+recorded commit, or native smart HTTPS ref discovery
 for a missing or refreshed branch or tag. The client uses platform trust
 and the server's hostname, with a separate 60-second deadline per inactive
 pin. It follows no redirects and sends no credentials. Active checkouts use the same
@@ -1138,7 +1171,7 @@ command. The relative release-file path is bound to the invocation directory.
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
 | `TYPELISP_BACKEND_CODE_MODEL` | Code model for emitted native artifacts. |
-| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A [selected toolchain profile](native-link-v1.md#select-a-profile-for-builds) ignores all of these. |
+| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A selected toolchain profile ignores all of these. |
 | `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
 | `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |
 | `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Machine-local preference file discovery on the host. |

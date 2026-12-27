@@ -141,6 +141,7 @@ cli_transcripts_files() {
                 tests/cli/public-check-lint-sessions.cases \
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-comptime-purity-effects.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
                 tests/cli/public-prebuilt-spent-macros.cases \
                 tests/cli/public-prebuilt-function-validation.cases \
@@ -194,6 +195,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \
+                tests/cli/public-comptime-fuel.cases \
                 tests/cli/public-max-errors-edges.cases \
                 tests/cli/public-package-operation-events.cases \
                 tests/cli/public-discovery.cases \

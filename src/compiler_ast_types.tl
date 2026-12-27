@@ -678,7 +678,7 @@
 
 ;; Pointer-sized `AstStructRepr` for compact `AstDecl` (singletons for common cases).
 (defenum AstStructReprValue
-  (Default)
+  (Default i64 AstFieldAligns)
   (C i64 AstFieldAligns))
 
 (defstruct AstStructRepr
@@ -13595,7 +13595,7 @@
 (define (ast-struct-repr-c? [repr : (& repr AstStructRepr)]) : bool
   (match (ast-struct-repr-value-ref repr)
     [(C _ _) true]
-    [(Default) false]))
+    [(Default _ _) false]))
 
 ;; The field alignments of a struct without any.
 (define ast-no-field-aligns-storage : (__tl_dyn-array i64)
@@ -13607,13 +13607,18 @@
       (ptr-read (ptr-addr-of ast-no-field-aligns-storage)))))
 
 (define ast-struct-repr-default-storage : AstStructRepr
-  (AstStructRepr (box AstStructReprValue.Default)))
+  (AstStructRepr (box (AstStructReprValue.Default 0 (ast-no-field-aligns)))))
 (define ast-struct-repr-c-storage : AstStructRepr
   (AstStructRepr (box (AstStructReprValue.C 0 (ast-no-field-aligns)))))
 
 (define (ast-struct-repr-default) : AstStructRepr
   (unsafe
     (ptr-read (ptr-addr-of ast-struct-repr-default-storage))))
+
+(define (ast-struct-repr-default-with [align : i64] [fields : AstFieldAligns]) : AstStructRepr
+  (if (and (= align 0) (= (ast-field-aligns-len (& fields)) 0))
+    (ast-struct-repr-default)
+    (AstStructRepr (box (AstStructReprValue.Default align fields)))))
 
 ;; The number of field alignment entries.
 (define (ast-field-aligns-len [fields : (& fields AstFieldAligns)]) : i64
@@ -13641,7 +13646,7 @@
 (define (ast-struct-repr-declared-align [repr : (& repr AstStructRepr)]) : i64
   (match (ast-struct-repr-value-ref repr)
     [(AstStructReprValue.C align _) align]
-    [(AstStructReprValue.Default) 0]))
+    [(AstStructReprValue.Default align _) align]))
 
 ;; Field `index`'s declared `(:align N)` value, or 0 when it has none.
 (define (ast-struct-repr-field-declared-align
@@ -13649,14 +13654,15 @@
   [index : i64]) : i64
   (match (ast-struct-repr-value-ref repr)
     [(C _ fields) (ast-field-aligns-ref fields index)]
-    [(Default) 0]))
+    [(Default _ fields) (ast-field-aligns-ref fields index)]))
 
 ;; Whether the struct or any of its fields declares an alignment.
 (define (ast-struct-repr-declares-align? [repr : (& repr AstStructRepr)]) : bool
   (match (ast-struct-repr-value-ref repr)
     [(AstStructReprValue.C align fields)
       (or (> align 0) (> (ast-field-aligns-len fields) 0))]
-    [(AstStructReprValue.Default) false]))
+    [(AstStructReprValue.Default align fields)
+      (or (> align 0) (> (ast-field-aligns-len fields) 0))]))
 
 ;; The first `count` field alignments of `fields` in fresh storage, padded
 ;; with absent entries.
@@ -13677,7 +13683,10 @@
       (ast-struct-repr-c-with
         align
         (ast-field-aligns-copy fields (ast-field-aligns-len fields)))]
-    [(Default) (ast-struct-repr-default)]))
+    [(Default _ fields)
+      (ast-struct-repr-default-with
+        align
+        (ast-field-aligns-copy fields (ast-field-aligns-len fields)))]))
 
 (define (ast-struct-repr-with-field-align
   [repr : AstStructRepr]
@@ -13691,7 +13700,11 @@
           [out : AstFieldAligns (ast-field-aligns-copy fields (+ index 1))]
           (set! (array-ref out.slots index) align)
           (ast-struct-repr-c-with struct-align out))]
-      [(Default) (ast-struct-repr-default)])))
+      [(Default struct-align fields)
+        (let
+          [out : AstFieldAligns (ast-field-aligns-copy fields (+ index 1))]
+          (set! (array-ref out.slots index) align)
+          (ast-struct-repr-default-with struct-align out))])))
 
 ;; A copy whose field array owns fresh storage, for moving a declaration into
 ;; another arena.
@@ -13703,7 +13716,12 @@
         (if (= (ast-field-aligns-len fields) 0)
           (ast-no-field-aligns)
           (ast-field-aligns-copy fields (ast-field-aligns-len fields))))]
-    [(Default) (ast-struct-repr-default)]))
+    [(Default align fields)
+      (ast-struct-repr-default-with
+        align
+        (if (= (ast-field-aligns-len fields) 0)
+          (ast-no-field-aligns)
+          (ast-field-aligns-copy fields (ast-field-aligns-len fields))))]))
 
 ;; The shared cap on a declared `(:align N)` value: one page on both targets.
 (define ast-declared-align-max : i64

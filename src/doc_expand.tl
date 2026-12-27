@@ -715,11 +715,11 @@
 ;; order after `:lifetimes`.
 (define (doc-ast-struct-repr-source [repr : (& repr ast.AstStructRepr)])
   (:cold) : String
-  (if (ast.ast-struct-repr-c? repr)
-    (str_cat.str-cat
+  (str_cat.str-cat
+    (if (ast.ast-struct-repr-c? repr)
       " (:repr c)"
-      (doc-ast-declared-align-source (ast.ast-struct-repr-declared-align repr)))
-    ""))
+      "")
+    (doc-ast-declared-align-source (ast.ast-struct-repr-declared-align repr))))
 
 (define (doc-ast-field-list-source
   [ctx : DocExpandContext]

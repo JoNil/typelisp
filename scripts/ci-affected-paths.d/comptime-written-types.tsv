@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/cli/comptime-written-types.cases	stage2-macro-hygiene-resolution	@corpus	Comptime queries over type names that another module also declares.

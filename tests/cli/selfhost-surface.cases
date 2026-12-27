@@ -1,6 +1,6 @@
 # The audited command surface of the freshly bootstrapped compiler: --help
 # lists exactly these commands, and each has a smoke case below (gate
-# stage2-cli-build-run-and-chooser-smoke). A new command needs both.
+# stage2-cli-build-run-smoke). A new command needs both.
 do none
 target -
 opt -
@@ -64,12 +64,8 @@ file fmt-lint-package/src/needs_fmt.tl
 end-file
 
 file fmt-lint-package/src/lint_bad.tl
-(define (main) : i64
-  (let
-    [a : i64 1]
-    (let
-      [b : i64 (+ a 1)]
-      (+ a b))))
+(define (main [unused : i64]) : i64
+  42)
 end-file
 
 case selfhost-cli-surface-help

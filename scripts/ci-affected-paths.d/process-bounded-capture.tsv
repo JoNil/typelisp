@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/fixtures/process_bounded_capture.tl	stage2-process-containment	@corpus	Native and injected bounded capture cases.

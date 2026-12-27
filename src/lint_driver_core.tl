@@ -152,7 +152,7 @@
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --fix --fix-dry-run --fix-include-maybe-incorrect --deprecated-string-concat --redundant-function-name
      --redundant-begin --manual-result-propagation
      --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
-     --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --max-errors <n> --extra-tli <file> --manifest-path <file>"
+     --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-options)))
 
 (define (selfhost-lint-config-from [start : i64] [count : i64])
@@ -228,6 +228,8 @@
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (baseline.validate-override! (& baseline-options) (&mut args))
     (set! flags.baseline (baseline.override (& baseline-options)))
     (cond
@@ -2007,6 +2009,10 @@
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
     [_limit : unit
       (compiler_driver_core.compiler-driver-inherit-error-limit!
+        job-state
+        (tc.tc-serial-job-state))]
+    [_fuel : unit
+      (compiler_driver_core.compiler-driver-inherit-comptime-fuel!
         job-state
         (tc.tc-serial-job-state))]
     [propagation-ranges : (__tl_dyn-array i64)
@@ -4896,6 +4902,9 @@
           [job (tc.tc-job-state-new)]
           [fa (arena.make)]
           (compiler_driver_core.compiler-driver-inherit-error-limit!
+            job
+            (tc.tc-serial-job-state))
+          (compiler_driver_core.compiler-driver-inherit-comptime-fuel!
             job
             (tc.tc-serial-job-state))
           (let
