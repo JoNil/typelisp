@@ -27462,13 +27462,34 @@
                 sink)]
             [(or (ast.AstExpr.BoxTake receiver) (ast.AstExpr.BoxGet receiver))
               (let
+                [deref-tuple-query? : bool
+                  (and
+                    (tc-selected-query? (& sink))
+                    (match (tc-context-expr-get
+                      ctx
+                      (tc-context-peel-span-wrappers (& ctx) receiver))
+                      [(ast.AstExpr.TupleRef tuple _)
+                        (match (tc-context-expr-get
+                          ctx
+                          (tc-context-peel-span-wrappers (& ctx) tuple))
+                          [(ast.AstExpr.BoxTake _) true]
+                          [_ false])]
+                      [_ false]))]
                 [r
-                  (tc-infer-selected-receiver-place
-                    ctx
-                    env
-                    receiver
-                    (& source)
-                    sink)]
+                  (if deref-tuple-query?
+                    (tc-selected-place-unrepresented
+                      (tc-selected-query-id
+                        ctx
+                        env
+                        receiver
+                        ast.AstMaybeType.No)
+                      sink)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
                 (match (& r)
                   [(TcSelectedPlaceResult.Ok t _ s)
                     (unless (tc-selected-query? s) (tc-fact! ctx receiver t))]
