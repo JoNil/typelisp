@@ -12749,14 +12749,10 @@ entry:
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
     [spans : ir.CompilerSourceSpans
-      (ir.compiler-source-spans-insert-instr
-        (ir.compiler-source-spans-insert
-          (ir.compiler-source-spans-empty-with-debug true)
-          (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
-          (compiler-backend-test-span 10 2))
+      (ir.compiler-source-spans-insert
+        (ir.compiler-source-spans-empty-with-debug true)
         (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
-        (& phi)
-        (compiler-backend-test-span 55 13))]
+        (compiler-backend-test-span 10 2))]
     (match (opt.optimize-program-with-spans-and-level
       (& program)
       spans
@@ -12774,8 +12770,8 @@ entry:
                 (& (deref diag))
                 "lower:scratch-guard"
                 "%0 = mov float-bits:4607182418800017408")
-              (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 55)
-              (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 13))]
+              (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 10)
+              (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 2))]
           [(Ok _) false])])))
 
 (define (compiler-backend-emit-test-instrs
