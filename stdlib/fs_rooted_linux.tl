@@ -1764,8 +1764,7 @@
       (not (string.eq component "."))
       (not (string.eq component ".."))
       (< (string.index-of-byte component 0 (cast 0 : u8)) 0)
-      (< (string.index-of-byte component 0 (cast '/' : u8)) 0)
-      (< (string.index-of-byte component 0 (cast '\\' : u8)) 0))))
+      (< (string.index-of-byte component 0 (cast '/' : u8)) 0))))
 
 ;: Allocate one NUL-terminated copy after validation has bounded `len + 1`.
 (define (linux-rooted-c-string [text : (& text str)]) : (__tl_dyn-array u8)
@@ -4673,9 +4672,12 @@
       (test.assert-false
         (linux-rooted-component-valid? "a/b")
         "slash component is invalid")
-      (test.assert-false
+      (test.assert-true
         (linux-rooted-component-valid? "a\\b")
-        "backslash component is invalid")
+        "backslash component is valid on Linux")
+      (test.assert-true
+        (linux-rooted-component-valid? "file:1.tl")
+        "colon component is valid on Linux")
       (test.assert-false
         (linux-rooted-component-valid? (& with-nul))
         "embedded NUL component is invalid")
