@@ -15,6 +15,8 @@
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.vector)
+(import stdlib.sort)
+(import (sort.vec String) as path_sort)
 (import (vector.vector String) as svec)
 (import compiler_ast_types as ast)
 (import stdlib.string)
@@ -110,34 +112,9 @@
   (UnsupportedSchema i64)
   (Malformed String))
 
-(define (package-source-char-code-at [text : (& text str)] [idx : i64])
-  (:cold) : i64
-  (cast (string.string-ref text idx) : i64))
-
 (define (package-source-string-less? [left : (& str)] [right : (& str)])
   (:cold) : bool
-  (let
-    [left-len : i64 (string.string-length left)]
-    [right-len : i64 (string.string-length right)]
-    [limit : i64
-      (if (< left-len right-len)
-        left-len
-        right-len)]
-    [idx : i64 0]
-    [done : bool false]
-    [less : bool false]
-    (while (and (not done) (< idx limit))
-      (let
-        [lc : i64 (package-source-char-code-at left idx)]
-        [rc : i64 (package-source-char-code-at right idx)]
-        (if (= lc rc)
-          (+= idx 1)
-          (begin
-            (set! less (< lc rc))
-            (set! done true)))))
-    (if done
-      less
-      (< left-len right-len))))
+  (sort.string-less-borrowed? left right))
 
 (define (package-source-vec-insert-slot-from
   [items : (& items svec.Vec)]
@@ -628,15 +605,76 @@
     (svec.push-ref! (&mut items) entry)
     items))
 
+(cfg
+  (not windows)
+  (define (package-source-workspace-entries [dir : (& str)]) : fs.ResultIoStringVector
+    (let
+      [fd
+        (unsafe
+          (fs.linux-open-dir-owned (string.copy dir)))]
+      (when
+        (< fd 0)
+        (return
+          (ErrIoStringVector (io.error-from-status dir (io.last-error-code)))))
+      (let
+        [page (__tl_make-array u8 fs.fs-read-dir-buffer-size)]
+        [entries (fs.string-vector-new)]
+        [status : i64 0]
+        [dt-reg : u8 8]
+        (while (= status 0)
+          (let
+            [size
+              (unsafe
+                (fs.linux-read-dir-page! fd (&mut page)))]
+            [offset : i64 0]
+            (when (<= size 0) (set! status (- 0 size)) (break))
+            (while true
+              (match (fs.linux-dirent-next! (& page) size (&mut offset))
+                [(PageEnd) (break)]
+                [(Malformed)
+                  (set! status io.io-status-io-error)
+                  (break)]
+                [(DirectoryName start length)
+                  (let
+                    [name
+                      (unsafe
+                        (string-from-bytes
+                          (ptr-offset (io.array-const-ptr page) start)
+                          length))]
+                    (when
+                      (or
+                        (!= (array-ref page (- start 1)) dt-reg)
+                        (source_text.ends-with? (& name) ".tl"))
+                      (fs.string-vector-push!
+                        (&mut entries)
+                        (string.copy (& name)))))]))))
+        (when
+          (<
+            (unsafe
+              (io.linux-syscall-close fd))
+            0)
+          (set! status (io.last-error-code)))
+        (if (= status 0)
+          (OkIoStringVector entries)
+          (ErrIoStringVector (io.error-from-status dir status)))))))
+
 (define (package-source-scan-dir
   [command : (& str)]
   [root : (& root str)]
   [relative : String]
-  [acc : svec.Vec])
+  [acc : svec.Vec]
+  [workspace : bool])
   (:cold) : ResultPackageSourceList
   (let
-    [dir : String (package-source-root-join root relative)]
-    (match (fs.try-read-dir (& dir))
+    [dir (package-source-root-join root relative)]
+    [listing
+      (cfg
+        windows
+        (fs.try-read-dir (& dir))
+        (if workspace
+          (package-source-workspace-entries (& dir))
+          (fs.try-read-dir (& dir))))]
+    (match listing
       [(ErrIoStringVector error)
         (package-source-read-dir-error command dir error)]
       [(OkIoStringVector entries)
@@ -648,8 +686,11 @@
             command
             root
             relative
-            (package-source-sort-entries entries)
-            acc))])))
+            (if workspace
+              entries.items
+              (package-source-sort-entries entries))
+            acc
+            workspace))])))
 
 (define (package-source-scan-optional-dir
   [command : String]
@@ -673,7 +714,8 @@
           root
           relative
           (package-source-sort-entries entries)
-          acc)])))
+          acc
+          false)])))
 
 (define (package-source-scan-root
   [command : String]
@@ -693,7 +735,8 @@
         root
         ""
         (package-source-sort-entries entries)
-        (svec.new))]))
+        (svec.new)
+        false)]))
 
 ;; Classify one listed entry from its no-follow inspection. The listing and
 ;; the inspection are separate syscalls, so another process may remove the
@@ -707,26 +750,38 @@
   [child-relative : String]
   [child-path : String]
   [inspected : fs.ResultFsFileKind]
-  [acc : svec.Vec])
+  [acc : svec.Vec]
+  [workspace : bool])
   (:cold) : ResultPackageSourceList
   (match inspected
     [(ErrFsFileKind error)
       (if (match (& error)
-        [(io.IoNotFound _) true]
+        [(io.IoNotFound _) (not workspace)]
         [_ false])
         (Ok acc)
         (package-source-entry-error command child-path error))]
     [(OkFsFileKind kind)
-      (if (fs.file-kind-directory? kind)
-        (if (package-source-dir-has-manifest? child-path)
-          (Ok acc)
-          (package-source-scan-dir command root child-relative acc))
-        (if (package-source-include-kind? child-path kind)
-          (Ok
-            (package-source-vec-insert
-              acc
-              (compiler_load.compiler-load-normalize-path child-path)))
-          (Ok acc)))]))
+      (cond
+        [(fs.file-kind-directory? kind)
+          (when
+            (if workspace
+              (match (io.try-file-exists?
+                (& (fs.path-join (& child-path) "typelisp.pkg")))
+                [(OkIoBool exists) exists]
+                [(ErrIoBool error)
+                  (return (package-source-entry-error command child-path error))])
+              (package-source-dir-has-manifest? child-path))
+            (return (Ok acc)))
+          (package-source-scan-dir command root child-relative acc workspace)]
+        [(package-source-include-kind? child-path kind)
+          (let
+            [path (compiler_load.compiler-load-normalize-path child-path)]
+            (if workspace
+              (begin
+                (svec.push-ref! (&mut acc) path)
+                (Ok acc))
+              (Ok (package-source-vec-insert acc path))))]
+        [else (Ok acc)])]))
 
 ;; Skipped directories are excluded before inspection. Lock stage siblings
 ;; are skipped only at package root and only for non-directory entries (or
@@ -736,7 +791,8 @@
   [root : (& root str)]
   [relative : (& relative str)]
   [name : String]
-  [acc : svec.Vec])
+  [acc : svec.Vec]
+  [workspace : bool])
   (:cold) : ResultPackageSourceList
   (let
     [at-root : bool (string.eq relative "")]
@@ -755,7 +811,7 @@
           (package_lock_core.package-lock-stage-name? (& name))
           (match (& inspected)
             [(OkFsFileKind kind) (not (fs.file-kind-directory? kind))]
-            [(ErrFsFileKind _) true]))
+            [(ErrFsFileKind _) (not workspace)]))
           (Ok acc)
           (package-source-scan-kind
             command
@@ -763,43 +819,29 @@
             child-relative
             child-path
             inspected
-            acc))))))
-
-(define (package-source-scan-entries-from
-  [command : (& str)]
-  [root : (& root str)]
-  [relative : (& relative str)]
-  [entries : svec.Vec]
-  [index : i64]
-  [acc : svec.Vec])
-  (:cold) : ResultPackageSourceList
-  (if (>= index (svec.len (& entries)))
-    (Ok acc)
-    (let
-      [next
-        (try
-          (package-source-scan-one
-            command
-            root
-            relative
-            (svec.get (& entries) index "")
-            acc))]
-      (package-source-scan-entries-from
-        command
-        root
-        relative
-        entries
-        (+ index 1)
-        next))))
+            acc
+            workspace))))))
 
 (define (package-source-scan-entries
   [command : (& str)]
   [root : (& root str)]
   [relative : String]
   [entries : svec.Vec]
-  [acc : svec.Vec])
+  [acc : svec.Vec]
+  [workspace : bool])
   (:cold) : ResultPackageSourceList
-  (package-source-scan-entries-from command root relative entries 0 acc))
+  (for [name (svec.view (& entries))]
+    (set!
+      acc
+      (try
+        (package-source-scan-one
+          command
+          root
+          relative
+          (string.copy name)
+          acc
+          workspace))))
+  (Ok acc))
 
 ;; Discover ordinary package-style TypeLisp sources below an explicit root.
 ;; Unlike `package-source-discover-for`, this does not require or parse a
@@ -811,17 +853,11 @@
   [root : (& root str)])
   (:cold) : ResultPackageSourceList
   (let
-    [normalized-root : String (compiler_load.compiler-load-normalize-path root)]
-    (match (fs.try-read-dir (& normalized-root))
-      [(ErrIoStringVector error)
-        (package-source-read-dir-error command normalized-root error)]
-      [(OkIoStringVector entries)
-        (package-source-scan-entries
-          command
-          normalized-root
-          ""
-          (package-source-sort-entries entries)
-          (svec.new))])))
+    [normalized-root (compiler_load.compiler-load-normalize-path root)]
+    [paths
+      (try (package-source-scan-dir command normalized-root "" (svec.new) true))]
+    (path_sort.sort! (&mut paths))
+    (Ok paths)))
 
 ;; Return the next normalized path-separator position, or `end`.
 (define (package-source-relative-separator

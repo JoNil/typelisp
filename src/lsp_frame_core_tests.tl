@@ -4620,3 +4620,149 @@
         (unless
           (string.contains (& bad-diag) "has no C ABI form")
           (io.panic "LSP should diagnose invalid :c-export signature"))))))
+
+(cfg
+  test
+  (define (lsp-test-workspace-membership [missing-root : bool]) : unit
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [root
+        (match (fs.try-create-temp-dir "lsp workspace")
+          [(OkIoString dir) dir]
+          [(ErrIoString error) (io.panic (io.error-message error))])]
+      [lib (fs.path-join (& root) "lib.tl")]
+      [caller (fs.path-join (& root) "other.tl")]
+      [extra (fs.path-join (& root) "extra")]
+      [uri
+        (lsp.lsp-resolved-path-to-file-uri
+          (& (fs.path-join (& root) "main.tl")))]
+      [transport : arena.Arena (arena.make)]
+      [job (tc.tc-job-state-new)]
+      [source "(import lib)\n(define (main) : i64 (lib.bar))"]
+      [other "(import lib.*)\n(define (other) : i64 (bar))"]
+      (lsp-dep-view-test-write (& lib) "(module lib)\n(define (bar) : i64 42)")
+      (lsp-dep-view-test-mkdir (& extra))
+      (when missing-root (lsp-dep-view-test-write (& caller) (& other)))
+      (let
+        [state
+          (lsp.lsp-server-state-initialize-workspaces
+            (lsp.lsp-server-state-new)
+            (lsp.lsp-json-obj
+              "params"
+              (lsp.lsp-json-obj
+                "rootUri"
+                (JsonString (lsp.lsp-resolved-path-to-file-uri (& root)))))
+            (& (lsp.lsp-default-compiler-options)))]
+        [warm-rows : i64 0]
+        (lsp.lsp-workspace-roots-add-uri!
+          (&mut state.workspace.roots)
+          (lsp.lsp-resolved-path-to-file-uri (& extra)))
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event "textDocument/didOpen" uri source 7)
+            transport
+            job))
+        (for [step (iterator.range 0 4)]
+          (if missing-root
+            (cond
+              [(= step 1)
+                (fs.try-remove-dir (& extra))
+                unit]
+              [(= step 2) (lsp-dep-view-test-mkdir (& extra))]
+              [else unit])
+            (cond
+              [(or (= step 1) (= step 3))
+                (lsp-dep-view-test-write (& caller) (& other))]
+              [(= step 2)
+                (fs.try-remove-file (& caller))
+                unit]
+              [else unit]))
+          (for [pass (iterator.range 0 2)]
+            (let
+              [owner state.owner-arena]
+              [rename
+                (if (= step 1)
+                  (= pass 1)
+                  (= pass 0))]
+              [params
+                (lsp.lsp-json-obj
+                  "textDocument"
+                  (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+                  "position"
+                  (lsp.lsp-position 2 27)
+                  (if rename
+                    "newName"
+                    "context")
+                  (if rename
+                    (JsonString "renamed")
+                    (lsp.lsp-json-obj "includeDeclaration" (JsonBool true))))]
+              (set!
+                state
+                (lsp-test-deliver
+                  state
+                  (lsp.lsp-json-obj
+                    "jsonrpc"
+                    (JsonString "2.0")
+                    "id"
+                    (lsp.lsp-json-number 1)
+                    "method"
+                    (JsonString
+                      (if rename
+                        "textDocument/rename"
+                        "textDocument/references"))
+                    "params"
+                    params)
+                  transport
+                  job))
+              (when
+                (and (= pass 1) (!= owner state.owner-arena))
+                (io.panic "warm workspace query replaced the document owner"))
+              (when (= step 1) (set! warm-rows (reader.sp-node-pool-len)))
+              (when
+                (and (= step 3) (> (reader.sp-node-pool-len) warm-rows))
+                (io.panic "workspace query retained reader rows on recreation"))
+              (let
+                [out (lsp.lsp-frame-memory-copy-stdout)]
+                (if (and missing-root (= step 1))
+                  (unless
+                    (and
+                      (string.contains out "\"code\":-32803")
+                      (not (string.contains out "\"result\""))
+                      (= state.workspace.sources.len 3))
+                    (io.panic
+                      "incomplete scan returned a partial workspace or lost a caller"))
+                  (unless
+                    (and
+                      (string.contains out "/main.tl")
+                      (string.contains out "/lib.tl")
+                      (=
+                        (string.contains out "/other.tl")
+                        (or missing-root (= step 1) (= step 3)))
+                      (or
+                        (not rename)
+                        (and
+                          (string.contains out "\"version\":7")
+                          (string.contains out "\"newText\":\"renamed\""))))
+                    (io.panic
+                      "workspace query missed a disk change or lost the open overlay")))))))
+        (lsp.lsp-server-state-destroy! state))
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!)
+      (fs.try-remove-file (& caller))
+      (fs.try-remove-file (& lib))
+      (fs.try-remove-dir (& extra))
+      (fs.try-remove-dir (& root))
+      unit)))
+
+(test
+  lsp-workspace-membership-silent-add-delete-recreate
+  (lsp-test-workspace-membership false))
+
+(test
+  lsp-workspace-membership-failed-root-and-recovery
+  (lsp-test-workspace-membership true))

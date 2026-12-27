@@ -683,12 +683,23 @@
   (unless
     (and
       (match (pkgsrc.package-source-scan-kind
+        "lsp"
+        "root"
+        "gone.tl"
+        "root/gone.tl"
+        (ErrFsFileKind (IoNotFound "root/gone.tl"))
+        (svec.new)
+        true)
+        [(Err _) true]
+        [_ false])
+      (match (pkgsrc.package-source-scan-kind
         "build"
         "root"
         "gone"
         "root/gone"
         (ErrFsFileKind (IoNotFound "root/gone"))
-        (svec.new))
+        (svec.new)
+        false)
         [(Ok items) (= (svec.len (& items)) 0)]
         [_ false])
       (match (pkgsrc.package-source-scan-kind
@@ -697,7 +708,8 @@
         "locked"
         "root/locked"
         (ErrFsFileKind (IoPermissionDenied "root/locked"))
-        (svec.new))
+        (svec.new)
+        false)
         [(Err message)
           (string.eq
             message
@@ -709,7 +721,8 @@
         "odd.tl"
         "root/odd.tl"
         (ErrFsFileKind (IoSystemCode 5 "root/odd.tl"))
-        (svec.new))
+        (svec.new)
+        false)
         [(Err message)
           (string.eq
             message
@@ -721,7 +734,8 @@
         "bad"
         "root/bad"
         (ErrFsFileKind (IoInvalidPath "root/bad"))
-        (svec.new))
+        (svec.new)
+        false)
         [(Err message)
           (string.eq
             message
@@ -734,7 +748,13 @@
   (define (package-source-vanish-test-sources
     [root : (& root str)]
     [names : svec.Vec]) : svec.Vec
-    (match (pkgsrc.package-source-scan-entries "build" root "" names (svec.new))
+    (match (pkgsrc.package-source-scan-entries
+      "build"
+      root
+      ""
+      names
+      (svec.new)
+      false)
       [(Err message) (io.panic message)]
       [(Ok items) items])))
 
