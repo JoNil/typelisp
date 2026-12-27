@@ -63,6 +63,7 @@
     42))
 
 (define (main) : i64
+  (when (!= (io.arg-count) 1) (return 1))
   (cfg
     entry
     (start)
