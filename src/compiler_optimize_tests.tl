@@ -8,6 +8,7 @@
 (cfg test (import compiler_allocation_profile as allocation_profile))
 (cfg test (import stdlib.profile))
 (import compiler_ir_types as ir)
+(import compiler_ir_exec as exec)
 (import compiler_ir_return_storage as return_storage)
 (import compiler_ir_text as irt)
 
@@ -47525,6 +47526,317 @@ exit:
     (opt.opt-unroll-set-icache-scale! 4)
     (opt-unroll-test-trip-group "0" "16" "1" 4)
     (opt.opt-unroll-set-icache-scale! 0)))
+
+(define (opt-test-guarded-unroll [func : ir.CompilerIrFunction] [guard? : bool]) : ir.CompilerIrBlockList
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [functions (ir.compiler-ir-function-seq1 func)]
+    [input (ir.compiler-ir-function-seq-borrow (& functions) 0)]
+    [cell (exec.exec-new)]
+    [x (&mut (array-ref cell 0))]
+    (match (opt.opt-verify-function input)
+      [(Err message) (test.assert-true false message)]
+      [(Ok) unit])
+    (exec.program!
+      x
+      bases
+      (& (ir.compiler-ir-global-seq-empty))
+      (& functions)
+      (& (ir.compiler-ir-extern-seq-empty)))
+    (let
+      [out (opt.opt-unroll-function bases input (& opt-test-representations))]
+      (match (opt.opt-verify-function (& out))
+        [(Err message) (test.assert-true false message)]
+        [(Ok) unit])
+      (opt.compiler-opt-debug-leave! debug)
+      (test.assert-string-eq
+        (exec.pass! x bases "unroll" (& out))
+        ""
+        "unrolling preserves the result")
+      (test.assert-i64-eq
+        x.unknown
+        0
+        "the interpreter can compare both results")
+      (test.assert-true
+        (=
+          (opt-unr-has-block?
+            (opt.opt-function-blocks out)
+            "body__unroll_guard")
+          guard?)
+        "only a legal loop gets a guard")
+      (opt.opt-function-take-blocks! (&mut out)))))
+
+(define (opt-test-unroll-latch
+  [step-ty : (& str)]
+  [limit : (& str)]
+  [body : (& str)]) : unit
+  (let
+    [types (array "i64" "u64")]
+    (for [order-ty (& types)]
+      (opt-test-guarded-unroll
+        (irt.func
+          (str_cat.str-cat
+            "function @latch() -> "
+            step-ty
+            " vars 5 {
+entry:
+  %0 = mov "
+            limit
+            " : "
+            order-ty
+            "
+  jump body
+body:
+  "
+            body
+            " : "
+            order-ty
+            "
+  branch %4, body, exit
+exit:
+  return %2
+}"))
+        (string.eq step-ty order-ty)))))
+
+(test
+  unroll-guard-latch-types
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%2, body] : i64
+     %2 = add %1, 1 : i64
+     %4 = lt %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%3, body] : u64
+     %2 = add %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "u64"
+    "-9223372036854775708"
+    "%1 = phi [9223372036854775805, entry], [%2, body] : u64
+     %2 = add %1, 1 : u64
+     %3 = mov %2 : i64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = le %0, %3")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = lt %0, %2"))
+
+(define (opt-test-unroll-select [step : (& str)] [latch : (& str)]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @select_bound(flag=%0:bool) -> i64 vars 7 {
+entry:
+  %1 = select %0, 100, 20 lanes 0 : i64
+  jump body
+body:
+  %2 = phi [0, entry], [%3, body] : i64
+  %3 = "
+      step
+      " %2, 1 : i64
+  %4 = lt %3, 25 : i64
+  %5 = select %4, 100, 20 lanes 0 : i64
+  "
+      latch
+      " : i64
+  branch %6, body, exit
+exit:
+  return %3
+}")))
+
+(test
+  unroll-guard-select-bound
+  (opt-test-guarded-unroll (opt-test-unroll-select "add" "%6 = lt %3, %1") true)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "add" "%6 = lt %3, %5")
+    false)
+  (opt-test-guarded-unroll (opt-test-unroll-select "sub" "%6 = lt %1, %3") true)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "sub" "%6 = lt %5, %3")
+    false)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "sub" "%6 = le %5, %3")
+    false)
+  unit)
+
+(test
+  unroll-guard-select-length
+  (let
+    [lengths (array "%1" "%5")]
+    (for [length (& lengths)]
+      (let
+        [out
+          (opt-test-guarded-unroll
+            (opt-test-unroll-select
+              "add"
+              (str_cat.str-cat
+                "bounds_check %2, "
+                length
+                " message \"check\"\n  %6 = lt %3, 8"))
+            false)]
+        (test.assert-true
+          (=
+            (opt-unr-has-block? (& out) "body__bce_guard")
+            (string.eq length "%1"))
+          "only a length defined outside the loop can feed the bounds guard")))))
+
+(define (opt-test-unroll-entry
+  [terminator : ir.CompilerIrInstr]
+  [guard? : bool]) : ir.CompilerIrInstrSeq
+  (let
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq2 (irt.instr "%1 = eq %0, 0 : i64") terminator))]
+    [blocks
+      (ir.compiler-ir-blocks-with-tail
+        (irt.blocks
+          "body:
+             %2 = phi [0, entry], [%3, body] : i64
+             %3 = add %2, 1 : i64
+             %4 = lt %3, 100 : i64
+             branch %4, body, exit
+           exit:
+             return %3
+           other:
+             return 1")
+        entry)]
+    [out
+      (opt-test-guarded-unroll
+        (ir.CompilerIrFunction.Function
+          (ir.compiler-ir-symbol "dispatch")
+          (irt.params "tag=%0:i64")
+          (I64)
+          5
+          blocks
+          Ordinary
+          false)
+        guard?)]
+    (opt-unroll-done-test-instrs (& out) "entry")))
+
+(define (opt-test-unroll-dispatch [total? : bool] [first? : bool]) : unit
+  (let
+    [body (ir.compiler-ir-label "body")]
+    [other (ir.compiler-ir-label "other")]
+    [guard (ir.compiler-ir-label "body__unroll_guard")]
+    [yes
+      (if first?
+        body
+        other)]
+    [no
+      (if first?
+        other
+        body)]
+    [instrs
+      (opt-test-unroll-entry
+        (if total?
+          (TotalEnumBranch (Var 1) yes no)
+          (Branch (Var 1) yes no))
+        true)]
+    (test.assert-true
+      (match (opt.opt-switch-branch (ir.compiler-ir-instr-seq-borrow instrs 1))
+        [(Some (Var 1) t f total)
+          (and
+            (= total total?)
+            (=
+              t
+              (if first?
+                guard
+                other))
+            (=
+              f
+              (if first?
+                other
+                guard)))]
+        [_ false])
+      "only the loop edge changes, preserving the branch kind")))
+
+(test
+  unroll-guard-dispatch
+  (opt-test-unroll-dispatch false true)
+  (opt-test-unroll-dispatch true true)
+  (opt-test-unroll-dispatch true false)
+  (opt-test-unroll-entry
+    (irt.instr "switch %0 base 0 [0:body] default other : i64")
+    false)
+  (opt-test-unroll-entry
+    (TotalEnumSwitch
+      (Var 0)
+      0
+      (ir.compiler-ir-switch-case-seq1 (Case 0 (ir.compiler-ir-label "body")))
+      (ir.compiler-ir-label "other")
+      (ir.compiler-ir-label-none))
+    false)
+  unit)
+
+(define (opt-test-unroll-counter-types
+  [phi : (& str)]
+  [step : (& str)]
+  [copy : (& str)]
+  [order : (& str)]
+  [accepted? : bool]) : unit
+  (let
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             jump body
+           body:
+             %1 = phi [0, entry], [%2, body] : "
+          phi
+          "
+             %2 = add %1, 1 : "
+          step
+          "
+             %3 = mov %2 : "
+          copy
+          "
+             %4 = lt %3, %0 : "
+          order
+          "
+             branch %4, body, exit
+           exit:
+             return %2"))]
+    [view (ir.compiler-ir-block-list-view (& blocks))]
+    (test.assert-true
+      (=
+        (match (opt.opt-unroll-block-shape
+          (& blocks)
+          (ir.compiler-ir-label "entry")
+          (& (array-ref view 1)))
+          [(Some _) true]
+          [(No) false])
+        accepted?)
+      (str_cat.str-cat phi "/" step "/" copy "/" order))))
+
+(test
+  unroll-guard-counter-types
+  (opt-test-unroll-counter-types "i64" "i64" "u64" "bool" true)
+  (opt-test-unroll-counter-types "u64" "u64" "u64" "bool" false)
+  (opt-test-unroll-counter-types "i64" "u64" "i64" "u64" true)
+  (opt-test-unroll-counter-types "i32" "i64" "i64" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i32" "i64" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "i32" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "bool" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "i64" "i32" false))
 
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
