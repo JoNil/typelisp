@@ -65717,7 +65717,7 @@
     [acc : OptVarSet (opt-var-set-new 64)]
     (for [index (iterator.range index count)]
       (let
-        [dst : i64 (ir.compiler-ir-instr-array-loop-dst-or slots index (- 0 1))]
+        [dst : i64 (ir.compiler-ir-instr-dst (& (array-ref slots index)))]
         (when (>= dst 0) (opt-var-set-add! (&mut acc) dst))))
     acc))
 
@@ -65728,7 +65728,7 @@
   [var : i64]) : i64
   (for [index (iterator.range index last)]
     (when
-      (= (ir.compiler-ir-instr-array-loop-dst-or slots index (- 0 1)) var)
+      (= (ir.compiler-ir-instr-dst (& (array-ref slots index))) var)
       (return index)))
   (- 0 1))
 
@@ -65753,22 +65753,14 @@
   (if (<= fuel 0)
     var
     (let
-      [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-      [def-index : i64 (opt-unroll-def-index (& slots) phi-count last var)]
+      [def-index : i64
+        (opt-unroll-def-index (& instrs.slots) phi-count last var)]
       (if (< def-index 0)
         var
-        (match (array-ref slots def-index)
-          [(Mov _ src ty)
-            (if (not (opt-narrow-int-or-char-type? (& ty)))
-              (match src
-                [(Var src-id)
-                  (opt-unroll-resolve-copy
-                    instrs
-                    phi-count
-                    last
-                    src-id
-                    (- fuel 1))]
-                [_ var])
+        (match (ir.compiler-ir-instr-seq-borrow instrs def-index)
+          [(Mov _ (Var src-id) ty)
+            (if (ir.ir-type-ref-int64? ty)
+              (opt-unroll-resolve-copy instrs phi-count last src-id (- fuel 1))
               var)]
           [_ var])))))
 
@@ -66913,7 +66905,8 @@
   (cond-var i64)
   (cond-index i64)
   (inext i64)
-  (mode i64))
+  (mode i64)
+  (unsigned? bool))
 
 ;; A counter seed produced by a phi in a synthesized multi-entry preheader
 ;; (such as a sign/prefix-skip branch before a short parser loop) should keep
@@ -67137,8 +67130,7 @@
 ;;  * A SIGNED type for the descending form. Its guard adds K to the floor and
 ;;    rejects the wrap with a signed `>=` in the counter's own type; at an
 ;;    unsigned type `i - 1` at zero wraps to the top and `>= floor` never
-;;    fails. The ascending form keeps its own integer-type admission, so no
-;;    ascending loop changes class here.
+;;    fails.
 (define (opt-unroll-shape-step-admit
   [ctx : (OptUnrollShapeCtx blocks instrs)]
   [last : i64]
@@ -67153,9 +67145,9 @@
         (not (= signed-step 1)))
       (opt-unroll-trace-refuse (opt-unroll-reason-step-direction))]
     [(not
-        (if (> ctx.mode 0)
-          (opt-signed-integer-type? counter.ity)
-          (opt-integer-type? counter.ity)))
+        (if ctx.unsigned?
+          (and (= ctx.mode 0) (ir.ir-type-ref-u64? (& counter.ity)))
+          (opt-i64-type? (& counter.ity))))
       (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))]
     [else
       (match (opt-self-loop-phi
@@ -67166,6 +67158,9 @@
         counter.iphi
         ctx.inext)
         [(Some iphi-ty seed pred-label)
+          (unless
+            (ir.ir-type-ref-int64? (& iphi-ty))
+            (return (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))))
           (opt-unroll-shape-finish
             ctx
             counter.iphi
@@ -67215,7 +67210,8 @@
   (phi-count i64)
   (last i64)
   (cond-var i64)
-  (cond-index i64))
+  (cond-index i64)
+  (unsigned? bool))
 
 (define (opt-unroll-shape-counter-arm
   [blocks : (& ir.CompilerIrBlockList)]
@@ -67239,7 +67235,8 @@
             scan.cond-var
             scan.cond-index
             (opt-unroll-resolve-copy instrs scan.phi-count scan.last cmp-src 16)
-            mode)
+            mode
+            scan.unsigned?)
           scan.last
           bound)
         (opt-unroll-trace-refuse (opt-unroll-reason-bound-not-invariant)))]
@@ -67267,7 +67264,14 @@
         (let
           [defs (opt-unroll-block-defs (& instrs.slots) 0 (+ last 1))]
           [scan : OptUnrollLatchScan
-            (OptUnrollLatchScan label copies phi-count last cond-var cond-index)]
+            (OptUnrollLatchScan
+              label
+              copies
+              phi-count
+              last
+              cond-var
+              cond-index
+              (ir.ir-type-unsigned-int? ty))]
           ;; Lt is normally ascending. An invariant on the left identifies
           ;; the reversed strict descending spelling, floor < inext.
           [mode : i64
@@ -68872,17 +68876,19 @@
       (if (= target from-label)
         (Jump to-label)
         instr)]
-    [(Branch cond then-label else-label)
-      (if (or (= then-label from-label) (= else-label from-label))
-        (Branch
-          cond
-          (if (= then-label from-label)
+    [(or (Branch cond yes no) (TotalEnumBranch cond yes no))
+      (let
+        [t : i64
+          (if (= yes from-label)
             to-label
-            then-label)
-          (if (= else-label from-label)
+            yes)]
+        [f : i64
+          (if (= no from-label)
             to-label
-            else-label))
-        instr)]
+            no)]
+        (match (& instr)
+          [(TotalEnumBranch _ _ _) (TotalEnumBranch cond t f)]
+          [_ (Branch cond t f)]))]
     [_ instr]))
 
 (define (opt-unroll-retarget-instrs
@@ -69447,10 +69453,8 @@
     (for [index (iterator.range 0 last)]
       (let
         [dst : i64
-          (ir.compiler-ir-instr-array-loop-dst-or
-            (& instrs.slots)
-            index
-            (- 0 1))]
+          (ir.compiler-ir-instr-dst
+            (ir.compiler-ir-instr-seq-borrow instrs index))]
         [read? : bool (opt-var-set-contains? (& outside) dst)]
         (when
           (and
