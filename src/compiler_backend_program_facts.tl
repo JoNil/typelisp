@@ -11,8 +11,6 @@
 (import compiler_regalloc)
 (import compiler_liveness)
 (import compiler_profile_state as profile_state)
-(import compiler_backend_runtime_linux as runtime_linux)
-(import compiler_backend_runtime_windows as runtime_windows)
 (import stdlib.text_buf)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)

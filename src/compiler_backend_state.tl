@@ -47,8 +47,7 @@
     28
     (compiler-backend-profile-start-ms-metric)
     (compiler-backend-profile-start-total-metric)
-    (compiler-backend-profile-start-live-metric)
-    (compiler-backend-profile-detail-start-ms-metric)))
+    (compiler-backend-profile-start-live-metric)))
 
 (cfg
   compile-profile-summary
@@ -62,11 +61,6 @@
   compile-profile-summary
   (define (compiler-backend-profile-summary-emit
     [state : profile_state.CompilerProfileState]) : unit
-    (cps.compiler-profile-summary-emit
-      state
-      cps.compiler-profile-summary-backend-function
-      "backend"
-      "function")
     (cps.compiler-profile-summary-emit
       state
       cps.compiler-profile-summary-backend-module
@@ -141,20 +135,10 @@
   (Ok String)
   (Err String))
 
-(defenum ResultBackendRegId
-  (:must-use)
-  (Ok i64)
-  (Err String))
-
 (define (compiler-backend-result-reg [reg : String] [message : String]) : ResultBackendReg
   (if (string.eq reg "")
     (Err message)
     (Ok reg)))
-
-(defenum ResultBackendValue
-  (:must-use)
-  (Ok compiler_ir_types.CompilerIrValue)
-  (Err String))
 
 (defenum CompilerBackendVectorMemFold
   (No)
@@ -165,76 +149,9 @@
   (LoadRhs compiler_ir_types.CompilerIrValue)
   (LoadLhs compiler_ir_types.CompilerIrValue))
 
-;; `CompilerBackendPhiSource.Temp` carries the location its saved value lives in
-;; while the cycle is being broken: invalid = the reserved frame temp slot, or a
-;; canonical register ID when the outermost cycle break scavenged a free
-;; register instead of staging on the stack. The single Temp consumer reads it
-;; back from there.
-(defenum CompilerBackendPhiSource
-  (Value compiler_ir_types.CompilerIrValue)
-  (Temp i64))
-
-(defenum CompilerBackendPhiCopy
-  (Copy i64 CompilerBackendPhiSource compiler_ast_types.AstType))
-
-(defstruct CompilerBackendPhiCopySeq
-  (slots (__tl_dyn-array CompilerBackendPhiCopy))
-  (len i64))
-
-(defenum CompilerBackendMaybePhiCopy
-  (No)
-  (Some CompilerBackendPhiCopy))
-
-(defenum ResultBackendPhiCopies
-  (:must-use)
-  (Ok CompilerBackendPhiCopySeq)
-  (Err String))
-
-(defenum CompilerBackendPhiReturnMatch
-  (No)
-  (Some compiler_ir_types.CompilerIrValue))
-
-(defenum ResultBackendPhiReturnMatch
-  (:must-use)
-  (Ok CompilerBackendPhiReturnMatch)
-  (Err String))
-
 (defenum CompilerBackendMaybeImmediate
   (No)
   (Some String))
-
-(defenum CompilerBackendMaybeAsm
-  (No)
-  (Some String))
-
-(defenum CompilerBackendMaybeStackOperand
-  (No)
-  (Some String))
-
-(defenum CompilerBackendVectorUse
-  (Use String String))
-
-(defenum ResultBackendVectorUse
-  (:must-use)
-  (Ok CompilerBackendVectorUse)
-  (Err String))
-
-(defstruct CompilerBackendGatherAdjust
-  (first String)
-  (second String))
-
-(defenum ResultBackendGatherAdjust
-  (:must-use)
-  (Ok CompilerBackendGatherAdjust)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
-
-(defenum CompilerBackendMaskUse
-  (Use String String))
-
-(defenum ResultBackendMaskUse
-  (:must-use)
-  (Ok CompilerBackendMaskUse)
-  (Err String))
 
 ;; All mutable state that belongs to one assembly emission stream.  The opaque
 ;; one-word carrier below is passed explicitly through the assembly stream
@@ -266,10 +183,6 @@
 
 (define compiler-backend-assembly-stream-batch-function-limit : i64
   64)
-
-(defenum CompilerBackendMaybeLabel
-  (No)
-  (Some i64))
 
 (defenum CompilerBackendMaybeSignature
   (No)
@@ -533,24 +446,6 @@
 (defstruct CompilerBackendPicOutput
   (asm String)
   (fixups String))
-
-(defstruct CompilerBackendAddressBase
-  (asm String)
-  (reg i64))
-
-(defenum ResultCompilerBackendAddressBase
-  (:must-use)
-  (Ok CompilerBackendAddressBase)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
-
-(defstruct CompilerBackendSimdIndexedAddress
-  (asm String)
-  (addr String))
-
-(defenum ResultCompilerBackendSimdIndexedAddress
-  (:must-use)
-  (Ok CompilerBackendSimdIndexedAddress)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 (defenum ResultCompilerBackendPic
   (:must-use)

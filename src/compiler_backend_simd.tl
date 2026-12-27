@@ -1,20 +1,10 @@
-;; compiler_backend_simd.tl - AVX2 and AVX-512 vector instruction emission.
-(import compiler_backend_operands as be_operand)
-(import compiler_backend_program_facts as be_facts)
+;; compiler_backend_simd.tl - The SIMD mode of a function and its vector plans.
 (import compiler_backend_state as be_state)
-(import stdlib.comptime)
 (import stdlib.iterator)
-(import stdlib.io)
 (import compiler_ir_types)
 (import compiler_ast_types)
-(import compiler_diagnostic)
-(import compiler_optimize)
-(import compiler_abi)
-(import compiler_regalloc)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
-(import stdlib.string)
-(import compiler_str_cat as str_cat)
 
 ;; The SIMD mode of a vector helper of `backend`, or `mode` for a scalar one.
 (define (compiler-backend-spmd-mode

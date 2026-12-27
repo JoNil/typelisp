@@ -1,5 +1,4 @@
 ;; compiler_backend_scalar.tl - Scalar operand, frame-slot, copy and cast emission.
-(import compiler_backend_div_magic as be_div)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -11,9 +10,7 @@
 (import compiler_ast_types)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic)
-(import compiler_optimize)
 (import compiler_abi)
-(import compiler_tli_types as tli)
 (import compiler_regalloc)
 (import compiler_liveness)
 (import stdlib.text_buf)

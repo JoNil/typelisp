@@ -3,7 +3,6 @@
 (import compiler_backend_state as be_state)
 (import stdlib.comptime)
 (import stdlib.iterator)
-(import compiler_ir_types)
 (import compiler_abi)
 (import compiler_regalloc)
 (import stdlib.text_buf)
@@ -2845,7 +2844,7 @@
             0))
         0))))
 
-;; Stack probes of legacy-emitted text. A page-crossing stack allocation that
+;; Stack probes of assembly text. A page-crossing stack allocation that
 ;; directly follows a `# tl-stack-entry` marker is a function's entry
 ;; allocation: the marker is dropped on every target, and Linux probes the
 ;; allocation only beyond 32 KiB, the guard gap its callers leave. Every other

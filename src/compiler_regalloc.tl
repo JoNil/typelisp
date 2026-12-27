@@ -4704,10 +4704,6 @@
           (& (compiler-reg-interval-seq-empty)))
         (CompilerRegIntervalIndex starts ends segments)))))
 
-(defenum CompilerRegMaybeSelection
-  (No)
-  (Some CompilerRegIntervalSelection))
-
 ;; The edge-precise walk uses the same segment builder with phi inputs
 ;; omitted and a packed mask selecting the vars used by the hybrid index.
 (define (compiler-reg-ep-mask-words

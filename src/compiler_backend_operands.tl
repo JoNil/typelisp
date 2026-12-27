@@ -2394,36 +2394,6 @@
   [_target : be_state.CompilerBackendTarget]) : i64
   0)
 
-;; The remaining `BinOp` fusion cluster of
-;; `compiler-backend-emit-instrs-step`.
-;; It owns the shared lookahead for RAX forwarding and compare consumers
-;; (return, direct/total-enum branches, and comparison-plus-not branches).
-;; `((mask >>u d) & 1) != 0` over a literal mask, feeding a branch, is `bt` plus
-;; its jump. Lowered as a real shift it costs an order of magnitude more: x86
-;; pins a variable count to `%cl`, so whatever lives there spills and reloads
-;; around the shift, and the count still pays the shift-count guard. The
-;; optimizer's bit_test pass emits exactly this triple for a classifier chain,
-;; and any hand-written `(!= (bit-and (shr MASK d) 1) 0)` gets the same
-;; treatment.
-;;
-;; The guard stays wherever the count could be out of range: `bt` reads its
-;; offset modulo 64 where the language aborts, so dropping it there would change
-;; what an out-of-range count does. It goes away where the count is spelled
-;; `(bit-and c 63)`: six bits cannot name an out-of-range shift, the abort is
-;; unreachable, and `bt` already reads its offset modulo 64 -- so the mask is
-;; exactly `bt`'s own behavior and both it and the guard fold into the one
-;; instruction. That is the shape the optimizer's bit_test pass emits
-;; (opt-bit-test-mask-block); a bare count keeps the guard, which is the only
-;; cost that then survives on the taken path.
-;; A literal mask still has to be materialized, so it needs a register the count
-;; does not occupy; a mask already in a var is only READ by `bt` and needs
-;; nothing beyond its own home. The optimizer emits the second form, and the
-;; first covers a mask a later fold pushed back into the shift operand.
-(defenum CompilerBackendBitTestMask
-  (No)
-  (Literal i64)
-  (Var i64))
-
 ;; ============================================================================
 ;; Register scavenger -- per-instruction occupied-register masks computed on the
 ;; FINAL post-rewrite IR (emit-blocks-list + assignments + slot-vars). The

@@ -731,7 +731,7 @@
         (ptr-offset (deref ctx).scc-fail cur-scc)
         (or acc.fail-closed? force-fail?)))))
 
-;; Fold the clobber summary of every legacy-emitted function in one flushed
+;; Fold the clobber summary of every function whose text is in one flushed
 ;; stream group into the active IPRA context with the raw text scanner. A
 ;; `.globl` naming a function of the current batch whose SCC still needs a scan
 ;; opens that function; any other `.globl` closes the open one (failing it
@@ -790,8 +790,7 @@
           (set! i (+ nl 1))))
       (flush-scc! ctx env.current-scc (& acc) false))))
 
-;; Record an exact clobber summary for a function emitted directly via typed
-;; MIR (bypassing the legacy text scan) into the active IPRA
+;; Record the exact clobber summary of a typed MIR function in the active IPRA
 ;; fold context so bottom-up callers receive exact register clobber masks.
 (define (mir-ipra-record-function-summary!
   [ctx-addr : i64]

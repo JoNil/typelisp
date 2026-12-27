@@ -353,7 +353,7 @@
   (!= (bit-and t ty-vz) 0))
 
 ;; Bit 16 of a ZMM type: a lane mask in an opmask register (k1-k7), one bit
-;; per lane, as the text backend keeps AVX-512 masks.
+;; per lane.
 (define ty-vk : i64
   65536)
 
@@ -2168,8 +2168,7 @@
     [(SpmdCall p) (pick (spmd-scalar? p) 0 (spmd-mask-ty p))]
     [_ 0]))
 
-;; The vector register bytes of a function with vectors in a build of `vw`: those
-;; of the SIMD mode the text backend would compile it in.
+;; The vector register bytes of a function with vectors in a build of `vw`.
 (define (fn-vec-width
   [fabi : (& ir.CompilerIrFunctionAbi)]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -2665,8 +2664,8 @@
                         (unless
                           (instr-ok? bases tp st plan pi vars instr)
                           (return (at-instr fb-precheck-instr-ok b i))))))]))]))
-      ;; The text backend takes a function of such a name for a vector helper. Only
-      ;; hand-written IR gives one the ordinary ABI.
+      ;; Such a name belongs to a vector helper. Only hand-written IR gives one the
+      ;; ordinary ABI.
       (if (and
         (ir.compiler-ir-function-abi-ordinary? fn-abi)
         (or
@@ -3157,8 +3156,8 @@
       vt
       (vec-vars-failed vars bad))))
 
-;; Mark (`ty-vnn`) the float vector vars whose lanes are provably non-NaN, as
-;; the text backend's non-NaN plan: a float op may then commute its operands
+;; Mark (`ty-vnn`) the float vector vars whose lanes are provably non-NaN: a
+;; float op may then commute its operands
 ;; without changing which NaN propagates.
 (define (vec-non-nan!
   [vars : i64]
@@ -3435,7 +3434,7 @@
               [(or (TailCall _ _ _) (TailCallIndirect _ _ _))
                 (set! tails? true)]
               [_ unit]))]))
-    ;; As on the text backend: a tail call retires the frame unless a block
+    ;; A tail call retires the frame unless a block
     ;; creating an address of it reaches the call and the address can escape.
     (when
       (and tails? has-alloc)
@@ -4024,7 +4023,7 @@
 ;; Deferred address values: a Gep, or an `add x, c`, whose every use is an
 ;; address use (Gep base/offset, Load/Store pointer) later in its own block is
 ;; not materialized; its consumers address `base + idx<<scale + disp` through
-;; the registers it was formed from, as the legacy emitter does. The scan
+;; the registers it was formed from. The scan
 ;; proves those registers are not written before the last use.
 (define (no-addr) : MirAddr
   (MirAddr false false -1 mo.mir-no-reg 0 0))
@@ -4136,8 +4135,8 @@
     [_ -9223372036854775808]))
 
 ;; Where `t = x +/- c` at `j` sinks, or -1: just before its first use, when
-;; that is a Gep offset and nothing in between sets `x` or may write memory. As
-;; the text backend does before allocation, `x` then stays live into the
+;; that is a Gep offset and nothing in between sets `x` or may write memory.
+;; `x` then stays live into the
 ;; access and `t` defers into its displacement instead of taking a register.
 (define (sink-at
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -9571,7 +9570,7 @@
       (= (array-ref ctx.uses d) 1)
       ;; Each use of `d` (a vector function's rotated loop
       ;; condition) is a branch right after a def, so no use reads its
-      ;; register: as the text backend.
+      ;; register.
       (and
         (< d (array-length ctx.fbr))
         (= (array-ref ctx.fbr d) (array-ref ctx.uses d))
@@ -14289,7 +14288,7 @@
 
 ;; --- 128-bit SSE2 vectors ----------------------------------------------------
 ;; Every vector var lives in its XMM home (`assign-o2-from-plan!`); XMM0/XMM1
-;; are the scratch registers, as on the text backend.
+;; are the scratch registers.
 ;; The XMM register (0..15) holding vector var `v`, or -1.
 (define (vx [ctx : (& c LeafCtx)] [v : (& c ir.CompilerIrValue)]) : i64
   (match v
@@ -14779,7 +14778,7 @@
 
 ;; Whether the operands of `op` commute: a float op's only when one of them is
 ;; provably non-NaN (`nn?`), so a NaN in both lanes propagates the left one's
-;; payload, as on the text backend.
+;; payload.
 (define (vop-commutes? [op : i64] [e : i64] [nn? : bool]) : bool
   (and
     (or
@@ -14951,7 +14950,7 @@
       (vshuf! b d d 8)
       (vimm! b vf.punpckldq 0 d 0)
       (vmov! b t d 0)]
-    ;; `lo * lo + ((hi * lo + lo * hi) << 32)`, as the text backend.
+    ;; `lo * lo + ((hi * lo + lo * hi) << 32)`.
     [else
       (vshi! b t vop-shr-i e 0 s1 32)
       (vop3! b t vop-mul-half e 0 0 s2)
@@ -15393,7 +15392,7 @@
               a.disp)))])))
 
 ;; The `lanes`-lane tail mask of `end - idx` (mask type `mt`) into vector or
-;; opmask `dx`. As the text backend: clamp `end - idx` to `[0, lanes]` and load
+;; opmask `dx`: clamp `end - idx` to `[0, lanes]` and load
 ;; the 16 or 32 bytes at `table + 32 - rem * lane-bytes` (32 x 0xff, then as many
 ;; zeros). An opmask takes the sign bits of 16 bytes at `table + 32 - rem`, `rem`
 ;; ones, or tests all 64 there: the table has 32 x 0xff before it too. Constant
@@ -15730,7 +15729,7 @@
 ;; --- 512-bit AVX-512 vectors -------------------------------------------------
 ;; As the 256-bit class, homed in XMM2-13 (as ZMM) with XMM0/1 scratch, but
 ;; EVEX encoded (`mo.mir-fp-evex-width`, plus the opmask of a predicated op),
-;; and lane masks live in opmask homes (k1-k6), as on the text backend.
+;; and lane masks live in opmask homes (k1-k6).
 (define (zop!
   [b : (&mut mo.MirFnBuilder)]
   [k : i64]
@@ -16078,8 +16077,8 @@
   [k : i64]) : unit
   (zop! b (k-row lanes vf.knotb vf.knotw vf.knotd vf.knotq) kd k 0))
 
-;; Lower the `Sqrt` `ins` into `d`. A masked one zeroes its inactive lanes, as the
-;; text backend; without opmasks before the operation, which spares it theirs.
+;; Lower the `Sqrt` `ins` into `d`. A masked one zeroes its inactive lanes;
+;; without opmasks before the operation, which spares it theirs.
 (define (vec-sqrt!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -16461,7 +16460,7 @@
       [_ false])))
 
 ;; The planned compare at `ii` of `bit_and(x, splat(1 << k))` (the and at
-;; `ii - 1`), as the text backend: AVX2 moves bit `k` to the lane's sign, which is
+;; `ii - 1`): AVX2 moves bit `k` to the lane's sign, which is
 ;; all `vblendvpd` reads, and SSE2 smears it over the lane.
 (define (vec-sign-bit-mask!
   [b : (&mut mo.MirFnBuilder)]
@@ -16534,7 +16533,7 @@
         (let
           [a : MirAddr (pred-addr! b ctx pi (& p.base) (& p.index) (& p.ty) mx)]
           (unless a.ok (return false))
-          ;; As the text backend: zero the lane buffer, copy each active lane
+          ;; Zero the lane buffer, copy each active lane
           ;; in, and load it whole.
           (vop3! b t vop-xor el-i64 0 0 0)
           (vec-slot-store! b t 0 ctx.lane-off)
@@ -18167,7 +18166,7 @@
           origins
           vars))]))
 
-;; Whether the text backend's cold-call split applies to `func`: its one call,
+;; Whether the cold-call split applies to `func`: its one call,
 ;; alone before a jump, clobbers every caller-saved GP register. A callee whose
 ;; IPRA mask spares some already keeps those values in their registers.
 (define (cold-call-split?
@@ -18240,7 +18239,7 @@
         (+= n 1)))
     n))
 
-;; As on the text backend, the GP values live through such a call before a loop
+;; The GP values live through such a call before a loop
 ;; are carried in stack-only temps on that call's edge alone, so the bypass
 ;; path keeps them in caller-saved registers.
 (define (plan-o2
@@ -18282,7 +18281,7 @@
           o2p)])
     (plan-o2-split bases fn-abi st pi func -1 gep-disp rbp?)))
 
-;; `func` after the text backend's pre-regalloc SIMD select-add/sub factoring
+;; `func` after the pre-regalloc SIMD select-add/sub factoring
 ;; (be_simd.compiler-backend-simd-select-add-factor-blocks), which may add vars.
 (define (vec-factored [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
@@ -18424,7 +18423,7 @@
           (ir.clone-compiler-ir-function-abi fabi)
           c?))]))
 
-;; The text backend's SSE2 sign-bit plan
+;; The SSE2 sign-bit plan
 ;; (be_simd.compiler-backend-avx2-sign-bit-mask-plan!): per var, the code of
 ;; the compare of an adjacent `vector_compare(vector_bit_and(x, splat(1 << k)),
 ;; splat(c))` pair whose every use is the mask of a 64-bit Select; empty when
@@ -18561,7 +18560,7 @@
           [_ unit])
         va)]))
 
-;; As on the text backend, a vector function takes the SIMD plan: one pass with
+;; A vector function takes the SIMD plan: one pass with
 ;; separate scalar and vector XMM classes, no call-hole split or
 ;; caller-save rewrite, and no %rbp home. An AVX-512 function's plan homes its
 ;; lane masks in opmask registers. The pass returns no loop depths, so any fold
@@ -18630,7 +18629,7 @@
   [temp-start : i64]
   [gep-disp : (& (__tl_dyn-array i64))]
   [rbp? : bool]) : O2Plan
-  ;; As on the text backend, %rbp is the last register the plan takes.
+  ;; %rbp is the last register the plan takes.
   (regalloc.compiler-reg-set-rbp-pool-enabled! rbp?)
   (let
     [wt : regalloc.CompilerRegVarTypes
@@ -20284,7 +20283,7 @@
 ;; only if nothing is called but `tl_oob_abort`, which takes any alignment, and
 ;; none if the function reads arguments behind them. A located abort realigns
 ;; in `tl_abort_lookup`. With no other call and nothing addressed off %rsp, the
-;; adjustment goes too, as on the text backend.
+;; adjustment goes too.
 (define (abort-call? [sym : (& str)]) : bool
   (or
     (str.eq sym "tl_oob_abort")

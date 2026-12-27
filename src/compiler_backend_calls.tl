@@ -1,7 +1,5 @@
 ;; compiler_backend_calls.tl - Call, argument-move, allocation and switch emission.
 (import compiler_backend_scalar as be_scalar)
-(import compiler_backend_peephole as be_peephole)
-(import compiler_backend_simd as be_simd)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -3711,21 +3709,6 @@
         (array-ref cands i))
       (return (array-ref cands i))))
   compiler_abi.compiler-reg-id-invalid)
-
-;; The phi copies a two-way branch owes each successor, and the labels it
-;; jumps to so they run: a side with copies goes through an edge block of its
-;; own, emitted after the branch by compiler-backend-emit-branch-edges.
-(defstruct CompilerBackendBranchEdges
-  (true-copies String)
-  (false-copies String)
-  (true-target i64)
-  (false-target i64)
-  (fallthrough be_state.CompilerBackendMaybeLabel))
-
-(defenum ResultCompilerBackendBranchEdges
-  (:must-use)
-  (Ok CompilerBackendBranchEdges)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 ;; C leaves the bits above a bool result undefined, and a bool is read from its
 ;; whole register. A narrow integer is not: its readers use the type's width.

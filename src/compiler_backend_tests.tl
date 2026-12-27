@@ -13,7 +13,6 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
 (import tests.backend_mir_text as mir_text)
-(import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)

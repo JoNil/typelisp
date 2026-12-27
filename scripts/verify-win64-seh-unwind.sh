@@ -290,9 +290,8 @@ bodies() {
     ' "$1" | sort
 }
 
-# Executable emission reaches typed MIR, but falls back to legacy text without
-# a diagnostic. At -O2 the fixture proves MIR emits these three functions, and
-# each image below must contain exactly the same three bodies.
+# At -O2 each image below must contain exactly the three bodies the fixture
+# emits.
 "$COMPILER" run src/tests/mir_route_fixture.tl \
     --stdlib-root "$ROOT/stdlib" \
     --stdlib-root "$ROOT/src" \

@@ -7,7 +7,6 @@
 (import compiler_tli_types)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
-(import compiler_backend_simd as be_simd)
 (import compiler_backend_program_data as be_data)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_leaf as mir_leaf)
@@ -24,7 +23,6 @@
 (import compiler_ast_types)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic)
-(import compiler_optimize)
 (import compiler_abi)
 (import compiler_regalloc)
 (import compiler_liveness)
@@ -44,7 +42,6 @@
 (import compiler_str_cat as str_cat)
 (import stdlib.option)
 (import (option.option i64) as option_i64)
-(import compiler_owned_view as owned_view)
 
 ;; Complete results use emission-arena; these private tables have no result
 ;; consumer. Unpublish their views before retiring the one-shot backend state.
@@ -289,184 +286,6 @@
   (text_buf.append
     (text_buf.append buf location)
     (be_scalar.compiler-backend-emergency-wrap head backend-state)))
-
-;; GAP8: fold a single-use fused-load result straight into the consuming ALU
-;; op's memory operand -- `movq (b,i,8), %t; addq %t, %acc` becomes
-;; `addq (b,i,8), %acc` -- one instruction and one register shorter, exactly
-;; clang's selection for reduction loops. The probe is PURE (no scavenges, so
-;; a rejected fold leaks no emergency-pending registers -- the M-D lesson);
-;; the emitter mirrors emit-load-from-gep's two addressing arms and appends
-;; the ALU line instead of the load. The non-loaded operand lands in the ALU
-;; dst's home FIRST, so the probe rejects any dst-home that aliases an
-;; address operand home, and every scavenge excludes dst-home.
-(defenum CompilerBackendGepLoadAluFold
-  (No)
-  (Some String i64 compiler_ir_types.CompilerIrValue i64))
-
-;; Two adjacent fused loads followed by a commutative ALU op can use the same
-;; two-instruction shape as clang: load one memory operand straight into the
-;; result home, then consume the other as the ALU memory operand. Keep this
-;; direct-only (all address components and the result already register-homed),
-;; so rejecting the fold has no scavenge or emergency-save side effects.
-(defenum CompilerBackendGepLoadPairAluFold
-  (No)
-  (Some String i64 String String i64))
-
-(defenum CompilerBackendMaybeGepLoadPairAluDivmodEmission
-  (No)
-  (Some be_state.ResultCompilerBackend))
-
-(defenum CompilerBackendMaybeGepLoadPairAluDivmodStore
-  (No)
-  (Some
-    i64
-    compiler_ir_types.CompilerIrValue
-    compiler_ir_types.CompilerIrValue
-    compiler_ast_types.AstType
-    compiler_ir_types.CompilerIrValue
-    compiler_ast_types.AstType
-    i64))
-
-(defenum CompilerBackendMaybeGepLoadPairAluEmission
-  (No)
-  (Some be_state.ResultCompilerBackend))
-
-;; Follow the fused load's value forward to the instruction that consumes it,
-;; stepping over the width-preserving casts TL's typed surface leaves between a
-;; `.len` load and the bounds check that uses it (`%17 = cast %15 : i64 to u64`
-;; with `%16 = cast %0 : i64 to u64` for the index sitting beside it). Two kinds
-;; of step are admitted, and BOTH emit nothing on the machine:
-;;
-;;   - a size-preserving non-float cast OF the tracked value whose destination
-;;     is single-use: it renames the value and is folded away with the load;
-;;   - a size-preserving non-float cast of some OTHER value whose source and
-;;     destination already share one register home: the allocator has made it a
-;;     self-move, so skipping it neither drops work nor writes any register --
-;;     in particular it cannot clobber the address registers the folded compare
-;;     now reads at the consumer instead of at the load.
-;;
-;; Anything else ends the walk at that instruction; `fuel` bounds the scan.
-;; The result carries the tracked value var and the index it stopped at.
-(defenum CompilerBackendCmpFoldWalk
-  (No)
-  (Some i64 i64))
-
-;; M6-A: index register operand, ok-label, resume index.
-(defenum CompilerBackendGepLoadBoundsFold
-  (No)
-  (Some String i64 i64))
-
-;; BE-3: the sibling word of a staged bounds fold (see the fold site): the
-;; load's assembly, read through the fold's staging register, when the two
-;; instructions at `at` are that shape.
-(defenum CompilerBackendBoundsSibling
-  (No)
-  (Some String))
-
-;; M6-B/M6-C: compare asm, true jcc, false jcc, true label, false label,
-;; resume index.
-(defenum CompilerBackendGepLoadCmpBranchFold
-  (No)
-  (Some String String String i64 i64 i64))
-
-;; --- M6-G: a narrow element load whose only reader is its widening cast ------
-;;
-;; `(cast (array-ref slots i) : i64)` lowers to `Load : u8` followed by
-;; `Cast u8 to i64`, and the x86 load ALREADY performs that extension: `movzbq
-;; addr, %r` leaves the whole 64-bit register holding the byte. When the loaded
-;; value's single reader is a compare the M6-C arm above folds the pair into a
-;; `cmpb` and neither instruction survives. When it has several readers -- a
-;; lexer's dispatch byte, tested against a dozen literals -- M6-C declines and
-;; the pair is emitted in full: one `movzbq addr, %rax` and one `movzbq %al,
-;; %r12` re-extending a register that is already extended.
-;;
-;; The second instruction is the whole of what this arm removes, by giving the
-;; LOAD the cast's own destination register. What makes that sound is the same
-;; single-use condition M6 already demands of every fold in this cluster
-;; (`compiler-backend-gep-load-cmp-fold-rest` refuses a multiply-read load
-;; outright): the loaded var is read by the cast and by nothing else, so its own
-;; home is never observed and need not be written. The cast's destination is
-;; where the value was going to end up either way.
-;;
-;; Rails, each mirroring the M6-C arm that reads the load's extension out of
-;; `load-ty`:
-;;   * the cast's source is exactly the loaded var, so no size-preserving cast
-;;     crossed on the way can have flipped the signedness the width table
-;;     depends on;
-;;   * the cast's source width equals the load's width and their signedness
-;;     agrees, so the extension the load performs IS the extension the cast
-;;     asks for;
-;;   * the cast widens to a full word. A narrower target would need the
-;;     upper bits left alone, which a widening load does not do;
-;;   * no float on any side -- those move through the SSE path, not `movzbq`;
-;;   * the cast's destination has a general-register home that is not `%rbp`.
-;;     A spilled destination still needs the store the ordinary path emits, and
-;;     writing it here would buy nothing.
-;; The address operands are read before the destination is written within one
-;; instruction, so a destination that also spells the address's base or index is
-;; safe; and the destination register belongs to the cast, whose live range
-;; starts here, so nothing live across the pair can be homed in it.
-;;
-;; The M6-D staged address is taken too, on the same terms the compare arms
-;; take it: a base or index the SIB slots cannot spell is materialized into the
-;; LOAD destination's own register home first, and the load then reads through
-;; it. That register is dead the moment the fold retires the loaded var, so
-;; staging into it costs the one `movq` the unfolded path was already paying to
-;; scavenge a base -- and the pair still loses its re-extension.
-;;
-;; destination register spelling, resume index.
-(defenum CompilerBackendGepLoadWidenFold
-  (No)
-  (Some String i64))
-
-(defenum CompilerBackendMaybeGepLoadCmpEmission
-  (No)
-  (Some be_state.ResultCompilerBackend))
-
-;; The operand that is NOT the folded load, or No when the load is not an
-;; operand at all (or sits on the right of a non-commutative op).
-(defenum CompilerBackendGepRmwOther
-  (No)
-  (Some compiler_ir_types.CompilerIrValue))
-
-(defenum CompilerBackendMaybeGepRmwEmission
-  (No)
-  (Some be_state.ResultCompilerBackend))
-
-;; ---------------------------------------------------------------------------
-;; Constant-divmod adjacent value forwarding.
-;;
-;; The signed literal expansion owns one non-fixed SRC register.  When its
-;; dividend is the single-use result of the immediately preceding scalar op,
-;; steer that producer into SRC instead of first defining a fixed %rax/%rdx
-;; home.  Independently, when the divmod result has one use in the direct
-;; Gep+StorePtr shape, leave the result in SRC and let the store read it there.
-;; The home overrides below exist only while the fused IR bundle is emitted;
-;; allocator assignments, liveness, and the IR itself remain unchanged.
-(defenum CompilerBackendMaybeDivmodPolish
-  (No)
-  (Some be_state.ResultCompilerBackend))
-
-(defenum CompilerBackendMaybeBitTest
-  (No)
-  ;; mask, count var, true label, false label, index after the branch,
-  ;; the shift's dst (the register the literal-mask materialization may borrow),
-  ;; whether the shift-count guard is still owed, and the shift's own type
-  ;; (on the `(bit-and c 63)` path the matched instruction is the `and`)
-  (Some
-    be_operand.CompilerBackendBitTestMask
-    i64
-    i64
-    i64
-    i64
-    i64
-    bool
-    compiler_ast_types.AstType))
-
-(defenum CompilerBackendMaybeFlagsBranch
-  (No)
-  ;; branch condition, true label, false label, index just past the branch
-  (Some compiler_ir_types.CompilerIrValue i64 i64 i64))
 
 (define (compiler-backend-emit-private-memory-param-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -1329,76 +1148,6 @@
     program-index
     vars
     backend-state))
-
-;; ============================================================================
-;; GAP9: gep displacement folding (codegen phase 9 / P7a).
-;;
-;; The optimizer's affine rebase (phase 6) leaves unrolled loop bodies
-;; addressing arrays with PARALLEL offset vars -- `i1 = i + 1; i2 = i + 2;
-;; i3 = i + 3` -- each materialized as a leaq/addq and consumed as a Gep
-;; index. clang folds the constant into the addressing displacement instead:
-;; `addq 8(%rax,%r13,8), %r14`, no offset materialization at all.
-;;
-;; This pre-pass runs on the function's blocks BEFORE the register plan is
-;; computed, so liveness and allocation see the folded program (the shared
-;; base counter stays live through the folded uses; the offset vars vanish
-;; and stop costing registers):
-;;   * candidate: `dst = Add (Var j) (I64 k)` (either operand order) at
-;;     64-bit int type, dst defined exactly once in the function, k != 0
-;;     and |k| small;
-;;   * every use of dst (function-wide use counts) must be the INDEX operand
-;;     of a Gep in the SAME BLOCK after the add, whose own dst is single-def
-;;     and whose byte displacement k*type-size stays small. Any other use --
-;;     another block, a bounds check, a phi input, a store value, a gep
-;;     BASE -- keeps the add;
-;;   * no def of j between the add and the last folded gep (linear in-block
-;;     execution then guarantees the gep reads the same j the add read), and
-;;     j is not address-taken in the function (a store or call through &j
-;;     redefines it without a direct def);
-;;   * a candidate whose base j is ITSELF an elided candidate is dropped
-;;     (its add is deleted, so the value would never exist).
-;; The rewrite deletes the add, retargets the gep's index operand to j, and
-;; records the byte displacement in the per-function ordinal-indexed side
-;; table described below (walk order, one entry per Gep -- NOT keyed by gep
-;; dst: the later register rewrites renumber vars). Emission threads the
-;; displacement into the two bottom-most address builders, so every addressing
-;; form -- SIB, staged non-SIB, spilled-operand fallbacks -- applies it exactly
-;; once.
-(defenum CompilerBackendMaybeVarImm
-  (No)
-  (Some i64 i64))
-
-;; Everything the layout reads about one function: the CFG in index space, the
-;; loop tree, and the order under construction.
-(defstruct CompilerBackendPlacement
-  (count i64)
-  (term-kind (__tl_dyn-array i64))
-  (succ-off (__tl_dyn-array i64))
-  (succ-buf (__tl_dyn-array i64))
-  ;; innermost loop header of each block, or -1: what keeps a rotation's cut
-  ;; point out of a nested loop's run
-  (inner (__tl_dyn-array i64))
-  (order (__tl_dyn-array i64))
-  (pos (__tl_dyn-array i64))
-  (scratch (__tl_dyn-array i64))
-  ;; one loop's blocks, header first, copied out of the nest's shared member
-  ;; buffer before the next stamped walk overwrites it
-  (members (__tl_dyn-array i64))
-  ;; per block: `gather!` moved it into its loop's run from where the front
-  ;; end left it, so rotation does not read its index as its original position
-  (gathered (__tl_dyn-array bool))
-  ;; Function-local dense slots for raw IR variable identities. Derived
-  ;; symbols occupy a fixed high domain, so their raw values must never size or
-  ;; index the stamp arrays below.
-  (vars backend_label_i64_map.Map)
-  ;; per-variable stamps for the trip-count admission
-  (variant (__tl_dyn-array i64))
-  (iv (__tl_dyn-array i64))
-  (phis (__tl_dyn-array i64)))
-
-(defenum CompilerBackendMaybePlacement
-  (No)
-  (Some CompilerBackendPlacement))
 
 (define (compiler-backend-clear-function-emit-state!
   [backend-state : be_state.CompilerBackendState]) : unit
@@ -4358,7 +4107,7 @@ tl_shared_object_init:
       home-arena)))
 
 ;; Flush one raw function group. `scratch` is active on entry and rewound before
-;; return; only the group's final text escapes into `home`. Legacy-emitted text
+;; return; only the group's final text escapes into `home`. The text
 ;; is final as emitted apart from its stack probes and, on Win64, its unwind
 ;; records, so the group is rendered once: straight into `home`, or into scratch
 ;; for the unwind lowering to write the home copy.
@@ -4628,8 +4377,8 @@ tl_shared_object_init:
       (set! (deref data).assembly-batch-count 0)
       (set! (deref data).assembly-raw-ready false))))
 
-;; PIC emits the whole program as one text. MIR and legacy text are final as
-;; emitted apart from the legacy stack probes, lowered here for the target.
+;; PIC emits the whole program as one text, final as emitted apart from the stack
+;; probes of the runtime text, lowered here for the target.
 (define (compiler-backend-whole-text-finish
   [asm : String]
   [target : be_state.CompilerBackendTarget]) : String
