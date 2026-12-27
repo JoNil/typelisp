@@ -47526,6 +47526,96 @@ exit:
     (opt-unroll-test-trip-group "0" "16" "1" 4)
     (opt.opt-unroll-set-icache-scale! 0)))
 
+(define (opt-test-self-loop-counter
+  [update : String]
+  [compare : String]
+  [expected : (& str)]) : unit
+  (let
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             jump body__bce_fast
+           body__bce_fast:
+             %1 = phi [%5, body__bce_fast], [0, entry] : i64
+             %2 = mov %1 : i64
+             %3 = "
+          update
+          "
+             %4 = mov %3 : i64
+             %5 = mov %4 : i64
+             %6 = "
+          compare
+          " : i64
+             branch %6, body__bce_fast, exit
+           exit:
+             return %5"))]
+    [view (ir.compiler-ir-block-list-view (& blocks))]
+    [body (& (array-ref view 1))]
+    [entry : i64 (ir.compiler-ir-label "entry")]
+    (test.assert-true
+      (=
+        (match (opt.opt-loop-call-shape entry body)
+          [(Some _) true]
+          [(No) false])
+        (string.eq expected "lt"))
+      "only the ascending unit add is a bulk memory candidate")
+    (opt.opt-unroll-trace-begin!)
+    (match (opt.opt-unroll-block-shape (& blocks) entry body)
+      [(Some shape)
+        (test.assert-string-eq
+          (match (opt.opt-unroll-guard-op shape.mode)
+            [(Lt) "lt"]
+            [(Ge) "ge"]
+            [(Gt) "gt"]
+            [_ "other"])
+          expected
+          "normalized latch order")
+        (test.assert-i64-eq shape.iphi 1 "step reads the phi through its copy")
+        (test.assert-i64-eq
+          shape.inext
+          3
+          "latch and backedge resolve to the update")
+        (test.assert-i64-eq
+          shape.step
+          (if (string.eq expected "lt")
+            1
+            -1)
+          "signed unit step")]
+      [(No)
+        (test.assert-string-eq
+          (opt.opt-unroll-reason-text opt.opt-unroll-trace-reason)
+          expected
+          "counter refusal")])))
+
+(test
+  unroll-self-loop-counter
+  (opt-test-self-loop-counter
+    "sub %2, 1 : i64"
+    "le 9223372036854775807, %4"
+    "ge")
+  (opt-test-self-loop-counter
+    "add %2, -1 : i64"
+    "lt -9223372036854775808, %4"
+    "gt")
+  (opt-test-self-loop-counter
+    "add %2, 1 : i64"
+    "lt %4, 9223372036854775807"
+    "lt")
+  (opt-test-self-loop-counter "sub %2, -1 : i64" "lt %4, %0" "step-direction")
+  (opt-test-self-loop-counter "sub %2, %0 : i64" "lt %4, %0" "step-direction")
+  (opt-test-self-loop-counter "add %2, 1 : i64" "ge %4, %0" "step-direction")
+  (opt-test-self-loop-counter
+    "sub %2, -9223372036854775808 : i64"
+    "gt %4, %0"
+    "step-not-unit")
+  (opt-test-self-loop-counter "sub %2, 1 : u64" "ge %4, %0" "counter-type")
+  (opt-test-self-loop-counter "add 1, %2 : i64" "lt %4, %0" "step-form")
+  (opt-test-self-loop-counter
+    "sub %2, 1 : i64"
+    "ge %4, %1"
+    "bound-not-invariant"))
+
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%3 = phi [%2, entry], [%9, body] : i64")
@@ -67621,13 +67711,6 @@ done:
 ;;     store value -> code 20 (F3 wrongly rewrites).
 ;;   * `opt-loop-call-pred-in-version-namespace?` forced true -> code 30 (F4
 ;;     wrongly rewrites).
-;;   * `opt-loop-call-shape-step`'s `(= step 1)` dropped -> code 50 (F6).
-;;   * `opt-loop-call-shape-cond`'s `opt-var-set-invariant-bound?` forced true
-;;     -> code 60 (F7).
-;;   * `opt-loop-call-shape-scan` given the unroller's extra "the compare's only
-;;     in-block use is the terminator" gate -> code 41 (F5 stops rewriting)
-;;     while F1 still passes: that gate, and nothing else, is what made
-;;     `opt-unroll-block-shape` reject the real clone.
 (define (opt-fc-test-label [name : String]) : i64
   (ir.compiler-ir-label (& name)))
 
@@ -86296,7 +86379,6 @@ exit:
     [(Block label instrs)
       (let
         [next : i64 (opt.opt-loop-call-alloc-var state)]
-        (set! state.changed? true)
         (opt.OptMaybeBlock.Some
           (Block
             label
@@ -86311,7 +86393,6 @@ exit:
   [state : (&mut state opt.OptLoopCallRewriteState)]) : opt.OptMaybeBlock
   (match block
     [(Block label _)
-      (set! state.changed? true)
       (+= state.next-frame 1)
       (opt.OptMaybeBlock.Some
         (Block label (irt.instrs "jump loop-call.missing")))]))
