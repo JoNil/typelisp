@@ -130,7 +130,8 @@ cli_transcripts_files() {
                 tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \
                 tests/cli/public-prebuilt-vector-macro.cases \
-                tests/cli/public-installed-stdlib.cases
+                tests/cli/public-installed-stdlib.cases \
+                tests/cli/public-linux-dynamic-link-args.cases
             ;;
         4)
             printf '%s\n' \
