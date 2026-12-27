@@ -27462,13 +27462,31 @@
                 sink)]
             [(or (ast.AstExpr.BoxTake receiver) (ast.AstExpr.BoxGet receiver))
               (let
+                [projection-query? : bool
+                  (and
+                    (tc-selected-query? (& sink))
+                    (match (tc-context-expr-get
+                      ctx
+                      (tc-context-peel-span-wrappers (& ctx) receiver))
+                      [(or (ast.AstExpr.TupleRef _ _)
+                           (ast.AstExpr.ArrayRef _ _))
+                        true]
+                      [_ false]))]
                 [r
-                  (tc-infer-selected-receiver-place
-                    ctx
-                    env
-                    receiver
-                    (& source)
-                    sink)]
+                  (if projection-query?
+                    (tc-selected-place-unrepresented
+                      (tc-selected-query-id
+                        ctx
+                        env
+                        receiver
+                        ast.AstMaybeType.No)
+                      sink)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
                 (match (& r)
                   [(TcSelectedPlaceResult.Ok t _ s)
                     (unless (tc-selected-query? s) (tc-fact! ctx receiver t))]
