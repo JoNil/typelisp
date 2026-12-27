@@ -9653,23 +9653,17 @@ entry:
         (& (str_cat.str-cat "refused instruction: " (string.copy instr)))))))
 
 ;; Typed MIR refuses `instr` in `main` with `reason` and names it as `want-instr`,
-;; at the position of the instruction, not of the function.
+;; at the position of the function.
 (define (compiler-backend-instr-diagnostic-case-ok?
   [instr : ir.CompilerIrInstr]
   [want-reason : (& str)]
-  [want-instr : (& str)]
-  [want-line : i64]
-  [want-col : i64]) : bool
+  [want-instr : (& str)]) : bool
   (let
     [spans : ir.CompilerSourceSpans
-      (ir.compiler-source-spans-insert-instr
-        (ir.compiler-source-spans-insert
-          (ir.compiler-source-spans-empty-with-debug true)
-          (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
-          (compiler-backend-test-span 10 2))
+      (ir.compiler-source-spans-insert
+        (ir.compiler-source-spans-empty-with-debug true)
         (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
-        (& instr)
-        (compiler-backend-test-span want-line want-col))]
+        (compiler-backend-test-span 10 2))]
     [program : ir.CompilerIrProgram
       (Program
         (ir.compiler-ir-global-seq-empty)
@@ -9699,8 +9693,8 @@ entry:
       [(Err diag)
         (and
           (compiler-backend-refused? (& (deref diag)) want-reason want-instr)
-          (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) want-line)
-          (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) want-col))]
+          (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 10)
+          (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 2))]
       [(Ok _) false])))
 
 (define (compiler-backend-switch-test-blocks) : ir.CompilerIrBlockList
@@ -10638,9 +10632,7 @@ entry:
     (compiler-backend-instr-diagnostic-case-ok?
       (Mov 0 (F64 (compiler-backend-test-f64-bits "1.0")) (I64))
       "precheck:instr-shape"
-      "%0 = mov float-bits:4607182418800017408 : i64"
-      21
-      7)
+      "%0 = mov float-bits:4607182418800017408 : i64")
     (compiler-backend-instr-diagnostic-case-ok?
       (ir.ir-binop
         1
@@ -10649,16 +10641,12 @@ entry:
         (F64 (compiler-backend-test-f64-bits "2.0"))
         (F64))
       "precheck:instr-shape"
-      "%1 = mod float-bits:4607182418800017408"
-      34
-      9)
+      "%1 = mod float-bits:4607182418800017408")
     ;; An unsupported f64 unary op is rejected. Neg and Sqrt have f64 lowering.
     (compiler-backend-instr-diagnostic-case-ok?
       (UnOp 2 (Not) (F64 (compiler-backend-test-f64-bits "1.0")) (F64))
       "precheck:instr-shape"
-      "%2 = not float-bits:4607182418800017408"
-      40
-      11)
+      "%2 = not float-bits:4607182418800017408")
     (compiler-backend-switch-asm-ok?)
     (compiler-backend-total-switch-asm-ok?)
     (compiler-backend-forwarded-total-switch-asm-ok?)
@@ -10678,9 +10666,7 @@ entry:
     (compiler-backend-instr-diagnostic-case-ok?
       (ir.ir-instr-vector-bin-op 3 (Mod) (Var 0) (Var 1) 8 (I64))
       "precheck:instr-shape"
-      "%3 = vector_mod %0, %1 lanes 8"
-      44
-      13)))
+      "%3 = vector_mod %0, %1 lanes 8")))
 
 (define (compiler-backend-avx2-map-source [elem : String]) : String
   (str_cat.str-cat

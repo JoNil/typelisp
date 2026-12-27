@@ -33,7 +33,6 @@
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
 (import compiler_intern as ci)
-(import compiler_intern_state as cis)
 (import stdlib.arena)
 (import stdlib.clone)
 (import stdlib.hashmap)
@@ -24127,50 +24126,14 @@
       (string.substring name 0 colon)
       "")))
 
-;; Where `spans` put the instruction of `name` that prints as `text`, if they kept
-;; its position; they keep few of them without --debug.
-(define (compiler-backend-refused-instr-location
-  [type-segment-bases : i64]
-  [spans : (& compiler_ir_types.CompilerSourceSpans)]
-  [name : i64]
-  [body : (& compiler_ir_types.CompilerIrBlockList)]
-  [text : (& str)])
-  (:cold) : compiler_ir_types.CompilerMaybeSourceLocation
-  (match body
-    [(Array blocks)
-      (for [b (iterator.range 0 blocks.len)]
-        (match (& (array-ref blocks.slots b))
-          [(Block _ instrs)
-            (for [i (iterator.range 0 instrs.len)]
-              (let
-                [instr (& (array-ref instrs.slots i))]
-                (when
-                  (string.eq
-                    (string.trim
-                      (&
-                        (compiler_ir_types.compiler-ir-instr-render
-                          (cis.InternStructuralSessionHandle 0)
-                          type-segment-bases
-                          instr)))
-                    text)
-                  (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
-                    spans
-                    (compiler_ir_types.compiler-ir-symbol-typed-id name)
-                    instr)
-                    [(Some location) (return (Some location))]
-                    [(No) unit]))))]))])
-  (No))
-
 ;; The error for `func`, which typed MIR refused: a bug of this compiler, whatever
 ;; the program does. It names the function, the instruction when one is to blame,
-;; and the reason code, at the best position known.
+;; and the reason code, at the position of the function.
 (define (compiler-backend-mir-refusal-diagnostic
-  [type-segment-bases : i64]
   [backend-state : be_state.CompilerBackendState]
   [spans : (& compiler_ir_types.CompilerSourceSpans)]
   [span-index : (& be_state.CompilerBackendSourceSpanIndex)]
-  [func : (& compiler_ir_types.CompilerIrFunction)]
-  [body : (& compiler_ir_types.CompilerIrBlockList)])
+  [func : (& compiler_ir_types.CompilerIrFunction)])
   (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
   (let
     [refused : mir_obj.MirFallbackEntry
@@ -24191,19 +24154,10 @@
         refused.reason
         ")")]
     [at : compiler_diagnostic.CompilerDiagnostic
-      (match (match (compiler-backend-refused-instr-location
-        type-segment-bases
+      (match (be_state.compiler-backend-source-span-index-lookup-location
         spans
-        name
-        body
-        (& refused.instr))
-        [(Some location)
-          (compiler_ir_types.CompilerMaybeSourceLocation.Some location)]
-        [(No)
-          (be_state.compiler-backend-source-span-index-lookup-location
-            spans
-            span-index
-            (compiler_ir_types.compiler-ir-symbol-typed-id name))])
+        span-index
+        (compiler_ir_types.compiler-ir-symbol-typed-id name))
         [(Some (compiler_ir_types.CompilerSourceLocation path-id span))
           (compiler_diagnostic.compiler-diagnostic-from-ast-span
             (if (> path-id 0)
@@ -24577,12 +24531,10 @@
                     (if syscall?
                       (compiler-backend-syscall-target-diagnostic)
                       (compiler-backend-mir-refusal-diagnostic
-                        type-segment-bases
                         backend-state
                         spans
                         span-index
-                        func
-                        (& body)))]
+                        func))]
                   (when
                     streaming?
                     (be_state.compiler-backend-stream-set-ipra-fold-ctx!
