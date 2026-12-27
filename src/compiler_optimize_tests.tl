@@ -52828,7 +52828,7 @@ exit:
 (test
   loop-counter-recovery
   (let
-    [rows : (Array String 45)
+    [rows : (Array String 60)
       (array
         "0"
         "%8 = add %3, 1 : i64\n%9 = lt %8, %0 : i64"
@@ -52844,6 +52844,21 @@ exit:
         "0"
         "%8 = add %3, 1 : i64\n%6 = add %3, 3 : i64\n%7 = sub %6, 2 : i64\n%9 = lt %7, %0 : i64"
         "%3 0 %8 %0"
+        "%2"
+        "%4 = cast %3 : i64 to u64\n%5 = cast %4 : u64 to i64\n%6 = add %5, 1 : i64\n%8 = mov %6 : i64\n%7 = cast %0 : u64 to i64\n%9 = lt %8, %7 : bool"
+        "%3 %2 %6 %0"
+        "0"
+        "%8 = add %3, 1 : i64\n%7 = add 1, %3 : i64\n%9 = lt %7, %0 : i64"
+        "%3 0 %8 %0"
+        "0"
+        "%8 = add 1, %3 : i64\n%9 = lt %8, %0 : i64"
+        "no"
+        "0"
+        "%8 = add %1, 1 : i64\n%7 = add %3, 1 : i64\n%9 = lt %7, %0 : i64"
+        "no"
+        "0"
+        "%8 = add %3, 1 : i64\n%7 = cast %0 : i64 to i32\n%9 = lt %8, %7 : i64"
+        "no"
         ;; the counter before its step, or after another one
         "0"
         "%8 = add %3, 1 : i64\n%9 = lt %3, %0 : i64"
