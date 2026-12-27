@@ -10,10 +10,12 @@
 (import stdlib.test)
 
 (define (mx-golden! [instr : mx.MachineInstr] [text : String]) : unit
-  (test.assert-owned-string-eq
-    (mx.compiler-machine-x64-asm-line instr)
-    (str_cat.str-cat "    " (string.copy text) "\n")
-    (str_cat.str-cat "machine x64 text: " (string.copy text))))
+  (let
+    [parts : mx.MachineAsmParts (mx.compiler-machine-x64-asm-parts instr)]
+    (test.assert-owned-string-eq
+      (str_cat.str-cat parts.head parts.source ", " parts.destination)
+      (str_cat.str-cat "    " (string.copy text))
+      (str_cat.str-cat "machine x64 text: " (string.copy text)))))
 
 (define (mx-rejects! [instr : mx.MachineInstr] [message : String]) : unit
   (match (mx.compiler-machine-x64-check instr)

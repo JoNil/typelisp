@@ -637,54 +637,6 @@
           (when (= fb 46) (return unit)))
         (fold-decoded-instr! acc d ls ms (tok-end d ms e) e env syms)))))
 
-(define (mir-ipra-scan-text!
-  [acc : (&mut acc MirIpraClobberAcc)]
-  [src : (& str)]
-  [has-tail? : bool]
-  [state : be_state.CompilerBackendState]
-  [syms : (& backend_string_i64_map.Map)]
-  [scc-id : (MutPtr i64)]
-  [cur-scc : i64]
-  [known : (MutPtr bool)]
-  [gp : (MutPtr i64)]
-  [xmm : (MutPtr i64)]) : unit
-  (let
-    [env : MirIpraCallEnv
-      (MirIpraCallEnv state.address scc-id known gp xmm cur-scc has-tail?)]
-    [n : i64 (string.string-length src)]
-    [d : (Ptr u8)
-      (unsafe
-        (string-data src))]
-    [i : i64 0]
-    (while (and (< i n) (not acc.fail-closed?))
-      (let
-        [nl : i64 (scan-byte d i n 10)]
-        (scan-line-raw! acc d i nl (& env) syms)
-        (set! i (+ nl 1))))))
-
-(define (mir-ipra-scan-text-standalone
-  [src : (& str)]
-  [has-tail? : bool]
-  [state : be_state.CompilerBackendState]) : MirIpraClobberAcc
-  (let
-    [acc : MirIpraClobberAcc (MirIpraClobberAcc 0 0 false)]
-    [syms : backend_string_i64_map.Map (backend_string_i64_map.with-capacity 4)]
-    [ei : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [eb : (__tl_dyn-array bool) (__tl_make-array bool 0)]
-    (unsafe
-      (mir-ipra-scan-text!
-        (&mut acc)
-        src
-        has-tail?
-        state
-        (& syms)
-        (__tl_array-data ei)
-        -1
-        (__tl_array-data eb)
-        (__tl_array-data ei)
-        (__tl_array-data ei)))
-    acc))
-
 (define (mir-ipra-stream-fold-ctx-new
   [scc-needs : (MutPtr bool)]
   [scc-gp : (MutPtr i64)]

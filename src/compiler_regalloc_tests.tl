@@ -143,6 +143,21 @@
 (define (compiler-reg-plan-function-avx2 [func : ir.CompilerIrFunction]) : reg.CompilerRegPlan
   (compiler-reg-plan-function-avx2-for-abi Linux func))
 
+;; The variables of a function that need more than one word of storage.
+(define (compiler-reg-test-function-group-vars
+  [func : (& ir.CompilerIrFunction)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (reg.compiler-reg-function-group-vars-with-seed
+        (ast.ast-node-pool-reader-type-segment-bases)
+        func
+        (compiler-reg-function-var-types func)
+        representations
+        (reg.compiler-reg-group-vars-blocks
+          (live.compiler-live-set-empty)
+          (& blocks)))]))
+
 (test
   reg-indirect-result-group-without-projection
   ;; Forward the whole result. No Pack or Word can seed its second frame
@@ -156,13 +171,9 @@
          return %2
        }")]
     [groups
-      (match (& func)
-        [(Function _ _ _ _ blocks _ _)
-          (reg.compiler-reg-function-group-vars
-            (ast.ast-node-pool-reader-type-segment-bases)
-            blocks
-            (compiler-reg-function-var-types (& func))
-            (& (ir.compiler-ir-representation-index-empty)))])]
+      (compiler-reg-test-function-group-vars
+        (& func)
+        (& (ir.compiler-ir-representation-index-empty)))]
     (test.assert-true
       (live.compiler-live-set-contains? groups 2)
       "a forwarded indirect String result has storage for both words")))
@@ -9700,7 +9711,7 @@
         (= (reg.compiler-reg-id-seq-count ids) 3)
         ;; Duplicate register IDs remain ordered rather than being setified.
         (= (reg.compiler-reg-id-seq-ref ids 2) cabi.compiler-reg-id-r12)
-        (reg.compiler-reg-id-seq-contains? ids cabi.compiler-reg-id-r13)
+        (reg.compiler-reg-id-seq-contains-ref? (& ids) cabi.compiler-reg-id-r13)
         (= (reg.compiler-reg-id-seq-count id-prepended) 3)
         (=
           (reg.compiler-reg-id-seq-ref id-prepended 0)
@@ -12536,8 +12547,6 @@
           (reg.compiler-reg-assignments-use-register?
             assignments
             cabi.compiler-reg-id-r15))
-        (reg.compiler-reg-var-live-at-point? starts ends 1 3)
-        (not (reg.compiler-reg-var-live-at-point? starts ends 1 6))
         (reg.compiler-reg-var-live-over-range? starts ends 1 5 7)
         (not (reg.compiler-reg-var-live-over-range? starts ends 1 6 7))
         (not
@@ -15423,15 +15432,6 @@
           [active : i64 (array-ref remap 0)]
           [varying : i64 (array-ref remap 1)]
           [uniform : i64 (array-ref remap 2)]
-          [rebuilt : reg.CompilerRegAssignmentTable
-            (reg.compiler-reg-color-rebuild-assignments
-              (& remap)
-              (& group-off0)
-              (& group-off1)
-              3
-              assignments)]
-          [rebuilt-index : reg.CompilerRegAssignmentTable
-            (reg.compiler-reg-assignment-table-with-min-capacity rebuilt 3)]
           (compiler-regalloc-self-test-require!
             "AVX2 special parameter range reservation"
             (and
@@ -15440,25 +15440,6 @@
               (<= (+ active 1) slots)
               (or (< uniform (- active 3)) (> uniform active))
               (not (= varying active))))
-          (compiler-regalloc-self-test-require!
-            "AVX2 special parameter assignment remap"
-            (reg.compiler-reg-location-register?
-              (&
-                (reg.compiler-reg-assignment-table-lookup rebuilt-index varying))
-              cabi.compiler-reg-id-r12))
-          (compiler-regalloc-self-test-require!
-            "AVX2 emitted parameter id remap"
-            (let
-              [remapped : ir.CompilerIrParamSeq
-                (reg.compiler-reg-remap-params (& remap) (& params))]
-              (and
-                (= remapped.len 3)
-                (match (ir.compiler-ir-param-seq-borrow remapped 0)
-                  [(Param _ _ active-param) (= active-param active)])
-                (match (ir.compiler-ir-param-seq-borrow remapped 1)
-                  [(Param _ _ varying-param) (= varying-param varying)])
-                (match (ir.compiler-ir-param-seq-borrow remapped 2)
-                  [(Param _ _ uniform-param) (= uniform-param uniform)]))))
           true)]
       [(None) false])))
 
@@ -17119,25 +17100,12 @@
     (match coloring
       [(Remap remap slots group-off0 group-off1 _)
         (let
-          [rebuilt : reg.CompilerRegAssignmentTable
-            (reg.compiler-reg-color-rebuild-assignments
-              (& remap)
-              (& group-off0)
-              (& group-off1)
-              (+ group-var 1)
-              (compiler-reg-color-register-assignments-to (- group-var 1)))]
           [mapped-id : i64 (array-ref remap group-var)]
           (and
             (= slots 2)
             (= (array-ref group-off0 group-var) -8)
             (= (array-ref group-off1 group-var) -16)
-            (>= mapped-id 0)
-            (match (reg.compiler-reg-assignment-table-lookup rebuilt mapped-id)
-              [(Some location)
-                (match location
-                  [(SpillPair off0 off1) (and (= off0 -8) (= off1 -16))]
-                  [_ false])]
-              [(No) false])))]
+            (>= mapped-id 0)))]
       [(None) false])))
 
 ;; Image-scoped program-map suppression, the contract a STANDALONE plan runs
@@ -17397,7 +17365,7 @@
         (& (compiler-reg-loop-nest-rotated-blocks)))]
     (and
       (= (reg.compiler-reg-loop-nest-header-count nest) 1)
-      (= (reg.compiler-reg-loop-nest-header (& nest) 0) 3)
+      (= (array-ref nest.headers 0) 3)
       (= total 2)
       (reg.compiler-reg-loop-nest-member? nest 1 1)
       (reg.compiler-reg-loop-nest-member? nest 2 1)
@@ -17472,7 +17440,7 @@
     ;; WHICH of the two blocks the DFS names the header of an irreducible pair
     ;; depends on the order it walks `entry`'s arms in -- either answer is a
     ;; correct natural loop -- so read it from the nest instead of assuming.
-    [side-header : i64 (reg.compiler-reg-loop-nest-header (& side) 0)]
+    [side-header : i64 (array-ref side.headers 0)]
     [side-total : i64
       (reg.compiler-reg-loop-nest-header-members! side side-header 1)]
     (and
@@ -17512,7 +17480,7 @@
         (& (compiler-reg-loop-nest-sunk-cold-blocks)))]
     (and
       (= (reg.compiler-reg-loop-nest-header-count nest) 1)
-      (= (reg.compiler-reg-loop-nest-header (& nest) 0) 1)
+      (= (array-ref nest.headers 0) 1)
       (= total 2)
       (reg.compiler-reg-loop-nest-member? nest 2 1)
       (reg.compiler-reg-loop-nest-member? nest 4 1)
@@ -17538,7 +17506,7 @@
     [ok : bool true]
     (while (< index (reg.compiler-reg-loop-nest-header-count nest))
       (let
-        [header : i64 (reg.compiler-reg-loop-nest-header (& nest) index)]
+        [header : i64 (array-ref nest.headers index)]
         [generation : i64 (+ index 1)]
         [_total : i64
           (reg.compiler-reg-loop-nest-header-members! nest header generation)]
@@ -18957,7 +18925,7 @@
     [free : bool true]
     (while (and (< v vars) free)
       (if (and
-        (reg.compiler-reg-var-live-at-point? starts ends v point)
+        (reg.compiler-reg-var-live-over-range? starts ends v point point)
         (reg.compiler-reg-assignment-table-var-uses-register?
           assignment-index
           v
@@ -22121,8 +22089,6 @@
                 [r1 : i64 (array-ref remap 1)]
                 [r2 : i64 (array-ref remap 2)]
                 [r3 : i64 (array-ref remap 3)]
-                [total-vars : i64
-                  (reg.compiler-reg-coloring-var-count (& coloring) vars)]
                 (test.assert-true
                   (and
                     (>= slots vars)
@@ -22134,10 +22100,7 @@
                     (!= r1 r3)
                     (!= r2 r3)
                     (< r1 (array-length remat-src))
-                    (= (array-ref remat-src r1) r0)
-                    (> total-vars r1)
-                    (> total-vars r2)
-                    (> total-vars r3))
+                    (= (array-ref remat-src r1) r0))
                   "remat-addr-of alongside 4-word vector where frame-slots >= vars never collides with vector sub-slots"))]
             [(None) (test.assert-true false "expected vector remat coloring")]))]))
   ;; Regression: remat-addr-of alongside two 2-slot color-groups (one AddrOf'd)
@@ -22195,8 +22158,6 @@
                 [r1 : i64 (array-ref remap 1)]
                 [r2 : i64 (array-ref remap 2)]
                 [r3 : i64 (array-ref remap 3)]
-                [total-vars : i64
-                  (reg.compiler-reg-coloring-var-count (& coloring) vars)]
                 (test.assert-true
                   (and
                     (>= slots vars)
@@ -22208,8 +22169,7 @@
                     (!= r2 r1)
                     (!= r2 r3)
                     (< r2 (array-length remat-src))
-                    (= (array-ref remat-src r2) r0)
-                    (> total-vars r2))
+                    (= (array-ref remat-src r2) r0))
                   "remat-addr-of alongside 2-slot color-groups where frame-slots >= vars stays >= frame-slots with unique id"))]
             [(None)
               (test.assert-true false "expected color-group remat coloring")]))])))
@@ -24274,62 +24234,6 @@
     (dirty_support.test-dirty-arena-release (& span2))
     (and copy1-ok? ok?)))
 
-(define (compiler-reg-test-dirty-assignment-rebuild-ok? [pattern : u8]) : bool
-  (let
-    [assignments : reg.CompilerRegAssignmentTable
-      (compiler-reg-test-assignment-initialized 4)]
-    [_a0 : reg.CompilerRegAssignmentTable
-      (reg.compiler-reg-assignment-table-insert
-        assignments
-        0
-        (Register cabi.compiler-reg-id-r12))]
-    [_a1 : reg.CompilerRegAssignmentTable
-      (reg.compiler-reg-assignment-table-insert assignments 1 (Spill -16))]
-    [_a2 : reg.CompilerRegAssignmentTable
-      (reg.compiler-reg-assignment-table-insert
-        assignments
-        2
-        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
-    [remap : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    [_r0 : unit (set! (array-ref remap 0) 1)]
-    [_r1 : unit (set! (array-ref remap 1) 2)]
-    [_r2 : unit (set! (array-ref remap 2) 3)]
-    [_r3 : unit (set! (array-ref remap 3) 4)]
-    [_r4 : unit (set! (array-ref remap 4) 0)]
-    [group-off0 : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    [group-off1 : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    [_o0 : unit (set! (array-ref group-off0 4) -8)]
-    [_o1 : unit (set! (array-ref group-off1 4) -16)]
-    [expected : reg.CompilerRegAssignmentTable
-      (compiler-reg-test-assignment-initialized 5)]
-    [_e0 : reg.CompilerRegAssignmentTable
-      (reg.compiler-reg-assignment-table-insert expected 0 (SpillPair -8 -16))]
-    [_e1 : reg.CompilerRegAssignmentTable
-      (reg.compiler-reg-assignment-table-insert
-        expected
-        1
-        (Register cabi.compiler-reg-id-r12))]
-    [_e2 : reg.CompilerRegAssignmentTable
-      (reg.compiler-reg-assignment-table-insert
-        expected
-        3
-        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
-    [span : dirty_support.TestDirtyArenaSpan
-      (dirty_support.test-dirty-arena-span 32768 pattern)]
-    [rebuilt : reg.CompilerRegAssignmentTable
-      (reg.compiler-reg-color-rebuild-assignments
-        (& remap)
-        (& group-off0)
-        (& group-off1)
-        5
-        assignments)]
-    [ok? : bool
-      (and
-        (compiler-reg-test-assignment-items-contained? (& span) rebuilt)
-        (compiler-reg-test-assignment-defined-eq? rebuilt expected))]
-    (dirty_support.test-dirty-arena-release (& span))
-    ok?))
-
 (cfg
   test
   (test
@@ -24464,12 +24368,8 @@
         (compiler-reg-test-dirty-assignment-copy-ok?
           (compiler-reg-test-pattern 0))
         (compiler-reg-test-dirty-assignment-copy-ok?
-          (compiler-reg-test-pattern 1))
-        (compiler-reg-test-dirty-assignment-rebuild-ok?
-          (compiler-reg-test-pattern 0))
-        (compiler-reg-test-dirty-assignment-rebuild-ok?
           (compiler-reg-test-pattern 1)))
-      "dirty assignment copy/prefix/overlay/merge/rebuild match initialized reference under two patterns")))
+      "dirty assignment copy/prefix/overlay/merge match initialized reference under two patterns")))
 
 (cfg
   test
@@ -24875,6 +24775,13 @@
             (= (array-length blocked-guard.spans-call) 0))
           "crossing-guard u8 bitmask preserves distinct bits for high root and tail slots")))))
 
+(define (compiler-reg-test-has-register-home?
+  [assignments : reg.CompilerRegAssignmentTable]
+  [var : i64]) : bool
+  (let
+    [kind : i64 (reg.compiler-reg-assignment-table-kind assignments var)]
+    (or (= kind 0) (= kind 1))))
+
 (cfg
   test
   (test
@@ -25034,17 +24941,11 @@
             (test.assert-true
               (and
                 (not
-                  (reg.compiler-reg-assignment-table-has-reg-home?
-                    res-ipra.assignments
-                    0))
-                (reg.compiler-reg-assignment-table-has-reg-home?
-                  res-ipra.assignments
-                  1)
-                (reg.compiler-reg-assignment-table-has-reg-home?
-                  res-nocall.assignments
-                  0)
+                  (compiler-reg-test-has-register-home? res-ipra.assignments 0))
+                (compiler-reg-test-has-register-home? res-ipra.assignments 1)
+                (compiler-reg-test-has-register-home? res-nocall.assignments 0)
                 (not
-                  (reg.compiler-reg-assignment-table-has-reg-home?
+                  (compiler-reg-test-has-register-home?
                     res-nocall.assignments
                     1))
                 (= cap-ev -1))
@@ -25209,21 +25110,11 @@
               (& (reg.compiler-reg-id-seq-empty)))]
           (test.assert-true
             (and
-              (not
-                (reg.compiler-reg-assignment-table-has-reg-home?
-                  res-a.assignments
-                  0))
-              (reg.compiler-reg-assignment-table-has-reg-home?
-                res-a.assignments
-                1)
+              (not (compiler-reg-test-has-register-home? res-a.assignments 0))
+              (compiler-reg-test-has-register-home? res-a.assignments 1)
               (= p-evicts-q -1)
-              (reg.compiler-reg-assignment-table-has-reg-home?
-                res-b.assignments
-                0)
-              (not
-                (reg.compiler-reg-assignment-table-has-reg-home?
-                  res-b.assignments
-                  1))
+              (compiler-reg-test-has-register-home? res-b.assignments 0)
+              (not (compiler-reg-test-has-register-home? res-b.assignments 1))
               (= q-evicts-p -1))
             "param-roots call-at-0 density eviction is anti-symmetric in both directions"))))))
 

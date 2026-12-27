@@ -3621,23 +3621,6 @@
               out
               (string.substring (& text) copied (- length copied)))))))))
 
-;; RESULT, an unstreamed emission, under the shared-object code model when the
-;; emission policy asks for it. A streamed emission is rewritten once its
-;; stream finishes, in the final-buffer entry instead.
-(define (compiler-backend-shared-object-unstreamed
-  [backend-state : be_state.CompilerBackendState]
-  [result : be_state.ResultCompilerBackendBuffer]) : be_state.ResultCompilerBackendBuffer
-  (match result
-    [(Ok buf)
-      (if (and
-        (be_state.compiler-backend-state-emission-target-policy backend-state).shared-object
-        (not
-          (be_facts.compiler-backend-assembly-stream-active?
-            (be_state.compiler-backend-state-stream-state backend-state))))
-        (compiler-backend-shared-object-assembly (text_buf.render buf))
-        (Ok buf))]
-    [(Err message) (Err message)]))
-
 (define (compiler-backend-entry-call-main
   [global-inits : String]
   [debug? : bool]) : String

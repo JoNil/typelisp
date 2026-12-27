@@ -762,11 +762,11 @@
           (cis.InternStructuralSessionHandle 0)
           (ast.ast-node-pool-reader-type-segment-bases)
           (& instr)))
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& spans)
         span-function
         (& instr))
-        [(Some found)
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
           (and
             (= (ast.ast-source-span-start-line found) 3)
             (= (ast.ast-source-span-end-col found) 9))]
@@ -5160,35 +5160,37 @@
         [(Some (fields [found span]))
           (= (ast.ast-source-span-start-line found) 4)]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& instr-spans)
         instr-function
         (& instr))
-        [(Some found)
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
           (and
             (= (ast.ast-source-span-start-line found) 7)
             (= (ast.ast-source-span-end-col found) 12))]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& grown-instr-spans)
         instr-function
         (& instr))
-        [(Some found)
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
           (and
             (= (ast.ast-source-span-start-line found) 7)
             (= (ast.ast-source-span-end-col found) 12))]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& provenance-instr-spans)
         source-provenance
         (& instr))
-        [(Some found) (= (ast.ast-source-span-start-line found) 1)]
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
+          (= (ast.ast-source-span-start-line found) 1)]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& provenance-instr-spans)
         generated-provenance
         (& instr))
-        [(Some found) (= (ast.ast-source-span-start-line found) 4)]
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
+          (= (ast.ast-source-span-start-line found) 4)]
         [(No) false]))))
 
 (define (compiler-ir-instr-seq-mov-dst?
