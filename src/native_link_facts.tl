@@ -128,10 +128,12 @@
 (define (native-link-shared-object? [value : (& str)]) : bool
   (string.contains (str_cat.str-cat value ".") ".so."))
 
-;; Advance the tracked raw-arg toggle state for one `RawArg` value. Returns
-;; true when the argument changes a stateful switch or opens/closes a group,
-;; so repeated switches (e.g. toggling `--as-needed` or `-Bstatic`) and
-;; multiple balanced groups are retained in order.
+;; Advance the tracked raw-arg toggle state for one `RawArg` value and record
+;; whether it contains library or shared-object inputs and under which
+;; `static-only` / `as-needed` states they are resolved. Returns true when the
+;; argument changes a stateful switch or opens/closes a group, so repeated
+;; switches (e.g. toggling `--as-needed` or `-Bstatic`) and multiple balanced
+;; groups are retained in order.
 (define (raw-arg-state-step!
   [value : (& str)]
   [as-needed : (&mut bool)]
@@ -139,7 +141,10 @@
   [gc-sections : (&mut bool)]
   [new-dtags : (&mut bool)]
   [export-dynamic : (&mut bool)]
-  [build-id : (&mut i64)]) : bool
+  [build-id : (&mut i64)]
+  [lib-mask : (&mut i64)]
+  [opt-lib : (&mut bool)]
+  [req-lib : (&mut bool)]) : bool
   (when
     (string.eq value "-rdynamic")
     (if (not (deref export-dynamic))
@@ -147,12 +152,37 @@
         (set! (deref export-dynamic) true)
         (return true))
       (return false)))
-  (unless (string.is-string-prefix-at value "-Wl," 0) (return false))
+  (unless
+    (string.is-string-prefix-at value "-Wl," 0)
+    (cond
+      [(or
+        (string.is-string-prefix-at value "-l" 0)
+        (string.is-string-prefix-at value "--library=" 0)
+        (string.eq value "--library")
+        (string.eq value "-pthread"))
+        (set!
+          (deref lib-mask)
+          (if (deref static-only)
+            2
+            1))
+        (if (deref as-needed)
+          (set! (deref opt-lib) true)
+          (set! (deref req-lib) true))]
+      [(and
+          (not (string.is-string-prefix-at value "-" 0))
+          (native-link-shared-object? value))
+        (if (deref as-needed)
+          (set! (deref opt-lib) true)
+          (set! (deref req-lib) true))]
+      [else unit])
+    (return false))
   (let
     [n : i64 (string.string-length value)]
     [start : i64 4]
     [changed : bool false]
     [skip-next : bool false]
+    [has-dyn-lib : bool false]
+    [has-static-lib : bool false]
     (while (<= start n)
       (let
         [end : i64 start]
@@ -168,13 +198,28 @@
               [(or
                   (string.eq tok "-L")
                   (string.eq tok "--library-path")
-                  (string.eq tok "-l")
-                  (string.eq tok "--library")
                   (string.eq tok "-rpath")
                   (string.eq tok "--rpath")
                   (string.eq tok "-R")
                   (string.eq tok "-z"))
                 (set! skip-next true)]
+              [(or (string.eq tok "-l") (string.eq tok "--library"))
+                (set! skip-next true)
+                (if (deref static-only)
+                  (set! has-static-lib true)
+                  (set! has-dyn-lib true))
+                (if (deref as-needed)
+                  (set! (deref opt-lib) true)
+                  (set! (deref req-lib) true))]
+              [(or
+                (string.is-string-prefix-at tok "-l" 0)
+                (string.is-string-prefix-at tok "--library=" 0))
+                (if (deref static-only)
+                  (set! has-static-lib true)
+                  (set! has-dyn-lib true))
+                (if (deref as-needed)
+                  (set! (deref opt-lib) true)
+                  (set! (deref req-lib) true))]
               [(string.eq tok "--as-needed")
                 (unless
                   (deref as-needed)
@@ -248,8 +293,23 @@
                   (string.eq tok "-(")
                   (string.eq tok "-)"))
                 (set! changed true)]
+              [(and
+                  (not (string.is-string-prefix-at tok "-" 0))
+                  (native-link-shared-object? tok))
+                (if (deref as-needed)
+                  (set! (deref opt-lib) true)
+                  (set! (deref req-lib) true))]
               [else unit])))
         (set! start (+ end 1))))
+    (set!
+      (deref lib-mask)
+      (+
+        (if has-dyn-lib
+          1
+          0)
+        (if has-static-lib
+          2
+          0)))
     changed))
 
 ;; The rows of `facts` in `order` that link. A repeated library, search path or
@@ -257,7 +317,9 @@
 ;; its scope: another scope's copy may be half of a pair. Stateful switches
 ;; (`--as-needed`, `-Bstatic`, `--gc-sections`, `--enable-new-dtags`,
 ;; `--export-dynamic`, `--build-id`) stay where they change state, group
-;; delimiters stay, and a library or shared object so far linked only as
+;; delimiters stay, a library (whether `(Library)`, `-l`, `-Wl,-l`,
+;; `--library`, or `-pthread`) links again when `static-only` (`-Bstatic` /
+;; `-Bdynamic`) changes, and a library or shared object so far linked only as
 ;; needed links again where it is not.
 (define (native-link-linked
   [facts : (& NativeLinkFacts)]
@@ -280,20 +342,12 @@
           (match (& fact.kind)
             [(RawArg) (string.copy (& fact.scope))]
             [_ (string.copy "")])]
-        ;; The length says where the scope ends and the value starts.
-        [key : String
-          (str_cat.str-cat
-            (string.int->string (native-link-kind-tag (& fact.kind)))
-            ":"
-            (string.int->string (string.string-length (& scope)))
-            ":"
-            scope
-            value)]
-        [new? : bool (not (value_set.contains-borrowed? (& seen) (& key)))]
         [raw? : bool (native-link-kind? fact (& (RawArg)))]
+        [lib-mask : i64 0]
+        [opt-lib : bool false]
+        [req-lib : bool false]
         [switch? : bool
-          (and
-            raw?
+          (if raw?
             (raw-arg-state-step!
               value
               (&mut as-needed)
@@ -301,21 +355,42 @@
               (&mut gc-sections)
               (&mut new-dtags)
               (&mut export-dynamic)
-              (&mut build-id)))]
-        [again? : bool
-          (or
-            switch?
-            (and
-              (not as-needed)
-              (value_set.contains-borrowed? (& optional) (& key))))]
-        (when again? (value_set.remove-borrowed! optional (& key)))
+              (&mut build-id)
+              (&mut lib-mask)
+              (&mut opt-lib)
+              (&mut req-lib))
+            (begin
+              (when
+                (native-link-kind? fact (& (Library)))
+                (set!
+                  lib-mask
+                  (if static-only
+                    2
+                    1))
+                (if as-needed
+                  (set! opt-lib true)
+                  (set! req-lib true)))
+              false))]
+        ;; `lib-mask` separates `-Bstatic` from `-Bdynamic` lookups of the same
+        ;; library input; the length says where the scope ends and the value
+        ;; starts.
+        [key : String
+          (str_cat.str-cat
+            (string.int->string (native-link-kind-tag (& fact.kind)))
+            ":"
+            (string.int->string lib-mask)
+            ":"
+            (string.int->string (string.string-length (& scope)))
+            ":"
+            scope
+            value)]
+        [new? : bool (not (value_set.contains-borrowed? (& seen) (& key)))]
+        [promote? : bool
+          (and req-lib (value_set.contains-borrowed? (& optional) (& key)))]
+        [again? : bool (or switch? promote?)]
+        (when promote? (value_set.remove-borrowed! optional (& key)))
         (when
-          (and
-            as-needed
-            new?
-            (or
-              (native-link-kind? fact (& (Library)))
-              (and raw? (native-link-shared-object? value))))
+          (and opt-lib new?)
           (value_set.insert! optional (string.copy (& key))))
         (when
           (or again? new?)
