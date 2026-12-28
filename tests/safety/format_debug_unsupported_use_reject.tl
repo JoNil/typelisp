@@ -1,5 +1,4 @@
 (import stdlib.vector)
-(import stdlib.debug)
 (import stdlib.format)
 
 (define (note! [_value : i64]) : unit
