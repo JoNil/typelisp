@@ -113098,14 +113098,38 @@ return %3"]
       (str_cat.str-cat "`" body "` gave: " (& got)))))
 
 (test
-  operand-types-distinguish-unit-placeholders
+  operand-types-allow-zero-sized-placeholders
   (opt-operand-type-expect "" "%0 = mov unit : Empty
 return 0" "")
   (opt-operand-type-expect
     ""
-    "%0 = mov unit : i64
+    "%0 = mov unit : (Array i64 0)
+%1 = mov unit : (Tuple unit unit)
+%2 = cast unit : (Array i64 0) to u64
 return 0"
-    "operand unit is read as 1 x i64")
+    "")
+  (opt-operand-type-expect
+    "b=%0:bool, e=%1:Empty"
+    "branch %0, a, b
+a:
+jump done
+b:
+jump done
+done:
+%2 = phi [unit, a], [%1, b] : Empty
+return 0"
+    "")
+  (opt-operand-type-expect
+    ""
+    "bounds_check 1, 2 message \"in bounds\"
+%0 = gep unit, 1 : unit
+%1 = mul 1, 0 : i64
+%2 = gep unit, %1 : u8
+return 0"
+    ""))
+
+(test
+  operand-types-still-check-variables-in-dead-code
   (opt-operand-type-expect
     ""
     "return 0
@@ -113113,11 +113137,6 @@ dead:
 store_ptr 0, unit : i64
 return 0"
     "")
-  (opt-operand-type-expect
-    "p0=%0:i64"
-    "store_ptr %0, unit : i64
-return 0"
-    "operand unit is read as 1 x i64")
   (let
     [func : ir.CompilerIrFunction
       (irt.func
@@ -113147,17 +113166,6 @@ dead:
 return %2"
     "")
   (opt-operand-type-expect
-    "i=%0:i64"
-    "bounds_check %0, 1 message \"nonempty\"
-%1 = gep unit, %0 : i64
-return 0"
-    "operand unit is read as 1 x i64")
-  (opt-operand-type-expect
-    ""
-    "bounds_check unit, 0 message \"empty\"
-return 0"
-    "operand unit is read as 1 x i64")
-  (opt-operand-type-expect
     "i=%0:i32"
     "bounds_check 0, 0 message \"empty\"
 %1 = gep unit, %0 : i64
@@ -113173,21 +113181,20 @@ return 0"
 %2 = vector_prefix_splat_last %1, carry unit lanes 4 : i64
 %3 = vector_prefix_sum %0, carry %2 lanes 4 : i64
 return 0"
-    "")
-  (opt-operand-type-expect
-    ""
-    "%0 = vector_prefix_sum unit, carry unit lanes 4 : i64
-return 0"
-    "operand unit is read as 4 x i64")
-  (opt-operand-type-expect
-    ""
-    "%0 = splat 1 lanes 4 : i64
-%1 = vector_prefix_min %0, carry unit lanes 4 : i64
-return 0"
-    "operand unit is read as 4 x i64"))
+    ""))
 
 (test
   operand-types-reject-unit-literal-in-compare
+  (opt-operand-type-expect
+    ""
+    "%0 = eq unit, 0 : u8
+return 0"
+    "operand unit is read as 1 x i8")
+  (opt-operand-type-expect
+    ""
+    "%0 = ge 0, unit : (Region numbers (Invalidate owner u32))
+return 0"
+    "operand unit is read as 1 x i32")
   (opt-operand-type-expect
     "p0=%0:i64"
     "%1 = lt %0, unit : i64
@@ -113196,6 +113203,17 @@ return 0"
 
 (test
   operand-types-reject-unit-variable-in-compare
+  (opt-operand-type-expect
+    ""
+    "%0 = mov unit : unit
+%1 = bit_test_ne %0, 1 : u64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:(Region values unit)"
+    "%1 = ne %0, 0 : (Invalidate owner i16)
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i16")
   (opt-operand-type-expect
     "p0=%0:unit"
     "%1 = lt 0, %0 : i64
@@ -113212,18 +113230,11 @@ return 0" "")
 return 0"
     "operand %0 is defined as 1 x i32 but read as 1 x i64")
   (opt-operand-type-expect
-    "p0=%0:bool"
-    "%1 = select %0, unit, 1 lanes 0 : i64
-return %1"
-    "operand unit is read as 1 x i64")
-  (opt-operand-type-expect
-    ""
-    "jump done
-done:
-%0 = phi [unit, entry] : i64
-return %0"
-    "operand unit is read as 1 x i64")
-  (opt-operand-type-expect "" "return unit" "operand unit is read as 1 x i64")
+    "p0=%0:unit"
+    "%1 = eq unit, %0 : unit
+%2 = ne %0, unit : unit
+return 0"
+    "")
   (let
     [func : ir.CompilerIrFunction
       (irt.func

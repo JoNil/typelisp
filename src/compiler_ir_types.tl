@@ -3225,35 +3225,32 @@
           (set! index (+ index 1))))]
     [(Return maybe)
       (match maybe
-        [(Some value) (,visit ,@contexts (CompilerIrOperandRole.Scalar) value)]
+        [(Some value) (,visit ,@contexts (Scalar) value)]
         [(No) unit])]
     [(Pack _ words _)
       (let
         [index : i64 0]
         (while (< index words.len)
-          (,visit
-            ,@contexts
-            (CompilerIrOperandRole.Scalar)
-            (& (array-ref words.slots index)))
+          (,visit ,@contexts (Scalar) (& (array-ref words.slots index)))
           (set! index (+ index 1))))]
     [(TailCallIndirect callee args _)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) callee)
+      (,visit ,@contexts (Address) callee)
       (,visit-args ,@contexts args)]
     [(CallIndirect payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.callee))
+      (,visit ,@contexts (Address) (& payload.callee))
       (,visit-args ,@contexts (& payload.args))]
     [(CallIndirectC payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.callee))
+      (,visit ,@contexts (Address) (& payload.callee))
       (,visit-args ,@contexts (& payload.args))]
     [(CallCAbiStoreResult payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.base))
+      (,visit ,@contexts (Address) (& payload.base))
       (,visit-args ,@contexts (& payload.args))]
     [(CallIndirectCAbiStoreResult payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.base))
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.callee))
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Address) (& payload.callee))
       (,visit-args ,@contexts (& payload.args))]
     [(SpmdCall payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Mask) (& payload.active-mask))
+      (,visit ,@contexts (Mask) (& payload.active-mask))
       (let
         [index : i64 0]
         (while (< index payload.args.len)
@@ -3270,49 +3267,46 @@
     [(VectorUnOp payload)
       (,visit ,@contexts (Vector) (& payload.src))
       (match (& payload.mask)
-        [(Some mask) (,visit ,@contexts (CompilerIrOperandRole.Mask) mask)]
+        [(Some mask) (,visit ,@contexts (Mask) mask)]
         [(No) unit])]
     [(VectorPrefix payload)
       (,visit ,@contexts (Vector) (& payload.src))
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.carry))]
+      (,visit ,@contexts (Scalar) (& payload.carry))]
     [(VectorCompare payload)
       (,visit ,@contexts (Vector) (& payload.lhs))
       (,visit ,@contexts (Vector) (& payload.rhs))]
     [(Select payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Mask) (& payload.mask))
+      (,visit ,@contexts (Mask) (& payload.mask))
       (,visit ,@contexts (Vector) (& payload.on-true))
       (,visit ,@contexts (Vector) (& payload.on-false))]
     [(FloatMulAdd payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.a))
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.b))
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.c))]
+      (,visit ,@contexts (Scalar) (& payload.a))
+      (,visit ,@contexts (Scalar) (& payload.b))
+      (,visit ,@contexts (Scalar) (& payload.c))]
     [(VectorStore payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.base))
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.index))
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Scalar) (& payload.index))
       (,visit ,@contexts (Vector) (& payload.value))]
     [(PredicatedStore payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.base))
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.index))
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Scalar) (& payload.index))
       (,visit ,@contexts (Vector) (& payload.value))
-      (,visit ,@contexts (CompilerIrOperandRole.Mask) (& payload.mask))]
+      (,visit ,@contexts (Mask) (& payload.mask))]
     [(PredicatedLoad payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.base))
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.index))
-      (,visit ,@contexts (CompilerIrOperandRole.Mask) (& payload.mask))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Scalar) (& payload.index))
+      (,visit ,@contexts (Mask) (& payload.mask))]
     [(GatherLoad payload)
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.base))
-      (,visit ,@contexts (CompilerIrOperandRole.Address) (& payload.index-base))
-      (,visit ,@contexts (CompilerIrOperandRole.Scalar) (& payload.index))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Address) (& payload.index-base))
+      (,visit ,@contexts (Scalar) (& payload.index))]
     [(VectorShuffle payload)
       (,visit ,@contexts (Vector) (& payload.source))
       (,visit ,@contexts (Vector) (& payload.selector-low))
       (match (& payload.selector-high)
         [(Some value) (,visit ,@contexts (Vector) value)]
         [(No) unit])
-      (,visit
-        ,@contexts
-        (CompilerIrOperandRole.Scalar)
-        (& payload.active-lanes))]
+      (,visit ,@contexts (Scalar) (& payload.active-lanes))]
     [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
          (EntryArgv _) (EntryEnvp _) (Lend _ _ _) (Gep _ _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
