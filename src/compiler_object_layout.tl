@@ -63,29 +63,6 @@
         n))
     (set! out.len (+ start n))))
 
-;; Copy `count` bytes between two distinct arrays with one range check per
-;; side and a single bulk move.
-(define (compiler-object-layout-copy-bytes!
-  [dst : (&mut dst (__tl_dyn-array u8))]
-  [dst-start : i64]
-  [src : (& src (__tl_dyn-array u8))]
-  [src-start : i64]
-  [count : i64]) : unit
-  (byte_buf_core.byte-buf-builder-check-range
-    (array-length dst)
-    dst-start
-    count)
-  (byte_buf_core.byte-buf-builder-check-range
-    (array-length src)
-    src-start
-    count)
-  (unsafe
-    (string.str-copy-bytes-into
-      (ptr-offset (ptr-cast (__tl_array-data (deref src)) : (Ptr u8)) src-start)
-      (ptr-cast (__tl_array-data (deref dst)) : (MutPtr u8))
-      dst-start
-      count)))
-
 (define (compiler-object-layout-align-offset [offset : i64] [align : i64]) : i64
   (if (<= align 1)
     offset

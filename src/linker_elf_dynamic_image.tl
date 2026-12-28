@@ -35,7 +35,6 @@
 (import linker_elf_image_validate as validate)
 (import linker_elf_object_reader as elf)
 (import compiler_object_elf as object_elf)
-(import compiler_object_layout as obj)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le as le)
 (import stdlib.crypto_sha1_git as sha1)
@@ -3095,7 +3094,7 @@
                 (array-ref l.ranges dynamic-section).start
                 (& dynamic-bytes))
               ;; .shstrtab and the section headers.
-              (obj.compiler-object-layout-copy-bytes!
+              (buf.byte-buf-builder-copy-array-range-into
                 (&mut out)
                 names-at
                 (& names-table.slots)
@@ -3108,7 +3107,7 @@
                 (& name-offsets)
                 names-at
                 names-table.len)
-              (obj.compiler-object-layout-copy-bytes!
+              (buf.byte-buf-builder-copy-array-range-into
                 (&mut out)
                 sh-at
                 (& headers.slots)

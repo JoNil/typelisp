@@ -1,5 +1,4 @@
 ;; Layout and relocate the selected graph for TypeLisp's non-PIE syscall ABI.
-(import compiler_object_layout as object_layout)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import linker_elf_static_input as input)
@@ -7,6 +6,7 @@
 (import linker_elf_static_backtrace as backtrace)
 (import linker_elf_static_unwind as unwind)
 (import linker_elf_static_sframe as sframe)
+(import stdlib.byte_buf_core as buf)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.string)
@@ -371,7 +371,7 @@
             (and
               (> (array-length s.bytes) 0)
               (not (and (= s.class input.data) (plan.zero-rw? p))))
-            (object_layout.compiler-object-layout-copy-bytes!
+            (buf.byte-buf-builder-copy-array-range-into
               (&mut out)
               (plan.file-offset p s.class s.offset)
               (& s.bytes)

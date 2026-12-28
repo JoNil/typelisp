@@ -5,8 +5,8 @@
 (import native_link_manifest_budget as budget)
 (import native_link_manifest_codec as codec)
 (import stdlib.clone)
-(import native_link_manifest_encoder as encoder)
-(import (encoder.encoder n.NativeLinkManifest) as manifest_encoder)
+(import stdlib.serialize)
+(import (serialize.encoder wire n.NativeLinkManifest) as manifest_encoder)
 
 (define (normalize-manifest [value : n.NativeLinkManifest]) : n.NativeLinkManifest
   (set! value.roots (codec.sort-roots value.roots))

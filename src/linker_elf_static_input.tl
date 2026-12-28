@@ -1,6 +1,5 @@
 ;; Translate checked ET_REL records and the selected ordinary GNU ar members
 ;; to the link graph. Only compiler-owned objects enter this profile.
-(import compiler_object_layout as object_layout)
 (import linker_elf_object_reader as elf)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive)
@@ -12,6 +11,7 @@
 (import linker_elf_sframe as sframe_input)
 (import stdlib.arena)
 (import stdlib.byte_buf)
+(import stdlib.byte_buf_core as buf)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.hashmap)
@@ -509,7 +509,7 @@
           [contents : (__tl_dyn-array u8) (__tl_make-array u8 n)]
           (when
             (> n 0)
-            (object_layout.compiler-object-layout-copy-bytes!
+            (buf.byte-buf-builder-copy-array-range-into
               (&mut contents)
               0
               obj.bytes

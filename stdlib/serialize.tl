@@ -1062,10 +1062,11 @@
       `(begin)
       `(import ,(comptime.expr-var enum-module) as ,source-alias))))
 
-;: Emit one recursive generated serializer import needed by a nested value type.
+;: Emit one generated serializer import needed by a nested value type.
 (defmacro (nested-import-for-type
-  [format : Module]
+  [format-expr : comptime.Expr]
   [codec : comptime.Expr]
+  [mode : String]
   [value-type : type]
   [nested-alias : comptime.Expr]) : Decls
   (let
@@ -1074,8 +1075,6 @@
         [(comptime.Expr.Var found) found]
         [_ (comptime.comptime-error "serialize: nested alias must be a name")])]
     [value-kind : String (type-kind value-type)]
-    [format-expr : comptime.Expr
-      (comptime.expr-var (comptime.module-name format))]
     (match value-kind
       ["box"
         (let
@@ -1085,6 +1084,7 @@
           `(stdlib.serialize.nested-import-for-type
             ,format-expr
             ,codec
+            ,mode
             ,element-type
             ,(comptime.expr-var element-alias)))]
       ["struct" `(import (,codec ,format-expr ,value-type) as ,nested-alias)]
@@ -1096,6 +1096,7 @@
           `(stdlib.serialize.nested-import-for-type
             ,format-expr
             ,codec
+            ,mode
             ,element-type
             ,(comptime.expr-var element-alias)))]
       ["dyn-array"
@@ -1106,192 +1107,162 @@
           `(stdlib.serialize.nested-import-for-type
             ,format-expr
             ,codec
+            ,mode
             ,element-type
             ,(comptime.expr-var element-alias)))]
       ["tuple"
         `(stdlib.serialize.nested-imports-for-tuple
           ,format-expr
           ,codec
+          ,mode
           ,value-type
-          ,nested-alias
-          0)]
+          ,nested-alias)]
       ["enum"
-        `(begin
-          (stdlib.serialize.enum-source-import ,value-type ,nested-alias)
-          (stdlib.serialize.nested-imports-for-enum
+        (if (string.eq (comptime.expr-string-value mode) "encode")
+          `(stdlib.serialize.nested-imports-for-enum-payloads
             ,format-expr
             ,codec
+            ,mode
             ,value-type
-            ,nested-alias
-            0))]
+            ,nested-alias)
+          `(stdlib.serialize.nested-imports-for-enum
+            ,format-expr
+            ,codec
+            ,mode
+            ,value-type
+            ,nested-alias))]
       [_ `(begin)])))
 
-;: Emit recursive generated serializer imports needed for tuple element types.
+;: Emit generated serializer imports needed for tuple element types.
 (defmacro (nested-imports-for-tuple
-  [format : Module]
+  [format-expr : comptime.Expr]
   [codec : comptime.Expr]
+  [mode : String]
   [tuple-type : type]
-  [nested-alias : comptime.Expr]
-  [index-expr : comptime.Expr]) : Decls
-  (match index-expr
-    [(comptime.Expr.Int index)
-      (if (>= index (tuple-element-count tuple-type))
-        `(begin)
-        (let
-          [element-type : comptime.Expr (tuple-element-type tuple-type index)]
-          [element-alias : comptime.Expr
-            (match nested-alias
-              [(comptime.Expr.Var nested-alias-text)
-                (comptime.expr-var
-                  (comptime.string-append
-                    (comptime.string-append nested-alias-text "_tuple_")
-                    (comptime.int->string index)))]
-              [_
-                (comptime.comptime-error
-                  "serialize: nested alias must be a name")])]
-          [format-expr : comptime.Expr
-            (comptime.expr-var (comptime.module-name format))]
-          [next-index : comptime.Expr (comptime.expr-int (+ index 1))]
+  [nested-alias : comptime.Expr]) : Decls
+  (let
+    [declarations : comptime.Expr `(begin)]
+    [alias-text : String
+      (match nested-alias
+        [(comptime.Expr.Var found) found]
+        [_ (comptime.comptime-error "serialize: nested alias must be a name")])]
+    [count : i64 (tuple-element-count tuple-type)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [element-type : comptime.Expr (tuple-element-type tuple-type index)]
+        [element-alias : String
+          (comptime.string-append
+            (comptime.string-append alias-text "_tuple_")
+            (comptime.int->string index))]
+        (set!
+          declarations
           `(begin
-            (stdlib.serialize.nested-imports-for-tuple
-              ,format-expr
-              ,codec
-              ,tuple-type
-              ,nested-alias
-              ,next-index)
+            ,declarations
             (stdlib.serialize.nested-import-for-type
               ,format-expr
               ,codec
+              ,mode
               ,element-type
-              ,element-alias))))]
-    [_
-      (comptime.comptime-error
-        "serialize: nested tuple import index must be an integer literal")]))
+              ,(comptime.expr-var element-alias)))))
+      (set! index (+ index 1)))
+    declarations))
 
-;: Emit recursive generated serializer imports needed for enum payload types.
+;: Emit generated serializer imports needed for enum payload types.
 (defmacro (nested-imports-for-enum-payloads
-  [format : Module]
+  [format-expr : comptime.Expr]
   [codec : comptime.Expr]
+  [mode : String]
   [enum-type : type]
-  [nested-alias : comptime.Expr]
-  [variant-index-expr : comptime.Expr]
-  [payload-index-expr : comptime.Expr]) : Decls
-  (match variant-index-expr
-    [(comptime.Expr.Int variant-index)
-      (match payload-index-expr
-        [(comptime.Expr.Int payload-index)
-          (if (>=
-            payload-index
-            (enum-variant-payload-count enum-type variant-index))
-            `(begin)
-            (let
-              [payload-type : comptime.Expr
-                (enum-variant-payload-type
-                  enum-type
-                  variant-index
-                  payload-index)]
-              [payload-alias : comptime.Expr
-                (match nested-alias
-                  [(comptime.Expr.Var nested-alias-text)
-                    (comptime.expr-var
-                      (comptime.string-append
-                        (comptime.string-append
-                          (comptime.string-append
-                            (comptime.string-append
-                              nested-alias-text
-                              "_variant_")
-                            (comptime.int->string variant-index))
-                          "_payload_")
-                        (comptime.int->string payload-index)))]
-                  [_
-                    (comptime.comptime-error
-                      "serialize: nested alias must be a name")])]
-              [format-expr : comptime.Expr
-                (comptime.expr-var (comptime.module-name format))]
-              [next-index : comptime.Expr
-                (comptime.expr-int (+ payload-index 1))]
+  [nested-alias : comptime.Expr]) : Decls
+  (let
+    [declarations : comptime.Expr `(begin)]
+    [alias-text : String
+      (match nested-alias
+        [(comptime.Expr.Var found) found]
+        [_ (comptime.comptime-error "serialize: nested alias must be a name")])]
+    [variant : i64 0]
+    (while (< variant (enum-variant-count enum-type))
+      (let
+        [prefix : String
+          (comptime.string-append
+            (comptime.string-append alias-text "_variant_")
+            (comptime.string-append (comptime.int->string variant) "_payload_"))]
+        [payload : i64 0]
+        (while (< payload (enum-variant-payload-count enum-type variant))
+          (let
+            [payload-type : comptime.Expr
+              (enum-variant-payload-type enum-type variant payload)]
+            [payload-alias : String
+              (comptime.string-append prefix (comptime.int->string payload))]
+            (set!
+              declarations
               `(begin
-                (stdlib.serialize.nested-imports-for-enum-payloads
-                  ,format-expr
-                  ,codec
-                  ,enum-type
-                  ,nested-alias
-                  ,variant-index-expr
-                  ,next-index)
+                ,declarations
                 (stdlib.serialize.nested-import-for-type
                   ,format-expr
                   ,codec
+                  ,mode
                   ,payload-type
-                  ,payload-alias))))]
-        [_
-          (comptime.comptime-error
-            "serialize: nested enum payload index must be an integer literal")])]
-    [_
-      (comptime.comptime-error
-        "serialize: nested enum variant index must be an integer literal")]))
+                  ,(comptime.expr-var payload-alias)))))
+          (set! payload (+ payload 1))))
+      (set! variant (+ variant 1)))
+    declarations))
 
-;: Emit recursive generated serializer imports needed for all enum variants.
+;: Emit generated serializer imports needed for all enum variants.
 (defmacro (nested-imports-for-enum
-  [format : Module]
+  [format-expr : comptime.Expr]
   [codec : comptime.Expr]
+  [mode : String]
   [enum-type : type]
-  [nested-alias : comptime.Expr]
-  [variant-index-expr : comptime.Expr]) : Decls
-  (match variant-index-expr
-    [(comptime.Expr.Int variant-index)
-      (if (>= variant-index (enum-variant-count enum-type))
-        `(begin)
-        (let
-          [format-expr : comptime.Expr
-            (comptime.expr-var (comptime.module-name format))]
-          [next-index : comptime.Expr (comptime.expr-int (+ variant-index 1))]
-          `(begin
-            (stdlib.serialize.nested-imports-for-enum
-              ,format-expr
-              ,codec
-              ,enum-type
-              ,nested-alias
-              ,next-index)
-            (stdlib.serialize.nested-imports-for-enum-payloads
-              ,format-expr
-              ,codec
-              ,enum-type
-              ,nested-alias
-              ,variant-index-expr
-              0))))]
-    [_
-      (comptime.comptime-error
-        "serialize: nested enum import index must be an integer literal")]))
+  [nested-alias : comptime.Expr]) : Decls
+  (if (string.eq (comptime.expr-string-value mode) "decode")
+    `(begin
+      (stdlib.serialize.enum-source-import ,enum-type ,nested-alias)
+      (stdlib.serialize.nested-imports-for-enum-payloads
+        ,format-expr
+        ,codec
+        ,mode
+        ,enum-type
+        ,nested-alias))
+    `(stdlib.serialize.nested-imports-for-enum-payloads
+      ,format-expr
+      ,codec
+      ,mode
+      ,enum-type
+      ,nested-alias)))
 
-;: Emit recursive generated serializer imports needed for nested struct fields.
+;: Emit generated serializer imports needed for nested struct fields.
 (defmacro (nested-imports
   [format : Module]
   [codec : comptime.Expr]
-  [T : type]
-  [index-expr : comptime.Expr]) : Decls
-  (match index-expr
-    [(comptime.Expr.Int index)
-      (if (>= index (struct-field-count T))
-        `(begin)
-        (let
-          [field-type : comptime.Expr (struct-field-type T index)]
-          [next-index : comptime.Expr (comptime.expr-int (+ index 1))]
-          [format-expr : comptime.Expr
-            (comptime.expr-var (comptime.module-name format))]
-          [nested-alias-text : String
+  [mode : String]
+  [T : type]) : Decls
+  (let
+    [declarations : comptime.Expr `(begin)]
+    [format-expr : comptime.Expr
+      (comptime.expr-var (comptime.module-name format))]
+    [index : i64 0]
+    (while (< index (struct-field-count T))
+      (let
+        [field-type : comptime.Expr (struct-field-type T index)]
+        [field-alias : comptime.Expr
+          (comptime.expr-var
             (comptime.string-append
               "__serialize_nested_f"
-              (comptime.int->string index))]
+              (comptime.int->string index)))]
+        (set!
+          declarations
           `(begin
-            (stdlib.serialize.nested-imports ,format-expr ,codec ,T ,next-index)
+            ,declarations
             (stdlib.serialize.nested-import-for-type
               ,format-expr
               ,codec
+              ,mode
               ,field-type
-              ,(comptime.expr-var nested-alias-text)))))]
-    [_
-      (comptime.comptime-error
-        "serialize: nested import index must be an integer literal")]))
+              ,field-alias))))
+      (set! index (+ index 1)))
+    declarations))
 
 ;: Emit generic encode/decode helpers for type `T` and strategy `format`.
 (defmacro (serialize [format : Module] [T : type]) : Module
@@ -1380,8 +1351,8 @@
                 (stdlib.serialize.nested-imports
                   ,format-module-expr
                   stdlib.serialize.serialize
-                  ,T
-                  0)
+                  "decode"
+                  ,T)
                 (defenum Result
                   (:must-use)
                   (Ok ,T)
@@ -1436,6 +1407,7 @@
                 (stdlib.serialize.nested-import-for-type
                   ,format-module-expr
                   stdlib.serialize.serialize
+                  "decode"
                   ,T
                   ,root-alias)
                 (defenum Result
@@ -1513,10 +1485,12 @@
       (stdlib.serialize.nested-imports
         ,format-module-expr
         stdlib.serialize.encoder
-        ,T
-        0)
-      (define (encode-ref [value : (& value ,T)]) : __serialize_format.Value
+        "encode"
+        ,T)
+      (define (encode-ref [value : (& value ,T)])
+        (:cold) : __serialize_format.Value
         (,object-finish-hook
           (stdlib.serialize.encode-fields ,format-module-expr ,T 0 value)))
-      (define (encode [value : ,T]) : __serialize_format.Value
+      (define (encode [value : ,T])
+        (:cold) : __serialize_format.Value
         (encode-ref (& value))))))

@@ -9,13 +9,13 @@
 (import native_link_manifest_binary as binary)
 (import native_link_manifest_budget as budget)
 (import stdlib.clone)
-(import native_link_manifest_encoder as encoder)
+(import stdlib.serialize)
 (import stdlib.comptime)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.byte_buf)
-(import (encoder.encoder n.NativeToolchainProfile) as profile_encoder)
+(import (serialize.encoder wire n.NativeToolchainProfile) as profile_encoder)
 
 (defenum NativeCodecError
   (InputBudgetExceeded)

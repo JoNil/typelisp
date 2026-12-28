@@ -207,25 +207,30 @@
       (let
         [part : (& p layout.DebugSection) (& (array-ref p.debug i))]
         [n (array-length part.bytes)]
-        (obj.compiler-object-layout-copy-bytes! out cursor (& part.bytes) 0 n)
+        (buf.byte-buf-builder-copy-array-range-into
+          out
+          cursor
+          (& part.bytes)
+          0
+          n)
         (+= cursor n))))
   (le.set-u64! out 40 t.sh-off)
   (le.set-u16! out 58 64)
   (le.set-u16! out 60 (/ t.headers.len 64))
   (le.set-u16! out 62 (- (/ t.headers.len 64) 1))
-  (obj.compiler-object-layout-copy-bytes!
+  (buf.byte-buf-builder-copy-array-range-into
     out
     t.sym-off
     (& t.symbols.slots)
     0
     t.symbols.len)
-  (obj.compiler-object-layout-copy-bytes!
+  (buf.byte-buf-builder-copy-array-range-into
     out
     t.str-off
     (& t.names.slots)
     0
     t.names.len)
-  (obj.compiler-object-layout-copy-bytes!
+  (buf.byte-buf-builder-copy-array-range-into
     out
     t.sh-off
     (& t.headers.slots)
