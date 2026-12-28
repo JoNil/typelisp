@@ -77930,19 +77930,23 @@ return 0" true)
 ;; whole loop. In a quiet loop it leaves. With twelve more values defined
 ;; before the loop and read on every trip (the opt-lp-pressure builders), the
 ;; loop's integer peak already fills the register pool, so the copy would only
-;; spill and the add stays (opt-licm-value-invariant?).
-(define (opt-lpc-tail-instrs [symbols : OptMrTestSymbols]) : ir.CompilerIrInstrSeq
+;; spill and the add stays (opt-licm-arithmetic-loads). The same holds for `mr_c`,
+;; which nothing in the program writes.
+(define (opt-lpc-tail-instrs [symbols : OptMrTestSymbols] [cell : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (ir.CompilerIrInstr.Load 50 (GlobalAddr symbols.b) (I64))
+    (ir.CompilerIrInstr.Load 52 (GlobalAddr cell) (I64))
     (opt-test-instr-seq-prepend
-      (ir.ir-binop 8 (Add) (Var 1) (Var 50) (I64))
+      (ir.ir-binop 8 (Add) (Var 1) (Var 52) (I64))
       (opt-test-instr-seq-prepend
         (ir.ir-call 11 symbols.write-a Nil (I64))
         (opt-test-instr-seq-prepend
           (ir.ir-binop 9 (Add) (Var 8) (Var 4) (I64))
           (opt-licm-loop-finish-instrs))))))
 
-(define (opt-lpc-blocks [symbols : OptMrTestSymbols] [pressured? : bool]) : ir.CompilerIrBlockList
+(define (opt-lpc-blocks
+  [symbols : OptMrTestSymbols]
+  [cell : i64]
+  [pressured? : bool]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
     (irt.blocks
       "body:
@@ -77967,8 +77971,8 @@ return 0" true)
             (opt-lp-pressure-live-in-floor)
             (opt-lp-pressure-live-in-ceiling)
             4
-            (opt-lpc-tail-instrs symbols))
-          (opt-lpc-tail-instrs symbols))
+            (opt-lpc-tail-instrs symbols cell))
+          (opt-lpc-tail-instrs symbols cell))
         (irt.instr "%4 = phi [%3, entry], [%5, body] : i64")))))
 
 (define (opt-lpc-licm
@@ -78019,14 +78023,15 @@ return 0" true)
             found)])]
     [(No) false]))
 
-(define (compiler-optimize-licm-cell-arith-pressure-self-test) : i64
+(define (compiler-optimize-licm-cell-arith-pressure-self-test
+  [symbols : OptMrTestSymbols]
+  [cell : i64]) : i64
   (let
-    [symbols : OptMrTestSymbols (opt-mr-test-symbols)]
     [cells : opt.OptGlobalCellSummary (opt-mr-test-cells symbols)]
     [quiet : ir.CompilerIrBlockList
-      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols false))]
+      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols cell false))]
     [pressured : ir.CompilerIrBlockList
-      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols true))]
+      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols cell true))]
     (cond
       [(not (opt-lpc-defines? (& quiet) (ir.compiler-ir-label "entry") 8)) 1]
       [(opt-lpc-defines? (& quiet) (ir.compiler-ir-label "loop") 8) 2]
@@ -78036,10 +78041,16 @@ return 0" true)
 
 (test
   licm-cell-arith-pressure
-  (test.assert-i64-eq
-    (compiler-optimize-licm-cell-arith-pressure-self-test)
-    42
-    "an add whose global operand is invariant only by the per-global cell-write answer leaves a quiet loop, and stays in the same loop once twelve more values live across it fill the integer register pool"))
+  (let
+    [symbols : OptMrTestSymbols (opt-mr-test-symbols)]
+    (test.assert-i64-eq
+      (compiler-optimize-licm-cell-arith-pressure-self-test symbols symbols.b)
+      42
+      "an add whose global operand is invariant only by the per-global cell-write answer leaves a quiet loop, and stays in the same loop once twelve more values live across it fill the integer register pool")
+    (test.assert-i64-eq
+      (compiler-optimize-licm-cell-arith-pressure-self-test symbols symbols.c)
+      42
+      "the same for a global that nothing in the program writes")))
 
 (test
   licm-global-cell-mod-ref

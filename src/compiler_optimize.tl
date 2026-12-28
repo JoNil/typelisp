@@ -30405,10 +30405,11 @@
     [(Empty) 3]))
 
 ;; The loads of cells this loop does not write that its invariant arithmetic reads:
-;; with the load the arithmetic leaves too. A cell nothing in the program writes
-;; qualifies whatever the loop calls, any other one within the live-in budget
-;; (`room?`). A load with no such reader is left to opt-licm-global-promote: it folds
-;; into its use, and a register for it would live across the loop's calls.
+;; with the load the arithmetic leaves too. A loop that can write some cell pays for it
+;; within the live-in budget (`room?`), also when nothing in the program writes this
+;; one: the result lives across the loop's calls, and without a register for it every
+;; use reads the frame. A load with no such reader is left to opt-licm-global-promote:
+;; it folds into its use, and a register for it would live across the loop's calls.
 (define (opt-licm-arithmetic-loads
   [globals : (& globals (OptLicmGlobalFacts cells))]
   [room? : bool]
@@ -30437,7 +30438,7 @@
                       ;; two loads of one cell share the promotion's one load
                       (not (opt-label-contains names name))
                       (or
-                        (opt-licm-global-immutable? globals name)
+                        globals.clean?
                         (and
                           room?
                           (opt-licm-global-facts-invariant? globals name)))
