@@ -13114,16 +13114,18 @@
   [b : (&mut mo.MirFnBuilder)]
   [seen : (&mut lmap.Map)]
   [blk : i64]
-  [row : i64]) : i64
+  [row : i64]
+  [loc : i64]) : i64
   (let
     [at : i64 (array-ref b.block-starts.slots blk)]
     [n : i64 (- b.instrs.len at)]
     [h : i64
       (shrink.mix
         (shrink.token-hash (& b.syms) (array-ref b.instrs.slots at))
-        (if (< row b.rows.len)
-          (array-ref b.rows.slots row).loc
-          0))]
+        (cond
+          [(!= loc 0) loc]
+          [(< row b.rows.len) (array-ref b.rows.slots row).loc]
+          [else 0]))]
     [v : i64 (lmap.lookup-value-or (lmap.get-borrowed seen h) -1)]
     (when
       (and (>= b.locs.len 2) (>= (array-ref b.locs.slots (- b.locs.len 2)) at))
@@ -13137,6 +13139,7 @@
       (unless
         (and
           (= (array-ref b.block-starts.slots (+ j 1)) (+ y n))
+          (= loc (dbg-stub-loc-at b y))
           (all? [k (it.range 0 n)]
             (shrink.same-token?
               (& b.syms)
@@ -23324,13 +23327,31 @@
               (&mut tails))
             (if tr.abort?
               (let
+                [loc : i64
+                  (cond
+                    [(not dbg?) 0]
+                    [(> tr.earlier 0)
+                      (let
+                        [earlier : i64
+                          (array-ref ctx.earlier.slots (- tr.earlier 1)).debug-loc]
+                        (pick (= earlier 0) floc earlier))]
+                    [else
+                      (let
+                        [checks (blk-instrs seq tr.from-lbl)]
+                        (dbg-instr-loc
+                          span-index
+                          ispans
+                          ctx.fname
+                          floc
+                          (& (array-ref checks.slots tr.dst-bi))))])]
                 [shared : i64
                   (if o0-lines?
                     tr.mir-blk
-                    (share-abort-stub! b (&mut seen) tr.mir-blk r0))]
+                    (share-abort-stub! b (&mut seen) tr.mir-blk r0 loc))]
                 (set! (array-ref tramps.slots ti).mir-blk shared)
                 (if (= shared tr.mir-blk)
                   (begin
+                    (when dbg? (dbg-note-stub! b tstart loc))
                     (when
                       (and
                         merge-ud2?
@@ -23350,22 +23371,6 @@
                             (match (& (array-ref finstrs.slots tr.dst-bi))
                               [(BoundsCheck _ _ ok-lbl) ok-lbl]
                               [_ flbl])]
-                          (when
-                            dbg?
-                            (dbg-note-stub!
-                              b
-                              tstart
-                              (cond
-                                [(and (not o0-lines?) (= b.rows.len r0)) floc]
-                                [(> tr.earlier 0)
-                                  (array-ref ctx.earlier.slots (- tr.earlier 1)).debug-loc]
-                                [else
-                                  (dbg-instr-loc
-                                    span-index
-                                    ispans
-                                    ctx.fname
-                                    floc
-                                    (& (array-ref finstrs.slots tr.dst-bi)))])))
                           (mo.mir-fn-builder-set-block-label!
                             b
                             tr.mir-blk
@@ -24828,12 +24833,16 @@
             ins)))]
     (pick (= loc 0) floc loc)))
 
+(define (dbg-stub-loc-at [b : (& mo.MirFnBuilder)] [at : i64]) : i64
+  (let
+    [end : i64 (mo.mir-fn-builder-loc-cursor b (+ at 1))]
+    (if (= end 0)
+      0
+      (array-ref b.locs.slots (- end 1)))))
+
 (define (dbg-note-stub! [b : (&mut mo.MirFnBuilder)] [at : i64] [loc : i64]) : unit
   (let
-    [prev : i64
-      (if (> b.locs.len 0)
-        (array-ref b.locs.slots (- b.locs.len 1))
-        0)]
+    [prev : i64 (dbg-stub-loc-at b at)]
     (when
       (and (!= loc 0) (!= loc prev))
       (mo.mir-fn-builder-relocate! b at prev loc))))

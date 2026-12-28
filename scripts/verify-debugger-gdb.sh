@@ -335,6 +335,8 @@ check_abort_line() {
             fail_with "$out" "O$level $route lost the caller at checks.tl:14"
     fi
 }
+head -c 1048575 /dev/zero | tr '\000' '\n' > "$WORK/long.tl"
+cat "$FIXTURES/checks.tl" >> "$WORK/long.tl"
 for route in prebuilt source; do
     set --
     if [ "$route" = source ]; then set -- --no-prebuilt-stdlib; fi
@@ -357,6 +359,11 @@ for route in prebuilt source; do
                 fail "O2 $route lost the shared abort stub for checks.tl:5"
         fi
     done
+    exe="$WORK/long-$route"
+    "$COMPILER" build "$WORK/long.tl" --debug --opt-level 2 "$@" -o "$exe"
+    gdb -nx -q -batch -ex 'catch syscall exit exit_group' -ex run -ex bt --args "$exe" 1 2 3 > "$exe.bt" 2>&1
+    grep -Eq '^#[0-9]+ .* main [(][)] at .*long[.]tl:1048582$' "$exe.bt" ||
+        fail_with "$exe.bt" "$route lost the full line of the earlier check beyond the runtime line limit"
 done
 
 # The rows behind the body add no stops: when no check fails, each of its lines

@@ -10530,7 +10530,7 @@ good:
     (if (>= loc 0)
       (mir_obj.mir-fn-builder-add-abort-row! b 1 loc "p.tl" "p.tl")
       (mir_obj.mir-fn-builder-push-instr! b mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
-    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row)))
+    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row 0)))
 
 (test
   mir-identical-abort-stubs-share-their-block
@@ -10648,7 +10648,7 @@ good:
       0
       (mir_obj.mir-fn-builder-intern-sym! b "tl_oob_abort_at"))
     (mir_obj.mir-fn-builder-add-abort-row! b 1 5 "p.tl" "p.tl")
-    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row)))
+    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row 0)))
 
 (test
   mir-widened-abort-stub-shares-only-its-own-record
