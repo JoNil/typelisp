@@ -18792,26 +18792,6 @@
               (compiler-load-source-path-id (& file)))]
           [_ false])))))
 
-;; SOURCE-ID, or the embedded copy's id if it is the compiler's own source of the
-;; stdlib module at MODULE-PATH: 1 in a cached prelude surface, or an unstamped
-;; non-entry load whose spelling the resolver settled on the embedded stdlib.
-(define (compiler-load-stdlib-source-id
-  [state : (& CompilerLoadSessionState)]
-  [source-id : i64]
-  [module-path : (& str)]
-  [allow-embedded? : bool]) : i64
-  (if (or
-    (= source-id 1)
-    (and
-      allow-embedded?
-      (= source-id (compiler-load-source-path-id module-path))
-      (match (compiler-load-session-state-resolved-source state module-path)
-        [(ResolvedEmbedded) true]
-        [_ false])))
-    (compiler-load-source-path-id
-      (& (compiler-load-embedded-stdlib-provenance-path module-path)))
-    source-id))
-
 ;; Whether the stdlib supplied SOURCE-ID as the module at MODULE-PATH: the
 ;; compiler, the resolver or, if no root has the module, an unchanged copy.
 (define (compiler-load-source-from-stdlib?
@@ -18890,14 +18870,19 @@
           (& (ci.intern-str module-id))))
       ;; `holder` from `seen` is already stamped (except 1); only an unstamped
       ;; embedded `source` still goes by the plain `stdlib/...` spelling.
-      (set! holder (compiler-load-stdlib-source-id state holder (& path) false))
-      (set!
-        source
-        (compiler-load-stdlib-source-id
-          state
-          source
-          (& path)
-          (or (!= source entry) (= holder source)))))
+      (let
+        [embedded : i64
+          (compiler-load-source-path-id
+            (& (compiler-load-embedded-stdlib-provenance-path (& path))))]
+        (when (= holder 1) (set! holder embedded))
+        (when
+          (and
+            (or (!= source entry) (= holder source))
+            (= source (compiler-load-source-path-id (& path)))
+            (match (compiler-load-session-state-resolved-source state (& path))
+              [(ResolvedEmbedded) true]
+              [_ false]))
+          (set! source embedded))))
     (if (or
       (compiler-load-same-source-path-id? holder source)
       ;; The provider registry decides between two stdlib sources.

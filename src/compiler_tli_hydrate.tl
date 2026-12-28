@@ -4271,7 +4271,12 @@
                     (array-ref
                       (array-ref multi.bundles.slots b-idx).records
                       local).source-path))]
-              [prov-id : i64 (tli-hydrate-name (& phys-path))]
+              [prov-id : i64
+                (tli-hydrate-name
+                  (&
+                    (tli-hydrate-provenance-path
+                      (array-ref multi.bundles.slots b-idx).is-stdlib
+                      (& phys-path))))]
               (when
                 (and
                   (< dummy-body-id 0)
