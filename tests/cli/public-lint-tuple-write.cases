@@ -1,0 +1,101 @@
+# Package dead-code linting sees tuple element assignments. Tuple writes encode
+# their index as a negative StructSet field id, which is not a name id.
+do none
+target -
+opt -
+
+case package-lint-tuple-write
+file pkg/typelisp.pkg
+(package
+  (name "tuple_write")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl"))
+end-file
+file pkg/src/main.tl
+(defstruct Pair
+  (left i64)
+  (right i64))
+
+(define (left) : i64 7)
+
+(define (slot-index) : i64 0)
+
+(define (assigned) : i64
+  4)
+
+(define (named-value) : i64
+  5)
+
+(define (main) : i64
+  (let
+    [pairs : (Array (Tuple i64 i64) 1) (array (tuple 1 2))]
+    [p : (Tuple i64 i64) (tuple 0 0)]
+    [s : Pair (Pair 1 2)]
+    (begin
+      (set! (tuple-ref (array-ref pairs (slot-index)) 0) (assigned))
+      (set! (tuple-ref p 0) (assigned))
+      (set! (tuple-ref p 1) (+ (assigned) (tuple-ref p 0)))
+      (set! s.left (named-value))
+      (set! s.right (+ (named-value) (tuple-ref p 0)))
+      (+ (tuple-ref p 0) s.right))))
+end-file
+cwd pkg
+step lint
+exec "{{compiler}}" lint
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+
+case package-lint-tuple-write-dead-code
+file pkg/typelisp.pkg
+(package
+  (name "tuple_write_dead")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (lint (rule dead-code forbid)))
+end-file
+file pkg/src/main.tl
+(defstruct Pair
+  (left i64)
+  (right i64))
+
+(define (left) : i64 7)
+
+(define (slot-index) : i64 0)
+
+(define (assigned) : i64
+  4)
+
+(define (named-value) : i64
+  5)
+
+(define (unused-helper) : i64
+  9)
+
+(define (main) : i64
+  (let
+    [pairs : (Array (Tuple i64 i64) 1) (array (tuple 1 2))]
+    [p : (Tuple i64 i64) (tuple 0 0)]
+    [s : Pair (Pair 1 2)]
+    (begin
+      (set! (tuple-ref (array-ref pairs (slot-index)) 0) (assigned))
+      (set! (tuple-ref p 0) (assigned))
+      (set! (tuple-ref p 1) (+ (assigned) (tuple-ref p 0)))
+      (set! s.left (named-value))
+      (set! s.right (+ (named-value) (tuple-ref p 0)))
+      (+ (tuple-ref p 0) s.right))))
+end-file
+cwd pkg
+step lint
+exec "{{compiler}}" lint
+exit 1
+stderr empty
+stdout contains error[dead-code]
+stdout contains top-level declaration unused-helper is unreachable from package entry/test roots
+stdout not-contains slot-index is unreachable
+stdout not-contains assigned is unreachable
+stdout not-contains named-value is unreachable
+stdout not-contains declaration left is unreachable
+stdout contains lint: 1 finding(s)
