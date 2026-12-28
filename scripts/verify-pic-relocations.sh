@@ -72,22 +72,23 @@ compile_pic() {
 verify_debug_pic() {
     cmp "$1.fixups" "$2.fixups" || fail "Debug changed PIC fixups for $1"
     if [ "$HOST_OS" = windows ]; then
-        llvm-readobj --relocations "$3" > "$3.relocs"
+        llvm-readobj --sections --relocations "$3" > "$3.relocs"
     else
-        objdump -r "$3" > "$3.relocs"
+        objdump -h -r "$3" > "$3.relocs"
     fi
     awk -v target="$4" '
         $1 == "Section" { section = $3 }
         /^RELOCATION RECORDS FOR / { section = substr($4, 2, length($4) - 3) }
-        $2 == "R_X86_64_64" && section == "tl_backtrace_map_data" { map = 1; next }
-        $2 == "IMAGE_REL_AMD64_ADDR64" && section == ".rdata$TLBTM" { map = 1; next }
+        $2 ~ /^(tl_backtrace_(map|string)_data|(\.data\.rel\.ro)?\.typelisp_backtrace|\.rdata\$TLB[ST][MZ]?)$/ { bad = 1 }
         section == ".debug_line" && $2 == "R_X86_64_64" { line = 1 }
+        section == ".eh_frame" && $2 == "R_X86_64_PC32" { unwind = 1 }
         section == ".debug$S" && $2 == "IMAGE_REL_AMD64_SECREL" { line = 1 }
         section == ".debug$S" && $2 == "IMAGE_REL_AMD64_SECTION" { index_reloc = 1 }
+        section == ".pdata" && $2 == "IMAGE_REL_AMD64_ADDR32NB" { unwind = 1 }
         $2 ~ /^R_X86_64_(64|32|32S)$/ && section !~ /^\.debug_(line|info|aranges|ranges|rnglists)$/ { bad = 1 }
         $2 ~ /^IMAGE_REL_AMD64_ADDR(64|32)$/ { bad = 1 }
         section ~ /^\.(data|rodata|rdata)$/ { bad = 1 }
-        END { exit bad || !map || !line || (target == "windows" && !index_reloc) }
+        END { exit bad || !line || !unwind || (target == "windows" && !index_reloc) }
     ' "$3.relocs" || fail "Unexpected PIC debug relocations in $3.relocs"
 }
 

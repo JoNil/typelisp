@@ -1672,7 +1672,8 @@ tl_shared_object_init:
   [globals-buf : text_buf.TextBuf]
   [collections : be_state.CompilerBackendProgramCollections]
   [emit-entry : bool]
-  [crt-entry : bool]) : be_state.ResultCompilerBackendBuffer
+  [crt-entry : bool]
+  [pic-emit? : bool]) : be_state.ResultCompilerBackendBuffer
   ;; Check before lowering operands. Select fusion and rematerialization can
   ;; emit operands through routines that only return assembly text.
   (when
@@ -1694,6 +1695,7 @@ tl_shared_object_init:
     [archive-runtime?
       (be_state.compiler-backend-state-archive-runtime? backend-state)]
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
+    [backtrace? (and debug? (not pic-emit?))]
     [_nocapture-summary : unit
       (if (and
         (not debug?)
@@ -1790,7 +1792,8 @@ tl_shared_object_init:
             target
             functions
             program-index
-            (& span-index))]
+            (& span-index)
+            backtrace?)]
         [_record-dwarf-unit : unit
           (be_debug.compiler-backend-record-dwarf-unit!
             target
@@ -1804,7 +1807,7 @@ tl_shared_object_init:
                 target
                 (be_state.compiler-backend-state-library-object? backend-state)
                 target-policy.shared-object
-                debug?)
+                backtrace?)
               (be_debug.compiler-backend-abort-table-prefix
                 target
                 (be_state.compiler-backend-state-function-sections?
@@ -1890,6 +1893,7 @@ tl_shared_object_init:
                             0
                             (mir_obj.mir-data-sink-abort-kinds sink)
                             debug?
+                            backtrace?
                             (and
                               emit-entry
                               (not crt-entry)
@@ -1905,7 +1909,7 @@ tl_shared_object_init:
                             (be_state.compiler-backend-state-library-object?
                               backend-state)
                             target-policy.shared-object
-                            debug?))
+                            backtrace?))
                         (be_debug.compiler-backend-debug-trailer
                           target
                           debug?
@@ -2304,7 +2308,8 @@ tl_shared_object_init:
                             globals-buf
                             collections
                             emit-entry
-                            crt-entry)]
+                            crt-entry
+                            pic-emit?)]
                         emitted))]
                   [(Err message)
                     (begin
@@ -2592,6 +2597,7 @@ tl_shared_object_init:
         unit-out.fn-rows.len
         0
         debug?
+        debug?
         false)
       (be_debug.compiler-backend-backtrace-map-trailer
         target
@@ -2709,15 +2715,7 @@ tl_shared_object_init:
           backend-state
           target
           unit-out)
-          [(Ok buf)
-            (let
-              [text (text_buf.render buf)]
-              (be_state.ResultCompilerBackend.Ok
-                (if (be_state.compiler-backend-state-debug-info? backend-state)
-                  (compiler-backend-pic-debug-map
-                    (& text)
-                    (be_state.compiler-backend-target-coff? target))
-                  text)))]
+          [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
           [(Err diag) (be_state.ResultCompilerBackend.Err diag)])]
       (unsafe
         (arena.set! caller-arena))
@@ -3008,41 +3006,6 @@ tl_shared_object_init:
     [(or (string.eq name ".rdata") (string.eq name ".rodata")) "rodata"]
     [else ""]))
 
-(define (compiler-backend-pic-debug-map [text : (& text str)] [coff : bool]) : String
-  (let
-    [directive
-      (if coff
-        ".section .rdata$TLBTM,\"dr\""
-        ".section tl_backtrace_map_data,\"ao\",@progbits,")]
-    [metadata
-      (if coff
-        ".section .rdata$TLBTM,\"yn\""
-        ".section tl_backtrace_map_data,\"o\",@progbits,")]
-    [out (text_buf_borrowed.empty-like text)]
-    [start : i64 0]
-    [line : i64 0]
-    (while (>= line 0)
-      (let
-        [at
-          (if (string.is-string-prefix-at text "    " line)
-            (+ line 4)
-            line)]
-        (when
-          (string.is-string-prefix-at text (& directive) at)
-          (set!
-            out
-            (text_buf_borrowed.append-slice out text start (- at start)))
-          (set! out (text_buf_borrowed.append-copy out (& metadata)))
-          (set! start (+ at (string.string-length (& directive))))))
-      (set! line (string.index-of-byte text line 10))
-      (when (>= line 0) (+= line 1)))
-    (text_buf_borrowed.render
-      (text_buf_borrowed.append-slice
-        out
-        text
-        start
-        (- (string.string-length text) start)))))
-
 (defenum ResultCompilerBackendPicSlots
   (:must-use)
   (Ok i64)
@@ -3068,16 +3031,6 @@ tl_shared_object_init:
         [data?
           (not
             (string.eq (compiler-backend-pic-section-name (& section.name)) ""))]
-        ;; The debug backtrace map belongs to the ordinary link, outside the
-        ;; runtime-free image's data and rodata fixup table.
-        [backtrace?
-          (if image.coff
-            (and
-              (= section.flags 8)
-              (string.eq (& section.name) ".rdata$TLBTM"))
-            (and
-              (= section.flags 128)
-              (string.eq (& section.name) "tl_backtrace_map_data")))]
         (for [i (iterator.range 0 section.relocations.len)]
           (let
             [reloc : (& img asm.Rela)
@@ -3089,7 +3042,7 @@ tl_shared_object_init:
                   [(Named symbol)
                     (unless
                       (and
-                        (or data? backtrace?)
+                        data?
                         (= reloc.addend 0)
                         (>= (array-ref values.items symbol).section 0)
                         (>= reloc.offset 0)
@@ -3098,7 +3051,7 @@ tl_shared_object_init:
                       (return
                         (Err
                           (string.copy (& compiler-backend-pic-slot-message)))))
-                    (when data? (+= count 1))]
+                    (+= count 1)]
                   [_
                     (return
                       (Err (string.copy (& compiler-backend-pic-slot-message))))])]
@@ -3215,13 +3168,14 @@ tl_shared_object_init:
                 (& (array-ref image.items.slots id))]
               [kind (compiler-backend-pic-section-name (& section.name))]
               [slot (array-ref next id)]
-              (when (string.eq (& kind) "") (continue))
               (while (and
                 (< slot section.relocations.len)
                 (!= (array-ref section.relocations.slots slot).ty 1))
                 (+= slot 1))
               (set! (array-ref next id) slot)
-              (when (= slot section.relocations.len) (continue))
+              (when
+                (or (string.eq (& kind) "") (= slot section.relocations.len))
+                (continue))
               (let
                 [reloc : (& img asm.Rela)
                   (& (array-ref section.relocations.slots slot))]
