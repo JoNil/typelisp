@@ -204,6 +204,7 @@
 (defstruct LspServerState
   (:must-use)
   (owner-arena i64)
+  (compiler-arena i64)
   (documents lsp_document_vec.Vec)
   (workspace LspWorkspaceIndex)
   (semantic-cache LspWorkspaceSemanticCache))

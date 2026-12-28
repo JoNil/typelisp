@@ -2916,11 +2916,13 @@
     [job : tc.TcJobState]) : lvf.LspServerState
     (let
       [status : i64 0]
-      (match (lsp.lsp-frame-next state roots job (&mut status))
+      [frame (arena.tl_arena_make)]
+      [result (lsp.lsp-frame-next state roots job frame (&mut status))]
+      (unsafe
+        (arena.tl_arena_destroy frame))
+      (match result
         [(Continue next) next]
-        [(Exit next)
-          (io.panic "unexpected end of LSP input")
-          next]))))
+        [(Exit _) (io.panic "unexpected end of LSP input")]))))
 
 (cfg
   test
@@ -4620,3 +4622,403 @@
         (unless
           (string.contains (& bad-diag) "has no C ABI form")
           (io.panic "LSP should diagnose invalid :c-export signature"))))))
+
+(cfg
+  test
+  (define (lsp-disk-test-check [uri : (& str)]) : json.Json
+    (lsp.lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "id"
+      (lsp.lsp-json-number 1)
+      "method"
+      (JsonString "tl/check")
+      "params"
+      (lsp.lsp-json-obj "uri" (JsonString (string.copy uri))))))
+
+(test
+  lsp-import-restored-after-cache-admission
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [uri (lsp.lsp-resolved-path-to-file-uri "target/lsp_disk_edit/main.tl")]
+    [dep "target/lsp_disk_edit/util.tl"]
+    [source "(import util as u)\n(define (main) : i64 (u.two))"]
+    [good "(cfg disk-edit (define (two) : i64 2))"]
+    [bad "(cfg disk-edit (define (six) : i64 6))"]
+    (lsp-dep-view-test-mkdir "target/lsp_disk_edit")
+    (lsp_svec.push-ref! (&mut state.workspace.options.cfgs) "disk-edit")
+    (for [version (iterator.range 1 7)]
+      (let
+        [valid (= (% version 2) 1)]
+        (lsp-dep-view-test-write
+          (& dep)
+          (if valid
+            (string.copy (& good))
+            (string.copy (& bad))))
+        (when
+          (= version 5)
+          (set!
+            state
+            (lsp-test-deliver
+              state
+              (lsp-test-document-event "textDocument/didChange" uri "" 1)
+              transport
+              job))
+          (unless
+            (string.eq (lsp.lsp-frame-memory-copy-stdout) "")
+            (io.panic "a stale edit triggered disk analysis")))
+        (when
+          (and (> version 1) (< version 5))
+          (set!
+            state
+            (lsp-test-deliver
+              state
+              (lsp-configured-lint-test-watch
+                (& (lsp.lsp-resolved-path-to-file-uri (& dep))))
+              transport
+              job)))
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (if (< version 5)
+              (lsp-test-document-event
+                (if (= version 1)
+                  "textDocument/didOpen"
+                  "textDocument/didChange")
+                (& uri)
+                (& source)
+                (* version 3))
+              (lsp-disk-test-check (& uri)))
+            transport
+            job))
+        (unless
+          (=
+            valid
+            (lsp-documents-smoke-check-cache-ok? (& state.documents) (& uri)))
+          (io.panic "an import edit retained the previous check"))
+        (when
+          (< version 5)
+          (let
+            [load (compiler_load.compiler-load-serial-test-session-state)]
+            [hits
+              (compiler_load.compiler-load-session-state-program-cache-hit-count-value
+                load)]
+            (for [edit (iterator.range 1 3)]
+              (set!
+                state
+                (lsp-test-deliver
+                  state
+                  (lsp-test-document-event
+                    "textDocument/didChange"
+                    uri
+                    source
+                    (+ (* version 3) edit))
+                  transport
+                  job)))
+            (unless
+              (and
+                (>
+                  (compiler_load.compiler-load-session-state-program-cache-hit-count-value
+                    load)
+                  hits)
+                (=
+                  valid
+                  (lsp-documents-smoke-check-cache-ok? state.documents uri)))
+              (io.panic "configured edits lost cache hits or the active cfg"))))
+        (when
+          (>= version 5)
+          (unless
+            (string.contains
+              (lsp.lsp-frame-memory-copy-stdout)
+              "publishDiagnostics")
+            (io.panic "a silent edit did not republish the importer")))
+        (set!
+          state
+          (lsp-test-deliver state (lsp-disk-test-check (& uri)) transport job))
+        (when
+          (string.contains
+            (lsp.lsp-frame-memory-copy-stdout)
+            "publishDiagnostics")
+          (io.panic "unchanged imports triggered another analysis"))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-package-missing-module-and-selected-shadow
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [root "target/lsp_disk_dep"]
+    [uri (lsp.lsp-resolved-path-to-file-uri "target/lsp_disk_dep/src/main.tl")]
+    [dep "target/lsp_disk_dep/vendor/core/src/lib.tl"]
+    [shadow "target/lsp_disk_dep/vendor/core/src/lib/bar.tl"]
+    (lsp-dep-view-test-mkdir (& root))
+    (lsp-dep-view-test-mkdir "target/lsp_disk_dep/src")
+    (lsp-dep-view-test-mkdir "target/lsp_disk_dep/vendor")
+    (lsp-dep-view-test-mkdir "target/lsp_disk_dep/vendor/core")
+    (lsp-dep-view-test-mkdir "target/lsp_disk_dep/vendor/core/src")
+    (lsp-dep-view-test-mkdir "target/lsp_disk_dep/vendor/core/src/lib")
+    (lsp-dep-view-test-write
+      "target/lsp_disk_dep/typelisp.pkg"
+      "(package (name \"dep\") (version \"0.1.0\") (kind bin) (dependencies (core \"vendor/core\")))")
+    (lsp-dep-view-test-write
+      "target/lsp_disk_dep/vendor/core/typelisp.pkg"
+      "(package (name \"core\") (version \"0.1.0\") (kind staticlib))")
+    (fs.try-remove-file-if-exists (& dep))
+    (fs.try-remove-file-if-exists (& shadow))
+    (lsp.lsp-workspace-roots-add-uri!
+      (&mut state.workspace.roots)
+      (lsp.lsp-resolved-path-to-file-uri (& root)))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          (& uri)
+          "(import core.src.lib.bar)\n(define (main) : i64 (bar))"
+          1)
+        transport
+        job))
+    (when
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& uri))
+      (io.panic "a missing dependency checked"))
+    (lsp-dep-view-test-write (& dep) "(define (bar) : i64 42)")
+    (set!
+      state
+      (lsp-test-deliver state (lsp-disk-test-check (& uri)) transport job))
+    (unless
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& uri))
+      (io.panic "a negative package probe survived dependency creation"))
+    (lsp-dep-view-test-write (& shadow) "(define (baz) : i64 42)")
+    (set!
+      state
+      (lsp-test-deliver state (lsp-disk-test-check (& uri)) transport job))
+    (when
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& uri))
+      (io.panic "a selected import ignored a newly created module"))
+    (fs.try-remove-file-if-exists (& shadow))
+    (set!
+      state
+      (lsp-test-deliver state (lsp-disk-test-check (& uri)) transport job))
+    (unless
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& uri))
+      (io.panic "the selected import did not recover after deletion"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-open-encoded-overlay-during-disk-edit
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [uri (lsp.lsp-resolved-path-to-file-uri "target/lsp_disk_alias/main.tl")]
+    [dep "target/lsp_disk_alias/lib.tl"]
+    [alias
+      (cat.str-cat
+        (lsp.lsp-resolved-path-to-file-uri "target/lsp_disk_alias")
+        "/%6Cib.tl")]
+    [source "(define (bar) : i64 42)"]
+    (lsp-dep-view-test-mkdir "target/lsp_disk_alias")
+    (lsp-dep-view-test-write (& dep) (& source))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          (& uri)
+          "(import lib.*)\n(define (main) : i64 (bar))"
+          1)
+        transport
+        job))
+    (lsp-dep-view-test-write (& dep) "(define (bar) : i64 (+ 41 false))")
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event "textDocument/didOpen" (& alias) (& source) 9)
+        transport
+        job))
+    (let
+      [published (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains (& published) (& alias))
+          (not (string.contains (& published) "E0206")))
+        (io.panic "disk diagnostics shadowed the incoming overlay")))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event "textDocument/didClose" alias "" 9)
+        transport
+        job))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didChange"
+          uri
+          "(import lib.*)\n(define (main) : i64 (bar))"
+          2)
+        transport
+        job))
+    (unless
+      (string.contains (lsp.lsp-frame-memory-copy-stdout) "E0206")
+      (io.panic "the closed import did not publish its disk error"))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event "textDocument/didOpen" alias source 10)
+        transport
+        job))
+    (let
+      [published (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains
+            (& published)
+            (lsp.lsp-resolved-path-to-file-uri dep))
+          (string.contains (& published) (& alias))
+          (not (string.contains (& published) "E0206")))
+        (io.panic "a published disk error survived opening an alias")))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-deleted-workspace-source-yields-to-resolved-module
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [roots (lsp_svec.new)]
+    [dir "target/lsp_disk_local"]
+    [path "target/lsp_disk_local/lib.tl"]
+    [uri (lsp.lsp-resolved-path-to-file-uri "target/lsp_disk_local/main.tl")]
+    [source "(import lib)\n(define (main) : i64 (lib.bar))"]
+    [fallback "target/lsp_disk_external"]
+    (lsp-dep-view-test-mkdir dir)
+    (lsp-dep-view-test-mkdir fallback)
+    (lsp-dep-view-test-write path "(define (barred) : i64 40)")
+    (lsp-dep-view-test-write
+      "target/lsp_disk_external/lib.tl"
+      "(define (bar) : i64 42)\n(define (barrel) : i64 43)")
+    (lsp_svec.push-ref!
+      (&mut roots)
+      (lsp.lsp-normalized-absolute-path fallback))
+    (let
+      [state
+        (lsp.lsp-server-state-initialize-workspaces
+          (lsp.lsp-server-state-new)
+          (lsp.lsp-json-obj
+            "params"
+            (lsp.lsp-json-obj
+              "rootUri"
+              (JsonString (lsp.lsp-resolved-path-to-file-uri dir))))
+          (& (lsp.lsp-default-compiler-options)))]
+      [open (lsp-test-document-event "textDocument/didOpen" uri source 1)]
+      [complete
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 1)
+          "method"
+          (JsonString "textDocument/completion")
+          "params"
+          (lsp.lsp-json-obj
+            "textDocument"
+            (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+            "position"
+            (lsp.lsp-position 2 29)))]
+      (fs.try-remove-file-if-exists path)
+      (in-arena transport (lsp-test-install-message (& open) transport))
+      (set! state (lsp-test-next state (& roots) job))
+      (in-arena transport (lsp-test-install-message (& complete) transport))
+      (set! state (lsp-test-next state (& roots) job))
+      (let
+        [reply (lsp.lsp-frame-memory-copy-stdout)]
+        (unless
+          (and
+            (string.contains (& reply) "\"label\":\"barrel\"")
+            (not (string.contains (& reply) "barred")))
+          (io.panic "an old declaration masked the resolved fallback")))
+      (lsp.lsp-server-state-destroy! state))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-sidecar-and-include-changes-refresh-once
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [uri (lsp.lsp-resolved-path-to-file-uri "target/lsp_disk_include/main.tl")]
+    [dictionary "target/lsp_disk_include/main.tlsd"]
+    [payload "target/lsp_disk_include/data.tl"]
+    [source "(include-str-lzss payload \"data.tl\")\n(define (main) : i64 42)"]
+    (lsp-dep-view-test-mkdir "target/lsp_disk_include")
+    (fs.try-remove-file-if-exists dictionary)
+    (lsp-dep-view-test-write "target/lsp_disk_include/main.tl" source)
+    (lsp-dep-view-test-write payload "(define value : i64 10)")
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event "textDocument/didOpen" uri source 1)
+        transport
+        job))
+    (for [step (iterator.range 0 5)]
+      (cond
+        [(= step 0) (lsp-dep-view-test-write dictionary "abc")]
+        [(= step 1) (lsp-dep-view-test-write dictionary "xyz")]
+        [(= step 2)
+          (fs.try-remove-file-if-exists dictionary)
+          unit]
+        [(= step 3) (lsp-dep-view-test-write payload "(define value : i64 11)")]
+        [else unit])
+      (set!
+        state
+        (lsp-test-deliver state (lsp-disk-test-check uri) transport job))
+      (unless
+        (and
+          (lsp-documents-smoke-check-cache-ok? state.documents uri)
+          (=
+            (< step 4)
+            (string.contains
+              (lsp.lsp-frame-memory-copy-stdout)
+              "publishDiagnostics")))
+        (io.panic "the importer's optional dictionary or payload was stale")))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
