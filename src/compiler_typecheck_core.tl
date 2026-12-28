@@ -7862,20 +7862,22 @@
     column))
 
 (define (tc-source-own-span-expansion [expansion : i64]) : i64
-  (let
-    [frame : ci.InternExpansionFrame
-      (ownership.ownership-expansion-at expansion)]
-    (if (and (!= expansion 0) (<= frame.origin-path-id -2))
-      (ownership.ownership-expansion-frame
-        frame.previous
-        frame.invocation-path-id
-        frame.start-line
-        frame.start-column
-        frame.end-line
-        frame.end-column
-        (- -2 frame.origin-path-id)
-        frame.macro-name-id)
-      expansion)))
+  (if (= expansion 0)
+    0
+    (let
+      [frame : ci.InternExpansionFrame
+        (ownership.ownership-expansion-at expansion)]
+      (if (<= frame.origin-path-id -2)
+        (ownership.ownership-expansion-frame
+          frame.previous
+          frame.invocation-path-id
+          frame.start-line
+          frame.start-column
+          frame.end-line
+          frame.end-column
+          (- -2 frame.origin-path-id)
+          frame.macro-name-id)
+        expansion))))
 
 (define (tc-source-at-start
   [source : (& source ownership.OwnershipSource)]
