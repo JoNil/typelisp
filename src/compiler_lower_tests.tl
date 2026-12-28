@@ -13496,7 +13496,10 @@
       (and
         (= (lower-test-count functions "f" (VectorLoad)) 0)
         (= (lower-test-count functions "f" (VectorReduce)) 1)
-        (= (lower-test-function-vector-shape-count functions "f" lanes (F32)) 2)
+        ;; One gather load for each lane, and the reduction.
+        (=
+          (lower-test-function-vector-shape-count functions "f" lanes (F32))
+          (+ lanes 1))
         (> (lower-test-count functions "f" (Bounds)) 0))]
     [_ false]))
 

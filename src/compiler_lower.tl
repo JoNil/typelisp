@@ -57780,30 +57780,6 @@
             lanes
             elem-ty)])]))
 
-(define (lower-emit-gather-load
-  [state : LowerState]
-  [base : ir.CompilerIrValue]
-  [index-base : ir.CompilerIrValue]
-  [index : ir.CompilerIrValue]
-  [lane-offset : bool]
-  [lanes : i64]
-  [elem-ty : ast.AstType]) : LowerExpr
-  (let
-    [v : i64 (lower-fresh-var-id state)]
-    (Expr
-      (lower-state-emit
-        state
-        (ir.ir-instr-gather-load
-          v
-          base
-          index-base
-          index
-          lane-offset
-          lanes
-          (deref (& elem-ty))))
-      (Var v)
-      elem-ty)))
-
 (define (lower-emit-vector-shuffle-instr
   [state : LowerState]
   [source : ir.CompilerIrValue]
@@ -57828,15 +57804,20 @@
       (Var v)
       elem-ty)))
 
-(define (lower-emit-gather-checks
+;; Gather `lanes` elements of `source-data` by the indexes in `table-data`. Each
+;; lane reads its index once, checks it and then reads the element by it.
+(define (lower-emit-gather
   [state : LowerState]
   [table-data : (& ir.CompilerIrValue)]
   [base-index-var : i64]
   [lanes : i64]
   [source-len : (& ir.CompilerIrValue)]
+  [source-data : (& ir.CompilerIrValue)]
+  [elem-ty : (& ast.AstType)]
   [lane-offset? : bool]) : LowerExpr
   (let
     [s : LowerState state]
+    [into : ir.CompilerIrValue Unit]
     (for [lane (iterator.range 0 lanes)]
       (let
         [logical : ir.CompilerIrValue (Var base-index-var)]
@@ -57862,8 +57843,23 @@
             gathered
             (lower-emit-binop s Add logical loaded (I64)))
           (set! gathered loaded))
-        (set! s (lower-emit-bounds-check s gathered (deref source-len)))))
-    (Expr s Unit (Unit))))
+        (set! s (lower-emit-bounds-check s gathered (deref source-len)))
+        (let
+          [v : i64 (lower-fresh-var-id s)]
+          (set!
+            s
+            (lower-state-emit
+              s
+              (ir.ir-instr-gather-load
+                v
+                (deref source-data)
+                into
+                gathered
+                lane
+                lanes
+                (deref elem-ty))))
+          (set! into (Var v)))))
+    (Expr s into (deref elem-ty))))
 
 (define (lower-emit-vector-store-data
   [state : LowerState]
@@ -60655,22 +60651,15 @@
               shifted-ptr
               (lower-emit-gep s (& table-data) (I64 lane-offset) (& (I64))))
             (set! table-data shifted-ptr)))
-        (match (lower-emit-gather-checks
+        (lower-emit-gather
           s
           (& table-data)
           index-var
           lanes
           (& source-len)
-          lane-offset?)
-          [(Expr checked-state _ _)
-            (lower-emit-gather-load
-              checked-state
-              source-data
-              table-data
-              (Var index-var)
-              lane-offset?
-              lanes
-              (deref elem-ty))]))]))
+          (& source-data)
+          elem-ty
+          lane-offset?))]))
 
 ;; Emit `plan` across `map-site.lanes / piece-lanes` narrower vector pieces of
 ;; type `piece-ty`. When `scratch-opt` is `Some`, each piece vector is spilled
@@ -60823,7 +60812,7 @@
 
 ;; Evaluate `index-plan` (an `i64` vector-map plan) into a fresh gang-sized
 ;; `i64` frame scratch buffer (`map-site.lanes` qwords) so computed gathers
-;; reuse `lower-emit-gather-checks` and `lower-emit-gather-load`.
+;; reuse `lower-emit-gather`.
 (define (lower-emit-vector-map-i64-scratch
   [map-site : (& LowerVectorMapSite)]
   [state : LowerState]
@@ -61237,24 +61226,17 @@
                             s
                             (lower-state-emit alloc-s (Mov var (I64 0) (I64))))
                           (set! zero-var var)])
-                      (match (lower-emit-gather-checks
+                      (match (lower-emit-gather
                         s
                         (& scratch)
                         zero-var
                         map-site.lanes
                         (& source-len)
+                        (& source-data)
+                        elem-ty
                         false)
-                        [(Expr checked-state _ _)
-                          (match (lower-emit-gather-load
-                            checked-state
-                            source-data
-                            scratch
-                            (I64 0)
-                            false
-                            map-site.lanes
-                            (deref elem-ty))
-                            [(Expr gather-state gather-val _)
-                              (Emit gather-state gather-val next-cache)])]))])])]
+                        [(Expr gather-state gather-val _)
+                          (Emit gather-state gather-val next-cache)]))])])]
           [(Scalar _ _)
             (match (lower-emit-vector-map-value
               map-site
