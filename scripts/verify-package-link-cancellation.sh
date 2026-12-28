@@ -97,7 +97,7 @@ while kill -0 "$linker" 2>/dev/null; do
     sleep 0.1
     attempt=$((attempt + 1))
 done
-for stage in "$out"/.t[0-9]*; do
+for stage in "$out"/.generations/.stage-* "$out"/*.generation.stage-*; do
     [ ! -e "$stage" ] || fail "cancelled build left staging $stage"
 done
 [ ! -e "$out/link_cancel.exe" ] || fail "cancelled build published an executable"
@@ -107,7 +107,7 @@ fi
 
 TYPELISP_WINDOWS_LINK="$WORK/holding-link" "$@" > "$WORK/retry.ndjson"
 cmp "$WORK/reference" "$out/link_cancel.exe" || fail "retry linked a different executable"
-for stage in "$out"/.t[0-9]*; do
+for stage in "$out"/.generations/.stage-* "$out"/*.generation.stage-*; do
     [ ! -e "$stage" ] || fail "retry left staging $stage"
 done
 
@@ -199,7 +199,7 @@ wait "$build" || status=$?
 [ "$status" = 143 ] || fail "cancelled Linux build exited $status, expected 143"
 assert_reaped "$probe"
 check_dynamic_events "$WORK/linux-cancelled.ndjson" '[null]'
-for stage in "$out"/.t[0-9]*; do
+for stage in "$out"/.generations/.stage-* "$out"/*.generation.stage-*; do
     [ ! -e "$stage" ] || fail "cancelled Linux build left staging $stage"
 done
 [ ! -e "$out/link_cancel" ] || fail "cancelled Linux build published an executable"
@@ -232,7 +232,7 @@ rm "$WORK/hold"
 
 TYPELISP_LINUX_CC="$WORK/driver/cc" "$@" > "$WORK/linux-retry.ndjson"
 cmp "$WORK/linux-reference" "$out/link_cancel" || fail "Linux retry linked a different executable"
-for stage in "$out"/.t[0-9]*; do
+for stage in "$out"/.generations/.stage-* "$out"/*.generation.stage-*; do
     [ ! -e "$stage" ] || fail "Linux retry left staging $stage"
 done
 

@@ -612,7 +612,14 @@
   ;; the owner of lifetime `r` (#6670). The first operand is the lifetime name,
   ;; the second the inner type id. It is part of the callable's identity but
   ;; lowers exactly as T. Appended so every established AstType tag is stable.
-  (Invalidate i64 i64))
+  (Invalidate i64 i64)
+  ;; IR only, no source type: the data pointer of a dynamic array or slice, as
+  ;; safe code reads it from the header or slice word. The operand is the element
+  ;; size in bytes. A raw pointer into the same buffer stays `Ptr` or `MutPtr`.
+  ;; Only a `load`, `word` 0 and the `store_ptr` of a header or of a packed argument
+  ;; name it. A `mov`, `phi` or `lend` of one is `U64`: a pass can replace what it
+  ;; reads without looking at it. Before the backend it becomes `U64` everywhere.
+  (ElemPtr i64))
 
 (defstruct AstTypeList
   (slots (__tl_dyn-array i64))
@@ -673,7 +680,7 @@
 
 ;; Pointer-sized `AstStructRepr` for compact `AstDecl` (singletons for common cases).
 (defenum AstStructReprValue
-  (Default)
+  (Default i64 AstFieldAligns)
   (C i64 AstFieldAligns))
 
 (defstruct AstStructRepr
@@ -703,7 +710,8 @@
 (defstruct AstExternLinkInput
   (kind AstExternLinkKind)
   (text String)
-  (span AstSourceSpan))
+  (span AstSourceSpan)
+  (source-literal? bool))
 
 (defstruct AstExternLinkInputList
   (slots (__tl_dyn-array AstExternLinkInput))
@@ -4116,7 +4124,8 @@
     [(Ptr inner) (hash.combine 33 inner)]
     [(MutPtr inner) (hash.combine 34 inner)]
     [(Slice elem) (hash.combine 37 elem)]
-    [(Invalidate name inner) (hash.combine (hash.combine 39 name) inner)]))
+    [(Invalidate name inner) (hash.combine (hash.combine 39 name) inner)]
+    [(ElemPtr size) (hash.combine 40 size)]))
 
 ;; Shallow structural equality between a stored node and a candidate node. Child
 ;; ids compare as plain integers because children are themselves deduplicated.
@@ -6481,7 +6490,8 @@
   (AstExternLinkInput
     (deref (& item.kind))
     (string.copy (& item.text))
-    (clone-ast-source-span (& item.span))))
+    (clone-ast-source-span (& item.span))
+    item.source-literal?))
 
 (define (clone-ast-extern-link-input-list [items : (& AstExternLinkInputList)]) : AstExternLinkInputList
   (let
@@ -10034,7 +10044,8 @@
            (AstType.MutRef _ inner))
         (,c ,s (,t ,@x inner))]
       [(or (AstType.Enum _) (AstType.EnumArgs _ _) (AstType.Struct _)
-           (AstType.StructArgs _ _) (AstType.Var _) (AstType.VarArgs _ _))
+           (AstType.StructArgs _ _) (AstType.Var _) (AstType.VarArgs _ _)
+           (AstType.ElemPtr _))
         ,s]
       [(or (AstType.Ptr elem) (AstType.MutPtr elem) (AstType.Slice elem))
         (,c ,s (,t ,@x elem))]
@@ -10135,7 +10146,8 @@
       [(AstType.MutPtr elem) (AstType.MutPtr (,t ,@x elem))]
       [(AstType.Slice elem) (AstType.Slice (,t ,@x elem))]
       [(AstType.CFunc signature mode) (AstType.CFunc (,t ,@x signature) mode)]
-      [(AstType.Invalidate name inner) (AstType.Invalidate name (,t ,@x inner))])))
+      [(AstType.Invalidate name inner) (AstType.Invalidate name (,t ,@x inner))]
+      [(AstType.ElemPtr size) (AstType.ElemPtr size)])))
 
 ;; `ast-type-children-eq?` is structural equality of two nodes: the same
 ;; variant, equal non-child payloads, and child ids equal pairwise by the hook.
@@ -10347,6 +10359,10 @@
         (match ,r
           [(AstType.Invalidate b-name b-inner)
             (and (= a-name b-name) (,t ,@x a-inner b-inner))]
+          [_ false])]
+      [(AstType.ElemPtr a-size)
+        (match ,r
+          [(AstType.ElemPtr b-size) (= a-size b-size)]
           [_ false])])))
 
 ;; Hooks: child ids compare equal as ids (hash-consed pools), or by structure
@@ -13388,7 +13404,8 @@
     [(StructArgs _ _) 33]
     [(VarArgs _ _) 34]
     [(Slice _) 37]
-    [(Invalidate _ _) 39]))
+    [(Invalidate _ _) 39]
+    [(ElemPtr _) 40]))
 
 ;; The inner id of the source-span wrapper at ID, or -1 when ID is not one,
 ;; read through the row's tag and inner-id words without copying the row.
@@ -13582,7 +13599,7 @@
 (define (ast-struct-repr-c? [repr : (& repr AstStructRepr)]) : bool
   (match (ast-struct-repr-value-ref repr)
     [(C _ _) true]
-    [(Default) false]))
+    [(Default _ _) false]))
 
 ;; The field alignments of a struct without any.
 (define ast-no-field-aligns-storage : (__tl_dyn-array i64)
@@ -13594,13 +13611,18 @@
       (ptr-read (ptr-addr-of ast-no-field-aligns-storage)))))
 
 (define ast-struct-repr-default-storage : AstStructRepr
-  (AstStructRepr (box AstStructReprValue.Default)))
+  (AstStructRepr (box (AstStructReprValue.Default 0 (ast-no-field-aligns)))))
 (define ast-struct-repr-c-storage : AstStructRepr
   (AstStructRepr (box (AstStructReprValue.C 0 (ast-no-field-aligns)))))
 
 (define (ast-struct-repr-default) : AstStructRepr
   (unsafe
     (ptr-read (ptr-addr-of ast-struct-repr-default-storage))))
+
+(define (ast-struct-repr-default-with [align : i64] [fields : AstFieldAligns]) : AstStructRepr
+  (if (and (= align 0) (= (ast-field-aligns-len (& fields)) 0))
+    (ast-struct-repr-default)
+    (AstStructRepr (box (AstStructReprValue.Default align fields)))))
 
 ;; The number of field alignment entries.
 (define (ast-field-aligns-len [fields : (& fields AstFieldAligns)]) : i64
@@ -13628,7 +13650,7 @@
 (define (ast-struct-repr-declared-align [repr : (& repr AstStructRepr)]) : i64
   (match (ast-struct-repr-value-ref repr)
     [(AstStructReprValue.C align _) align]
-    [(AstStructReprValue.Default) 0]))
+    [(AstStructReprValue.Default align _) align]))
 
 ;; Field `index`'s declared `(:align N)` value, or 0 when it has none.
 (define (ast-struct-repr-field-declared-align
@@ -13636,14 +13658,15 @@
   [index : i64]) : i64
   (match (ast-struct-repr-value-ref repr)
     [(C _ fields) (ast-field-aligns-ref fields index)]
-    [(Default) 0]))
+    [(Default _ fields) (ast-field-aligns-ref fields index)]))
 
 ;; Whether the struct or any of its fields declares an alignment.
 (define (ast-struct-repr-declares-align? [repr : (& repr AstStructRepr)]) : bool
   (match (ast-struct-repr-value-ref repr)
     [(AstStructReprValue.C align fields)
       (or (> align 0) (> (ast-field-aligns-len fields) 0))]
-    [(AstStructReprValue.Default) false]))
+    [(AstStructReprValue.Default align fields)
+      (or (> align 0) (> (ast-field-aligns-len fields) 0))]))
 
 ;; The first `count` field alignments of `fields` in fresh storage, padded
 ;; with absent entries.
@@ -13664,7 +13687,10 @@
       (ast-struct-repr-c-with
         align
         (ast-field-aligns-copy fields (ast-field-aligns-len fields)))]
-    [(Default) (ast-struct-repr-default)]))
+    [(Default _ fields)
+      (ast-struct-repr-default-with
+        align
+        (ast-field-aligns-copy fields (ast-field-aligns-len fields)))]))
 
 (define (ast-struct-repr-with-field-align
   [repr : AstStructRepr]
@@ -13678,7 +13704,11 @@
           [out : AstFieldAligns (ast-field-aligns-copy fields (+ index 1))]
           (set! (array-ref out.slots index) align)
           (ast-struct-repr-c-with struct-align out))]
-      [(Default) (ast-struct-repr-default)])))
+      [(Default struct-align fields)
+        (let
+          [out : AstFieldAligns (ast-field-aligns-copy fields (+ index 1))]
+          (set! (array-ref out.slots index) align)
+          (ast-struct-repr-default-with struct-align out))])))
 
 ;; A copy whose field array owns fresh storage, for moving a declaration into
 ;; another arena.
@@ -13690,7 +13720,12 @@
         (if (= (ast-field-aligns-len fields) 0)
           (ast-no-field-aligns)
           (ast-field-aligns-copy fields (ast-field-aligns-len fields))))]
-    [(Default) (ast-struct-repr-default)]))
+    [(Default align fields)
+      (ast-struct-repr-default-with
+        align
+        (if (= (ast-field-aligns-len fields) 0)
+          (ast-no-field-aligns)
+          (ast-field-aligns-copy fields (ast-field-aligns-len fields))))]))
 
 ;; The shared cap on a declared `(:align N)` value: one page on both targets.
 (define ast-declared-align-max : i64

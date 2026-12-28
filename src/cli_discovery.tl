@@ -111,7 +111,7 @@
     [(OkIoStringVector entries)
       (let
         [sorted : fs.FsStringVector entries]
-        (name_sort.sort! (&mut sorted.items) sort.string-less?)
+        (name_sort.sort! (&mut sorted.items))
         (for [name (& sorted.items)]
           (when
             (safe-directory-name? name)
@@ -133,6 +133,11 @@
       (add-words! out "linux-x86_64 windows-x86_64" 32)]
     [(string.eq name "--backend-mode")
       (add-words! out "scalar sse2 avx2 avx512" 32)]
+    [(string.eq name "--license")
+      (add-words!
+        out
+        "0BSD MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC Unlicense"
+        32)]
     [(string.eq value "<auto|N>") (words.push-ref! out "auto")]
     [(string.contains-char value '|')
       (if (= (string.string-ref value 0) '<')
@@ -239,7 +244,7 @@
     [(not (cli.cli-flag? arg))
       (cond
         [(string.eq command "fmt") "--manifest-path"]
-        [(string.eq command "clean") "--manifest-path --experiments"]
+        [(string.eq command "clean") "--manifest-path"]
         [(string.eq command "config")
           "--manifest-path --profile --release --deps-only --locked --offline --frozen --update-lock"]
         [else ""])]

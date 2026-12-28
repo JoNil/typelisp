@@ -1,3 +1,4 @@
+(import package_archive as pa)
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
 
@@ -189,16 +190,6 @@
     item.path-id
     (compiler_ast_types.clone-ast-source-span (& item.span))))
 
-(define (driver-clone-source-spans-instr-entry
-  [item : (& compiler_ir_types.CompilerSourceSpansInstrEntry)]) : compiler_ir_types.CompilerSourceSpansInstrEntry
-  (compiler_ir_types.CompilerSourceSpansInstrEntry
-    (compiler_ir_types.CompilerIrSymbolId item.function.value)
-    item.id
-    item.path-id
-    (compiler_ast_types.clone-ast-source-span (& item.span))
-    item.kind
-    item.offset))
-
 (define (clone-compiler-source-spans
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : compiler_ir_types.CompilerSourceSpans
   (match spans
@@ -237,7 +228,7 @@
         (for [index (iterator.range 0 instr-count)]
           (set!
             (array-ref instr-slots index)
-            (driver-clone-source-spans-instr-entry
+            (compiler_ir_types.clone-compiler-source-spans-instr-entry
               (& (array-ref instructions.slots index)))))
         (for [index (iterator.range 0 decision-count)]
           (set!
@@ -334,6 +325,7 @@
   (lower-state-address (__tl_dyn-array i64))
   (load-session compiler_load.CompilerLoadSessionState)
   (sysroot-strict bool)
+  (debug-stdlib bool)
   (typecheck-state compiler_typecheck_core.TcJobState)
   (backend-state be_state.CompilerBackendState)
   (typecheck-prefix-cache compiler_typecheck_core.TcPrefixSnapshotCacheState)
@@ -428,6 +420,10 @@
           (compiler_load.compiler-load-session-state-max-errors
             (& load-session)))
         (compiler-driver-begin-error-budget! typecheck-state)
+        (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+          typecheck-state
+          (compiler_load.compiler-load-session-state-comptime-fuel
+            (& load-session)))
         (let
           [parser-state : compiler_parse_core.CompilerParseState
             (compiler_parse_core.compiler-parse-state-new-with-intern-state
@@ -444,6 +440,7 @@
             builtin-cell
             lower-cell
             load-session
+            false
             false
             typecheck-state
             backend-state
@@ -575,6 +572,14 @@
       (compiler_typecheck_core.tc-job-state-error-budget parent)))
   (compiler-driver-begin-error-budget! job))
 
+;; A nested job evaluates comptime code with its parent's `--comptime-fuel`.
+(define (compiler-driver-inherit-comptime-fuel!
+  [job : compiler_typecheck_core.TcJobState]
+  [parent : compiler_typecheck_core.TcJobState]) : unit
+  (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+    job
+    (compiler_typecheck_core.tc-job-state-comptime-fuel parent)))
+
 ;; A command sets its `--max-errors` once on the serial job it compiles with;
 ;; that also starts the first root's budget.
 (define (compiler-driver-use-error-limit! [limit : i64]) : unit
@@ -584,6 +589,12 @@
     limit)
   (compiler-driver-begin-error-budget!
     (compiler_typecheck_core.tc-serial-job-state)))
+
+;; A command sets its `--comptime-fuel` once on the serial job it compiles with.
+(define (compiler-driver-use-comptime-fuel! [fuel : i64]) : unit
+  (compiler_typecheck_core.tc-job-state-set-comptime-fuel!
+    (compiler_typecheck_core.tc-serial-job-state)
+    fuel))
 
 (define (compiler-driver-state-reset-typecheck!
   [state : (& CompilerDriverState)]) : unit
@@ -1403,11 +1414,9 @@
           failure))
       (compiler-driver-state-advisories state))))
 
-(define compiler-driver-last-hydrated-archive-path-state : String
-  "")
-(define compiler-driver-last-hydrated-archive-paths-state : (__tl_dyn-array
-    String)
-  (__tl_make-array String 0))
+(define compiler-driver-last-hydrated-archives-state : (__tl_dyn-array
+    pa.Archive)
+  (__tl_make-array pa.Archive 0))
 (define compiler-driver-last-hydrated-startup-symbols-state : (__tl_dyn-array
     String)
   (__tl_make-array String 0))
@@ -1420,25 +1429,30 @@
   compiler-driver-last-hydrated-stdlib-state)
 
 (define (compiler-driver-last-hydrated-archive-path) : String
-  (string.copy (& compiler-driver-last-hydrated-archive-path-state)))
-
-(define (compiler-driver-last-hydrated-archive-paths) : (__tl_dyn-array String)
   (let
-    [n : i64 (array-length compiler-driver-last-hydrated-archive-paths-state)]
-    [out : (__tl_dyn-array String) (__tl_make-array String n)]
+    [n (array-length compiler-driver-last-hydrated-archives-state)]
+    (if (> n 0)
+      (string.copy
+        (&
+          (array-ref compiler-driver-last-hydrated-archives-state (- n 1)).path))
+      "")))
+
+(define (compiler-driver-last-hydrated-archives) : (__tl_dyn-array pa.Archive)
+  (let
+    [n (array-length compiler-driver-last-hydrated-archives-state)]
+    [out (__tl_make-array pa.Archive n)]
     (for [i (iterator.range 0 n)]
       (set!
         (array-ref out i)
-        (string.copy
-          (& (array-ref compiler-driver-last-hydrated-archive-paths-state i)))))
+        (pa.clone-archive
+          (& (array-ref compiler-driver-last-hydrated-archives-state i)))))
     out))
 
 (define (compiler-driver-clear-last-hydrated-archive-path!) : unit
-  (set! compiler-driver-last-hydrated-archive-path-state "")
   (set! compiler-driver-last-hydrated-stdlib-state false)
   (set!
-    compiler-driver-last-hydrated-archive-paths-state
-    (__tl_make-array String 0))
+    compiler-driver-last-hydrated-archives-state
+    (__tl_make-array pa.Archive 0))
   (set!
     compiler-driver-last-hydrated-startup-symbols-state
     (__tl_make-array String 0)))
@@ -1451,7 +1465,7 @@
 
 (define (compiler-driver-open-tli-catalog-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [entry-path : (& str)]
+  [debug-link? : bool]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -1461,50 +1475,14 @@
   (compiler-driver-clear-last-hydrated-archive-path!)
   (tli_cli.tli-open-catalog-for-session!
     load-state
-    entry-path
+    debug-link?
     target
     stdlib-roots
+    cfgs
     cfgs
     opt-level
     require-archive
     strict))
-
-(define (compiler-driver-open-package-tli-catalogs-for-session!
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [entry-path : (& str)]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [target : target_cfg.CompilerTargetCfg]
-  [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [graph-cfgs : sym_i64_env.SymI64Env]
-  [graph-roots : (& svec.Vec)]
-  [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
-  (match (compiler-driver-open-tli-catalog-for-session!
-    load-state
-    entry-path
-    target
-    stdlib-roots
-    cfgs
-    opt-level
-    require-archive
-    false)
-    [(or (Err msg) (InvalidSysroot msg))
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            (string.copy entry-path)
-            msg)))]
-    [(Ok)
-      (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
-        load-state
-        manifest-dir
-        deps
-        target
-        graph-cfgs
-        graph-roots
-        require-archive)]))
 
 (define (compiler-driver-copy-string-array [src : (& (__tl_dyn-array String))]) : (__tl_dyn-array
     String)
@@ -1518,7 +1496,7 @@
 (define (compiler-driver-apply-cached-tli-to-backend!
   [backend-state : be_state.CompilerBackendState]) : unit
   (when
-    (> (array-length compiler-driver-last-hydrated-archive-paths-state) 0)
+    (> (array-length compiler-driver-last-hydrated-archives-state) 0)
     (be_state.compiler-backend-state-set-archive-runtime!
       backend-state
       true
@@ -1528,30 +1506,28 @@
       (compiler-driver-copy-string-array
         (& compiler-driver-last-hydrated-startup-symbols-state)))))
 
+(define (compiler-driver-cache-hydrated!
+  [state : (& compiler_load.CompilerLoadSessionState)]) : unit
+  (set!
+    compiler-driver-last-hydrated-archives-state
+    (compiler_load.compiler-load-session-state-tli-archives state))
+  (set!
+    compiler-driver-last-hydrated-startup-symbols-state
+    (compiler_load.compiler-load-session-state-tli-startup-symbols state))
+  (set!
+    compiler-driver-last-hydrated-stdlib-state
+    (compiler_load.compiler-load-session-state-tli-stdlib-hydrated? state)))
+
 (define (compiler-driver-apply-tli-hydrated-backend-state!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [backend-state : be_state.CompilerBackendState]) : unit
   (if (compiler_load.compiler-load-session-state-tli-hydrated-any? load-state)
-    (let
-      [archives : (__tl_dyn-array String)
-        (compiler_load.compiler-load-session-state-tli-archive-paths load-state)]
-      [startup : (__tl_dyn-array String)
-        (compiler_load.compiler-load-session-state-tli-startup-symbols
-          load-state)]
+    (begin
+      (compiler-driver-cache-hydrated! load-state)
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
-        (compiler-driver-copy-string-array (& startup)))
-      (set!
-        compiler-driver-last-hydrated-archive-path-state
-        (if (> (array-length archives) 0)
-          (string.copy (& (array-ref archives (- (array-length archives) 1))))
-          ""))
-      (set! compiler-driver-last-hydrated-archive-paths-state archives)
-      (set! compiler-driver-last-hydrated-startup-symbols-state startup)
-      (set!
-        compiler-driver-last-hydrated-stdlib-state
-        (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
-          load-state))
+        (compiler-driver-copy-string-array
+          (& compiler-driver-last-hydrated-startup-symbols-state)))
       (be_state.compiler-backend-state-set-archive-runtime!
         backend-state
         true
@@ -1574,24 +1550,7 @@
       (compiler_load.compiler-load-serial-test-session-state)]
     (if (compiler_load.compiler-load-session-state-tli-hydrated-any?
       (& load-state))
-      (let
-        [archives : (__tl_dyn-array String)
-          (compiler_load.compiler-load-session-state-tli-archive-paths
-            (& load-state))]
-        [startup : (__tl_dyn-array String)
-          (compiler_load.compiler-load-session-state-tli-startup-symbols
-            (& load-state))]
-        (set!
-          compiler-driver-last-hydrated-archive-path-state
-          (if (> (array-length archives) 0)
-            (string.copy (& (array-ref archives (- (array-length archives) 1))))
-            ""))
-        (set! compiler-driver-last-hydrated-archive-paths-state archives)
-        (set! compiler-driver-last-hydrated-startup-symbols-state startup)
-        (set!
-          compiler-driver-last-hydrated-stdlib-state
-          (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
-            (& load-state))))
+      (compiler-driver-cache-hydrated! (& load-state))
       (compiler-driver-clear-last-hydrated-archive-path!))
     (compiler_load.compiler-load-session-state-tli-release! (& load-state))
     (compiler_typecheck_core.tc-job-state-set-tli-facts-ptr!
@@ -1782,6 +1741,7 @@
   (compiler_load.compiler-load-tli-release!)
   (compiler-driver-clear-last-hydrated-archive-path!)
   (compiler-driver-clear-pending-external-summaries!)
+  (compiler_ast_types.ast-node-pool-reader-clear!)
   (compiler_load.compiler-load-session-reset-pools!)
   (compiler_load.compiler-load-session-reset-interns!)
   (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)
@@ -3441,6 +3401,57 @@
     (env.var-value "TYPELISP_MIR_ROUTE_REPORT")
     ""))
 
+;; `TYPELISP_IR_REPORT=<path>` writes the verified optimized IR of an ordinary
+;; compile, in the text of `--dump-ir`, so that one run gives the IR, the MIR
+;; route report and the program. "" without the variable.
+(define (compiler-driver-ir-report-path)
+  (:cold) : String
+  (if (env.var-exists? "TYPELISP_IR_REPORT")
+    (env.var-value "TYPELISP_IR_REPORT")
+    ""))
+
+;; Turns the checks of `--verify-ir` on or off for a command without that flag.
+(define (compiler-driver-state-set-verify-ir!
+  [state : (& CompilerDriverState)]
+  [verify : bool])
+  (:cold) : unit
+  (compiler_lower.compiler-lower-state-debug-verify-set!
+    (compiler-driver-state-owned-lower-state state)
+    verify)
+  (compiler_typecheck_core.tc-job-state-set-verify-ir!
+    (compiler-driver-state-typecheck state)
+    verify))
+
+;; The message that stops the compile, or "".
+(define (compiler-driver-write-ir-report
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [optimized : (& compiler_ir_types.CompilerIrProgram)]
+  [typecheck-state : compiler_typecheck_core.TcJobState]
+  [path : (& str)])
+  (:cold) : String
+  (let
+    [verify-error : String
+      (compiler_optimize.compiler-opt-debug-verification-error)]
+    (if (> (string.string-length verify-error) 0)
+      (str_cat.str-cat "IR verification failed: " verify-error)
+      (let
+        [text : String
+          (compiler_ir_types.compiler-ir-program-render
+            (cis.intern-structural-session-handle-from-source-names
+              (compiler_typecheck_core.tc-macro-state-source-names
+                (compiler_typecheck_core.tc-job-state-macro-state
+                  typecheck-state)))
+            (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
+            optimized)]
+        (match (io.try-write-file path (byte_buf.str-as-bytes (& text)))
+          [(OkIoUnit) ""]
+          [(ErrIoUnit error)
+            (str_cat.str-cat
+              "ir-report: cannot write report "
+              (string.copy path)
+              ": "
+              (io.error-message error))])))))
+
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3476,14 +3487,30 @@
         (Err
           (box (compiler-driver-ty-node-pool-exhausted-diagnostic input-path)))]
       [(Program optimized optimized-spans)
+        (when
+          (>= optimize-start -1)
+          (events.compiler-phase-finish! optimize-start "optimize" input-path))
         (let
-          [_finish-optimize : unit
-            (when
-              (>= optimize-start -1)
-              (events.compiler-phase-finish!
-                optimize-start
-                "optimize"
-                input-path))]
+          [ir-report : String (compiler-driver-ir-report-path)]
+          (when
+            (> (string.string-length (& ir-report)) 0)
+            (let
+              [message : String
+                (compiler-driver-write-ir-report
+                  pools
+                  (& optimized)
+                  typecheck-state
+                  (& ir-report))]
+              (when
+                (> (string.string-length (& message)) 0)
+                (compiler-driver-release-optimize-output!)
+                (return
+                  (Err
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-at-start
+                        (string.copy input-path)
+                        message))))))))
+        (let
           [emit-target : be_state.CompilerBackendTarget
             (if has-target
               target
@@ -4568,7 +4595,8 @@
         stdlib-roots
         No
         cfgs
-        pools)
+        pools
+        false)
         [(Ok entry-decls entry-paths entry-modules seen)
           (Ok
             (compiler_load.compiler-load-decl-list-append
@@ -5011,7 +5039,7 @@
           tli_cli.ResultTliCatalogOpen.Ok)
         (compiler-driver-open-tli-catalog-for-session!
           (& state.load-session)
-          input-path
+          state.debug-stdlib
           (compiler-driver-target-cfg-from-backend target)
           (& stdlib-roots)
           cfgs
@@ -5797,23 +5825,38 @@
   [deps : (& compiler_load.CompilerPkgDeps)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : (& svec.Vec)]
+  [stdlib-cfgs : sym_i64_env.SymI64Env]
   [cfgs : sym_i64_env.SymI64Env]
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& svec.Vec)]
   [opt-level : i64]
   [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
-  (compiler-driver-open-package-tli-catalogs-for-session!
+  (compiler-driver-clear-last-hydrated-archive-path!)
+  (match (tli_cli.tli-open-catalog-for-session!
     (& scope.state.load-session)
-    entry-path
-    manifest-dir
-    deps
+    scope.state.debug-stdlib
     (compiler-driver-target-cfg-from-backend target)
     stdlib-roots
+    stdlib-cfgs
     cfgs
-    graph-cfgs
-    graph-roots
     opt-level
-    require-archive))
+    require-archive
+    false)
+    [(or (Err msg) (InvalidSysroot msg))
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            (string.copy entry-path)
+            msg)))]
+    [(Ok)
+      (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
+        (& scope.state.load-session)
+        manifest-dir
+        deps
+        (compiler-driver-target-cfg-from-backend target)
+        graph-cfgs
+        graph-roots
+        require-archive)]))
 
 (define (compiler-driver-package-runtime-load-entry
   [scope : (&mut CompilerDriverPackageRuntimeScope)]

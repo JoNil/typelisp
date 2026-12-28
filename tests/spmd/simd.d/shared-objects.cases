@@ -1,0 +1,18 @@
+# Objects that are never alive together share frame bytes in a vector function (#12707).
+case shared-objects-run
+source tests/spmd/shared_objects.tl
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+case shared-objects-frame
+source tests/spmd/shared_objects.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+mode scalar sse2 avx2 avx512
+in fn _tl_shared_objects_work
+metric frame-size <= 136

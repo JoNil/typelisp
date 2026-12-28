@@ -390,21 +390,10 @@ contains shift count out of range
 case debug-caller-wide-uniform-stack
 source tests/spmd/private_helper_uniform_stack_f64_wide.tl
 do link-run
-mode scalar avx2
+mode scalar avx2 avx512
 opt 1 2
 args -g
 exit 42
 in stderr
 empty
-
-# This existing fixture exceeds the admitted AVX-512 private argument window.
-# Debug must retain its release diagnostic, rather than execute a partial ABI.
-case debug-caller-wide-avx512-boundary
-source tests/spmd/private_helper_uniform_stack_f64_wide.tl
-mode avx512
-opt 1 2
-args -g
-exit 1
-in stderr
-contains backend: private AVX-512 SPMD call supports at most 8 varying value arguments
 

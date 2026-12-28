@@ -1,0 +1,16 @@
+# Safety corpus cases for nested SoA flattening (#12940 Part 1).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c459_soa_nested_clash_struct|check-fail|tests/safety/c459_soa_nested_clash_struct.tl|-|soa: flattened column name `pos-x` collides between `Clash.pos.x` and `Clash.pos-x`
+c459_soa_nested_clash_array|check-fail|tests/safety/c459_soa_nested_clash_array.tl|-|soa: flattened column name `uv-0` collides between `ClashArr.uv[0]` and `ClashArr.uv-0`
+c459_soa_nested_clash_view_suffix|check-fail|tests/safety/c459_soa_nested_clash_view_suffix.tl|-|soa: flattened column name `a-view` collides between `ClashView.a.view` and `ClashView.a-view`
+c459_soa_nested_clash_deep|check-fail|tests/safety/c459_soa_nested_clash_deep.tl|-|soa: flattened column name `a-b-c` collides between `ClashDeep.a-b.c` and `ClashDeep.a.b-c`
+c459_soa_nested_array_len_17|check-fail|tests/safety/c459_soa_nested_array_len_17.tl|-|soa: field `TooWide.vals` has fixed array length 17; length must be between 1 and 16
+c459_soa_nested_array_len_0|check-fail|tests/safety/c459_soa_nested_array_len_0.tl|-|soa: field `ZeroArr.vals` has fixed array length 0; length must be between 1 and 16
+c459_soa_nested_cols_65|check-fail|tests/safety/c459_soa_nested_cols_65.tl|-|soa: record `Cols65` flattens to 65 columns, exceeding the limit of 64
+c459_soa_nested_cols_256|check-fail|tests/safety/c459_soa_nested_cols_256.tl|-|soa: record `Big` flattens to 256 columns, exceeding the limit of 64
+c459_soa_nested_cleanup_reject|check-fail|tests/safety/c459_soa_nested_cleanup_reject.tl|-|soa: field `Outer.inner` is not a Copy record: it declares cleanup
+c459_soa_nested_array_string_reject|check-fail|tests/safety/c459_soa_nested_array_string_reject.tl|-|soa: field `Record.names[0]` has unsupported type kind `string`
+c459_soa_nested_ref_reject|check-fail|tests/safety/c459_soa_nested_ref_reject.tl|-|soa: field `Outer.inner.r` has unsupported type kind `ref`
+c459_soa_nested_box_reject|check-fail|tests/safety/c459_soa_nested_box_reject.tl|-|soa: field `Outer.inner.b` has unsupported type kind `box`
+c459_soa_nested_view_push_live_reject|check-fail|tests/safety/c459_soa_nested_view_push_live_reject.tl|-|cannot mutably borrow borrowed place `particles`

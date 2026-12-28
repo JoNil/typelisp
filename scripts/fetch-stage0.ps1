@@ -51,6 +51,13 @@ if ($IsWindowsHost) {
 $SysrootTliAsset = "typelisp-stdlib-$SysrootTriple.tli"
 $SysrootLibAsset = "libstdlib-$SysrootTriple.a"
 $SysrootSizeLibAsset = "libstdlib-s-$SysrootTriple.a"
+$SysrootDebugTliAsset = "typelisp-stdlib-d-$SysrootTriple.tli"
+$SysrootDebugLibAsset = "libstdlib-d-$SysrootTriple.a"
+$OptionalSysroot = @{
+    $SysrootSizeLibAsset = "libstdlib-s.a"
+    $SysrootDebugLibAsset = "libstdlib-d.a"
+    $SysrootDebugTliAsset = "stdlib-d.tli"
+}
 
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $OutputDirPath = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
@@ -188,7 +195,10 @@ function ConvertFrom-Stage0RateLimitReset {
 }
 
 function Get-Stage0HttpFailureInfo {
-    param($Failure)
+    param(
+        $Failure,
+        [switch] $AllowHtml403Retry
+    )
     $ResponseProp = $Failure.Exception.PSObject.Properties['Response']
     $Response = if ($ResponseProp) { $ResponseProp.Value } else { $null }
     if (-not $Response) {
@@ -239,6 +249,25 @@ function Get-Stage0HttpFailureInfo {
                 AuthFailure   = $false
                 TransientHttp = $true
                 NotFound      = $false
+            }
+        }
+        if ($AllowHtml403Retry) {
+            $ContentType = Get-Stage0ResponseHeader -Response $Response -Name 'Content-Type'
+            $IsHtmlContentType = $ContentType -and ($ContentType -imatch '^text/html(\s*;|$)')
+            $IsJsonContentType = $ContentType -and ($ContentType -imatch '^application/json(\s*;|$)')
+            $BodyPrefix = if ($Body.Length -gt 4096) { $Body.Substring(0, 4096) } else { $Body }
+            $IsHtmlBody = (-not $IsJsonContentType) -and ($BodyPrefix -imatch '^\s*(<!doctype\s+html|<html(\s|>|$))')
+            if ($IsHtmlContentType -or $IsHtmlBody) {
+                $Hint = ConvertFrom-Stage0RetryAfter -RawValue $RetryAfterRaw
+                return [pscustomobject] @{
+                    StatusCode    = 403
+                    Reason        = if ($Detail) { "HTTP 403 (transient HTML error: $Detail)" } else { "HTTP 403 (transient HTML error)" }
+                    Retryable     = $true
+                    RetryAfter    = $Hint
+                    AuthFailure   = $false
+                    TransientHttp = $true
+                    NotFound      = $false
+                }
             }
         }
         return [pscustomobject] @{
@@ -445,7 +474,7 @@ try {
     $script:AssetTmp = $null
     $script:SysrootTliTmp = $null
     $script:SysrootLibTmp = $null
-    $script:SysrootSizeLibTmp = $null
+    $script:SysrootExtra = @{}
     $script:ReleaseUnavailable = $false
     $script:ChecksumMismatch = $false
     $script:AuthFailure = $false
@@ -496,7 +525,7 @@ try {
             if ($_.Exception.Message -like "downloaded stage0 asset is empty:*") {
                 throw
             }
-            $Info = Get-Stage0HttpFailureInfo -Failure $_
+            $Info = Get-Stage0HttpFailureInfo -Failure $_ -AllowHtml403Retry
             Record-Stage0HttpFailure -Info $Info -MarkMissing $MarkMissing
             throw "could not download $($script:BaseUrl)/$AssetName ($($Info.Reason))"
         }
@@ -518,7 +547,7 @@ try {
             if ($_.Exception.Message -like "downloaded optional asset is empty:*") {
                 throw
             }
-            $Info = Get-Stage0HttpFailureInfo -Failure $_
+            $Info = Get-Stage0HttpFailureInfo -Failure $_ -AllowHtml403Retry
             if ($Info.NotFound) { return $null }
             Record-Stage0HttpFailure -Info $Info -MarkMissing $false
             throw "could not download optional asset $($script:BaseUrl)/$AssetName ($($Info.Reason))"
@@ -555,7 +584,7 @@ try {
         $script:AssetTmp = $null
         $script:SysrootTliTmp = $null
         $script:SysrootLibTmp = $null
-        $script:SysrootSizeLibTmp = $null
+        $script:SysrootExtra = @{}
         $script:ReleaseUnavailable = $false
         $script:ChecksumMismatch = $false
         $script:AuthFailure = $false
@@ -592,7 +621,7 @@ try {
             $HaveSums = $true
         } catch {
             Remove-Item -LiteralPath $SumsTmp -Force -ErrorAction SilentlyContinue
-            $Info = Get-Stage0HttpFailureInfo -Failure $_
+            $Info = Get-Stage0HttpFailureInfo -Failure $_ -AllowHtml403Retry
             if ($Info.AuthFailure) {
                 Record-Stage0HttpFailure -Info $Info -MarkMissing $false
                 throw "could not download $($script:BaseUrl)/SHA256SUMS ($($Info.Reason))"
@@ -640,25 +669,29 @@ try {
             Verify-OptionalAssetSum -AssetName $SysrootLibAsset -AssetPath $CandidateLib -HaveSums $HaveSums
             $script:SysrootTliTmp = $CandidateTli
             $script:SysrootLibTmp = $CandidateLib
-            # Releases that predate the -Os archive do not list it. One that
-            # lists it must serve it: a pair without it is half-published.
-            $SizeLibPat = [regex]::Escape($SysrootSizeLibAsset)
-            if ($HaveSums -and (Select-String -LiteralPath $SumsTmp -Pattern "^\s*[0-9A-Fa-f]{64}\s+$SizeLibPat\s*$" -Quiet)) {
-                $CandidateSizeLib = Try-DownloadOptionalAsset -AssetName $SysrootSizeLibAsset
-                if (-not $CandidateSizeLib) {
-                    $script:ChecksumMismatch = $true
-                    throw "SHA256SUMS lists $SysrootSizeLibAsset, which is not visible yet"
+            foreach ($Extra in $OptionalSysroot.Keys) {
+                $Pattern = [regex]::Escape($Extra)
+                if ($HaveSums -and (Select-String -LiteralPath $SumsTmp -Pattern "^\s*[0-9A-Fa-f]{64}\s+$Pattern\s*$" -Quiet)) {
+                    $Candidate = Try-DownloadOptionalAsset -AssetName $Extra
+                    if (-not $Candidate) {
+                        $script:ChecksumMismatch = $true
+                        throw "SHA256SUMS lists $Extra, which is not visible yet"
+                    }
+                    Verify-OptionalAssetSum -AssetName $Extra -AssetPath $Candidate -HaveSums $HaveSums
+                    $script:SysrootExtra[$Extra] = $Candidate
                 }
-                Verify-OptionalAssetSum -AssetName $SysrootSizeLibAsset -AssetPath $CandidateSizeLib -HaveSums $HaveSums
-                $script:SysrootSizeLibTmp = $CandidateSizeLib
+            }
+            if ($script:SysrootExtra.ContainsKey($SysrootDebugTliAsset) -ne $script:SysrootExtra.ContainsKey($SysrootDebugLibAsset)) {
+                $script:ChecksumMismatch = $true
+                throw "incomplete debug sysroot in SHA256SUMS"
             }
         } elseif (-not $CandidateTli -and -not $CandidateLib) {
             if ($HaveSums) {
                 $TliPat = [regex]::Escape($SysrootTliAsset)
                 $LibPat = [regex]::Escape($SysrootLibAsset)
-                $SizeLibPat = [regex]::Escape($SysrootSizeLibAsset)
+                $ExtraPat = ($OptionalSysroot.Keys | ForEach-Object { [regex]::Escape($_) }) -join "|"
                 $ExpectedSysroot = Get-Content -LiteralPath $SumsTmp |
-                    Where-Object { $_ -match "^\s*[0-9A-Fa-f]{64}\s+($TliPat|$LibPat|$SizeLibPat)\s*$" } |
+                    Where-Object { $_ -match "^\s*[0-9A-Fa-f]{64}\s+($TliPat|$LibPat|$ExtraPat)\s*$" } |
                     Select-Object -First 1
                 if ($ExpectedSysroot) {
                     $script:ChecksumMismatch = $true
@@ -804,17 +837,18 @@ try {
         New-Item -ItemType Directory -Path $SysrootDir -Force -Confirm:$false | Out-Null
         [System.IO.File]::Move($script:SysrootTliTmp, (Join-Path $SysrootDir "stdlib.tli"), $true)
         [System.IO.File]::Move($script:SysrootLibTmp, (Join-Path $SysrootDir "libstdlib.a"), $true)
-        $SizeLibDest = Join-Path $SysrootDir "libstdlib-s.a"
-        if ($script:SysrootSizeLibTmp) {
-            [System.IO.File]::Move($script:SysrootSizeLibTmp, $SizeLibDest, $true)
-        } else {
-            Remove-Item -LiteralPath $SizeLibDest -Force -ErrorAction SilentlyContinue
-        }
         Write-Host "[stage0] installed sysroot in $SysrootDir"
     } else {
         Remove-Item -LiteralPath (Join-Path $SysrootDir "stdlib.tli") -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $SysrootDir "libstdlib.a") -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path $SysrootDir "libstdlib-s.a") -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($Extra in $OptionalSysroot.Keys) {
+        $ExtraDest = Join-Path $SysrootDir $OptionalSysroot[$Extra]
+        if ($script:SysrootExtra.ContainsKey($Extra)) {
+            [System.IO.File]::Move($script:SysrootExtra[$Extra], $ExtraDest, $true)
+        } else {
+            Remove-Item -LiteralPath $ExtraDest -Force -ErrorAction SilentlyContinue
+        }
     }
 
     Write-Host "[stage0] installed $Dest"

@@ -55,7 +55,7 @@ never_operand_ok|run-exit|tests/safety/never_operand_ok.tl|42|-
 never_operand_moved_reject|check-fail|tests/safety/never_operand_moved_reject.tl|tests/safety/never_operand_moved_reject.tl:16:38|use of moved value `t`
 never_operand_obligation_reject|check-fail|tests/safety/never_operand_obligation_reject.tl|tests/safety/never_operand_obligation_reject.tl:21:20|cleanup obligation of `h` is not discharged before this break leaves its loop
 for_item_loan_array_reject|check-fail|tests/safety/for_item_loan_array_reject.tl|tests/safety/for_item_loan_array_reject.tl:18:15|cannot assign to borrowed place `p.l`
-for_owned_array_cleanup_item_reject|check-fail|tests/safety/for_owned_array_cleanup_item_reject.tl|stdlib/core_macros.tl|cleanup obligation of `token` is not discharged
+for_owned_array_cleanup_item_reject|check-fail|tests/safety/for_owned_array_cleanup_item_reject.tl|tests/safety/for_owned_array_cleanup_item_reject.tl:11:5|cleanup obligation of `token` is not discharged
 for_owned_array_cleanup_item_ok|run-exit|tests/safety/for_owned_array_cleanup_item_ok.tl|11|-
 literal_exit_return_type_reject|check-fail|tests/safety/literal_exit_return_type_reject.tl|-|return type mismatch
 literal_exit_return_type_reject-windows|check-fail-windows|tests/safety/literal_exit_return_type_reject.tl|-|return type mismatch

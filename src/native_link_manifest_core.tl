@@ -9,9 +9,11 @@
 (import native_link_manifest_windows_imports as windows_imports)
 (import stdlib.clone)
 (import stdlib.eq)
+(import stdlib.hashmap)
 (import stdlib.string)
 (import stdlib.iterator)
 (import stdlib.str_cat)
+(import (hashmap.hashmap String i64) as root_map)
 
 (defstruct NativeLinkLimits
   (wire binary.Limits)
@@ -238,7 +240,14 @@
         (string.eq name "typelisp.linux-syscalls.v1")
         (string.eq name n.elf-hardening-contract)
         (string.eq name n.elf-full-relro-contract))
-      (string.eq name "typelisp.windows-system-imports.v1"))
+      (or
+        (string.eq name "typelisp.windows-system-imports.v1")
+        (string.eq name n.windows-tool-clang-gnu-asm-contract)
+        (string.eq name n.windows-tool-msvc-link-contract)
+        (string.eq name n.windows-tool-lld-link-contract)
+        (string.eq name n.windows-tool-msvc-lib-contract)
+        (string.eq name n.windows-tool-llvm-ar-contract)
+        (string.eq name n.windows-hardening-contract)))
     (match p.runtime
       [(n.CompilerFreestanding) (string.eq name "typelisp.compiler-startup.v1")]
       [(n.GlibcRuntime) (string.eq name "typelisp.glibc-runtime.v1")]
@@ -414,24 +423,39 @@
     [(n.EhContinuation) 7]
     [(n.StackProtector) 8]))
 
+(define (collect-declared-roots
+  [m : (& m n.NativeLinkManifest)]
+  [p : (& p n.NativeToolchainProfile)]) : root_map.Map
+  (let
+    [m-count : i64 (array-length (& m.roots))]
+    [p-count : i64 (array-length (& p.roots))]
+    [roots : root_map.Map (root_map.with-capacity (+ m-count p-count))]
+    (for [i (iterator.range 0 m-count)]
+      (root_map.insert-ref!
+        (&mut roots)
+        (string.copy (& (array-ref m.roots i).id))
+        i))
+    (for [j (iterator.range 0 p-count)]
+      (let
+        [id (& (array-ref p.roots j).id)]
+        (when
+          (<
+            (root_map.lookup-value-or (root_map.get-borrowed (& roots) id) -1)
+            0)
+          (root_map.insert-ref! (&mut roots) (string.copy id) (+ m-count j)))))
+    roots))
+
 (define (root-declared?
   [v : (&mut v NativeLinkValidation)]
-  [m : (& m n.NativeLinkManifest)]
-  [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [id : (& s str)]
   [event : i64]) : bool
-  (for [i (iterator.range 0 (array-length (& m.roots)))]
-    (scan-step v (comparison-work (& (array-ref m.roots i).id) id) event)
-    (when (string.eq (& (array-ref m.roots i).id) id) (return true)))
-  (for [i (iterator.range 0 (array-length (& p.roots)))]
-    (scan-step v (comparison-work (& (array-ref p.roots i).id) id) event)
-    (when (string.eq (& (array-ref p.roots i).id) id) (return true)))
-  false)
+  (unless (charge-work! v (+ 1 (string.string-length id)) event) (return false))
+  (>= (root_map.lookup-value-or (root_map.get-borrowed roots id) -1) 0))
 
 (define (path!
   [v : (&mut v NativeLinkValidation)]
-  [m : (& m n.NativeLinkManifest)]
-  [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [path : (& x n.NativePathRef)]
   [field : String]
   [event : i64]) : unit
@@ -453,7 +477,7 @@
       event
       "normalized nonescaping relative bytes required"))
   (when
-    (not (root-declared? v m p (& path.root-id) event))
+    (not (root-declared? v roots (& path.root-id) event))
     (diagnose!
       v
       (UnknownRoot)
@@ -466,8 +490,7 @@
 ;; or the root itself when `root-ok?`.
 (define (profile-row-path!
   [v : (&mut v NativeLinkValidation)]
-  [m : (& m n.NativeLinkManifest)]
-  [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [root-id : (& r str)]
   [relative : (& x str)]
   [root-ok? : bool]
@@ -491,13 +514,13 @@
       -1
       "normalized nonescaping relative bytes required"))
   (when
-    (not (root-declared? v m p root-id -1))
+    (not (root-declared? v roots root-id -1))
     (diagnose! v (UnknownRoot) field -1 "logical root is not declared")))
 
 (define (provenance!
   [v : (&mut v NativeLinkValidation)]
-  [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [origin : (& o n.NativeLinkProvenance)]
   [event : i64]) : unit
   (match origin
@@ -518,7 +541,7 @@
           event
           "span ends before it starts"))]
     [(n.PackageOrigin manifest package field _)
-      (path! v m p (& manifest) "provenance.package.manifest" event)
+      (path! v roots (& manifest) "provenance.package.manifest" event)
       (when
         (not
           (match manifest.kind
@@ -535,7 +558,7 @@
     [(n.DependencyOrigin from to manifest field _)
       (check-id! v (& from) "provenance.dependency.from" event)
       (check-id! v (& to) "provenance.dependency.to" event)
-      (path! v m p (& manifest) "provenance.dependency.manifest" event)
+      (path! v roots (& manifest) "provenance.dependency.manifest" event)
       (when
         (not
           (match manifest.kind
@@ -552,7 +575,7 @@
       (check-id! v (& artifact) "provenance.artifact" event)
       (check-name! v (& export) "provenance.artifact.export" event)]
     [(n.ObjectDirectiveOrigin object _)
-      (path! v m p (& object) "provenance.object" event)
+      (path! v roots (& object) "provenance.object" event)
       (when
         (not
           (match object.kind
@@ -662,11 +685,10 @@
 
 (define (pdb-path!
   [v : (&mut v NativeLinkValidation)]
-  [m : (& m n.NativeLinkManifest)]
-  [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [path : (& path n.NativePathRef)]
   [event : i64]) : unit
-  (path! v m p path "debug.pdb" event)
+  (path! v roots path "debug.pdb" event)
   (when
     (not
       (match path.kind
@@ -683,6 +705,7 @@
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [debug : (& d n.DebugPolicy)]
   [event : i64]) : unit
   (match debug.form
@@ -712,7 +735,7 @@
     [_ unit])
   (match debug.pdb
     [(n.LogicalPdb path)
-      (pdb-path! v m p (& path) event)
+      (pdb-path! v roots (& path) event)
       (when
         (or
           (!= (target-index (& m.target)) 1)
@@ -746,13 +769,24 @@
       [_ false])
     (check-id! v (& row.helper-id) "hardening.helper-id" event)
     (when
-      (not (elf-hardening-attested? row))
+      (not (or (elf-hardening-attested? row) (windows-hardening-attested? row)))
       (diagnose!
         v
         (UnsupportedCapability)
         "hardening.helper-id"
         event
         "v1 runtime contracts do not attest required hardening; a dedicated admitted feature contract is required"))))
+
+;; The Windows PE linker hardening contract attests only the PE linker flags
+;; it sets: ASLR, NX, CFG, CET, and EH continuation.
+(define (windows-hardening-attested? [row : (& r n.HardeningRow)]) : bool
+  (and
+    (string.eq (& row.helper-id) n.windows-hardening-contract)
+    (match row.feature
+      [(or (n.AddressRandomization) (n.NoExecute) (n.ControlFlowGuard) (n.Cet)
+           (n.EhContinuation))
+        true]
+      [_ false])))
 
 ;; The ELF linker hardening contracts attest only what the linker itself
 ;; sets: RELRO (partial or full) and a non-executable stack. Whether the
@@ -895,10 +929,11 @@
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [path : (& f n.NativePathRef)]
   [field : String]
   [event : i64]) : unit
-  (path! v m p path (clone.deep field) event)
+  (path! v roots path (clone.deep field) event)
   (require-capability! v p (file-kind-capability (& path.kind)) event)
   (when
     (not
@@ -951,7 +986,8 @@
 (define (profile!
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
-  [p : (& p n.NativeToolchainProfile)]) : (__tl_dyn-array i64)
+  [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]) : (__tl_dyn-array i64)
   (let
     [indices : (__tl_dyn-array i64)
       (__tl_make-array i64 (array-length (& p.inputs)))]
@@ -1098,7 +1134,7 @@
     (for [i (iterator.range 0 (array-length (& p.files)))]
       (when (< v.work-left 0) (return indices))
       (check-id! v (& (array-ref p.files i).id) "profile.files.id" -1)
-      (path! v m p (& (array-ref p.files i).path) "profile.files.path" -1)
+      (path! v roots (& (array-ref p.files i).path) "profile.files.path" -1)
       (for [j (iterator.range 0 i)]
         (scan-step
           v
@@ -1116,8 +1152,7 @@
         (check-id! v (& tool.id) "profile.tools.id" -1)
         (profile-row-path!
           v
-          m
-          p
+          roots
           (& tool.root-id)
           (& tool.relative)
           false
@@ -1142,8 +1177,7 @@
       (when (< v.work-left 0) (return indices))
       (profile-row-path!
         v
-        m
-        p
+        roots
         (& (array-ref p.search-roots i).root-id)
         (& (array-ref p.search-roots i).relative)
         true
@@ -1151,7 +1185,7 @@
     (for [i (iterator.range 0 (array-length (& p.inputs)))]
       (when (< v.work-left 0) (return indices))
       (set! (array-ref indices i) -1)
-      (provenance! v m p (& (array-ref p.inputs i).provenance) -1)
+      (provenance! v p roots (& (array-ref p.inputs i).provenance) -1)
       (for [j (iterator.range 0 (array-length (& p.files)))]
         (scan-step
           v
@@ -1179,6 +1213,7 @@
               v
               m
               p
+              roots
               (& (array-ref p.files file).path)
               "profile.inputs.file"
               -1)
@@ -1283,7 +1318,7 @@
           -1
           "resolved profile interpreter cannot refer to itself")]
       [(n.ExplicitInterpreter path)
-        (path! v m p (& path) "profile.interpreter" -1)
+        (path! v roots (& path) "profile.interpreter" -1)
         (when
           (!= (target-index (& p.target)) 0)
           (diagnose!
@@ -1445,7 +1480,7 @@
           -1
           "all nine hardening rows required")))
     (startup-policy! v p (& p.startup) -1)
-    (debug! v m p (& p.debug) -1)
+    (debug! v m p roots (& p.debug) -1)
     (when (= (target-index (& p.target)) 1) (windows! v (& p.windows) -1))
     (match p.runtime
       [(n.CompilerFreestanding)
@@ -1590,6 +1625,7 @@
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [policy : (& i n.InterpreterPolicy)]
   [event : i64]) : unit
   (when
@@ -1602,7 +1638,7 @@
       "interpreter is an ELF control"))
   (match policy
     [(n.ExplicitInterpreter path)
-      (path! v m p (& path) "control.interpreter" event)]
+      (path! v roots (& path) "control.interpreter" event)]
     [(n.ProfileInterpreter)
       (when
         (match p.interpreter
@@ -1651,6 +1687,7 @@
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [control : (& c n.NativeControl)]
   [event : i64]) : unit
   (match control
@@ -1780,9 +1817,9 @@
           "control.soname"
           event
           "soname requires ELF shared object"))]
-    [(n.InterpreterControl policy) (interpreter! v m p (& policy) event)]
+    [(n.InterpreterControl policy) (interpreter! v m p roots (& policy) event)]
     [(or (n.RpathControl path) (n.RunpathControl path))
-      (path! v m p (& path) "control.runtime-path" event)
+      (path! v roots (& path) "control.runtime-path" event)
       (when
         (or
           (!= (target-index (& m.target)) 0)
@@ -1807,7 +1844,7 @@
           event
           "Windows image policy on Linux"))
       (windows! v (& image) event)]
-    [(n.DebugControl debug) (debug! v m p (& debug) event)]
+    [(n.DebugControl debug) (debug! v m p roots (& debug) event)]
     [(n.HardeningControl row)
       (hardening! v (& row) event)
       (when
@@ -2001,13 +2038,15 @@
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
+  [roots : (& rt root_map.Map)]
   [payload : (& e n.NativeEventPayload)]
   [ordinal : i64]
   [limits : (& l NativeLinkLimits)]
   [profile-indices : (& j (__tl_dyn-array i64))]
   [profile-cursor : (&mut c i64)]) : unit
   (match payload
-    [(n.FileInput path) (input-file! v m p (& path) "event.input" ordinal)]
+    [(n.FileInput path)
+      (input-file! v m p roots (& path) "event.input" ordinal)]
     [(n.LibraryLookup name)
       (when
         (not (leaf-name? (& name) (= (target-index (& p.target)) 1)))
@@ -2021,7 +2060,7 @@
     [(n.SearchRoot root)
       (check-id! v (& root) "event.search-root" ordinal)
       (when
-        (not (root-declared? v m p (& root) ordinal))
+        (not (root-declared? v roots (& root) ordinal))
         (diagnose!
           v
           (UnknownRoot)
@@ -2059,7 +2098,7 @@
           "suppress-all has an empty library name"))
       (require-capability! v p (n.DefaultLibraries) ordinal)]
     [(n.ProfileFileInput position path as-needed)
-      (input-file! v m p (& path) "event.profile-input" ordinal)
+      (input-file! v m p roots (& path) "event.profile-input" ordinal)
       (let
         [selected : i64
           (next-profile-input
@@ -2150,7 +2189,7 @@
           "ELF symbol visibility is not representable in PE exports"))
       (require-capability! v p (n.Exports) ordinal)]
     [(n.DefinitionInput path)
-      (path! v m p (& path) "event.def" ordinal)
+      (path! v roots (& path) "event.def" ordinal)
       (require-capability! v p (n.DefinitionFiles) ordinal)
       (when
         (not
@@ -2164,7 +2203,7 @@
           ordinal
           "DEF file kind required"))]
     [(n.VersionMapInput path)
-      (path! v m p (& path) "event.version-map" ordinal)
+      (path! v roots (& path) "event.version-map" ordinal)
       (require-capability! v p (n.VersionMaps) ordinal)
       (when
         (not
@@ -2178,7 +2217,7 @@
           ordinal
           "version-map file kind required"))]
     [(n.ResourceInput path)
-      (path! v m p (& path) "event.resource" ordinal)
+      (path! v roots (& path) "event.resource" ordinal)
       (require-capability! v p (n.Resources) ordinal)
       (when
         (not
@@ -2246,7 +2285,7 @@
           "manifest.reproducibility"
           ordinal
           "opaque argv requires explicit external compatibility policy"))]
-    [(n.Control control) (control! v m p (& control) ordinal)]))
+    [(n.Control control) (control! v m p roots (& control) ordinal)]))
 
 ;: Profile binding and reserved-record identity are independent of other
 ;: semantic errors and precede event diagnostics after bounded preflight.
@@ -2374,167 +2413,199 @@
           "manifest.profile"
           -1
           "selected profile identity/target differs from resolved profile"))
-      (for [i (iterator.range 0 (array-length (& m.roots)))]
-        (when (< v.work-left 0) (return v))
-        (check-id! (&mut v) (& (array-ref m.roots i).id) "manifest.roots.id" -1)
-        (expected-content!
-          (&mut v)
-          (& (array-ref m.roots i).identity)
-          "manifest.roots.identity"
-          -1)
-        (for [j (iterator.range 0 i)]
-          (scan-step
-            (&mut v)
-            (comparison-work
-              (& (array-ref m.roots i).id)
-              (& (array-ref m.roots j).id))
-            -1)
-          (when
-            (string.eq
-              (& (array-ref m.roots i).id)
-              (& (array-ref m.roots j).id))
-            (diagnose!
-              (&mut v)
-              (DuplicateKey)
-              "manifest.roots"
-              -1
-              "duplicate root id")))
-        (for [j (iterator.range 0 (array-length (& p.roots)))]
-          (scan-step
-            (&mut v)
-            (comparison-work
-              (& (array-ref m.roots i).id)
-              (& (array-ref p.roots j).id))
-            -1)
-          (when
-            (string.eq
-              (& (array-ref m.roots i).id)
-              (& (array-ref p.roots j).id))
-            (diagnose!
-              (&mut v)
-              (DuplicateKey)
-              "manifest.roots"
-              -1
-              "root id duplicates profile root"))))
-      (when (< v.work-left 0) (return v))
       (let
-        [profile-indices : (__tl_dyn-array i64) (profile! (&mut v) m p)]
-        [stack : (__tl_dyn-array Scope)
-          (__tl_make-array Scope limits.max-nesting)]
-        [depth : i64 0]
-        [controls : i64 0]
-        [profile-cursor : i64 0]
-        (when (< v.work-left 0) (return v))
-        (profile-identity-into! (&mut v) m p limits output)
-        (when (not v.complete) (return v))
-        (for [i (iterator.range 0 (array-length (& m.events)))]
-          (when
-            (!= (array-ref m.events i).ordinal (cast i : u64))
-            (diagnose!
-              (&mut v)
-              (InvalidEventIdentity)
-              "event.ordinal"
-              i
-              "ordinal differs from ordered vector index"))
+        [profile-root-count : i64 (array-length (& p.roots))]
+        [manifest-root-count : i64 (array-length (& m.roots))]
+        [profile-roots : root_map.Map
+          (root_map.with-capacity profile-root-count)]
+        [declared-roots : root_map.Map
+          (root_map.with-capacity (+ manifest-root-count profile-root-count))]
+        (for [j (iterator.range 0 profile-root-count)]
+          (root_map.insert-ref!
+            (&mut profile-roots)
+            (string.copy (& (array-ref p.roots j).id))
+            j))
+        (for [i (iterator.range 0 manifest-root-count)]
+          (when (< v.work-left 0) (return v))
           (let
-            [expected : String (str_cat.str-cat "e" (string.int->string i))]
+            [id (& (array-ref m.roots i).id)]
+            (check-id! (&mut v) id "manifest.roots.id" -1)
+            (expected-content!
+              (&mut v)
+              (& (array-ref m.roots i).identity)
+              "manifest.roots.identity"
+              -1)
             (when
-              (not (string.eq (& (array-ref m.events i).id) (& expected)))
+              (not (charge-work! (&mut v) (+ 1 (string.string-length id)) -1))
+              (return v))
+            (if (>=
+              (root_map.lookup-value-or
+                (root_map.get-borrowed (& declared-roots) id)
+                -1)
+              0)
+              (diagnose!
+                (&mut v)
+                (DuplicateKey)
+                "manifest.roots"
+                -1
+                "duplicate root id")
+              (root_map.insert-ref! (&mut declared-roots) (string.copy id) i))
+            (when
+              (not (charge-work! (&mut v) (+ 1 (string.string-length id)) -1))
+              (return v))
+            (when
+              (>=
+                (root_map.lookup-value-or
+                  (root_map.get-borrowed (& profile-roots) id)
+                  -1)
+                0)
+              (diagnose!
+                (&mut v)
+                (DuplicateKey)
+                "manifest.roots"
+                -1
+                "root id duplicates profile root"))))
+        (for [j (iterator.range 0 profile-root-count)]
+          (let
+            [id (& (array-ref p.roots j).id)]
+            (when
+              (<
+                (root_map.lookup-value-or
+                  (root_map.get-borrowed (& declared-roots) id)
+                  -1)
+                0)
+              (root_map.insert-ref!
+                (&mut declared-roots)
+                (string.copy id)
+                (+ manifest-root-count j)))))
+        (when (< v.work-left 0) (return v))
+        (let
+          [profile-indices : (__tl_dyn-array i64)
+            (profile! (&mut v) m p (& declared-roots))]
+          [stack : (__tl_dyn-array Scope)
+            (__tl_make-array Scope limits.max-nesting)]
+          [depth : i64 0]
+          [controls : i64 0]
+          [profile-cursor : i64 0]
+          (when (< v.work-left 0) (return v))
+          (profile-identity-into! (&mut v) m p limits output)
+          (when (not v.complete) (return v))
+          (for [i (iterator.range 0 (array-length (& m.events)))]
+            (when
+              (!= (array-ref m.events i).ordinal (cast i : u64))
               (diagnose!
                 (&mut v)
                 (InvalidEventIdentity)
-                "event.id"
+                "event.ordinal"
                 i
-                "event id must be e followed by decimal ordinal")))
-          (provenance! (&mut v) m p (& (array-ref m.events i).provenance) i)
-          (match (array-ref m.events i).payload
-            [(n.BeginGroup id)
-              (set!
-                depth
-                (scope-event! (&mut v) (&mut stack) depth 0 id true i))]
-            [(n.EndGroup id)
-              (set!
-                depth
-                (scope-event! (&mut v) (&mut stack) depth 0 id false i))]
-            [(n.BeginWholeArchive id)
-              (set!
-                depth
-                (scope-event! (&mut v) (&mut stack) depth 1 id true i))]
-            [(n.EndWholeArchive id)
-              (set!
-                depth
-                (scope-event! (&mut v) (&mut stack) depth 1 id false i))]
-            [(n.BeginPreference id _)
-              (set!
-                depth
-                (scope-event! (&mut v) (&mut stack) depth 2 id true i))]
-            [(n.EndPreference id)
-              (set!
-                depth
-                (scope-event! (&mut v) (&mut stack) depth 2 id false i))]
-            [(n.Control control)
-              (let
-                [index : i64 (control-index (& control))]
-                (when
-                  (>= index 0)
-                  (let
-                    [bit : i64 (shl 1 index)]
-                    (when
-                      (!= (bit-and controls bit) 0)
-                      (diagnose!
-                        (&mut v)
-                        (ConflictingControl)
-                        "event.control"
-                        i
-                        "unique control or hardening row specified more than once"))
-                    (set! controls (bit-or controls bit)))))]
-            [_ unit])
-          (event!
-            (&mut v)
-            m
-            p
-            (& (array-ref m.events i).payload)
-            i
-            limits
-            (& profile-indices)
-            (&mut profile-cursor))
-          (when (< v.work-left 0) (return v)))
-        (when
-          (!= depth 0)
-          (diagnose!
-            (&mut v)
-            (InvalidScope)
-            "manifest.events"
-            -1
-            "scope remains open at end of event stream"))
-        (let
-          [required : i64 (bit-or 287 (shl 511 9))]
-          (set!
-            required
-            (bit-or
-              required
-              (if (= (target-index (& m.target)) 1)
-                128
-                64)))
-          (when
-            (match m.output
-              [(n.ElfSharedObject) true]
-              [_ false])
-            (set! required (bit-or required 32)))
-          (for [i (iterator.range 0 18)]
+                "ordinal differs from ordered vector index"))
             (let
-              [bit : i64 (shl 1 i)]
+              [expected : String (str_cat.str-cat "e" (string.int->string i))]
               (when
-                (and (!= (bit-and required bit) 0) (= (bit-and controls bit) 0))
+                (not (string.eq (& (array-ref m.events i).id) (& expected)))
                 (diagnose!
                   (&mut v)
-                  (MissingControl)
-                  "manifest.controls"
-                  -1
-                  (str_cat.str-cat
-                    "missing explicit control row "
-                    (string.int->string i)))))))))
-    v))
+                  (InvalidEventIdentity)
+                  "event.id"
+                  i
+                  "event id must be e followed by decimal ordinal")))
+            (provenance!
+              (&mut v)
+              p
+              (& declared-roots)
+              (& (array-ref m.events i).provenance)
+              i)
+            (match (array-ref m.events i).payload
+              [(n.BeginGroup id)
+                (set!
+                  depth
+                  (scope-event! (&mut v) (&mut stack) depth 0 id true i))]
+              [(n.EndGroup id)
+                (set!
+                  depth
+                  (scope-event! (&mut v) (&mut stack) depth 0 id false i))]
+              [(n.BeginWholeArchive id)
+                (set!
+                  depth
+                  (scope-event! (&mut v) (&mut stack) depth 1 id true i))]
+              [(n.EndWholeArchive id)
+                (set!
+                  depth
+                  (scope-event! (&mut v) (&mut stack) depth 1 id false i))]
+              [(n.BeginPreference id _)
+                (set!
+                  depth
+                  (scope-event! (&mut v) (&mut stack) depth 2 id true i))]
+              [(n.EndPreference id)
+                (set!
+                  depth
+                  (scope-event! (&mut v) (&mut stack) depth 2 id false i))]
+              [(n.Control control)
+                (let
+                  [index : i64 (control-index (& control))]
+                  (when
+                    (>= index 0)
+                    (let
+                      [bit : i64 (shl 1 index)]
+                      (when
+                        (!= (bit-and controls bit) 0)
+                        (diagnose!
+                          (&mut v)
+                          (ConflictingControl)
+                          "event.control"
+                          i
+                          "unique control or hardening row specified more than once"))
+                      (set! controls (bit-or controls bit)))))]
+              [_ unit])
+            (event!
+              (&mut v)
+              m
+              p
+              (& declared-roots)
+              (& (array-ref m.events i).payload)
+              i
+              limits
+              (& profile-indices)
+              (&mut profile-cursor))
+            (when (< v.work-left 0) (return v)))
+          (when
+            (!= depth 0)
+            (diagnose!
+              (&mut v)
+              (InvalidScope)
+              "manifest.events"
+              -1
+              "scope remains open at end of event stream"))
+          (let
+            [required : i64 (bit-or 287 (shl 511 9))]
+            (set!
+              required
+              (bit-or
+                required
+                (if (= (target-index (& m.target)) 1)
+                  128
+                  64)))
+            (when
+              (match m.output
+                [(n.ElfSharedObject) true]
+                [_ false])
+              (set! required (bit-or required 32)))
+            (for [i (iterator.range 0 18)]
+              (let
+                [bit : i64 (shl 1 i)]
+                (when
+                  (and
+                    (!= (bit-and required bit) 0)
+                    (= (bit-and controls bit) 0))
+                  (diagnose!
+                    (&mut v)
+                    (MissingControl)
+                    "manifest.controls"
+                    -1
+                    (str_cat.str-cat
+                      "missing explicit control row "
+                      (string.int->string i)))))))))
+      v)))
 
 (defenum NativeBackendChoice
   (InternalBackend)

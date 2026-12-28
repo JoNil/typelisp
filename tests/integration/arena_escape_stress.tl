@@ -1,6 +1,6 @@
 ; #1691: stress the manual scratch-arena escape pattern used by
 ; direct declaration checking, lower-function-escaping,
-; optimize-function-escaping, and compiler-backend-emit-function-escaping
+; and optimize-function-escaping
 ; until the high-level escape form is used everywhere.
 ;
 ; Each escape switches to a scratch arena, allocates past the 64 MiB arena

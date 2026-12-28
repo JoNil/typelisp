@@ -1,0 +1,102 @@
+do none
+target -
+opt 0 1 2 s
+
+case bounds-index-signedness
+run build "{{root}}/tests/codegen/bounds_index.tl" --opt-level {{opt}} -o "{{dir}}/bounds{{exe}}"
+exit 0
+step array-dynamic
+exec "{{dir}}/bounds{{exe}}" 0 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:20:33: array index out of bounds: index=18446744073709551615 length=3$
+step array-folded
+exec "{{dir}}/bounds{{exe}}" 1 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:21:33: array index out of bounds: index=18446744073709551615 length=3$
+step store-folded
+exec "{{dir}}/bounds{{exe}}" 2 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:23:29: array index out of bounds: index=9223372036854775808 length=3$
+step store-dynamic
+exec "{{dir}}/bounds{{exe}}" 3 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:26:29: array index out of bounds: index=18446744073709551615 length=3$
+step string-folded
+exec "{{dir}}/bounds{{exe}}" 4 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:28:25: array index out of bounds: index=18446744073709551615 length=3$
+step string-dynamic
+exec "{{dir}}/bounds{{exe}}" 5 -9223372036854775808
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:29:25: array index out of bounds: index=9223372036854775808 length=3$
+step slice-read
+exec "{{dir}}/bounds{{exe}}" 6 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:30:50: array index out of bounds: index=18446744073709551615 length=3$
+step slice-store
+exec "{{dir}}/bounds{{exe}}" 7 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:32:50: array index out of bounds: index=18446744073709551615 length=3$
+step signed-array
+exec "{{dir}}/bounds{{exe}}" 8 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:34:33: array index out of bounds: index=-1 length=3$
+step signed-string
+exec "{{dir}}/bounds{{exe}}" 9 -9223372036854775808
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:35:25: array index out of bounds: index=-9223372036854775808 length=3$
+step unsigned-replay
+exec "{{dir}}/bounds{{exe}}" 10 -2
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:6:22: array index out of bounds: index=18446744073709551615 length=3$
+step signed-after-replay
+exec "{{dir}}/bounds{{exe}}" 10 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:7:22: array index out of bounds: index=-1 length=3$
+step replace
+exec "{{dir}}/bounds{{exe}}" 11 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:37:30: array index out of bounds: index=18446744073709551615 length=3$
+step buffer-store
+exec "{{dir}}/bounds{{exe}}" 12 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:41:32: array index out of bounds: index=18446744073709551615 length=3$
+step just-outside
+exec "{{dir}}/bounds{{exe}}" 0 3
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_index[.]tl:20:33: array index out of bounds: index=3 length=3$
+step array-last
+exec "{{dir}}/bounds{{exe}}" 0 2
+exit 3
+stdout empty
+stderr empty
+step store-last
+exec "{{dir}}/bounds{{exe}}" 3 2
+exit 9
+stdout empty
+stderr empty
+step slice-last
+exec "{{dir}}/bounds{{exe}}" 7 2
+exit 7
+stdout empty
+stderr empty
+step string-first
+exec "{{dir}}/bounds{{exe}}" 5 0
+exit 97
+stdout empty
+stderr empty

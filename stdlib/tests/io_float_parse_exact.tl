@@ -2,15 +2,17 @@
 ;; to even, subnormal and overflow edges, and the rarely taken branches of the
 ;; bignum long division behind the exact path (a first quotient-digit estimate
 ;; of 2^32 or more, a second estimate correction, and the add-back step).
+(import stdlib.format)
 (import stdlib.io)
 (import stdlib.math)
+(import stdlib.str_cat)
 
 (define (parse-bits-eq? [text : String] [want : u64]) : bool
   (match (io.float-parse-f64 text)
     [(IoFloatSomeF64 value) (= (math.f64-to-bits value) want)]
     [(IoFloatNoF64) false]))
 
-(define (parse-overflows? [text : String]) : bool
+(define (parse-rejected? [text : String]) : bool
   (match (io.float-parse-f64 text)
     [(IoFloatSomeF64 _) false]
     [(IoFloatNoF64) true]))
@@ -34,7 +36,7 @@
     (parse-bits-eq? "123456789012345678901234567890e-10" 0x43e56a95319d63e1)
     (parse-bits-eq? "1.7976931348623157e308" 0x7fefffffffffffff)
     (parse-bits-eq? "1.7976931348623158e308" 0x7fefffffffffffff)
-    (parse-overflows? "1.7976931348623159e308")
+    (parse-rejected? "1.7976931348623159e308")
     (parse-bits-eq? "2.2250738585072014e-308" 0x0010000000000000)
     (parse-bits-eq? "2.2250738585072011e-308" 0x000fffffffffffff)
     (parse-bits-eq? "4.9406564584124654e-324" 0x0000000000000001)
@@ -42,6 +44,45 @@
     (parse-bits-eq? "2.4703282292062328e-324" 0x0000000000000001)
     (parse-bits-eq? "-2.5e-320" 0x80000000000013c4)
     (parse-bits-eq? "1e-400" 0x0000000000000000)))
+
+(define (subnormal-midpoint [odd : u64]) : String
+  (let
+    [base (format.bn-from-u64-cap odd format.ftoa-fixed-cap)]
+    [digits (format.bn-decimal-string (format.bn-mul-pow5 base 1075))]
+    [exponent (- (string-length (& digits)) 1076)]
+    (format.ftoa-render false digits exponent)))
+
+(define (long-decimals-ok?) : bool
+  (let
+    [zeros (format.ftoa-zeros 40000)]
+    [half (subnormal-midpoint 1)]
+    [normal-half (subnormal-midpoint 0x20000000000001)]
+    (and
+      (parse-bits-eq?
+        (format.format-float-fixed-core (math.f64-from-bits 1) 1074)
+        1)
+      (parse-bits-eq? (str_cat.str-cat half zeros) 0)
+      (parse-bits-eq? (str_cat.str-cat "-" half zeros "1") 0x8000000000000001)
+      (parse-bits-eq? (str_cat.str-cat normal-half zeros) 0x0010000000000000)
+      (parse-bits-eq?
+        (str_cat.str-cat normal-half zeros "1")
+        0x0010000000000001)
+      (parse-bits-eq?
+        (str_cat.str-cat "-0." (format.ftoa-zeros 1074) "5")
+        0x8000000000000000)
+      (parse-bits-eq?
+        (str_cat.str-cat "0." zeros "1e+40001")
+        0x3ff0000000000000)
+      (parse-bits-eq?
+        (str_cat.str-cat "-25" zeros "E-40001")
+        0xc004000000000000)
+      (parse-bits-eq? (str_cat.str-cat "1." zeros "9") 0x3ff0000000000000)
+      (parse-bits-eq? "-0e99999999999999999999999" 0x8000000000000000)
+      (parse-bits-eq? "1e-99999999999999999999999" 0)
+      (parse-rejected? "-1e99999999999999999999999")
+      (parse-rejected? (str_cat.str-cat "1" zeros))
+      (parse-rejected? (str_cat.str-cat "1." zeros "e-"))
+      (parse-rejected? (str_cat.str-cat "1." zeros "e999999x")))))
 
 ;: The BigNum hi * 2^128 + mid * 2^64 + lo.
 (define (bn-of [hi : u64] [mid : u64] [lo : u64]) : io.BigNum
@@ -114,6 +155,6 @@
       (cast 0x303a : u64))))
 
 (define (main) : i64
-  (if (and (parse-table-ok?) (division-table-ok?))
+  (if (and (parse-table-ok?) (long-decimals-ok?) (division-table-ok?))
     42
     1))

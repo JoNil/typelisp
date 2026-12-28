@@ -860,3 +860,52 @@ stderr empty
 in file {{dir}}/dup_alias.md
 contains Published alias.
 not-contains Duplicate alias.
+
+# Formatting an ordinary package with >1,024 files, a hard link, and a symlink:
+# all files format cleanly, hard-link peer keeps old bytes, symlink stays a
+# symlink while updating its target, and zero .tlrw* or temp files remain.
+case fmt-atomic-write-scale-links
+file proj/typelisp.pkg
+(package
+  (name "atomic_fmt_proj")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl"))
+end-file
+file -n proj/src/main.tl
+(define (main) : i64 0)
+end-file
+file -n proj/src/hard.tl
+(define hard-val : i64 1)
+end-file
+file -n real_target.tl
+(define sym-val : i64 2)
+end-file
+file -n hard.old.expected
+(define hard-val : i64 1)
+end-file
+file -n hard.new.expected
+(define hard-val : i64
+  1)
+end-file
+file -n sym.new.expected
+(define sym-val : i64
+  2)
+end-file
+sh ln "{{dir}}/proj/src/hard.tl" "{{dir}}/peer_hard.tl"
+sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s ../real_target.tl "{{dir}}/proj/sym.tl"; fi
+sh awk 'BEGIN { for (i = 0; i < 1050; i++) { f = sprintf("%s/proj/src/m%04d.tl", ARGV[1], i); printf "(define v%d : i64 %d)", i, i > f; close(f) } }' "{{dir}}"
+step fmt-project-over-1024-and-hardlink
+run fmt --manifest-path "{{dir}}/proj/typelisp.pkg"
+stdout empty
+stderr empty
+same "{{dir}}/proj/src/hard.tl" "{{dir}}/hard.new.expected"
+same "{{dir}}/peer_hard.tl" "{{dir}}/hard.old.expected"
+step fmt-project-over-1024-recheck
+run fmt --check --manifest-path "{{dir}}/proj/typelisp.pkg"
+stdout empty
+stderr empty
+step fmt-symlink-stays-symlink
+sh if [ "{{host-target}}" = linux-x86_64 ]; then "{{compiler}}" fmt "{{dir}}/proj/sym.tl" && test -L "{{dir}}/proj/sym.tl" && cmp -s "{{dir}}/real_target.tl" "{{dir}}/sym.new.expected"; fi
+sh test -z "$(find "{{dir}}/proj" -name '.tlrw*' -o -name '.typelisp-tmp-*')"
+sh rm -rf "{{dir}}/proj"

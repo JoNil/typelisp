@@ -1,0 +1,244 @@
+# Linux dynamic linking via `--link-arg`: comma-separated `-Wl,...` lists,
+# library search/selection (`-L`, `-l`, `-l:`, `-Bstatic`/`-Bdynamic`,
+# `-pthread`), runtime search paths (`-rpath`, `-R`, `--enable-new-dtags` /
+# `--disable-new-dtags`), `--export-dynamic` / `-E` / `-rdynamic`,
+# `--start-group` / `--end-group`, `--gc-sections`, `--eh-frame-hdr`,
+# `-z relro/now/noexecstack/defs/origin`, `--build-id`, and clean rejection of
+# unsupported or malformed flags.
+do none
+target -
+opt -
+
+case linux-dynamic-link-args
+hosts linux
+file greet.c
+#define _GNU_SOURCE
+#include <dlfcn.h>
+
+int greet_value(void) {
+    int (*cb)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "host_callback");
+    if (!cb) return 100;
+    return cb() + 12;
+}
+end-file
+file pick_so.c
+int pick_value(void) { return 10; }
+end-file
+file pick_a.c
+int pick_value(void) { return 20; }
+end-file
+file cyc_a.c
+int cyc_b(void);
+int cyc_a1(void) { return cyc_b() + 1; }
+int cyc_a2(void) { return 40; }
+end-file
+file cyc_b.c
+int cyc_a2(void);
+int cyc_b(void) { return cyc_a2() + 1; }
+end-file
+file gc_dead.c
+int used_fn(void) { return 42; }
+int dead_fn_sentinel(void) {
+    static volatile char pad[4096] = { 1, 2, 3 };
+    return pad[0];
+}
+end-file
+file main_greet.tl
+(extern (greet_value) : i32)
+
+(define (host_callback) (:export-symbol "host_callback") : i32
+  30)
+
+(define (main) : i64
+  (cast (greet_value) : i64))
+end-file
+file -x pkg/typelisp.pkg
+(package
+  (name "user_dso_app")
+  (version "0.1.0")
+  (kind bin)
+  (entry "src/main.tl")
+  (link
+    (linux-args "-L{{dir}}/rpath-lib" "-lgreet" "-Wl,-rpath,{{dir}}/rpath-lib,-z,relro,-z,now" "-rdynamic")))
+end-file
+file pkg/src/main.tl
+(extern (greet_value) : i32)
+
+(define (host_callback) (:export-symbol "host_callback") : i32
+  30)
+
+(define (main) : i64
+  (+ (- (cast (host_callback) : i64) 30) (cast (greet_value) : i64)))
+end-file
+file main_pick.tl
+(extern (pick_value) : i32)
+
+(define (main) : i64
+  (cast (pick_value) : i64))
+end-file
+file main_cyc.tl
+(extern (cyc_a1) : i32)
+
+(define (main) : i64
+  (cast (cyc_a1) : i64))
+end-file
+file main_gc.tl
+(extern (used_fn) : i32)
+
+(define (main) : i64
+  (cast (used_fn) : i64))
+end-file
+file main_pthread.tl
+(extern (pthread_self) : u64)
+
+(define (main) : i64
+  (if (!= (pthread_self) (cast 0 : u64)) 42 1))
+end-file
+sh mkdir -p "{{dir}}/rpath-lib" "{{dir}}/pick-lib" "{{dir}}/cyc-lib"
+sh gcc -O1 -fPIC -shared -Wl,-soname,libgreet.so.1 "{{dir}}/greet.c" -ldl -o "{{dir}}/rpath-lib/libgreet.so.1"
+sh ln -sf libgreet.so.1 "{{dir}}/rpath-lib/libgreet.so"
+sh gcc -O1 -fPIC -shared -Wl,-soname,libpick.so.1 "{{dir}}/pick_so.c" -o "{{dir}}/pick-lib/libpick.so.1"
+sh ln -sf libpick.so.1 "{{dir}}/pick-lib/libpick.so"
+sh gcc -O1 -fno-pie -c "{{dir}}/pick_a.c" -o "{{dir}}/pick_a.o"
+sh ar rcs "{{dir}}/pick-lib/libpick.a" "{{dir}}/pick_a.o"
+sh gcc -O1 -fno-pie -c "{{dir}}/cyc_a.c" -o "{{dir}}/cyc_a.o"
+sh gcc -O1 -fno-pie -c "{{dir}}/cyc_b.c" -o "{{dir}}/cyc_b.o"
+sh ar rcs "{{dir}}/cyc-lib/libcycA.a" "{{dir}}/cyc_a.o"
+sh ar rcs "{{dir}}/cyc-lib/libcycB.a" "{{dir}}/cyc_b.o"
+sh gcc -O1 -fno-pie -ffunction-sections -fdata-sections -c "{{dir}}/gc_dead.c" -o "{{dir}}/gc_dead.o"
+
+# Shared library via -L, -l, -Wl,-rpath,<dir>, comma-joined hardening &
+# build-id, and -rdynamic (dlsym(RTLD_DEFAULT, "host_callback") proves
+# bind.ExportAll really exported host_callback). Runs without LD_LIBRARY_PATH.
+step rpath-rdynamic-hardening-and-build-id
+run build "{{dir}}/main_greet.tl" -o "{{dir}}/greet-runpath" --opt-level 0 --link-arg "-L{{dir}}/rpath-lib" --link-arg "-lgreet" --link-arg "-Wl,-rpath,{{dir}}/rpath-lib,-z,relro,-z,now,-z,noexecstack,-z,defs,-z,origin,--eh-frame-hdr,--build-id" --link-arg "-rdynamic"
+stderr empty
+exec env -u LD_LIBRARY_PATH "{{dir}}/greet-runpath"
+exit 42
+sh readelf -d -lW -n --dyn-syms "{{dir}}/greet-runpath" > "{{dir}}/greet-runpath.readelf"
+in file {{dir}}/greet-runpath.readelf
+contains (RUNPATH)
+contains {{dir}}/rpath-lib
+contains ORIGIN
+contains BIND_NOW
+contains GNU_RELRO
+contains GNU_STACK
+contains Build ID:
+contains host_callback
+
+# DT_RPATH via --disable-new-dtags and -rpath=, plus -Wl,--export-dynamic.
+step rpath-disable-new-dtags-and-export-dynamic
+run build "{{dir}}/main_greet.tl" -o "{{dir}}/greet-rpath" --opt-level 0 --link-arg "-Wl,-L,{{dir}}/rpath-lib,-l,greet,--disable-new-dtags,-rpath={{dir}}/rpath-lib,--export-dynamic"
+stderr empty
+exec env -u LD_LIBRARY_PATH "{{dir}}/greet-rpath"
+exit 42
+sh readelf -d "{{dir}}/greet-rpath" > "{{dir}}/greet-rpath.dyn"
+in file {{dir}}/greet-rpath.dyn
+contains (RPATH)
+not-contains (RUNPATH)
+
+# -Wl,-R,<dir> and -Wl,-E with --enable-new-dtags (default RUNPATH) and -l:FILE.
+step cap-r-and-exact-lib-and-dash-e
+run build "{{dir}}/main_greet.tl" -o "{{dir}}/greet-capr" --opt-level 0 --link-arg "-Wl,-L{{dir}}/rpath-lib,-R,{{dir}}/rpath-lib,--disable-new-dtags,--enable-new-dtags,-E" --link-arg "-l:libgreet.so.1"
+stderr empty
+exec env -u LD_LIBRARY_PATH "{{dir}}/greet-capr"
+exit 42
+sh readelf -d "{{dir}}/greet-capr" > "{{dir}}/greet-capr.dyn"
+in file {{dir}}/greet-capr.dyn
+contains (RUNPATH)
+not-contains (RPATH)
+
+# -Wl,-Bstatic picks libpick.a (returns 20) over libpick.so (returns 10).
+step bstatic-and-bdynamic
+run build "{{dir}}/main_pick.tl" -o "{{dir}}/pick-static" --opt-level 0 --link-arg "-L{{dir}}/pick-lib" --link-arg "-Wl,-Bstatic,-lpick,-Bdynamic"
+stderr empty
+exec "{{dir}}/pick-static"
+exit 20
+sh readelf -d "{{dir}}/pick-static" > "{{dir}}/pick-static.dyn"
+in file {{dir}}/pick-static.dyn
+not-contains libpick.so
+run build "{{dir}}/main_pick.tl" -o "{{dir}}/pick-dynamic" --opt-level 0 --link-arg "-L{{dir}}/pick-lib" --link-arg "-lpick" --link-arg "-Wl,-R{{dir}}/pick-lib"
+stderr empty
+exec env -u LD_LIBRARY_PATH "{{dir}}/pick-dynamic"
+exit 10
+
+# Mutually recursive archives inside -Wl,--start-group / --end-group.
+step start-group-end-group
+run build "{{dir}}/main_cyc.tl" -o "{{dir}}/cyc" --opt-level 0 --link-arg "-L{{dir}}/cyc-lib" --link-arg "-Wl,--start-group,-lcycA,-lcycB,--end-group"
+stderr empty
+exec "{{dir}}/cyc"
+exit 42
+
+# --gc-sections drops unreferenced sections and --build-id=sha256 emits a
+# 32-byte (64-hex-char) GNU build ID; --build-id=none omits it.
+step gc-sections-and-build-id-styles
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/gc-on" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,--gc-sections,--build-id=sha256"
+stderr empty
+exec "{{dir}}/gc-on"
+exit 42
+sh readelf -n "{{dir}}/gc-on" > "{{dir}}/gc-on.note"
+sh grep -Eq 'Build ID: [0-9a-f]{64}' "{{dir}}/gc-on.note"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/gc-off" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,--no-gc-sections,--build-id=none"
+stderr empty
+exec "{{dir}}/gc-off"
+exit 42
+sh readelf -n "{{dir}}/gc-off" > "{{dir}}/gc-off.note"
+in file {{dir}}/gc-off.note
+not-contains Build ID:
+
+# -pthread driver flag links and runs cleanly.
+step pthread-flag
+run build "{{dir}}/main_pthread.tl" -o "{{dir}}/pt" --opt-level 0 --link-arg "-pthread"
+stderr empty
+exec "{{dir}}/pt"
+exit 42
+
+# Ordinary user package with (link (linux-args ...)) linking a shared library.
+step user-package-dso-link
+run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --opt-level 0
+stderr empty
+exec env -u LD_LIBRARY_PATH "{{dir}}/pkg/target/dev/user_dso_app"
+exit 42
+
+# Unsupported and malformed flags are cleanly rejected without publishing output.
+step reject-unsupported-and-malformed
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad1" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,--unknown-flag"
+exit nonzero
+stderr contains unsupported linker option `--unknown-flag`
+test ! -e "{{dir}}/bad1"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad2" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,-z,execstack"
+exit nonzero
+stderr contains unsupported -z option `execstack`
+test ! -e "{{dir}}/bad2"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad3" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,--build-id=uuid"
+exit nonzero
+stderr contains unsupported --build-id style
+test ! -e "{{dir}}/bad3"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad4" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,"
+exit nonzero
+stderr contains empty option list after -Wl,
+test ! -e "{{dir}}/bad4"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad5" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,-rpath"
+exit nonzero
+stderr contains missing directory after -rpath
+test ! -e "{{dir}}/bad5"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad6" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-L"
+exit nonzero
+stderr contains missing search directory
+test ! -e "{{dir}}/bad6"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad7" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,--end-group"
+exit nonzero
+stderr contains unmatched --end-group
+test ! -e "{{dir}}/bad7"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad8" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,--start-group"
+exit nonzero
+stderr contains unclosed --start-group
+test ! -e "{{dir}}/bad8"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad9" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-Wl,-R,{{dir}}/gc_dead.o"
+exit nonzero
+stderr contains -R on a regular file
+test ! -e "{{dir}}/bad9"
+run build "{{dir}}/main_gc.tl" -o "{{dir}}/bad10" --opt-level 0 --link-arg "{{dir}}/gc_dead.o" --link-arg "-shared"
+exit nonzero
+stderr contains is not supported by the Linux dynamic linker
+test ! -e "{{dir}}/bad10"

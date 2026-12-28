@@ -362,6 +362,7 @@ PATHS
 cica_generated() {
     printf '%s\n' target/build-stage0/git-hash.txt target/build-stage0/tree-hash.txt \
       target/embedded-stdlib-tlci/stdlib.tlci target/embedded-stdlib-tlci/stdlib.tlci.tlch \
+      target/embedded-stdlib-tlci/stdlib.tlci.obj \
       target/embedded-stdlib-tlci/source-hash.txt target/embedded-stdlib-tlci/modules.txt \
       "target/embedded-stdlib-tlci/prelude-surface-$CICA_HOST.rodata"
 }

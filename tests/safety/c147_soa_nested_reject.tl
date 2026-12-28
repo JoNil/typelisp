@@ -1,7 +1,7 @@
 (import stdlib.soa)
 
 (defstruct Inner
-  (a f32))
+  (name String))
 
 (defstruct Outer
   (x f32)

@@ -198,21 +198,45 @@ run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 stderr empty
 sh CCV_tli="{{dir}}/helper/target/dev/helper.tli"
 test -s "{{tli}}"
+sh CCV_record="{{dir}}/helper/target/dev/deps/{{lib-prefix}}helper{{lib-suffix}}.generation"
+test -s "{{record}}"
 sh mv "{{tli}}" "{{tli}}.saved"
-step missing-interface
+step missing-copy
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+stdout contains dependency
+test ! -e "{{tli}}"
+step changed-copy
+sh printf CORRUPT > "{{tli}}"
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+stdout contains dependency
+test "$(cat "{{tli}}")" = CORRUPT
+sh mv -f "{{tli}}.saved" "{{tli}}"
+sh mv "{{record}}" "{{record}}.saved"
+step missing-selection
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr match ^error\[E0409\]:
 stderr contains cannot read
-stderr contains helper.tli
-sh printf CORRUPT > "{{tli}}"
+stderr contains .generation
+sh mv "{{record}}.saved" "{{record}}"
+sh CCV_selected="{{dir}}/helper/target/dev/deps/.generations/$(awk '$1 == "metadata" { print $2 }' "{{record}}")/i.tli"
+test -s "{{selected}}"
+sh mv "{{selected}}" "{{selected}}.saved"
+step missing-interface
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr match ^error\[E0410\]:
+stderr contains .generation
+sh printf CORRUPT > "{{selected}}"
 step malformed-interface
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr match ^error\[E0410\]:
-stderr contains helper.tli
-test "$(cat "{{tli}}")" = CORRUPT
-sh mv -f "{{tli}}.saved" "{{tli}}"
+stderr contains .generation
+test "$(cat "{{selected}}")" = CORRUPT
+sh mv -f "{{selected}}.saved" "{{selected}}"
 step restored-interface
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 stderr empty
@@ -223,7 +247,7 @@ sh printf '\n;; source changed after build\n' >> "{{dir}}/helper/src/lib.tl"
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr match ^error\[E0410\]:
-stderr contains helper.tlci:1:1
+stderr contains t.tlci:1:1
 stderr contains is not bound to the dependency's current sources
 file verify-unreadable-binding.sh
 set -eu

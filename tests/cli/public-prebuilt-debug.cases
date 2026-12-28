@@ -1,0 +1,280 @@
+do none
+target -
+opt -
+
+file main.tl
+(import stdlib.io)
+(import stdlib.byte_buf)
+(import stdlib.compress.zlib)
+(import stdlib.format)
+
+(define (writer [_ctx : i64] [_data : String]) : i64
+  (io.panic "mixed callback"))
+
+(define (render [_dst : (&mut destination bytes)] [_src : (& chunk bytes)]) : zlib.DecodeWrite
+  (let
+    [f (format.formatter-writer 0 writer)]
+    (format.formatter-write-string! (&mut f) "hello")
+    (io.panic "writer skipped")))
+
+(define (send) : i64
+  (let
+    [dst (byte_buf.new)]
+    [pending (zlib.DecodeRange 0 1)]
+    (match (zlib.write-staged!
+      (byte_buf.str-as-bytes "a")
+      (&mut pending)
+      (byte_buf.as-mut-bytes (&mut dst))
+      render)
+      [(zlib.StagedOutput n) n]
+      [_ 0])))
+
+(define (main) : i64
+  (+ 1 (send)))
+end-file
+
+case debug-stdlib-mixed-frames
+opt 0 1 2 s
+cwd .
+sh cp "{{work}}/main.tl" "{{dir}}/main.tl"
+step prebuilt
+run build main.tl --debug --opt-level {{opt}} --message-format json-telemetry -o prebuilt{{exe}}
+stdout contains "cache":"prebuilt-stdlib","path":"main.tl","result":"hit"
+step mixed
+exec env TYPELISP_BACKTRACE=full "{{dir}}/prebuilt{{exe}}"
+exit 134
+stderr contains mixed callback
+stderr contains main.tl::writer
+stderr contains stdlib.format/formatter-write-raw!
+stderr contains main.tl::render
+sh if [ "{{opt}}" = 0 ]; then grep -F "stdlib.compress.zlib/write-staged!" "{{stderr}}" && grep -F "main.tl::send" "{{stderr}}"; fi
+stderr contains main at main.tl
+sh sed -E 's/0x[0-9a-fA-F]+/PC/g' "{{stderr}}" > "{{dir}}/prebuilt.trace"
+step source
+run build main.tl --debug --opt-level {{opt}} --no-prebuilt-stdlib --message-format json-telemetry -o source{{exe}}
+stdout contains "cache":"prebuilt-stdlib","path":"main.tl","result":"miss"
+step source-frames
+exec env TYPELISP_BACKTRACE=full "{{dir}}/source{{exe}}"
+exit 134
+sh sed -E 's/0x[0-9a-fA-F]+/PC/g' "{{stderr}}" > "{{dir}}/source.trace"
+same "{{dir}}/prebuilt.trace" "{{dir}}/source.trace"
+
+case debug-stdlib-selection
+cwd .
+sh cp "{{work}}/main.tl" "{{dir}}/main.tl"
+step cfg
+run build main.tl -g --cfg compiler-arena-debug --message-format json-telemetry -o cfg{{exe}}
+stdout contains "cache":"prebuilt-stdlib","path":"main.tl","result":"miss"
+file setup.sh
+set -eu
+mkdir -p old bad
+cp -r "$(dirname "$1")/lib" old/
+cp -r old/lib bad/
+rm -f old/lib/*/stdlib-d.tli old/lib/*/libstdlib-d.a
+for f in bad/lib/*/libstdlib.a; do
+    cp "$f" "$(dirname "$f")/libstdlib-d.a"
+done
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+step old
+run build main.tl --debug --sysroot old --message-format json-telemetry -o old-app{{exe}}
+stdout contains "cache":"prebuilt-stdlib","path":"main.tl","result":"miss"
+step mismatch
+run build main.tl --debug --sysroot bad -o bad-app{{exe}}
+exit 1
+stderr contains stdlib-d.tli
+stderr contains libstdlib-d.a
+stderr contains identity
+step mismatch-remap
+exec env TYPELISP_REMAP_PATH_PREFIX=stdlib/format.tl=/mapped/format.tl "{{compiler}}" build main.tl --debug --sysroot bad -o bad-app{{exe}}
+exit 1
+stderr contains identity
+step remap
+exec env TYPELISP_REMAP_PATH_PREFIX=stdlib/format.tl=/mapped/format.tl "{{compiler}}" build main.tl --debug --opt-level 0 --message-format json-telemetry -o mapped{{exe}}
+stdout contains "cache":"prebuilt-stdlib","path":"main.tl","result":"miss"
+step remapped-frames
+exec env TYPELISP_BACKTRACE=full "{{dir}}/mapped{{exe}}"
+exit 134
+stderr contains mixed callback
+stderr contains stdlib.format/formatter-write-raw! at /mapped/format.tl:
+stderr not-contains at stdlib/format.tl:
+stderr contains main.tl::render
+stderr contains main at main.tl
+step environment
+exec env TYPELISP_SYSROOT=bad "{{compiler}}" build main.tl --debug -Os -o bad-app{{exe}}
+exit 1
+stderr contains identity
+step inspect
+run inspect sysroot --sysroot bad
+exit 1
+stderr contains identity
+step normal
+run build main.tl --sysroot bad -Os --message-format json-telemetry -o normal{{exe}}
+stdout contains "cache":"prebuilt-stdlib","path":"main.tl","result":"hit"
+
+case debug-stdlib-package
+cwd .
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl")
+  (dependencies (kit "../kit"))
+  (profile release (debug true)))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import kit.src.lib as kit)
+(define (main) : i64
+  (string.string-length (kit.join "abc" "def")))
+end-file
+file kit/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl")
+  (profile dev (debug true)))
+end-file
+file kit/src/lib.tl
+(import stdlib.str_cat)
+(define (join [a : (& str)] [b : (& str)]) : String
+  (str_cat.str-cat a "-" b))
+end-file
+step package-debug
+run build --manifest-path app/typelisp.pkg -Os --debug
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains libstdlib-d.a
+not-contains libstdlib-s.a
+step package-run
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 7
+step package-source
+run build --manifest-path app/typelisp.pkg -Os --debug --no-prebuilt-stdlib
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+not-contains libstdlib-d.a
+step package-dev-cold
+sh rm -rf "{{dir}}/app/target/dev" "{{dir}}/kit/target/dev"
+run run --manifest-path app/typelisp.pkg -Os
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains debug 5:false
+contains libstdlib-s.a
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains debug 4:true
+contains stdlib-mode 8:prebuilt
+step package-dev-warm
+run run --manifest-path app/typelisp.pkg -Os
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib-s.a
+sh grep -F 'stdlib-tli-sha256 64:' "{{dir}}/app/target/dev/app{{exe}}.runtime-inputs" > "{{dir}}/app.digest" && grep -F 'stdlib-tli-sha256 64:' "{{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs" > "{{dir}}/kit.digest"
+same "{{dir}}/app.digest" "{{dir}}/kit.digest"
+step package-dev-source
+run run --manifest-path app/typelisp.pkg -Os --no-prebuilt-stdlib
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-release-cold
+sh rm -rf "{{dir}}/app/target/release" "{{dir}}/kit/target/release"
+run run --manifest-path app/typelisp.pkg --release
+exit 7
+in file {{dir}}/app/target/release/app{{exe}}.runtime-inputs
+contains debug 4:true
+contains libstdlib-d.a
+in file {{dir}}/kit/target/release/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains debug 5:false
+contains stdlib-mode 8:prebuilt
+step package-release-warm
+run run --manifest-path app/typelisp.pkg --release
+exit 7
+in file {{dir}}/app/target/release/app{{exe}}.runtime-inputs
+contains libstdlib-d.a
+sh grep -F 'stdlib-tli-sha256 64:' "{{dir}}/app/target/release/app{{exe}}.runtime-inputs" > "{{dir}}/app.digest" && grep -F 'stdlib-tli-sha256 64:' "{{dir}}/kit/target/release/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs" > "{{dir}}/kit.digest"
+same "{{dir}}/app.digest" "{{dir}}/kit.digest"
+step package-release-source
+run run --manifest-path app/typelisp.pkg --release --no-prebuilt-stdlib
+exit 7
+in file {{dir}}/app/target/release/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+in file {{dir}}/kit/target/release/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-before-cfg
+run run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step package-app-cfg
+sh cd "{{dir}}" && cp app/typelisp.pkg app.orig && sed 's/(kind bin)/(kind bin) (cfg "compiler-arena-debug")/' app.orig > app/typelisp.pkg
+run run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-kit-cfg
+sh cd "{{dir}}" && mv app.orig app/typelisp.pkg && cp kit/typelisp.pkg kit.orig && sed 's/(kind lib)/(kind lib) (cfg "compiler-arena-debug")/' kit.orig > kit/typelisp.pkg
+run run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-debug-restored
+sh cd "{{dir}}" && mv kit.orig kit/typelisp.pkg
+run run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib-d.a
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step package-test
+sh cd "{{dir}}" && cp app/src/main.tl main.orig && printf '\n(cfg test (import stdlib.test))\n(test joined (test.assert-i64-eq (main) 7 "joined"))\n' >> app/src/main.tl
+run test --manifest-path app/typelisp.pkg --debug --jobs 1
+stderr contains TypeLisp tests: 1 passed; 0 failed
+stdout contains TypeLisp package tests passed
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-test-check
+run test --manifest-path app/typelisp.pkg --debug --check
+stdout contains TypeLisp package test typecheck passed: 1 test(s)
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-after-test
+run run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib-d.a
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step package-remap
+exec env TYPELISP_REMAP_PATH_PREFIX=stdlib/=/mapped/ "{{compiler}}" run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-remap-change
+exec env TYPELISP_REMAP_PATH_PREFIX=stdlib/=/other/ "{{compiler}}" run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib/=/other/
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib/=/other/
+step package-unmapped
+run run --manifest-path app/typelisp.pkg --debug
+exit 7
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib-d.a
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step package-doctest-release
+sh cd "{{dir}}" && { printf ';# ```typelisp run\n;# ;; doctest-exit: 7\n'; sed 's/^/;# /' main.orig; printf ';# ```\n'; cat main.orig; } > app/src/main.tl
+run doc --test --manifest-path app/typelisp.pkg --release
+stdout contains Doc tests passed: 1 example(s)
+in file {{dir}}/kit/target/release/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step package-doctest-dev
+sh cd "{{dir}}" && sed 's/profile release/profile dev/' app/typelisp.pkg > dev.pkg && mv dev.pkg app/typelisp.pkg
+run doc --test --manifest-path app/typelisp.pkg
+stdout contains Doc tests passed: 1 example(s)
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source

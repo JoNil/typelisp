@@ -87,19 +87,19 @@ end-file
 case single-f64-struct-linux
 target linux-x86_64
 in fn _tl_c_abi_single_f64_struct_param
-match ^[[:space:]]+movsd .*, %xmm0$
+match ^[[:space:]]+mov(sd|aps|apd) .*, %xmm0$
 not-match , %rdi$
 in fn _tl_c_abi_single_f64_struct_looped
-match ^[[:space:]]+movsd .*, %xmm0$
+match ^[[:space:]]+mov(sd|aps|apd) .*, %xmm0$
 not-match , %rdi$
 in fn _tl_c_abi_single_f64_struct_local
-match ^[[:space:]]+movsd .*, %xmm0$
+match ^[[:space:]]+mov(sd|aps|apd) .*, %xmm0$
 not-match , %rdi$
 in fn _tl_c_abi_single_f64_struct_returned
-match ^[[:space:]]+movsd .*, %xmm0$
+match ^[[:space:]]+mov(sd|aps|apd) .*, %xmm0$
 not-match , %rdi$
 in fn _tl_c_abi_single_f64_struct_items
-match ^[[:space:]]+movsd .*, %xmm0$
+match ^[[:space:]]+mov(sd|aps|apd) .*, %xmm0$
 in fn _tl_c_abi_single_f64_struct_global_direct
 match ^[[:space:]]+movsd _tl_c_abi_single_f64_struct_global\(%rip\), %xmm[0-9]+$
 not-match , %rdi$

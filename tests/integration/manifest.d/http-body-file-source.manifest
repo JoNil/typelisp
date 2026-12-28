@@ -1,0 +1,1 @@
+http_body_file_source|all|0,1,2|tests/integration/http_body_file_source.tl|42|-|-|http_file_driver.tl stdlib/net/http_body_source.tl stdlib/io.tl stdlib/io_core.tl stdlib/net/http_pool.tl|stage-stdlib

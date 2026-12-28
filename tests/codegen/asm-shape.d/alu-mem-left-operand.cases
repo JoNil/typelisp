@@ -1,0 +1,21 @@
+# A commutative operation folds its load into the memory operand on either side.
+case alu-mem-left-operand
+source tests/fixtures/alu_mem_left_operand.tl
+args --no-entry
+target linux-x86_64
+opt 1 2
+in fn and_left
+count = 1 ^[[:space:]]+andq \(%rdi,%rsi,8\), %r[a-z0-9]+$
+not-match ^[[:space:]]+movq \(%rdi,%rsi,8\), %r
+in fn and_right
+count = 1 ^[[:space:]]+andq \(%rdi,%rsi,8\), %r[a-z0-9]+$
+not-match ^[[:space:]]+movq \(%rdi,%rsi,8\), %r
+in fn or_left
+count = 1 ^[[:space:]]+orq \(%rdi,%rsi,8\), %r[a-z0-9]+$
+not-match ^[[:space:]]+movq \(%rdi,%rsi,8\), %r
+in fn xor_left
+count = 1 ^[[:space:]]+xorq \(%rdi,%rsi,8\), %r[a-z0-9]+$
+not-match ^[[:space:]]+movq \(%rdi,%rsi,8\), %r
+in fn add_left
+count = 1 ^[[:space:]]+addq \(%rdi,%rsi,8\), %r[a-z0-9]+$
+not-match ^[[:space:]]+movq \(%rdi,%rsi,8\), %r

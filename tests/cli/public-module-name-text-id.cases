@@ -1,0 +1,147 @@
+do none
+target -
+opt 0 2
+
+case module-name-issue-strings
+file issue.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (m) : Expr
+  (comptime.expr-string (comptime.module-name (comptime.syntax-name-fresh "n"))))
+(define (main) : i64 (+ 41 (string.string-length (m))))
+end-file
+file names.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (fresh-name) : Expr
+  (comptime.expr-string (comptime.module-name (comptime.syntax-name-fresh "n"))))
+(defmacro (template-name) : Expr
+  (match `n
+    [(comptime.Expr.Var name)
+      (comptime.expr-string (comptime.module-name name))]
+    [_ `""]))
+(defmacro (ordinary-name) : Expr
+  (comptime.expr-string (comptime.module-name "n")))
+(defmacro (module-name-text [target : Module]) : Expr
+  (comptime.expr-string (comptime.module-name target)))
+(define (main) : i64
+  (let
+    [fresh : String (fresh-name)]
+    [template : String (template-name)]
+    [ordinary : String (ordinary-name)]
+    (if (and
+      (string.eq fresh "n")
+      (and
+        (string.eq template "n")
+        (and
+          (string.eq ordinary "n")
+          (string.eq (module-name-text stdlib.string) "stdlib.string"))))
+      (+ 39
+        (+
+          (string.string-length fresh)
+          (+
+            (string.string-length template)
+            (string.string-length ordinary))))
+      1)))
+end-file
+step issue-prebuilt
+run run "{{dir}}/issue.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step issue-source
+run run "{{dir}}/issue.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
+stderr empty
+step names-prebuilt
+run run "{{dir}}/names.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step names-source
+run run "{{dir}}/names.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
+stderr empty
+
+case module-name-name-resolution
+file refs.tl
+(import stdlib.comptime)
+(defmacro (fresh-ref) : Expr
+  (comptime.expr-var (comptime.module-name (comptime.syntax-name-fresh "n"))))
+(defmacro (template-ref) : Expr
+  (match `n
+    [(comptime.Expr.Var name)
+      (comptime.expr-var (comptime.module-name name))]
+    [_ `0]))
+(defmacro (ordinary-ref) : Expr
+  (comptime.expr-var (comptime.module-name "n")))
+(define (main) : i64
+  (let [n : i64 14]
+    (+ (fresh-ref) (+ (template-ref) (ordinary-ref)))))
+end-file
+step prebuilt
+run run "{{dir}}/refs.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step source
+run run "{{dir}}/refs.tl" --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
+stderr empty
+
+case module-name-native-macros
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (fresh-issue) : Expr
+  (comptime.expr-string (comptime.module-name (comptime.syntax-name-fresh "n"))))
+(defmacro (template-text) : Expr
+  (match `n
+    [(comptime.Expr.Var name)
+      (comptime.expr-string (comptime.module-name name))]
+    [_ `""]))
+(defmacro (ordinary-text) : Expr
+  (comptime.expr-string (comptime.module-name "n")))
+(defmacro (fresh-ref) : Expr
+  (comptime.expr-var (comptime.module-name (comptime.syntax-name-fresh "n"))))
+(defmacro (template-ref) : Expr
+  (match `n
+    [(comptime.Expr.Var name)
+      (comptime.expr-var (comptime.module-name name))]
+    [_ `0]))
+(defmacro (ordinary-ref) : Expr
+  (comptime.expr-var (comptime.module-name "n")))
+(defmacro (module-text [target : Module]) : Expr
+  (comptime.expr-string (comptime.module-name target)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import producer.src.lib as producer)
+(define (main) : i64
+  (let [n : i64 14]
+    (if (and
+      (string.eq (producer.fresh-issue) "n")
+      (and
+        (string.eq (producer.template-text) "n")
+        (and
+          (string.eq (producer.ordinary-text) "n")
+          (string.eq (producer.module-text stdlib.string) "stdlib.string"))))
+      (+ (producer.fresh-ref) (+ (producer.template-ref) (producer.ordinary-ref)))
+      1)))
+end-file
+cwd {{dir}}/app
+step prebuilt-routes
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --message-format json > "{{dir}}/prebuilt-routes.ndjson"
+sh jq -e -s '[.[] | select(.kind == "macro-invocations") | .invocations[] | select(.macro | startswith("producer")) | .route] | length == 7 and all(. == "native-tlci")' "{{dir}}/prebuilt-routes.ndjson" >/dev/null
+step prebuilt-run
+exec "{{compiler}}" run --manifest-path typelisp.pkg --opt-level {{opt}}
+exit 42
+stderr empty
+step source-run
+exec "{{compiler}}" run --manifest-path typelisp.pkg --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
+stderr empty

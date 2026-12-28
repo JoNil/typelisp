@@ -381,21 +381,16 @@ __tl_envp:
 ;; The private root uses the ordinary arena header, with a separate static
 ;; buffer. Its Windows committed bound equals capacity: exhaustion grows a new
 ;; segment rather than trying to commit image storage. Linux ignores that word.
-(define (compiler-backend-runtime-common-data
+(define (compiler-backend-runtime-global-data
   [features : (& features CompilerBackendRuntimeFeatures)]
-  [member? : bool]
-  [arena-data : String]) : String
-  (str_cat.str-cat
-    arena-data
-    (if (and
-      features.alloc
-      (compiler-backend-runtime-features-leaf? features 32))
-      (str_cat.str-cat
-        "    .section .data\n    .balign 8\n"
-        (if member?
-          "    .globl __tl_global_aggregate_arena\n__tl_global_aggregate_arena:\n"
-          "")
-        ".L_tl_global_aggregate_arena:
+  [member? : bool]) : String
+  (if (and features.alloc (compiler-backend-runtime-features-leaf? features 32))
+    (str_cat.str-cat
+      "    .section .data\n    .balign 8\n"
+      (if member?
+        "    .globl __tl_global_aggregate_arena\n__tl_global_aggregate_arena:\n"
+        "")
+      ".L_tl_global_aggregate_arena:
     .quad 0
     .quad .L_tl_global_aggregate_storage
     .quad .L_tl_global_aggregate_storage
@@ -412,7 +407,15 @@ __tl_envp:
 .L_tl_global_aggregate_storage_end:
 
 ")
-      "")
+    ""))
+
+(define (compiler-backend-runtime-common-data
+  [features : (& features CompilerBackendRuntimeFeatures)]
+  [member? : bool]
+  [arena-data : String]) : String
+  (str_cat.str-cat
+    arena-data
+    (compiler-backend-runtime-global-data features member?)
     (compiler-backend-runtime-startup-profile-data features.startup-profile)
     (compiler-backend-runtime-profile-data features.profile)
     (if features.region-reset

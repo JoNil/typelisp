@@ -48,7 +48,7 @@ contains vpmovmskb
 contains sete
 else
 contains kortestq
-contains setc
+match ^[[:space:]]+set[bc] %
 end-if
 in fn _tl_spmd_reduce_scalar_reduce_any_bool
 contains spmd_reduce_avx2_body
@@ -130,24 +130,23 @@ contains vpaddq
 not-match vextract|vpsrldq
 end-if
 
-# Prefix work registers 14 and 15 are backend scratch, but their low halves
-# are nonvolatile on Win64: the SIMD function saves them in its prologue and
-# restores them on return (#11451).
+# Prefix work register 15 is backend scratch, but its low half is nonvolatile on
+# Win64: the SIMD function saves it in its prologue and restores it on return
+# (#11451). It leaves 14 alone.
 case scan-prefix-win64-scratch
 source tests/integration/spmd_scan_scalar.tl
 target windows-x86_64
 mode avx2 avx512
 opt 2
 in fn _tl_spmd_scan_scalar_scan_min_i64
-match movdqu %xmm14, -?[0-9]+\(%r[sb]p\)
-match movdqu %xmm15, -?[0-9]+\(%r[sb]p\)
-match movdqu -?[0-9]+\(%r[sb]p\), %xmm14
-match movdqu -?[0-9]+\(%r[sb]p\), %xmm15
+match mov(dqu|ups) %xmm15, -?[0-9]*\(%r[sb]p\)
+match mov(dqu|ups) -?[0-9]*\(%r[sb]p\), %xmm15
 if-mode avx2
-match , %ymm14$
+match %ymm15(,|$)
 else
-match , %zmm14$
+match %zmm15(,|$)
 end-if
+not-match [xyz]mm14
 
 # Scan range and destination checks stay scalar-observable with vector
 # prefixes; the short output completes one i64 gang before the scalar tail
@@ -219,7 +218,7 @@ source tests/spmd/foreach_2d_native.tl
 mode avx2 avx512
 in fn _tl_foreach_2d_native_map_i32
 narrow labeled-block:foreach_avx2_body
-match ^[[:space:]]+vmovdqu(32)? %[yz]mm[0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,4\)$
+match ^[[:space:]]+vmovdqu(64)? %[yz]mm[0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,4\)$
 
 # Row-range safety (#7191): a destination or source first too short on a later
 # row, a row origin before the array, and an origin whose index wraps past i64
@@ -315,7 +314,7 @@ if-mode avx2
 count-fixed = 1 vpor
 contains %ymm
 else
-count-fixed = 1 vpord
+count-fixed = 1 vporq
 contains %zmm
 end-if
 in fn _tl_byte_mul_value_types_fill_u8
@@ -328,7 +327,7 @@ if-mode avx2
 count-fixed = 1 vpor
 contains %ymm
 else
-count-fixed = 1 vpord
+count-fixed = 1 vporq
 contains %zmm
 end-if
 in fn _tl_byte_mul_value_types_fill_masked

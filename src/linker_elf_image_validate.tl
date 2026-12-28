@@ -37,6 +37,8 @@
   (NoRunpath)
   ;; DT_RUNPATH must equal this value exactly.
   (ExactRunpath String)
+  ;; DT_RPATH must equal this value exactly (and DT_RUNPATH must not appear).
+  (ExactRpath String)
   ;; Every `:`-separated DT_RUNPATH entry must be `$ORIGIN` or `$ORIGIN/...`.
   (OriginOnly))
 
@@ -757,6 +759,8 @@
   12)
 (define slot-relacount : i64
   13)
+(define slot-rpath : i64
+  14)
 
 (define (slot-of [tag : i64]) : i64
   (cond
@@ -948,18 +952,25 @@
         (return unit))
       (let
         [rows : i64 (/ s.filesz 16)]
-        [values : (Array i64 14) (make-array i64 14)]
+        [values : (Array i64 15) (make-array i64 15)]
         [seen : i64 0]
         [needed : (__tl_dyn-array i64) (__tl_make-array i64 rows)]
         [needed-count : i64 0]
         [terminated : bool false]
         [now : bool false]
+        [rpath-expected : bool
+          (match (& policy.runpath)
+            [(ExactRpath _) true]
+            [_ false])]
         (for [k (iterator.range 0 rows)]
           (let
             [at : i64 (+ s.offset (* k 16))]
             [tag : i64 (le.read-u64 image at)]
             [value : i64 (le.read-u64 image (+ at 8))]
-            [slot : i64 (slot-of tag)]
+            [slot : i64
+              (if (and (= tag 15) rpath-expected)
+                slot-rpath
+                (slot-of tag))]
             (cond
               [terminated
                 (when
@@ -1023,7 +1034,8 @@
                   (bit? seen slot-strtab)
                   (bit? seen slot-strsz)
                   (> needed-count 0)
-                  (bit? seen slot-runpath))
+                  (bit? seen slot-runpath)
+                  (bit? seen slot-rpath))
                 (or
                   (< strings 0)
                   (!= (le.byte-le-at image (+ strings (- strsz 1))) 0)))
@@ -1059,11 +1071,26 @@
                   -1
                   (c-string-length image at (+ strings strsz)))]
               [present : bool (bit? seen slot-runpath)]
+              [rpath-at : i64
+                (if (bit? seen slot-rpath)
+                  (string-at strings strsz (array-ref values slot-rpath))
+                  -1)]
+              [rpath-len : i64
+                (if (< rpath-at 0)
+                  -1
+                  (c-string-length image rpath-at (+ strings strsz)))]
+              [rpath-present : bool (bit? seen slot-rpath)]
               [ok : bool
                 (match (& policy.runpath)
                   [(NoRunpath) (not present)]
                   [(ExactRunpath text)
                     (and present (>= len 0) (text-at? image at len text))]
+                  [(ExactRpath text)
+                    (and
+                      (not present)
+                      rpath-present
+                      (>= rpath-len 0)
+                      (text-at? image rpath-at rpath-len text))]
                   [(OriginOnly)
                     (or
                       (not present)

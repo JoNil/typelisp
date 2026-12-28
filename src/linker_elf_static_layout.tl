@@ -159,35 +159,6 @@
       (Err (graph.capacity! g "static ELF image exceeds layout limit"))
       (Ok cursor))))
 
-;; Whether `name` is a C identifier, which gives its output section GNU's
-;; `__start_<name>` and `__stop_<name>`.
-(define (c-identifier? [name : (& str)]) : bool
-  (let
-    [n : i64 (string.string-length name)]
-    (and
-      (> n 0)
-      (all? [k (iterator.range 0 n)]
-        (let
-          [c : i64 (cast (string.char-at name k) : i64)]
-          (or
-            (= c 95)
-            (and (>= c 65) (<= c 90))
-            (and (>= c 97) (<= c 122))
-            (and (> k 0) (>= c 48) (<= c 57))))))))
-
-;; The output classes whose C-identifier sections get start/stop symbols.
-(define (bounded-class? [class : i64]) : bool
-  (or
-    (= class input.code)
-    (= class input.rodata)
-    (= class input.data)
-    (= class input.bss)))
-
-;; Define the linker boundary `name` at `section` + `value` for a reference
-;; to it: hidden, so never exported. An input definition conflicts, except
-;; for the abort rows; only the backtrace tables define theirs unreferenced.
-;; GNU's start/stop names, which an input may define, are provided only while
-;; referenced (`provide-section-bounds!`).
 (define (provide-boundary!
   [g : (&mut graph.Graph)]
   [name : String]
@@ -246,22 +217,17 @@
     (for [i (iterator.range 0 g.symbols.len)]
       (let
         [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
-        [prefix : i64
-          (cond
-            [(not (and sym.global (= sym.section graph.undefined))) 0]
-            [(string.is-string-prefix-at (& sym.name) "__start_" 0) 8]
-            [(string.is-string-prefix-at (& sym.name) "__stop_" 0) 7]
-            [else 0])]
         (when
-          (and (> prefix 0) (referenced? g (& sym.name)))
+          (and
+            sym.global
+            (= sym.section graph.undefined)
+            (referenced? g (& sym.name)))
           (let
-            [name : String
-              (string.substring
-                (& sym.name)
-                prefix
-                (- (string.string-length (& sym.name)) prefix))]
+            [name : String (input.bound-section-name (& sym.name))]
             (when
-              (and (c-identifier? (& name)) (not (named? (& out) (& name))))
+              (and
+                (> (string.string-length (& name)) 0)
+                (not (named? (& out) (& name))))
               (name_vec.push-ref! (&mut out) name))))))
     out))
 
@@ -275,7 +241,7 @@
   [names : (& n name_vec.Vec)]
   [i : i64]) : bool
   (and
-    (bounded-class? (array-ref g.sections.slots i).class)
+    (input.bounded-class? (array-ref g.sections.slots i).class)
     (named? names (& (array-ref g.sections.slots i).name))))
 
 ;; The live sections of `name` in a bounded class: the first, the last and
@@ -295,7 +261,7 @@
         (when
           (and
             (graph.live? g i)
-            (bounded-class? s.class)
+            (input.bounded-class? s.class)
             (string.eq (& s.name) name))
           (cond
             [(< run.first 0) (set! run (Run i i s.class))]
@@ -376,7 +342,7 @@
       (when
         (any? [i (iterator.range 0 g.sections.len)]
           (and
-            (bounded-class? (array-ref g.sections.slots i).class)
+            (input.bounded-class? (array-ref g.sections.slots i).class)
             (string.eq (& (array-ref g.sections.slots i).name) name)))
         (name_vec.push-ref!
           (&mut out)
@@ -463,7 +429,7 @@
           (begin
             (set! cursor (try (place! g i cursor)))
             (when
-              (c-identifier? (& (array-ref g.sections.slots i).name))
+              (input.c-identifier? (& (array-ref g.sections.slots i).name))
               (for [j (iterator.range (+ i 1) g.sections.len)]
                 (when
                   (and
@@ -751,10 +717,10 @@
   test
   (test
     c-identifier-section-bounds
-    (test.assert-true (c-identifier? "my_sec1") "identifier")
-    (test.assert-false (c-identifier? ".data") "dotted")
-    (test.assert-false (c-identifier? "1sec") "leading digit")
-    (test.assert-false (c-identifier? "") "empty")
+    (test.assert-true (input.c-identifier? "my_sec1") "identifier")
+    (test.assert-false (input.c-identifier? ".data") "dotted")
+    (test.assert-false (input.c-identifier? "1sec") "leading digit")
+    (test.assert-false (input.c-identifier? "") "empty")
     (let
       [g : graph.Graph (graph.new)]
       [a : i64 (bounds-section! (&mut g) "mysec" input.data)]

@@ -1,0 +1,51 @@
+do none
+target -
+opt -
+
+case library-cross-doctest
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind staticlib))
+end-file
+file dep/src/lib.tl
+(define (answer) : i64 42)
+end-file
+file app/src/main.tl
+;# ```typelisp
+;# (import dep.src.lib as dep)
+;# (define (doctest-answer) : i64 (dep.answer))
+;# ```
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.answer))
+end-file
+if-host linux
+file app/typelisp.pkg
+(package (name "app") (version "1") (dependencies (dep "../dep")) (target windows-x86_64))
+end-file
+sh CCV_cross_archive="{{dir}}/dep/target/dev/deps/dep.lib"
+end-if
+if-host windows
+file app/typelisp.pkg
+(package (name "app") (version "1") (dependencies (dep "../dep")) (target linux-x86_64))
+end-file
+sh CCV_cross_archive="{{dir}}/dep/target/dev/deps/libdep.a"
+end-if
+cwd app
+step check-example
+run doc --test
+stderr empty
+stdout contains Doc tests passed: 1 example(s)
+test -s "{{cross_archive}}.generation"
+test ! -e "{{cross_archive}}"
+step runnable-example-rejected
+file app/src/main.tl
+;# ```tl run
+;# ;; doctest-exit: 42
+;# (import dep.src.lib as dep)
+;# (define (main) : i64 (dep.answer))
+;# ```
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.answer))
+end-file
+run doc --test
+exit nonzero
+stderr contains runnable doctests are unsupported on target

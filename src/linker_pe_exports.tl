@@ -152,7 +152,7 @@
 (import (vector.vector Keyed) as keyed_vec)
 (import (sort.vec Keyed) as keyed_sort)
 
-(define (keyed-less? [a : Keyed] [b : Keyed]) : bool
+(define (keyed-less? [a : (& a Keyed)] [b : (& b Keyed)]) : bool
   (sort.string-less-borrowed? (& a.key) (& b.key)))
 
 ;; `[0, keys.len)` in stable order of unsigned key bytes.

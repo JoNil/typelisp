@@ -6,7 +6,6 @@
 ;; closed error escape it.
 (import git_acquire_core as acquire)
 (import git_acquire_http_core as acquire_http)
-(import git_checkout_inventory_core as inv)
 (import git_checkout_materialize_core as materialize)
 (import git_checkout_plan_core as plan)
 (import git_http_transport_core as gh)
@@ -16,7 +15,7 @@
 (import stdlib.byte_buf)
 (cfg test (import stdlib.test))
 (import stdlib.clone)
-(cfg test (import stdlib.fs_rooted as rooted))
+(import stdlib.fs_rooted as rooted)
 (import stdlib.net)
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
@@ -248,22 +247,22 @@
       (gh.git-http-drop-step step)
       (Err "ref listing cancelled"))))
 
-;; The repository a GitHub REMOTE names, or its path under MIRROR. The
-;; manifest loader admits only `https://github.com/` remotes here.
+;; The repository REMOTE names, or a GitHub remote's path under MIRROR.
+;; Non-GitHub remotes connect directly to their normalized origin.
 (define (repository-target [remote : (& str)] [mirror : (& str)]) : String
   (let
     [start
       (- (string.string-length (& git_remote.package-dep-github-prefix)) 1)]
     (cond
-      [(not (git_remote.github-remote? remote)) ""]
-      [(string.eq mirror "") (string.copy remote)]
-      [else
+      [(not (git_remote.git-remote? remote)) ""]
+      [(and (git_remote.github-remote? remote) (not (string.eq mirror "")))
         (str_cat.str-cat
           (string.copy mirror)
           (string.substring
             remote
             start
-            (- (string.string-length remote) start)))])))
+            (- (string.string-length remote) start)))]
+      [else (string.copy remote)])))
 
 (define (ref-name [tag? : bool] [value : (& str)]) : String
   (string.concat3-borrowed
@@ -317,7 +316,9 @@
 ;; (including Advance) or an unchanged total never changes the deadline.
 (defenum Checkpoint
   (Poll)
+  (TightPoll)
   (Progress)
+  (WriterAdvanced)
   (Wire i64))
 
 (unsafe
@@ -334,8 +335,8 @@
           [(or (< now 0) (>= now (deref budget).deadline))
             (set! (deref budget).control (HttpExchangeTimeout))]
           [(match at
-              [(Poll) false]
-              [(Progress) true]
+              [(or (Poll) (TightPoll)) false]
+              [(or (Progress) (WriterAdvanced)) true]
               [(Wire bytes)
                 (let
                   [previous (deref budget).wire]
@@ -435,8 +436,7 @@
     [(Remote) (Remote)]
     [(or (Unborn) (SymbolicRef)) (MissingRef)]
     [(InvalidPin) (InvalidPin)]
-    [(or (Materialize (PinLimit)) (InvalidLimits) (WireLimit) (RequestLimit)
-         (Protocol (RefLimit)))
+    [(or (InvalidLimits) (WireLimit) (RequestLimit) (Protocol (RefLimit)))
       (Limit)]
     [(or (Plan _) (Materialize (Blob _ _))) (Tree)]
     [(Materialize _) (Write)]
@@ -543,14 +543,8 @@
         (lambda ([_interest : exchange.HttpExchangeInterest] [wire : i64]) : exchange.HttpExchangeControl
           (check (Wire wire)).control)
         (lambda () : bool
-          (not (stop?))))]
-    (acquire_http.fetch
-      link
-      request
-      report
-      (lambda ([event : acquire.Event]) : unit
-        (check (Progress))
-        (observe event)))))
+          (= (check (TightPoll)).control (HttpExchangeContinue))))]
+    (acquire_http.fetch link request report observe)))
 
 ;; One active package pin, fetched fresh and verified natively: its commit's
 ;; tree is written through STAGE, which the caller's cache transaction owns,
@@ -563,7 +557,7 @@
   [mirror : (& str)]
   [kind : acquire.RefKind]
   [value : (& str)]
-  [stage : (materialize.Target live)]
+  [stage : (& live rooted.Directory)]
   [poll : (-> materialize.Poll bool)]
   [report : (&mut acquire.Report)]
   [observe : (-> acquire.Event unit)]) : ResultCheckout
@@ -607,7 +601,7 @@
   [snapshot : (& SystemDns)]
   [repository : url.HttpUrl]
   [pin : git.GitRevSelector]
-  [stage : (materialize.Target live)]
+  [stage : (& live rooted.Directory)]
   [poll : (-> materialize.Poll (Tuple bool i64))]
   [open-sockets : (-> CheckoutSockets)]
   [report : (&mut acquire.Report)]
@@ -633,16 +627,41 @@
     [cell
       (unsafe
         (ptr-addr-of budget))]
+    [polls : (Array i64 2) (array 0 0)]
+    [p
+      (unsafe
+        (ptr->int (__tl_array-data polls)))]
     [check
       (lambda ([at : Checkpoint]) : CheckoutBudget
-        (let
-          [sample (poll materialize.Polled)]
-          (unsafe
+        (unsafe
+          (let
+            [slot : (MutPtr i64) (int->ptr p : (MutPtr i64))]
+            [n (ptr-read slot)]
+            [sample : (Tuple bool i64)
+              (if (match at
+                [(TightPoll) (!= (bit-and n 63) 0)]
+                [_ false])
+                (begin
+                  (ptr-write! slot (+ n 1))
+                  (tuple false (ptr-read (ptr-offset slot 1))))
+                (let
+                  [got
+                    (poll
+                      (match at
+                        [(WriterAdvanced) materialize.Advanced]
+                        [_ materialize.Polled]))]
+                  (ptr-write! slot 1)
+                  (ptr-write! (ptr-offset slot 1) (tuple-ref got 1))
+                  got))]
             (checkout-control!
               cell
               (tuple-ref sample 1)
               (tuple-ref sample 0)
               at))))]
+    [emit
+      (lambda ([event : acquire.Event]) : unit
+        (check (Progress))
+        (observe event))]
     [fetched
       (fetch-through
         (&mut dns)
@@ -654,7 +673,7 @@
         (& network)
         check
         report
-        observe)]
+        emit)]
     (match (acquire.fetch-checkout!
       fetched
       (deref report)
@@ -662,21 +681,13 @@
       (materialize.Options false)
       stage
       (lambda ([at : materialize.Poll]) : bool
-        (let
-          [sample (poll at)]
-          [point : Checkpoint
+        (!=
+          (check
             (if (= at (Advanced))
-              (Progress)
-              (Poll))]
-          (!=
-            (unsafe
-              (checkout-control!
-                cell
-                (tuple-ref sample 1)
-                (tuple-ref sample 0)
-                point).control)
-            (HttpExchangeContinue))))
-      observe)
+              (WriterAdvanced)
+              (TightPoll))).control
+          (HttpExchangeContinue)))
+      emit)
       [(Err failure)
         (set! (deref report) failure.report)
         (Err
@@ -685,10 +696,7 @@
             failed))]
       [(Ok acquired)
         (set! (deref report) acquired.report)
-        (match (inv.git-inventory-encode (& acquired.inventory))
-          [(Ok encoded)
-            (Ok (string.copy (& acquired.commit.hex)) acquired.raw encoded)]
-          [(Err _) (Err (Inventory))])])))
+        (Ok (string.copy (& acquired.commit.hex)) acquired.raw acquired.encoded)])))
 
 (cfg
   test
@@ -815,3 +823,90 @@
             failed)))
       "checkout cancelled"
       "a stop before the deadline reported a timeout")))
+
+(test
+  package-git-refs-general-remote-targets
+  (let
+    [snapshot : SystemDns (package-git-refs-test-unavailable)]
+    ;; GitHub mirror applies to GitHub remotes only.
+    (test.assert-string-eq
+      (& (repository-target "https://github.com/a/b.git" "http://127.0.0.1:9"))
+      "http://127.0.0.1:9/a/b.git"
+      "GitHub mirror must rewrite github.com remotes")
+    (test.assert-string-eq
+      (&
+        (repository-target
+          "https://git.example.test:8443/team/lib.git"
+          "http://127.0.0.1:9"))
+      "https://git.example.test:8443/team/lib.git"
+      "GitHub mirror must not rewrite non-GitHub remotes")
+    ;; Loopback http:// is rejected by default (strict https://) and localhost is always rejected.
+    (test.assert-string-eq
+      (& (repository-target "http://127.0.0.1:8080/team/lib.git" ""))
+      ""
+      "loopback IPv4 http remote must be rejected without explicit opt-in")
+    (test.assert-string-eq
+      (& (repository-target "http://[::1]:8080/team/lib.git" ""))
+      ""
+      "loopback IPv6 http remote must be rejected without explicit opt-in")
+    (test.assert-string-eq
+      (& (repository-target "http://localhost:8080/team/lib.git" ""))
+      ""
+      "localhost http remote must be rejected")
+    (git_remote.set-git-remote-loopback-http! true)
+    (test.assert-string-eq
+      (& (repository-target "http://127.0.0.1:8080/team/lib.git" ""))
+      "http://127.0.0.1:8080/team/lib.git"
+      "loopback IPv4 http remote must be accepted when opted in")
+    (test.assert-string-eq
+      (& (repository-target "http://[::1]:8080/team/lib.git" ""))
+      "http://[::1]:8080/team/lib.git"
+      "loopback IPv6 http remote must be accepted when opted in")
+    (test.assert-string-eq
+      (& (repository-target "http://localhost:8080/team/lib.git" ""))
+      ""
+      "localhost http remote must remain rejected even when loopback opt-in is enabled")
+    ;; Reject non-loopback http://, credentials, and unnormalized URLs.
+    (test.assert-string-eq
+      (& (repository-target "http://git.example.test/team/lib.git" ""))
+      ""
+      "non-loopback http remote must be rejected")
+    (test.assert-string-eq
+      (&
+        (repository-target "https://user:pass@git.example.test/team/lib.git" ""))
+      ""
+      "credentialed remote must be rejected")
+    (test.assert-string-eq
+      (& (repository-target "https://GIT.EXAMPLE.TEST/team/lib.git" ""))
+      ""
+      "unnormalized uppercase host must be rejected")
+    ;; Direct loopback IP skips system resolver; non-GitHub DNS host consults it.
+    (test.assert-true
+      (!=
+        (match (resolve
+          (& snapshot)
+          "http://127.0.0.1:1/team/lib.git"
+          ""
+          false
+          "main"
+          (lambda () : bool
+            false))
+          [(Ok _) "ok"]
+          [(Err message) message])
+        "could not load the system resolver")
+      "direct IPv4 loopback remote consulted the system resolver")
+    (git_remote.set-git-remote-loopback-http! false)
+    (test.assert-string-eq
+      (&
+        (match (resolve
+          (& snapshot)
+          "https://git.example.test:8443/team/lib.git"
+          ""
+          false
+          "main"
+          (lambda () : bool
+            false))
+          [(Ok _) "ok"]
+          [(Err message) message]))
+      "could not load the system resolver"
+      "non-GitHub HTTPS host did not consult the system resolver")))

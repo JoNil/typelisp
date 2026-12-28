@@ -129,7 +129,13 @@ shared: ret
     (test.assert-string-eq
       (&
         (status-text
-          (elf_input.extract! (&mut g) (&mut signatures) "demo.a" (& data) true)))
+          (elf_input.extract!
+            (&mut g)
+            (&mut signatures)
+            "demo.a"
+            (& data)
+            true
+            false)))
       "ok"
       "ELF archive searched")
     (graph.root!
@@ -248,7 +254,13 @@ sections: live 3, retained 0, unreached 7, discarded 1, folded 0, not allocated 
     (let
       [why
         (status-text
-          (elf_input.extract! (&mut g) (&mut signatures) "dup.a" (& data) true))]
+          (elf_input.extract!
+            (&mut g)
+            (&mut signatures)
+            "dup.a"
+            (& data)
+            true
+            false))]
       (test.assert-true
         (match g.failure
           [(DuplicateSymbol) true]
@@ -569,7 +581,13 @@ strong: ret
     (test.assert-string-eq
       (&
         (status-text
-          (elf_input.extract! (&mut g) (&mut signatures) "cls.a" (& data) true)))
+          (elf_input.extract!
+            (&mut g)
+            (&mut signatures)
+            "cls.a"
+            (& data)
+            true
+            false)))
       "ok"
       "classes archive searched")
     (gc.set-enabled! (&mut g.gc) collect)

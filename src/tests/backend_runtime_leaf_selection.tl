@@ -1,10 +1,12 @@
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_backend_program_data as be_data)
+(import compiler_backend_program_facts as be_facts)
 (import compiler_builtin_ids as cbi)
 (import compiler_backend_runtime_common as common)
 (import compiler_backend_runtime_linux as linux)
 (import compiler_backend_runtime_windows as windows)
+(import compiler_backend_test_support as test_support)
 (import compiler_ir_types as ir)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
@@ -19,6 +21,28 @@
     [(= i 2) "tl_mem_copy_fwd"]
     [(= i 3) "tl_mem_copy8_fwd"]
     [else "tl_mem_fill8"]))
+
+;; Hands one instruction to the scan that every emission runs.
+(define (index-instr!
+  [index : (&mut be_state.CompilerBackendRuntimeIndex)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (let
+    [collections (be_state.compiler-backend-program-collections-new)]
+    [has-returning-call : bool false]
+    [has-switch : bool false]
+    [copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [pending-copy-buckets : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [pending-copy-len : i64 0]
+    (be_facts.compiler-backend-preemit-scan-instr!
+      (&mut collections)
+      (&mut index.calls)
+      instr
+      (&mut has-returning-call)
+      (&mut has-switch)
+      false
+      (&mut copy-counts)
+      (&mut pending-copy-buckets)
+      (&mut pending-copy-len))))
 
 (define (check-reference [which : i64] [mode : i64]) : unit
   (let
@@ -61,7 +85,7 @@
                 source))
             (Nil)
             (Unit))]
-        (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
+        (index-instr! (&mut index) (& instr))))
     (when
       (and (>= mode 4) (<= mode 6))
       (be_state.compiler-backend-symbol-set-add!
@@ -76,7 +100,7 @@
       (= mode 7)
       (let
         [instr : ir.CompilerIrInstr (TailCall alias (Nil) (Unit))]
-        (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
+        (index-instr! (&mut index) (& instr))))
     (test.assert-i64-eq
       (be_data.compiler-backend-runtime-used-leaf-mask
         state
@@ -132,14 +156,27 @@
   (for [mask (iterator.range 0 32)]
     (let
       [features (leaf-features mask)]
-      [asm (linux.compiler-backend-runtime-functions (& features))]
-      [win (windows.compiler-backend-runtime-functions (& features))]
+      [asm
+        (linux.compiler-backend-runtime-functions-for-executable
+          (& features)
+          false
+          false)]
+      [win
+        (windows.compiler-backend-runtime-functions-for-executable
+          (& features)
+          false
+          true)]
       [full (leaf-features 31)]
       (test.assert-true
         (string.contains (& asm) ".globl tl_memcpy\n")
         "forward copy leaves retain their common copy core")
       (test.assert-true
-        (string.eq win (windows.compiler-backend-runtime-functions (& full)))
+        (string.eq
+          win
+          (windows.compiler-backend-runtime-functions-for-executable
+            (& full)
+            false
+            true))
         "Linux leaf selection preserves Windows runtime")
       (for [which (iterator.range 0 5)]
         (let
@@ -161,7 +198,7 @@
     [state
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    (match (be_data.compiler-backend-runtime-plan-for-with-backend-state
+    (match (test_support.compiler-backend-runtime-plan-for-with-backend-state
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))
       (ir.compiler-ir-function-seq-empty)

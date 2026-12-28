@@ -1,3 +1,5 @@
+(import build_package_generation_tests as pgt)
+(import build_artifact_generation as gen)
 (import cli_option_core as cli_option)
 (import compiler_tli_hydrate as hydrate)
 (import compiler_tli_codec as codec)
@@ -1665,7 +1667,6 @@
           (i64_map.with-capacity 1)
           fn-skip
           (__tl_make-array bool 0)
-          (__tl_make-array bool 0)
           fn-links
           (__tl_make-array String 0))]
       [pools : ast.AstNodePoolContext
@@ -1883,8 +1884,7 @@
       (let
         [inits : (__tl_dyn-array String)
           (hydrate.tli-multi-startup-archive-symbols (& multi))]
-        [archives : (__tl_dyn-array String)
-          (hydrate.tli-multi-hydrated-archive-paths (& multi))]
+        [archives (hydrate.tli-multi-hydrated-archives (& multi))]
         (test.assert-i64-eq
           (array-length inits)
           2
@@ -1902,11 +1902,11 @@
           2
           "two hydrated package archives")
         (test.assert-owned-string-eq
-          (string.copy (& (array-ref archives 0)))
+          (string.copy (& (array-ref archives 0).path))
           "/pkg_b/target/dev/libpkg_b.a"
           "importer archive links before dependency archive")
         (test.assert-owned-string-eq
-          (string.copy (& (array-ref archives 1)))
+          (string.copy (& (array-ref archives 1).path))
           "/pkg_a/target/dev/libpkg_a.a"
           "dependency archive links after importer archive")))
     ;; Cross-bundle import digest mismatch must fail closed.
@@ -2274,7 +2274,7 @@
     [linux-with-tooling : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-enable
         (cfg_core.compiler-cfg-enable linux-base "selfhost-compile-manifest")
-        "compiler-dependency-audit")]
+        "user-custom-flag")]
     [linux-with-test : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-enable linux-base "test")]
     [linux-with-profile : sym_i64_env.SymI64Env
@@ -2299,7 +2299,7 @@
     [full-linux-tooling : (Array u8 32)
       (hydrate.tli-hydrate-cfg-digest linux-with-tooling)]
     [names-tooling : (__tl_dyn-array String)
-      (__tl_make-array "selfhost-compile-manifest" "compiler-dependency-audit")]
+      (__tl_make-array "selfhost-compile-manifest" "user-custom-flag")]
     [names-test : (__tl_dyn-array String) (__tl_make-array "test")]
     [d-names-linux : (Array u8 32)
       (hydrate.tli-hydrate-stdlib-cfg-digest-for-names
@@ -3059,41 +3059,62 @@
   tli-deferred-damaged-link-symbol-fails-closed
   (tli-test-deferred-row "stdlib.leaf/helper" "TLI text is not valid UTF-8"))
 
-(define (tli-test-runtime-inputs [archive : (& str)] [required? : bool]) : String
-  (match (sysroot.tli-package-runtime-inputs archive required?)
-    [(OkIoString text) (str_cat.str-cat "ok:" text)]
-    [(ErrIoString (IoNotFound _)) "missing"]
-    [(ErrIoString _) "unreadable"]))
+(define (tli-test-open-selection? [root : (& str)] [required? : bool]) : bool
+  (let
+    [state (load.compiler-load-session-state-new)]
+    [opened
+      (match (sysroot.tli-open-package-bundle-for-session!
+        (& state)
+        root
+        "sample"
+        "1"
+        (Linux)
+        (load.CompilerLoadPackageSourceOptions
+          (sym_i64_env.sym-i64-empty)
+          (strings.new))
+        required?)
+        [(Ok) true]
+        [(Err _) false])]
+    (load.compiler-load-session-state-tli-release! (& state))
+    (load.compiler-load-session-state-retire! (& state))
+    opened))
 
-;; An interface-only build leaves no runtime inputs (#12766); a file that is
-;; there and cannot be read, here a directory, is never taken for none (#12770).
 (test
   tli-package-runtime-inputs-outcomes
   (let
-    [root : String
-      (match (fs.try-create-temp-dir "tli-runtime-inputs")
-        [(OkIoString path) path]
-        [(ErrIoString error) (io.panic (io.error-message error))])]
-    [archive : String (fs.path-join (& root) "lib.a")]
-    [inputs : String (fs.path-join (& root) "lib.a.runtime-inputs")]
-    (test.assert-string-eq
-      (tli-test-runtime-inputs (& archive) false)
-      "ok:"
-      "no file")
-    (test.assert-string-eq
-      (tli-test-runtime-inputs (& archive) true)
-      "missing"
-      "no file, archive required")
-    (match (fs.try-mkdir (& inputs))
-      [(OkIoUnit) unit]
-      [(ErrIoUnit error) (io.panic (io.error-message error))])
-    (test.assert-string-eq
-      (tli-test-runtime-inputs (& archive) false)
-      "unreadable"
-      "not a file")
-    (match (fs.try-remove-dir (& inputs))
-      [(OkIoUnit) unit]
-      [(ErrIoUnit error) (io.panic (io.error-message error))])
-    (match (fs.try-remove-dir (& root))
-      [(OkIoUnit) unit]
-      [(ErrIoUnit error) (io.panic (io.error-message error))])))
+    [root (pgt.temp-dir)]
+    [dir (string.copy (& root))]
+    (for [name (array "target" "dev" "deps")]
+      (set! dir (fs.path-join (& dir) name))
+      (test.assert-true (io.result-unit-ok? (fs.try-mkdir (& dir))) "mkdir"))
+    (test.assert-true
+      (not (tli-test-open-selection? (& root) false))
+      "missing selection")
+    (pgt.expect
+      (&
+        (pgt.commit-text
+          (& (pgt.commit-interface (& dir) "inputs" (gen.no-faults) 0))))
+      "committed"
+      "publish interface")
+    (test.assert-true
+      (tli-test-open-selection? (& root) false)
+      "interface only")
+    (test.assert-true
+      (not (tli-test-open-selection? (& root) true))
+      "archive required")
+    (let
+      [path (fs.path-join (& dir) "libsample.a.generation")]
+      (pgt.write-text (& path) "broken")
+      (test.assert-true
+        (not (tli-test-open-selection? (& root) false))
+        "damaged selection")
+      (test.assert-true
+        (gen.remove-file-at! (& dir) "libsample.a.generation")
+        "remove record")
+      (test.assert-true
+        (io.result-unit-ok? (fs.try-mkdir (& path)))
+        "unreadable record")
+      (test.assert-true
+        (not (tli-test-open-selection? (& root) false))
+        "directory as selector"))
+    (pgt.remove-tree (& root))))

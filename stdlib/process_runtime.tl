@@ -3,9 +3,7 @@
 ;# Pure-TypeLisp implementations of the `tl_process_output`,
 ;# `tl_process_inherit`, `tl_process_start`, and `tl_process_wait` runtime
 ;# helpers that the `tl` API surface calls.
-;# These replace the former hand-written backend assembly
-;# (`compiler-backend-runtime-process-output-functions` and
-;# `compiler-backend-runtime-windows-process-output-functions`): the bodies below
+;# These replace the former hand-written backend assembly: the bodies below
 ;# issue the same OS calls directly, selecting per-target behavior with
 ;# `(cfg windows …)`.
 ;#

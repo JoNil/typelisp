@@ -1,2 +1,0 @@
-path	required	advisory	reason
-src/tests/resolved_config_tests.tl	stage2-inline-typelisp-tests	@compiler	Resolved compiler configuration precedence and effect inventory.

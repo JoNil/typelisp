@@ -1,0 +1,1 @@
+file_input_handle_reject|check-fail|tests/safety/file_input_handle_reject.tl|-|error[E0221]: typecheck: cannot access a private field of stdlib.io/FileInput

@@ -52,7 +52,8 @@ compile_pic() {
     _asm=$2
     _source=$3
     _level=$4
-    if ! "$COMPILER" compile "$_source" \
+    shift 4
+    if ! "$COMPILER" compile "$_source" "$@" \
         --pic \
         --opt-level "$_level" \
         --target "$_target" \
@@ -61,11 +62,34 @@ compile_pic() {
         --stdlib-root "$ROOT/src" \
         > "$WORKDIR/compile.$_target.stdout" \
         2> "$WORKDIR/compile.$_target.stderr"; then
-        echo "PIC compile of $_source failed for $_target at -O$_level" >&2
+        echo "PIC compile of $_source failed for $_target at -O$_level $*" >&2
         sed 's/^/  /' "$WORKDIR/compile.$_target.stdout" >&2 || true
         sed 's/^/  /' "$WORKDIR/compile.$_target.stderr" >&2 || true
         return 1
     fi
+}
+
+verify_debug_pic() {
+    cmp "$1.fixups" "$2.fixups" || fail "Debug changed PIC fixups for $1"
+    if [ "$HOST_OS" = windows ]; then
+        llvm-readobj --sections --relocations "$3" > "$3.relocs"
+    else
+        objdump -h -r "$3" > "$3.relocs"
+    fi
+    awk -v target="$4" '
+        $1 == "Section" { section = $3 }
+        /^RELOCATION RECORDS FOR / { section = substr($4, 2, length($4) - 3) }
+        $2 ~ /^(tl_backtrace_(map|string)_data|(\.data\.rel\.ro)?\.typelisp_backtrace|\.rdata\$TLB[ST][MZ]?)$/ { bad = 1 }
+        section == ".debug_line" && $2 == "R_X86_64_64" { line = 1 }
+        section == ".eh_frame" && $2 == "R_X86_64_PC32" { unwind = 1 }
+        section == ".debug$S" && $2 == "IMAGE_REL_AMD64_SECREL" { line = 1 }
+        section == ".debug$S" && $2 == "IMAGE_REL_AMD64_SECTION" { index_reloc = 1 }
+        section == ".pdata" && $2 == "IMAGE_REL_AMD64_ADDR32NB" { unwind = 1 }
+        $2 ~ /^R_X86_64_(64|32|32S)$/ && section !~ /^\.debug_(line|info|aranges|ranges|rnglists)$/ { bad = 1 }
+        $2 ~ /^IMAGE_REL_AMD64_ADDR(64|32)$/ { bad = 1 }
+        section ~ /^\.(data|rodata|rdata)$/ { bad = 1 }
+        END { exit bad || !line || !unwind || (target == "windows" && !index_reloc) }
+    ' "$3.relocs" || fail "Unexpected PIC debug relocations in $3.relocs"
 }
 
 validate_fixups() {
@@ -237,9 +261,9 @@ expect_42() {
 }
 
 run_linux_pic() {
-    _asm="$WORKDIR/run_linux_O$1.s"
-    _image="$WORKDIR/run_linux_O$1.image"
-    compile_pic linux-x86_64 "$_asm" "$RUN_FIXTURE" "$1"
+    _asm="$WORKDIR/run_linux_O$1${2-}.s"
+    _image="$WORKDIR/run_linux_O$1${2-}.image"
+    compile_pic linux-x86_64 "$_asm" "$RUN_FIXTURE" "$@"
     validate_fixups "$_asm" "$_asm.fixups"
     pic_image_asm "$_asm" '.section .rodata' > "$_image.s"
     # mprotect the rodata pages writable, then relocate, call pic_run and exit.
@@ -258,6 +282,9 @@ run_linux_pic() {
     syscall
 EOF
     as "$_image.s" -o "$_image.o"
+    if [ "$#" -gt 1 ]; then
+        verify_debug_pic "$_asm" "$WORKDIR/run_linux_O$1.s" "$_image.o" linux
+    fi
     ld -pie --no-dynamic-linker -z text -e pic_start "$_image.o" -o "$_image"
     if readelf -rW "$_image" | grep R_X86_64_ >&2; then
         echo "PIC image needs relocations outside the fixup table" >&2
@@ -267,10 +294,10 @@ EOF
 }
 
 run_windows_pic() {
-    _asm="$WORKDIR/run_windows_O$1.s"
-    _name="run_windows_O$1.image"
+    _asm="$WORKDIR/run_windows_O$1${2-}.s"
+    _name="run_windows_O$1${2-}.image"
     _image="$WORKDIR/$_name"
-    compile_pic windows-x86_64 "$_asm" "$RUN_FIXTURE" "$1"
+    compile_pic windows-x86_64 "$_asm" "$RUN_FIXTURE" "$@"
     validate_fixups "$_asm" "$_asm.fixups"
     pic_image_asm "$_asm" '.section .rdata,"dr"' > "$_image.s"
     cat >> "$_image.s" <<'EOF'
@@ -281,16 +308,30 @@ run_windows_pic() {
     ret
 EOF
     "$COMPILER" assemble "$_image.s" -o "$_image.obj" --target windows-x86_64 > /dev/null
+    if [ "$#" -gt 1 ]; then
+        verify_debug_pic "$_asm" "$WORKDIR/run_windows_O$1.s" "$_image.obj" windows
+    fi
     if [ "$HOST_OS" = windows ]; then
         (
             cd "$WORKDIR"
             lld-link -nologo -nodefaultlib -subsystem:console -entry:pic_start \
                 -base:0x200000000 -section:.rdata,rw "$_name.obj" "-out:$_name.exe"
         )
+    else
+        ld -m i386pep -e pic_start "$_image.obj" -o "$_image.exe"
+    fi
+    if [ "$HOST_OS" = windows ]; then
+        llvm-readobj --coff-basereloc "$_image.exe" > "$_image.baserelocs"
+    else
+        objdump -p "$_image.exe" > "$_image.baserelocs"
+    fi
+    if grep -E 'Entry \{|Base Relocations \(' "$_image.baserelocs" >/dev/null; then
+        fail "$_image.exe needs base relocations outside the fixup table"
+    fi
+    if [ "$HOST_OS" = windows ]; then
         expect_42 "$_image.exe"
         return
     fi
-    ld -m i386pep -e pic_start "$_image.obj" -o "$_image.exe"
     _entry=$(objdump -f "$_image.exe" | sed -n 's/^start address //p')
     _first=$(objdump -h "$_image.exe" | awk '$2 == ".text" { print "0x" $4 }')
     objcopy -O binary "$_image.exe" "$_image.bin"
@@ -323,8 +364,10 @@ RUN_FIXTURE="$ROOT/tests/fixtures/pic/static_arrays.tl"
 for level in 0 1 2 s; do
     if [ "$HOST_OS" = linux ]; then
         run_linux_pic "$level"
+        run_linux_pic "$level" --debug
     fi
     run_windows_pic "$level"
+    run_windows_pic "$level" --debug
 done
 
 echo "PIC relocation verification passed for $HOST_OS"
