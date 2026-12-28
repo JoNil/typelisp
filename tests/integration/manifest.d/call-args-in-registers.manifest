@@ -1,0 +1,4 @@
+# Call arguments of mixed kinds that live in registers, for every kind of call.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+call_args_in_registers|all|0,1,2|tests/integration/call_args_in_registers.tl|42|-|-|benchmarks/call_args_in_registers/baseline.c stdlib/string.tl|-

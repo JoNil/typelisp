@@ -288,73 +288,205 @@
       mir_leaf.no-slot
       false)))
 
-;; One parallel move `dst <- src`, kind 0 = GP reg, 1 = rsp slot offset.
+;; One parallel move `dst <- src`, kind 0 = GP reg, 1 = rsp slot offset, 2 = XMM
+;; reg, 3 = 4-byte rsp slot offset.
 (define (par-mv [dk : i64] [dv : i64] [sk : i64] [sv : i64]) : i64
   (bit-or (bit-or (shl dk 30) (shl dv 20)) (bit-or (shl sk 10) sv)))
 
+;; Added to a value whose upper four bytes a move lost.
+(define par-cut : i64
+  100000)
+
+(define (par-cell-at [cells : (& (__tl_dyn-array i64))] [kind : i64] [v : i64]) : i64
+  (cond
+    [(= kind 0) (array-ref cells v)]
+    [(= kind 2) (array-ref cells (+ 16 v))]
+    [else (array-ref cells (+ 32 (/ v 8)))]))
+
 ;; Runs a parallel move set through `emit-par-loc-moves-emerg!` and replays the
-;; emitted MIR on a model machine: every register `r` starts as `1000 + r`
-;; and every stack slot at byte offset `o` as `2000 + o`. Succeeds only when
-;; every destination ends with its source's initial value.
+;; emitted MIR on a model machine: GP register `r` starts as `1000 + r`, XMM
+;; register `x` as `3000 + x` and the stack slot at byte offset `o` as
+;; `2000 + o`. Succeeds only when every destination ends with its source's
+;; initial value, whole unless one of the two is a 4-byte slot, and when
+;; nothing else changes but the registers of `free-mask`, XMM0, XMM1 and the
+;; two slots at `emerg-off`.
 (define (par-moves-correct?
   [moves : (& (__tl_dyn-array i64))]
   [cnt : i64]
-  [free-mask : i64]) : bool
+  [free-mask : i64]
+  [emerg-off : i64]) : bool
   (let
     [loc (__tl_make-array i64 (shl cnt 2))]
     [sk0 (__tl_make-array i64 cnt)]
-    [regs (__tl_make-array i64 16)]
-    [slots (__tl_make-array i64 64)]
+    [cells (__tl_make-array i64 96)]
+    [start (__tl_make-array i64 96)]
+    [ours (__tl_make-array bool 96)]
     [b (mir_obj.mir-fn-builder-new)]
+    (for [r (iterator.range 0 16)]
+      (set! (array-ref start r) (+ 1000 r))
+      (set! (array-ref start (+ 16 r)) (+ 3000 r))
+      (set! (array-ref ours r) (!= (bit-and free-mask (shl 1 r)) 0))
+      (set! (array-ref ours (+ 16 r)) (< r 2)))
+    (for [o (iterator.range 0 64)]
+      (set! (array-ref start (+ 32 o)) (+ 2000 (* o 8)))
+      (set!
+        (array-ref ours (+ 32 o))
+        (or (= (* o 8) emerg-off) (= (* o 8) (+ emerg-off 8)))))
+    (for [c (iterator.range 0 96)]
+      (set! (array-ref cells c) (array-ref start c)))
     (for [i (iterator.range 0 cnt)]
       (let
         [m : i64 (array-ref moves i)]
         [bi : i64 (shl i 2)]
-        (set! (array-ref loc bi) (shr m 30))
-        (set! (array-ref loc (+ bi 1)) (bit-and (shr m 20) 1023))
+        [dk : i64 (shr m 30)]
+        [dv : i64 (bit-and (shr m 20) 1023)]
+        (set! (array-ref loc bi) dk)
+        (set! (array-ref loc (+ bi 1)) dv)
         (set! (array-ref loc (+ bi 2)) (bit-and (shr m 10) 1023))
         (set! (array-ref sk0 i) (array-ref loc (+ bi 2)))
-        (set! (array-ref loc (+ bi 3)) (bit-and m 1023))))
-    (for [r (iterator.range 0 16)]
-      (set! (array-ref regs r) (+ 1000 r)))
-    (for [o (iterator.range 0 64)]
-      (set! (array-ref slots o) (+ 2000 (* o 8))))
+        (set! (array-ref loc (+ bi 3)) (bit-and m 1023))
+        (cond
+          [(= dk 0) (set! (array-ref ours dv) true)]
+          [(= dk 2) (set! (array-ref ours (+ 16 dv)) true)]
+          [else (set! (array-ref ours (+ 32 (/ dv 8))) true)])))
     (unless
       (mir_leaf.emit-par-loc-moves-emerg!
         (&mut b)
         cnt
         (&mut loc)
         free-mask
-        mir_leaf.no-slot)
+        emerg-off)
       (return false))
     (for [k (iterator.range 0 b.instrs.len)]
       (let
         [ins : mir_obj.MirInstr (array-ref b.instrs.slots k)]
         [op : i64 (cast ins.op : i64)]
+        [cc : i64 (cast ins.cc : i64)]
         [d : i64 (cast ins.dst : i64)]
         [s1 : i64 (cast ins.src1 : i64)]
         [s2 : i64 (cast ins.src2 : i64)]
+        [fp? : bool (= op mir_obj.mir-op-fp)]
+        [rsp? : bool (= s1 abi.compiler-reg-id-rsp)]
+        [slot : i64 (+ 32 (/ ins.imm 8))]
+        [cut : i64
+          (if (= (cast ins.width : i64) 4)
+            par-cut
+            0)]
+        [from : i64 -1]
+        [to : i64 -1]
         (cond
           [(= op mir_obj.mir-op-mov-rr)
-            (set! (array-ref regs d) (array-ref regs s1))]
-          [(and (= op mir_obj.mir-op-load) (= s1 abi.compiler-reg-id-rsp))
-            (set! (array-ref regs d) (array-ref slots (/ ins.imm 8)))]
-          [(and (= op mir_obj.mir-op-store-r) (= s1 abi.compiler-reg-id-rsp))
-            (set! (array-ref slots (/ ins.imm 8)) (array-ref regs s2))]
-          [else (return false)])))
+            (set! from s1)
+            (set! to d)]
+          [(and (= op mir_obj.mir-op-load) rsp?)
+            (set! from slot)
+            (set! to d)]
+          [(and (= op mir_obj.mir-op-store-r) rsp?)
+            (set! from s2)
+            (set! to slot)]
+          ;; `movaps`, whatever the width.
+          [(and fp? (= cc mir_obj.mir-fp-mov))
+            (set! from (+ 16 s1))
+            (set! to (+ 16 d))
+            (set! cut 0)]
+          [(and fp? (= cc mir_obj.mir-fp-g2x))
+            (set! from s1)
+            (set! to (+ 16 d))]
+          [(and fp? (= cc mir_obj.mir-fp-x2g))
+            (set! from (+ 16 s1))
+            (set! to d)]
+          [(and fp? rsp? (= cc mir_obj.mir-fp-load))
+            (set! from slot)
+            (set! to (+ 16 d))]
+          [(and fp? rsp? (= cc mir_obj.mir-fp-store))
+            (set! from (+ 16 s2))
+            (set! to slot)]
+          [else (return false)])
+        (let
+          [v : i64 (array-ref cells from)]
+          (set!
+            (array-ref cells to)
+            (if (< v par-cut)
+              (+ v cut)
+              v)))))
     (for [i (iterator.range 0 cnt)]
       (let
         [bi : i64 (shl i 2)]
+        [dk : i64 (array-ref loc bi)]
         [want : i64
-          (if (= (array-ref sk0 i) 0)
-            (+ 1000 (array-ref loc (+ bi 3)))
-            (+ 2000 (array-ref loc (+ bi 3))))]
-        [got : i64
-          (if (= (array-ref loc bi) 0)
-            (array-ref regs (array-ref loc (+ bi 1)))
-            (array-ref slots (/ (array-ref loc (+ bi 1)) 8)))]
+          (par-cell-at (& start) (array-ref sk0 i) (array-ref loc (+ bi 3)))]
+        [got : i64 (par-cell-at (& cells) dk (array-ref loc (+ bi 1)))]
+        (when (or (= dk 3) (= (array-ref sk0 i) 3)) (set! got (% got par-cut)))
         (when (!= want got) (return false))))
+    (for [c (iterator.range 0 96)]
+      (unless
+        (or (array-ref ours c) (= (array-ref cells c) (array-ref start c)))
+        (return false)))
     true))
+
+;; The next number of a fixed random sequence, below `n`.
+(define (par-rand! [seed : (&mut i64)] [n : i64]) : i64
+  (begin
+    (set!
+      (deref seed)
+      (bit-and (+ (* (deref seed) 1103515245) 12345) 2147483647))
+    (% (shr (deref seed) 8) n)))
+
+(test
+  mir-leaf-par-moves-mix-integers-and-floats
+  ;; Random argument lists of up to fourteen integers, f64 and f32 values whose
+  ;; homes are any registers and slots. Sources repeat, and may be
+  ;; destinations of other moves, stack slots too, as in a tail call.
+  (let
+    [seed : i64 7]
+    [gp-args : (Array i64 6) (array 7 6 2 1 8 9)]
+    [gp-homes : (Array i64 14) (array 0 1 2 3 6 7 8 9 10 11 12 13 14 15)]
+    (for [round (iterator.range 0 4000)]
+      (let
+        [n : i64 (+ 1 (par-rand! (&mut seed) 14))]
+        [moves : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [gp : i64 0]
+        [xmm : i64 0]
+        [stk : i64 0]
+        ;; Homes from few or from all registers: few make cycles likely.
+        [spread : i64 (+ 4 (par-rand! (&mut seed) 11))]
+        (for [i (iterator.range 0 n)]
+          (let
+            [f : i64 (par-rand! (&mut seed) 4)]
+            [float? : bool (< f 2)]
+            [slot-kind : i64
+              (if (= f 1)
+                3
+                1)]
+            [home-slot? : bool (= (par-rand! (&mut seed) 3) 0)]
+            [sk : i64 (cond [home-slot? slot-kind] [float? 2] [else 0])]
+            [sv : i64
+              (cond
+                [home-slot? (* 8 (par-rand! (&mut seed) 12))]
+                [float? (+ 2 (% (par-rand! (&mut seed) spread) 12))]
+                [else (array-ref gp-homes (par-rand! (&mut seed) spread))])]
+            [reg? : bool
+              (if float?
+                (< xmm 8)
+                (< gp 6))]
+            [dk : i64 (cond [(not reg?) slot-kind] [float? 2] [else 0])]
+            [dv : i64
+              (cond
+                [(not reg?) (* 8 stk)]
+                [float? xmm]
+                [else (array-ref gp-args gp)])]
+            (cond [(not reg?) (+= stk 1)] [float? (+= xmm 1)] [else (+= gp 1)])
+            (set! (array-ref moves i) (par-mv dk dv sk sv))))
+        ;; Every caller-saved register is free, or %r11 alone.
+        (test.assert-true
+          (par-moves-correct?
+            (& moves)
+            n
+            (if (= (% round 2) 0)
+              0x0fc7
+              0x0800)
+            496)
+          "every argument arrives whole")))))
 
 (test
   mir-leaf-par-moves-scratch-never-clobbers-a-placed-destination
@@ -385,13 +517,13 @@
     [win-call : (__tl_dyn-array i64)
       (__tl_make-array (par-mv 0 1 0 3) (par-mv 1 32 1 64) (par-mv 1 40 0 0))]
     (test.assert-true
-      (par-moves-correct? (& linux-call) 8 linux-free)
+      (par-moves-correct? (& linux-call) 8 linux-free mir_leaf.no-slot)
       "SysV call stack-arg scratch must not clobber placed arg register rcx")
     (test.assert-true
-      (par-moves-correct? (& tail-swap) 3 linux-free)
+      (par-moves-correct? (& tail-swap) 3 linux-free mir_leaf.no-slot)
       "tail-call stack swap scratches must not clobber self-placed rcx")
     (test.assert-true
-      (par-moves-correct? (& win-call) 3 win-free)
+      (par-moves-correct? (& win-call) 3 win-free mir_leaf.no-slot)
       "Win64 stack-arg scratch must not clobber placed arg register rcx")))
 
 ;; Assembles one Win64 MIR function whose prologue comes from the live
@@ -7522,6 +7654,40 @@ ok:
                   (= op mir_obj.mir-op-mov-rr))
                 "%rsp is no index register"))))))
     low))
+
+;; `stacked` receives as many stack words as `ct` takes for its struct, so only
+;; the declared struct forbids the jump: copying it there first would overwrite
+;; `%x`, `%y` and `%z`, which are still to be read.
+(test
+  mir-c-tail-call-refuses-a-struct-in-memory
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @ct symbol \"ct\" : (-> Words24 i64 i64 i64 i64) abi c
+extern @plain symbol \"plain\" : (-> i64 i64 i64 i64 i64) abi c
+function @stacked(p=%0:(Ptr i64), b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
+entry:
+  tailcall ct(%0, 24, unit, %6, %7, %8) : i64
+}
+function @words(p=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, x=%6:i64, y=%7:i64, z=%8:i64) -> i64 vars 9 {
+entry:
+  tailcall plain(%0, %6, %7, %8) : i64
+}"]
+    (for [lvl (iterator.range 0 3)]
+      (let
+        [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) lvl true)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "stacked" mir_obj.mir-op-jmp-sym)
+          0
+          "a struct argument in memory needs a call")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "stacked" mir_obj.mir-op-call-sym)
+          1
+          "a struct argument in memory needs a call")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "words" mir_obj.mir-op-jmp-sym)
+          1
+          "words alone allow the jump")))))
 
 (test
   mir-frame-object-addresses-need-no-slot
@@ -20116,6 +20282,19 @@ _tl_start:
         42
         "AddrOf on folded BinOp temp preserves its stack slot definition"))))
 
+;; What lies between the first `from` in `text` and the next `to`, or "".
+(define (text-between [text : (& str)] [from : (& str)] [to : (& str)]) : String
+  (let
+    [start : i64 -1]
+    (for [p (iterator.range 0 (string.string-length text))]
+      (cond
+        [(and (< start 0) (string.is-string-prefix-at text from p))
+          (set! start (+ p (string.string-length from)))]
+        [(and (>= start 0) (>= p start) (string.is-string-prefix-at text to p))
+          (return (string.substring text start (- p start)))]
+        [else unit]))
+    ""))
+
 (test
   mir-win64-copy-bytes-preserves-live-xmm-homes
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -20129,6 +20308,9 @@ _tl_start:
 (extern (f3-w24 [a : f64] [b : f64] [c : f64] [t : Words24]) : i64 (:symbol \"tl_cabi_stack_f3_w24\"))
 (extern (f4-b27 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) : i64 (:symbol \"tl_cabi_stack_f4_b27\"))
 (extern (full [a : f64] [b : f64] [c : f64] [d : f64] [e : f64] [f : f64] [g : f64] [h : f64] [i : i64] [t : Words24] [u : Words40]) : i64 (:symbol \"tl_cabi_stack_full\"))
+(extern (two [a : f64] [b : f64] [t : Words40]) : i64 (:symbol \"tl_cabi_stack_two\"))
+(define (call-two [a : f64] [b : f64] [t : Words40]) (:cold) : i64
+  (two b a t))
 (define (call-f3 [a : f64] [b : f64] [c : f64] [t : Words24]) (:cold) : i64
   (f3-w24 a b c t))
 (define (call-f4 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) (:cold) : i64
@@ -20146,148 +20328,89 @@ _tl_start:
     [b3 : Bytes3 (Bytes3 (cast 1 : u8) (cast 2 : u8) (cast 3 : u8))]
     [b9 : Bytes9 (Bytes9 b3 b3 b3)]
     [b27 : Bytes27 (Bytes27 b9 b9 b9)]
-    (+ (+ (call-f3 1.0 2.0 3.0 w24) (call-f4 (cast 1.0 : f32) 2.0 (cast 3.0 : f32) 4.0 b27))
+    (+ (+ (call-two 1.0 2.0 w40) (call-f3 1.0 2.0 3.0 w24) (call-f4 (cast 1.0 : f32) 2.0 (cast 3.0 : f32) 4.0 b27))
        (+ (call-full 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9 w24 w40)
           (copy40-extra w40)))))"]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
-    [printed (mir_print.mir-object-unit-print-asm (& u))]
     [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
-    [seen-f3 : bool false]
-    [seen-f4 : bool false]
-    [seen-full : bool false]
+    [names (array "%xmm2" "%xmm3" "%xmm4" "%xmm5")]
+    [seen : i64 0]
     (for [fi (iterator.range 0 u.fn-units.len)]
       (let
         [fu (& (array-ref u.fn-units.slots fi))]
         [sym (& fu.symbol)]
         [lo : i64 fu.instr-start]
         [hi : i64 (+ fu.instr-start fu.instr-len)]
-        (cond
-          [(string.contains sym "_call_f3")
-            (set! seen-f3 true)
-            (let
-              [loads : i64 0]
-              (for [k (iterator.range lo hi)]
+        [full? : bool (string.contains sym "_call_full")]
+        [two? : bool (string.contains sym "_call_two")]
+        [loads : i64 0]
+        [thunks : i64 0]
+        [read : i64 0]
+        (unless
+          (or
+            full?
+            two?
+            (string.contains sym "_call_f3")
+            (string.contains sym "_call_f4"))
+          (continue))
+        (+= seen 1)
+        ;; Backwards: the XMM registers that later argument moves read.
+        (for [back (iterator.range 0 (- hi lo))]
+          (let
+            [ins : mir_obj.MirInstr
+              (array-ref u.fn-instrs.slots (- (- hi 1) back))]
+            [op : i64 (cast ins.op : i64)]
+            [cc : i64 (cast ins.cc : i64)]
+            [d : i64 (cast ins.dst : i64)]
+            (cond
+              [(and (= op mir_obj.mir-op-fp) (= cc mir_obj.mir-fp-mov))
+                (set!
+                  read
+                  (bit-or
+                    (bit-and read (bit-not (shl 1 d)))
+                    (shl 1 (cast ins.src1 : i64))))]
+              [(and
+                  (= op mir_obj.mir-op-fp)
+                  (= cc mir_obj.mir-fp-store)
+                  (!= read 0))
+                (set! read (bit-or read (shl 1 (cast ins.src2 : i64))))]
+              ;; Off %rsp are the registers saved for the caller.
+              [(and
+                (= op mir_obj.mir-op-load-xmm)
+                (!= (cast ins.src1 : i64) mir_leaf.r-rsp))
+                (+= loads 1)
+                (test.assert-true
+                  (and (!= read 0) (= (bit-and read (shl 1 d)) 0) (< d 6))
+                  "an inline copy writes no float argument and no callee-saved register")]
+              [(and
+                (= op mir_obj.mir-op-call-sym)
+                (string.is-string-prefix-at
+                  (& (array-ref u.fn-syms.slots ins.imm))
+                  "tl_copy_chunks_"
+                  0))
+                (+= thunks 1)
                 (let
-                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
-                  [op : i64 (cast ins.op : i64)]
-                  (when
-                    (= op mir_obj.mir-op-load-xmm)
-                    (+= loads 1)
-                    (test.assert-i64-eq
-                      (cast ins.dst : i64)
-                      3
-                      "Win64 call-f3 CopyBytes must use %xmm3 (not live %xmm2)"))
-                  (when
-                    (= op mir_obj.mir-op-store-xmm)
-                    (test.assert-i64-eq
-                      (cast ins.src2 : i64)
-                      3
-                      "Win64 call-f3 CopyBytes store must match %xmm3"))))
-              (test.assert-true
-                (> loads 0)
-                "Win64 call-f3 emits 16-byte movups CopyBytes"))]
-          [(string.contains sym "_call_f4")
-            (set! seen-f4 true)
-            (let
-              [loads : i64 0]
-              (for [k (iterator.range lo hi)]
-                (let
-                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
-                  [op : i64 (cast ins.op : i64)]
-                  (when
-                    (= op mir_obj.mir-op-load-xmm)
-                    (+= loads 1)
-                    (test.assert-i64-eq
-                      (cast ins.dst : i64)
-                      4
-                      "Win64 call-f4 CopyBytes must use %xmm4 (not live %xmm2/%xmm3)"))
-                  (when
-                    (= op mir_obj.mir-op-store-xmm)
-                    (test.assert-i64-eq
-                      (cast ins.src2 : i64)
-                      4
-                      "Win64 call-f4 CopyBytes store must match %xmm4"))))
-              (test.assert-true
-                (> loads 0)
-                "Win64 call-f4 emits 16-byte movups CopyBytes"))]
-          [(string.contains sym "_call_full")
-            (set! seen-full true)
-            (let
-              [loads : i64 0]
-              [thunks : i64 0]
-              (for [k (iterator.range lo hi)]
-                (let
-                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
-                  [op : i64 (cast ins.op : i64)]
-                  (when
-                    (and
-                      (= op mir_obj.mir-op-load-xmm)
-                      (!= (cast ins.src1 : i64) 4))
-                    (+= loads 1)
-                    (let
-                      [xr : i64 (cast ins.dst : i64)]
+                  [hdr
+                    (str_cat.str-cat
+                      (& (array-ref u.fn-syms.slots ins.imm))
+                      ":\n")]
+                  [body (text-between (& u.legacy-asm) (& hdr) "    ret\n")]
+                  (test.assert-true
+                    (> (string.string-length (& body)) 0)
+                    "the copy thunk body is emitted")
+                  (for [x (iterator.range 0 4)]
+                    (when
+                      (!= (bit-and read (shl 4 x)) 0)
                       (test.assert-true
-                        (and (!= xr 2) (!= xr 3) (< xr 6))
-                        "Win64 call-full inline CopyBytes must not clobber live %xmm2/%xmm3 or callee-saved %xmm6..15")))
-                  (when
-                    (and
-                      (= op mir_obj.mir-op-call-sym)
-                      (string.is-string-prefix-at
-                        (& (array-ref u.fn-syms.slots ins.imm))
-                        "tl_copy_chunks_"
-                        0))
-                    (+= thunks 1)
-                    (let
-                      [tsym (& (array-ref u.fn-syms.slots ins.imm))]
-                      [hdr (str_cat.str-cat tsym ":\n")]
-                      [hlen : i64 (string.string-length (& hdr))]
-                      [alen : i64 (string.string-length (& u.legacy-asm))]
-                      [pos : i64 -1]
-                      (for [p (iterator.range 0 (+ (- alen hlen) 1))]
-                        (when
-                          (string.is-string-prefix-at
-                            (& u.legacy-asm)
-                            (& hdr)
-                            p)
-                          (set! pos p)
-                          (break)))
-                      (test.assert-true
-                        (>= pos 0)
-                        "Win64 call-full copy thunk body is emitted")
-                      (let
-                        [end : i64 alen]
-                        (for [p (iterator.range (+ pos hlen) alen)]
-                          (when
-                            (string.is-string-prefix-at
-                              (& u.legacy-asm)
-                              "    ret\n"
-                              p)
-                            (set! end p)
-                            (break)))
-                        (let
-                          [body
-                            (string.substring (& u.legacy-asm) pos (- end pos))]
-                          (test.assert-true
-                            (and
-                              (not (string.contains (& body) "%xmm2"))
-                              (not (string.contains (& body) "%xmm3")))
-                            "Win64 call-full copy thunk must not clobber live %xmm2/%xmm3")))))))
-              (test.assert-true
-                (> loads 0)
-                "Win64 call-full emits inline 16-byte movups CopyBytes")
-              (test.assert-true
-                (> thunks 0)
-                "Win64 call-full emits a non-clobbering copy thunk for Words40"))]
-          [else unit])))
-    (test.assert-true
-      (and seen-f3 seen-f4 seen-full)
-      "Win64 stack-aggregate float-arg functions lower via MIR")
-    (test.assert-true
-      (string.contains (& printed) "movups (%r9), %xmm3")
-      "Win64 call-f3 prints movups (%r9), %xmm3")
-    (test.assert-true
-      (not (string.contains (& printed) "movups (%r9), %xmm2"))
-      "Win64 call-f3 never prints movups (%r9), %xmm2")
+                        (not (string.contains (& body) (array-ref names x)))
+                        "a copy thunk writes no float argument"))))]
+              [else unit])))
+        (test.assert-true
+          (if two?
+            (> thunks 0)
+            (> loads 0))
+          "the struct is copied inline or by a thunk")))
+    (test.assert-i64-eq seen 4 "every caller is lowered")
     (match (mir_print.mir-object-unit-verify-print-parity
       (& u)
       false
