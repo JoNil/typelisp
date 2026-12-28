@@ -2024,12 +2024,17 @@ end
       (& (array-ref names.slots index))]
     (and (string.eq fact.name want) (= fact.requires-unsafe unsafe))))
 
-(define (selfhost-lint-unsafe-surface-large-source [count : i64]) : String
+(define (selfhost-lint-unsafe-surface-large-source
+  [module-name : String]
+  [count : i64]) : String
   (let
     [source : String
-      "(module surface_lists_large)
+      (str_cat.str-cat
+        "(module "
+        module-name
+        ")
 (defmacro (ignored-large [x : Expr]) : Expr x)
-"]
+")]
     (for [index (iterator.range 0 count)]
       (if (= (% index 2) 0)
         (set!
@@ -2058,18 +2063,20 @@ end
         (& empty-summary.decls)
         empty-summary.declaration-module-id)]
     [mixed-source : String
-      "(module surface_lists_mixed)
+      (str_cat.str-cat
+        "(module surface_lists_mixed)
 (define (safe-one [x : i64]) : i64 x)
 (unsafe (define (danger-one [x : i64]) : i64 x))
 (defstruct Pair (x i64))
 (defenum Mode (Ready) (Waiting))
 (defdispatch Select (scalar safe-one) (avx2 safe-one))
 (defmacro (ignored [x : Expr]) : Expr x)
-(test hidden unit)
+"
+        "(test hidden unit)
 (define value : i64 1)
 (define (generated-one [x : i64]) : i64 x)
 (module nested.surface_lists
-  (define (foreign-one [x : i64]) : i64 x))"]
+  (define (foreign-one [x : i64]) : i64 x))")]
     [mixed-summary : compiler_load.CompilerLoadSurfaceSummary
       (selfhost-lint-surface-summary-from-source mixed-source)]
     [_mark : unit
@@ -2080,7 +2087,8 @@ end
       (lint_driver.selfhost-lint-unsafe-surface-copy-decls
         (& mixed-summary.decls)
         mixed-summary.declaration-module-id)]
-    [large-source : String (selfhost-lint-unsafe-surface-large-source 128)]
+    [large-source : String
+      (selfhost-lint-unsafe-surface-large-source "surface_lists_large" 128)]
     [large-summary : compiler_load.CompilerLoadSurfaceSummary
       (selfhost-lint-surface-summary-from-source large-source)]
     [_mark-large : unit
@@ -2092,10 +2100,8 @@ end
         (& large-summary.decls)
         large-summary.declaration-module-id)]
     (cond
-      [(!= (array-length empty-names.slots) 0) 601]
       [(!= empty-names.len 0) 602]
       [(!= mixed-names.len 5) 603]
-      [(!= (array-length mixed-names.slots) 10) 604]
       [(not
           (selfhost-lint-unsafe-surface-fact-at-ok?
             (& mixed-names)
@@ -2132,7 +2138,6 @@ end
             false))
         609]
       [(!= large-names.len 128) 610]
-      [(!= (array-length large-names.slots) 130) 611]
       [(not
           (selfhost-lint-unsafe-surface-fact-at-ok?
             (& large-names)

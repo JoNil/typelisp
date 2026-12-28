@@ -1087,27 +1087,6 @@
     (lint_driver.selfhost-lint-unsafe-surface-cache-release!)
     count))
 
-(define (lint-driver-smoke-unsafe-surface-large-source [count : i64]) : String
-  (let
-    [source : String "(module lists_large)\n"]
-    (for [index (iterator.range 0 count)]
-      (if (= (% index 2) 0)
-        (set!
-          source
-          (str_cat.str-cat
-            source
-            "(define (bulk-"
-            (string.int->string index)
-            " [x : i64]) : i64 x)\n"))
-        (set!
-          source
-          (str_cat.str-cat
-            source
-            "(unsafe (define (bulk-"
-            (string.int->string index)
-            " [x : i64]) : i64 x))\n"))))
-    source))
-
 (define (lint-driver-smoke-unsafe-surface-lists-self-test) : i64
   (load.compiler-load-test-mkdir "target/lint_unsafe_surface")
   (lint-driver-smoke-write-text
@@ -1115,16 +1094,18 @@
     "(module lists_empty)")
   (lint-driver-smoke-write-text
     "target/lint_unsafe_surface/lists_mixed.tl"
-    "(module lists_mixed)
+    (str_cat.str-cat
+      "(module lists_mixed)
 (defmacro (identity [x : Expr]) : Expr x)
 (define (safe-value [x : i64]) : i64 x)
 (unsafe (define (unsafe-value [x : i64]) : i64 x))
 (defstruct Thing (value i64))
 (defenum Mode (Ready) (Waiting))
-(test hidden unit)")
+"
+      "(test hidden unit)"))
   (lint-driver-smoke-write-text
     "target/lint_unsafe_surface/lists_large.tl"
-    (lint-driver-smoke-unsafe-surface-large-source 128))
+    (driver_tests.selfhost-lint-unsafe-surface-large-source "lists_large" 128))
   (let
     [invocation : lint_driver.SelfhostLintInvocation
       (lint_driver.selfhost-lint-default-invocation true)]
