@@ -16,3 +16,11 @@ source tests/integration/param_word_homes.tl
 target linux-x86_64
 in fn _tl_param_word_homes_scan
 not-match ^[[:space:]]+movq %rdi, -?[0-9]*\(%r(sp|bp)\)$
+
+# The parameter that arrives in %r8 stays there.
+case param-home-r8-shape
+source tests/integration/param_home_r8.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_param_home_r8_shifts
+match ^[[:space:]]+imulq \$100+, %r8, %r8$
+not-match ^[[:space:]]+movq %r8, %

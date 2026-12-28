@@ -1633,6 +1633,33 @@
       (ptr-cast (__tl_array-data ,from) : (Ptr u8))
       ,bytes)))
 
+(define (intern-grow-cap [old : i64] [need : i64]) : i64
+  (cond
+    [(and (< old 4) (<= need 8)) 8]
+    [(> (* old 2) need) (* old 2)]
+    [else need]))
+
+;; Grow `arr` (min 8, doubling) to `need` slots, copying `used` elements.
+(defmacro (intern-dyn-array-grow!
+  [arr : Expr]
+  [ty : Expr]
+  [used : Expr]
+  [need : Expr]) : unit
+  `(let
+    [n ,need]
+    (when
+      (< (array-length ,arr) n)
+      (let
+        [u ,used]
+        [g (__tl_make-array ,ty (intern-grow-cap (array-length ,arr) n))]
+        (when
+          (> u 0)
+          (intern-structural-copy-array!
+            ,arr
+            g
+            (* u (comptime (size-of (type ,ty))))))
+        (set! ,arr g)))))
+
 (define (intern-counters-structural-gen-made!
   [counters : (&mut counters InternProcessCounters)]) : unit
   (+= counters.structural-generations-made 1))

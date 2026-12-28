@@ -64,7 +64,7 @@ duplicate rows.
 | E0401 | package | cannot read package manifest | manifest loader | `compiler-load-capture-manifest-input`; command discovery in build, run, clean and config show; `compiler-load-package-entry-manifest-missing` | detailed |
 | E0402 | package | malformed package manifest | manifest loader | `compiler-load-manifest-source-error-diagnostic` and `compiler-load-manifest-form-error` | detailed |
 | E0403 | package | invalid package manifest | manifest loader | `compiler-load-manifest-setting-error`, `compiler-load-manifest-setting-expected`, `compiler-load-manifest-validation-diagnostic` | detailed |
-| E0404 | package | package dependency violates policy | package dependency graph | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`; the acquired-manifest guards in `build-package-resolve-manifest-deps` and `build-package-graph-add-node`; `compiler-pkg-dependency-stdlib-root-diagnostic` | detailed |
+| E0404 | package | package dependency violates policy | package dependency graph | `compiler-load-manifest-rev-error`, `compiler-pkg-dependency-stdlib-root-diagnostic` | detailed |
 | E0405 | package | invalid package dependency graph | package dependency graph | `build-parse-git-dependency`, `build-package-resolve-deps-with-lock`, `build-package-load-dep-node`, `build-package-emit-graph-nodes-parallel-loop` | detailed |
 | E0406 | package | invalid package lockfile | package lock | `build-load-package-lock` parse arm; `build-resolve-github-dependency-without-lock` when constructing a lock entry | detailed |
 | E0407 | package | package lock does not match manifest | package lock | `build-resolve-github-dependency` missing/stale arms; `build-package-lock-policy-check` graph comparison | detailed |
@@ -80,11 +80,11 @@ duplicate rows.
 | E0712 | lowering | invalid package SIMD specialization | package callable lowering | package-only and backend-mode admission, parameter/body validation in lower-spmd-package-specialization-function-active | detailed |
 | E0713 | lowering | unsupported C aggregate ABI | C ABI lowering | aggregate argument and result classification at C calls | detailed |
 | E0720 | backend | invalid native symbol | native symbol validation | compiler-backend-native-symbol-error for global, function, export and extern symbol admission | detailed |
-| E0721 | backend | private SIMD calling convention limit | AVX-512 calling convention | varying value and mask parameter admission at both call and function entry | detailed |
 | E0722 | backend | raw syscall requires Linux | target instruction emission | compiler-backend-syscall-target-diagnostic from the function dispatch | detailed |
 | E0723 | backend | raw thread creation in a shared object | Linux shared-object code model | compiler-backend-shared-object-thread-diagnostic for calls and symbol addresses | detailed |
 | E0724 | backend | executable requires main | program emission | entry validation before native symbol emission | detailed |
 | E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-extern and compiler-backend-pic-asm | detailed |
+| E0726 | backend | function without machine code | typed MIR lowering | compiler-backend-mir-refusal-diagnostic; a compiler bug, which no program is known to reach | detailed, without a worked example |
 | E0730 | object | assembly rejected by object encoder | ELF and COFF assembly | source-tool-assemble-text, source-tool-assemble-archive-member-text and compiler-windows-batch-emit-lowered | detailed |
 | E0801 | link | undefined native symbol | static ELF symbol resolution | graph.check-defined! after static ELF boundary planning, reported by source-tool-static-link-error | detailed |
 | E0802 | link | duplicate native symbol | static ELF and PE symbol resolution | graph.add-symbol! and COFF COMDAT/weak-alias selection in linker_coff_resolve_core, reported by source-tool-static-link-error | detailed |
@@ -157,7 +157,7 @@ fuel exhaustion from the status value.
 | --- | --- |
 | E0501 | `compiler-symbols-duplicate-macro-message`; qualified/source/hygiene macro lookup; `macro-call-not-macro-diag`, including missing generated declarations and unfinished imported macro namespaces |
 | E0502 | identity-key and signature operand validation; type/module/clause/binding-clause strategies; variadic parameter capture and binding; macro call position and compatibility checks |
-| E0503 | `macro-output-syntax-diag` for non-parser output failures; expression result validation; `macro-module-incompatible-output-diag`; `macro-expand-module-generated-decls` module count/order validation; `macro-decl-test-form?` generated `test` declaration rejection |
+| E0503 | `macro-output-syntax-diag` for non-parser output failures; `macro-check-made-names`; expression result validation; `macro-module-incompatible-output-diag`; `macro-expand-module-generated-decls` module count/order validation |
 | E0504 | `macro-expand-produced-node`, `macro-expand-node-with-fire-decision`, `macro-expand-expr` depth guards |
 | E0505 | `ctfe-eval-comptime-error-call` after its String argument succeeds; native `compiler-comptime-host-callback-diagnostic-from-value` |
 | E0506 | CTFE literal, variable, call, unary/binary, cast, local mutation, aggregate/array/string indexing, syntax construction/quotation, reflection and unsupported expression failures; native request/result/status failures other than fuel exhaustion |
@@ -224,7 +224,7 @@ operation failed. The construction site selects each code from that cause.
 | E0401 | `compiler-load-capture-manifest-input` read branch, `compiler-load-parse-manifest-source` hash branch and `compiler-load-package-entry-manifest-missing`; `compiler-load-missing-package-manifest-diagnostic` for implicit discovery in build, run, clean and config show |
 | E0402 | `compiler-load-manifest-source-error-diagnostic` for lexer/reader errors, including truncated forms; `compiler-load-manifest-form-error` for an invalid outer form |
 | E0403 | `compiler-load-manifest-setting-error` and `compiler-load-manifest-setting-expected` for fields, duplicates, values, and field help; `compiler-load-manifest-validation-diagnostic` for entry/kind inference failures |
-| E0404 | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`, `build-package-resolve-manifest-deps`, `build-package-graph-add-node` and `compiler-pkg-dependency-stdlib-root-diagnostic` for a dependency that sets `stdlib-root` |
+| E0404 | `compiler-load-manifest-rev-error`, and `compiler-pkg-dependency-stdlib-root-diagnostic` for a dependency that sets `stdlib-root` |
 | E0405 | `build-parse-git-dependency` normalized declaration checks, `build-package-resolve-deps-with-lock` inconsistent resolved aliases, `build-package-load-dep-node` binary supplier rejection, `build-package-emit-graph-nodes-parallel-loop` no-progress guard |
 | E0406 | `build-load-package-lock` parse/validation branch and `build-resolve-github-dependency-without-lock` lock-entry construction |
 | E0407 | `build-resolve-github-dependency` missing and stale locked entries; `build-package-lock-policy-check` compares the resolved graph with the whole lock |
@@ -281,7 +281,7 @@ file.
 | --- | --- | --- | --- | --- |
 | Unbalanced delimiter | `reader: unterminated list`, `reader: unexpected ')'`, `reader: mismatched delimiter`, `reader: unexpected end of input` | E0101 | reader | detailed |
 | Malformed token | every `lexer:` error (unexpected character, malformed integer literal, unterminated string or character literal, unknown escape in a character literal, unterminated escape); `reader:` dotted field access with an empty or numeric field | E0102 | lexer, reader | detailed |
-| Malformed form | `parse: malformed <form>`, `<form> expects ...`, `<form> requires ...`, `... is missing ...`, `expected ':' in ...`, `expected type`, `expected declaration`, a part of the wrong syntactic kind, metadata before the items it must precede, a callable named like a built-in form, a macro named like a top-level declaration keyword | E0103 | parser | detailed |
+| Malformed form | `parse: malformed <form>`, `<form> expects ...`, `<form> requires ...`, `... is missing ...`, `expected ':' in ...`, `expected type`, `expected declaration`, a part of the wrong syntactic kind, metadata before the items it must precede, a callable named like a built-in form, a macro named like a top-level declaration keyword, a step private to the standard library written outside it | E0103 | parser | detailed |
 | Invalid pattern syntax | `parse: expected pattern`, slice-pattern `&` rest errors, `(or ...)` with fewer than two alternatives, malformed `(fields ...)` entries | E0104 | parser | detailed |
 | Unknown metadata or keyword | `unknown <form> metadata`, `unknown extern ABI`, `unknown defdispatch ISA`, `unknown struct repr`, `unsupported <op> operator`, `CFunc mode must be ...`, `:spmd-callable` class keywords, unknown macro `:kind` names and constraint forms | E0105 | parser | detailed |
 | Duplicate metadata | `duplicate <form> <key> metadata`, duplicate `:spmd-callable` fields and specializations, duplicate macro `:kind` names, `foreach domain bindings must use distinct names` | E0106 | parser | detailed |
@@ -362,7 +362,8 @@ compiler report. Internal IR consistency checks, such as contradictory return
 storage, unavailable physical mask homes and unmappable compiler-generated PIC
 fixups, have no public source-remedy code. Their diagnostic category is
 `internal`. Specialization's post-validation substitution count and value
-checks use the same category. Successful scalar fallbacks, COFF assembly
+checks use the same category. A function that typed MIR refuses is a compiler
+bug too, but has its own code, E0726. Successful scalar fallbacks, COFF assembly
 fallback plans and speculative lowering probes produce no error code.
 
 Native link admission and native tool exit failures remain open under #7137.

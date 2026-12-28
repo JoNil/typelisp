@@ -37,7 +37,7 @@ sha256sum "$@" >> "$work/inputs.sha256"
 run_probe() {
     probe_output="$work/opt$1-$2"
     build=production
-    case "$3" in 16|17|-16|-17) build=injected ;; esac
+    case "$3" in 16|17|-16|-17|c16|c17|u16|u17) build=injected ;; esac
     if [ "$2" = positive-injected ]; then build=injected; fi
     scripts/check-crypto-stack-scrub.sh "$work/opt$1-$build.s" "$probe_output" "$NL_BOOTSTRAP_TARGET" "$1" "$3" "$build"
     assemble_and_link "$COMPILER" crypto-stack-residue "$probe_output/probe.s" "$probe_output/probe.$NL_OBJ_EXT" "$probe_output/probe$NL_BIN_EXT"
@@ -148,6 +148,254 @@ verify_rep_rejections() {
     done
 }
 
+# Mutate the raw compiled assembly before check-crypto-stack-scrub.sh (MUTANT=0)
+# to prove caller-frame leaks and broken caller-frame contracts fail closed.
+verify_caller_frame_rejections() {
+    input=$1
+    opt_level=$2
+    # 1. Static caller-frame contract rejections (must fail check-crypto-stack-scrub.sh directly).
+    static_mutations="dynamic-caller-rsp missing-cipher-wipe unproved-cipher-wipe shrink-cipher-wipe missing-watch-table sib-dst-cipher-wipe imul3-dst-cipher-wipe multiwrite-cipher-wipe internal-rsi-cipher-wipe seh-savexmm-prologue post-subq-pushq caller-leave non-epilogue-popq non-adjacent-chkstk"
+    if [ "$opt_level" = 2 ]; then
+        static_mutations="$static_mutations csr-redef-after-wipe"
+    fi
+    for mutation in $static_mutations; do
+        output="$work/opt$opt_level-cf-static-$mutation"
+        mkdir -p "$output"
+        expected_err=""
+        case "$mutation" in
+            dynamic-caller-rsp|seh-savexmm-prologue|post-subq-pushq|caller-leave|non-epilogue-popq|non-adjacent-chkstk)
+                expected_err="unproved scrub caller frame geometry:" ;;
+            missing-cipher-wipe) expected_err="missing local wipe_words_bang in cipher_bang" ;;
+            unproved-cipher-wipe|sib-dst-cipher-wipe|imul3-dst-cipher-wipe|multiwrite-cipher-wipe|internal-rsi-cipher-wipe|csr-redef-after-wipe)
+                expected_err="unproved local wipe_words_bang in scrub caller:" ;;
+            shrink-cipher-wipe) expected_err="incomplete local wipe_words_bang in cipher_bang:" ;;
+            missing-watch-table) expected_err="missing or ambiguous public probe watch table" ;;
+        esac
+        awk -v mutation="$mutation" -v target="$NL_BOOTSTRAP_TARGET" '
+            /^_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:$/ { in_gcm=1 }
+            /^_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang:$/ { in_cipher=1 }
+            /^ *\.(size|section|seh_endproc)( |$)|^\.L_tl_seh_end_[0-9]+:$/ { in_gcm=0; in_cipher=0 }
+            mutation=="missing-watch-table" && /^\.globl .*_probe_watch_words$/ { mutated=1; next }
+            in_gcm && mutation=="dynamic-caller-rsp" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                print "    subq %r10, %rsp"; mutated=1
+            }
+            in_gcm && mutation=="seh-savexmm-prologue" && /^    subq \$[0-9]+, %rsp$/ {
+                print
+                print "    movdqu %xmm6, 16(%rsp)"
+                print "    .seh_savexmm %xmm6, 16"
+                print "    .seh_endprologue"
+                mutated=1; next
+            }
+            in_gcm && mutation=="post-subq-pushq" && /^    subq \$[0-9]+, %rsp$/ {
+                print
+                print "    pushq %rax"
+                mutated=1; next
+            }
+            in_gcm && mutation=="caller-leave" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                print "    leave"; mutated=1
+            }
+            in_gcm && mutation=="non-epilogue-popq" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                print "    popq %r10"; mutated=1
+            }
+            in_gcm && mutation=="non-adjacent-chkstk" && /^    subq \$[0-9]+, %rsp$/ {
+                sz=$2; sub(/^\$/,"",sz); sub(/,$/,"",sz)
+                print "    movl $" sz ", %eax"
+                print "    call __chkstk"
+                print "    nop"
+                print "    subq %rax, %rsp"
+                mutated=1; next
+            }
+            in_cipher && mutation=="missing-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                print "    nop"; mutated=1; next
+            }
+            in_cipher && mutation=="unproved-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                print "    movq %r10, %rsi"
+                print "    movq %r10, %rdx"
+                mutated=1
+            }
+            in_cipher && mutation=="sib-dst-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                ptr=(target ~ /windows/ ? "%rcx" : "%rdi")
+                print "    movq (%rax,%r10,8), " ptr
+                mutated=1
+            }
+            in_cipher && mutation=="imul3-dst-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                cnt=(target ~ /windows/ ? "%rdx" : "%rsi")
+                print "    imulq $3, %r10, " cnt
+                mutated=1
+            }
+            in_cipher && mutation=="multiwrite-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                ptr=(target ~ /windows/ ? "%rcx" : "%rdi")
+                print "    xchgq " ptr ", %r10"
+                mutated=1
+            }
+            in_cipher && mutation=="internal-rsi-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                ptr=(target ~ /windows/ ? "%rcx" : "%rdi")
+                print "    leaq 16(%rsp), %rsi"
+                print "    call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_squeeze_bang"
+                print "    movq %rsi, " ptr
+                mutated=1
+            }
+            in_cipher && mutation=="csr-redef-after-wipe" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_block_bang$/ {
+                print "    movq %r10, %r15"
+                mutated=1
+            }
+            in_cipher && mutation=="shrink-cipher-wipe" && /^    movl \$8, %(esi|edx)$/ {
+                sub(/\$8,/, "$4,"); mutated=1
+            }
+            { print }
+            END { if (!mutated) exit 1 }
+        ' "$input" > "$output/input.s"
+        if scripts/check-crypto-stack-scrub.sh "$output/input.s" "$output" "$NL_BOOTSTRAP_TARGET" "$opt_level" 0 production > "$output/stdout" 2> "$output/stderr" ||
+            ! grep -Fq "$expected_err" "$output/stderr"; then
+            echo "caller-frame static mutation was not rejected: target=$NL_BOOTSTRAP_TARGET opt=$opt_level mutation=$mutation" >&2
+            exit 1
+        fi
+    done
+
+    # 2. Runtime IPRA live-register preservation check across instrument_call + helper (must pass exit 42).
+    ipra_out="$work/opt$opt_level-cf-ipra-preserve"
+    mkdir -p "$ipra_out"
+    awk -v target="$NL_BOOTSTRAP_TARGET" '
+        /^_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:$/ { in_gcm=1 }
+        /^ *\.(size|section|seh_endproc)( |$)|^\.L_tl_seh_end_[0-9]+:$/ { in_gcm=0 }
+        in_gcm && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+            print "    movabsq $0x1122334455667788, %r8"
+            print "    movabsq $0x2233445566778899, %r9"
+            print "    movabsq $0x33445566778899aa, %r10"
+            if (target !~ /windows/) print "    movabsq $0x445566778899aabb, %r11"
+            print
+            print "    movq %r8, _tl_ipra_chk_r8(%rip)"
+            print "    movq %r9, _tl_ipra_chk_r9(%rip)"
+            print "    movq %r10, _tl_ipra_chk_r10(%rip)"
+            if (target !~ /windows/) print "    movq %r11, _tl_ipra_chk_r11(%rip)"
+            print "    movabsq $0x1122334455667788, %rax"
+            print "    cmpq %rax, _tl_ipra_chk_r8(%rip)"
+            print "    jne .Lipra_clobbered"
+            print "    movabsq $0x2233445566778899, %rax"
+            print "    cmpq %rax, _tl_ipra_chk_r9(%rip)"
+            print "    jne .Lipra_clobbered"
+            print "    movabsq $0x33445566778899aa, %rax"
+            print "    cmpq %rax, _tl_ipra_chk_r10(%rip)"
+            print "    jne .Lipra_clobbered"
+            if (target !~ /windows/) {
+                print "    movabsq $0x445566778899aabb, %rax"
+                print "    cmpq %rax, _tl_ipra_chk_r11(%rip)"
+                print "    jne .Lipra_clobbered"
+            }
+            print "    jmp .Lipra_ok"
+            print ".Lipra_clobbered:"
+            print "    ud2"
+            print ".Lipra_ok:"
+            mutated=1; next
+        }
+        { print }
+        END {
+            if (!mutated) exit 1
+            print ".data"
+            print ".p2align 3"
+            print "_tl_ipra_chk_r8: .quad 0"
+            print "_tl_ipra_chk_r9: .quad 0"
+            print "_tl_ipra_chk_r10: .quad 0"
+            print "_tl_ipra_chk_r11: .quad 0"
+        }
+    ' "$input" > "$ipra_out/input.s"
+    scripts/check-crypto-stack-scrub.sh "$ipra_out/input.s" "$ipra_out" "$NL_BOOTSTRAP_TARGET" "$opt_level" 0 production > "$ipra_out/check.out" 2> "$ipra_out/check.err"
+    assemble_and_link "$COMPILER" crypto-stack-residue "$ipra_out/probe.s" "$ipra_out/probe.$NL_OBJ_EXT" "$ipra_out/probe$NL_BIN_EXT" > "$ipra_out/link.out" 2> "$ipra_out/link.err"
+    status=0
+    "$ipra_out/probe$NL_BIN_EXT" > "$ipra_out/stdout" 2> "$ipra_out/stderr" || status=$?
+    if [ "$status" != 42 ] || [ -s "$ipra_out/stdout" ] || [ -s "$ipra_out/stderr" ]; then
+        echo "caller-frame IPRA register preservation failed: target=$NL_BOOTSTRAP_TARGET opt=$opt_level exit=$status" >&2
+        exit 1
+    fi
+
+    # 3. Runtime planted-key-word and unwiped-local-array rejections (MUTANT=0).
+    for mutation in plant-gcm-construct-key-word plant-gcm-construct-marker plant-gcm-open-unaligned plant-cipher-key-word plant-p256-construct-key-word skip-cipher-local-wipe; do
+        output="$work/opt$opt_level-cf-runtime-$mutation"
+        mkdir -p "$output"
+        awk -v mutation="$mutation" -v opt="$opt_level" '
+            /^_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:$/ { fn="gcm_construct" }
+            /^_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_open:$/ { fn="gcm_open" }
+            /^_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang:$/ { fn="cipher" }
+            /^_tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_construct:$/ { fn="p256_construct" }
+            /^ *\.(size|section|seh_endproc)( |$)|^\.L_tl_seh_end_[0-9]+:$/ { fn="" }
+            mutation=="skip-cipher-local-wipe" && fn=="cipher" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                print "    jmp .Lcf_skip_wipe"
+                print
+                print ".Lcf_skip_wipe:"
+                mutated=1
+                next
+            }
+            fn=="gcm_construct" && (mutation=="plant-gcm-construct-key-word" || mutation=="plant-gcm-construct-marker") &&
+                /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                off=(opt==2 ? 200 : 40)
+                print "    movq " off "(%rsp), %r10"
+                print "    movq %r10, _tl_caller_plant_saved(%rip)"
+                if (mutation=="plant-gcm-construct-marker")
+                    print "    movabsq $0x4d53435255425331, %r10"
+                else
+                    print "    movq _tl_stack_residue_probe_watch_words+16(%rip), %r10"
+                print "    movq %r10, " off "(%rsp)"
+                print
+                print "    movq _tl_caller_plant_saved(%rip), %r10"
+                print "    movq %r10, " off "(%rsp)"
+                mutated=1; need_saved=1; next
+            }
+            fn=="gcm_open" && mutation=="plant-gcm-open-unaligned" &&
+                /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                print "    movq 3(%rsp), %r10"
+                print "    movq %r10, _tl_caller_plant_saved(%rip)"
+                print "    movq _tl_stack_residue_probe_watch_words+16(%rip), %r10"
+                print "    movq %r10, 3(%rsp)"
+                print
+                print "    movq _tl_caller_plant_saved(%rip), %r10"
+                print "    movq %r10, 3(%rsp)"
+                mutated=1; need_saved=1; next
+            }
+            fn=="cipher" && mutation=="plant-cipher-key-word" &&
+                /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_block_bang$/ {
+                print "    movq 0(%rsp), %r10"
+                print "    movq %r10, _tl_caller_plant_saved(%rip)"
+                print "    movq _tl_stack_residue_probe_watch_words+16(%rip), %r10"
+                print "    movq %r10, 0(%rsp)"
+                print
+                print "    movq _tl_caller_plant_saved(%rip), %r10"
+                print "    movq %r10, 0(%rsp)"
+                mutated=1; need_saved=1; next
+            }
+            fn=="p256_construct" && mutation=="plant-p256-construct-key-word" &&
+                /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                print "    movq 16(%rsp), %r10"
+                print "    movq %r10, _tl_caller_plant_saved(%rip)"
+                print "    movq _tl_stack_residue_probe_watch_words+16(%rip), %r10"
+                print "    movq %r10, 16(%rsp)"
+                print
+                print "    movq _tl_caller_plant_saved(%rip), %r10"
+                print "    movq %r10, 16(%rsp)"
+                mutated=1; need_saved=1; next
+            }
+            { print }
+            END {
+                if (!mutated) exit 1
+                if (need_saved) {
+                    print ".data"
+                    print ".p2align 3"
+                    print "_tl_caller_plant_saved:"
+                    print "    .quad 0"
+                }
+            }
+        ' "$input" > "$output/input.s"
+        scripts/check-crypto-stack-scrub.sh "$output/input.s" "$output" "$NL_BOOTSTRAP_TARGET" "$opt_level" 0 production > "$output/check.out" 2> "$output/check.err"
+        assemble_and_link "$COMPILER" crypto-stack-residue "$output/probe.s" "$output/probe.$NL_OBJ_EXT" "$output/probe$NL_BIN_EXT" > "$output/link.out" 2> "$output/link.err"
+        status=0
+        "$output/probe$NL_BIN_EXT" > "$output/stdout" 2> "$output/stderr" || status=$?
+        if [ "$status" != 1 ] || [ -s "$output/stdout" ] || [ -s "$output/stderr" ]; then
+            echo "caller-frame planted leak was not rejected: target=$NL_BOOTSTRAP_TARGET opt=$opt_level mutation=$mutation exit=$status" >&2
+            exit 1
+        fi
+    done
+}
+
+negative_count=0
 for opt in 1 2; do
     "$COMPILER" test --batch "$work/inline-files.txt" \
         --stdlib-root "$ROOT/stdlib" --opt-level "$opt"
@@ -162,13 +410,15 @@ for opt in 1 2; do
             --opt-level "$opt" -o "$work/opt$opt-$build.s"
     done
     verify_rep_rejections "$work/opt$opt-production.s" "$opt"
+    verify_caller_frame_rejections "$work/opt$opt-production.s" "$opt"
     # Keep fixture compilation serial. Independent assembly audits,
     # assembly, links and executions share the four probe slots.
     set --
     while IFS="$tab" read -r name phase expected; do
         case "$name" in ''|\#*) continue ;; esac
-        case "$phase" in 0|[1-9]|1[0-7]|-[1-9]|-1[0-7]) ;; *) finish_probes "$@"; echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
+        case "$phase" in 0|[1-9]|1[0-7]|-[1-9]|-1[0-7]|c[1-9]|c1[0-7]|u[1-9]|u1[0-7]) ;; *) finish_probes "$@"; echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
         case "$name" in *[!a-z0-9-]*) finish_probes "$@"; echo 'invalid residue mutant name' >&2; exit 1 ;; esac
+        if [ "$expected" != 42 ]; then negative_count=$((negative_count + 1)); fi
         output="$work/opt$opt-$name"
         run_probe "$opt" "$name" "$phase" "$expected" > "$output.out" 2> "$output.err" &
         set -- "$@" "$!:$name"
@@ -179,4 +429,4 @@ for opt in 1 2; do
     done < tests/fixtures/crypto-aes/stack-residue-mutants.tsv
     finish_probes "$@"
 done
-echo "crypto stack residue coverage: both native optimization levels and 68 pinned negative probes passed ($work)"
+echo "crypto stack residue coverage: both native optimization levels, $negative_count pinned negative probes, and caller-frame rejections passed ($work)"

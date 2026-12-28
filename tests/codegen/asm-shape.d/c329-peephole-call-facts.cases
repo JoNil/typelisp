@@ -6,19 +6,22 @@
 args --stdlib-root {{root}}/stdlib
 source tests/integration/peephole_call_facts.tl
 
-# %xmm1..%xmm4 hold the forwarded floats, so the two stack zeros use %xmm5.
+# The stack zeros must not use a register that holds a forwarded float: those
+# are %xmm1..%xmm4 on Win64 and %xmm0..%xmm4 on Linux.
 case peephole-call-facts-forwarded-xmm-win64
 target windows-x86_64
 opt 2 s
 in fn _tl_peephole_call_facts_forward_win64
-match ^[[:space:]]+movups %xmm5, \(%rsp\)$
+match ^[[:space:]]+movups %xmm(0|5), \(%rsp\)$
+not-match ^[[:space:]]+v?xorps .*, %xmm[1-4]$
 not-match , %xmm4$
 
 case peephole-call-facts-forwarded-xmm-linux
 target linux-x86_64
 opt 2 s
 in fn _tl_peephole_call_facts_forward_linux
-match ^[[:space:]]+movups %xmm5, 8\(%rsp\)$
+match ^[[:space:]]+movups %xmm[5-9], 8\(%rsp\)$
+not-match ^[[:space:]]+v?xorps .*, %xmm[0-4]$
 not-match , %xmm4$
 
 case peephole-call-facts-run

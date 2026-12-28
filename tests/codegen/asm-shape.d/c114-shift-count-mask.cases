@@ -2,10 +2,9 @@
 # A shift aborts on a count outside [0, width). cvp_range masks a count its
 # range facts place in range -- here the loop-phi `shift`, bounded by the
 # `shift >= 64` guard one block above the latch -- with `bit_and c, width-1`,
-# and the backend then drops the shift guard (compiler-backend-shift-count-
-# bounds). x86 masks a 32-bit shift's count by 31 and a 64-bit one's by 63, so
-# a `bit_and c, 31|63` read only by such shifts emits as a move
-# (compiler-backend-shift-count-mask-free); an 8-bit shift also masks by 31,
+# and the backend then drops the shift guard. x86 masks a 32-bit shift's count
+# by 31 and a 64-bit one's by 63, so a `bit_and c, 31|63` read only by such
+# shifts emits as a move; an 8-bit shift also masks by 31,
 # so its `bit_and c, 7` stays.
 
 args --stdlib-root {{root}}/stdlib

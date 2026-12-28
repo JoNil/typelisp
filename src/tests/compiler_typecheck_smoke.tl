@@ -3130,7 +3130,8 @@
         (& roots)
         No
         cfgs
-        pools)
+        pools
+        false)
         [(Ok decls paths modules _)
           (compiler-typecheck-request-under-peer
             (tc_api.TypecheckBorrowedRequest

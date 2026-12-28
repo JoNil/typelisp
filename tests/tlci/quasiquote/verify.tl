@@ -122,6 +122,7 @@
     [fixtures : String (io.arg 2)]
     [cases : (__tl_dyn-array QuasiquoteCase)
       (__tl_make-array
+        (QuasiquoteCase "literal-types" "native_decls_results")
         (QuasiquoteCase "resource" "native_expr_results")
         (QuasiquoteCase "resource-module" "native_module_results")
         (QuasiquoteCase "resource-splice" "native_expr_results")

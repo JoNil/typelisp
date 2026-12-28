@@ -9,7 +9,8 @@ case c326-sret-struct-args-size-linux
 source tests/integration/c_abi_sret_struct_args.tl
 target linux-x86_64
 opt s
-# 24 bytes go to the outgoing area, the last 8 of them to 16(%rsp).
+# 24 bytes go to the outgoing area, the last 8 of them to 16(%rsp), which may
+# be addressed below a pointer to the local copy.
 in fn _tl_c_abi_sret_struct_args_call_literal
 count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
 in fn _tl_c_abi_sret_struct_args_call_let
@@ -17,9 +18,9 @@ count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
 # Once per call.
 in fn _tl_c_abi_sret_struct_args_call_twice_inlined
 count = 2 ^[[:space:]]+call tl_cabi_sret_scale$
-count = 2 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+count = 2 ^[[:space:]]+movq %[a-z0-9]+, (16\(%rsp\)|-[0-9]+\(%r[a-z0-9]+\))$
 in fn _tl_c_abi_sret_struct_args_call_pointer
-count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, (16\(%rsp\)|-[0-9]+\(%r[a-z0-9]+\))$
 
 # Win64 passes the address of a fresh copy for each call.
 case c326-sret-struct-args-size-win64

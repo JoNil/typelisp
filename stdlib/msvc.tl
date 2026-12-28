@@ -807,6 +807,43 @@
   (test-assert-ok-unit
     (io.try-write-file (& path) (byte_buf.str-as-bytes (& contents)))))
 
+;: Inline test recursive temp-directory cleanup helper.
+(define (test-remove-tree [path : (& str)]) : unit
+  (match (fs.try-file-kind-no-follow path)
+    [(ErrFsFileKind error)
+      (if (io.error-not-found? error)
+        unit
+        (test-assert-ok-unit (fs.try-remove-dir-if-exists path)))]
+    [(OkFsFileKind kind)
+      (match kind
+        [(FsFileDirectory)
+          (match (fs.try-read-dir path)
+            [(OkIoStringVector entries)
+              (let
+                [count : i64 (fs.string-vector-len (& entries))]
+                [index : i64 0]
+                (while (< index count)
+                  (let
+                    [name : String (fs.string-vector-get (& entries) index "")]
+                    (if (or
+                      (string.eq (& name) "")
+                      (string.eq (& name) ".")
+                      (string.eq (& name) ".."))
+                      unit
+                      (let
+                        [child : String (fs.path-join path (& name))]
+                        (test-remove-tree (& child)))))
+                  (set! index (+ index 1))))]
+            [(ErrIoStringVector _) (test-fail)])
+          (test-assert-ok-unit (fs.try-remove-dir-if-exists path))]
+        [(FsFileOther)
+          (match (fs.try-remove-file-if-exists path)
+            [(OkIoUnit) unit]
+            [(ErrIoUnit _)
+              (test-assert-ok-unit (fs.try-remove-dir-if-exists path))])]
+        [(FsFileRegular)
+          (test-assert-ok-unit (fs.try-remove-file-if-exists path))])]))
+
 ;: Inline test helper to create a fake toolset bin directory.
 (define (test-mkdir-toolset-bin [toolset-root : String]) : String
   (let
@@ -896,19 +933,19 @@
   (let
     [prefix : String "typelisp msvc vector scan"]
     [root : String (test-expect-ok-string (fs.try-create-temp-dir (& prefix)))]
-    [toolset-parent : String (path-join root "ToolsMSVC")]
+    [toolset-parent : String (path-join (string.copy (& root)) "ToolsMSVC")]
     (test-mkdir (string.copy toolset-parent))
     (test-make-toolset-version (string.copy toolset-parent) "14.10.0" true)
     (test-make-toolset-version (string.copy toolset-parent) "14.20.0" true)
     (test-make-toolset-version toolset-parent "14.99.0" false)
-    unit))
+    (test-remove-tree (& root))))
 
 ;: Inline test: choose the newest complete fake toolset version.
 (define (test-toolset-find-main) : unit
   (let
     [prefix : String "typelisp msvc vector scan"]
     [root : String (test-expect-ok-string (fs.try-create-temp-dir (& prefix)))]
-    [toolset-parent : String (path-join root "ToolsMSVC")]
+    [toolset-parent : String (path-join (string.copy (& root)) "ToolsMSVC")]
     (test-mkdir (string.copy toolset-parent))
     (let
       [old-root : String
@@ -922,14 +959,15 @@
           (test-assert-string-eq toolset.version "14.20.0")
           (test-assert-string-eq toolset.root (string.copy new-root))
           (test-assert (not (string.eq old-root new-root)))]
-        [(MsvcNoToolset) (test-fail)]))))
+        [(MsvcNoToolset) (test-fail)]))
+    (test-remove-tree (& root))))
 
 ;: Inline test: read back fake toolset directory entries.
 (define (test-toolset-read-dir-main) : unit
   (let
     [prefix : String "typelisp msvc vector scan"]
     [root : String (test-expect-ok-string (fs.try-create-temp-dir (& prefix)))]
-    [toolset-parent : String (path-join root "ToolsMSVC")]
+    [toolset-parent : String (path-join (string.copy (& root)) "ToolsMSVC")]
     (test-mkdir (string.copy toolset-parent))
     (test-make-toolset-version (string.copy toolset-parent) "14.10.0" true)
     (test-make-toolset-version (string.copy toolset-parent) "14.20.0" true)
@@ -939,14 +977,15 @@
         (test-assert (fs.string-vector-contains? (& entries) "14.10.0"))
         (test-assert (fs.string-vector-contains? (& entries) "14.20.0"))
         (test-assert (fs.string-vector-contains? (& entries) "14.99.0"))]
-      [(ErrIoStringVector _) (test-fail)])))
+      [(ErrIoStringVector _) (test-fail)])
+    (test-remove-tree (& root))))
 
 ;: Inline test: scan already-read fake toolset entries.
 (define (test-toolset-scan-entries-main) : unit
   (let
     [prefix : String "typelisp msvc vector scan"]
     [root : String (test-expect-ok-string (fs.try-create-temp-dir (& prefix)))]
-    [toolset-parent : String (path-join root "ToolsMSVC")]
+    [toolset-parent : String (path-join (string.copy (& root)) "ToolsMSVC")]
     (test-mkdir (string.copy toolset-parent))
     (let
       [old-root : String
@@ -970,13 +1009,15 @@
               (test-assert-string-eq toolset.root (string.copy new-root))
               (test-assert (not (string.eq old-root new-root)))]
             [(MsvcNoToolset) (test-fail)])]
-        [(ErrIoStringVector _) (test-fail)]))))
+        [(ErrIoStringVector _) (test-fail)]))
+    (test-remove-tree (& root))))
 
 ;: Inline test: choose the newest complete fake Windows SDK version.
 (define (test-sdk-scan-main) : unit
   (let
     [prefix : String "typelisp msvc vector scan"]
     [root : String (test-expect-ok-string (fs.try-create-temp-dir (& prefix)))]
-    [sdk-root : String (path-join root "WindowsKits10")]
+    [sdk-root : String (path-join (string.copy (& root)) "WindowsKits10")]
     (test-mkdir (string.copy sdk-root))
-    (test-assert-sdk-scan sdk-root)))
+    (test-assert-sdk-scan sdk-root)
+    (test-remove-tree (& root))))

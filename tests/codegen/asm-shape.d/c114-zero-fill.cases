@@ -3,8 +3,7 @@
 # emitted as `xorps` plus straight-line `movups` stores instead of `rep stosq`,
 # whose ~30-cycle startup so short a fill never amortizes. A trailing odd slot
 # takes one 8-byte store. Larger fills, and every size-optimized function,
-# keep `rep stosq`. See compiler-backend-fixed-zero-fill-asm in
-# src/compiler_backend_calls.tl.
+# keep `rep stosq`.
 
 args --stdlib-root {{root}}/stdlib
 

@@ -33,7 +33,7 @@
       "%4 = alloc String
        %5 = addr_of %4 storage 3
        %6 = alloc i64
-       %7 = addr_of %6")
+       %7 = addr_of %6 storage 1")
     "0301"
     "an object's extent, and one word without a stated extent")
   (test.assert-string-eq

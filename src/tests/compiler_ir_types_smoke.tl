@@ -284,13 +284,13 @@
       (Global
         (compiler-ir-smoke-symbol-id "first-global")
         (I64)
-        (I64 1)
+        (Const (I64 1))
         (compiler_ir_types.CompilerIrGlobalStorage.Word))]
     [second-global : compiler_ir_types.CompilerIrGlobal
       (Global
         (compiler-ir-smoke-symbol-id "second-global")
         (Bool)
-        (Bool true)
+        (Const (Bool true))
         (compiler_ir_types.CompilerIrGlobalStorage.Word))]
     [compact-globals : compiler_ir_types.CompilerIrGlobalSeq
       (compiler-ir-smoke-global-seq-two first-global second-global)]
@@ -762,11 +762,11 @@
           (cis.InternStructuralSessionHandle 0)
           (ast.ast-node-pool-reader-type-segment-bases)
           (& instr)))
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& spans)
         span-function
         (& instr))
-        [(Some found)
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
           (and
             (= (ast.ast-source-span-start-line found) 3)
             (= (ast.ast-source-span-end-col found) 9))]
@@ -783,7 +783,7 @@
         "1.0.0"
         "fixture/helper"
         "(-> i64 i64 i64)"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx512"
         8
         "uv"
@@ -841,7 +841,7 @@
                       "1.0.0"
                       "fixture/helper"
                       "(-> i64 i64 i64)"
-                      "spmd-call-v1"
+                      "spmd-call-v2"
                       "avx512"
                       8
                       "uv"
@@ -901,7 +901,7 @@
               "1.0.0"
               "fixture/helper"
               "(-> i64 i64 i64)"
-              "spmd-call-v1"
+              "spmd-call-v2"
               "avx512"
               8
               "uv"
@@ -917,20 +917,13 @@
     (compiler-ir-smoke-spmd-catalog-varying-index-ok?)
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       0
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 u64)"
-      "spmd-call-v1"
-      "uv"
-      "v"
-      -1
-      "_tl_helper")
-    (compiler-ir-smoke-spmd-catalog-invalid?
-      "(-> i64 i64 i64)"
       "spmd-call-v2"
       "uv"
       "v"
@@ -939,34 +932,41 @@
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
       "spmd-call-v1"
+      "uv"
+      "v"
+      -1
+      "_tl_helper")
+    (compiler-ir-smoke-spmd-catalog-invalid?
+      "(-> i64 i64 i64)"
+      "spmd-call-v2"
       "uu"
       "v"
       -1
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "u"
       -1
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       2
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       0
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       -1
@@ -974,7 +974,7 @@
     (not
       (compiler-ir-smoke-spmd-catalog-invalid?
         "(-> i64 i64 i64)"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "uv"
         "v"
         1
@@ -3020,7 +3020,7 @@
                     "1.0.0"
                     "fixture/helper"
                     "(-> i64 i64 i64)"
-                    "spmd-call-v1"
+                    "spmd-call-v2"
                     "avx512"
                     8
                     "vuu"
@@ -3111,7 +3111,7 @@
         "1.0.0"
         "helper"
         "sig"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx2"
         4
         "args"
@@ -3293,7 +3293,7 @@
       [else 0])))
 
 (define compiler-ir-smoke-operand-sample-count : i64
-  56)
+  57)
 
 ;; 0, or 100 * the sample index plus the failed check.
 (define (compiler-ir-smoke-operand-api-failure) : i64
@@ -3315,7 +3315,8 @@
   (cond
     [(= index 1) (Mov 1 (operand-var 10) (I64))]
     [(= index 2) (Alloc 1 (I64))]
-    [(= index 3) (AddrOf 1 50 0)]
+    [(= index 3) (AddrOf 1 50 1)]
+    [(= index 57) (Lend 1 (operand-var 10) (I64))]
     [(= index 4)
       (compiler_ir_types.ir-gep 1 (operand-var 10) (operand-var 11) (I64))]
     [(= index 5) (Load 1 (operand-var 10) (I64))]
@@ -3614,6 +3615,7 @@
     [(= index 54) " D10 | dst -1 | succ 72 73 70 71"]
     [(= index 55) " V10 M11 | dst 1 | succ"]
     [(= index 56) " S10 S11 S12 | dst 1 | succ | typed"]
+    [(= index 57) " S10 | dst 1 | succ"]
     [else ""]))
 
 ;; Exhaustive variant-to-sample table: a new `CompilerIrInstr` case does not
@@ -3676,7 +3678,8 @@
     [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) 29]
     [(compiler_ir_types.CompilerIrInstr.CallIndirect _) 38]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) 39]
-    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]))
+    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]
+    [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) 57]))
 
 ;; Hand-written complex-variant list: these are exactly the variants whose
 ;; short decoder reports the -3 "not short" marker.
@@ -3686,6 +3689,7 @@
     [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Alloc _ _) false]
     [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Load _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Cast _ _ _ _) false]
@@ -3750,11 +3754,11 @@
     compiler_ir_types.CompilerIrValue)
   (__tl_make-array
     (compiler_ir_types.CompilerIrValue.Var 33)
-    (compiler_ir_types.CompilerIrValue.Global 301)
+    (compiler_ir_types.CompilerIrValue.GlobalAddr 301)
     (compiler_ir_types.CompilerIrValue.I64 7)
     (compiler_ir_types.CompilerIrValue.GlobalAddr 302)
     (compiler_ir_types.CompilerIrValue.Function 303)
-    (compiler_ir_types.CompilerIrValue.RuntimeGlobal 304)))
+    (compiler_ir_types.CompilerIrValue.Function 304)))
 
 (define (compiler-ir-smoke-operand-extra-spmd-args) : compiler_ir_types.CompilerIrSpmdCallArgSeq
   (let
@@ -3765,7 +3769,10 @@
       (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Uniform) (Var 50) (I64)))
     (compiler_ir_types.compiler-ir-spmd-call-arg-builder-push!
       (&mut builder)
-      (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Varying) (Global 305) (I64)))
+      (compiler_ir_types.CompilerIrSpmdCallArg.Arg
+        (Varying)
+        (GlobalAddr 305)
+        (I64)))
     (compiler_ir_types.compiler-ir-spmd-call-arg-builder-push!
       (&mut builder)
       (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Mask) (I64 9) (Bool)))
@@ -3808,7 +3815,7 @@
         4
         (I64))]
     [(= index 5) (Return (No))]
-    [(= index 6) (Return (Some (Global 311)))]
+    [(= index 6) (Return (Some (GlobalAddr 311)))]
     [(= index 7) (compiler_ir_types.ir-call 1 0 (Nil) (I64))]
     [(= index 8) (compiler_ir_types.ir-call 1 0 (One (Var 30)) (I64))]
     [(= index 9)
@@ -3832,7 +3839,7 @@
           80
           (&
             (compiler_ir_types.compiler-ir-phi-input-seq-prepend
-              (Global 301)
+              (GlobalAddr 301)
               81
               (&
                 (compiler_ir_types.compiler-ir-phi-input-seq-prepend
@@ -3859,8 +3866,8 @@
         4
         (I64))]
     [(= index 15)
-      (compiler_ir_types.ir-binop 1 (Add) (Global 306) (I64 4) (I64))]
-    [(= index 16) (StoreOwned (GlobalAddr 307) (RuntimeGlobal 308) (I64))]
+      (compiler_ir_types.ir-binop 1 (Add) (GlobalAddr 306) (I64 4) (I64))]
+    [(= index 16) (StoreOwned (GlobalAddr 307) (Function 308) (I64))]
     [(= index 17) (compiler_ir_types.ir-gep 1 (Function 309) (I64 3) (I64))]
     [(= index 18) (AddrOf 1 65 2)]
     [else (Jump 0)]))
@@ -3872,17 +3879,17 @@
     [(= index 3) " Vv10 Vv11 Vv12 Sv13"]
     [(= index 4) " Vv14 Vv15 Sv16"]
     [(= index 5) ""]
-    [(= index 6) " Sg311"]
+    [(= index 6) " Sa311"]
     [(= index 7) ""]
     [(= index 8) " Cv30"]
     [(= index 9) " Cv31 Cv32"]
-    [(= index 10) " Cv33 Cg301 Ca302 Cf303 Cr304"]
-    [(= index 11) " Pv40 Pg301"]
-    [(= index 12) " Mv10 Cv50 Vg305"]
+    [(= index 10) " Cv33 Ca301 Ca302 Cf303 Cf304"]
+    [(= index 11) " Pv40 Pa301"]
+    [(= index 12) " Mv10 Cv50 Va305"]
     [(= index 13) " Sv60 Sv60"]
     [(= index 14) " Vv61 Vv61"]
-    [(= index 15) " Sg306"]
-    [(= index 16) " Aa307 Sr308"]
+    [(= index 15) " Sa306"]
+    [(= index 16) " Aa307 Sf308"]
     [(= index 17) " Af309"]
     [(= index 18) ""]
     [else ""]))
@@ -3916,17 +3923,17 @@
     [(= index 3) ""]
     [(= index 4) ""]
     [(= index 5) ""]
-    [(= index 6) " Sg311"]
+    [(= index 6) " Sa311"]
     [(= index 7) ""]
     [(= index 8) ""]
     [(= index 9) ""]
-    [(= index 10) " Cg301 Ca302 Cf303 Cr304"]
-    [(= index 11) " Pg301"]
-    [(= index 12) " Vg305"]
+    [(= index 10) " Ca301 Ca302 Cf303 Cf304"]
+    [(= index 11) " Pa301"]
+    [(= index 12) " Va305"]
     [(= index 13) ""]
     [(= index 14) ""]
-    [(= index 15) " Sg306"]
-    [(= index 16) " Aa307 Sr308"]
+    [(= index 15) " Sa306"]
+    [(= index 16) " Aa307 Sf308"]
     [(= index 17) " Af309"]
     [(= index 18) ""]
     [else ""]))
@@ -3935,10 +3942,8 @@
   [kind : compiler_ir_types.CompilerIrUseKind]) : String
   (match kind
     [(VarUse) "v"]
-    [(GlobalUse) "g"]
     [(GlobalAddrUse) "a"]
     [(FunctionUse) "f"]
-    [(RuntimeGlobalUse) "r"]
     [(NoUse) "n"]))
 
 (define (compiler-ir-smoke-operand-use-text
@@ -4528,7 +4533,8 @@
 (define (compiler-ir-instruction-effects-ok?) : bool
   (and
     (compiler-ir-effect-is? (Mov 0 (I64 1) (I64)) Pure)
-    (compiler-ir-effect-is? (AddrOf 1 0 0) Pure)
+    (compiler-ir-effect-is? (AddrOf 1 0 1) Pure)
+    (compiler-ir-effect-is? (Lend 1 (Var 0) (I64)) Pure)
     (compiler-ir-effect-is?
       (compiler_ir_types.ir-gep 2 (Var 1) (I64 0) (I64))
       Pure)
@@ -4731,8 +4737,8 @@
   (and
     (string.eq
       (compiler-ir-smoke-instr-fault-rows)
-      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNN")
-    (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOONNNNNNNNNNNNNNNOO")
+      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNNN")
+    (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOOOONNNNNNNNNNNNNOO")
     ;; A vector operator carries the scalar operator's row.
     (string.eq
       (compiler-ir-smoke-fault-letter
@@ -4747,7 +4753,8 @@
               (I64)))))
       "O")
     (compiler_ir_types.compiler-ir-binop-may-fault? (& (Mod)))
-    (not (compiler_ir_types.compiler-ir-binop-may-fault? (& (SafeMod))))))
+    (compiler_ir_types.compiler-ir-binop-may-fault? (& (SafeMod)))
+    (not (compiler_ir_types.compiler-ir-binop-may-fault? (& (Mul))))))
 
 (define (compiler-ir-effect-predicates-ok?) : bool
   (and
@@ -5153,35 +5160,37 @@
         [(Some (fields [found span]))
           (= (ast.ast-source-span-start-line found) 4)]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& instr-spans)
         instr-function
         (& instr))
-        [(Some found)
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
           (and
             (= (ast.ast-source-span-start-line found) 7)
             (= (ast.ast-source-span-end-col found) 12))]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& grown-instr-spans)
         instr-function
         (& instr))
-        [(Some found)
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
           (and
             (= (ast.ast-source-span-start-line found) 7)
             (= (ast.ast-source-span-end-col found) 12))]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& provenance-instr-spans)
         source-provenance
         (& instr))
-        [(Some found) (= (ast.ast-source-span-start-line found) 1)]
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
+          (= (ast.ast-source-span-start-line found) 1)]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup-instr
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         (& provenance-instr-spans)
         generated-provenance
         (& instr))
-        [(Some found) (= (ast.ast-source-span-start-line found) 4)]
+        [(Some (compiler_ir_types.CompilerSourceLocation _ found))
+          (= (ast.ast-source-span-start-line found) 4)]
         [(No) false]))))
 
 (define (compiler-ir-instr-seq-mov-dst?
@@ -5932,12 +5941,12 @@
     [instrs : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
       (__tl_make-array
         (compiler_ir_types.CompilerIrInstr.Alloc 1 (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 0)
+        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1)
         (compiler_ir_types.CompilerIrInstr.Mov
           3
           (compiler_ir_types.CompilerIrValue.Var 2)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 4 via 0)
+        (compiler_ir_types.CompilerIrInstr.AddrOf 4 via 1)
         (compiler_ir_types.CompilerIrInstr.Load
           5
           (compiler_ir_types.CompilerIrValue.Var 4)
@@ -6030,7 +6039,7 @@
           1
           (compiler_ir_types.CompilerIrValue.Var 0)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 0))]
+        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1))]
     [allocation : compiler_ir_types.CompilerIrInstrSeq
       (compiler_ir_types.compiler-ir-instr-seq1
         (compiler_ir_types.CompilerIrInstr.Alloc 0 (ast.AstType.I64)))]
@@ -6417,6 +6426,10 @@
     [(ast.AstType.Invalidate a1 b1)
       (match b
         [(ast.AstType.Invalidate a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.ElemPtr x)
+      (match b
+        [(ast.AstType.ElemPtr y) (= x y)]
         [_ false])]))
 
 (define (compiler-ir-smoke-ir-type-check
@@ -6519,6 +6532,7 @@
         (ast.AstType.CFunc 18 (ast.AstCFunctionMode.NonNull))
         false)
       (compiler-ir-smoke-ir-type-check (ast.AstType.Invalidate 19 20) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.ElemPtr 24) false)
       (match (& cloned-func)
         [(Cast 7 _ from-ty to-ty)
           (and
@@ -6534,9 +6548,9 @@
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]
   [none : i64]) : i64
   (match instr
-    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Gep dst _ _ _)
-         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
-         (UnOp dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
+    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Lend dst _ _)
+         (Gep dst _ _ _) (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _)
+         (BinOp dst _ _ _ _) (UnOp dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
          (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _) (MaskNot dst _ _)
          (MaskReduce dst _ _ _) (VectorLoad dst _ _ _ _) (TailMask dst _ _ _)
          (EntryArgc dst) (EntryArgv dst) (EntryEnvp dst) (CpuId dst _ _ _)
@@ -6589,7 +6603,7 @@
         "1.0.0"
         "smoke/h"
         "(-> i64)"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "scalar"
         4
         ""
@@ -6614,6 +6628,10 @@
         101)
       (compiler-ir-smoke-dst-or-check
         (compiler_ir_types.CompilerIrInstr.AddrOf 102 0 1)
+        102
+        102)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Lend 102 v0 t0)
         102
         102)
       (compiler-ir-smoke-dst-or-check
@@ -7004,7 +7022,7 @@
       (compiler_ir_types.compiler-ir-label "bb0")
       (&
         (compiler_ir_types.compiler-ir-phi-input-seq-prepend
-          (compiler_ir_types.CompilerIrValue.Global g-sym)
+          (compiler_ir_types.CompilerIrValue.GlobalAddr g-sym)
           (compiler_ir_types.compiler-ir-label "bb1")
           (&
             (compiler_ir_types.compiler-ir-phi-input-seq-prepend
@@ -7030,9 +7048,9 @@
     (and
       (= all.len 2)
       (compiler-ir-smoke-phi-use-is? (& all) 0 (VarUse) 13)
-      (compiler-ir-smoke-phi-use-is? (& all) 1 (GlobalUse) g-sym)
+      (compiler-ir-smoke-phi-use-is? (& all) 1 (GlobalAddrUse) g-sym)
       (= symbols.len 1)
-      (compiler-ir-smoke-phi-use-is? (& symbols) 0 (GlobalUse) g-sym))))
+      (compiler-ir-smoke-phi-use-is? (& symbols) 0 (GlobalAddrUse) g-sym))))
 
 (define (compiler-ir-smoke-phi-use-is?
   [uses : (& uses compiler_ir_types.CompilerIrUseList)]

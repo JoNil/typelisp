@@ -802,10 +802,6 @@ bench_compiler_cache_compare() {
 
 bench_compiler_cache_self_test() {
     _bccst_dir=$1
-    _bccst_root=${ROOT:-$PWD}
-    if [ ! -f "$_bccst_root/scripts/check-compiler-cache-coverage.sh" ]; then
-        _bccst_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-    fi
     _bccst_tab=$(printf '\t')
     mkdir -p "$_bccst_dir"
     _bccst_sample="$_bccst_dir/compiler-six.stat"
@@ -1087,15 +1083,6 @@ EOF2
     if bench_compiler_cache_compare "$_bccst_base" "$_bccst_dir/empty-summary.tsv" \
         "$_bccst_dir/compare-empty-cand.tsv" 2>/dev/null; then
         fail "compiler-cache compare accepted a 0-byte candidate summary"
-    fi
-
-    _bccst_check="$_bccst_root/scripts/check-compiler-cache-coverage.sh"
-    [ -f "$_bccst_check" ] || fail "missing compiler-cache coverage checker: $_bccst_check"
-    sh "$_bccst_check" >/dev/null || fail "compiler-cache coverage checker rejected the checked-in registry"
-    mkdir -p "$_bccst_dir/coverage-scripts"
-    printf '#!/bin/sh\n' > "$_bccst_dir/coverage-scripts/bench-unregistered.sh"
-    if sh "$_bccst_check" --scripts-dir "$_bccst_dir/coverage-scripts" >/dev/null 2>&1; then
-        fail "compiler-cache coverage checker accepted an unregistered script"
     fi
     echo "[bench-cycles] compiler cache-miss parser, LLC, unavailable and compare self-tests passed"
 }

@@ -682,7 +682,8 @@
           (ast.AstExternLinkInput
             (ast.ast-extern-link-kind-from-tag tag)
             (string.int->string (+ tag 40))
-            (ast.ast-source-span (+ tag 1) 5 (+ tag 2) 6))))
+            (ast.ast-source-span (+ tag 1) 5 (+ tag 2) 6)
+            false)))
       (surface_ast.surface-ast-write-extern-link-list! (&mut out) (& links))
       (codec.surface-ast-write-i64! (&mut bad) 1)
       (codec.surface-ast-write-i64! (&mut bad) 3)
@@ -945,17 +946,28 @@
       (surface-ast-struct-repr-roundtrip-ok?
         (ast.ast-struct-repr-c-with 4096 (ast.ast-no-field-aligns)))
       (surface-ast-struct-repr-roundtrip-ok?
+        (ast.ast-struct-repr-default-with 64 (ast.ast-no-field-aligns)))
+      (surface-ast-struct-repr-roundtrip-ok?
+        (ast.ast-struct-repr-with-field-align
+          (ast.ast-struct-repr-default-with 4096 (ast.ast-no-field-aligns))
+          2
+          32))
+      (surface-ast-struct-repr-roundtrip-ok?
         (ast.ast-struct-repr-with-field-align
           (ast.ast-struct-repr-c-with 32 (ast.ast-no-field-aligns))
           2
           16))
       (surface-ast-declared-align-rejected? 1 24 0 0)
+      (surface-ast-declared-align-rejected? 2 24 0 0)
       (surface-ast-declared-align-rejected? 1 8192 0 0)
+      (surface-ast-declared-align-rejected? 2 8192 0 0)
       (surface-ast-declared-align-rejected? 1 -8 0 0)
       ;; A field value outside the range, and a list ending in an absent
       ;; entry, which the parser never produces.
       (surface-ast-declared-align-rejected? 1 0 1 3)
+      (surface-ast-declared-align-rejected? 2 0 1 3)
       (surface-ast-declared-align-rejected? 1 0 1 0)
+      (surface-ast-declared-align-rejected? 2 0 1 0)
       (surface-ast-declared-align-rejected? -1 3 0 0)
       (surface-ast-declared-align-rejected? -1 -1 0 0))))
 

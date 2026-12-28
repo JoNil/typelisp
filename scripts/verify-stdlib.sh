@@ -28,8 +28,6 @@ case "$#" in
         ;;
 esac
 
-scripts/verify-qualified-module-macro-imports.sh
-
 # Formatting owns template parsing, value dispatch, and conversion. I/O may
 # delegate to that layer, but the dependency must never point back from the
 # pure formatter into platform I/O or the two public entry points can drift.

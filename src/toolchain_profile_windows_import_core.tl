@@ -110,6 +110,13 @@
         "llvm-ml"
         "ml64")]))
 
+;: Whether tool leaf `name` matches role `role` (13..16) in `family`.
+(define (tool-leaf-matches? [name : (& str)] [role : i64] [llvm : bool]) : bool
+  (or
+    (leaf-names? name (& (tool-stem role llvm)) ".exe" true)
+    (and llvm (= role 15) (leaf-names? name "llvm-ar" ".exe" true))
+    (and llvm (= role 16) (leaf-names? name "clang" ".exe" true))))
+
 ;: Root role index (0 VC lib, 1 UCRT lib, 2 UM lib, 3 tools) of a file role.
 (define (role-root [role : i64]) : i64
   (cond [(< role 8) 0] [(< role 12) 1] [(= role 12) 2] [else 3]))
@@ -490,13 +497,9 @@
                 "request.files.relative"
                 (with-id "file leaf does not name its role" (& file.id)))))
           (when
-            (not (leaf-names? (& name) (& (tool-stem role llvm)) ".exe" true))
+            (not (tool-leaf-matches? (& name) role llvm))
             (return
-              (if (leaf-names?
-                (& name)
-                (& (tool-stem role (not llvm)))
-                ".exe"
-                true)
+              (if (tool-leaf-matches? (& name) role (not llvm))
                 (fail
                   (t.MixedToolFamily)
                   "request.files.relative"
@@ -704,11 +707,10 @@
             [(n.LinkerRole) 14]
             [(n.ArchiverRole) 15]
             [(n.AssemblerRole) 16])]
-        (leaf-names?
+        (tool-leaf-matches?
           (& (admit.leaf (& tool.relative)))
-          (& (tool-stem role (= family 1)))
-          ".exe"
-          true)))))
+          role
+          (= family 1))))))
 
 ;; Layout imports use the library stems as logical file ids. Derive the
 ;; mode from CrtStartup, then verify the schedule and the sealed library
@@ -838,6 +840,80 @@
             (clone.deep tool.content)))))
     rows))
 
+(define (mode-identities
+  [request : (& r t.WindowsImportRequest)]
+  [slots : (& s (Array i64 17))]) : (__tl_dyn-array String)
+  (let
+    [llvm : bool
+      (match request.family
+        [(t.FamilyLlvm) true]
+        [_ false])]
+    [has-llvm-ar : bool
+      (and
+        llvm
+        (>= (array-ref slots 15) 0)
+        (leaf-names?
+          (&
+            (admit.leaf
+              (& (array-ref request.files (array-ref slots 15)).relative)))
+          "llvm-ar"
+          ".exe"
+          true))]
+    [has-clang-asm : bool
+      (and
+        llvm
+        (>= (array-ref slots 16) 0)
+        (leaf-names?
+          (&
+            (admit.leaf
+              (& (array-ref request.files (array-ref slots 16)).relative)))
+          "clang"
+          ".exe"
+          true))]
+    [count : i64
+      (if llvm
+        (+
+          2
+          (if has-llvm-ar
+            1
+            0)
+          (if has-clang-asm
+            1
+            0))
+        3)]
+    [out : (__tl_dyn-array String) (__tl_make-array String count)]
+    [next : i64 0]
+    (set! (array-ref out next) "typelisp.msvc-runtime.v1")
+    (set! next (+ next 1))
+    (if llvm
+      (begin
+        (set!
+          (array-ref out next)
+          (string.copy (& n.windows-tool-lld-link-contract)))
+        (set! next (+ next 1))
+        (when
+          has-llvm-ar
+          (set!
+            (array-ref out next)
+            (string.copy (& n.windows-tool-llvm-ar-contract)))
+          (set! next (+ next 1)))
+        (when
+          has-clang-asm
+          (set!
+            (array-ref out next)
+            (string.copy (& n.windows-tool-clang-gnu-asm-contract)))
+          (set! next (+ next 1))))
+      (begin
+        (set!
+          (array-ref out next)
+          (string.copy (& n.windows-tool-msvc-link-contract)))
+        (set! next (+ next 1))
+        (set!
+          (array-ref out next)
+          (string.copy (& n.windows-tool-msvc-lib-contract)))
+        (set! next (+ next 1))))
+    out))
+
 (define (mode-profile
   [request : (& r t.WindowsImportRequest)]
   [binding : (& b t.WindowsImportBinding)]
@@ -868,7 +944,7 @@
     [files : (__tl_dyn-array n.ProfileFile) (__tl_make-array n.ProfileFile 4)]
     [inputs : (__tl_dyn-array n.ProfileInput)
       (__tl_make-array n.ProfileInput 4)]
-    [identities : (__tl_dyn-array String) (__tl_make-array String 1)]
+    [identities : (__tl_dyn-array String) (mode-identities request slots)]
     [capabilities : (__tl_dyn-array n.CapabilityRow)
       (__tl_make-array n.CapabilityRow 35)]
     [kinds : (Array n.CapabilityKind 35) (admit.capability-kinds)]
@@ -880,7 +956,6 @@
         (= (mode-index (& (array-ref request.evidence i).mode)) mode)
         (set! evidence true)))
     (set! (array-ref outputs 0) (native-output output))
-    (set! (array-ref identities 0) "typelisp.msvc-runtime.v1")
     (for [i (iterator.range 0 (array-length (& request.roots)))]
       (let
         [root : (& r t.WindowsImportRoot) (& (array-ref request.roots i))]

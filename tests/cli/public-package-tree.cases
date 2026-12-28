@@ -75,7 +75,7 @@ sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 test -f "{{dir}}/p/typelisp.lock"
 # A missing local dependency and an unlocked remote join after the fetch.

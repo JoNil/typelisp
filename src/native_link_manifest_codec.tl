@@ -49,9 +49,8 @@
       (set! i (- i 1)))
     (comptime.expr-match value arms)))
 
-;; The stable key order contains every index exactly once. Transfer the
-;; already owned rows after computing the order, with one live bit per row.
-(defmacro (take-rows-in-order
+;; The stable key order contains every index exactly once.
+(defmacro (rows-in-order
   [T : type]
   [items : comptime.Expr]
   [order : comptime.Expr]) : comptime.Expr
@@ -59,19 +58,11 @@
     [indices ,order]
     [count (array-length indices)]
     [out (__tl_make-array ,T count)]
-    [live (all-rows-live count)]
     (for [i (iterator.range 0 count)]
       (set!
         (array-ref out i)
-        (tuple-ref (__tl_array-take! ,items live (array-ref indices i)) 1)))
+        (clone.deep (array-ref ,items (array-ref indices i)))))
     out))
-
-(define (all-rows-live [count : i64]) : (__tl_dyn-array bool)
-  (let
-    [live (__tl_make-array bool count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref live i) true))
-    live))
 
 (defmacro (id-key [row : comptime.Expr]) : String
   `(string.copy (& ,(comptime.expr-struct-get row "id"))))
@@ -99,7 +90,7 @@
       [keys (__tl_make-array String count)]
       (for [i (iterator.range 0 count)]
         (set! (array-ref keys i) (,key (array-ref items i))))
-      (take-rows-in-order ,T items (wire.key-order (& keys))))))
+      (rows-in-order ,T items (wire.key-order (& keys))))))
 
 (define-row-sort sort-outputs n.NativeOutputKind output-key)
 
@@ -117,7 +108,7 @@
 
 (define (sort-identities [items : (__tl_dyn-array String)]) : (__tl_dyn-array
     String)
-  (take-rows-in-order String items (wire.key-order (& items))))
+  (rows-in-order String items (wire.key-order (& items))))
 
 (define (normalize-profile [value : n.NativeToolchainProfile]) : n.NativeToolchainProfile
   (set! value.outputs (sort-outputs value.outputs))

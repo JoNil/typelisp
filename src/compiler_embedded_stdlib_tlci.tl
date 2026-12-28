@@ -1148,6 +1148,14 @@
 (define (host-session-pools) : ast.AstNodePoolContext
   (array-ref host-pools 0))
 
+(define (host-push-literal! [lit : ast.AstLiteral]) : i64
+  (let
+    [ty : ast.AstType (ctfe_support.ctfe-quote-literal-type (& lit))]
+    (compiler-comptime-host-push!
+      (Expr
+        (ast.ast-node-pool-context-expr-push (host-session-pools) (Literal lit))
+        ty))))
+
 (defmacro (host-session-reflections) : Expr
   `(& (array-ref host-reflections 0)))
 
@@ -1803,7 +1811,12 @@
     ;; Interpreted string arguments also accept inspected syntax names,
     ;; normalized to the public String result.
     (match (host-value-named-ref (host-stack-ref 1))
-      [(Some text id) (host-replace! 1 (String (string.copy text) id))]
+      [(Some text id)
+        (host-replace!
+          1
+          (String
+            (string.copy text)
+            (ctfe_support.ctfe-name-text-id (host-structural-session) text id)))]
       [(None) tlci.tlci-host-callback-status-bad-request])))
 
 ;; Resolve a named macro hook exactly like interpreted CTFE: the module and
@@ -2405,17 +2418,11 @@
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-bool-literal (status arg-a))
-  (host-push-expr!
-    (ast.ast-node-pool-context-expr-push
-      (host-session-pools)
-      (Literal (Bool (not (= arg-a 0)))))))
+  (host-push-literal! (Bool (not (= arg-a 0)))))
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-int-literal (status arg-a))
-  (host-push-expr!
-    (ast.ast-node-pool-context-expr-push
-      (host-session-pools)
-      (Literal (ast.ast-lit-int arg-a)))))
+  (host-push-literal! (ast.ast-lit-int arg-a)))
 
 ;; Template string literal: the lexer interns literal text through the
 ;; source-name session, so the same spelling maps to the same id here.
@@ -2427,11 +2434,11 @@
       [text : String
         (unsafe
           (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))]
-      (host-push-expr!
-        (ast.ast-node-pool-context-expr-push
-          (host-session-pools)
-          (Literal
-            (String (ci.intern-source-slice text 0 (string.string-length text)))))))))
+      (host-push-literal!
+        (String
+          (if (< compiler-comptime-host-session-cookie 0)
+            (ci.intern-generated-canonical-name text)
+            (ci.intern-source-slice text 0 (string.string-length text))))))))
 
 ;; Pop a splice ExprList then the list under construction and push the
 ;; concatenation, matching the interpreted quote's unquote-splicing step.
@@ -2751,17 +2758,11 @@
   [arg-a : i64]
   [_arg-b : i64]
   [_arg-c : i64]) : i64
-  (host-status-callback
-    session
-    (host-push-expr!
-      (ast.ast-node-pool-context-expr-push
-        (host-session-pools)
-        (Literal (Char (cast arg-a : char)))))))
+  (host-status-callback session (host-push-literal! (Char (cast arg-a : char)))))
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-unit-literal (status))
-  (host-push-expr!
-    (ast.ast-node-pool-context-expr-push (host-session-pools) (Literal (Unit)))))
+  (host-push-literal! (Unit)))
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-break (status))
@@ -3591,12 +3592,8 @@
         [text : String
           (unsafe
             (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))]
-        (host-push-expr!
-          (ast.ast-node-pool-context-expr-push
-            (host-session-pools)
-            (Literal
-              (Float
-                (ci.intern-source-slice text 0 (string.string-length text))))))))))
+        (host-push-literal!
+          (Float (ci.intern-source-slice text 0 (string.string-length text))))))))
 
 ;; let-binding: pop the init expression and push a binding for the name in
 ;; `a`/`b` with the template-source mark and no type annotation.
@@ -4949,10 +4946,7 @@
 
 (define-host-callback
   (compiler-comptime-host-callback-expr-int-from-data (status arg-a))
-  (host-push-expr!
-    (ast.ast-node-pool-context-expr-push
-      (host-session-pools)
-      (Literal (ast.ast-lit-int arg-a)))))
+  (host-push-literal! (ast.ast-lit-int arg-a)))
 
 ;; Dense public builders used by `for`: consume computed syntax values and
 ;; reconstruct the same single-scope AST nodes as interpreted CTFE.
@@ -5048,6 +5042,13 @@
     session
     (let
       [count : i64 (ctfe_support.ctfe-expr-for-owned-arity arg-a)]
+      (unless
+        (match host-reflection-env
+          [(Some env) (ctfe_support.ctfe-for-owned-admitted? (& env))]
+          [(None) false])
+        ;; The interpreter reports it at the constructor.
+        (set! compiler-comptime-host-reflection-denied? true)
+        (return tlci.tlci-host-callback-status-bad-request))
       (if (or (< count 0) (< compiler-comptime-host-stack-len count))
         tlci.tlci-host-callback-status-bad-request
         (match (host-stack-nodes count)

@@ -618,19 +618,32 @@
                           (if (< count 1)
                             2
                             (+ count count)))]
-                      [block : (__tl_dyn-array u64) (__tl_make-array u64 words)]
+                      [align : i64
+                        (comptime (align-of ,(comptime.type-expr T)))]
+                      [pad-words : i64
+                        (if (> align 8)
+                          (/ (- align 8) 8)
+                          0)]
+                      [block : (__tl_dyn-array u64)
+                        (__tl_make-array u64 (+ words pad-words))]
+                      [raw-addr : u64
+                        (unsafe
+                          (ptr->int (__tl_array-data block)))]
+                      [aligned-addr : u64
+                        (if (> align 8)
+                          (bit-and
+                            (+ raw-addr (cast (- align 1) : u64))
+                            (cast (- 0 align) : u64))
+                          raw-addr)]
                       (begin
                         (unsafe
                           (stdlib.vector.vector-copy-bytes!
-                            (ptr-cast (__tl_array-data block) : (MutPtr u8))
+                            (int->ptr aligned-addr : (MutPtr u8))
                             (ptr-cast
                               (__tl_array-data v.state.slots)
                               : (Ptr u8))
                             (cast (slot-bytes count) : i64)))
-                        (set!
-                          data
-                          (unsafe
-                            (ptr->int (__tl_array-data block))))
+                        (set! data aligned-addr)
                         (set! free (- words used))
                         ;; The region checker sees the allocation reach `v` here.
                         (set! v.spare block))))

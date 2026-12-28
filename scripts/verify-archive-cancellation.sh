@@ -71,7 +71,7 @@ commands
   end
   continue
 end
-catch syscall rename
+catch syscall rename renameat renameat2
 commands
   silent
   if $locked
@@ -89,7 +89,7 @@ GDB
     timeout 30s env --default-signal=INT,TERM gdb -nx -batch \
         -x "$case_dir/fault.gdb" --args "$@" > "$fault_log" 2>&1 ||
         fail "disposition fault did not fail before public rename (see $fault_log)"
-    grep -F 'failed to defer cancellation during archive publication' "$fault_log"
+    grep -F 'cannot publish library: failed to defer cancellation' "$fault_log"
     grep -F '"kind":"command-status","command":"build","exit_code":1}' "$fault_log"
     if grep -F '"kind":"artifact"' "$fault_log"; then
         fail "guard setup failure reported an artifact"
@@ -112,7 +112,7 @@ GDB
 probe() {
     mode=$1
     signal=$2
-    stage_file=$3
+    generation_index=$3
     target=$4
     case_dir="$WORK/$mode"
     lib="$case_dir/lib"
@@ -148,7 +148,7 @@ TL
     # The batch mode builds the library as a dependency.
     deps=
     [ "$mode" != batch ] || deps=deps/
-    for file in "${deps}archive_cancel.s" archive_cancel.tli archive_cancel.tlci "$deps$archive" "$deps$archive.runtime-inputs"; do
+    for file in "${deps}archive_cancel.s" archive_cancel.tli archive_cancel.tlci "$deps$archive" "$deps$archive.runtime-inputs" "$deps$archive.generation"; do
         [ -f "$out/$file" ] || fail "initial build did not produce $file"
     done
     cp -R "$lib/target" "$case_dir/before-lib"
@@ -172,15 +172,19 @@ set debuginfod enabled off
 set startup-with-shell off
 handle SIG$signal nostop noprint pass
 set \$at_publication_rename = 0
+set \$published = 0
 set \$sent = 0
-catch syscall rename
+catch syscall renameat renameat2
 commands
   silent
   if !\$sent
     if (long) \$rax == -38
-      set \$at_publication_rename = \$_regex((char *) \$rdi, ".*/$stage_file\$")
+      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.]stage-[0-9]+-[0-9]+\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
     else
       if \$at_publication_rename && (long) \$rax == 0
+        set \$published = \$published + 1
+      end
+      if \$published == $generation_index
         pipe info inferiors | awk '\$1 == "*" && \$3 == "process" { print \$4 }' | xargs -r kill -s $signal
         set \$sent = 1
         printf "sent SIG$signal after staged rename\n"
@@ -240,7 +244,7 @@ GDB
     elif grep -F '"kind":"command-status"' "$canceled"; then
         fail "signal-terminated foreground build emitted command status"
     fi
-    grep -F 'package archive publication cancelled' "$canceled"
+    grep -F 'library publication cancelled' "$canceled"
     if grep -F '"kind":"artifact"' "$canceled"; then
         fail "cancelled build reported an artifact"
     fi
@@ -251,9 +255,7 @@ GDB
         fail "retry kept the old archive"
     fi
     [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI"
-    for stage in "$out"/.t[0-9]*; do
-        [ ! -e "$stage" ] || fail "retry left a staging directory"
-    done
+    [ -z "$(find "$out" -name '*.stage-*')" ] || fail "retry left a staging directory"
     "$@" > "$case_dir/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$case_dir/fresh.ndjson"
 }
@@ -287,7 +289,7 @@ set debuginfod enabled off
 set startup-with-shell off
 set \$paused = 0
 set \$saved = 0
-catch syscall rename
+catch syscall rename renameat renameat2
 commands
   silent
   if !\$paused && (long) \$rax == 0
@@ -304,7 +306,7 @@ catch syscall flock
 commands
   silent
   if \$paused && \$rsi == 8 && (long) \$rax == -38
-    shell cd "$out" && cp archive_cancel.s archive_cancel.tli archive_cancel.tlci libarchive_cancel.a libarchive_cancel.a.runtime-inputs "$concurrent/committed/"
+    shell cp -R "$out/." "$concurrent/committed/"
     if \$_shell_exitcode != 0
       quit 1
     end
@@ -323,7 +325,8 @@ set disable-randomization off
 set debuginfod enabled off
 set startup-with-shell off
 handle SIGTERM nostop noprint pass
-set \$at_fingerprint = 0
+set \$at_publication_rename = 0
+set \$published = 0
 set \$sent = 0
 catch syscall flock
 commands
@@ -333,23 +336,26 @@ commands
   end
   continue
 end
-catch syscall rename
+catch syscall renameat renameat2
 commands
   silent
   if !\$sent
     if (long) \$rax == -38
-      set \$at_fingerprint = \$_regex((char *) \$rdi, ".*/f[.]runtime-inputs\$")
+      set \$at_publication_rename = \$_regex((char *) \$rsi, "^[.]stage-[0-9]+-[0-9]+\$") && \$_regex((char *) \$r10, "^[0-9a-f]{64}\$")
     else
-      if \$at_fingerprint && (long) \$rax == 0
-        shell test ! -e "$out/archive_cancel.tlci"
+      if \$at_publication_rename && (long) \$rax == 0
+        set \$published = \$published + 1
+      end
+      if \$published == 2
+        shell cmp "$out/libarchive_cancel.a.generation" "$concurrent/committed/libarchive_cancel.a.generation" && cmp "$out/archive_cancel.tlci" "$concurrent/committed/archive_cancel.tlci"
         if \$_shell_exitcode != 0
-          printf "second publisher did not retire the first publisher's TLCI\n"
+          printf "second publisher changed the previous selection before commit\n"
           quit 1
         end
         pipe info inferiors | awk '\$1 == "*" && \$3 == "process" { print \$4 }' | xargs -r kill -s TERM
         set \$sent = 1
       end
-      set \$at_fingerprint = 0
+      set \$at_publication_rename = 0
     end
   end
   continue
@@ -377,16 +383,14 @@ GDB
     wait "$peer" || fail "concurrent cancellation probe failed (see $concurrent)"
     [ "$status" -eq 0 ] || fail "concurrent successful build failed (see $concurrent)"
     grep -F "Program terminated with signal SIGTERM" "$concurrent/cancel.log"
-    grep -F "package archive publication cancelled" "$concurrent/cancel.log"
+    grep -F "library publication cancelled" "$concurrent/cancel.log"
     if grep -F '"kind":"artifact"' "$concurrent/cancel.log"; then
         fail "concurrent cancelled build reported an artifact"
     fi
     cmp -s "$concurrent/old.a" "$out/libarchive_cancel.a" &&
         fail "concurrent successful build left the old archive"
-    for file in "$concurrent/committed/"*; do
-        cmp "$file" "$out/$(basename "$file")"
-    done
-    [ -z "$(find "$out" -name '.t[0-9]*')" ] || fail "concurrent build left a stage"
+    diff -r "$concurrent/committed" "$out"
+    [ -z "$(find "$out" -name '*.stage-*')" ] || fail "concurrent build left a stage"
     cp "$concurrent/success.tl" "$source"
     "$@" > "$concurrent/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$concurrent/fresh.ndjson"
@@ -403,7 +407,7 @@ set disable-randomization off
 set debuginfod enabled off
 set startup-with-shell off
 set \$paused = 0
-catch syscall rename
+catch syscall rename renameat renameat2
 commands
   silent
   if !\$paused && (long) \$rax == 0
@@ -455,9 +459,9 @@ probe_signal_mask() {
     env --default-signal=INT,TERM,PIPE "$fixture"
 }
 
-probe foreground INT 'r[.]a' linux-x86_64
-probe batch TERM 'f[.]runtime-inputs' linux-x86_64
-probe coff INT 'r[.]lib' windows-x86_64
+probe foreground INT 1 linux-x86_64
+probe batch TERM 2 linux-x86_64
+probe coff INT 1 windows-x86_64
 probe_concurrent
 probe_clean
 probe_signal_mask

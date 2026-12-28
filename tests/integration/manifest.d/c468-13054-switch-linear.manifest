@@ -1,0 +1,4 @@
+# Regression test for #13054: 2048-arm compare chain and wide-start dense tail in opt-switch.
+# Format: id|platform|opts|source|expected-exit|expected-stdout|args|extra-files|tags
+
+c468_switch_4096_arms|all|0,2|tests/integration/c468_switch_4096_arms.tl|42|-|-|-|-

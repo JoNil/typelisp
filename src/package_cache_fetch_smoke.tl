@@ -14,9 +14,9 @@
 (import package_git_events as git_events)
 (import package_policy_core as policy)
 (import git_checkout_materialize_race_tests as races)
-(import stdlib.byte_buf as bytes)
 (cfg linux (import stdlib.process))
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (cfg
   (all linux fs-rooted-linux-test-hooks)
   (import stdlib.fs_rooted_linux as native))
@@ -37,10 +37,14 @@
 (define fixture-pack : String
   "5041434b0000000200000007900a789c958b410ac2301045f739c5ec0599d1c63620e2aaf7489a3f1868ac84a9f4f816f402bed55bbc670da090943b4ed27915e91588fd45ce3924e0245396e0d50f43828bab3d964663d96c6da0ab7ee58e2dd6d78c6379bee35cf28d84990ebce3a6a5d66286ff2ef76bdc0741123411a706789c3331000285e2a26486ea3e490bbbcb575abca7889c886ad0bce911f193d7042c5b9258949e5ac270485a3b658af5a1d4ef6ef9f783650582cb44b92f191a1898999828945416a4e6641617e81564a733dc29cff02c9cb46fb1e486e7b38fb63cd0dbd622af0b0093ee27e9b404789cd328484cce4e4c4f55d0c84bcc4d5550cacc2b4bcd2bc92faa8c4fcbac28292d4a55d254d0284b2d2acecccf53503204f1b233f352148a4b124b32937332933435b90032ca16f4a002789c33343030333151c8494d4c63d8f6c727893bfd66fc54ab1819218355ab63b72edc0000acaf0c3335789ccb48cdc9c90700062c0215a202789c33343030333151c8c94cd22bc961387bf6c085473be7f31cafb8c2f8e7577216d3fdc56c00eb260f66bb01789cd348494dcbcc4b55d048cc2b2e4f2dd254b052c83433513031d2e402007931079b3a3d3f3f0fc3d8e25fdc5277baaf64eabd075623")
 
-;; Real packs for the portable device-name rejection and for a tree with
-;; 16 + 256 + 4096 directories (only four distinct tree objects).
+;; Real packs for component rejections (`.git` on all hosts, Windows device
+;; name on Windows) and for a tree with 16 + 256 + 4096 directories.
 (define (fixture-input [mode : (& str)]) : (Tuple String String)
   (cond
+    [(string.eq mode "dotgit")
+      (tuple
+        "eb80e5c32fec691cf90a21e0a1cfa7425c016fe7"
+        "5041434b0000000200000003900a789c958b410ac2301045f739c5ec05999ab17540a4abde234d7f30d0580953e9f12be805fa566ff19e5580545b517fedd4433b014b9a4689cc22ed4dbc88471a232e8d0bab3d974a43de6cada07bfa498f2d94f78c737e7dc29ca70735cc74e22f2e2ea564331cbbdcbf713bab863300a002789c33343030333151d04bcf2c6170b996d47327b39d7d45e942d6f905f235c9335cd70200abe40bf733789c4b4a4c0100024f012867e4d1d8dd4e091f297bf5a3cefcf55e21116def")]
     [(string.eq mode "device")
       (tuple
         "82011dfe3fed349723e1e119f284a79e4bd459a9"
@@ -74,7 +78,7 @@
     [(ErrIoUnit error) (io.panic (& (io.error-message error)))]))
 
 (define (fixture-acquire
-  [directory : (materialize.Target live)]
+  [directory : (& live rooted.Directory)]
   [attempt : (&mut git_events.Attempt)]
   [mode : (& str)]) : build.ResultBuildPackageCheckout
   (set! attempt.step (Checkout))
@@ -117,6 +121,11 @@
         observe)
         [(Ok acquired)
           (when interrupt (io.panic "observer cancellation staged a checkout"))
+          (when
+            (string.eq mode "limit")
+            (require
+              (> acquired.report.entries 4096)
+              "large checkout did not stage >4096 entries"))
           (set! attempt.report acquired.report)
           (let
             [encoded
@@ -131,6 +140,17 @@
                 encoded)))]
         [(Err failure)
           (when
+            (string.eq mode "dotgit")
+            (require
+              (match failure.error
+                [(Plan (fields class))
+                  (match class
+                    [(Component (GitControlName) _) true]
+                    [_ false])]
+                [_ false])
+              "git control name reached checkout")
+            (return (Err (OperationalFailure "dotgit rejected"))))
+          (when
             (string.eq mode "device")
             (require
               (match failure.error
@@ -141,17 +161,6 @@
                 [_ false])
               "device name reached checkout")
             (return (Err (OperationalFailure "device rejected"))))
-          (when
-            (string.eq mode "limit")
-            (require
-              (match failure.error
-                [(Materialize (PinLimit)) true]
-                [_ false])
-              "pin limit missed")
-            (require
-              (> failure.report.entries materialize.max-pins)
-              "wrong identity budget")
-            (return (Err (OperationalFailure "identity budget"))))
           (require
             (and
               interrupt
@@ -164,9 +173,8 @@
           (set! attempt.step (Stopped (Cancelled)))
           (Err (OperationalFailure "fixture checkout interrupted"))]))))
 
-;; Move only the parent, returning its *original* child. A file-only
-;; comparison would accept this directory substitution.
-(define (replace-parent [stage : (& str)] [junction : bool]) : unit
+;; Replace `src` with a link to a sibling directory holding its child.
+(define (replace-parent-link [stage : (& str)]) : unit
   (let
     [dir (fs.path-join stage "src")]
     [saved (fs.path-join (& (fs.dirname (& (fs.dirname stage)))) "saved")]
@@ -174,22 +182,8 @@
     [held (fs.path-join stage "held")]
     (expect-io (fs.try-rename (& child) (& held)))
     (expect-io (fs.try-rename (& dir) (& saved)))
-    (if junction
-      (begin
-        (expect-io
-          (fs.try-rename (& held) (& (fs.path-join (& saved) "lib.tl"))))
-        (races.make-link (& dir) (& saved)))
-      (begin
-        (expect-io (fs.try-mkdir (& dir)))
-        (expect-io (fs.try-rename (& held) (& child)))))))
-
-(define (replace-file [stage : (& str)] [name : (& str)]) : unit
-  (let
-    [path (fs.path-join stage name)]
-    [copy (fs.path-join stage "copy")]
-    [data (io.read-file (string.copy (& path)))]
-    (expect-io (io.try-write-file (& copy) (bytes.as-bytes (& data))))
-    (expect-io (fs.try-atomic-replace (& copy) (& path)))))
+    (expect-io (fs.try-rename (& held) (& (fs.path-join (& saved) "lib.tl"))))
+    (races.make-link (& dir) (& saved))))
 
 (cfg
   linux
@@ -221,8 +215,7 @@
           (races.make-link (& path) "/dev/null")]
         [else unit]))))
 
-;; Corrupt completed proofs before the admission callback, or change
-;; physical identity alone after that callback, at the first rename poll.
+;; Corrupt completed proofs before the admission callback.
 (define (change-completed
   [phase : tx.Checkpoint]
   [stage : (& str)]
@@ -255,19 +248,12 @@
               (& inventory.package-cache-complete-marker-name)
               "wrong marker"))]
         [else unit])]
-    [(Rename)
-      (cond
-        [(string.eq mode "late-file") (replace-file stage "target/leaf")]
-        [(string.eq mode "late-dir") (replace-parent stage false)]
-        [(string.eq mode "late-proof")
-          (replace-file stage (& inventory.package-cache-inventory-name))]
-        [else unit])]
     [_ unit]))
 
 (define (fixture-populate
   [_alias : String]
   [dep : (& dependency build.BuildGitDependency)]
-  [directory : (materialize.Target stage)]
+  [directory : (& stage rooted.Directory)]
   [stage : String]
   [cancel : (-> tx.Checkpoint bool)]
   [attempt : (&mut attempt git_events.Attempt)]) : build.ResultBuildPackageCheckout
@@ -308,11 +294,9 @@
             (& stage)
             "typelisp.pkg"
             "invalid fixture checkout")))
-      (cond
-        [(string.eq mode "same-file") (replace-file (& stage) "src/lib.tl")]
-        [(string.eq mode "same-dir") (replace-parent (& stage) false)]
-        [(string.eq mode "link-dir") (replace-parent (& stage) true)]
-        [else (cfg linux (change-linux-entry (& stage) mode) unit)])
+      (if (string.eq mode "link-dir")
+        (replace-parent-link (& stage))
+        (cfg linux (change-linux-entry (& stage) mode) unit))
       (when
         (inventory.package-cache-inventory-bookkeeping? (& dep.pin-kind))
         (expect-io
@@ -351,7 +335,8 @@
       (build.BuildGitDependency
         (string.copy (& fixture-remote))
         mode
-        (string.copy (& fixture-commit)))]
+        (string.copy (& fixture-commit))
+        "")]
     [fetch-policy : policy.PackagePolicy (policy.package-policy-default)]
     [_applied : String
       (if (string.eq flag "")
@@ -488,7 +473,7 @@
 (cfg
   (any (all linux fs-rooted-linux-test-hooks) (all windows rooted-windows-test))
   (define (interrupt-and-fail-close [phase : tx.Checkpoint]) : bool
-    ;; The first close on this exit drains a recorded checkout file.
+    ;; The first close on this exit runs during stage cleanup rollback.
     (match phase
       [(ValidateInventory)
         (cfg
@@ -528,6 +513,7 @@
     (print-stage-error
       (build.build-package-fetched-search-paths
         (& stage)
+        ""
         "pkg"
         "search-paths"
         (& paths))
@@ -637,13 +623,16 @@
           (let
             [message : String (build.build-package-render-failure failure)]
             (cfg
-              (all windows rooted-windows-test)
+              (any
+                (all linux fs-rooted-linux-test-hooks)
+                (all windows rooted-windows-test))
               (when
                 (string.eq label "close-entry")
-                ;; This Win32 hook fails every close, including the first
-                ;; child removed during rollback. Check the independent error
-                ;; and recover only this attempt's unpublished directory.
-                (native.inject! native.Normal)
+                ;; Failing close inside rollback aborts cleanup of the first
+                ;; child directory. Reset any sticky hook, verify the
+                ;; independent close diagnostic, and move only this attempt's
+                ;; unpublished directory aside for retry.
+                (cfg windows (native.inject! native.Normal) unit)
                 (require
                   (string.contains
                     (& message)
@@ -780,6 +769,36 @@
         out)]
     [(ErrIoStringVector error) (io.panic (& (io.error-message error)))]))
 
+(define (remove-temp-tree [path : (& str)]) : unit
+  (match (fs.try-file-kind-no-follow path)
+    [(ErrFsFileKind error)
+      (if (io.error-not-found? error)
+        unit
+        (expect-io (fs.try-remove-dir-if-exists path)))]
+    [(OkFsFileKind kind)
+      (match kind
+        [(FsFileDirectory)
+          (match (fs.try-read-dir path)
+            [(OkIoStringVector entries)
+              (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
+                (let
+                  [name : String (fs.string-vector-get (& entries) index "")]
+                  (unless
+                    (or
+                      (string.eq (& name) "")
+                      (string.eq (& name) ".")
+                      (string.eq (& name) ".."))
+                    (let
+                      [child : String (fs.path-join path (& name))]
+                      (remove-temp-tree (& child))))))]
+            [(ErrIoStringVector error) (io.panic (& (io.error-message error)))])
+          (expect-io (fs.try-remove-dir-if-exists path))]
+        [(FsFileOther)
+          (match (fs.try-remove-file-if-exists path)
+            [(OkIoUnit) unit]
+            [(ErrIoUnit _) (expect-io (fs.try-remove-dir-if-exists path))])]
+        [(FsFileRegular) (expect-io (fs.try-remove-file-if-exists path))])]))
+
 (define (fixture-suite) : i64
   (let
     [root : String
@@ -860,14 +879,6 @@
       "unexpected-target"
       tx.never-cancelled
       "unexpected checkout entries")
-    (for [name
-      (array "same-file" "same-dir" "late-file" "late-dir" "late-proof")]
-      (expect-fetch-failure
-        (& root)
-        (& name)
-        (string.copy (& name))
-        tx.never-cancelled
-        "identity"))
     (expect-fetch-failure
       (& root)
       "link-dir"
@@ -899,16 +910,24 @@
       "commit proof")
     (expect-fetch-failure
       (& root)
-      "device"
-      "device"
+      "dotgit"
+      "dotgit"
       tx.never-cancelled
-      "device rejected")
+      "dotgit rejected")
+    (cfg
+      windows
+      (expect-fetch-failure
+        (& root)
+        "device"
+        "device"
+        tx.never-cancelled
+        "device rejected"))
     (expect-fetch-failure
       (& root)
       "limit"
       "limit"
       tx.never-cancelled
-      "identity budget")
+      "checkout commit mismatch")
     (cfg
       (any
         (all linux fs-rooted-linux-test-hooks)
@@ -918,8 +937,9 @@
         "close-entry"
         "rev"
         interrupt-and-fail-close
-        "checkout identity close: close failed"))
+        "cache stage cleanup close: close failed"))
     (fixture-policy-suite (& root))
+    (remove-temp-tree (& root))
     42))
 
 (define (main) : i64

@@ -1,5 +1,4 @@
 ;; Encode one complete compiler-emitted Linux x86-64 instruction.
-(import compiler_machine_x64 as machine)
 (import compiler_x64_encode_bytes as enc)
 (import compiler_x64_encode_operands as op)
 (import compiler_x64_encode_scalar as scalar)
@@ -174,9 +173,7 @@
       [end (+ start encoder.length)]
       [i : i64 0]
       (while (< i encoder.length)
-        (machine.compiler-machine-x64-push!
-          out
-          (cast (array-ref encoder.bytes i) : i64))
+        (byte_buf_core.byte-buf-builder-push out (array-ref encoder.bytes i))
         (+= i 1))
       (set! i 0)
       (while (< i encoder.fixup-count)

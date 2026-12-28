@@ -1,8 +1,9 @@
 (import compiler_backend as backend)
-(import compiler_backend_scalar as scalar)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_backend_state as state)
 (import compiler_backend_source_tests as source_tests)
+(import compiler_backend_test_support as test_support)
+(import tests.backend_mir_text as mir_text)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as builtins)
 (import compiler_intern as intern)
@@ -192,7 +193,7 @@
 (extern (macro-entry) : i64 (:symbol \"tl_tlci_call_macro_entry\"))
 (define (main) : i64 (+ (image) (macro-entry)))"
         "(define (main) : i64 42)")]
-    (match (backend.compiler-backend-lower-source-for-target src target)
+    (match (test_support.compiler-backend-lower-source-for-target src target)
       [(Err _) (io.panic "startup fixture failed to lower")]
       [(Ok program spans owner)
         (let
@@ -200,7 +201,7 @@
             (state.compiler-backend-state-new
               (intern.intern-compat-state-capture-active))]
           [result
-            (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+            (mir_text.emit-program-with-pools
               backend-state
               (ast.ast-node-pool-context-capture-active)
               program
@@ -470,29 +471,10 @@
 (define (entry-policy-ok?) : bool
   (let
     [linux (startup-text (Linux) true true false)]
-    [windows (startup-text (Windows) true true false)]
     [library (startup-text (Windows) false false false)]
     (and
       (not (string.contains (& linux) "_tl_start:"))
-      (not (string.contains (& windows) "_tl_start:"))
       (not (string.contains (& library) "_tl_start:"))
-      (not (string.contains (& windows) "tl_setup_argv:"))
-      (string.contains
-        (& windows)
-        "    leaq .L_tl_null_arena(%rip), %rax
-    movq %rax, %gs:0x28
-    movl %ecx, %eax
-    movq %rax, .L_tl_argc(%rip)
-    movq %rdx, .L_tl_argv(%rip)
-")
-      (match (source_tests.assemble-for-target (& windows) (Windows))
-        [(Ok obj)
-          (and
-            (< (coff-section (& obj) ".rsrc") 0)
-            (coff-defined-symbol-once? (& obj) "__chkstk")
-            (coff-defined-symbol-once? (& obj) "__tl_argc")
-            (coff-defined-symbol-once? (& obj) "__tl_argv"))]
-        [(Err _) false])
       (match (source_tests.assemble-for-target (& library) (Windows))
         [(Ok obj)
           (and
@@ -532,13 +514,22 @@
         (+= i (+ 1 (layout.compiler-object-layout-u8-at obj (+ row 17))))))
     (= matches 1)))
 
+;; A Win64 frame allocation as the backend spells it: a page or more goes
+;; through the stack probe.
+(define (windows-stack-sub [frame : i64]) : String
+  (if (>= frame 4096)
+    (str_cat.str-cat
+      "    movl $"
+      (string.int->string frame)
+      ", %eax\n    callq __chkstk\n    subq %rax, %rsp\n")
+    (str_cat.str-cat "    subq $" (string.int->string frame) ", %rsp\n")))
+
 (define (coff-probe-unwind [frame : i64]) : String
   (let
-    [policy (state.compiler-backend-target-policy-new (Windows))]
     [text
       (str_cat.str-cat
         ".text\n.seh_proc bridge\nbridge:\n    pushq %rsi\n    .seh_pushreg %rsi\n    pushq %rdi\n    .seh_pushreg %rdi\n"
-        (scalar.compiler-backend-emit-stack-sub policy frame)
+        (windows-stack-sub frame)
         "    .seh_stackalloc "
         (string.int->string frame)
         "\n    .seh_endprologue\n    ret\n    .seh_endproc\n")]

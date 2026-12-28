@@ -1,4 +1,4 @@
-# #12429, #12492: the text backend reads each array through its own base, also
+# #12429, #12492: the backend reads each array through its own base, also
 # when a spilled base is reloaded into another array's base register.
 target -
 

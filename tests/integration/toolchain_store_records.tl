@@ -160,10 +160,15 @@
             generation
             "\n"))))))
 
+(define (names-in [dir : (& str)]) : (__tl_dyn-array String)
+  (match (fs.try-read-dir dir)
+    [(OkIoStringVector entries) (gen.entry-names (& entries))]
+    [_ (__tl_make-array String 0)]))
+
 ;; Whether any name in `dir` holds a writer's stage.
 (define (stage-in? [dir : (& str)]) : bool
   (let
-    [names : (__tl_dyn-array String) (gen.names-in dir)]
+    [names : (__tl_dyn-array String) (names-in dir)]
     (any? [name (& names)]
       (string.contains name ".stage-"))))
 
@@ -174,7 +179,7 @@
     (when
       (= (fs.file-kind-status-no-follow path) fs.fs-file-kind-directory-code)
       (let
-        [names : (__tl_dyn-array String) (gen.names-in path)]
+        [names : (__tl_dyn-array String) (names-in path)]
         (for [name (& names)]
           (+= failures (remove-tree (& (fs.path-join path name))))))
       (return
@@ -596,8 +601,7 @@
         failures
         (check
           (=
-            (array-length
-              (gen.names-in (& (profile_store.generations-dir dir))))
+            (array-length (names-in (& (profile_store.generations-dir dir))))
             1)
           "only the new generation remains")))
     (+=

@@ -4,6 +4,7 @@
 ;; used to call such a block empty, and the build stopped with "jump-forward
 ;; drift on a jump-only block" at -O2 and -Os (#11695).
 (import stdlib.iterator)
+(import stdlib.math)
 (import stdlib.string)
 
 (defstruct P
@@ -59,9 +60,8 @@
       0)))
 
 ;; `s` is only lent to shared borrows, so it stays a value and the edge that
-;; chooses it recomputes the address of its storage. Only the text generator has
-;; a jump-forwarding table: the `foreach` over a helper keeps `lend` there in
-;; avx512, off the typed MIR path that `pick` takes.
+;; chooses it recomputes the address of its storage, in a function with vectors
+;; where the mode has them.
 (defstruct Titles
   (a i64)
   (name String)
@@ -72,39 +72,42 @@
 (define (make-titles [k : i64]) : Titles
   (Titles k "four" (+ k 40) "sixsix" (+ k 30)))
 
-(define (put [xs : (&mut (__tl_dyn-array i64))] [x : i64] [y : i64] [i : i64]) : unit
-  (set! (array-ref xs i) (+ (+ (* x 10) (* y 100)) (array-ref xs i))))
-
 (define (lend
   [s : String]
-  [xs : (&mut (__tl_dyn-array i64))]
+  [xs : (& (__tl_dyn-array f64))]
+  [out : (&mut (__tl_dyn-array u64))]
   [seed : i64]
   [t : i64]) : i64
   (let
     [n : Titles (make-titles 1)]
+    [add : u64 (cast (+ (* seed 10) (* t 100)) : u64)]
     [r
       (if (< seed t)
         (& n.title)
         (if (< t t)
           (& n.name)
           (& s)))]
-    (foreach ([i : i64 0 (array-length xs)]) (put xs seed t i))
+    (foreach
+      ([i : i64 0 (array-length xs)])
+      (set! (array-ref out i) (+ add (math.f64-to-bits (array-ref xs i)))))
     (string.string-length r)))
 
-(define (lend-is? [n : i64] [seed : i64] [want : i64] [cell : i64]) : bool
+(define (lend-is? [n : i64] [seed : i64] [want : i64] [cell : u64]) : bool
   (let
-    [xs : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 9)]
+    [out : (__tl_dyn-array u64) (__tl_make-array u64 9)]
     [got : i64
       (lend
         (if (> n 5)
           "eleven chars"
           "one")
-        (&mut xs)
+        (& xs)
+        (&mut out)
         seed
         5)]
     [ok : bool (= got want)]
     (for [i (iterator.range 0 9)]
-      (when (!= (array-ref xs i) cell) (set! ok false)))
+      (when (!= (array-ref out i) cell) (set! ok false)))
     ok))
 
 (define (main) : i64

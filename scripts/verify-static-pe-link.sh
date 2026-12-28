@@ -103,8 +103,12 @@ SRC
     "$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --target windows-x86_64 --sysroot "$sysroot"
     tr -d '\r' < "$RUN/plan" | grep -F '|none|stdlib-archive' >/dev/null
     llvm-nm -u "$RUN/hydrated.obj" | grep -F '_tl_stdlib_string_stdlib_string_index_of_byte' >/dev/null
+    llvm-nm --defined-only "$RUN/hydrated.obj" | grep -F ' _tl_start' >/dev/null
     build hydrated "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/hydrated.exe"
     execute "$RUN/hydrated.exe"
+    build hydrated-debug "$RUN/hydrated.tl" --sysroot "$sysroot" --debug --link-explain "$RUN/debug.map" -o "$RUN/hydrated-debug.exe"
+    if grep -F 'embedded Win64 runtime' "$RUN/debug.map"; then exit 1; fi
+    execute "$RUN/hydrated-debug.exe"
 }
 
 # Reading stdin takes the stdin lock, whose imports the internal linker has to
@@ -186,7 +190,7 @@ fi
 printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' 'stdin|256' \
     'debug-a|256' 'debug-b|256' 'debug-o2|256' 'debug-package|512' >> "$PE_QUEUE"
 bounded_pool_init "$RUN/pool" 6144 "$PE_QUEUE"
-bounded_pool_start "$RUN/pool" 4
+bounded_pool_start "$RUN/pool" "${TYPELISP_WINDOWS_LINK_JOBS:-4}"
 pool_status=0
 bounded_pool_join "$RUN/pool" || pool_status=$?
 while IFS='|' read -r job rest; do
@@ -368,6 +372,71 @@ if ! write_coff_archive "$archive_prefix" "$RUN" tls.lib tls-archive-member.obj 
     fi
 fi
 "$RUN/oracle.exe" --archive-padding "$RUN/tls.lib"
+if [ -n "$sysroot" ]; then
+    mkdir -p "$RUN/arena/src"
+    cat > "$RUN/reader.s" <<'ASM'
+    .text
+    .globl probe
+probe:
+    movq __tl_global_aggregate_arena(%rip), %rax
+    retq
+ASM
+    cat > "$RUN/data.s" <<'ASM'
+    .data
+    .globl __tl_global_aggregate_arena
+__tl_global_aggregate_arena:
+    .quad 42
+ASM
+    for part in reader data; do
+        clang --target=x86_64-pc-windows-msvc -c "$RUN/$part.s" -o "$RUN/$part.obj"
+    done
+    write_coff_archive "$archive_prefix" "$RUN" separate.lib reader.obj data.obj
+    cat > "$RUN/arena/typelisp.pkg" <<'PKG'
+(package (name "arenauser") (version "1") (kind staticlib) (entry "src/lib.tl"))
+PKG
+    cat > "$RUN/arena/src/lib.tl" <<'SRC'
+(define (probe) (:export-symbol "probe") : i64 42)
+(define (other) (:export-symbol "__tl_global_aggregate_arena") : i64 7)
+SRC
+    cat > "$RUN/arena-user.tl" <<'SRC'
+(import stdlib.io)
+(extern (probe) : i64)
+(define (main) : i64 (if (= (io.arg-count) 1) (probe) 0))
+SRC
+    for level in 1 s; do
+        "$TL" build --manifest-path "$RUN/arena/typelisp.pkg" --target windows-x86_64 --sysroot "$sysroot" --opt-level "$level"
+        for lib in separate arenauser; do
+            name="$lib-$level"
+            build "$name" "$RUN/arena-user.tl" --sysroot "$sysroot" --opt-level "$level" \
+                --link-search "$ROOT/$RUN" --link-search "$ROOT/$RUN/arena/target/dev" --link-lib "$lib" \
+                --link-explain "$RUN/$name.map" -o "$RUN/$name.exe"
+            grep -F 'live .text in embedded Win64 runtime: root: entry point' "$RUN/$name.map" >/dev/null
+            grep -F 'live .pdata in embedded Win64 runtime: associated section' "$RUN/$name.map" >/dev/null
+            execute "$RUN/$name.exe"
+        done
+        grep -F 'for `__tl_global_aggregate_arena`: loaded' "$RUN/separate-$level.map" >/dev/null
+        build "global-$level" tests/integration/global_aggregate_storage_threads.tl --sysroot "$sysroot" \
+            --opt-level "$level" --link-explain "$RUN/global-$level.map" -o "$RUN/global-$level.exe"
+        grep -F 'live .text in embedded Win64 runtime: root: entry point' "$RUN/global-$level.map" >/dev/null
+        execute "$RUN/global-$level.exe"
+    done
+    cat > "$RUN/local.tl" <<'SRC'
+(import stdlib.io)
+(extern used (:symbol "tl-boot-off") : i64)
+(define (main) : i64 (if (and (= (io.arg-count) 1) (> used 0)) 42 1))
+SRC
+    build local "$RUN/local.tl" --sysroot "$sysroot" -o "$RUN/local.exe"
+    execute "$RUN/local.exe"
+    cat > "$RUN/duplicate.tl" <<'SRC'
+(import stdlib.io)
+(define (probe) (:export-symbol "tl_boot_pool") : i64 42)
+(define (main) : i64 (if (= (io.arg-count) 1) (probe) 0))
+SRC
+    if "$TL" build "$RUN/duplicate.tl" --target windows-x86_64 --sysroot "$sysroot" \
+        -o "$RUN/duplicate.exe" > "$RUN/duplicate.log" 2>&1; then exit 1; fi
+    grep -F 'error[E0730]' "$RUN/duplicate.log" >/dev/null
+    grep -F 'duplicate assembly label: tl_boot_pool' "$RUN/duplicate.log" >/dev/null
+fi
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
 llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
 grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
@@ -562,6 +631,11 @@ order_library both 'int f(void) { return 42; } int g(void) { return 0; }'
 printf '%s\n' '(extern (f) : i32)' '(define (main) : i64 (cast (f) : i64))' > "$ORDER/f.tl"
 printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
     '(define (main) : i64 (cast (+ (g) (f)) : i64))' > "$ORDER/fg.tl"
+printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
+    '(define (main) : i64 (cast (+ (f) (g)) : i64))' > "$ORDER/fg-rev.tl"
+printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
+    '(define (f1) : i32 (g))' '(define (f2) : i32 (f))' \
+    '(define (main) : i64 (cast (+ (f1) (f2)) : i64))' > "$ORDER/fg-multi.tl"
 { printf '\0\0\0\0\040\0\0\0\377\377\0\0\377\377\0\0'; head -c 16 /dev/zero; } > "$ORDER/resource.lib"
 for libraries in 'first second' 'second first' 'both second'; do
     winner=${libraries% *}
@@ -574,19 +648,30 @@ for libraries in 'first second' 'second first' 'both second'; do
         { cat "$ORDER/$winner.txt" >&2; exit 1; }
     [ "$winner" = second ] || execute "$ORDER/$winner.exe"
 done
+for case in fg-rev fg-multi; do
+    build "order-$case" "$ORDER/$case.tl" --no-prebuilt-stdlib --link-search "$ORDER" \
+        --link-lib resource --link-lib both --link-lib second \
+        --link-explain "$ORDER/$case.txt" -o "$ORDER/$case.exe"
+    grep -F 'both.lib member' "$ORDER/$case.txt" >/dev/null &&
+        ! grep -F 'second.lib member' "$ORDER/$case.txt" >/dev/null ||
+        { cat "$ORDER/$case.txt" >&2; exit 1; }
+    execute "$ORDER/$case.exe"
+done
 printf '    .globl _tl_start\n_tl_start:\n    jmp f\n' > "$ORDER/start.s"
 "$TL" assemble "$ORDER/start.s" -o "$ORDER/start.obj" --target windows-x86_64
 lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no \
     "$ORDER/start.obj" "$ORDER/second.lib" "$ORDER/first.lib" "-out:$ORDER/lld.exe" "-map:$ORDER/lld.map"
 grep -F 'second.obj' "$ORDER/lld.map" >/dev/null
-if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$ORDER/fg.tl" --target windows-x86_64 \
-    --no-prebuilt-stdlib --link-search "$ORDER" --link-lib resource --link-lib second --link-lib both \
-    -o "$ORDER/duplicate.exe" 2> "$ORDER/duplicate.log"; then
-    echo 'A symbol two native libraries define linked.' >&2
-    exit 1
-fi
-for text in 'duplicate symbol: "f"' 'first defined in second.lib member 2, again in both.lib member 2'; do
-    grep -F "$text" "$ORDER/duplicate.log" >/dev/null || { cat "$ORDER/duplicate.log" >&2; exit 1; }
+for case in fg fg-rev fg-multi; do
+    if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$ORDER/$case.tl" --target windows-x86_64 \
+        --no-prebuilt-stdlib --link-search "$ORDER" --link-lib resource --link-lib second --link-lib both \
+        -o "$ORDER/duplicate-$case.exe" 2> "$ORDER/duplicate-$case.log"; then
+        echo "A symbol two native libraries define linked ($case)." >&2
+        exit 1
+    fi
+    for text in 'duplicate symbol: "f"' 'first defined in second.lib member 2, again in both.lib member 2'; do
+        grep -F "$text" "$ORDER/duplicate-$case.log" >/dev/null || { cat "$ORDER/duplicate-$case.log" >&2; exit 1; }
+    done
 done
 
 # Windows resources merge with no resource compiler, converter or manifest

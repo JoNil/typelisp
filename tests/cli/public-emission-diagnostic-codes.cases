@@ -14,6 +14,13 @@ file missing.tl
   (answer
     42))
 end-file
+file alias_dep.tl
+(define (pick [comptime T : type] [value : T]) : T value)
+end-file
+file alias_zero.tl
+(import alias_dep as d)
+(define (main) : i64 (d.pick))
+end-file
 file excess.tl
 (define (answer [comptime n : i64]) : i64 n)
 (define (main) : i64
@@ -62,16 +69,26 @@ step missing-specialization-argument
 run compile "{{dir}}/missing.tl" --target {{each}} --message-format json -o "{{dir}}/missing.s"
 exit 1
 stdout contains "code":"E0701"
-stdout contains "message":"specialize: arity mismatch"
+stdout contains "message":"specialize: arity mismatch: answer expected 2 arguments, got 1 argument"
 stdout contains missing.tl","start":{"line":3,"column":3,
 stdout contains "end":{"line":4,"column":7,
 step excess-specialization-argument
 run compile "{{dir}}/excess.tl" --target {{each}} --message-format json -o "{{dir}}/excess.s"
 exit 1
 stdout contains "code":"E0701"
-stdout contains "message":"specialize: arity mismatch"
+stdout contains "message":"specialize: arity mismatch: answer expected 1 argument, got 3 arguments"
 stdout contains excess.tl","start":{"line":5,"column":5,
 stdout contains "end":{"line":6,"column":9,
+step qualified-alias-specialization-arity
+run compile "{{dir}}/alias_zero.tl" --target {{each}} -o "{{dir}}/alias_zero.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: d.pick expected 2 arguments, got 0 arguments
+stderr contains alias_zero.tl:2:22
+step qualified-alias-specialization-arity-source
+run compile "{{dir}}/alias_zero.tl" --target {{each}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/alias_zero_source.s"
+exit 1
+stderr contains error[E0701]: specialize: arity mismatch: d.pick expected 2 arguments, got 0 arguments
+stderr contains alias_zero.tl:2:22
 step comptime-mutation
 run compile "{{dir}}/substitution.tl" --target {{each}} -o "{{dir}}/substitution.s"
 exit 1
@@ -95,10 +112,6 @@ step native-collision
 run compile "{{dir}}/symbols.tl" --target {{each}} -o "{{dir}}/symbols.s"
 exit 1
 stderr contains error[E0720]: backend: duplicate emitted function symbol same
-step private-abi
-run compile "{{root}}/tests/spmd/private_helper_uniform_stack_f64_wide.tl" --backend-mode avx512 --target {{each}} -o "{{dir}}/wide.s"
-exit 1
-stderr contains error[E0721]: backend: private AVX-512 SPMD call supports at most 8 varying value arguments
 step missing-main
 run compile "{{dir}}/library.tl" --target {{each}} -o "{{dir}}/library.s"
 exit 1
@@ -172,7 +185,7 @@ stdout contains missing/program.obj
 test ! -e "{{dir}}/results.plan"
 
 case emission-explanation
-each E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0721 E0722 E0723 E0724 E0725 E0730
+each E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0722 E0723 E0724 E0725 E0726 E0730
 run explain {{each}}
 exit 0
 stdout contains {{each}}:

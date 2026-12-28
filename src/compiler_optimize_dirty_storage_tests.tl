@@ -88,10 +88,6 @@
               second))]
         (opt-dirty-enter! span.home)
         (set! out (str_cat.str-cat out "== case\n" text))
-        ;; The installed address-taken set must not outlive the span.
-        (opt.opt-function-addr-taken-install!
-          0
-          (& (ir.compiler-ir-block-list-empty)))
         (opt-dirty-enter! span.arena)))
     (dirty.test-dirty-arena-finish! (& span))
     out))
@@ -332,7 +328,6 @@
         [(< case 300) (fixture.opt-lc-compose-test-blocks mode)]
         [else (fixture.opt-sc-test-blocks mode)])]
     [before : String (opt-dirty-blocks-text (& blocks))]
-    (opt.opt-function-addr-taken-install! frame (& blocks))
     (opt-dirty-ir-text
       before
       frame
@@ -653,7 +648,6 @@
       "base=%0:u64, idx=%1:i64, alt=%2:i64, len=%3:i64, cond=%4:bool"]
     [frame : i64 (cond [(= case 0) 30] [(= case 1) 12] [else 5])]
     [blocks : ir.CompilerIrBlockList (irt.blocks (string.copy (& source)))]
-    [_marks : unit (opt.opt-function-addr-taken-install! frame (& blocks))]
     [recipes : String (opt-dirty-recipes-text frame (& blocks))]
     [before : String (irt.blocks-text blocks)]
     [after : ir.CompilerIrBlockList
@@ -714,7 +708,10 @@
       false
       frame
       (__tl_make-array i32 0)
-      0)))
+      0
+      (__tl_make-array i64 0)
+      0
+      (__tl_make-array i32 0))))
 
 (define (opt-dirty-range-text [st : (& opt_range.OptRangeState)]) : String
   (let
@@ -861,7 +858,6 @@
       [params : ir.CompilerIrParamSeq (irt.params "cell=%0:u64, n=%1:i64")]
       [context : opt.OptCfgContext
         (opt.opt-cfg-context-build-borrowed (& blocks))]
-      [_marks : unit (opt.opt-function-addr-taken-install! frame (& blocks))]
       [half : u64 (+ from (cast (/ opt-dirty-span-bytes 2) : u64))]
       [untouched : u8 (dirty.test-dirty-arena-byte half)]
       [text : String

@@ -88,7 +88,7 @@
 
 ;; A record of flat code is [op, next pc, dst, type, n, n operands, extras]; an
 ;; operand is [kind, payload]. Extras are named at the decoder.
-(numbered false k-var k-const k-cell k-text)
+(numbered false k-var k-const k-text)
 
 (numbered
   false
@@ -97,6 +97,7 @@
   op-cast
   op-alloc
   op-addr
+  op-lend
   op-gep
   op-load
   op-store
@@ -353,6 +354,8 @@
   (hi (__tl_dyn-array i64))
   (mask (__tl_dyn-array i64))
   (home (__tl_dyn-array i64))
+  ;; whether a `lend` of the var has filled its storage in this run
+  (lent (__tl_dyn-array i64))
   (tmp (__tl_dyn-array i64))
   (args (__tl_dyn-array i64))
   (arg-hi (__tl_dyn-array i64))
@@ -533,7 +536,8 @@
                   (+ (shl (+ row 1) 32) (+ 8 t-nominal))))]
             [(None) (+ 8 t-nominal)])])]
     [(or (Func _ _) (CFunc _ _) (Tuple _) (Array _ _) (Str)) (+ 8 t-ptr)]
-    [(or (Var _) (VarArgs _ _)) (+ 8 t-nominal)]))
+    [(or (Var _) (VarArgs _ _)) (+ 8 t-nominal)]
+    [(ElemPtr _) 8]))
 
 (define (ref-type? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -677,6 +681,22 @@
     (set! (array-ref x.obj-type slot) frame-home)
     (slot-address slot)))
 
+;; The read-only storage a `lend` of `var` gives out. Each run of the instruction
+;; fills it anew. The address stands for the var: all lends of one agree on it, and
+;; those of two vars differ, whatever their values. So the slot follows from the
+;; var, counted down from the heap.
+(define (lent! [x : (&mut Exec)] [var : i64] [size : i64]) : i64
+  (let
+    [slot (- (- heap-base var) 1)]
+    (when
+      (< slot (+ local-base x.vars))
+      (fail! x end-unknown (reason! x "too many vars"))
+      (return 0))
+    (local-at! x slot size)
+    (set! (array-ref x.obj-type slot) frame-home)
+    (set! (array-ref x.lent var) 1)
+    (slot-address slot)))
+
 (define (local-at! [x : (&mut Exec)] [slot : i64] [size : i64]) : i64
   (set! (array-ref x.obj-kind slot) obj-local)
   (set! (array-ref x.obj-size slot) size)
@@ -692,8 +712,13 @@
     [(< slot local-base) (< slot x.obj-count)]
     [(< slot heap-base)
       (and
-        (< (- slot local-base) x.vars)
-        (!= (array-ref x.home (- slot local-base)) 0))]
+        (or
+          (and
+            (< (- slot local-base) x.vars)
+            (!= (array-ref x.home (- slot local-base)) 0))
+          (and
+            (<= (- heap-base slot) x.vars)
+            (!= (array-ref x.lent (- (- heap-base slot) 1)) 0))))]
     [else (< slot (+ heap-base x.local-count))]))
 
 (define (local? [x : (& Exec)] [v : i64]) : bool
@@ -1216,12 +1241,6 @@
 (define (operand! [x : (&mut Exec)] [value : (& ir.CompilerIrValue)]) : unit
   (match value
     [(Var id) (pair! x k-var id)]
-    [(Global name)
-      (let
-        [slot (global! x name)]
-        (if (has? (array-ref x.obj-type slot) t-inline-cell)
-          (pair! x k-const (slot-address slot))
-          (pair! x k-cell (slot-address slot))))]
     [(GlobalAddr name) (pair! x k-const (slot-address (global! x name)))]
     [(Function name) (pair! x k-const (slot-address (function! x name)))]
     [(I64 v)
@@ -1238,7 +1257,7 @@
         [slot (text! x payload)]
         (pair! x k-text slot))]
     [(StrDesc payload) (pair! x k-const (slot-address (descriptor! x payload)))]
-    [(or (Unit) (RuntimeGlobal _) (StaticArray _)) (pair! x k-const 0)]))
+    [(Unit) (pair! x k-const 0)]))
 
 (define (unsupported! [x : (&mut Exec)] [dst : i64] [reason : String]) : unit
   (record! x op-unsupported dst 0 0)
@@ -1416,6 +1435,10 @@
     [(AddrOf dst src _)
       (record! x op-addr dst (+ 8 t-ptr) 0)
       (put! x src)]
+    [(Lend dst value ty)
+      (match (& value)
+        [(Var _) (one! x op-lend dst (type-code x (& ty)) (& value))]
+        [_ (unsupported! x dst "lend of a constant")])]
     ;; extra: the element size
     [(Gep dst base offset ty)
       (two! x op-gep dst (+ 8 t-ptr) (& base) (& offset))
@@ -1654,9 +1677,7 @@
                     [(AddrOf _ src storage)
                       (set!
                         (array-ref x.homes src)
-                        (larger
-                          (array-ref x.homes src)
-                          (* 8 (larger storage 1))))]
+                        (larger (array-ref x.homes src) (* 8 storage)))]
                     [_ unit])
                   (instruction! x instr vars)))]))
         (when (>= x.open 0) (set! (array-ref x.buf (+ x.open 1)) x.len))
@@ -1781,7 +1802,6 @@
     [kind (array-ref f.code at)]
     (cond
       [(= kind k-var) (array-ref places v)]
-      [(= kind k-cell) (through! x v)]
       [(and
           (= kind k-const)
           (live-slot? x (address-slot v))
@@ -1935,7 +1955,7 @@
             (!= first 0)
             (truth? x f places o))
           (set! place first))]
-      [(or (= op op-addr) (= op op-heap)) (set! place 1)]
+      [(or (= op op-addr) (= op op-lend) (= op op-heap)) (set! place 1)]
       [(= op op-gep)
         (set!
           place
@@ -2023,10 +2043,6 @@
       (if (> n 0)
         (operand-place! x f places o)
         0)]
-    (for [i (iterator.range 0 n)]
-      (when
-        (= (array-ref f.code (+ o (* 2 i))) k-cell)
-        (add-effect! own 0 (array-ref f.code (+ (+ o (* 2 i)) 1)) -1)))
     (cond
       [(= op op-load) (add-read! x f own places block pc o w)]
       [(= op op-store)
@@ -2269,7 +2285,6 @@
     (set! x.rmask 255)
     (cond
       [(= kind k-const) v]
-      [(= kind k-cell) (load! x v 255 (array-ref x.obj-type (address-slot v)))]
       [(= kind k-text)
         (set! x.rhi (array-ref x.obj-size v))
         (set! x.rmask 65535)
@@ -3136,11 +3151,13 @@
     (set! x.lo (words (* 2 f.vars)))
     (set! x.hi (words (* 2 f.vars)))
     (set! x.mask (words (* 2 f.vars)))
-    (set! x.home (words (* 2 f.vars))))
+    (set! x.home (words (* 2 f.vars)))
+    (set! x.lent (words (* 2 f.vars))))
   (set! x.vars f.vars)
   (for [var (iterator.range 0 f.vars)]
     (set! (array-ref x.mask var) 0)
     (set! (array-ref x.home var) 0)
+    (set! (array-ref x.lent var) 0)
     (when
       (> (array-ref f.homes var) 0)
       (let
@@ -3358,6 +3375,18 @@
           (forget! x (address-slot (array-ref x.home dst))))]
       [(= op op-addr)
         (define-word! x dst ty (array-ref x.home (array-ref f.code e)) 255)]
+      [(= op op-lend)
+        (let
+          [v (raw-value! x f o)]
+          [hi x.rhi]
+          [mask x.rmask]
+          [size (larger 8 (bit-and (width ty) 16))]
+          [address (lent! x (array-ref f.code (+ o 1)) size)]
+          (when (= address 0) (return unit))
+          (set! x.rhi hi)
+          (set! x.rmask mask)
+          (store! x address 255 size v)
+          (define-word! x dst (+ 8 t-ptr) address 255))]
       [(= op op-trap) (fail! x end-trap (array-ref f.code e))]
       [(= op op-unsupported) (fail! x end-unknown (array-ref f.code e))]
       [(= op op-input)
@@ -3761,7 +3790,7 @@
   [name : i64]
   [ty : (& ast.AstType)]
   [storage : (& ir.CompilerIrGlobalStorage)]
-  [value : (& ir.CompilerIrValue)]) : unit
+  [init : (& ir.CompilerIrGlobalInit)]) : unit
   (let
     [slot (global! x name)]
     [at (slot-address slot)]
@@ -3775,8 +3804,8 @@
       [(Inline size _)
         (set! (array-ref x.obj-type slot) (+ t-inline-cell code))
         (set! (array-ref x.obj-size slot) size)])
-    (match value
-      [(RuntimeGlobal _) (set! (array-ref x.obj-kind slot) obj-input)]
+    (match init
+      [(Runtime _) (set! (array-ref x.obj-kind slot) obj-input)]
       [(StaticArray payload)
         (let
           [text (ir.compiler-ir-payload-text payload)]
@@ -3785,9 +3814,9 @@
           (set!
             (array-ref x.obj-text slot)
             (add-text! x (string.substring (& text) 0 size))))]
-      [_
+      [(Const value)
         (set! x.len 0)
-        (operand! x value)
+        (operand! x (& value))
         (let
           [v (array-ref x.buf 1)]
           [kind (array-ref x.buf 0)]
@@ -3843,8 +3872,8 @@
   (set! x.callees (__tl_make-array ExecCallee (+ functions.len externs.len)))
   (for [i (iterator.range 0 globals.len)]
     (match (& (array-ref globals.slots i))
-      [(Global name ty value storage)
-        (add-global! x name (& ty) (& storage) (& value))]))
+      [(Global name ty init storage)
+        (add-global! x name (& ty) (& storage) (& init))]))
   (for [i (iterator.range 0 functions.len)]
     (match (& (array-ref functions.slots i))
       [(Function name params ret _ _ abi _)
@@ -3880,7 +3909,7 @@
                   [(Some storage) (note-output! x (&mut callee) storage)]
                   [(None) unit])
                 (add-callee! x callee)))]
-          [_ (add-global! x name (& ty) (& storage) (& (RuntimeGlobal 0)))])]))
+          [_ (add-global! x name (& ty) (& storage) (& (Runtime 0)))])]))
   (for [i (iterator.range 0 functions.len)]
     (let
       [func (& (array-ref functions.slots i))]
@@ -3898,8 +3927,7 @@
       (measure! x index)))
   (for [i (iterator.range 0 globals.len)]
     (match (& (array-ref globals.slots i))
-      [(Global name _ (RuntimeGlobal initializer) _)
-        (settle! x name initializer)]
+      [(Global name _ (Runtime initializer) _) (settle! x name initializer)]
       [(Global name _ _ _) (note-length! x (global! x name) name)]))
   (note-lengths! x)
   (set! x.measuring? false))

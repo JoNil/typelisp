@@ -1,0 +1,113 @@
+# An ordinary user project can link a GNU static archive with more than 8,192
+# members (8,200 empty members followed by the object defining the symbol) and
+# run the resulting executable.
+do none
+target linux-x86_64
+opt -
+
+case archive-over-8192-members-links
+cwd .
+file empty.s
+.section .note.GNU-stack,"",@progbits
+end-file
+file answer.s
+.text
+.globl tl_archive_cap_answer
+.type tl_archive_cap_answer, @function
+tl_archive_cap_answer:
+    movq $42, %rax
+    ret
+.section .note.GNU-stack,"",@progbits
+end-file
+file mkarchive.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(define (push-be32 [b : byte_buf.ByteBuf] [v : i64]) : byte_buf.ByteBuf
+  (let
+    [b (byte_buf.push b (cast (bit-and (shr v 24) 255) : u8))]
+    [b (byte_buf.push b (cast (bit-and (shr v 16) 255) : u8))]
+    [b (byte_buf.push b (cast (bit-and (shr v 8) 255) : u8))]
+    (byte_buf.push b (cast (bit-and v 255) : u8))))
+
+(define (pad-dec10 [b : byte_buf.ByteBuf] [n : i64]) : byte_buf.ByteBuf
+  (let
+    [s (string.int->string n)]
+    [len (string.string-length (& s))]
+    [out (byte_buf.append-string b s)]
+    (for [_ (iterator.range len 10)]
+      (set! out (byte_buf.push out (cast 32 : u8))))
+    out))
+
+(define (main) : i64
+  (let
+    [empty
+      (match (io.try-read-file "empty.o")
+        [(OkIoBytes data) data]
+        [(ErrIoBytes err) (io.panic (io.error-message err))])]
+    [empty-len empty.len]
+    [empty-padded (+ empty-len (% empty-len 2))]
+    [obj
+      (match (io.try-read-file "answer.o")
+        [(OkIoBytes data) data]
+        [(ErrIoBytes err) (io.panic (io.error-message err))])]
+    [obj-len obj.len]
+    [empty-count : i64 8200]
+    [sym "tl_archive_cap_answer"]
+    [sym-bytes (+ (string.string-length (& sym)) 1)]
+    [index-size (+ 8 sym-bytes)]
+    [member-offset : i64 (+ 68 (+ index-size (* empty-count (+ 60 empty-padded))))]
+    [out (byte_buf.with-capacity (+ member-offset (+ 60 (+ obj-len 2))))]
+    (set! out (byte_buf.append-string out "!<arch>\n"))
+    (set!
+      out
+      (byte_buf.append-string
+        out
+        "/               0           0     0     644     "))
+    (set! out (pad-dec10 out index-size))
+    (set! out (byte_buf.append-string out "`\n"))
+    (set! out (push-be32 out 1))
+    (set! out (push-be32 out member-offset))
+    (set! out (byte_buf.append-string out sym))
+    (set! out (byte_buf.push out (cast 0 : u8)))
+    (for [_ (iterator.range 0 empty-count)]
+      (set!
+        out
+        (byte_buf.append-string
+          out
+          "m/              0           0     0     644     "))
+      (set! out (pad-dec10 out empty-len))
+      (set! out (byte_buf.append-string out "`\n"))
+      (set! out (byte_buf.append-bytes out (byte_buf.as-bytes (& empty))))
+      (when (= (% empty-len 2) 1) (set! out (byte_buf.push out (cast 10 : u8)))))
+    (set!
+      out
+      (byte_buf.append-string
+        out
+        "answer.o/       0           0     0     644     "))
+    (set! out (pad-dec10 out obj-len))
+    (set! out (byte_buf.append-string out "`\n"))
+    (set! out (byte_buf.append-bytes out (byte_buf.as-bytes (& obj))))
+    (when (= (% obj-len 2) 1) (set! out (byte_buf.push out (cast 10 : u8))))
+    (match (io.try-write-file "libbig.a" (byte_buf.as-bytes (& out)))
+      [(OkIoUnit) 0]
+      [(ErrIoUnit err) (io.panic (io.error-message err))])))
+end-file
+file main.tl
+(unsafe (extern (answer) : i64 (:symbol "tl_archive_cap_answer") (:link-lib "big") (:link-search ".")))
+(define (main) : i64
+  (unsafe (answer)))
+end-file
+step assemble
+exec as empty.s -o empty.o
+step assemble-answer
+exec as answer.s -o answer.o
+step generate
+run run mkarchive.tl
+step build
+run build main.tl -o app
+step execute
+exec {{dir}}/app
+exit 42

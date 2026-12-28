@@ -7,17 +7,17 @@
 (import format_cli_core as fcli)
 (import format_cst as cst)
 (import format_rules as rules)
-(import rewrite_tx_core as rewrite_tx)
+(import atomic_write)
 (import stdlib.vector)
-(import (vector.vector rewrite_tx.Candidate core) as candidate_vec)
+(import (vector.vector atomic_write.Candidate core) as candidate_vec)
 
-;; With no changed file fmt publishes nothing and creates no transaction.
+;; With no changed file fmt publishes nothing and touches no files.
 (test
   fmt-publish-without-changes-succeeds
   (let
     [changes : candidate_vec.Vec (candidate_vec.new)]
     (unless
-      (= (fcli.fmt-publish (&mut changes) rewrite_tx.no-faults) 0)
+      (= (fcli.fmt-publish (& changes) atomic_write.no-faults) 0)
       (io.panic "fmt publish of no changes failed"))))
 
 (define (fmt-assert-source-diagnostic [source : String] [expected : (& str)]) : unit

@@ -1,14 +1,16 @@
 ;; Semantic build identity for final Linux x86-64 ELF images.
+(import linker_build_id as id_hash)
 (import native_link_manifest_types as native)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
-(import stdlib.crypto_sha256 as sha)
 (import stdlib.comptime)
 (import stdlib.iterator)
 (import stdlib.string)
 (cfg test (import stdlib.test))
+(cfg test (import stdlib.format))
+(cfg test (import stdlib.text_buf as text))
 
 (define note-name : String
   ".note.gnu.build-id")
@@ -118,7 +120,7 @@
     (Ok data)))
 
 (defenum DigestResult
-  (Ok sha.Sha256Digest)
+  (Ok (Array u8 32))
   (Err String))
 
 (define (write-note! [image : (&mut (__tl_dyn-array u8))] [note : i64]) : unit
@@ -374,13 +376,8 @@
   read-frozen-range
   read-frozen-name)
 
-(define (hash-status [result : sha.Sha256UpdateResult]) : graph.Status
-  (match result
-    [(Sha256UpdateOk) (Ok)]
-    [(Sha256UpdateErr _) (Err "cannot hash ELF build ID transcript")]))
-
 (define (hash-image!
-  [state : (&mut sha.Sha256State)]
+  [state : (&mut id_hash.State)]
   [image : (& (__tl_dyn-array u8))]
   [descriptor : i64]) : graph.Status
   (let
@@ -393,63 +390,43 @@
     (let
       [zeros : (Array u8 32) (make-array u8 32)]
       [after : i64 (+ descriptor descriptor-size)]
-      (unsafe
-        (let
-          [bytes : (Ptr u8)
-            (ptr-cast (__tl_array-data (deref image)) : (Ptr u8))]
-          (try (hash-status (sha.update-from-pointer! state bytes descriptor)))
-          (try
-            (hash-status
-              (sha.update-from-pointer!
-                state
-                (ptr-cast (ptr-addr-of zeros) : (Ptr u8))
-                descriptor-size)))
-          (hash-status
-            (sha.update-from-pointer!
-              state
-              (ptr-offset bytes after)
-              (- size after))))))))
+      (id_hash.update! state (__tl_bytes-view (deref image) 0 descriptor))
+      (id_hash.update! state (__tl_bytes-view zeros 0 descriptor-size))
+      (id_hash.update!
+        state
+        (__tl_bytes-view (deref image) after (- size after)))
+      (Ok))))
 
-(define (finish-digest! [state : (&mut sha.Sha256State)]) : DigestResult
-  (match (sha.finalize! state)
-    [(Sha256FinalizeErr _) (Err "cannot finalize ELF build ID")]
-    [(Sha256FinalizeOk digest) (Ok digest)]))
-
-(define (hash-u64le! [state : (&mut sha.Sha256State)] [value : i64]) : graph.Status
-  (let
-    [encoded : (Array u8 8) (make-array u8 8)]
-    (for [i (iterator.range 0 8)]
-      (set! (array-ref encoded i) (le.byte-le-byte value (* i 8))))
-    (unsafe
-      (hash-status
-        (sha.update-from-pointer!
-          state
-          (ptr-cast (ptr-addr-of encoded) : (Ptr u8))
-          8)))))
-
-(define (hash-frame! [state : (&mut sha.Sha256State)] [payload : (& bytes)]) : graph.Status
-  (try (hash-u64le! state (byte_buf.bytes-length payload)))
-  (hash-status (sha.update! state payload)))
+(define (hash-frame! [state : (&mut id_hash.State)] [payload : (& bytes)]) : unit
+  (id_hash.update-le! state (byte_buf.bytes-length payload) 8)
+  (id_hash.update! state payload))
 
 ;; The validated native-link boundary owns the two canonical v1 document
 ;; frames. This layer only length-frames and hashes their exact bytes.
-(define (begin-transcript!
-  [state : (&mut sha.Sha256State)]
+(define (check-transcript-size
   [manifest : (& bytes)]
   [profile : (& bytes)]
   [image-size : i64]) : graph.Status
-  (unless
-    (and
-      (<= (byte_buf.bytes-length manifest) max-semantic-bytes)
-      (<= (byte_buf.bytes-length profile) max-semantic-bytes)
-      (>= image-size 0)
-      (<= image-size max-image))
-    (return (Err "ELF build ID transcript exceeds capacity")))
-  (try (hash-frame! state (byte_buf.str-as-bytes (& transcript-domain))))
-  (try (hash-u64le! state transcript-version))
-  (try (hash-frame! state manifest))
-  (try (hash-frame! state profile))
-  (hash-u64le! state image-size))
+  (if (and
+    (<= (byte_buf.bytes-length manifest) max-semantic-bytes)
+    (<= (byte_buf.bytes-length profile) max-semantic-bytes)
+    (>= image-size 0)
+    (<= image-size max-image))
+    (Ok)
+    (Err "ELF build ID transcript exceeds capacity")))
+
+(define (begin-transcript!
+  [state : (&mut id_hash.State)]
+  [manifest : (& bytes)]
+  [profile : (& bytes)]
+  [image-size : i64]) : graph.Status
+  (try (check-transcript-size manifest profile image-size))
+  (hash-frame! state (byte_buf.str-as-bytes (& transcript-domain)))
+  (id_hash.update-le! state transcript-version 8)
+  (hash-frame! state manifest)
+  (hash-frame! state profile)
+  (id_hash.update-le! state image-size 8)
+  (Ok))
 
 (define (semantic-digest
   [image : (& (__tl_dyn-array u8))]
@@ -457,10 +434,10 @@
   [manifest : (& bytes)]
   [profile : (& bytes)]) : DigestResult
   (let
-    [state : sha.Sha256State (sha.new)]
+    [state : id_hash.State (id_hash.new)]
     (try (begin-transcript! (&mut state) manifest profile (array-length image)))
     (try (hash-image! (&mut state) image descriptor))
-    (finish-digest! (&mut state))))
+    (Ok (id_hash.finish! (&mut state)))))
 
 (define (required-type [policy : Policy]) : CountResult
   (match policy
@@ -473,7 +450,7 @@
 (define (verify-digest
   [image : (& (__tl_dyn-array u8))]
   [descriptor : i64]
-  [digest : (& sha.Sha256Digest)]) : graph.Status
+  [digest : (& (Array u8 32))]) : graph.Status
   (let
     [difference : u8 (cast 0 : u8)]
     (for [i (iterator.range 0 descriptor-size)]
@@ -481,9 +458,7 @@
         difference
         (bit-or
           difference
-          (bit-xor
-            (array-ref image (+ descriptor i))
-            (sha.digest-byte digest i)))))
+          (bit-xor (array-ref image (+ descriptor i)) (array-ref digest i)))))
     (if (= difference (cast 0 : u8))
       (Ok)
       (Err "GNU build ID digest mismatch"))))
@@ -498,6 +473,14 @@
   [policy : Policy]
   [manifest : (& bytes)]
   [profile : (& bytes)]) : graph.Status
+  (seal! image policy manifest profile semantic-digest))
+
+(define (seal!
+  [image : (&mut (__tl_dyn-array u8))]
+  [policy : Policy]
+  [manifest : (& bytes)]
+  [profile : (& bytes)]
+  [compute : (-> (& (__tl_dyn-array u8)) i64 (& bytes) (& bytes) DigestResult)]) : graph.Status
   (let
     [size : i64 (array-length image)]
     (unless
@@ -519,10 +502,9 @@
           (= (array-ref image (+ offset i)) (cast 0 : u8))
           (return (Err "GNU build ID descriptor is not zero"))))
       (let
-        [digest : sha.Sha256Digest
-          (try (semantic-digest image offset manifest profile))]
+        [digest : (Array u8 32) (try (compute image offset manifest profile))]
         (for [i (iterator.range 0 descriptor-size)]
-          (set! (array-ref image (+ offset i)) (sha.digest-byte (& digest) i)))
+          (set! (array-ref image (+ offset i)) (array-ref digest i)))
         ;; Hashing the unchanged image again would reproduce this digest, so
         ;; the seal checks only its own write: the note must still parse and
         ;; hold the digest. verify-frozen stays the independent recompute.
@@ -537,14 +519,13 @@
             [(Err failure) (Err (failure-message (& failure)))]))))))
 
 (define (compare-descriptor
-  [state : (&mut sha.Sha256State)]
+  [state : (&mut id_hash.State)]
   [descriptor : (& Descriptor)]) : Verification
-  (match (finish-digest! state)
-    [(Err msg) (Err (ImageFailure msg))]
-    [(Ok digest)
-      (match (verify-digest (& descriptor.bytes) 16 (& digest))
-        [(Err msg) (Err (ImageFailure msg))]
-        [(Ok) (Ok)])]))
+  (let
+    [digest (id_hash.finish! state)]
+    (match (verify-digest (& descriptor.bytes) 16 (& digest))
+      [(Err msg) (Err (ImageFailure msg))]
+      [(Ok) (Ok)])))
 
 (define (verify-frozen
   [image : (& (__tl_dyn-array u8))]
@@ -554,7 +535,7 @@
   (let
     [elf-type : i64 (try (required-type policy))]
     [n : i64 (array-length image)]
-    [state : sha.Sha256State (sha.new)]
+    [state : id_hash.State (id_hash.new)]
     (when (< n 64) (return (Err (ImageFailure "invalid build ID image size"))))
     (match (begin-transcript! (&mut state) manifest profile n)
       [(Err msg) (return (Err (ImageFailure msg)))]
@@ -590,10 +571,14 @@
       (byte_buf.str-as-bytes profile))
       [(Err reason) (test.assert-true false reason)]
       [(Ok digest)
-        (test.assert-string-eq
-          (& (sha.to-hex (& digest)))
-          expected
-          "ELF transcript")])))
+        (let
+          [hex (text.empty)]
+          (for [i (iterator.range 0 descriptor-size)]
+            (text.append! hex (format.format "{:02x}" (array-ref digest i))))
+          (test.assert-string-eq
+            (& (text.render hex))
+            expected
+            "ELF transcript"))])))
 
 (test
   semantic-transcript-goldens
@@ -601,35 +586,31 @@
     [image : (__tl_dyn-array u8) (__tl_make-array u8 100)]
     (for [i (iterator.range 0 100)]
       (set! (array-ref image i) (cast i : u8)))
-    ;; Independent SHA-256 vectors. The zero span crosses a compression block.
     (assert-transcript
       (& image)
       "ABC"
       "DE"
-      "1671cb45d891ca644a89d9f8f86f27d11fe54b88968007bb3253730104196abc")
+      "52fd1af0a3485aced42b918d7eb27ef93285507f51cfbbbf0eb0aead6d589130")
     (assert-transcript
       (& image)
       "AB"
       "CDE"
-      "ded63af82552e039066d6dac39a336365daa0da374cef6bb4af69388b334dfcb")
+      "b9a0f2534f6ed961a9c3fa76d365262539822a5dbe4c352d0b64926549d27362")
     (assert-transcript
       (& image)
       ""
       ""
-      "5d42818252b1d778def8d6479013dc8a8bc4d37e5542f8341a2acfd826832bf5")))
+      "c9c380f1488c63ceff18cdad1c4aeb7c8441d489a35757b9d7b33237c31835f1")))
 
 (test
   semantic-transcript-image-limit
   (let
-    [state : sha.Sha256State (sha.new)]
+    [state : id_hash.State (id_hash.new)]
     [empty (byte_buf.str-as-bytes "")]
     (match (begin-transcript! (&mut state) empty empty (+ max-image 1))
       [(Ok) (test.assert-true false "oversize image accepted")]
       [(Err _) unit])
-    (test.assert-i64-eq
-      (cast (sha.state-byte-length (& state)) : i64)
-      0
-      "rejected before hashing")
+    (test.assert-i64-eq state.length 0 "rejected before hashing")
     (match (begin-transcript! (&mut state) empty empty max-image)
       [(Ok) unit]
       [(Err reason) (test.assert-true false reason)])))

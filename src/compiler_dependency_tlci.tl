@@ -6,9 +6,9 @@
 ;; session can own admitted catalogs without introducing an import cycle.
 (import stdlib.iterator)
 (import stdlib.arena)
-(import stdlib.byte_buf)
+(cfg test (import stdlib.byte_buf))
 (import stdlib.crypto_sha256 as sha256)
-(import stdlib.io)
+(cfg (any test dependency-tlci-verification) (import stdlib.io))
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_load as load)
@@ -125,7 +125,7 @@
     (compiler-dependency-tlci-own-text compiler-identity)))
 
 (define (compiler-dependency-tlci-record-unavailable!
-  [state : (&mut load.CompilerLoadSessionState)]
+  [state : (& load.CompilerLoadSessionState)]
   [key : load.CompilerLoadDependencyCatalogKey]
   [failure : load.CompilerLoadDependencyCatalogFailure]) : i64
   (load.compiler-load-dependency-catalog-record-owned!
@@ -138,7 +138,7 @@
       (Unavailable failure))))
 
 (define (compiler-dependency-tlci-record-image!
-  [state : (&mut load.CompilerLoadSessionState)]
+  [state : (& load.CompilerLoadSessionState)]
   [key : load.CompilerLoadDependencyCatalogKey]
   [image : tlci.TlciImage]
   [catalog-sha256 : (Array u8 32)]
@@ -221,26 +221,14 @@
         "dependency native catalogs require embedded-stdlib-tlci host callbacks"))))
 
 (define (compiler-dependency-tlci-source-digest
-  [source-set : (& package_source.PackageSourceSet)]) : package_source.ResultPackageSourceDigest
-  (match (package_source.package-source-files-digest
+  [source-set : (& package_source.PackageSourceSet)]) : package_source.ResultPackageSourceDigestDiagnostic
+  (package_source.package-source-files-digest
     (& source-set.manifest-path)
     (& source-set.manifest-dir)
-    (& source-set.sources))
-    [(Ok digest) (Ok digest)]
-    [(Err failure)
-      (Err (package_source.package-source-render-digest-failure failure))]))
-
-(define (compiler-dependency-tlci-verify-source-binding
-  [source-set : (& package_source.PackageSourceSet)]
-  [rodata : (& (__tl_dyn-array u8))]) : package_source.PackageSourceBindingVerification
-  (match (compiler-dependency-tlci-source-digest source-set)
-    [(Err message) (Unreadable message)]
-    [(Ok digest)
-      (package_source.package-source-binding-verification-from-admission
-        (tlci.tlci-package-source-binding-admit rodata digest))]))
+    (& source-set.sources)))
 
 (define (compiler-dependency-tlci-admit-parsed!
-  [state : (&mut load.CompilerLoadSessionState)]
+  [state : (& load.CompilerLoadSessionState)]
   [owner : i64]
   [source-set : (& source-set package_source.PackageSourceSet)]
   [artifact-path : (& str)]
@@ -272,45 +260,32 @@
               (compiler-dependency-tlci-own-text source-set.manifest.version)
               (compiler-dependency-tlci-own-text metadata.package-name)
               (compiler-dependency-tlci-own-text metadata.package-version)))
-          (match (compiler-dependency-tlci-verify-source-binding
-            source-set
-            (& image.rodata))
-            [(Match digest)
-              (if (not (= digest source-digest))
-                (compiler-dependency-tlci-record-unavailable!
+          (match (tlci.tlci-package-source-binding-admit
+            (& image.rodata)
+            source-digest)
+            [(Match _)
+              (let
+                [code?
+                  (match (tlci.tlci-image-admit-host
+                    (& image)
+                    (tlci.tlci-build-host-platform))
+                    [(MetadataOnly) false]
+                    [(CodeBearing) true]
+                    [(Rejected message)
+                      (return
+                        (compiler-dependency-tlci-record-unavailable!
+                          state
+                          key
+                          (compiler-dependency-tlci-host-failure image message)))])]
+                [digest (compiler-dependency-tlci-sha256 (& bytes))]
+                (compiler-dependency-tlci-record-image!
                   state
                   key
-                  (StaleSource source-digest digest))
-                (match (tlci.tlci-image-admit-host
-                  (& image)
-                  (tlci.tlci-build-host-platform))
-                  [(MetadataOnly)
-                    ;; Metadata-only images are trusted for later metadata
-                    ;; consumers, but are never handed to the mapping API.
-                    (let
-                      [digest : (Array u8 32)
-                        (compiler-dependency-tlci-sha256 (& bytes))]
-                      (compiler-dependency-tlci-record-image!
-                        state
-                        key
-                        image
-                        digest
-                        TrustedMetadataOnly))]
-                  [(CodeBearing)
-                    (let
-                      [digest : (Array u8 32)
-                        (compiler-dependency-tlci-sha256 (& bytes))]
-                      (compiler-dependency-tlci-record-image!
-                        state
-                        key
-                        image
-                        digest
-                        (compiler-dependency-tlci-map-status owner bytes)))]
-                  [(Rejected message)
-                    (compiler-dependency-tlci-record-unavailable!
-                      state
-                      key
-                      (compiler-dependency-tlci-host-failure image message))]))]
+                  image
+                  digest
+                  (if code?
+                    (compiler-dependency-tlci-map-status owner bytes)
+                    TrustedMetadataOnly)))]
             [(Mismatch expected actual)
               (compiler-dependency-tlci-record-unavailable!
                 state
@@ -330,97 +305,82 @@
                   (str_cat.str-cat
                     "dependency tlci uses unsupported package-source binding schema "
                     (string.int->string schema))))]
-            [(or (Unreadable message) (Malformed message))
+            [(Malformed message)
               (compiler-dependency-tlci-record-unavailable!
                 state
                 key
                 (Malformed (compiler-dependency-tlci-own-text message)))]))))))
 
-(define (compiler-dependency-tlci-prepare-source-set-owned!
-  [state : (&mut load.CompilerLoadSessionState)]
-  [source-set : (& package_source.PackageSourceSet)]) : i64
+(define (compiler-dependency-tlci-prepare-selected!
+  [state : (& load.CompilerLoadSessionState)]
+  [source-set : (& package_source.PackageSourceSet)]
+  [artifact : (& str)]
+  [selected : (& (__tl_dyn-array u8))]) : i64
   (let
-    [artifact-path : String
-      (load.compiler-load-package-tlci-path
-        (load.compiler-load-session-package-profile state)
-        (string.copy (& source-set.manifest-dir))
-        (string.copy (& source-set.manifest.name)))]
-    (match (compiler-dependency-tlci-source-digest source-set)
-      [(Err message)
-        (compiler-dependency-tlci-record-unavailable!
-          state
-          (compiler-dependency-tlci-base-key source-set artifact-path -1)
-          (Malformed (compiler-dependency-tlci-own-text message)))]
-      [(Ok source-digest)
-        (if (load.compiler-load-session-state-dependency-tlci-force-source?
-          state)
-          (compiler-dependency-tlci-record-unavailable!
-            state
-            (compiler-dependency-tlci-base-key
-              source-set
-              artifact-path
-              source-digest)
-            (Missing "dependency tlci disabled by verification source control"))
-          (if (not (io.file-exists? (string.copy (& artifact-path))))
-            (let
-              [tli-path : String
-                (load.compiler-load-package-tli-path
-                  (load.compiler-load-session-package-profile state)
-                  (string.copy (& source-set.manifest-dir))
-                  (string.copy (& source-set.manifest.name)))]
-              (if (io.file-exists? tli-path)
-                -1
-                (compiler-dependency-tlci-record-unavailable!
-                  state
-                  (compiler-dependency-tlci-base-key
-                    source-set
-                    (& artifact-path)
-                    source-digest)
-                  (Missing
-                    (compiler-dependency-tlci-own-text (& artifact-path))))))
-            (match (io.try-read-file (& artifact-path))
-              [(ErrIoBytes error)
-                (compiler-dependency-tlci-record-unavailable!
-                  state
-                  (compiler-dependency-tlci-base-key
-                    source-set
-                    artifact-path
-                    source-digest)
-                  (Malformed
-                    (compiler-dependency-tlci-own-text (io.error-message error))))]
-              [(OkIoBytes contents)
-                (let
-                  [bytes : (__tl_dyn-array u8) (byte_buf.to-array contents)]
-                  (match (tlci.tlci-parse-image (& bytes) true)
-                    [(Err message)
-                      (compiler-dependency-tlci-record-unavailable!
-                        state
-                        (compiler-dependency-tlci-base-key
-                          source-set
-                          artifact-path
-                          source-digest)
-                        (Malformed (compiler-dependency-tlci-own-text message)))]
-                    [(Ok image)
-                      (compiler-dependency-tlci-admit-parsed!
-                        state
-                        (load.compiler-load-dependency-catalog-owner-arena
-                          state)
-                        source-set
-                        artifact-path
-                        source-digest
-                        bytes
-                        image)]))])))])))
-
-(define (compiler-dependency-tlci-prepare-source-set!
-  [state : (&mut load.CompilerLoadSessionState)]
-  [source-set : (& package_source.PackageSourceSet)]) : i64
-  (let
-    [owner : i64
-      (load.compiler-load-dependency-catalog-owner-arena-ensure! state)]
+    [owner (load.compiler-load-dependency-catalog-owner-arena-ensure! state)]
     (in-arena
       (unsafe
         (arena.from-raw-handle owner))
-      (compiler-dependency-tlci-prepare-source-set-owned! state source-set))))
+      (let
+        [source
+          (match (compiler-dependency-tlci-source-digest source-set)
+            [(Ok digest) digest]
+            [(Err failure)
+              (return
+                (compiler-dependency-tlci-record-unavailable!
+                  state
+                  (compiler-dependency-tlci-base-key source-set artifact -1)
+                  (match failure
+                    [(SourceReadFailure path message)
+                      (UnreadableSource path message)]
+                    [(InvalidSourceSet message) (Malformed message)])))])]
+        (when
+          (or
+            (= (array-length (deref selected)) 0)
+            (load.compiler-load-session-state-dependency-tlci-force-source?
+              state))
+          (return
+            (compiler-dependency-tlci-record-unavailable!
+              state
+              (compiler-dependency-tlci-base-key source-set artifact source)
+              (Missing (compiler-dependency-tlci-own-text artifact)))))
+        (let
+          [bytes (tlci.tlci-copy-bytes selected)]
+          (match (tlci.tlci-parse-image (& bytes) true)
+            [(Err message)
+              (compiler-dependency-tlci-record-unavailable!
+                state
+                (compiler-dependency-tlci-base-key source-set artifact source)
+                (Malformed (compiler-dependency-tlci-own-text message)))]
+            [(Ok image)
+              (compiler-dependency-tlci-admit-parsed!
+                state
+                owner
+                source-set
+                artifact
+                source
+                bytes
+                image)]))))))
+
+(define (compiler-dependency-tlci-retire!
+  [state : (& load.CompilerLoadSessionState)]
+  [root : (& str)]
+  [package : (& str)]
+  [version : (& str)]) : unit
+  (let
+    [items
+      (& (array-ref (load.compiler-load-session-catalog-data state).entries 0))]
+    (when
+      (>= (load.compiler-load-dependency-catalog-find-root-slot items root) 0)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle
+            (load.compiler-load-dependency-catalog-owner-arena-ensure! state)))
+        (compiler-dependency-tlci-record-unavailable!
+          state
+          (compiler-dependency-tlci-key root package version "" -1 -1 -1 -1 "")
+          (Missing "library has no companion"))
+        unit))))
 
 (define (compiler-dependency-tlci-prepare-dep-transitive!
   [state : (&mut load.CompilerLoadSessionState)]
@@ -450,7 +410,11 @@
               (string.copy (& source-set.manifest-dir))
               (load.compiler-pkg-dep-list-at (& sub-deps) i))
             unit)
-          (compiler-dependency-tlci-prepare-source-set! state (& source-set)))]
+          (compiler-dependency-tlci-prepare-selected!
+            state
+            (& source-set)
+            "dependency tlci disabled by verification source control"
+            (& (tlci.tlci-empty-bytes))))]
       [(Err message)
         (let
           [profile : pkg_profile.PackageProfile
@@ -496,10 +460,11 @@
   [deps : load.CompilerPkgDeps]) : unit
   (let
     [items : load.CompilerPkgDepList (load.compiler-pkg-deps-list deps)]
-    (begin
-      (load.compiler-load-session-state-set-dependency-tlci-force-source!
-        state
-        (load.compiler-load-session-state-force-dependency-source? state))
+    (load.compiler-load-session-state-set-dependency-tlci-force-source!
+      state
+      (load.compiler-load-session-state-force-dependency-source? state))
+    (when
+      (load.compiler-load-session-state-dependency-tlci-force-source? state)
       (compiler-dependency-tlci-prepare-deps-from! state manifest-dir items)
       (cfg
         dependency-tlci-verification
@@ -588,7 +553,8 @@
     [source-set : (& package_source.PackageSourceSet)]) : i64
     (match (compiler-dependency-tlci-source-digest source-set)
       [(Ok digest) digest]
-      [(Err message) (io.panic message)])))
+      [(Err failure)
+        (io.panic (package_source.package-source-render-digest-failure failure))])))
 
 (cfg
   test
@@ -649,12 +615,33 @@
 
 (cfg
   test
+  (define (compiler-dependency-tlci-test-prepare-source-set!
+    [state : (&mut load.CompilerLoadSessionState)]
+    [source-set : (& package_source.PackageSourceSet)]) : i64
+    (let
+      [path
+        (load.compiler-load-package-tlci-path
+          (pkg_profile.package-default-profile)
+          (string.copy (& source-set.manifest-dir))
+          (string.copy (& source-set.manifest.name)))]
+      [bytes
+        (match (io.try-read-file (& path))
+          [(OkIoBytes content) (byte_buf.to-array content)]
+          [_ (tlci.tlci-empty-bytes)])]
+      (compiler-dependency-tlci-prepare-selected!
+        state
+        source-set
+        (& path)
+        (& bytes)))))
+
+(cfg
+  test
   (define (compiler-dependency-tlci-test-prepare-admitted-image!
     [state : (&mut load.CompilerLoadSessionState)]
     [source-set : (& package_source.PackageSourceSet)]) : load.CompilerLoadDependencyCatalogAdmittedImage
     (let
       [slot : i64
-        (compiler-dependency-tlci-prepare-source-set! state source-set)]
+        (compiler-dependency-tlci-test-prepare-source-set! state source-set)]
       (load.compiler-load-dependency-catalog-admitted-image state slot))))
 
 (cfg
@@ -716,11 +703,11 @@
           (return (io.panic "dependency tlci: unable to write trusted image")))
         (let
           [first : i64
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-test-prepare-source-set!
               (&mut state)
               (& source-set))]
           [second : i64
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-test-prepare-source-set!
               (&mut state)
               (& source-set))]
           [observed : load.CompilerLoadDependencyCatalogObservation

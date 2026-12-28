@@ -663,9 +663,11 @@ inspect_msvc_archive() (
     archive_win=$(to_windows_path "$ARCHIVE_LIB")
     export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
 
+    # MSVC lib.exe /LIST prints archive members in reverse archive order.
     MSVC_MEMBERS="$ARCHIVE_WORKDIR/msvc-members.txt"
+    expected_msvc_members=$(printf '%s\n%s' zzz_package_id_archive_5flib.obj 000_archive_lib_src_lib.obj)
     if ! "$msvc_tools/lib.exe" /NOLOGO /LIST "$archive_win" > "$MSVC_MEMBERS" 2>&1 ||
-        [ "$(tr -d '\r' < "$MSVC_MEMBERS" | awk 'NF { print $1 }')" != 000_archive_lib_src_lib.obj ]; then
+        [ "$(tr -d '\r' < "$MSVC_MEMBERS" | awk 'NF { print $1 }')" != "$expected_msvc_members" ]; then
         cat "$MSVC_MEMBERS" >&2
         fail "MSVC lib.exe did not list the expected archive member"
     fi
@@ -859,14 +861,6 @@ EOF
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
 )
 
-stage_windows_archive_generation() {
-    mkdir "$2/.t1"
-    cp "$1/archive_cancel.s" "$2/.t1/a"
-    cp "$1/archive_cancel.tli" "$2/.t1/i"
-    cp "$1/archive_cancel.lib" "$2/.t1/r"
-    cp "$1/archive_cancel.lib.runtime-inputs" "$2/.t1/f"
-}
-
 run_windows_archive_cancellation() {
     echo "[windows-native-archive] detached build and focused console cancellation"
     work_root="$ROOT/target/exp/archive-cancellation"
@@ -891,7 +885,7 @@ EOF
     manifest_win=$(to_windows_path "$work/typelisp.pkg")
     "$probe" detached "$compiler_win" "$manifest_win" < /dev/null > "$work/initial.ndjson"
     out="$work/target/dev"
-    for artifact in archive_cancel.s archive_cancel.tli archive_cancel.tlci archive_cancel.lib archive_cancel.lib.runtime-inputs; do
+    for artifact in archive_cancel.s archive_cancel.tli archive_cancel.tlci archive_cancel.lib archive_cancel.lib.runtime-inputs archive_cancel.lib.generation; do
         [ -s "$out/$artifact" ] || fail "detached build omitted $artifact"
     done
     cp -R "$work/target" "$work/before"
@@ -907,20 +901,18 @@ EOF
         --target windows-x86_64 --no-prebuilt-stdlib --opt-level 0
     replacement="$work/replacement/target/dev"
 
-    echo "[windows-native-archive] Ctrl+Break after fingerprint rename, before commit"
-    stage_windows_archive_generation "$replacement" "$out"
+    echo "[windows-native-archive] Ctrl+Break before selecting the new generation"
     cancel_status=0
-    "$probe" rollback "$(to_windows_path "$out")" \
-        < /dev/null > "$work/rollback.log" 2>&1 || cancel_status=$?
+    "$probe" pre-commit "$(to_windows_path "$out")" \
+        < /dev/null > "$work/pre-commit.log" 2>&1 || cancel_status=$?
     if [ "$cancel_status" -ne 130 ]; then
-        cat "$work/rollback.log" >&2
-        fail "rollback fixture expected status 130, got $cancel_status ($work)"
+        cat "$work/pre-commit.log" >&2
+        fail "pre-commit fixture expected status 130, got $cancel_status ($work)"
     fi
     diff -r "$work/before" "$work/target"
 
     echo "[windows-native-archive] Ctrl+Break after commit, before handler cleanup"
     cp -R "$work/before/dev" "$work/post-commit"
-    stage_windows_archive_generation "$replacement" "$work/post-commit"
     cancel_status=0
     "$probe" post-commit "$(to_windows_path "$work/post-commit")" \
         < /dev/null > "$work/post-commit.log" 2>&1 || cancel_status=$?
@@ -929,7 +921,7 @@ EOF
         fail "post-commit fixture expected status 130, got $cancel_status ($work)"
     fi
     diff -r "$replacement" "$work/post-commit"
-    [ -z "$(find "$work" -name '.t[0-9]*' -o -name typelisp.lock)" ] ||
+    [ -z "$(find "$work" -name '*.stage-*' -o -name typelisp.lock)" ] ||
         fail "found a leftover stage or lockfile ($work)"
 
     echo "[windows-native-archive] retire a read-only macro sidecar"
@@ -941,7 +933,7 @@ EOF
         fail "retry kept the old archive ($work)"
     fi
     [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI ($work)"
-    [ -z "$(find "$work/target" -name '.t[0-9]*')" ] || fail "found a leftover stage ($work)"
+    [ -z "$(find "$work/target" -name '*.stage-*')" ] || fail "found a leftover stage ($work)"
     "$probe" detached "$compiler_win" "$manifest_win" < /dev/null > "$work/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$work/fresh.ndjson"
     "$COMPILER" clean --manifest-path "$manifest_win"
@@ -1025,10 +1017,9 @@ TL
         attempt=$((attempt + 1))
     done
     [ ! -e "$out/link_cancel.exe" ] || fail "terminated build published an image ($work)"
-    stages=$(find "$out" -maxdepth 1 -name '.t[0-9]*' | wc -l)
     link_build "$LLD_LINK_COMMAND" > "$work/retry.log"
     cmp "$work/reference.exe" "$out/link_cancel.exe" || fail "retry linked a different image ($work)"
-    [ "$(find "$out" -maxdepth 1 -name '.t[0-9]*' | wc -l)" = "$stages" ] ||
+    [ -z "$(find "$out" -name '*.stage-*')" ] ||
         fail "retry left a stage ($work)"
 }
 

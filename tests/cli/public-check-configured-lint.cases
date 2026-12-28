@@ -274,3 +274,12 @@ exec "{{compiler}}" build 2> "{{dir}}/second.err"
 exit 0
 stdout contains Fresh
 same "{{dir}}/first.err" "{{dir}}/second.err"
+step machine-regenerates-findings
+exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/warnings"
+exit 0
+sh jq -es '[.[] | select(.kind == "diagnostic" and .code == "unused-variable") | .message] == ["unused variable: y is never used"] and any(.[]; .kind == "compiler-phase" and .phase == "lint-scan") and ([.[] | select(.kind == "compiler-phase" and .phase == "typecheck")] | length == 1)' "{{dir}}/warnings" >/dev/null
+sh jq -es '[.[] | select(.kind == "artifact") | [.artifact_kind,.state]] == [["static-library","fresh"],["assembly","fresh"],["runtime-inputs","rebuilt"],["tli","fresh"]]' "{{dir}}/warnings" >/dev/null
+step machine-repeats-findings
+exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/repeat"
+exit 0
+sh jq -es '[.[] | select(.kind == "diagnostic" and .code == "unused-variable") | .message] == ["unused variable: y is never used"] and any(.[]; .kind == "compiler-phase" and .phase == "lint-scan")' "{{dir}}/repeat" >/dev/null

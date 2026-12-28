@@ -1,0 +1,65 @@
+# Framed prologues with described register saves: the full GP save set, a probed
+# frame with XMM saves, and saves that need the far encoding.
+# scripts/verify-win64-seh-unwind.sh compares the unwind rows clang and TypeLisp
+# encode for them with savereg-oracle.expected.
+    .text
+.globl seh_oracle_full
+.seh_proc seh_oracle_full
+seh_oracle_full:
+    pushq %rbp
+    .seh_pushreg %rbp
+    movq %rsp, %rbp
+    subq $64, %rsp
+    .seh_stackalloc 64
+    movq %r12, -32(%rbp)
+    .seh_savereg %r12, 32
+    movq %r13, -40(%rbp)
+    .seh_savereg %r13, 24
+    movq %r14, -48(%rbp)
+    .seh_savereg %r14, 16
+    movq %r15, -56(%rbp)
+    .seh_savereg %r15, 8
+    movq %rbx, -64(%rbp)
+    .seh_savereg %rbx, 0
+    .seh_endprologue
+    leave
+    ret
+    .seh_endproc
+.globl seh_oracle_probed
+.seh_proc seh_oracle_probed
+seh_oracle_probed:
+    pushq %rbp
+    .seh_pushreg %rbp
+    movq %rsp, %rbp
+    movl $5008, %eax
+    callq __chkstk
+    subq %rax, %rsp
+    .seh_stackalloc 5008
+    movdqu %xmm6, -4864(%rbp)
+    .seh_savexmm %xmm6, 144
+    movdqu %xmm15, -5008(%rbp)
+    .seh_savexmm %xmm15, 0
+    movq %rbx, -4840(%rbp)
+    .seh_savereg %rbx, 168
+    .seh_endprologue
+    leave
+    ret
+    .seh_endproc
+.globl seh_oracle_far
+.seh_proc seh_oracle_far
+seh_oracle_far:
+    pushq %rbp
+    .seh_pushreg %rbp
+    movq %rsp, %rbp
+    movl $600000, %eax
+    callq __chkstk
+    subq %rax, %rsp
+    .seh_stackalloc 600000
+    movq %r12, -32(%rbp)
+    .seh_savereg %r12, 599968
+    movq %r13, -40(%rbp)
+    .seh_savereg %r13, 599960
+    .seh_endprologue
+    leave
+    ret
+    .seh_endproc

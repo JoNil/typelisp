@@ -445,7 +445,8 @@
   [kind : token.SourceErrorKind]) : CompilerParseKind
   (match kind
     [(TokenError) MalformedToken]
-    [(DelimiterError) UnbalancedDelimiter]))
+    [(DelimiterError) UnbalancedDelimiter]
+    [(PrivateName) MalformedForm]))
 
 ;; Whether `code` is a parse code.
 (define (compiler-diagnostic-parse-code? [code : (& code str)]) : bool
@@ -1011,12 +1012,12 @@
   (ReferenceShape)
   (VectorShape)
   (NativeSymbol)
-  (PrivateArguments)
   (SyscallTarget)
   (SharedThread)
   (MissingEntry)
   (ObjectAssembly)
   (PicExternal)
+  (MirRefusal)
   (PackageCallable)
   (CAggregateAbi))
 
@@ -1065,12 +1066,6 @@
         "backend"
         "invalid native symbol"
         "native symbol validation")]
-    [(PrivateArguments)
-      (CompilerCommandDiagnosticCode
-        "E0721"
-        "backend"
-        "private SIMD calling convention limit"
-        "AVX-512 calling convention")]
     [(SyscallTarget)
       (CompilerCommandDiagnosticCode
         "E0722"
@@ -1101,6 +1096,12 @@
         "backend"
         "external symbol in relocatable PIC output"
         "PIC fixup planning")]
+    [(MirRefusal)
+      (CompilerCommandDiagnosticCode
+        "E0726"
+        "backend"
+        "function without machine code"
+        "typed MIR lowering")]
     [(ObjectAssembly)
       (CompilerCommandDiagnosticCode
         "E0730"
@@ -1235,11 +1236,11 @@
     [67 (compiler-diagnostic-emission-code (PackageCallable))]
     [68 (compiler-diagnostic-emission-code (CAggregateAbi))]
     [69 (compiler-diagnostic-emission-code (NativeSymbol))]
-    [70 (compiler-diagnostic-emission-code (PrivateArguments))]
-    [71 (compiler-diagnostic-emission-code (SyscallTarget))]
-    [72 (compiler-diagnostic-emission-code (SharedThread))]
-    [73 (compiler-diagnostic-emission-code (MissingEntry))]
-    [74 (compiler-diagnostic-emission-code (PicExternal))]
+    [70 (compiler-diagnostic-emission-code (SyscallTarget))]
+    [71 (compiler-diagnostic-emission-code (SharedThread))]
+    [72 (compiler-diagnostic-emission-code (MissingEntry))]
+    [73 (compiler-diagnostic-emission-code (PicExternal))]
+    [74 (compiler-diagnostic-emission-code (MirRefusal))]
     [75 (compiler-diagnostic-emission-code (ObjectAssembly))]
     [76 (compiler-diagnostic-link-code (LinkUndefinedSymbol))]
     [77 (compiler-diagnostic-link-code (LinkDuplicateSymbol))]
@@ -1908,6 +1909,12 @@
 ;; The accepted `--max-errors` range; there is deliberately no unlimited value.
 (define compiler-error-budget-max : i64
   1000000)
+(define compiler-comptime-fuel-default : i64
+  10000000)
+
+;; The accepted `--comptime-fuel` range; there is deliberately no unlimited value.
+(define compiler-comptime-fuel-max : i64
+  1000000000)
 
 ;; One compiled root's error budget. The cell lives with its compiler job:
 ;; `limit` is the job's configured `--max-errors`, and each root starts again

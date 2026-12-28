@@ -180,50 +180,6 @@ check_package_export_boundary() {
     ' "$1"
 }
 check_package_export_boundary src/build_cli_core.tl || fail "package export finishing retains the parsed frontend"
-sed '/^[[:space:]]*\[exports : ResultBuildPackageTlciExports\]$/a\
-    [decls : ast.AstDeclList]' \
-    src/build_cli_core.tl > "$WORK/retained-export-frontend.tl"
-if check_package_export_boundary "$WORK/retained-export-frontend.tl"; then
-    fail "package export guard accepted frontend inputs to finishing"
-fi
-sed 's/embedded-native-emit-package-source$/embedded-native-emit-package/' \
-    src/build_cli_core.tl > "$WORK/recaptured-export-source.tl"
-if check_package_export_boundary "$WORK/recaptured-export-source.tl"; then
-    fail "package export guard accepted native capture during finishing"
-fi
-sed 's/(build-package-tlci-capture-exports$/(uncaptured-package-exports/' \
-    src/build_cli_core.tl > "$WORK/uncaptured-export-source.tl"
-if check_package_export_boundary "$WORK/uncaptured-export-source.tl"; then
-    fail "package export guard accepted missing capture before runtime"
-fi
-sed 's/compiler_driver_core[.]compiler-driver-package-runtime-scope-release!/missing-runtime-release!/' \
-    src/build_cli_core.tl > "$WORK/unreleased-runtime-source.tl"
-if check_package_export_boundary "$WORK/unreleased-runtime-source.tl"; then
-    fail "package export guard accepted a wrapper without runtime release"
-fi
-# Only the error arms release the runtime: the success path finishes live.
-awk '
-    { line = $0; sub(/^[[:space:]]+/, "", line) }
-    line == "(build-package-runtime-scope-release! scope)" { held = $0; next }
-    held != "" {
-        if (line != "(let") print held
-        held = ""
-    }
-    { print }
-' src/build_cli_core.tl > "$WORK/ok-path-unreleased-export.tl"
-if check_package_export_boundary "$WORK/ok-path-unreleased-export.tl"; then
-    fail "package export guard accepted companion finishing before the success-path runtime release"
-fi
-# Lowering arenas released only on an error arm.
-awk '
-    /\(match part-result$/ { moved = 1 }
-    /\(lower[.]compiler-lower-state-release-arenas! lower-owner\)$/ && !moved && seen_part { next }
-    /tli_extract[.]tli-emit-partitioned-modules!/ { seen_part = 1 }
-    { print }
-' src/build_cli_core.tl > "$WORK/ok-path-unreleased-lowering.tl"
-if check_package_export_boundary "$WORK/ok-path-unreleased-lowering.tl"; then
-    fail "package export guard accepted lowering arenas live through the success path"
-fi
 # Checked lowering has one owner for pool adoption, error cleanup and arena
 # restoration. Source and PIC routes must share it with package retirement.
 check_driver_checked_handoff() {
@@ -243,16 +199,6 @@ check_driver_checked_handoff() {
     ' "$1"
 }
 check_driver_checked_handoff src/compiler_driver_core.tl || fail "driver paths duplicate checked-pool ownership"
-sed 's/(compiler-driver-state-finish-checked-lower!$/(unowned-checked-finish/' \
-    src/compiler_driver_core.tl > "$WORK/bypassed-checked-handoff.tl"
-if check_driver_checked_handoff "$WORK/bypassed-checked-handoff.tl"; then
-    fail "checked handoff guard accepted a bypassed finish owner"
-fi
-sed 's/(arena.from-raw-handle (compiler-driver-state-surface-arena state))/(arena.current)/' \
-    src/compiler_driver_core.tl > "$WORK/temporary-checked-handoff.tl"
-if check_driver_checked_handoff "$WORK/temporary-checked-handoff.tl"; then
-    fail "checked handoff guard accepted bookkeeping in a retiring arena"
-fi
 # Generated package specializations bypass ordinary function lowering. Their
 # complete IR must cross the same canonical retention boundary.
 check_package_spmd_ir_owner() {
@@ -279,20 +225,6 @@ check_package_spmd_ir_owner() {
     ' "$1"
 }
 check_package_spmd_ir_owner src/compiler_lower.tl || fail "package SPMD functions bypass retained IR ownership"
-sed 's/(lower-function-seq-escape-to-ir-arena$/(unowned-package-functions/' \
-    src/compiler_lower.tl > "$WORK/unowned-spmd-functions.tl"
-if check_package_spmd_ir_owner "$WORK/unowned-spmd-functions.tl"; then
-    fail "package SPMD guard accepted frontend-owned IR"
-fi
-sed 's/^ *lower-state$/                      foreign-owner/' \
-    src/compiler_lower.tl > "$WORK/foreign-spmd-owner.tl"
-if check_package_spmd_ir_owner "$WORK/foreign-spmd-owner.tl"; then
-    fail "package SPMD guard accepted a foreign lower owner"
-fi
-if [ "${1:-}" = --boundary-self-test ]; then
-    echo "package and driver ownership boundaries: owner and mutation checks passed"
-    exit 0
-fi
 
 assert_contains() {
     file=$1

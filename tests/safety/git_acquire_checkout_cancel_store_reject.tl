@@ -20,14 +20,13 @@
 
 (define (stage [source : acquire.Verified]) : i64
   (with
-    ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory]
-      [pins (materialize.new-identities) materialize.drop-identities])
+    ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
     (match (acquire.fetch-checkout!
       (Ok source)
       (acquire.new-report)
       (plan.v1-limits)
       (materialize.Options false)
-      (materialize.Target (& root) (&mut pins))
+      (& root)
       record-poll!
       ignore)
       [(Ok _) 0]

@@ -6,6 +6,8 @@
 (import compiler_backend as backend)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_state as be_state)
+(import compiler_backend_test_support as test_support)
+(import compiler_diagnostic as diagnostic)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
 (import compiler_object_archive as archive)
@@ -89,7 +91,6 @@
       (mir_obj.mir-data-sink-push-label! sink "g_init")
       (mir_obj.mir-data-sink-push-word-const! sink 42 8)
       (mir_obj.mir-data-sink-push-label! sink "g_priv")
-      (unless coff? (mir_obj.mir-data-sink-push-type-object! sink "g_priv"))
       (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_0" 0 8)
       (mir_obj.mir-data-sink-push-word-const! sink 8 8)
       ;; StaticArray with raw bytes + string reloc + align 8
@@ -203,7 +204,6 @@ entry_fn:
 g_init:
     .quad 42
 g_priv:
-    .type g_priv, @object
     .quad .L_str_0
     .quad 8
     .globl g_arr
@@ -260,10 +260,10 @@ g_arr:
       (unwrap-object (linux_asm.assemble-linux-x64-object (& legacy-text) true))]
     (test.assert-true
       (string.eq (& direct.bytes) (& legacy.bytes))
-      "Linux ELF64 direct static data object must match legacy text assembly byte-for-byte")
+      "Linux ELF64 direct static data object must match the same input assembled from text byte-for-byte")
     (test.assert-true
       (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-      "Linux ELF64 archive direct object must match legacy text assembly byte-for-byte")
+      "Linux ELF64 archive direct object must match the same input assembled from text byte-for-byte")
     (test.assert-i64-eq
       direct-ar.exports.symbols.len
       legacy-ar.exports.symbols.len
@@ -348,10 +348,10 @@ g_arr:
         (windows_asm.assemble-windows-x64-object (& legacy-text) true))]
     (test.assert-true
       (string.eq (& direct.bytes) (& legacy.bytes))
-      "Windows COFF64 direct static data object must match legacy text assembly byte-for-byte")
+      "Windows COFF64 direct static data object must match the same input assembled from text byte-for-byte")
     (test.assert-true
       (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-      "Windows COFF64 archive direct object must match legacy text assembly byte-for-byte")
+      "Windows COFF64 archive direct object must match the same input assembled from text byte-for-byte")
     (test.assert-i64-eq
       direct-ar.exports.symbols.len
       legacy-ar.exports.symbols.len
@@ -365,7 +365,6 @@ g_arr:
     (let
       [u1 (mir_obj.mir-data-sink-begin-unit elf-sink)]
       (mir_obj.mir-data-sink-push-align! elf-sink 8)
-      (mir_obj.mir-data-sink-push-type-object! elf-sink "priv_ro")
       (mir_obj.mir-data-sink-push-label! elf-sink "priv_ro")
       (mir_obj.mir-data-sink-push-word-const! elf-sink 7 8)
       (let
@@ -394,7 +393,6 @@ g_arr:
       [elf-legacy
         ".section \".rodata.priv_ro\",\"a\",@progbits
     .balign 8
-    .type priv_ro,@object
 priv_ro:
     .quad 7
 .section \".data.pub_data\",\"aw\",@progbits
@@ -415,7 +413,7 @@ pub_bss:
           (linux_asm.assemble-linux-x64-object (& elf-legacy) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "ELF sectioned rodata/data/bss must match legacy assembly byte-for-byte")))
+        "ELF sectioned rodata/data/bss must match the same input assembled from text byte-for-byte")))
   ;; Windows COFF COMDAT one_only rdata/data/bss
   (let
     [coff-sink (mir_obj.mir-data-sink-new true false)]
@@ -470,7 +468,7 @@ pub_bss:
           (windows_asm.assemble-windows-x64-object (& coff-legacy) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Windows COFF COMDAT rdata/data/bss must match legacy assembly byte-for-byte"))))
+        "Windows COFF COMDAT rdata/data/bss must match the same input assembled from text byte-for-byte"))))
 
 (define (build-prune-test-unit [prune? : bool]) : mir_obj.MirObjectUnit
   (let
@@ -592,11 +590,11 @@ entry_fn:
       (string.contains (& kept-obj.bytes) "DEAD_DIRECT_STRING")
       "non-pruned build retains optional literals")))
 
-(define (emit-source-mir-and-legacy-parity!
+(define (check-static-data-object!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [closed-elf? : bool]) : unit
-  (match (backend.compiler-backend-lower-source-for-target
+  (match (test_support.compiler-backend-lower-source-for-target
     (string.copy source)
     target)
     [(Ok prog spans owner)
@@ -634,57 +632,16 @@ entry_fn:
           (test.assert-true
             (not
               (string.contains (& mir-out.legacy-asm) "DIRECT_BYPASS_SENTINEL"))
-            "MirObjectUnit legacy-asm must not serialize user static string bytes")
+            "MirObjectUnit runtime text must not serialize user static string bytes")
           (test.assert-true
             (string.contains (& mir-obj-bytes.bytes) "DIRECT_BYPASS_SENTINEL")
             "Assembled MirObjectUnit binary must contain raw user string bytes")
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas owner))))]
-    [(Err _) (io.panic "lower failed in mir parity test")])
-  (match (backend.compiler-backend-lower-source-for-target
-    (string.copy source)
-    target)
-    [(Ok prog spans owner)
-      (let
-        [pools (ast.ast-node-pool-reader-context-current)]
-        [ps (profile_state.compiler-profile-state-new)]
-        [bs-txt
-          (be_state.compiler-backend-state-new
-            (ci.intern-compat-state-capture-active))]
-        (when
-          closed-elf?
-          (be_state.compiler-backend-state-set-closed-link! bs-txt true))
-        (let
-          [txt-out
-            (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-              bs-txt
-              pools
-              prog
-              target
-              (be_state.CompilerBackendMode.Scalar)
-              spans
-              false
-              false
-              ps)
-              [(Ok s) s]
-              [(Err _) (io.panic "legacy text emit failed")])]
-          [txt-obj-bytes
-            (unwrap-object
-              (if (be_state.compiler-backend-target-coff? target)
-                (windows_asm.assemble-windows-x64-object (& txt-out) false)
-                (linux_asm.assemble-linux-x64-object (& txt-out) false)))]
-          (test.assert-true
-            (string.contains (& txt-out) "DIRECT_BYPASS_SENTINEL")
-            "Legacy text emit must remain unchanged")
-          (test.assert-true
-            (string.contains (& txt-obj-bytes.bytes) "DIRECT_BYPASS_SENTINEL")
-            "Assembled legacy binary must contain user string bytes")
-          (lower.compiler-lower-arena-state-release!
-            (lower.compiler-lower-state-arenas owner))))]
-    [(Err _) (io.panic "lower failed in legacy parity test")]))
+    [(Err _) (io.panic "lower failed in static data test")]))
 
 (test
-  mir-object-end-to-end-backend-parity-linux-and-windows
+  mir-object-static-data-end-to-end-linux-and-windows
   (let
     [src
       "(define g_num : i64 123)
@@ -696,15 +653,15 @@ entry_fn:
   (let [f : f32 (cast 1.25 : f32)]
     (+ g_num (+ (cast f : i64) (+ (cast g_flt : i64) (take-str (& \"BORROWED_DESC_STR\")))))))
 "]
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       false)
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       true)
-    (emit-source-mir-and-legacy-parity!
+    (check-static-data-object!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
       false)))
@@ -1200,12 +1157,14 @@ entry_fn:
           (= (array-ref ou.fn-tail.slots 1) 1)
           (= (array-ref ou.fn-tail.slots 9) -3))
         "fc's 10-byte addq/call/ret tail jumps into fa's copy")
-      (match (mir_obj.mir-emit-all-functions!
+      (match (mir_obj.mir-emit-all-functions-tracked!
         (&mut parser.image)
         (&mut parser.unwind)
         (&mut parser.debug)
         (&mut parser.codeview)
-        (& ou))
+        (& ou)
+        (&mut (__tl_make-array sym.Position 0))
+        (&mut (__tl_make-array sym.Position 0)))
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])
       (test.assert-true
@@ -1247,7 +1206,7 @@ entry_fn:
       (shrink-test-fold-fb export-sink (& exports))
       -1
       "an exported fb keeps its own body"))
-  ;; The plan folds fb, but the legacy text takes its address.
+  ;; The plan folds fb, but runtime text takes its address.
   (let
     [sink (mir_obj.mir-data-sink-new false false)]
     [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -1265,19 +1224,21 @@ entry_fn:
         ".text\nuser:\n\tleaq fb(%rip), %rax\n\tret\n")
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])
-      (match (mir_obj.mir-emit-all-functions!
+      (match (mir_obj.mir-emit-all-functions-tracked!
         (&mut parser.image)
         (&mut parser.unwind)
         (&mut parser.debug)
         (&mut parser.codeview)
-        (& ou))
+        (& ou)
+        (&mut (__tl_make-array sym.Position 0))
+        (&mut (__tl_make-array sym.Position 0)))
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])
       (test.assert-true
         (!=
           (shrink-test-position (& parser.image) "fa")
           (shrink-test-position (& parser.image) "fb"))
-        "a legacy-text leaq of fb keeps its own body at encode")))
+        "a runtime-text leaq of fb keeps its own body at encode")))
   ;; The 10-byte suffixes match, but their calls carry abort rows (keyed by
   ;; return pc): only the 1-byte `ret` could be shared.
   (let
@@ -1483,7 +1444,7 @@ entry_fn:
           (= disp 2)
           (set! (array-ref ou.fn-instrs.slots 1).src2 (cast 3 : u8)))
         (test.assert-true
-          (not (mir_shrink.outline-unit? (& ou.fn-instrs) fu))
+          (not (mir_shrink.outline-unit-check? (& ou.fn-instrs) fu false false))
           "red zone, overflowing disp32 and indexed stack access each veto the whole caller"))))
   (let
     [sink (mir_obj.mir-data-sink-new true false)]
@@ -3722,8 +3683,8 @@ sib_empty_base:
 
 (test
   mir-object-detach-cold-text-policy-flags
-  ;; Verify mir-data-sink-detach-and-finish matches legacy cold-section policy:
-  ;; enabled only for closed Linux ELF -O2 (non-Os, non-debug, non-shared, non-PIC).
+  ;; mir-data-sink-detach-and-finish places cold code in its own section
+  ;; only for closed Linux ELF -O2 (non-Os, non-debug, non-shared, non-PIC).
   (for [c (iterator.range 0 6)]
     (let
       [target
@@ -4147,7 +4108,8 @@ sib_empty_base:
           (mir_obj.mir-sink-record-fallback!
             sink
             "__tl_spmd_ret_uniform_block"
-            "precheck:sym-runtime"))
+            "precheck:sym-runtime"
+            "%2 = add %0, %1 : i64"))
         (let
           [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
           (set! ou.cold-text (not coff?))
@@ -4166,6 +4128,11 @@ sib_empty_base:
               (& (array-ref ou.fn-fallbacks.slots 0).reason)
               "precheck:sym-runtime")
             "fallback reason preserved")
+          (test.assert-true
+            (string.eq
+              (& (array-ref ou.fn-fallbacks.slots 0).instr)
+              "%2 = add %0, %1 : i64")
+            "refused instruction preserved")
           (test.assert-i64-eq
             (mir_obj.mir-fn-frame-bytes
               (& ou)
@@ -4227,10 +4194,10 @@ sib_empty_base:
                   (array-ref metrics.fn-code-bytes 4)))
               "total-code-bytes equals sum of per-function code bytes")))))))
 
-(define (check-wave-tiled-fallback-target!
+(define (check-wave-tiled-refusal!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]) : unit
-  (match (backend.compiler-backend-lower-source-for-target
+  (match (test_support.compiler-backend-lower-source-for-target
     (string.copy source)
     target)
     [(Ok prog spans owner)
@@ -4242,78 +4209,32 @@ sib_empty_base:
             (ci.intern-compat-state-capture-active))]
         (be_state.compiler-backend-state-set-opt-level! bs 2)
         (be_state.compiler-backend-state-set-scalar-registers-enabled! bs true)
-        (let
-          [ou
-            (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-              bs
-              pools
-              prog
-              target
-              (be_state.CompilerBackendMode.Scalar)
-              spans
-              false
-              false
-              ps)
-              [(Ok u) u]
-              [(Err _) (io.panic "wave-tiled O2 MIR fallback test failed")])]
-          [metrics (mir_obj.mir-object-unit-code-bytes (& ou))]
-          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
-          [w0-idx : i64 -1]
-          [w1-idx : i64 -1]
-          (test.assert-true
-            (>= ou.fn-units.len 33)
-            "wave-tiled O2 MIR emitted >=33 non-fallback functions across B=32 boundary")
-          (test.assert-i64-eq
-            ou.fn-fallbacks.len
-            2
-            "wave-tiled O2 MIR recorded both sym-runtime fallbacks across waves")
-          (for [i (iterator.range 0 ou.fn-fallbacks.len)]
-            (let
-              [fb (& (array-ref ou.fn-fallbacks.slots i))]
-              (when
-                (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_wave0")
-                (set! w0-idx i))
-              (when
-                (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_wave1")
-                (set! w1-idx i))))
-          (test.assert-true
-            (>= w0-idx 0)
-            "wave 0 fallback entry found for __tl_spmd_ret_uniform_wave0")
-          (test.assert-true
-            (>= w1-idx 0)
-            "wave 1 fallback entry found for __tl_spmd_ret_uniform_wave1")
-          (test.assert-true
-            (string.eq
-              (& (array-ref ou.fn-fallbacks.slots w0-idx).reason)
-              "precheck:sym-runtime")
-            "wave 0 fallback recorded precheck:sym-runtime")
-          (test.assert-true
-            (string.eq
-              (& (array-ref ou.fn-fallbacks.slots w1-idx).reason)
-              "precheck:sym-runtime")
-            "wave 1 fallback recorded precheck:sym-runtime")
-          (test.assert-true
-            (string.contains (& ou.legacy-asm) "__tl_spmd_ret_uniform_wave0")
-            "__tl_spmd_ret_uniform_wave0 emitted in legacy-asm")
-          (test.assert-true
-            (string.contains (& ou.legacy-asm) "__tl_spmd_ret_uniform_wave1")
-            "__tl_spmd_ret_uniform_wave1 emitted in legacy-asm")
-          (test.assert-true
-            metrics.valid
-            "wave-tiled O2 MIR code-bytes inspection succeeds")
-          (test.assert-true
-            (> (string.string-length (& obj.bytes)) 0)
-            "wave-tiled O2 MIR object with fallbacks assembled cleanly")
-          (lower.compiler-lower-arena-state-release!
-            (lower.compiler-lower-state-arenas owner))))]
+        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+          bs
+          pools
+          prog
+          target
+          (be_state.CompilerBackendMode.Scalar)
+          spans
+          false
+          false
+          ps)
+          [(Ok _) (io.panic "wave-tiled O2 MIR took a refused function")]
+          [(Err d)
+            (test.assert-true
+              (string.contains
+                (& (deref d).message)
+                "__tl_spmd_ret_uniform_wave1` (precheck:sym-runtime)")
+              "a refusal in the second wave ends the emission")])
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas owner)))]
     [(Err _) (io.panic "lower failed in wave-tiled fallback test")]))
 
 (test
-  mir-wave-tiled-fallback-reasons-linux-win64
+  mir-wave-tiled-refusal-linux-win64
   ;; Exercise wave-tiled O2 MIR (>32 IPRA-independent functions crossing B=32)
-  ;; when functions inside both wave 0 and wave 1 fail precheck (`sym-runtime`):
-  ;; each fallback must be recorded with its exact reason while surrounding
-  ;; wave-planned functions emit via MIR.
+  ;; when one inside wave 1 fails precheck (`sym-runtime`): the error names it,
+  ;; after a full wave of planned functions.
   (let
     [source : String
       (with-scratch
@@ -4324,7 +4245,6 @@ sib_empty_base:
               [s : String (string.int->string i)]
               [fname : String
                 (cond
-                  [(= i 5) "__tl_spmd_ret_uniform_wave0"]
                   [(= i 33) "__tl_spmd_ret_uniform_wave1"]
                   [else (str_cat.str-cat "wave_leaf_" (& s))])]
               (set!
@@ -4343,7 +4263,7 @@ sib_empty_base:
               "(define (wave_fb_caller [a : i64]) : i64\n  (let\n    [acc : i64 a]"))
           (for [i (iterator.range 0 34)]
             (when
-              (and (!= i 5) (!= i 33))
+              (!= i 33)
               (let
                 [s : String (string.int->string i)]
                 [fname : String (str_cat.str-cat "wave_leaf_" (& s))]
@@ -4369,13 +4289,13 @@ sib_empty_base:
             ;; unsafe: standalone lowering and emission use persistent interner/AST
             ;; arenas and clear transient globals before returning; per-target IR
             ;; and MIR allocations are released before `iter-arena` is destroyed.
-            (check-wave-tiled-fallback-target! (& source) target)))
+            (check-wave-tiled-refusal! (& source) target)))
         (arena.destroy-safe! iter-arena)))))
 
 (test
   mir-object-unit-write-route-report-and-crosscheck
-  ;; Verify shared cold route-report TSV generation and legacy-asm fallback
-  ;; crosscheck failure reporting.
+  ;; The route report is written, and refused when runtime text defines a
+  ;; function that is not a runtime helper.
   (let
     [dir : String
       (match (fs.try-create-temp-dir "mir-route-report-test")
@@ -4415,13 +4335,13 @@ sib_empty_base:
         [(Ok)
           (test.assert-true
             false
-            "unrecorded legacy-asm label must fail crosscheck")]
+            "a function label in runtime text must fail the crosscheck")]
         [(Err message)
           (test.assert-true
             (string.contains
               (& message)
               "unrecorded fallback function in legacy-asm: _tl_unrecorded_fn")
-            "crosscheck error names unrecorded legacy-asm label")]))
+            "the crosscheck error names the runtime-text label")]))
     (match (fs.try-remove-file-if-exists (& report-path))
       [(OkIoUnit) unit]
       [(ErrIoUnit _) unit])
@@ -4496,7 +4416,7 @@ sib_empty_base:
             (if (= ti 0)
               (be_state.CompilerBackendTarget.Linux)
               (be_state.CompilerBackendTarget.Windows))]
-          (match (backend.compiler-backend-lower-source-for-target
+          (match (test_support.compiler-backend-lower-source-for-target
             (string.copy (& source))
             target)
             [(Ok prog spans owner)
@@ -5065,3 +4985,89 @@ sib_empty_base:
       (test.assert-true
         (not (string.contains (& name) "-"))
         "abort thunk names carry no sign"))))
+
+;; An inner direct-object emission Err stays fatal and detaches the MIR data
+;; sink instead of producing a partial MirObjectUnit or falling back.
+(test
+  mir-data-sink-detach-and-finish-propagates-error
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [sink : mir_obj.MirDataSinkHandle
+      (mir_obj.mir-data-sink-attach!
+        state
+        (be_state.CompilerBackendTarget.Linux))]
+    [diag : diagnostic.CompilerDiagnostic
+      (diagnostic.compiler-diagnostic-at-start
+        "input.tl"
+        "direct object failed")]
+    [result : mir_obj.ResultMirObjectUnit
+      (mir_obj.mir-data-sink-detach-and-finish
+        state
+        sink
+        (be_state.ResultCompilerBackendBuffer.Err (box diag)))]
+    [detached : bool
+      (= (be_state.compiler-backend-state-mir-data-sink-address state) 0)]
+    [failed : bool
+      (match result
+        [(Ok _) false]
+        [(Err kept)
+          (string.eq
+            (diagnostic.compiler-diagnostic-message (& (deref kept)))
+            "direct object failed")])]
+    (backend.compiler-backend-state-release-final-arenas! state)
+    (test.assert-true
+      detached
+      "mir-data-sink-detach-and-finish must detach the MIR data sink on Err")
+    (test.assert-true
+      failed
+      "mir-data-sink-detach-and-finish must propagate the Err diagnostic")))
+
+;; Over-aligned non-library globals on Windows COFF emit `.data` and `.bss`
+;; with `.balign 64` / `.balign 4096` and encode matching COFF section
+;; alignment flags, matching the same data assembled from text byte for byte.
+(test
+  mir-data-sink-coff-overaligned-data-and-bss
+  (let
+    [coff-sink (mir_obj.mir-data-sink-new true false)]
+    (let
+      [u1 (mir_obj.mir-data-sink-begin-unit coff-sink)]
+      (mir_obj.mir-data-sink-push-align! coff-sink 64)
+      (mir_obj.mir-data-sink-push-global! coff-sink "aligned_data_64")
+      (mir_obj.mir-data-sink-push-label! coff-sink "aligned_data_64")
+      (mir_obj.mir-data-sink-push-zero! coff-sink 64)
+      (let
+        [sec (mir_obj.MirSectionSpec.Data)]
+        (mir_obj.mir-data-sink-end-unit! coff-sink (& sec) 0 u1)))
+    (let
+      [u2 (mir_obj.mir-data-sink-begin-unit coff-sink)]
+      (mir_obj.mir-data-sink-push-align! coff-sink 4096)
+      (mir_obj.mir-data-sink-push-global! coff-sink "aligned_bss_4096")
+      (mir_obj.mir-data-sink-push-label! coff-sink "aligned_bss_4096")
+      (mir_obj.mir-data-sink-push-zero! coff-sink 4096)
+      (let
+        [sec (mir_obj.MirSectionSpec.Bss)]
+        (mir_obj.mir-data-sink-end-unit! coff-sink (& sec) 0 u2)))
+    (let
+      [coff-unit (mir_obj.mir-data-sink-finish coff-sink (text_buf.empty))]
+      [coff-legacy
+        ".data
+    .balign 64
+    .globl aligned_data_64
+aligned_data_64:
+    .zero 64
+.section .bss,\"bw\"
+    .balign 4096
+    .globl aligned_bss_4096
+aligned_bss_4096:
+    .zero 4096
+"]
+      [direct
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& coff-unit) true))]
+      [legacy
+        (unwrap-object
+          (windows_asm.assemble-windows-x64-object (& coff-legacy) true))]
+      (test.assert-true
+        (string.eq (& direct.bytes) (& legacy.bytes))
+        "COFF over-aligned .data (64) and .bss (4096) match the same data assembled from text"))))

@@ -1,5 +1,6 @@
 (import stdlib.byte_buf)
 (import stdlib.crypto_secret as secret)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.math)
@@ -803,7 +804,89 @@
     (test.assert-i64-eq closed 1 "401 retires the initial connection")
     (test.assert-i64-eq source-closes 2 "both fixture sources retire once")))
 
+(define (check-empty-file [path : (& str)] [mode : Case]) : unit
+  (reset-fixture mode)
+  (let
+    [plan (http.HttpRequestPlanFixed 0)]
+    [descriptor
+      (source.body-descriptor
+        (& plan)
+        (source.default-source-limits)
+        (http.HttpHeaderSensitive))]
+    [attempt
+      (match (source.body-file
+        path
+        descriptor
+        (& (encode.default-request-body-limits)))
+        [(HttpBodyFileReady attempt _) attempt]
+        [_ (io.panic "empty file")])]
+    (match (drive (fixture-request) (chain.ChainOneShot attempt))
+      [(ChainStopped progress failure)
+        (test.assert-true
+          (match failure
+            [(ChainRedirectRejected (HttpRedirectReplayRequired))
+              (= mode (ZeroRedirect))]
+            [(ChainDriverStopped (BodyReplayRequired)) (= mode (Zero))]
+            [_ false])
+          "file cannot repeat")
+        (match progress.last-source
+          [(SourceReport report)
+            (test.assert-i64-eq report.counts.fills 1 "one EOF probe")
+            (test.assert-i64-eq report.counts.closes 1 "one file close")
+            (test.assert-true
+              (match report.close
+                [(HttpBodyClosed) true]
+                [_ false])
+              "completed report preserved")]
+          [_ (io.panic "file report lost")])]
+      [_ (io.panic "file repeated")])
+    (test.assert-i64-eq providers 0 "no file credentials")
+    (test.assert-i64-eq opened 1 "one file request")
+    (test.assert-i64-eq closed 1 "file connection retired")))
+
+(define (check-zero-policy) : unit
+  (let
+    [dir
+      (match (fs.try-create-temp-dir "typelisp-chain-file")
+        [(OkIoString directory) directory]
+        [_ (io.panic "temporary directory")])]
+    [path (fs.path-join (& dir) "empty")]
+    [payload : String ""]
+    [limits (source.default-source-limits)]
+    [descriptor : (source.HttpBodyDescriptor payload)
+      (source.HttpBodyDescriptor
+        (source.HttpBodyExact 0)
+        limits
+        (http.HttpHeaderPublic))]
+    (io.write-file (& path) (byte_buf.str-as-bytes ""))
+    (check-empty-file (& path) (Zero))
+    (check-empty-file (& path) (ZeroRedirect))
+    (test.assert-i64-eq (fs.remove-file-status (& path)) 0 "remove payload")
+    (test.assert-i64-eq (fs.remove-dir-status (& dir)) 0 "remove directory")
+    (reset-fixture (ZeroRedirect))
+    (match (source.body-bytes-factory
+      (byte_buf.str-as-bytes (& payload))
+      limits
+      (http.HttpHeaderPublic)
+      1)
+      [(HttpBodyFactoryReady factory _)
+        (match (drive
+          (fixture-request)
+          (chain.ChainFactory factory (source.HttpBodyOneShot descriptor)))
+          [(ChainStopped
+              progress
+              (ChainPreparationFailed (HttpExchangeInvalidSource)))
+            (test.assert-true
+              (match progress.factory-close
+                [(FactoryClosed (HttpBodyClosed)) true]
+                [_ false])
+              "mismatched factory retired")]
+          [_ (io.panic "ordinary zero must use trivial capability")])]
+      [_ (io.panic "zero factory")])
+    (test.assert-i64-eq opened 0 "invalid policy rejected before opening")))
+
 (define (main) : i64
+  (check-zero-policy)
   (succeeds (Fixed) 1 3 3 3)
   (succeeds (Chunked) 1 3 3 3)
   (succeeds (EarlyReplay) 1 3 3 2)

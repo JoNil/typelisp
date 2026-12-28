@@ -60,6 +60,7 @@ cli_transcripts_files() {
                 tests/cli/public-arena-end-operator.cases \
                 tests/cli/public-git-refs.cases \
                 tests/cli/public-git-native-checkout.cases \
+                tests/cli/public-git-general-hosts.cases \
                 tests/cli/public-git.cases \
                 tests/cli/public-inline-dispatch.cases \
                 tests/cli/public-package-dispatch.cases \
@@ -88,9 +89,11 @@ cli_transcripts_files() {
                 tests/cli/public-c358-dep-arena-handle.cases \
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \
+                tests/cli/public-c410-strict-callbacks.cases \
                 tests/cli/public-c451-entry-name-buckets.cases \
                 tests/cli/public-c454-arena-handle.cases \
                 tests/cli/public-c454-callback-splits.cases \
+                tests/cli/public-c454-field-cleanup.cases \
                 tests/cli/public-c454-package-callbacks.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
@@ -104,7 +107,9 @@ cli_transcripts_files() {
                 tests/cli/public-macro-made-names.cases \
                 tests/cli/public-macro-fresh-names.cases \
                 tests/cli/public-macro-names.cases \
+                tests/cli/public-module-name-text-id.cases \
                 tests/cli/public-macro-output-paths.cases \
+                tests/cli/public-for-owned-item-span.cases \
                 tests/cli/public-generated-decl-context.cases \
                 tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
@@ -112,7 +117,8 @@ cli_transcripts_files() {
                 tests/cli/public-extern-safe.cases \
                 tests/cli/public-qualified-helper-unimported.cases \
                 tests/cli/public-macro-helper-identity.cases \
-                tests/cli/public-constructor-function-value.cases
+                tests/cli/public-constructor-function-value.cases \
+                tests/cli/public-function-value-objects.cases
             ;;
         3)
             printf '%s\n' \
@@ -120,6 +126,7 @@ cli_transcripts_files() {
                 tests/cli/public-entry-parameters.cases \
                 tests/cli/public-entry-result.cases \
                 tests/cli/public-lint.cases \
+                tests/cli/public-lint-tuple-write.cases \
                 tests/cli/public-lint-boolean-if.cases \
                 tests/cli/public-lint-manual-result-fix.cases \
                 tests/cli/public-lint-coverage-scale.cases \
@@ -129,7 +136,8 @@ cli_transcripts_files() {
                 tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \
                 tests/cli/public-prebuilt-vector-macro.cases \
-                tests/cli/public-installed-stdlib.cases
+                tests/cli/public-installed-stdlib.cases \
+                tests/cli/public-linux-dynamic-link-args.cases
             ;;
         4)
             printf '%s\n' \
@@ -140,6 +148,8 @@ cli_transcripts_files() {
                 tests/cli/public-check-lint-sessions.cases \
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-prebuilt-debug.cases \
+                tests/cli/public-comptime-purity-effects.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
                 tests/cli/public-prebuilt-spent-macros.cases \
                 tests/cli/public-prebuilt-function-validation.cases \
@@ -187,11 +197,13 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-extra-tli-macro-alias.cases \
                 tests/cli/public-extra-tli-macro-operands.cases \
+                tests/cli/public-elem-ptr-tli.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-imported-holds-reference.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \
+                tests/cli/public-comptime-fuel.cases \
                 tests/cli/public-max-errors-edges.cases \
                 tests/cli/public-package-operation-events.cases \
                 tests/cli/public-discovery.cases \

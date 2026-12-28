@@ -5,14 +5,22 @@ char_comparisons|all|0,1,2|tests/integration/char_comparisons.tl|42|-|-|-|-
 char_comparison_immediates|all|0,1,2|tests/integration/char_comparison_immediates.tl|42|-|-|-|-
 byte_buf_live_full|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|42|-|0|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|-
 byte_buf_live_mut_full|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|42|-|1|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|-
-byte_buf_live_oversize|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|2|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_maximum|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|3|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_negative|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|4|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_empty_oversize|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|5|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_mut_oversize|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|6|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_mut_maximum|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|13|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_mut_negative|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|7|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_mut_empty_oversize|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|8|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_oversize|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|2|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-view buf.slots 0 buf.len))}: array index out of bounds: index=5 length=4\n
+byte_buf_live_oversize|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|2|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_maximum|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|3|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-view buf.slots 0 buf.len))}: array index out of bounds: index=9223372036854775807 length=4\n
+byte_buf_live_maximum|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|3|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_negative|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|4|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-view buf.slots 0 buf.len))}: array index out of bounds: index=-1 length=4\n
+byte_buf_live_negative|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|4|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_empty_oversize|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|5|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-view buf.slots 0 buf.len))}: array index out of bounds: index=1 length=0\n
+byte_buf_live_empty_oversize|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|5|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_mut_oversize|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|6|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-mut-view buf.slots 0 buf.len))}: array index out of bounds: index=5 length=4\n
+byte_buf_live_mut_oversize|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|6|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_mut_maximum|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|13|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-mut-view buf.slots 0 buf.len))}: array index out of bounds: index=9223372036854775807 length=4\n
+byte_buf_live_mut_maximum|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|13|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_mut_negative|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|7|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-mut-view buf.slots 0 buf.len))}: array index out of bounds: index=-1 length=4\n
+byte_buf_live_mut_negative|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|7|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_mut_empty_oversize|all|0,1|tests/integration/byte_buf_live_bounds.tl|134|-|8|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-mut-view buf.slots 0 buf.len))}: array index out of bounds: index=1 length=0\n
+byte_buf_live_mut_empty_oversize|all|2|tests/integration/byte_buf_live_bounds.tl|134|-|8|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
 byte_buf_live_empty|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|42|-|9|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|-
 byte_buf_live_mut_empty|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|42|-|10|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|-
 byte_buf_live_append_negative|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|11|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
@@ -20,11 +28,11 @@ byte_buf_live_append_overflow|all|0,1,2|tests/integration/byte_buf_live_bounds.t
 argv|all|-|tests/integration/argv.tl|7|alpha\n|alpha beta|stdlib/io.tl stdlib/string.tl|-
 bytes_view_no_alloc|all|-|tests/integration/bytes_view_no_alloc.tl|42|-|-|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|-
 bytes_view_no_alloc|all|0,2|tests/integration/bytes_view_no_alloc.tl|42|-|-|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib
-bytes_view_trap_negative_start|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|1|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: array index out of bounds\n
-bytes_view_trap_negative_length|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|2|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: array index out of bounds\n
-bytes_view_trap_overflow|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|3|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: array index out of bounds\n
-bytes_view_trap_past_end|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|4|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: array index out of bounds\n
-bytes_view_trap_subview_past_end|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|5|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: array index out of bounds\n
+bytes_view_trap_negative_start|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|1|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:115:23: array index out of bounds: index=-1 length=5\n
+bytes_view_trap_negative_length|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|2|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:116:23: array index out of bounds: index=-1 length=5\n
+bytes_view_trap_overflow|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|3|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:117:23: array index out of bounds: index=9223372036854775807 length=4\n
+bytes_view_trap_past_end|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|4|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:118:23: array index out of bounds: index=1 length=0\n
+bytes_view_trap_subview_past_end|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|5|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-view view start count))}: array index out of bounds: index=6 length=5\n
 hello|all|-|tests/integration/hello.tl|42|-|-|-|-
 print|all|-|tests/integration/print.tl|0|42\nfalse\n|-|-|-
 print_char|all|-|tests/integration/print_char.tl|0|A\n|-|-|-

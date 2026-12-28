@@ -112,18 +112,12 @@
 (define (compiler-reg-smoke-descriptor-pair-group-ok?) : bool
   (let
     [func : ir.CompilerIrFunction (compiler-reg-smoke-descriptor-pair-function)]
-    [types : reg.CompilerRegVarTypes
-      (reg_tests.compiler-reg-function-var-types func)]
     [representations : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
     [groups : live.CompilerLiveI64Set
-      (match (& func)
-        [(Function _ _ _ _ blocks _ _)
-          (reg.compiler-reg-function-group-vars
-            (ast.ast-node-pool-reader-type-segment-bases)
-            blocks
-            types
-            (& representations))])]
+      (reg_tests.compiler-reg-test-function-group-vars
+        (& func)
+        (& representations))]
     (and
       ;; Inline 16-byte String is a 2-word register group (#7962); dynamic arrays
       ;; remain scalar 1-word handles until #7963.

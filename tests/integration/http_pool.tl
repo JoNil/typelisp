@@ -8,6 +8,7 @@
 (import stdlib.byte_buf)
 (import stdlib.crypto_secret as secret)
 (import stdlib.io)
+(import stdlib.fs)
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.http_auth_wire as wire)
@@ -1032,6 +1033,61 @@
       (expect
         (= (pool.pool-stats (& p)).stale-retries before)
         "5f never retries OneShot"))
+    (let
+      [dir
+        (match (fs.try-create-temp-dir "typelisp-stale-file")
+          [(OkIoString directory) directory]
+          [_ (io.panic "temporary directory")])]
+      [path (fs.path-join (& dir) "upload")]
+      (for [length (iterator.range 0 2)]
+        (io.write-file
+          (& path)
+          (if (= length 0)
+            (byte_buf.str-as-bytes "")
+            (byte_buf.str-as-bytes "x")))
+        (let
+          [plan (http.HttpRequestPlanFixed length)]
+          [tok (seed-idle-a! (&mut p) (&mut state))]
+          [before (pool.pool-stats (& p)).stale-retries]
+          [created total-creates]
+          (set! (array-ref sock-write-mode tok) 1)
+          (match (source.body-file
+            (& path)
+            (source.body-descriptor
+              (& plan)
+              (source.default-source-limits)
+              (http.HttpHeaderSensitive))
+            (& ul))
+            [(HttpBodyFileRejected _) (io.panic "file rejected")]
+            [(HttpBodyFileReady attempt capability)
+              (match (pool.pool-request-source!
+                (&mut p)
+                (&mut state)
+                (http.HttpMethod (byte_buf.from-string "POST"))
+                (& u-a)
+                (http.clone-http-headers (& h-a))
+                (http.HttpRequestBodyFixed length)
+                ul
+                (trailer_policy.trailer-policy-empty)
+                attempt
+                (& capability)
+                (caps))
+                [(PoolSourceResponseOk r _)
+                  (pool.pool-response-abandon! (&mut p) r)
+                  (io.panic "file retried")]
+                [(PoolSourceResponseErr (PoolTransportError err) report)
+                  (expect
+                    (= err.kind (connector.IoFailed))
+                    "file stale write error")
+                  (expect (= report.counts.closes 1) "file closed after stale")
+                  (expect (= report.counts.fills 0) "no read on stale")]
+                [_ (io.panic "file stale failure")])])
+          (expect
+            (= (pool.pool-stats (& p)).stale-retries before)
+            "no file retry")
+          (expect (= total-creates created) "no redial")))
+      (expect (= (fs.remove-file-status (& path)) 0) "remove payload")
+      (expect (= (fs.remove-dir-status (& dir)) 0) "remove directory"))
     ;; 5g. Reused + partial write (5B accepted then Reset) -> NEVER retries!
     (let
       [tok (seed-idle-a! (&mut p) (&mut state))]
@@ -1829,6 +1885,33 @@
       [cap-zero : (source.HttpBodyCapability payload)
         (source.HttpBodyTrivialZero)]
       (set! (array-ref sock-write-mode tok) 1)
+      (let
+        [descriptor
+          (source.HttpBodyDescriptor
+            (source.HttpBodyExact 0)
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))]
+        (match (source.body-empty descriptor)
+          [(HttpBodySourceReady attempt)
+            (match (pool.pool-request-source!
+              (&mut p)
+              (&mut state)
+              (http.HttpMethod (byte_buf.from-string "POST"))
+              (& u-a)
+              (http.clone-http-headers (& h-a))
+              (http.HttpRequestBodyFixed 0)
+              ul
+              (trailer_policy.trailer-policy-empty)
+              attempt
+              (& (source.HttpBodyOneShot descriptor))
+              (caps))
+              [(PoolSourceResponseErr
+                (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                report)
+                (expect (= report.counts.fills 0) "no empty body read")
+                (expect (= report.counts.closes 1) "empty source closed")]
+              [_ (io.panic "ordinary zero requires trivial capability")])]
+          [_ (io.panic "empty source")]))
       ;; Non-empty fixed source paired with HttpBodyNoBody -> rejected before I/O.
       (match (source.body-bytes
         (byte_buf.as-bytes (& payload))

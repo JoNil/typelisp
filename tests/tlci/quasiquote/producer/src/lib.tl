@@ -1,4 +1,14 @@
 (import stdlib.arena)
+(import stdlib.comptime)
+
+(defmacro (literal-types [emit : Expr]) : Decls
+  `(,emit
+    ,(comptime.type-expr (comptime.expr-type `unit))
+    ,(comptime.type-expr (comptime.expr-type `42))
+    ,(comptime.type-expr (comptime.expr-type `1.5))
+    ,(comptime.type-expr (comptime.expr-type `true))
+    ,(comptime.type-expr (comptime.expr-type `'a'))
+    ,(comptime.type-expr (comptime.expr-type `"s"))))
 
 (defmacro (resource [init : Expr] [value : Expr] [cleanup : Expr]) : Expr
   `(with ([held ,init ,cleanup]) (+ held ,value)))

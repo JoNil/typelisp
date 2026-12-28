@@ -226,6 +226,27 @@
 (define elf-full-relro-contract : String
   "typelisp.elf-linker-full-relro.v1")
 
+;: Closed Windows external-tool flavor contracts (#7423) carried in
+;: `profile.runtime-identities`. A sealed Windows adapter selects its tool
+;: syntax solely from these profile contracts, never from executable basenames.
+(define windows-tool-clang-gnu-asm-contract : String
+  "typelisp.windows-tool.clang-gnu-asm.v1")
+(define windows-tool-msvc-link-contract : String
+  "typelisp.windows-tool.msvc-link.v1")
+(define windows-tool-lld-link-contract : String
+  "typelisp.windows-tool.lld-link.v1")
+(define windows-tool-msvc-lib-contract : String
+  "typelisp.windows-tool.msvc-lib.v1")
+(define windows-tool-llvm-ar-contract : String
+  "typelisp.windows-tool.llvm-ar.v1")
+
+;: The contract a Windows profile names to require PE linker hardening rows
+;: it attests: `AddressRandomization` (`/DYNAMICBASE` + `/HIGHENTROPYVA`),
+;: `NoExecute` (`/NXCOMPAT`), `ControlFlowGuard` (`/GUARD:CF`), `Cet`
+;: (`/CETCOMPAT`), and `EhContinuation` (`/GUARD:EHCONT`).
+(define windows-hardening-contract : String
+  "typelisp.windows-linker-hardening.v1")
+
 (defstruct HardeningRow
   (feature HardeningFeature)
   (requirement HardeningRequirement)
@@ -486,6 +507,8 @@
 (defstruct NativeRootBinding
   (root-id String)
   (host-path String))
+
+(clone.gen-clone NativeRootBinding)
 
 (defstruct NativeLinkInvocation
   (roots (__tl_dyn-array NativeRootBinding))

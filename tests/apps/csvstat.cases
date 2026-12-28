@@ -314,8 +314,9 @@ sh cp "{{dir}}/main.tl.edited" "{{dir}}/csvstat/src/main.tl"
 sh sed 's/^rows	/records	/' "{{dir}}/csvstat/expected/scores.stdout" > "{{dir}}/edited.stdout"
 test -n "$(grep '^records	4$' "{{dir}}/edited.stdout")"
 step interrupt
+sh . "{{root}}/scripts/lib-package-lock-test-wait.sh" && CCV_lock_compiler=$(package_lock_controls_compiler "{{root}}" "{{compiler}}")
 sh : > "{{dir}}/release" && CCV_release=$(cc_native_path "{{dir}}/release")
-sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 5 -- env TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" "{{compiler}}" build
+sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 5 -- env TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" "{{lock_compiler}}" build
 test -f "{{dir}}/release.ready"
 sh rm "{{dir}}/release"
 sh find "{{dir}}/csvstat/target" -type f -exec cksum {} + | LC_ALL=C sort > "{{dir}}/target.after"

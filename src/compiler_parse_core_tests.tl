@@ -2720,8 +2720,8 @@
         (match (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))
           [(DefStruct _ _ repr _ _)
             (match (ast.ast-struct-repr-value-ref (& repr))
-              [(C _ aligns) (= (ast.ast-field-aligns-len aligns) want)]
-              [(Default) false])]
+              [(or (C _ aligns) (Default _ aligns))
+                (= (ast.ast-field-aligns-len aligns) want)])]
           [_ false]))]
     [(Err _) false]))
 
@@ -2765,6 +2765,24 @@
     (compiler-parse-field-aligns-len-is?
       "(defstruct T (:repr c) (:align 8) (a u8))"
       0)
+    (compiler-parse-aligns-are?
+      "(defstruct CacheLine (:align 64) (x i64))"
+      0
+      64
+      0)
+    (compiler-parse-aligns-are?
+      "(defstruct OrdinaryField (a u8) (b u8 (:align 32)) (c u8))"
+      1
+      0
+      32)
+    (compiler-parse-aligns-are?
+      "(defstruct WithCleanup (:cleanup close) (:align 16) (fd i64 (:align 16)))"
+      0
+      16
+      16)
+    (compiler-parse-field-aligns-len-is?
+      "(defstruct OrdinaryField (a u8) (b u8 (:align 32)) (c u8))"
+      2)
     (compiler-parse-aligns-are? "(defstruct Plain (:repr c) (x i64))" 0 0 0)
     (compiler-parse-aligns-are? "(defstruct Plain (x i64))" 0 0 0)))
 
@@ -2875,11 +2893,11 @@
 (define (compiler-parse-repr-c-align-error-tests-ok?) : bool
   (and
     (compiler-parse-error-ok?
-      "(defstruct Bad (:align 8) (x i64))"
-      "parse: defstruct :align metadata requires (:repr c) metadata")
+      "(defstruct Bad (:align 8) (:align 8) (x i64))"
+      "parse: duplicate defstruct :align metadata")
     (compiler-parse-error-ok?
-      "(defstruct Bad (:cleanup close) (:align 8) (x i64))"
-      "parse: defstruct :align metadata requires (:repr c) metadata")
+      "(defstruct Bad (x i64) (:align 8))"
+      "parse: defstruct metadata must appear before fields")
     (compiler-parse-error-ok?
       "(defstruct Bad (:repr c) (:align 8) (:align 8) (x i64))"
       "parse: duplicate defstruct :align metadata")
@@ -2908,11 +2926,8 @@
       "(defstruct Bad (:repr c) (:align 8192) (x i64))"
       "parse: :align value must be a power of two from 1 through 4096")
     (compiler-parse-error-ok?
-      "(defstruct Bad (x i64 (:align 8)))"
-      "parse: field :align metadata requires struct (:repr c) metadata")
-    (compiler-parse-error-ok?
-      "(defstruct Bad (:cleanup close) (x i64 (:align 8)))"
-      "parse: field :align metadata requires struct (:repr c) metadata")
+      "(defstruct Bad (x i64 (:align 8) (:align 16)))"
+      "parse: duplicate field :align metadata")
     (compiler-parse-error-ok?
       "(defstruct Bad (:repr c) (x i64 (:align 8) (:align 16)))"
       "parse: duplicate field :align metadata")
@@ -2943,11 +2958,11 @@
       4
       3)
     (compiler-parse-diagnostic-location-ok?
-      "align-without-repr.tl"
+      "align-ordinary-invalid.tl"
       "(defstruct Bad
-  (:align 8)
+  (:align 8192)
   (x i64))"
-      "parse: defstruct :align metadata requires (:repr c) metadata"
+      "parse: :align value must be a power of two from 1 through 4096"
       2
       3)
     (compiler-parse-diagnostic-location-ok?
