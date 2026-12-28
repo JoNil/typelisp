@@ -210,31 +210,6 @@
 (define (edge-form [p : (& Plan)] [edge : i64]) : i64
   (cast (array-ref p.forms edge) : i64))
 
-(define (class-name [class : i64]) : String
-  (match class
-    [0 "local"]
-    [1 "preemptible"]
-    [2 "protected"]
-    [3 "hidden"]
-    [4 "import"]
-    [5 "weak-import"]
-    [_ "weak-zero"]))
-
-(define (form-name [form : i64]) : String
-  (match form
-    [0 "none"]
-    [1 "direct"]
-    [2 "got"]
-    [3 "plt"]
-    [4 "copy"]
-    [5 "relative"]
-    [6 "symbolic"]
-    [7 "tls-le"]
-    [8 "tls-ie"]
-    [9 "tls-gd"]
-    [10 "tls-ld"]
-    [_ "tls-dtpoff"]))
-
 ;; A provider's st_type as a provider kind; GNU IFUNCs bind like functions.
 (define (symbol-provider-kind [kind : (& elf.ElfSymbolType)]) : i64
   (match kind
@@ -544,13 +519,6 @@
 
 (define (defined-symbol? [s : (& graph.LinkSymbol)]) : bool
   (or (>= s.section 0) (= s.section graph.absolute) (boundary-symbol? s)))
-
-(define (symbol-kind [s : (& graph.LinkSymbol)]) : i64
-  (match (bit-and s.info 15)
-    [1 provider-object]
-    [2 provider-function]
-    [6 provider-tls]
-    [_ provider-other]))
 
 ;; The binding row of a canonical symbol before any edge is seen.
 (define (bind-symbol [b : (&mut (Builder g))] [index : i64]) : graph.Status
