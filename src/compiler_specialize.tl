@@ -4292,7 +4292,8 @@
           templates
           state
           (spec-template-env-data (SpecTemplateEnv templates.address)).module
-          name)
+          name
+          alias)
           [(Ok values runtime-args)
             (let
               [specialized-name-id : i64
@@ -4319,6 +4320,11 @@
                   runtime-args)))]
           [(Err diag) (Err diag)]))]))
 
+(define (spec-arity-word [count : i64]) : String
+  (if (= count 1)
+    " argument"
+    " arguments"))
+
 (define (spec-rewrite-specialized-args-at
   [params : (& params ast.AstParamList)]
   [args : (& args ast.AstExprList)]
@@ -4327,7 +4333,8 @@
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
   [arg-module : i64]
-  [fn-name : String]) : ResultSpecArgs
+  [fn-name : String]
+  [alias : i64]) : ResultSpecArgs
   (cond
     [(and (>= index (ast.ast-param-list-len params)) (>= index args.len))
       (Ok (spec-value-list-new) (ast.ast-expr-list-new))]
@@ -4337,7 +4344,24 @@
           (if (>= index args.len)
             call-id
             (ast.ast-expr-list-get args index 0))]
-        [message "specialize: arity mismatch"]
+        [called : String
+          (if (< alias 0)
+            (string.copy (& fn-name))
+            (str_cat.str-cat
+              (spec_ci.intern-compat-state-str (spec-state-intern state) alias)
+              "."
+              (string.copy (& fn-name))))]
+        [expected : i64 (ast.ast-param-list-len params)]
+        [message : String
+          (str_cat.str-cat
+            "specialize: arity mismatch: "
+            called
+            " expected "
+            (string.int->string expected)
+            (spec-arity-word expected)
+            ", got "
+            (string.int->string args.len)
+            (spec-arity-word args.len))]
         (Err
           (box
             (cdiag.compiler-diagnostic-emission
@@ -4415,7 +4439,8 @@
                   templates
                   state
                   arg-module
-                  fn-name)
+                  fn-name
+                  alias)
                   [(Ok rest-values rest-runtime)
                     (Ok (spec-value-cons value rest-values) rest-runtime)]
                   [(Err diag) (Err diag)]))
@@ -4430,7 +4455,8 @@
                   templates
                   state
                   arg-module
-                  fn-name)
+                  fn-name
+                  alias)
                   [(Ok values rest-runtime)
                     (Ok
                       values
