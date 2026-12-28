@@ -81252,7 +81252,8 @@
   [second : TcSelectedOccurrence]
   [diverged? : bool]
   [syntax : typed.TypedSyntax]
-  [source : ownership.OwnershipSource]
+  [body-source : (& body-source ownership.OwnershipSource)]
+  [scope-source : (& scope-source ownership.OwnershipSource)]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
     lease
@@ -81263,7 +81264,7 @@
     env
     body-id
     ast.AstMaybeType.No
-    (& source)
+    body-source
     (and
       (tc-selected-represented? (& first))
       (tc-selected-represented? (& second)))
@@ -81283,7 +81284,7 @@
                 (tc-selected-publish-flow
                   (ResultTcType.Ok ast.AstType.Unit)
                   syntax
-                  (& source)
+                  scope-source
                   typed.TypedOperation.Sequence
                   (let
                     [first : typed.TypedOccurrenceId first-id]
@@ -81303,7 +81304,7 @@
                         (tc-selected-publish-flow
                           (ResultTcType.Ok ast.AstType.Unit)
                           syntax
-                          (& source)
+                          scope-source
                           typed.TypedOperation.Sequence
                           (let
                             [first : typed.TypedOccurrenceId first-id]
@@ -81427,7 +81428,8 @@
                         (tc-selected-occ-none)
                         diverged?
                         syntax
-                        source
+                        (& source)
+                        (& source)
                         after)
                       (match (tc-selected-publish-literal
                         ast.AstType.I64
@@ -81460,7 +81462,8 @@
                                 started
                                 false
                                 syntax
-                                source
+                                (& source)
+                                (& source)
                                 indexed)])])))]))]
           [_
             (TcSelectedResult.Err
@@ -81748,6 +81751,34 @@
                   (tc-selected-occ-none)
                   after))])]))))
 
+(define (tc-selected-for-owned-item-source [source : ownership.OwnershipSource]) : ownership.OwnershipSource
+  (let
+    [cursor : i64 source.expansion]
+    (while (ci.intern-expansion-live? cursor)
+      (let
+        [frame : ci.InternExpansionFrame
+          (ownership.ownership-expansion-at cursor)]
+        (when
+          (>= frame.macro-name-id 0)
+          (when
+            (and (>= frame.invocation-path-id 0) (> frame.start-line 0))
+            (set! source.line frame.start-line)
+            (set! source.column frame.start-column)
+            (set!
+              source.expansion
+              (ownership.ownership-expansion-frame
+                source.expansion
+                -1
+                frame.start-line
+                frame.start-column
+                frame.end-line
+                frame.end-column
+                frame.invocation-path-id
+                -1)))
+          (return source))
+        (set! cursor frame.previous)))
+    source))
+
 ;; A guarded step (`tc-for-owned-step-guarded?`): the index read, then the item
 ;; and body, in sequence.
 (define (tc-infer-selected-for-owned-item
@@ -81776,7 +81807,8 @@
           (tc-selected-occ-none)
           false
           typed.TypedSyntax.Generated
-          source
+          (& source)
+          (& source)
           sink)]
       [(TcSelectedPlace.Selected place-id indices)
         (match (let
@@ -81830,7 +81862,8 @@
                       step
                       false
                       typed.TypedSyntax.Generated
-                      source
+                      (& source)
+                      (& (tc-selected-for-owned-item-source source))
                       advanced)])])])])))
 
 ;; `(set! index (+ index 1))` for a generated loop index.

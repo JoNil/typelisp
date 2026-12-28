@@ -6,7 +6,7 @@
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
 (import compiler_backend_program_facts as facts)
-(import compiler_backend_scalar as scalar)
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_state as be_state)
 (import compiler_backend_test_support as test_support)
 (import compiler_builtin_ids as cbi)
@@ -5350,7 +5350,7 @@ entry:
       sink
       (text_buf.append
         (text_buf.empty)
-        (scalar.compiler-backend-abort-table-trailer
+        (be_debug.compiler-backend-abort-table-trailer
           target
           false
           0
@@ -5739,7 +5739,7 @@ entry:
       sink
       (text_buf.append
         (text_buf.empty)
-        (scalar.compiler-backend-abort-table-trailer
+        (be_debug.compiler-backend-abort-table-trailer
           target
           false
           0
@@ -5845,7 +5845,7 @@ entry:
         "bounds kind")
       (test.assert-i64-eq
         (array-ref nd-indexed.fn-rows.slots 0).loc
-        (scalar.compiler-backend-abort-row-location 20 5)
+        (be_debug.compiler-backend-abort-row-location 20 5)
         "bounds location")
       (test.assert-i64-eq
         (array-ref nd-indexed.fn-rows.slots 1).kind
@@ -5853,7 +5853,7 @@ entry:
         "div kind")
       (test.assert-i64-eq
         (array-ref nd-indexed.fn-rows.slots 1).loc
-        (scalar.compiler-backend-abort-row-location 42 7)
+        (be_debug.compiler-backend-abort-row-location 42 7)
         "duplicate key newest-wins location")
       (assert-abort-rows-eq
         (& nd-indexed)

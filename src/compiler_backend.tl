@@ -1,12 +1,13 @@
 ;; compiler_backend.tl - Selfhost CompilerIrProgram -> x86_64 .s emitter.
+(import compiler_backend_copy_thunks as be_copy)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_reader as asm_reader)
 (import compiler_linux_asm_resolve as asm_resolve)
 (import compiler_linux_asm_symbols as asm_sym)
 (import compiler_backend_calls as be_calls)
 (import compiler_tli_types)
-(import compiler_backend_scalar as be_scalar)
-(import compiler_backend_peephole as be_peephole)
+(import compiler_backend_debug_tables as be_debug)
+(import compiler_backend_win64_unwind as be_unwind)
 (import compiler_backend_program_data as be_data)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_leaf as mir_leaf)
@@ -204,7 +205,7 @@
             (arena.set! home)))
         unit)
       (in-arena
-        (be_scalar.compiler-backend-copy-thunk-arena-ensure! state)
+        (be_copy.compiler-backend-copy-thunk-arena-ensure! state)
         (let
           [fresh : backend_string_i64_map.Map
             (backend_string_i64_map.with-capacity 1)]
@@ -546,7 +547,9 @@
       (compiler_regalloc.compiler-reg-direct-call-convention name))
     (not (be_operand.compiler-backend-index-c-export? program-index name))
     (not
-      (be_scalar.compiler-backend-optional-runtime-function? backend-state name))
+      (be_operand.compiler-backend-optional-runtime-function?
+        backend-state
+        name))
     (not (cbi.compiler-builtin-backend-tl-alloc-id? name))
     (!= name cbi.compiler-builtin-id-tl-alloc-global)
     (not (be_calls.compiler-backend-tls-current-arena-call-id? name))
@@ -1782,26 +1785,27 @@ tl_shared_object_init:
             emit-entry
             runtime-member?
             crt-entry)]
+        [_record-debug-files : unit
+          (be_debug.compiler-backend-record-debug-prefix!
+            target
+            functions
+            program-index
+            (& span-index))]
+        [_record-dwarf-unit : unit
+          (be_debug.compiler-backend-record-dwarf-unit!
+            target
+            (& span-index)
+            (& spans))]
         [prefix-buf : text_buf.TextBuf
           (text_buf.append
-            (text_buf.append
-              base-prefix-buf
-              (be_scalar.compiler-backend-debug-prefix
-                target
-                functions
-                program-index
-                (& span-index)))
+            base-prefix-buf
             (str_cat.str-cat
-              (be_scalar.compiler-backend-dwarf-unit-directive
-                target
-                (& span-index)
-                (& spans))
-              (be_scalar.compiler-backend-backtrace-map-prefix
+              (be_debug.compiler-backend-backtrace-map-prefix
                 target
                 (be_state.compiler-backend-state-library-object? backend-state)
                 target-policy.shared-object
                 debug?)
-              (be_scalar.compiler-backend-abort-table-prefix
+              (be_debug.compiler-backend-abort-table-prefix
                 target
                 (be_state.compiler-backend-state-function-sections?
                   backend-state
@@ -1880,7 +1884,7 @@ tl_shared_object_init:
                       (str_cat.str-cat
                         (if defer-so-trailers?
                           ""
-                          (be_scalar.compiler-backend-abort-table-trailer
+                          (be_debug.compiler-backend-abort-table-trailer
                             target
                             target-policy.shared-object
                             0
@@ -1896,13 +1900,13 @@ tl_shared_object_init:
                                 externs))))
                         (if defer-so-trailers?
                           ""
-                          (be_scalar.compiler-backend-backtrace-map-trailer
+                          (be_debug.compiler-backend-backtrace-map-trailer
                             target
                             (be_state.compiler-backend-state-library-object?
                               backend-state)
                             target-policy.shared-object
                             debug?))
-                        (be_scalar.compiler-backend-debug-trailer
+                        (be_debug.compiler-backend-debug-trailer
                           target
                           debug?
                           backend-state)))]
@@ -1950,7 +1954,7 @@ tl_shared_object_init:
                               (text_buf.append
                                 with-adapters
                                 (str_cat.str-cat
-                                  (be_scalar.compiler-backend-copy-thunk-text
+                                  (be_copy.compiler-backend-copy-thunk-text
                                     program-index)
                                   (if inline-runtime?
                                     (be_data.compiler-backend-runtime-functions-for-target
@@ -2378,7 +2382,7 @@ tl_shared_object_init:
         [home (arena.raw-handle (deref data).assembly-home-arena)]
         [kept
           (if unwind?
-            (be_peephole.compiler-backend-win64-lower-unwind
+            (be_unwind.compiler-backend-win64-lower-unwind
               stream
               (text_buf.render raw)
               (arena.from-raw-handle home))
@@ -2582,14 +2586,14 @@ tl_shared_object_init:
   (let
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
     (str_cat.str-cat
-      (be_scalar.compiler-backend-abort-table-trailer
+      (be_debug.compiler-backend-abort-table-trailer
         target
         true
         unit-out.fn-rows.len
         0
         debug?
         false)
-      (be_scalar.compiler-backend-backtrace-map-trailer
+      (be_debug.compiler-backend-backtrace-map-trailer
         target
         (be_state.compiler-backend-state-library-object? backend-state)
         true

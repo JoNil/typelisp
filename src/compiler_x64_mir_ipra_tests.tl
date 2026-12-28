@@ -1,9 +1,9 @@
 ;; compiler_x64_mir_ipra_tests.tl - Unit tests for the registers a function changes.
+(import compiler_backend_copy_thunks as be_copy)
 (import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_backend_state as be_state)
-(import compiler_backend_scalar as be_scalar)
 (import compiler_intern as ci)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
@@ -25,7 +25,7 @@
   [mask : i64]) : unit
   (test.assert-true
     (string.eq
-      (be_scalar.compiler-backend-copy-thunk-register
+      (be_copy.compiler-backend-copy-thunk-register
         (string.copy (& key))
         "    movups (%rax), %xmm2\n"
         state)

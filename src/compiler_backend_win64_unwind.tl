@@ -1,5 +1,4 @@
-;; compiler_backend_peephole.tl - Win64 unwind lowering of assembly text.
-(import compiler_backend_operands as be_operand)
+;; compiler_backend_win64_unwind.tl - Win64 unwind lowering of assembly text.
 (import compiler_backend_state as be_state)
 (import stdlib.comptime)
 (import stdlib.iterator)
@@ -11,17 +10,119 @@
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
 
+;; First index of a byte in [start, end), or end if absent.
+(defmacro (compiler-backend-peephole-scan-byte-range
+  [data : Expr]
+  [start : Expr]
+  [end : Expr]
+  [target : Expr]) : i64
+  `(let
+    [__scan_data : (Ptr u8) ,data]
+    [__scan_start : i64 ,start]
+    [__scan_end : i64 ,end]
+    [__scan_offset : i64
+      (unsafe
+        (string.string-runtime-index-of-byte
+          (ptr-offset __scan_data __scan_start)
+          (- __scan_end __scan_start)
+          (cast ,target : u8)))]
+    (if (< __scan_offset 0)
+      __scan_end
+      (+ __scan_start __scan_offset))))
+
+;; Both ranges must contain length readable bytes.
+(define (compiler-backend-peephole-bytes-eq?
+  [left : (Ptr u8)]
+  [right : (Ptr u8)]
+  [length : i64]) : bool
+  (unsafe
+    (string.string-bytes-eq left right length)))
+
+;; True iff the byte range [s,e) of data equals lit exactly.
+(define (compiler-backend-peephole-range-eq?
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]
+  [lit : (& lit str)]) : bool
+  (let
+    [ln : i64 (string.string-length lit)]
+    (and
+      (= (- e s) ln)
+      (unsafe
+        (compiler-backend-peephole-bytes-eq?
+          (ptr-offset data s)
+          (string-data lit)
+          ln)))))
+
+;; True iff `[s,e)` starts with `lit`.
+(define (compiler-backend-peephole-prefix-eq?
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]
+  [lit : (& lit str)]) : bool
+  (let
+    [n : i64 (string.string-length lit)]
+    (if (> n (- e s))
+      false
+      (if (= n 0)
+        true
+        (unsafe
+          (let
+            [lp : (Ptr u8) (ptr-offset data s)]
+            [rp : (Ptr u8) (string-data lit)]
+            [mid : i64 (shr n 1)]
+            (if (!=
+              (ptr-read (ptr-offset lp mid))
+              (ptr-read (ptr-offset rp mid)))
+              false
+              (string.string-bytes-eq lp rp n))))))))
+
+;; First non-space byte of the record's line, or its end.
+(define (compiler-backend-cold-line-first
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]) : i64
+  (if (and
+    ;; The emitter's four-space instruction indent.
+    (< (+ start 4) end)
+    (=
+      (unsafe
+        (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u32))))
+      538976288)
+    (!= (be_state.compiler-backend-peephole-byte-at data (+ start 4)) 32))
+    (+ start 4)
+    (let
+      [i : i64 start]
+      (while (and
+        (< i end)
+        (= (be_state.compiler-backend-peephole-byte-at data i) 32))
+        (+= i 1))
+      i)))
+
+;; End of the line with trailing spaces removed.
+(define (compiler-backend-cold-line-last
+  [data : (Ptr u8)]
+  [first : i64]
+  [end : i64]) : i64
+  (let
+    [e : i64 end]
+    (while (and
+      (> e first)
+      (= (be_state.compiler-backend-peephole-byte-at data (- e 1)) 32))
+      (-= e 1))
+    e))
+
 (define (asm-byte [data : (Ptr u8)] [i : i64]) : i64
   (be_state.compiler-backend-peephole-byte-at data i))
 
 (define (asm-eq? [data : (Ptr u8)] [s : i64] [e : i64] [lit : (& str)]) : bool
-  (be_operand.compiler-backend-peephole-range-eq? data s e lit))
+  (compiler-backend-peephole-range-eq? data s e lit))
 
 (define (asm-byte-is? [data : (Ptr u8)] [pos : i64] [byte : i64]) : bool
   (= (asm-byte data pos) byte))
 
 (define (asm-prefix? [data : (Ptr u8)] [s : i64] [e : i64] [lit : (& lit str)]) : bool
-  (be_operand.compiler-backend-peephole-prefix-eq? data s e lit))
+  (compiler-backend-peephole-prefix-eq? data s e lit))
 
 (defmacro (asm-any?
   [predicate : Expr]
@@ -185,8 +286,7 @@
   [s : i64]
   [e : i64]) : (Tuple i64 i64)
   (let
-    [lparen : i64
-      (be_operand.compiler-backend-peephole-scan-byte-range data s e 40)]
+    [lparen : i64 (compiler-backend-peephole-scan-byte-range data s e 40)]
     (if (not (and (< lparen (- e 1)) (asm-byte-is? data (- e 1) 41)))
       (tuple -1 -1)
       (let
@@ -273,26 +373,16 @@
     [(asm-prefix? data first last "movq ")
       (let
         [comma : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range
-            data
-            (+ first 5)
-            last
-            44)]
+          (compiler-backend-peephole-scan-byte-range data (+ first 5) last 44)]
         (if (>= comma last)
           -1
           (let
             [src-end : i64
-              (be_operand.compiler-backend-cold-line-last
-                data
-                (+ first 5)
-                comma)]
+              (compiler-backend-cold-line-last data (+ first 5) comma)]
             [src : i64
               (compiler-backend-win64-unwind-reg data (+ first 5) src-end)]
             [dst-start : i64
-              (be_operand.compiler-backend-cold-line-first
-                data
-                (+ comma 1)
-                last)]
+              (compiler-backend-cold-line-first data (+ comma 1) last)]
             (cond
               [(< src 0) -1]
               [(>= (compiler-backend-win64-unwind-reg data dst-start last) 0) 3]
@@ -306,26 +396,16 @@
     [(asm-prefix? data first last "movdqu ")
       (let
         [comma : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range
-            data
-            (+ first 7)
-            last
-            44)]
+          (compiler-backend-peephole-scan-byte-range data (+ first 7) last 44)]
         (if (>= comma last)
           -1
           (let
             [src-end : i64
-              (be_operand.compiler-backend-cold-line-last
-                data
-                (+ first 7)
-                comma)]
+              (compiler-backend-cold-line-last data (+ first 7) comma)]
             [src : i64
               (compiler-backend-win64-unwind-xmm data (+ first 7) src-end)]
             [dst-start : i64
-              (be_operand.compiler-backend-cold-line-first
-                data
-                (+ comma 1)
-                last)]
+              (compiler-backend-cold-line-first data (+ comma 1) last)]
             (if (< src 0)
               -1
               (let
@@ -349,24 +429,14 @@
     [(asm-prefix? data first last "leaq ")
       (let
         [comma : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range
-            data
-            (+ first 5)
-            last
-            44)]
+          (compiler-backend-peephole-scan-byte-range data (+ first 5) last 44)]
         (if (>= comma last)
           -1
           (let
             [src-end : i64
-              (be_operand.compiler-backend-cold-line-last
-                data
-                (+ first 5)
-                comma)]
+              (compiler-backend-cold-line-last data (+ first 5) comma)]
             [dst-start : i64
-              (be_operand.compiler-backend-cold-line-first
-                data
-                (+ comma 1)
-                last)]
+              (compiler-backend-cold-line-first data (+ comma 1) last)]
             [dst : i64 (compiler-backend-win64-unwind-reg data dst-start last)]
             (if (< dst 0)
               -1
@@ -423,8 +493,7 @@
     [fail : CompilerBackendWin64Prologue
       (CompilerBackendWin64Prologue -1 "" "" false)]
     [sym : i64 (+ proc-first 10)]
-    [sym-end : i64
-      (be_operand.compiler-backend-cold-line-last data sym proc-end)]
+    [sym-end : i64 (compiler-backend-cold-line-last data sym proc-end)]
     [label : i64 (+ proc-end 1)]
     [label-end : i64 (compiler-backend-win64-line-end data label n)]
     (unless
@@ -452,8 +521,8 @@
       (while (and ok (< body 0) (< i n))
         (let
           [e : i64 (compiler-backend-win64-line-end data i n)]
-          [first : i64 (be_operand.compiler-backend-cold-line-first data i e)]
-          [last : i64 (be_operand.compiler-backend-cold-line-last data first e)]
+          [first : i64 (compiler-backend-cold-line-first data i e)]
+          [last : i64 (compiler-backend-cold-line-last data first e)]
           (cond
             [(or
                 (= first last)
@@ -481,24 +550,18 @@
             [(asm-prefix? data first last ".seh_setframe ")
               (let
                 [comma : i64
-                  (be_operand.compiler-backend-peephole-scan-byte-range
+                  (compiler-backend-peephole-scan-byte-range
                     data
                     (+ first 14)
                     last
                     44)]
                 [reg-end : i64
-                  (be_operand.compiler-backend-cold-line-last
-                    data
-                    (+ first 14)
-                    comma)]
+                  (compiler-backend-cold-line-last data (+ first 14) comma)]
                 [reg : i64
                   (compiler-backend-win64-unwind-reg data (+ first 14) reg-end)]
                 [off-start : i64
                   (if (< comma last)
-                    (be_operand.compiler-backend-cold-line-first
-                      data
-                      (+ comma 1)
-                      last)
+                    (compiler-backend-cold-line-first data (+ comma 1) last)
                     last)]
                 [off : i64
                   (compiler-backend-win64-unwind-int data off-start last)]
@@ -539,31 +602,22 @@
                     16
                     8)]
                 [comma : i64
-                  (be_operand.compiler-backend-peephole-scan-byte-range
+                  (compiler-backend-peephole-scan-byte-range
                     data
                     (+ first 13)
                     last
                     44)]
                 [reg-start : i64
-                  (be_operand.compiler-backend-cold-line-first
-                    data
-                    (+ first 13)
-                    comma)]
+                  (compiler-backend-cold-line-first data (+ first 13) comma)]
                 [reg-end : i64
-                  (be_operand.compiler-backend-cold-line-last
-                    data
-                    reg-start
-                    comma)]
+                  (compiler-backend-cold-line-last data reg-start comma)]
                 [reg : i64
                   (if xmm?
                     (compiler-backend-win64-unwind-xmm data reg-start reg-end)
                     (compiler-backend-win64-unwind-reg data reg-start reg-end))]
                 [off-start : i64
                   (if (< comma last)
-                    (be_operand.compiler-backend-cold-line-first
-                      data
-                      (+ comma 1)
-                      last)
+                    (compiler-backend-cold-line-first data (+ comma 1) last)
                     last)]
                 [off : i64
                   (compiler-backend-win64-unwind-u32 data off-start last)]
@@ -729,7 +783,7 @@
     (while (and (not done) (< i n))
       (let
         [e : i64 (compiler-backend-win64-line-end data i n)]
-        [first : i64 (be_operand.compiler-backend-cold-line-first data i e)]
+        [first : i64 (compiler-backend-cold-line-first data i e)]
         (when
           (and
             (< first e)
@@ -738,7 +792,7 @@
             (not
               (asm-byte-is?
                 data
-                (- (be_operand.compiler-backend-cold-line-last data first e) 1)
+                (- (compiler-backend-cold-line-last data first e) 1)
                 58)))
           (set! trailing-call? (asm-prefix? data first e "call")))
         (when
@@ -758,8 +812,7 @@
             (when
               (and leaf-check? (not stack?))
               (let
-                [last : i64
-                  (be_operand.compiler-backend-cold-line-last data first e)]
+                [last : i64 (compiler-backend-cold-line-last data first e)]
                 (when
                   (or
                     (asm-any?
@@ -952,7 +1005,7 @@
     (while (< i n)
       (let
         [e : i64 (compiler-backend-win64-line-end data i n)]
-        [first : i64 (be_operand.compiler-backend-cold-line-first data i e)]
+        [first : i64 (compiler-backend-cold-line-first data i e)]
         [next : i64 (+ e 1)]
         (when
           (and (< first e) (asm-byte-is? data first 46))
@@ -978,20 +1031,14 @@
                       (& text)
                       (+ first 29)
                       (-
-                        (be_operand.compiler-backend-cold-line-last
-                          data
-                          (+ first 29)
-                          e)
+                        (compiler-backend-cold-line-last data (+ first 29) e)
                         (+ first 29)))]
                   [(asm-prefix? data first e ".section .text,\"xr\",discard,")
                     (string.substring
                       (& text)
                       (+ first 28)
                       (-
-                        (be_operand.compiler-backend-cold-line-last
-                          data
-                          (+ first 28)
-                          e)
+                        (compiler-backend-cold-line-last data (+ first 28) e)
                         (+ first 28)))]
                   [else ""]))]
             [else unit]))
@@ -1016,10 +1063,7 @@
                         (& text)
                         (+ first 10)
                         (-
-                          (be_operand.compiler-backend-cold-line-last
-                            data
-                            (+ first 10)
-                            e)
+                          (compiler-backend-cold-line-last data (+ first 10) e)
                           (+ first 10)))]
                     ;; A body that ends in a call to a noreturn callee gets a
                     ;; `ud2` after it, so the call's return address -- what
@@ -1045,11 +1089,7 @@
                     (while (< j pro.body)
                       (let
                         [je : i64 (compiler-backend-win64-line-end data j n)]
-                        [jf : i64
-                          (be_operand.compiler-backend-cold-line-first
-                            data
-                            j
-                            je)]
+                        [jf : i64 (compiler-backend-cold-line-first data j je)]
                         [jn : i64
                           (if (< je n)
                             (+ je 1)
