@@ -287,6 +287,11 @@
   [entry : i64]
   [compact? : bool]) : plan.ResultPlan
   (try (backtrace.prepare! g))
+  (when
+    (unwind.needs-text-offsets? g)
+    (match (plan.place-class! g input.code 0)
+      [(Ok _) unit]
+      [(Err why) (return (Err why))]))
   (let
     [frames : unwind.Prepared (try (unwind.prepare! g))]
     [tables : sframe.Prepared (try (sframe.prepare! g))]
