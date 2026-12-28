@@ -6,6 +6,7 @@
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
+(import compiler_str_cat as str_cat)
 (import stdlib.hash)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -66,7 +67,41 @@
     63))
 
 ;; Runtime text carries its own stack probes: nothing downstream adds them. A
-;; frame above one page must touch every page itself, as `__chkstk` does.
+;; helper that needs more than one page must touch every page itself, as
+;; `__chkstk` does. Counts the constants a helper subtracts from %rsp and refuses
+;; every other write to it but `add` of a constant and the frame-pointer restore.
+(define (runtime-frames-within-one-page? [text : (& str)]) : bool
+  (let
+    [at : i64 0]
+    [frame : i64 0]
+    (while (< at (string.string-length text))
+      (let
+        [end : i64 (string.index-of-byte text at 10)]
+        [line : String (string.substring text at (- end at))]
+        [target : i64 (- (string.string-length (& line)) 6)]
+        [literal : i64 (string.index-of-byte (& line) 0 36)]
+        [amount : i64
+          (if (and (>= literal 0) (> target literal))
+            (string.>int
+              (string.substring (& line) (+ literal 1) (- (- target literal) 1)))
+            -1)]
+        (cond
+          [(and
+              (string.is-string-prefix-at (& line) ":" (+ target 5))
+              (not (string.is-string-prefix-at (& line) ".L" 0)))
+            (set! frame 0)]
+          [(or
+              (not (string.is-string-prefix-at (& line) ", %rsp" target))
+              (string.contains (& line) " %rbp, %rsp"))
+            unit]
+          [(and (>= amount 0) (string.contains (& line) " sub"))
+            (+= frame amount)
+            (when (> frame 4096) (return false))]
+          [(and (>= amount 0) (string.contains (& line) " add")) unit]
+          [else (return false)])
+        (set! at (+ end 1))))
+    true))
+
 (test
   compiler-backend-runtime-frames-stay-within-one-page
   (let
@@ -95,33 +130,18 @@
             (= (% variant 2) 1)
             true
             true)]
-        [at : i64 0]
-        [frames : i64 0]
-        (while (< at (string.string-length (& text)))
-          (let
-            [end : i64 (string.index-of-byte (& text) at 10)]
-            [line : String (string.substring (& text) at (- end at))]
-            [target : i64 (- (string.string-length (& line)) 6)]
-            [literal : i64 (string.index-of-byte (& line) 0 36)]
-            (when
-              (and
-                (> target 0)
-                (string.is-string-prefix-at (& line) ", %rsp" target)
-                (string.contains (& line) "sub"))
-              (+= frames 1)
-              (test.assert-true
-                (and
-                  (>= literal 0)
-                  (<=
-                    (string.>int
-                      (string.substring
-                        (& line)
-                        (+ literal 1)
-                        (- (- target literal) 1)))
-                    4096))
-                line))
-            (set! at (+ end 1))))
-        (test.assert-true (> frames 0) "the scan reads the runtime's frames")))))
+        (test.assert-true
+          (runtime-frames-within-one-page? (& text))
+          "a runtime helper lowers %rsp by more than a page, or unreadably")))
+    (for [body
+      (array
+        "    subq $4096, %rsp\n    subq $8, %rsp\n"
+        "    leaq -8192(%rsp), %rsp\n"
+        "    addq $-8192, %rsp\n")]
+      (test.assert-true
+        (not
+          (runtime-frames-within-one-page? (& (str_cat.str-cat "f:\n" body))))
+        body))))
 
 (test
   compiler-backend-runtime-global-storage-page
