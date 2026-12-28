@@ -11,6 +11,7 @@
 (import compiler_typecheck_core as tc)
 (import compiler_symbols as csym)
 (import compiler_intern as ci)
+(import compiler_load as load)
 (import compiler_parse_core as parser)
 (import stdlib.option)
 (import (option.option i64) as option_i64)
@@ -312,8 +313,8 @@
   (path i64))
 
 (defstruct CompilerSemanticCoveragePositions
-  (moduleless (__tl_dyn-array i64))
-  (named (__tl_dyn-array i64)))
+  (top-level (__tl_dyn-array i64))
+  (nested (__tl_dyn-array i64)))
 
 (define (compiler-semantic-no-coverage) : CompilerSemanticCoveragePositions
   (CompilerSemanticCoveragePositions
@@ -323,8 +324,8 @@
 (define (compiler-semantic-coverage-enabled?
   [positions : (& CompilerSemanticCoveragePositions)]) : bool
   (or
-    (> (array-length positions.moduleless) 0)
-    (> (array-length positions.named) 0)))
+    (> (array-length positions.top-level) 0)
+    (> (array-length positions.nested) 0)))
 
 ;; One source a recorder records: its path, the sorted packed positions the
 ;; manual-result-propagation, covered-match-arm and redundant-reborrow lints
@@ -386,6 +387,8 @@
   (sources (__tl_dyn-array CompilerSemanticFactSource))
   (by-path path_index.Map)
   (coverage (__tl_dyn-array CompilerSemanticSourceCoverage))
+  (declaration-slot i64)
+  (implicit-owners (__tl_dyn-array i64))
   (active i64)
   ;; Per requested source, the module its own declarations were checked in
   ;; (or "").
@@ -460,9 +463,9 @@
               (& (array-ref sources index).propagation-ranges))
             (CompilerSemanticCoveragePositions
               (compiler-semantic-fact-positions-copy
-                (& (array-ref sources index).coverage-positions.moduleless))
+                (& (array-ref sources index).coverage-positions.top-level))
               (compiler-semantic-fact-positions-copy
-                (& (array-ref sources index).coverage-positions.named)))
+                (& (array-ref sources index).coverage-positions.nested)))
             (compiler-semantic-fact-positions-copy
               (& (array-ref sources index).reborrow-positions))
             (array-ref sources index).generated)))]
@@ -520,6 +523,8 @@
           (__tl_make-array
             CompilerSemanticSourceCoverage
             (array-length sources))
+          -1
+          (__tl_make-array i64 0)
           0
           (__tl_make-array String (array-length sources))))]
     ;; The address names a handle to the one-element `cell`, so each event
@@ -2140,6 +2145,7 @@
     [data (&mut (array-ref data-slot 0))]
     (match (& event)
       [(tc.TcSemanticEvent.Declaration decls slot path decl)
+        (set! data.declaration-slot slot)
         (compiler-semantic-fact-recorder-declaration!
           recorder
           ctx
@@ -2413,6 +2419,83 @@
       (< low (array-length positions))
       (= (array-ref positions low) position))))
 
+(define (compiler-semantic-import-site
+  [source : i64]
+  [span : (& ast.AstSourceSpan)]) : (Tuple i64 i64 i64)
+  (tuple source (cast span.start-line : i64) (cast span.start-col : i64)))
+
+(define (compiler-semantic-implicit-owners
+  [data : (& CompilerSemanticFactRecorderData)]
+  [decls : (& ast.AstDeclList)]) : (__tl_dyn-array i64)
+  (let
+    [summaries (load.compiler-load-surface-summaries)]
+    [imports (fact_index.with-capacity (array-length data.sources))]
+    [restores (slot_index.with-capacity 8)]
+    [named (__tl_make-array bool (array-length data.sources))]
+    [owners (__tl_make-array i64 (+ decls.offset decls.len))]
+    [owner : i64 -1]
+    (for [summary (& summaries)]
+      (let
+        [name summary.declaration-module-id]
+        (when
+          (or
+            summary.explicit-module
+            (csym.compiler-symbol-root-module-id? name)
+            (load.compiler-load-stdlib-module-id? name))
+          (continue))
+        (let
+          [source
+            (path_index.lookup-value-or
+              (path_index.get-borrowed (& data.by-path) (& summary.source-path))
+              -1)]
+          (when (< source 0) (continue))
+          (fact_index.insert-ref! (&mut imports) name source)
+          (for [edge (& summary.imports)]
+            (match (& edge.kind)
+              [(CompilerLoadSurfaceImportMacro)
+                (slot_index.insert-ref!
+                  (&mut restores)
+                  (compiler-semantic-import-site source (& edge.span))
+                  1)]
+              [_ unit])))))
+    (for [index (iterator.range 0 decls.len)]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module name)
+          (set! owner (fact_index.get-value-or (& imports) name -1))
+          (when
+            (>= owner 0)
+            (match (parser.compiler-parse-decl-origin-span decls index)
+              [(Some span)
+                (let
+                  [site (compiler-semantic-import-site owner (& span))]
+                  (when
+                    (= (slot_index.get-value-or (& restores) site 0) 0)
+                    (set! (array-ref named owner) true)))]
+              [(None) (set! (array-ref named owner) false)])
+            (when (array-ref named owner) (set! owner -1)))]
+        [_ (set! (array-ref owners (+ decls.offset index)) owner)]))
+    owners))
+
+(define (compiler-semantic-moduleless?
+  [data : (&mut CompilerSemanticFactRecorderData)]
+  [ctx : tc.TcContext]) : bool
+  (when
+    (csym.compiler-symbol-root-module-id? (tc.tc-context-module-id ctx))
+    (return true))
+  (when
+    (= (array-length data.implicit-owners) 0)
+    (match (tc.tc-context-program ctx)
+      [(Program decls)
+        (set!
+          data.implicit-owners
+          (in-arena
+            data.owner
+            (compiler-semantic-implicit-owners data (& (deref decls)))))]))
+  (and
+    (>= data.declaration-slot 0)
+    (< data.declaration-slot (array-length data.implicit-owners))
+    (= (array-ref data.implicit-owners data.declaration-slot) data.active)))
+
 (defenum CompilerSemanticPayloadScope
   (Resolved)
   (Moduleless)
@@ -2568,13 +2651,15 @@
         [scope : CompilerSemanticPayloadScope
           (cond
             [(compiler-semantic-fact-position-listed?
-                (& positions.named)
+                (& positions.nested)
                 position)
               Named]
             [(compiler-semantic-fact-position-listed?
-                (& positions.moduleless)
+                (& positions.top-level)
                 position)
-              Moduleless]
+              (if (compiler-semantic-moduleless? data ctx)
+                Moduleless
+                Named)]
             [else (return unit)])]
         (unless
           data.sealed

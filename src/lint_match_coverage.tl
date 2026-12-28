@@ -54,7 +54,7 @@
   (target bool))
 
 (defstruct CoverageCandidate
-  (named bool)
+  (nested bool)
   (scrutinee ast.AstSourceSpan)
   (first-arm i64)
   (arm-count i64))
@@ -87,7 +87,7 @@
 ;; lengths by index (`__tl_array-push!` copies its whole array). The cursors
 ;; are the counts so far; node 0 is the shared wildcard.
 (defstruct CoverageBuild
-  (named bool)
+  (nested bool)
   (fill? bool)
   (scan CoverageScan)
   (nodes i64)
@@ -104,7 +104,7 @@
       (__tl_make-array CoverageNode counts.nodes)]
     (set! (array-ref nodes 0) (CoverageNode coverage-wild "" "" 0 0))
     (CoverageBuild
-      counts.named
+      false
       true
       (CoverageScan
         true
@@ -334,7 +334,7 @@
             (set!
               (array-ref build.scan.candidates build.candidates)
               (CoverageCandidate
-                build.named
+                build.nested
                 (lint_manual_result.manual-result-span scrutinee)
                 first-arm
                 arms.len)))
@@ -368,13 +368,12 @@
          (Test _ body _ _))
       (coverage-scan-expr! build body)]
     [(Unsafe inner) (coverage-scan-decl! build (& (deref inner)))]
-    [(Module _) (set! build.named true)]
     [(ModuleBody _ items)
       (let
-        [outer build.named]
-        (set! build.named true)
+        [outer build.nested]
+        (set! build.nested true)
         (coverage-scan-decls! build (& (deref items)))
-        (set! build.named outer))]
+        (set! build.nested outer))]
     [_ unit]))
 
 (define (coverage-scan-decls!
@@ -406,8 +405,9 @@
   (with-scratch (coverage-scan-build program)))
 
 ;; The candidates' sorted, distinct packed scrutinee start positions.
-(define (coverage-scope-positions [scan : (& scan CoverageScan)] [named : bool]) : (__tl_dyn-array
-    i64)
+(define (coverage-candidate-positions
+  [scan : (& scan CoverageScan)]
+  [nested : bool]) : (__tl_dyn-array i64)
   (let
     [sorted : position_vec.Vec
       (position_vec.with-capacity (array-length scan.candidates))]
@@ -418,7 +418,7 @@
         (when
           (and
             (> span.start-line 0)
-            (= named (array-ref scan.candidates index).named))
+            (= nested (array-ref scan.candidates index).nested))
           (position_vec.push-ref!
             (&mut sorted)
             (lint_manual_result.manual-result-pack
@@ -451,8 +451,8 @@
   (if (= (array-length scan.candidates) 0)
     (facts.compiler-semantic-no-coverage)
     (facts.CompilerSemanticCoveragePositions
-      (coverage-scope-positions scan false)
-      (coverage-scope-positions scan true))))
+      (coverage-candidate-positions scan false)
+      (coverage-candidate-positions scan true))))
 
 ;; Usefulness steps one match may spend; when they run out every remaining
 ;; arm of that match counts as reachable.

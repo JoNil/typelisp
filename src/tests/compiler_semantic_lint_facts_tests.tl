@@ -864,6 +864,40 @@
         (& inv.policy))]
     (lint_driver.SelfhostLintCollectedSource path text scan)))
 
+(define (check-entry-coverage
+  [path : (& str)]
+  [source : String]
+  [expected-line : i64]) : unit
+  (check.compiler-check-reset-interns!)
+  (let
+    [inv (lint_driver.selfhost-lint-default-invocation true)]
+    [result
+      (lint_driver.selfhost-lint-source-findings
+        path
+        source
+        (& (roots.new))
+        (& lint_driver.SelfhostLintCheckContext.FileContext)
+        (lint_driver.selfhost-lint-language-cfgs (& inv))
+        (& inv.policy)
+        0)]
+    (tc.compiler-typecheck-reset-file-state!)
+    (match result
+      [(Err _) (test.assert-true false "entry parses")]
+      [(Ok findings)
+        (test.assert-true
+          (string.eq (& lint_driver.selfhost-lint-typed-error) "")
+          "entry checks")
+        (test.assert-i64-eq findings.len 1 "one covered arm")
+        (test.assert-true
+          (string.eq
+            (& (array-ref findings.slots 0).rule-id)
+            "covered-match-arm")
+          "coverage finding")
+        (test.assert-i64-eq
+          (cast (array-ref findings.slots 0).span.start-line : i64)
+          expected-line
+          "covered arm line")])))
+
 (define (check-source-coverage
   [payload : String]
   [expected-line : i64]
@@ -946,6 +980,10 @@
 (define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))"]
     [local (str_cat.str-cat "(defenum Src (Left) (Right))\n" (& pair))]
     [wider (str_cat.str-cat "(defenum Src (Left) (Right) (Middle))\n" pair)]
+    [generated
+      "(import (hashmap.hashmap i64 i64) as table)
+(define (size) : i64 (let [m : table.Map (table.new)] (table.len (& m))))
+"]
     (check-source-coverage (string.copy (& wider)) 0 false)
     (check-source-coverage (string.copy (& wider)) 0 true)
     (check-source-coverage
@@ -953,10 +991,54 @@
       0
       false)
     (check-source-coverage
+      (str_cat.str-cat "(module payload)\n" (& local))
+      0
+      false)
+    (check-source-coverage
+      (str_cat.str-cat
+        "(defmacro (enter) : Decls `(begin (module payload)))\n(enter)\n"
+        (& local))
+      0
+      false)
+    (check-source-coverage
       (str_cat.str-cat "(module inner\n" wider ")\n" (& local))
       7
       false)
+    (check-source-coverage
+      (str_cat.str-cat "(import stdlib.hashmap)\n" (& generated) (& local))
+      6
+      false)
+    (check-source-coverage
+      (str_cat.str-cat
+        "(import stdlib.hashmap)
+(defmacro (enter) : Decls `(begin (module payload)))
+(enter)\n"
+        generated
+        (& local))
+      0
+      false)
     (check-source-coverage local 3 true)))
+
+(test
+  semantic-facts-coverage-before-a-module-header
+  (check-entry-coverage
+    "payload.tl"
+    "(defenum Src (Left) (Right))
+(defenum Pair (P Src Src))
+(define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))
+(module tail)
+(define (tail) : i64 42)"
+    3))
+
+(test
+  semantic-facts-coverage-uses-the-test-phase-module
+  (check-entry-coverage
+    "payload.tl"
+    "(cfg (not test) (module next))
+(defenum Src (Left) (Right))
+(defenum Pair (P Src Src))
+(test demo (let [x : Pair (P (Left) (Right))] (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]) unit))"
+    4))
 
 (test
   semantic-facts-coverage-budget-is-per-source
@@ -964,7 +1046,7 @@
   (load.compiler-load-test-mkdir "target/exp/coverage-sources")
   (let
     [lines (roots.new)]
-    (for [i (iterator.range 0 255)]
+    (for [i (iterator.range 0 254)]
       (let
         [n (string.int->string i)]
         (roots.push-ref!
@@ -984,15 +1066,40 @@
             "]) : i64 (match x [(A"
             (& n)
             ") 1] [_ 2]))\n"))))
-    (check-source-coverage
-      (str_cat.str-cat
-        (string.concat-all (roots.view (& lines)))
-        "(defenum Pair (One) (Two))
+    (let
+      [tail
+        (str_cat.str-cat
+          (string.concat-all (roots.view (& lines)))
+          "(defenum Pair (One) (Two))
 (define (f [x : Pair]) : i64 (match x [(One) 1] [(Two) 2] [_ 3]))
 (defenum Past (Three) (Four))
-(define (past [x : Past]) : i64 (match x [(Three) 1] [(Four) 2] [_ 3]))")
-      512
-      false)))
+(define (past [x : Past]) : i64 (match x [(Three) 1] [(Four) 2] [_ 3]))")]
+      [budget
+        (str_cat.str-cat
+          "(defenum Src (Left) (Right))
+(defenum Wrap (W Src) (Empty))
+(define (wrap [x : Wrap]) : i64 (match x [(W _) 1] [_ 2]))
+"
+          (& tail))]
+      (check-source-coverage
+        (str_cat.str-cat
+          "(defenum Head (Start) (End))
+(define (head [x : Head]) : i64 (match x [(Start) 1] [_ 2]))
+"
+          tail)
+        512
+        false)
+      (check-source-coverage
+        (str_cat.str-cat "(module payload)\n" (& budget))
+        514
+        false)
+      (check-entry-coverage "stdlib/payload.tl" (string.copy (& budget)) 513)
+      (check-entry-coverage
+        "payload.tl"
+        (str_cat.str-cat
+          "(defmacro (enter) : Decls `(begin (module next)))\n(enter)\n"
+          budget)
+        515))))
 
 ;; The reborrow facts of the last reborrow check, one per argument span (a
 ;; borrow checked more than once records a fact per check): how many spans
