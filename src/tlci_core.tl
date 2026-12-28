@@ -101,14 +101,6 @@
     [slots (tlci_specialization_vec.slots (& seq.items))]
     (clone-tlci-spmd-specialization (& (array-ref slots index)))))
 
-(define (tlci-spmd-specializations-push
-  [items : TlciSpmdSpecializations]
-  [item : TlciSpmdSpecialization]) : TlciSpmdSpecializations
-  (let
-    [next : TlciSpmdSpecializations items]
-    (tlci_specialization_vec.push-ref! (&mut next.items) item)
-    next))
-
 (define (tlci-spmd-specializations-push!
   [items : (&mut items TlciSpmdSpecializations)]
   [item : TlciSpmdSpecialization]) : unit

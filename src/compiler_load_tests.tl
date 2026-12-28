@@ -5011,6 +5011,15 @@
           (= got-body body))]
       [_ false])))
 
+(define (compiler-load-test-spmd-specializations-push
+  [items : tlci.TlciSpmdSpecializations]
+  [item : tlci.TlciSpmdSpecialization]) : tlci.TlciSpmdSpecializations
+  (let
+    [next : tlci.TlciSpmdSpecializations
+      (tlci.clone-tlci-spmd-specializations (& items))]
+    (tlci.tlci-spmd-specializations-push! (&mut next) item)
+    next))
+
 (define (compiler-load-package-imported-spmd-metadata-ok?) : bool
   (let
     [specialization : tlci.TlciSpmdSpecialization
@@ -5026,7 +5035,7 @@
       (tlci.tlci-make-spmd-callable
         "spmd_fixture/helper"
         "(-> i64 i64 i64)"
-        (tlci.tlci-spmd-specializations-push
+        (compiler-load-test-spmd-specializations-push
           (tlci.tlci-spmd-specializations-empty)
           specialization))]
     [callables-tlci : tlci.TlciSpmdCallables

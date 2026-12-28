@@ -289,7 +289,7 @@
     (match (inventory.git-inventory-decode bytes)
       [(Err reason) (io.panic reason)]
       [(Ok decoded)
-        (match (inventory.git-inventory-encode (& decoded))
+        (match (golden.git-inventory-test-encode (& decoded))
           [(Err reason) (io.panic reason)]
           [(Ok encoded)
             (check (string.eq bytes (& encoded)) "planner inventory round trip")])])))
