@@ -5777,15 +5777,6 @@
       (if assign?
         unit
         (try (normalize-initializer! w.state dest)))]
-    [_closure : unit
-      (set!
-        (array-ref w.state.binders (- (normalize-binder-of (& w.state) dest) 1)).closure?
-        (try
-          (normalize-primitive-occurrence?
-            w.store
-            w.lease
-            (normalize-child-id (& w.store) node 0)
-            135)))]
     [value : NormalizeValue
       (try
         (normalize-in-context!
@@ -5797,6 +5788,14 @@
           (if assign?
             0
             1)))]
+    (set!
+      (array-ref w.state.binders (- (normalize-binder-of (& w.state) dest) 1)).closure?
+      (try
+        (normalize-primitive-occurrence?
+          w.store
+          w.lease
+          (normalize-child-id (& w.store) node 0)
+          135)))
     (when
       (and
         (!= value.type 13)
@@ -8893,18 +8892,31 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : typed.TypedOccurrenceId]
   [code : i64]) : NormalizeBool
-  (match (typed.typed-occurrence-get! store lease id)
-    [(typed.TypedNodeResult.Ok view)
-      (Ok
-        (match (& view.operation)
-          [(typed.TypedOperation.Borrow true) (= code -1)]
-          [(typed.TypedOperation.Primitive (typed.TypedPrimitive.PtrOffset))
-            (= code 193)]
-          [(typed.TypedOperation.Primitive
-              (typed.TypedPrimitive.Builtin found _))
-            (= found code)]
-          [_ false]))]
-    [(typed.TypedNodeResult.Err error) (Err (normalize-err-typed error))]))
+  (let
+    [current : typed.TypedOccurrenceId id]
+    (while true
+      (match (typed.typed-occurrence-get! store lease current)
+        [(typed.TypedNodeResult.Ok view)
+          (match (& view.operation)
+            [(typed.TypedOperation.Sequence)
+              (unless
+                (and (= code 135) (> view.child-count 0))
+                (return (Ok false)))
+              (set!
+                current
+                (array-ref
+                  store.children
+                  (+ view.child-start (- view.child-count 1))))]
+            [(typed.TypedOperation.Borrow true) (return (Ok (= code -1)))]
+            [(typed.TypedOperation.Primitive (typed.TypedPrimitive.PtrOffset))
+              (return (Ok (= code 193)))]
+            [(typed.TypedOperation.Primitive
+                (typed.TypedPrimitive.Builtin found _))
+              (return (Ok (= found code)))]
+            [_ (return (Ok false))])]
+        [(typed.TypedNodeResult.Err error)
+          (return (Err (normalize-err-typed error)))]))
+    (Ok false)))
 
 (define (normalize-aggregate-literal? [node : (& node NormalizeNode)]) : bool
   (or
@@ -18315,7 +18327,7 @@
             (cast
               (array-ref state.place-meta (normalize-place-root state place)).typed
               : i64)
-            (normalize-binder-closure? state (normalize-place-root state place))))))
+            (normalize-binder-closure? state place)))))
     ;; An arena destroy or rewind that ended the value (or a value holding
     ;; it) is named first, as the invalidated binder; then a move.
     (match (normalize-move-search state place block instruction true)
@@ -18429,9 +18441,7 @@
                           state.place-meta
                           (normalize-place-root state named)).typed
                         : i64)
-                      (normalize-binder-closure?
-                        state
-                        (normalize-place-root state named)))))))
+                      (normalize-binder-closure? state named))))))
             (set! move-index (+ move-index 1))))
         (set! move-block (+ move-block 1))))
     NormalizeMoveDiagnosticResult.No))
