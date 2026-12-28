@@ -1310,7 +1310,7 @@
           "propagate the failure with try, match the result, or bind it to an underscore-prefixed name"]))))
 
 (defstruct SelfhostLintMustUseBatch
-  (owner arena.Arena)
+  (owner-handle i64)
   (path String)
   (findings lint_core.LintFindings)
   (baseline-file i64)
@@ -1405,7 +1405,7 @@
               (ptr-read (ptr-cast batch : (Ptr SelfhostLintMustUseBatch))))]
           [owner : arena.Arena
             (unsafe
-              (arena.from-raw-handle (arena.raw-handle state.owner)))]
+              (arena.from-raw-handle state.owner-handle))]
           [owned? : bool (> (array-ref owned index) 0)]
           ;; Binding candidates read the source's text; only a source with a
           ;; finding to key needs them.
@@ -1460,7 +1460,7 @@
                 findings
                 (lint_match_coverage.coverage-collect
                   facts
-                  (& state.path)
+                  index
                   (& state.coverage)
                   findings)))
             (when
@@ -1522,8 +1522,7 @@
 ;; Findings land in the arena that is current when the collector is made.
 (defstruct SelfhostLintMustUseCollector
   (batch (__tl_dyn-array SelfhostLintMustUseBatch))
-  ;; The address and count of `batch`, which the check's consumer reads.
-  (batches (__tl_dyn-array i64))
+  (by-path lint_str_i64_map.Map)
   ;; Each collected source's text.
   (texts lint_svec.Vec)
   ;; The prepared lint baseline run and each source's file in it, or 0.
@@ -1539,7 +1538,7 @@
 
 (define (selfhost-lint-must-use-batch-empty [path : String]) : SelfhostLintMustUseBatch
   (SelfhostLintMustUseBatch
-    (arena.current)
+    (arena.raw-handle (arena.current))
     path
     (lint_core.lint-findings-empty)
     0
@@ -1594,8 +1593,9 @@
               (& (array-ref sources index).path)
               (& (array-ref sources index).text)))))]
     [batch : (__tl_dyn-array SelfhostLintMustUseBatch)
-      (__tl_make-array SelfhostLintMustUseBatch 0)]
-    [texts : lint_svec.Vec (lint_svec.new)]
+      (__tl_make-array SelfhostLintMustUseBatch count)]
+    [by-path (lint_str_i64_map.with-capacity count)]
+    [texts : lint_svec.Vec (lint_svec.with-capacity count)]
     (for [index (iterator.range 0 count)]
       (lint_svec.push-ref!
         (&mut texts)
@@ -1607,10 +1607,16 @@
             (SelfhostLintCollectedSource "" "" (selfhost-lint-syntax-none)))]
         [syntax : SelfhostLintSyntax source.syntax]
         [syntax-count : i64 syntax.findings.len]
-        (__tl_array-push!
-          batch
+        (unless
+          (lint_str_i64_map.contains-borrowed? (& by-path) (& source.path))
+          (lint_str_i64_map.insert-ref!
+            (&mut by-path)
+            (string.copy (& source.path))
+            index))
+        (set!
+          (array-ref batch index)
           (SelfhostLintMustUseBatch
-            (arena.current)
+            (arena.raw-handle (arena.current))
             (string.copy (& source.path))
             syntax.findings
             (if (= run 0)
@@ -1624,26 +1630,25 @@
             syntax.reborrow
             (> syntax.unknown-unsafe 0)
             syntax-count))))
-    (let
-      [batches : (__tl_dyn-array i64) (selfhost-lint-batches (& batch))]
-      (SelfhostLintMustUseCollector
-        batch
-        batches
-        texts
-        run
-        file
-        0
-        (__tl_make-array i64 0)))))
+    (SelfhostLintMustUseCollector
+      batch
+      by-path
+      texts
+      run
+      file
+      0
+      (__tl_make-array i64 0))))
 
 ;: The consumer context of the check that collects `batch`: its address and
 ;: count.
 (define (selfhost-lint-batches
-  [batch : (& (__tl_dyn-array SelfhostLintMustUseBatch))]) : (__tl_dyn-array
-    i64)
+  [batch : (& (__tl_dyn-array SelfhostLintMustUseBatch))]
+  [start : i64]
+  [count : i64]) : (__tl_dyn-array i64)
   (__tl_make-array
     (unsafe
-      (cast (ptr->int (__tl_array-data (deref batch))) : i64))
-    (array-length (deref batch))))
+      (cast (ptr->int (ptr-offset (__tl_array-data (deref batch)) start)) : i64))
+    count))
 
 ;: The observation to pass to the check whose discards `collector` collects.
 ;: The check's facts live in the arena whose raw handle is `facts-arena`; the
@@ -1661,34 +1666,40 @@
   [facts-arena : i64]
   [only : (& str)]) : compiler_check_core.CompilerCheckObservation
   (let
-    [count : i64 (array-length collector.batch)]
-    [sources : (__tl_dyn-array semantic.CompilerSemanticFactSource)
-      (__tl_make-array semantic.CompilerSemanticFactSource 0)]
-    (for [index (iterator.range 0 count)]
-      (when
-        (or
-          (string.eq only "")
-          (string.eq only (& (array-ref collector.batch index).path)))
-        (__tl_array-push!
-          sources
+    [all? (string.eq only "")]
+    [start
+      (if all?
+        0
+        (selfhost-lint-str-map-get-or (& collector.by-path) only -1))]
+    [count
+      (if all?
+        (array-length collector.batch)
+        1)]
+    [sources (__tl_make-array semantic.CompilerSemanticFactSource count)]
+    (for [slot (iterator.range 0 count)]
+      (let
+        [batch (& (array-ref collector.batch (+ start slot)))]
+        (set!
+          (array-ref sources slot)
           (semantic.CompilerSemanticFactSource
-            (string.copy (& (array-ref collector.batch index).path))
-            (lint_manual_result.manual-result-ranges
-              (& (array-ref collector.batch index).propagation))
-            (lint_match_coverage.coverage-positions
-              (& (array-ref collector.batch index).coverage))
-            (lint_reborrow.reborrow-positions
-              (& (array-ref collector.batch index).reborrow))
-            (baseline.generated?
-              (array-ref collector.batch index).baseline-file)))))
-    (semantic.compiler-semantic-check-observation
-      (& sources)
-      (unsafe
-        (arena.from-raw-handle facts-arena))
-      (= collector.baseline 0)
-      (unsafe
-        (cast (ptr->int (__tl_array-data collector.batches)) : i64))
-      selfhost-lint-collect-must-use!)))
+            (string.copy (& batch.path))
+            (lint_manual_result.manual-result-ranges (& batch.propagation))
+            (lint_match_coverage.coverage-positions (& batch.coverage))
+            (lint_reborrow.reborrow-positions (& batch.reborrow))
+            (baseline.generated? batch.baseline-file)))))
+    (let
+      [owner
+        (unsafe
+          (arena.from-raw-handle facts-arena))]
+      [batches
+        (in-arena owner (selfhost-lint-batches (& collector.batch) start count))]
+      (semantic.compiler-semantic-check-observation
+        (& sources)
+        owner
+        (= collector.baseline 0)
+        (unsafe
+          (cast (ptr->int (__tl_array-data batches)) : i64))
+        selfhost-lint-collect-must-use!))))
 
 ;: Begin collecting test-phase checks: their findings follow each batch's
 ;: current ones.
@@ -1734,13 +1745,9 @@
 (define (selfhost-lint-collector-collects?
   [collector : (& SelfhostLintMustUseCollector)]
   [path : (& str)]) : bool
-  (for [index (iterator.range 0 (array-length collector.batch))]
-    (when
-      (or
-        (string.eq path "")
-        (string.eq path (& (array-ref collector.batch index).path)))
-      (return true)))
-  false)
+  (if (string.eq path "")
+    (> (array-length collector.batch) 0)
+    (lint_str_i64_map.contains-borrowed? (& collector.by-path) path)))
 
 ;: The number of sources `collector` collects.
 (define (selfhost-lint-collector-count
@@ -2016,8 +2023,7 @@
         (tc.tc-serial-job-state))]
     [propagation-ranges : (__tl_dyn-array i64)
       (lint_manual_result.manual-result-ranges (& propagation))]
-    [coverage-positions : (__tl_dyn-array i64)
-      (lint_match_coverage.coverage-positions (& coverage))]
+    [coverage-positions (lint_match_coverage.coverage-positions (& coverage))]
     [reborrow-positions : (__tl_dyn-array i64)
       (lint_reborrow.reborrow-positions (& reborrow))]
     [unused-unsafe : tc.TcUnusedUnsafeState
@@ -2031,7 +2037,7 @@
       [batch : (__tl_dyn-array SelfhostLintMustUseBatch)
         (__tl_make-array
           (SelfhostLintMustUseBatch
-            (arena.current)
+            (arena.raw-handle (arena.current))
             (string.copy path)
             (lint_core.lint-findings-empty)
             (if identities?
@@ -2043,7 +2049,7 @@
             false
             0))]
       ;; The address and count of `batch`, which the check's consumer reads.
-      [batches : (__tl_dyn-array i64) (selfhost-lint-batches (& batch))]
+      [batches : (__tl_dyn-array i64) (selfhost-lint-batches (& batch) 0 1)]
       [checked : compiler_check_core.ResultCompilerCheck
         (if track-must-use?
           (let
@@ -4821,7 +4827,7 @@
   [inv : (& SelfhostLintInvocation)]) : SelfhostLintBatchOut
   (let
     [blen (array-length (deref batch))]
-    [srcs (__tl_make-array SelfhostLintCollectedSource 0)]
+    [srcs (__tl_make-array SelfhostLintCollectedSource blen)]
     [pres (__tl_make-array bool blen)]
     [found (__tl_make-array lint_core.LintFindings blen)]
     [prev selfhost-lint-file-surface-parse]
@@ -4863,8 +4869,8 @@
                       (lint_core.lint-unused-unsafe-classifier-disable!)
                       (when (> syn.unknown-unsafe 0) (set! any-u true))
                       (arena.set! ba)
-                      (__tl_array-push!
-                        srcs
+                      (set!
+                        (array-ref srcs k)
                         (SelfhostLintCollectedSource
                           np
                           ""

@@ -54,6 +54,7 @@
   (target bool))
 
 (defstruct CoverageCandidate
+  (named bool)
   (scrutinee ast.AstSourceSpan)
   (first-arm i64)
   (arm-count i64))
@@ -86,6 +87,7 @@
 ;; lengths by index (`__tl_array-push!` copies its whole array). The cursors
 ;; are the counts so far; node 0 is the shared wildcard.
 (defstruct CoverageBuild
+  (named bool)
   (fill? bool)
   (scan CoverageScan)
   (nodes i64)
@@ -94,7 +96,7 @@
   (candidates i64))
 
 (define (coverage-build-count) : CoverageBuild
-  (CoverageBuild false (coverage-scan-disabled) 1 0 0 0))
+  (CoverageBuild false false (coverage-scan-disabled) 1 0 0 0))
 
 (define (coverage-build-fill [counts : (& counts CoverageBuild)]) : CoverageBuild
   (let
@@ -102,6 +104,7 @@
       (__tl_make-array CoverageNode counts.nodes)]
     (set! (array-ref nodes 0) (CoverageNode coverage-wild "" "" 0 0))
     (CoverageBuild
+      counts.named
       true
       (CoverageScan
         true
@@ -331,6 +334,7 @@
             (set!
               (array-ref build.scan.candidates build.candidates)
               (CoverageCandidate
+                build.named
                 (lint_manual_result.manual-result-span scrutinee)
                 first-arm
                 arms.len)))
@@ -364,7 +368,13 @@
          (Test _ body _ _))
       (coverage-scan-expr! build body)]
     [(Unsafe inner) (coverage-scan-decl! build (& (deref inner)))]
-    [(ModuleBody _ items) (coverage-scan-decls! build (& (deref items)))]
+    [(Module _) (set! build.named true)]
+    [(ModuleBody _ items)
+      (let
+        [outer build.named]
+        (set! build.named true)
+        (coverage-scan-decls! build (& (deref items)))
+        (set! build.named outer))]
     [_ unit]))
 
 (define (coverage-scan-decls!
@@ -396,7 +406,7 @@
   (with-scratch (coverage-scan-build program)))
 
 ;; The candidates' sorted, distinct packed scrutinee start positions.
-(define (coverage-positions [scan : (& scan CoverageScan)]) : (__tl_dyn-array
+(define (coverage-scope-positions [scan : (& scan CoverageScan)] [named : bool]) : (__tl_dyn-array
     i64)
   (let
     [sorted : position_vec.Vec
@@ -406,7 +416,9 @@
       (let
         [span : ast.AstSourceSpan (array-ref scan.candidates index).scrutinee]
         (when
-          (> span.start-line 0)
+          (and
+            (> span.start-line 0)
+            (= named (array-ref scan.candidates index).named))
           (position_vec.push-ref!
             (&mut sorted)
             (lint_manual_result.manual-result-pack
@@ -434,6 +446,13 @@
           (set! (array-ref positions slot) (array-ref sorted.slots index))
           (+= slot 1)))
       positions)))
+
+(define (coverage-positions [scan : (& scan CoverageScan)]) : facts.CompilerSemanticCoveragePositions
+  (if (= (array-length scan.candidates) 0)
+    (facts.compiler-semantic-no-coverage)
+    (facts.CompilerSemanticCoveragePositions
+      (coverage-scope-positions scan false)
+      (coverage-scope-positions scan true))))
 
 ;; Usefulness steps one match may spend; when they run out every remaining
 ;; arm of that match counts as reachable.
@@ -1061,43 +1080,39 @@
     (lint_manual_result.manual-result-pack span.start-line span.start-col)
     (lint_manual_result.manual-result-pack span.end-line span.end-col)))
 
-;; The coverage table root per scrutinee span of the source `path`, or -1 when
-;; the facts recorded for one span disagree about the enum.
 (define (coverage-fact-index
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]
-  [path : (& str)]) : span_index.Map
+  [source-index : i64]) : span_index.Map
   (let
-    [count : i64 (facts.compiler-semantic-facts-coverage-count snapshot)]
+    [count : i64
+      (facts.compiler-semantic-facts-coverage-count snapshot source-index)]
     [index : span_index.Map (span_index.with-capacity (+ 16 count))]
     (for [slot (iterator.range 0 count)]
       (let
         [fact : facts.CompilerSemanticCoverageFact
-          (facts.compiler-semantic-facts-coverage-at snapshot slot)]
+          (facts.compiler-semantic-facts-coverage-at snapshot source-index slot)]
         [key : (Tuple i64 i64) (coverage-key (& fact.span))]
         [existing : i64 (span_index.get-value-or (& index) key -2)]
         (cond
-          [(not (string.eq (& fact.path) path)) unit]
           [(= existing -2) (span_index.insert-ref! (&mut index) key fact.root)]
           [(!= existing fact.root) (span_index.insert-ref! (&mut index) key -1)]
           [else unit])))
     index))
 
-;; Check every candidate of `scan`, the scan of the source `path`, against the
-;; checked snapshot and append a finding for each covered arm. Each arm's
-;; search runs in a scratch arena.
 (define (coverage-collect
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]
-  [path : (& str)]
+  [source-index : i64]
   [scan : (& scan CoverageScan)]
   [findings : lint_core.LintFindings]) : lint_core.LintFindings
   (if (or
     (= (array-length scan.candidates) 0)
-    (= (facts.compiler-semantic-facts-coverage-count snapshot) 0))
+    (= (facts.compiler-semantic-facts-coverage-count snapshot source-index) 0))
     findings
     (let
-      [index : span_index.Map (coverage-fact-index snapshot path)]
+      [index : span_index.Map (coverage-fact-index snapshot source-index)]
       [fact : CoverageFacts
-        (coverage-facts (facts.compiler-semantic-facts-coverage-table snapshot))]
+        (coverage-facts
+          (facts.compiler-semantic-facts-coverage-table snapshot source-index))]
       [out : lint_core.LintFindings findings]
       (for [candidate-index (iterator.range 0 (array-length scan.candidates))]
         (let

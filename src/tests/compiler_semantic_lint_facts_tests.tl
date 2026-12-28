@@ -9,6 +9,8 @@
 (import compiler_check_core as check)
 (import compiler_ast_types as ast)
 (import compiler_semantic_lint_facts as facts)
+(import (vector.vector facts.CompilerSemanticCoverageFact core) as coverage_vec)
+(import (vector.vector facts.CompilerSemanticCoverageEnum core) as enum_vec)
 (import compiler_intern as ci)
 (import compiler_typecheck_core as tc)
 (import compiler_typecheck_api as tc_api)
@@ -384,7 +386,7 @@
           false
           false
           (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
+          (facts.compiler-semantic-no-coverage)
           (__tl_make-array i64 0)
           0
           consumer))]
@@ -549,7 +551,7 @@
           false
           false
           (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
+          (facts.compiler-semantic-no-coverage)
           (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
@@ -573,7 +575,7 @@
           false
           false
           (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
+          (facts.compiler-semantic-no-coverage)
           (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
@@ -691,7 +693,7 @@
               (set! (array-ref ranges 1) (* 1048576 1048576))
               ranges)
             (__tl_make-array i64 0))
-          (__tl_make-array i64 0)
+          (facts.compiler-semantic-no-coverage)
           (__tl_make-array i64 0)
           0
           semantic-facts-test-carrier-consumer))]
@@ -739,15 +741,15 @@
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : unit
   (set!
     semantic-facts-test-coverage-count
-    (facts.compiler-semantic-facts-coverage-count snapshot))
+    (facts.compiler-semantic-facts-coverage-count snapshot 0))
   (when
     (> semantic-facts-test-coverage-count 0)
     (let
       [fact : facts.CompilerSemanticCoverageTable
-        (facts.compiler-semantic-facts-coverage-table snapshot)]
+        (facts.compiler-semantic-facts-coverage-table snapshot 0)]
       [shape : String
         (string.int->string
-          (facts.compiler-semantic-facts-coverage-at snapshot 0).root)]
+          (facts.compiler-semantic-facts-coverage-at snapshot 0 0).root)]
       (for [index (iterator.range 0 (array-length fact.enums))]
         (let
           [item (& (array-ref fact.enums index))]
@@ -810,7 +812,9 @@
           ;; The lint's mode: must-use-only plus the scrutinee positions.
           true
           (__tl_make-array i64 0)
-          positions
+          (facts.CompilerSemanticCoveragePositions
+            positions
+            (__tl_make-array i64 0))
           (__tl_make-array i64 0)
           0
           semantic-facts-test-coverage-consumer))]
@@ -847,6 +851,148 @@
     (test.assert-true
       semantic-facts-test-coverage-shape-ok
       "the scrutinee enum and its payload enum list their declared variants")))
+
+(define (coverage-source [path : String] [text : String]) : lint_driver.SelfhostLintCollectedSource
+  (let
+    [inv (lint_driver.selfhost-lint-default-invocation true)]
+    [scan
+      (lint_driver.selfhost-lint-source-syntax
+        (& path)
+        (& text)
+        (& (roots.new))
+        (lint_driver.selfhost-lint-language-cfgs (& inv))
+        (& inv.policy))]
+    (lint_driver.SelfhostLintCollectedSource path text scan)))
+
+(define (check-source-coverage
+  [payload : String]
+  [expected-line : i64]
+  [only-payload : bool]) : unit
+  (let
+    [path "target/exp/coverage-sources/payload.tl"]
+    [entry "target/exp/coverage-sources/main.tl"]
+    [caller
+      "(import payload)
+(defenum Src (Left) (Right))
+(define (use [x : payload.Pair]) : i64 (payload.f x))
+(define (g [x : Src]) : i64 (match x [(Left) 1] [(Right) 2] [_ 3]))"]
+    [_init (check.compiler-check-reset-interns!)]
+    [_file
+      (load_tests.compiler-load-write-file-text
+        (string.copy (& path))
+        (string.copy (& payload)))]
+    [collector
+      (lint_driver.selfhost-lint-sources-collector
+        (__tl_make-array
+          (coverage-source (string.copy (& entry)) (string.copy (& caller)))
+          (coverage-source (string.copy (& path)) (string.copy (& payload))))
+        0)]
+    [owner (arena.make)]
+    [observation
+      (lint_driver.selfhost-lint-must-use-observation-of
+        (& collector)
+        (arena.raw-handle owner)
+        (&
+          (if only-payload
+            (string.copy (& path))
+            "")))]
+    [result
+      (check.compiler-check-source-observed
+        entry
+        caller
+        (roots.new)
+        (check.compiler-check-language-cfgs)
+        (check.CompilerCheckObserver.Observed observation))]
+    (arena.destroy-safe! owner)
+    (tc.compiler-typecheck-reset-file-state!)
+    (test.assert-true
+      (match result
+        [(Ok _ _) true]
+        [_ false])
+      "coverage fixture checks")
+    (test.assert-i64-eq
+      (array-ref collector.batch 0).findings.len
+      (if only-payload
+        0
+        1)
+      "the entry has its own budget")
+    (let
+      [findings (& (array-ref collector.batch 1).findings)]
+      (test.assert-i64-eq
+        findings.len
+        (if (= expected-line 0)
+          0
+          1)
+        "only the payload's own arms count")
+      (when
+        (> expected-line 0)
+        (test.assert-true
+          (string.eq
+            (& (array-ref findings.slots 0).rule-id)
+            "covered-match-arm")
+          "payload finding")
+        (test.assert-i64-eq
+          (cast (array-ref findings.slots 0).span.start-line : i64)
+          expected-line
+          "covered arm line")))))
+
+(test
+  semantic-facts-coverage-uses-each-declaring-module
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/coverage-sources")
+  (let
+    [pair
+      "(defenum Pair (P Src Src))
+(define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))"]
+    [local (str_cat.str-cat "(defenum Src (Left) (Right))\n" (& pair))]
+    [wider (str_cat.str-cat "(defenum Src (Left) (Right) (Middle))\n" pair)]
+    (check-source-coverage (string.copy (& wider)) 0 false)
+    (check-source-coverage (string.copy (& wider)) 0 true)
+    (check-source-coverage
+      (str_cat.str-cat "(module payload\n" (& local) ")")
+      0
+      false)
+    (check-source-coverage
+      (str_cat.str-cat "(module inner\n" wider ")\n" (& local))
+      7
+      false)
+    (check-source-coverage local 3 true)))
+
+(test
+  semantic-facts-coverage-budget-is-per-source
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/coverage-sources")
+  (let
+    [lines (roots.new)]
+    (for [i (iterator.range 0 255)]
+      (let
+        [n (string.int->string i)]
+        (roots.push-ref!
+          (&mut lines)
+          (str_cat.str-cat
+            "(defenum K"
+            (& n)
+            " (A"
+            (& n)
+            ") (B"
+            (& n)
+            "))\n"
+            "(define (g"
+            (& n)
+            " [x : K"
+            (& n)
+            "]) : i64 (match x [(A"
+            (& n)
+            ") 1] [_ 2]))\n"))))
+    (check-source-coverage
+      (str_cat.str-cat
+        (string.concat-all (roots.view (& lines)))
+        "(defenum Pair (One) (Two))
+(define (f [x : Pair]) : i64 (match x [(One) 1] [(Two) 2] [_ 3]))
+(defenum Past (Three) (Four))
+(define (past [x : Past]) : i64 (match x [(Three) 1] [(Four) 2] [_ 3]))")
+      512
+      false)))
 
 ;; The reborrow facts of the last reborrow check, one per argument span (a
 ;; borrow checked more than once records a fact per check): how many spans
@@ -927,7 +1073,7 @@
           ;; The lint's mode: must-use-only plus the call positions.
           true
           (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
+          (facts.compiler-semantic-no-coverage)
           positions
           0
           semantic-facts-test-reborrow-consumer))]
@@ -1126,7 +1272,7 @@
                   generated
                   false
                   (__tl_make-array i64 0)
-                  (__tl_make-array i64 0)
+                  (facts.compiler-semantic-no-coverage)
                   (__tl_make-array i64 0)
                   (arena.raw-handle home)
                   semantic-facts-test-consumer-in-owner)))
@@ -1378,7 +1524,7 @@
                 (facts.CompilerSemanticFactSource
                   "nested.tl"
                   (__tl_make-array i64 0)
-                  (__tl_make-array i64 0)
+                  (facts.compiler-semantic-no-coverage)
                   (__tl_make-array i64 0)
                   false)))
             false))]
@@ -1702,7 +1848,7 @@
           false
           must-use-only?
           (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
+          (facts.compiler-semantic-no-coverage)
           (__tl_make-array i64 0)
           0
           semantic-facts-parity-collect-consumer))]
@@ -1844,7 +1990,7 @@
               (facts.CompilerSemanticFactSource
                 "discard.tl"
                 (__tl_make-array i64 0)
-                (__tl_make-array i64 0)
+                (facts.compiler-semantic-no-coverage)
                 (__tl_make-array i64 0)
                 false)))
           true)]
@@ -1857,7 +2003,7 @@
               (facts.CompilerSemanticFactSource
                 "full.tl"
                 (__tl_make-array i64 0)
-                (__tl_make-array i64 0)
+                (facts.compiler-semantic-no-coverage)
                 (__tl_make-array i64 0)
                 false)))
           false)]
@@ -1873,7 +2019,9 @@
                 (facts.CompilerSemanticFactSource
                   "cov.tl"
                   (__tl_make-array i64 0)
-                  cov-pos
+                  (facts.CompilerSemanticCoveragePositions
+                    cov-pos
+                    (__tl_make-array i64 0))
                   (__tl_make-array i64 0)
                   false)))
             true)]
@@ -1949,13 +2097,13 @@
               (facts.CompilerSemanticFactSource
                 "entry.tl"
                 (__tl_make-array i64 0)
-                (__tl_make-array i64 0)
+                (facts.compiler-semantic-no-coverage)
                 (__tl_make-array i64 0)
                 false)
               (facts.CompilerSemanticFactSource
                 "generated.tl"
                 (__tl_make-array i64 0)
-                (__tl_make-array i64 0)
+                (facts.compiler-semantic-no-coverage)
                 none
                 true)))
           true)]
@@ -1995,7 +2143,7 @@
               (facts.CompilerSemanticFactSource
                 "borrow_test.tl"
                 (__tl_make-array i64 0)
-                (__tl_make-array i64 0)
+                (facts.compiler-semantic-no-coverage)
                 (__tl_make-array i64 0)
                 false)))
           false).address)]
@@ -2014,7 +2162,7 @@
       0
       "empty snapshot binding count")
     (test.assert-i64-eq
-      (facts.compiler-semantic-facts-coverage-count (& snapshot))
+      (facts.compiler-semantic-facts-coverage-count (& snapshot) 0)
       0
       "empty snapshot coverage count")
     (test.assert-i64-eq
@@ -2048,16 +2196,16 @@
           (facts.compiler-semantic-fact-recorder-slot
             (facts.CompilerSemanticFactRecorder recorder-address))]
         [data (&mut (array-ref slot 0))]
-        (__tl_array-push!
-          data.facts.coverage-enums
+        (enum_vec.push-ref!
+          (&mut (array-ref data.coverage 0).enums)
           (facts.CompilerSemanticCoverageEnum
             "Choice"
             (__tl_make-array
               (facts.CompilerSemanticCoverageVariant
                 "Only"
                 (__tl_make-array i64 0)))))
-        (__tl_array-push!
-          data.facts.coverage
+        (coverage_vec.push-ref!
+          (&mut (array-ref data.coverage 0).items)
           (facts.CompilerSemanticCoverageFact
             "borrow_test.tl"
             (ast.AstSourceSpan 12 3 12 18)
@@ -2070,7 +2218,7 @@
             true
             false))))
     (test.assert-i64-eq
-      (facts.compiler-semantic-facts-coverage-count (& snapshot))
+      (facts.compiler-semantic-facts-coverage-count (& snapshot) 0)
       1
       "snapshot borrows updated coverage count in place")
     (test.assert-i64-eq
@@ -2081,11 +2229,11 @@
       [table : facts.CompilerSemanticCoverageTable
         (in-arena
           consumer-arena
-          (facts.compiler-semantic-facts-coverage-table (& snapshot)))]
+          (facts.compiler-semantic-facts-coverage-table (& snapshot) 0))]
       [cov : facts.CompilerSemanticCoverageFact
         (in-arena
           consumer-arena
-          (facts.compiler-semantic-facts-coverage-at (& snapshot) 0))]
+          (facts.compiler-semantic-facts-coverage-at (& snapshot) 0 0))]
       [reb : facts.CompilerSemanticReborrowFact
         (in-arena
           consumer-arena

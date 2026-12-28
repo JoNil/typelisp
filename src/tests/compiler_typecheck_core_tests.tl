@@ -20356,7 +20356,7 @@
                 (facts.CompilerSemanticFactSource
                   (string.copy (& path))
                   (__tl_make-array i64 0)
-                  (__tl_make-array i64 0)
+                  (facts.compiler-semantic-no-coverage)
                   (__tl_make-array i64 0)
                   false)))
             false)]
