@@ -24212,8 +24212,9 @@
 
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
 ;; aggregate parameter or result, a narrow integer parameter, which the C call
-;; must extend, or a link to a volatile pointer helper, whose calls are emitted
-;; inline (#11809). The closure adapter serves any other extern.
+;; must extend, a link to a volatile pointer helper, whose calls are emitted
+;; inline (#11809), or a `stdlib.atomic` operation, whose calls lower to the
+;; runtime `_ptr` helpers (#13157). The closure adapter serves any other extern.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
@@ -24227,8 +24228,13 @@
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
           (when
-            (cabi.compiler-abi-volatile-helper-symbol?
-              (ci.intern-str (lower-extern-link-symbol-id ctx name-id)))
+            (or
+              (cabi.compiler-abi-volatile-helper-symbol?
+                (ci.intern-str (lower-extern-link-symbol-id ctx name-id)))
+              (>
+                (string.string-length
+                  (tc_core.tc-atomic-call-symbol ctx name-id))
+                0))
             (return true))
           (for [index (iterator.range 0 (+ count 1))]
             (let

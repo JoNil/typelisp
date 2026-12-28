@@ -851,7 +851,9 @@
           "non-empty dir refused")
         (expect (& (read-text (& file))) "kept" "child preserved")
         (with
-          ([sub (rooted.reopen-directory (& root) "sub") rooted.drop-directory])
+          ([sub
+              (rooted.reopen-directory (& root) "sub" rooted.never-cancelled)
+              rooted.drop-directory])
           (test.assert-true
             (match (rooted.remove-empty-directory!
               (& sub)
