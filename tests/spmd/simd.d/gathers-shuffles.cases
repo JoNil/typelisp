@@ -34,7 +34,7 @@ do link-run
 mode scalar avx2 avx512
 exit 134
 in stderr
-contains array index out of bounds
+contains spmd_gather_oob.tl:31:33: array index out of bounds: index=9223372036854775807 length=8
 
 case gather-lane-offset-oob
 source tests/integration/spmd_gather_lane_offset_oob.tl
@@ -42,7 +42,7 @@ do link-run
 mode scalar avx2 avx512
 exit 134
 in stderr
-contains array index out of bounds
+contains spmd_gather_lane_offset_oob.tl:28:33: array index out of bounds: index=-9223372036854775808 length=8
 
 # Below opt2 a loop counter and the slice accessors keep several Mov
 # definitions joined by back edges; the backend's SIMD copy-shape query must
@@ -67,7 +67,7 @@ not-match vp?gather
 count = 8 foreach_avx2_body\.[0-9]+:
 
 # A fixed-array gather keeps the ordinary per-lane bounds check, in logical
-# lane order, before the gather.
+# lane order.
 case fixed-array-gather-oob
 source tests/spmd/fixed_array_gather_oob.tl
 do link-run
@@ -75,7 +75,7 @@ mode scalar avx2 avx512
 opt 0 1 2
 exit 134
 in stderr
-contains array index out of bounds
+contains fixed_array_gather_oob.tl:13:48: array index out of bounds: index=99 length=8
 
 # ----------------------------------------------------------------- shuffles
 
