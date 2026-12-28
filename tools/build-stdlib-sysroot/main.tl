@@ -5,11 +5,11 @@
 ;; checked program between `stdlib.tli` extraction and per-module `.s` emission
 ;; for `libstdlib.a` and its -Os sibling `libstdlib-s.a`.
 (import compiler_archive as archive)
+(import compiler_assemble_linux_x64 as elf)
 (import compiler_object_archive as object)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
 (import compiler_ast_types as ast)
-(import compiler_backend as backend)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as common)
 (import compiler_backend_runtime_linux as linux)
@@ -42,12 +42,22 @@
 
 (include-str payload-inventory "../../src/compiler_embedded_stdlib_payload.tl")
 
-(define (embedded-paths) : (__tl_dyn-array String)
+(define (embedded-paths [debug? : bool]) : ast.AstDeclPathList
   (let
-    [out : strings.Vec (strings.new)]
+    [out (ast.ast-decl-path-list-new)]
     [cursor : i64 0]
     [prefix : String "\"../stdlib/"]
     [size : i64 (string.string-length (& payload-inventory))]
+    (when
+      debug?
+      (for [path
+        (array
+          (string.copy (& load.compiler-load-runtime-prelude-path))
+          (string.copy (& load.compiler-load-core-macro-prelude-path))
+          "stdlib/io.tl"
+          "stdlib/thread.tl")]
+        (ast.ast-decl-path-list-push-with-owner-id (&mut out) path 0))
+      (return out))
     (while (< cursor size)
       (if (string.is-string-prefix-at (& payload-inventory) (& prefix) cursor)
         (let
@@ -57,18 +67,16 @@
           (when
             (< end start)
             (io.panic "invalid embedded stdlib source inventory"))
-          (strings.push-ref!
+          (ast.ast-decl-path-list-push-with-owner-id
             (&mut out)
-            (string.substring (& payload-inventory) start (- end start)))
+            (str_cat.str-cat
+              "stdlib/"
+              (string.substring (& payload-inventory) start (- end start)))
+            0)
           (set! cursor (+ end 1)))
         (+= cursor 1)))
-    (let
-      [count : i64 (strings.len (& out))]
-      [paths : (__tl_dyn-array String) (__tl_make-array String count)]
-      (when (<= count 0) (io.panic "empty embedded stdlib source inventory"))
-      (for [index (iterator.range 0 count)]
-        (set! (array-ref paths index) (strings.get (& out) index "")))
-      paths)))
+    (when (= out.len 0) (io.panic "empty embedded stdlib source inventory"))
+    out))
 
 (define (parse-opt-level [text : (& str)]) : i64
   (cond
@@ -425,17 +433,15 @@
       (if (be_state.compiler-backend-target-coff? backend-target)
         (windows-runtime-member (& features))
         (common.compiler-backend-runtime-replace-ref
-          (backend.compiler-backend-whole-text-finish
-            (str_cat.str-cat
-              (linux.compiler-backend-runtime-data (& features) true true)
-              (be_data.compiler-backend-runtime-functions-for-target
-                backend-target
-                features
-                false
-                (= pass 1)
-                true
-                true))
-            backend-target)
+          (str_cat.str-cat
+            (linux.compiler-backend-runtime-data (& features) true true)
+            (be_data.compiler-backend-runtime-functions-for-target
+              backend-target
+              features
+              false
+              (= pass 1)
+              true
+              true))
           ".L_tl_null_arena"
           "__tl_null_arena"))]
     (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
@@ -457,7 +463,8 @@
   [tli-path : (& str)]
   [asm-dir : (& str)]
   [manifest-out : (& str)]
-  [windows? : bool]) : unit
+  [windows? : bool]
+  [passes : i64]) : unit
   (let
     [sym : String
       (match (io.file-open tli-path (io.OpenMode.OpenRead))
@@ -508,7 +515,7 @@
         "\n"
         (string.copy (& sym))
         ":\n    .byte 0\n")]
-    (for [pass (iterator.range 0 2)]
+    (for [pass (iterator.range 0 passes)]
       (let
         [asm-path : String
           (fs.path-join (& (variant-path asm-dir pass)) "tl_stdlib_id.s")]
@@ -525,7 +532,8 @@
   [manifest-out : (& str)]
   [target-name : (& str)]
   [opt-level : i64]
-  [producer-identity : (& str)]) : unit
+  [producer-identity : (& str)]
+  [debug? : bool]) : unit
   (let
     [windows? : bool
       (cond
@@ -548,41 +556,29 @@
       (if windows?
         (be_state.CompilerBackendTarget.Windows)
         (be_state.CompilerBackendTarget.Linux))]
-    [paths : (__tl_dyn-array String) (embedded-paths)]
-    [source-count : i64 (array-length paths)]
-    [sources : (__tl_dyn-array extract.TliSource)
-      (__tl_make-array extract.TliSource source-count)]
+    [paths (embedded-paths debug?)]
+    [passes : i64
+      (if debug?
+        1
+        2)]
     [roots : strings.Vec (strings.new)]
     [decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [decl-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [seen : sym_env.SymI64Env (sym_env.sym-i64-empty)]
     [_reset-load : unit (api.compiler-typecheck-reset-load-session!)]
-    [cfgs : sym_env.SymI64Env
+    [target-cfgs : sym_env.SymI64Env
       (if windows?
         (target_cfg.compiler-target-enable-windows-cfgs
           (cfg_core.compiler-cfg-empty))
         (target_cfg.compiler-target-enable-linux-cfgs
           (cfg_core.compiler-cfg-empty)))]
-    (for [index (iterator.range 0 source-count)]
+    [cfgs
+      (if debug?
+        (cfg_core.compiler-cfg-enable target-cfgs "compiler-backtrace")
+        target-cfgs)]
+    (for [index (iterator.range 0 paths.len)]
       (let
-        [suffix (& (array-ref paths index))]
-        [path : String (str_cat.str-cat "stdlib/" (string.copy suffix))]
-        [module-name : String
-          (load.compiler-load-canonical-module-id-from-path (& path))]
-        [source : String
-          (match (embedded.compiler-embedded-stdlib-lookup (string.copy suffix))
-            [(CompilerEmbeddedStdlibSomeSource source) source]
-            [_
-              (io.panic
-                (str_cat.str-cat
-                  "missing embedded source "
-                  (string.copy suffix)))])]
-        (set!
-          (array-ref sources index)
-          (extract.TliSource
-            module-name
-            (string.copy (& path))
-            (extract.tli-extract-sha256 (byte_buf.str-as-bytes (& source)))))
+        [path (ast.ast-decl-path-list-get (& paths) index "")]
         (match (load.compiler-load-stdlib-prelude-file-with-roots-cfg
           (& path)
           seen
@@ -601,7 +597,38 @@
           [(Err failure)
             (io.panic
               (diag.compiler-diagnostic-render (& (__tl-box-place failure))))])))
+    (when
+      debug?
+      (set!
+        paths
+        (load.compiler-load-package-reachable-paths
+          (& load.compiler-load-runtime-prelude-path)
+          (& decl-paths)
+          seen)))
     (let
+      [sources (__tl_make-array extract.TliSource paths.len)]
+      [_
+        (for [index (iterator.range 0 paths.len)]
+          (let
+            [path (ast.ast-decl-path-list-get (& paths) index "")]
+            [suffix (load.compiler-load-stdlib-suffix (& path))]
+            [module-name : String
+              (load.compiler-load-canonical-module-id-from-path (& path))]
+            [source : String
+              (match (embedded.compiler-embedded-stdlib-lookup
+                (string.copy suffix))
+                [(CompilerEmbeddedStdlibSomeSource source) source]
+                [_
+                  (io.panic
+                    (str_cat.str-cat
+                      "missing embedded source "
+                      (string.copy suffix)))])]
+            (set!
+              (array-ref sources index)
+              (extract.TliSource
+                module-name
+                (string.copy (& path))
+                (extract.tli-extract-sha256 (byte_buf.str-as-bytes (& source)))))))]
       [request : api.TypecheckRequest
         (api.typecheck-request-serial
           (ast.AstProgram.Program (box decls))
@@ -668,6 +695,7 @@
               [checked-program : ast.AstProgram (tc.tc-context-program ctx)]
               [lower-state : lower.CompilerLowerState
                 (lower.compiler-lower-state-new)]
+              (lower.compiler-lower-state-set-debug-info! lower-state debug?)
               (lower.compiler-lower-state-enable-module-ownership!
                 lower-state
                 true)
@@ -702,7 +730,7 @@
                     ;; Emit the archive for `opt-level`, then its -Os sibling
                     ;; from the same program. Only the first pass writes the
                     ;; interface, which no code generation has touched.
-                    (for [pass (iterator.range 0 2)]
+                    (for [pass (iterator.range 0 passes)]
                       (match (extract.tli-emit-partitioned-modules!
                         (&mut bundle)
                         (&
@@ -742,9 +770,11 @@
           (cfg
             embedded-stdlib-tlci
             (tlci.compiler-embedded-stdlib-tlci-session-close!))]))
-    (id-member! tli-out asm-dir manifest-out windows?)
-    (for [pass (iterator.range 0 2)]
-      (runtime-member! asm-dir manifest-out backend-target pass))))
+    (id-member! tli-out asm-dir manifest-out windows? passes)
+    (unless
+      debug?
+      (for [pass (iterator.range 0 passes)]
+        (runtime-member! asm-dir manifest-out backend-target pass)))))
 
 (define (archive-target [name : (& str)]) : be_state.CompilerBackendTarget
   (cond
@@ -756,12 +786,24 @@
   [target : be_state.CompilerBackendTarget]
   [asm-dir : (& str)]
   [file : (& str)]
-  [output : (& str)]) : unit
+  [output : (& str)]
+  [debug? : bool]) : unit
   (let
     [members (__tl_make-array object.Member 1)]
     [name (build_run.source-tool-archive-member-name file target)]
     [path (fs.path-join asm-dir file)]
-    (match (build_run.source-tool-assemble-archive-member target name (& path))
+    (match (if (and
+      debug?
+      (match target
+        [(Linux) true]
+        [(Windows) false]))
+      (with-scratch
+        (let
+          [text (byte_buf.to-string (io.read-file (string.copy (& path))))]
+          (match (elf.assemble-linux-x64-object-with-lines (& text) true false)
+            [(Ok obj) (object.member name target obj archive.max-archive-bytes)]
+            [(Err reason) (object.ResultMember.Err reason)])))
+      (build_run.source-tool-assemble-archive-member target name (& path)))
       [(Ok member) (set! (array-ref members 0) member)]
       [(Err reason) (io.panic reason)])
     (match (build_run.source-tool-write-owned-archive target members output)
@@ -1025,12 +1067,17 @@
         (io.arg 1)
         "")]
     (cond
-      [(and (= (io.arg-count) 6) (string.eq (& command) "--member"))
+      [(and
+        (= (io.arg-count) 6)
+        (or
+          (string.eq (& command) "--member")
+          (string.eq (& command) "--debug-member")))
         (archive-member!
           (archive-target (& (io.arg 2)))
           (& (io.arg 3))
           (& (io.arg 4))
-          (& (io.arg 5)))
+          (& (io.arg 5))
+          (string.eq (& command) "--debug-member"))
         (return 0)]
       [(and (= (io.arg-count) 6) (string.eq (& command) "--archive"))
         (archive-modules!
@@ -1055,7 +1102,11 @@
     [asm-dir : String (io.arg 2)]
     [manifest-out : String (io.arg 3)]
     [target-name : String (io.arg 4)]
-    [opt-level : i64 (parse-opt-level (& (io.arg 5)))]
+    [debug? (string.eq (& (io.arg 5)) "debug")]
+    [opt-level
+      (if debug?
+        0
+        (parse-opt-level (& (io.arg 5))))]
     [producer-identity : String (io.arg 6)]
     (when
       (= (string.string-length (& producer-identity)) 0)
@@ -1066,5 +1117,6 @@
       (& manifest-out)
       (& target-name)
       opt-level
-      (& producer-identity)))
+      (& producer-identity)
+      debug?))
   0)

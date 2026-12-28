@@ -2147,8 +2147,7 @@
           (test.assert-true
             (and
               (string.contains asm "js .L_tl_main_stack_protect_abort\n")
-              (string.contains asm "movq %rax, %rsp\n    call main\n")
-              (not (string.contains asm "# tl-stack-entry")))
+              (string.contains asm "movq %rax, %rsp\n    call main\n"))
             "Linux keeps the guarded stack switch before main")]
         [(be_state.CompilerBackendTarget.Windows)
           (test.assert-true

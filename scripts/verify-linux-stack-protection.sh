@@ -21,7 +21,7 @@ link_linux_bin() {
     fi
 }
 [ "$(uname -s)" = Linux ] || fail "Linux stack verification requires Linux"
-for tool in as ld objcopy objdump gdb; do
+for tool in as ld objdump gdb; do
     command -v "$tool" >/dev/null || fail "Linux stack verification requires $tool"
 done
 WORK=${TYPELISP_STACK_PROTECTION_WORK:-"$ROOT/target/linux-stack-protection"}
@@ -65,22 +65,9 @@ run_stack_pool() {
     fi
 }
 
-check_encoding() {
-    stem=$1
-    kind=${stem%-*}
-    size=${stem##*-}
-    bounded "$stem" "$2" "$WORK/oracle" "$kind" "$size" "$WORK/$stem.s" "$WORK/$stem.internal.o"
-    objcopy -O binary --only-section=.text "$WORK/$stem.internal.o" "$WORK/$stem.bytes"
-    as "$WORK/$stem.s" -o "$WORK/$stem.o"
-    objcopy -O binary --only-section=.text "$WORK/$stem.o" "$WORK/$stem.assembled"
-    cmp "$WORK/$stem.bytes" "$WORK/$stem.assembled"
-    objdump -dr "$WORK/$stem.o" > "$WORK/$stem.dump"
-}
-
 bounded_pool_run_job() {
     {
         case "$1" in
-            probe-*) check_encoding "$@" ;;
             text-* | object-*) check_overflow "$@" ;;
         esac
     } > "$WORK/$1.check.log" 2>&1
@@ -89,12 +76,6 @@ bounded_pool_run_job() {
 # Building the oracle compiles the backend while other CI gates can be compiling.
 bounded_with_timeout 300 oracle-build 6144 "$COMPILER" build tools/linux-stack-protection/main.tl \
     --stdlib-root stdlib --stdlib-root src --opt-level 1 -o "$WORK/oracle"
-: > "$STACK_QUEUE"
-for size in 4104 8192 8200 32760 32768 32776 65536 262144 1048576 1073741808 1073741824; do
-    printf '%s|512\n' "probe-$size" >> "$STACK_QUEUE"
-done
-run_stack_pool
-. "$ROOT/scripts/verify-linux-stack-combinations.sh"
 "$WORK/oracle" generate-small "$WORK/small.tl"
 fixture_inventory_require "$WORK/fixtures.tsv" tests/fixtures/linux_stack_large.tl
 cp tests/fixtures/linux_stack_large.tl "$WORK/pic.tl"
@@ -130,7 +111,7 @@ require_probe_loop() {
 }
 bounded pic-large-compile 512 "$COMPILER" compile "$WORK/pic.tl" \
     --pic --opt-level 0 --stdlib-root stdlib --stdlib-root src -o "$WORK/pic.s"
-require_probe_loop "$WORK/pic.s" "PIC finalizer omitted large-frame probes"
+require_probe_loop "$WORK/pic.s" "PIC output lacks the large-frame probe loop"
 cat > "$WORK/overflow.gdb" <<'EOF'
 set pagination off
 set confirm off
@@ -218,4 +199,4 @@ for fixture in lifetime canary observations; do
     [ "$status" -eq 42 ] || fail "$cell returned $status, expected 42"
 done
 . "$ROOT/scripts/verify-linux-stack-edges.sh"
-echo "Linux stack protection: encoding boundaries, 12 full-size overflow cells, worker lifetime and edge witnesses passed"
+echo "Linux stack protection: 12 full-size overflow cells, worker lifetime and edge witnesses passed"

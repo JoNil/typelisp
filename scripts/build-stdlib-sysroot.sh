@@ -1,11 +1,6 @@
 #!/usr/bin/env sh
 set -eu
 
-# build-stdlib-sysroot.sh - build the prebuilt stdlib sysroot (`stdlib.tli` +
-# `libstdlib.a` + `libstdlib-s.a`) from a single checked pass of the embedded
-# stdlib. `stdlib.tli` describes the program before optimization, so it fits
-# both archives: -Os programs link `libstdlib-s.a`, all others `libstdlib.a`.
-#
 # usage:
 #   scripts/build-stdlib-sysroot.sh <compiler> <out-dir> \
 #       [--target <linux-x86_64|windows-x86_64>] [--opt-level <0|1|2>] [--jobs <N>]
@@ -22,8 +17,8 @@ usage() {
     cat >&2 <<'EOF'
 usage: scripts/build-stdlib-sysroot.sh <compiler> <out-dir> [options]
 
-Builds stdlib.tli, libstdlib.a and the -Os libstdlib-s.a in <out-dir>/lib/<triple>
-from a single typecheck + lower pass over the embedded stdlib.
+Builds stdlib.tli, libstdlib.a, libstdlib-s.a, stdlib-d.tli and libstdlib-d.a
+in <out-dir>/lib/<triple>.
 
 Options:
   --target <linux-x86_64|windows-x86_64>  Target platform (default: host target)
@@ -131,12 +126,9 @@ if [ -z "$PRODUCER_IDENTITY" ]; then
     exit 1
 fi
 
-# Include embedded-stdlib-tlci in the host builder tool when building for the
-# host target and the canonical embedded TLCI image is present.
 TLCI_CFG_ARGS=
 TLCI_HASH=none
-if [ "$TARGET" = "$NL_BOOTSTRAP_TARGET" ] &&
-    [ "${TYPELISP_SYSROOT_NO_TLCI:-0}" != 1 ] &&
+if [ "${TYPELISP_SYSROOT_NO_TLCI:-0}" != 1 ] &&
     [ -s "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci" ] &&
     [ -s "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.tlch" ] &&
     [ -s "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.obj" ] &&
@@ -153,12 +145,13 @@ TOOL_SOURCE_HASHES=$(
 )
 TOOL_SOURCE_HASH=$(printf '%s\n' "$TOOL_SOURCE_HASHES" | LC_ALL=C sort | ci_compiler_artifact_sha256_stdin)
 COMPILER_HASH=$(ci_compiler_artifact_sha256_stdin < "$COMPILER")
-TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$NL_HOST_OS" "$TLCI_HASH" "tool-opt-1-owned-archive-v1" |
-    ci_compiler_artifact_sha256_stdin)
-TOOL_CACHE="$ROOT/target/build-stdlib-sysroot/tools/$TOOL_KEY"
-BUILDER_BIN="$TOOL_CACHE/build-stdlib-sysroot$NL_BIN_EXT"
+prepare_builder() {
+    TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$NL_HOST_OS" "$TLCI_HASH" "tool-opt-1-owned-archive-v1" |
+        ci_compiler_artifact_sha256_stdin)
+    TOOL_CACHE="$ROOT/target/build-stdlib-sysroot/tools/$TOOL_KEY"
+    BUILDER_BIN="$TOOL_CACHE/build-stdlib-sysroot$NL_BIN_EXT"
 
-if [ ! -x "$BUILDER_BIN" ]; then
+    if [ -x "$BUILDER_BIN" ]; then return 0; fi
     # The builder compile runs for minutes; a lane that waits on this cache
     # while another lane compiles the same tool must not give up on the lock.
     # Only this wait is long: the module pool's and the publisher's locks keep
@@ -201,10 +194,18 @@ if [ ! -x "$BUILDER_BIN" ]; then
     fi
     cleanup_tool_build
     trap - EXIT HUP INT TERM
+}
+
+prepare_builder
+DEBUG_BUILDER=$BUILDER_BIN
+if [ "$TARGET" != "$NL_BOOTSTRAP_TARGET" ] && [ -n "$TLCI_CFG_ARGS" ]; then
+    TLCI_HASH=none
+    TLCI_CFG_ARGS=
+    prepare_builder
 fi
 
 DEST_DIR="$OUT_DIR/lib/$TRIPLE"
-SYSROOT_FILES="stdlib.tli libstdlib.a libstdlib-s.a"
+SYSROOT_FILES="stdlib.tli libstdlib.a libstdlib-s.a stdlib-d.tli libstdlib-d.a"
 LOCK_DIR="$OUT_DIR/lib/.$TRIPLE.publish"
 mkdir -p "$OUT_DIR/lib"
 WORKDIR=$(mktemp -d "$OUT_DIR/lib/.stage.XXXXXX")
@@ -247,26 +248,29 @@ PARTS="$WORKDIR/parts"
 MANIFEST="$WORKDIR/manifest.txt"
 STAGED="$WORKDIR/lib/$TRIPLE"
 TLI_TMP="$STAGED/stdlib.tli"
-mkdir -p "$ASM_DIR" "$ASM_DIR-s" "$PARTS" "$PARTS-s" "$STAGED"
+mkdir -p "$ASM_DIR" "$ASM_DIR-s" "$ASM_DIR-d" "$PARTS" "$PARTS-s" "$PARTS-d" "$STAGED"
 
 echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET, opt-level $OPT_LEVEL, producer=$PRODUCER_IDENTITY)"
 "$BUILDER_BIN" "$TLI_TMP" "$ASM_DIR" "$MANIFEST" "$TARGET" "$OPT_LEVEL" "$PRODUCER_IDENTITY"
 
-[ -s "$TLI_TMP" ] || fail "build-stdlib-sysroot: builder emitted no stdlib.tli"
-[ -s "$MANIFEST" ] && [ -s "$MANIFEST-s" ] ||
+"$DEBUG_BUILDER" "$STAGED/stdlib-d.tli" "$ASM_DIR-d" "$MANIFEST-d" "$TARGET" debug "$PRODUCER_IDENTITY"
+[ -s "$TLI_TMP" ] && [ -s "$STAGED/stdlib-d.tli" ] || fail "build-stdlib-sysroot: missing interface"
+[ -s "$MANIFEST" ] && [ -s "$MANIFEST-s" ] && [ -s "$MANIFEST-d" ] ||
     fail "build-stdlib-sysroot: builder emitted empty module manifest"
 
 # The -Os manifest lists crypto modules without assembly for them: both
 # archives carry the same object.
 bounded_pool_run_job() {
-    if [ -n "$VARIANT" ] && [ ! -e "$ASM_DIR$VARIANT/$1" ]; then
+    if [ "$VARIANT" = -s ] && [ ! -e "$ASM_DIR$VARIANT/$1" ]; then
         cp -- "$PARTS/$1" "$PARTS$VARIANT/$1"
+    elif [ "$VARIANT" = -d ]; then
+        "$DEBUG_BUILDER" --debug-member "$TARGET" "$ASM_DIR-d" "$1" "$PARTS-d/$1"
     else
         "$BUILDER_BIN" --member "$TARGET" "$ASM_DIR$VARIANT" "$1" "$PARTS$VARIANT/$1"
     fi
 }
 
-for VARIANT in "" -s; do
+for VARIANT in "" -s -d; do
     echo "[build-stdlib-sysroot] assembling libstdlib$VARIANT.a modules (jobs=$JOBS)"
     ASM_QUEUE="$WORKDIR/asm-pool$VARIANT.queue"
     ASM_POOL="$WORKDIR/asm-pool$VARIANT"
@@ -294,7 +298,7 @@ for VARIANT in "" -s; do
         fail "build-stdlib-sysroot: $TARGET libstdlib$VARIANT.a contains undefined assembler-local .L_* symbols"
     fi
 done
-chmod 0644 "$TLI_TMP" "$STAGED/libstdlib.a" "$STAGED/libstdlib-s.a" 2>/dev/null || true
+chmod 0644 "$STAGED"/* 2>/dev/null || true
 
 echo "[build-stdlib-sysroot] verifying staged sysroot ($TARGET)"
 "$COMPILER" inspect sysroot --sysroot "$WORKDIR" --target "$TARGET" > "$WORKDIR/inspect.txt"
@@ -331,7 +335,9 @@ elif [ "$NL_HOST_OS" = linux ] &&
     [ -f "$DEST_DIR/stdlib.tli" ] &&
     [ -f "$DEST_DIR/libstdlib.a" ] &&
     [ -f "$DEST_DIR/libstdlib-s.a" ] &&
-    [ "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -printf x)" = xxx ]; then
+    [ -f "$DEST_DIR/stdlib-d.tli" ] &&
+    [ -f "$DEST_DIR/libstdlib-d.a" ] &&
+    [ "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -printf x)" = xxxxx ]; then
     before_exchange=$(stat -c '%d:%i' -- "$STAGED" "$DEST_DIR")
     if ! mv --no-copy --exchange -T -- "$STAGED" "$DEST_DIR"; then
         # Exchange is atomic, but the filesystem may reject it. Fall back
@@ -344,4 +350,4 @@ else
     publish_portable
 fi
 
-echo "[build-stdlib-sysroot] installed stdlib.tli, libstdlib.a and libstdlib-s.a in $DEST_DIR (modules=$MOD_COUNT)"
+echo "[build-stdlib-sysroot] installed $SYSROOT_FILES in $DEST_DIR (modules=$MOD_COUNT)"

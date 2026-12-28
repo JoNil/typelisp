@@ -68,6 +68,21 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_opt_level as opt_level))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_abi))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_ffi_abi as ffi_abi))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_ffi_abi_return_provenance as ffi_prov))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_pointer_proof_input as pointer_proof))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import ffi_header_core as ffi_header))
 (import doc_test)
 (import test_cli_core)
 (import compiler_source_overlay as source_overlay)
@@ -204,7 +219,9 @@
   (tli String)
   (tlci String)
   ;; A library's lint stamp, or none for a runtime artifact.
-  (lint String))
+  (lint String)
+  (c-header String)
+  (c-manifest String))
 
 (defenum ResultBuildPackageStagePaths
   (:must-use)
@@ -898,7 +915,7 @@
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-toolchain-profile <id> <origin> <generation> <store>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
-            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-stdlib-root-spelling <dir> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
+            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-stdlib-root-spelling <dir> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --graph-source-stdlib --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
           (cli_option.cli-package-options)
           (tli_cli.tli-sysroot-cli-options))
         idx
@@ -966,6 +983,7 @@
           (cli_svec.new)
           false
           (cli_svec.new)
+          false
           false
           false
           (cli_option.CompilerInvocationOrigins "" "" "" "")
@@ -1054,6 +1072,8 @@
             (&mut graph-roots)
             (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--graph-debug") (set! graph-debug true)]
+        [(string.eq args.name "--graph-source-stdlib")
+          (set! options.paths.force-stdlib-source true)]
         [(string.eq args.name "--worker-lint")
           (for [index (iterator.range 1 9)]
             (cli_svec.push-ref!
@@ -1477,6 +1497,24 @@
   (load.compiler-load-join-root-path
     (build-package-output-dir-profile manifest-dir "" profile)
     (str_cat.str-cat name ".tlci")))
+
+(define (build-package-c-header-path-profile
+  [manifest-dir : (& str)]
+  [name : (& str)]
+  [profile : pkg_profile.PackageProfile])
+  (:cold) : String
+  (load.compiler-load-join-root-path
+    (build-package-output-dir-profile (string.copy manifest-dir) "" profile)
+    (str_cat.str-cat-scoped name ".h")))
+
+(define (build-package-c-manifest-path-profile
+  [manifest-dir : (& str)]
+  [name : (& str)]
+  [profile : pkg_profile.PackageProfile])
+  (:cold) : String
+  (load.compiler-load-join-root-path
+    (build-package-output-dir-profile (string.copy manifest-dir) "" profile)
+    (str_cat.str-cat-scoped name ".c-abi-manifest")))
 
 (define (build-package-artifact-path-profile
   [manifest-dir : (& str)]
@@ -7416,53 +7454,45 @@
     [out : text_buf.TextBuf (text_buf.empty)]
     [manifest-digest : String (string.copy (& manifest.source-digest))]
     [visited : build_string_i64_map.Map (build_string_i64_map.new)]
-    (set!
+    (text_buf.append!
       out
-      (text_buf.append
-        out
-        (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest)))
+      (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest))
     (unless
-      (string.eq paths.embedded-stdlib-source-manifest "")
-      (set!
-        out
-        (text_buf.append
-          out
-          (build-package-transcript-field
-            "embedded-stdlib-source-manifest"
-            (string.copy (& paths.embedded-stdlib-source-manifest))))))
-    (set!
-      out
-      (text_buf.append
+      (string.eq paths.debug-path-remap "")
+      (text_buf.append!
         out
         (build-package-transcript-field
-          "force-source"
-          (if paths.force-dependency-source
-            "true"
-            "false"))))
-    (set!
+          "debug-path-remap"
+          (string.copy (& paths.debug-path-remap)))))
+    (unless
+      (string.eq paths.embedded-stdlib-source-manifest "")
+      (text_buf.append!
+        out
+        (build-package-transcript-field
+          "embedded-stdlib-source-manifest"
+          (string.copy (& paths.embedded-stdlib-source-manifest)))))
+    (text_buf.append!
       out
-      (text_buf.append
-        out
-        (build-package-transcript-field "manifest-sha256" manifest-digest)))
+      (build-package-transcript-field
+        "force-source"
+        (if paths.force-dependency-source
+          "true"
+          "false")))
+    (text_buf.append!
+      out
+      (build-package-transcript-field "manifest-sha256" manifest-digest))
     (for [i (iterator.range 0 (cli_svec.len stdlib-roots))]
-      (set!
+      (text_buf.append!
         out
-        (text_buf.append
-          out
-          (build-package-transcript-field
-            "stdlib-root"
-            (cli_svec.get stdlib-roots i "")))))
+        (build-package-transcript-field
+          "stdlib-root"
+          (cli_svec.get stdlib-roots i ""))))
     (for [i (iterator.range 0 (cli_svec.len sources))]
       (let
         [src : String (cli_svec.get sources i "")]
         [src-digest : String (try (build-package-file-sha256-hex (& src)))]
-        (set!
-          out
-          (text_buf.append
-            out
-            (str_cat.str-cat
-              (pg.field "source" src)
-              (pg.field "source-sha256" src-digest))))))
+        (text_buf.append! out (pg.field "source" src))
+        (text_buf.append! out (pg.field "source-sha256" src-digest))))
     (set!
       out
       (build-package-collect-dep-interfaces!
@@ -7698,6 +7728,14 @@
         (& dir)
         "l"
         (& (build-package-lint-stamp-path artifact-path)))
+      "")
+    (if (> (string.string-length tli-path) 0)
+      (load.compiler-load-join-root-path (string.copy (& dir)) "h.h")
+      "")
+    (if (> (string.string-length tli-path) 0)
+      (load.compiler-load-join-root-path
+        (string.copy (& dir))
+        "m.c-abi-manifest")
       "")))
 
 (define (build-package-clean-stage-checked [paths : (& BuildPackageStagePaths)])
@@ -9082,6 +9120,39 @@
                 cbi.compiler-builtin-id-fix-empty))))
         out))))
 
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-c-abi-owned-paths
+    [checked-raw-paths : (& ast.AstDeclPathList)]
+    [sources : (& cli_svec.Vec)])
+    (:cold) : ast.AstDeclPathList
+    (let
+      [owned-sources : build_string_i64_map.Map
+        (build-package-tlci-source-map sources)]
+      [count : i64 (ast.ast-decl-path-list-len checked-raw-paths)]
+      [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity count)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [raw : String (ast.ast-decl-path-list-get checked-raw-paths index "")]
+          [kept : String
+            (if (and
+              (> (string.string-length (& raw)) 0)
+              (build-package-tlci-source-owned? (& owned-sources) (& raw)))
+              raw
+              "")]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut out)
+            kept
+            (ast.ast-decl-path-list-owner-id
+              checked-raw-paths
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            (ast.ast-decl-path-list-provenance-id
+              checked-raw-paths
+              index
+              cbi.compiler-builtin-id-fix-empty))))
+      out)))
+
 ;; Lower the checked library and emit its module objects. Lowering arenas are
 ;; released here on every path; a failure is rendered while the package
 ;; frontend is still live.
@@ -9098,7 +9169,8 @@
     [target : be_state.CompilerBackendTarget]
     [mode : be_state.CompilerBackendMode]
     [request : (& BuildPackageEmitRequest)]
-    [load-session : (& load.CompilerLoadSessionState)])
+    [load-session : (& load.CompilerLoadSessionState)]
+    [c-abi-table : (& ffi_abi.FfiAbiTable)])
     (:cold) : BuildPackageLibCode
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
@@ -9106,10 +9178,23 @@
       [lower-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
       [lower-mode : lower.CompilerLowerMode
         (compiler_driver_core.compiler-driver-lower-mode-for-target target mode)]
+      [need-proof? : bool
+        (and
+          (> c-abi-table.exports.len 0)
+          (ffi_prov.ffi-abi-table-has-pointer-result? c-abi-table))]
+      [proof-input : pointer_proof.PointerProofInput
+        (if need-proof?
+          (pointer_proof.pointer-proof-input-new)
+          (pointer_proof.PointerProofInput (cast 0 : u64)))]
       (lower.compiler-lower-state-enable-module-ownership! lower-state true)
       (lower.compiler-lower-state-set-spmd-package!
         lower-state
         (string.copy (& request.manifest.name)))
+      (when
+        need-proof?
+        (lower.compiler-lower-state-set-pointer-proof-request!
+          lower-state
+          (pointer_proof.PointerProofRequest.Requested proof-input)))
       (unsafe
         (ast.ast-node-pool-context-install! pools))
       (let
@@ -9135,12 +9220,50 @@
             lower-names
             lower-mode))
           [(Err diag-box)
+            (when
+              need-proof?
+              (pointer_proof.pointer-proof-input-release! proof-input))
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (lower.compiler-lower-state-release-arenas! lower-state)
             (BuildPackageLibCode.Failed
               (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag-box)))]
           [(Ok whole-program whole-spans lower-owner)
+            (when
+              need-proof?
+              (let
+                [proof-err : String
+                  (pointer_proof.pointer-proof-input-error
+                    proof-input
+                    (& whole-program)
+                    (& whole-spans))]
+                [diags : compiler_diagnostic.CompilerDiagnosticList
+                  (if (> (string.string-length (& proof-err)) 0)
+                    (ffi_prov.ffi-abi-table-unproven-return-provenance
+                      c-abi-table
+                      proof-err)
+                    (ffi_prov.ffi-abi-table-check-return-provenance
+                      c-abi-table
+                      (& whole-program)
+                      proof-input))]
+                (pointer_proof.pointer-proof-input-release! proof-input)
+                (when
+                  (>
+                    (compiler_diagnostic.compiler-diagnostic-list-count diags)
+                    0)
+                  (let
+                    [message : String
+                      (if (events.machine?)
+                        (begin
+                          (compiler_driver_core.compiler-driver-emit-diagnostics!
+                            (& diags))
+                          "")
+                        (compiler_driver_core.compiler-driver-render-source-diagnostic
+                          (compiler_diagnostic.compiler-diagnostic-list-first
+                            (& diags))))]
+                    (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                    (lower.compiler-lower-state-release-arenas! lower-owner)
+                    (return (BuildPackageLibCode.Failed message))))))
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (let
               ;; Policy 1 keeps the program and only plans which prebuilt
@@ -9196,7 +9319,8 @@
     [resolved : String]
     [native : String]
     [host : String]
-    [tlci-text : String])
+    [tlci-text : String]
+    [has-c-abi : bool])
     (:cold) : i64
     (let
       [txn (gen.txn (gen.no-faults))]
@@ -9215,6 +9339,14 @@
             (& stage.artifact)
             (& request.artifact-path))
           (build-package-generation-component
+            "c-header"
+            (& stage.c-header)
+            (& request.c-header-path))
+          (build-package-generation-component
+            "c-abi-manifest"
+            (& stage.c-manifest)
+            (& request.c-manifest-path))
+          (build-package-generation-component
             "interface"
             (& stage.tli)
             (& request.tli-path))
@@ -9231,6 +9363,7 @@
             "lint"
             (& stage.lint)
             (& (build-package-lint-stamp-path (& request.artifact-path))))
+          has-c-abi
           (and
             (not request.interface-only)
             (not (string.eq (& session.prior.native) (& native))))
@@ -9304,7 +9437,8 @@
           true
           pub.interface-dirty
           (pg.has-host? (& session.prior))
-          pub.host-dirty)
+          pub.host-dirty
+          (pg.has-c-abi? (& session.prior)))
         (if request.interface-only
           0
           (build-package-announce-freshness
@@ -9327,7 +9461,10 @@
     [target : be_state.CompilerBackendTarget]
     [session : (&mut BuildPackageLintSession)]
     [tlci-text : String]
-    [host : String])
+    [host : String]
+    [c-abi-digest : String]
+    [c-header-text : String]
+    [c-abi-canonical : String])
     (:cold) : i64
     (let
       [partitions (text_buf.empty)]
@@ -9445,7 +9582,9 @@
                 (pg.rows "identity" (& identity-entries))))
             (pg.field
               "providers"
-              (pg.rows "source-provider" (& emitted.providers))))]
+              (pg.rows "source-provider" (& emitted.providers)))
+            (pg.field "c-abi" (string.copy (& c-abi-digest))))]
+        [has-c-abi : bool (not (string.eq (& c-abi-digest) ""))]
         (unless
           (string.eq (& native) (& session.prior.native))
           (match (build_run_core.source-tool-assemble-module-archive
@@ -9459,7 +9598,67 @@
               (build-package-clean-stage (& stage))
               (events.report-error message)
               (return 1)]
-            [(Ok members) (set! session.prior.members members)]))
+            [(Ok members) (set! session.prior.members members)])
+          (when
+            has-c-abi
+            (match (io.try-read-file (& stage.artifact))
+              [(io.ErrIoBytes err)
+                (build-package-clean-stage (& stage))
+                (events.report-error
+                  (str_cat.str-cat
+                    "build: cannot read staged archive for C ABI manifest: "
+                    (io.error-message err)))
+                (return 1)]
+              [(io.OkIoBytes archive-buf)
+                (let
+                  [archive-art
+                    (ffi_header.FfiCAbiArtifact
+                      (gen.host-basename (& request.artifact-path))
+                      (byte_buf.len (& archive-buf))
+                      (gen.bytes-digest (byte_buf.as-bytes (& archive-buf))))]
+                  [header-art
+                    (ffi_header.FfiCAbiArtifact
+                      (gen.host-basename (& request.c-header-path))
+                      (string.string-length (& c-header-text))
+                      (pg.digest (& c-header-text)))]
+                  [target-name : String
+                    (if (be_facts.compiler-backend-target-windows? target)
+                      "windows-x86_64"
+                      "linux-x86_64")]
+                  [profile-name : String
+                    (pkg_profile.package-profile-name
+                      (pkg_profile.clone-package-profile
+                        (& request.resolved.values.profile)))]
+                  [manifest-text : String
+                    (ffi_header.ffi-c-abi-manifest-encode-canonical
+                      ffi_header.ffi-c-abi-manifest-schema-version
+                      (& request.producer-identity)
+                      (& request.manifest.name)
+                      (& request.manifest.version)
+                      (& target-name)
+                      (& profile-name)
+                      (& c-abi-digest)
+                      (& archive-art)
+                      (& header-art)
+                      (& c-abi-canonical))]
+                  (match (build_run_core.source-tool-write-file
+                    (& stage.c-header)
+                    (& c-header-text)
+                    "build: failed to stage package C header")
+                    [(Err message)
+                      (build-package-clean-stage (& stage))
+                      (events.report-error message)
+                      (return 1)]
+                    [(Ok) unit])
+                  (match (build_run_core.source-tool-write-file
+                    (& stage.c-manifest)
+                    (& manifest-text)
+                    "build: failed to stage package C ABI manifest")
+                    [(Err message)
+                      (build-package-clean-stage (& stage))
+                      (events.report-error message)
+                      (return 1)]
+                    [(Ok) unit]))])))
         (build-package-lib-publish-staged!
           request
           session
@@ -9467,7 +9666,8 @@
           input-transcript
           native
           host
-          tlci-text)))))
+          tlci-text
+          has-c-abi)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9659,6 +9859,43 @@
               [checked-decls : ast.AstDeclList
                 (match (tc_core.tc-context-program ctx)
                   [(ast.AstProgram.Program decls-box) (deref decls-box)])]
+              [checked-raw-paths : ast.AstDeclPathList
+                (build-package-lib-checked-raw-paths
+                  (& checked-paths)
+                  (& raw-paths)
+                  (& raw-by-owned))]
+              [c-abi-owned-paths : ast.AstDeclPathList
+                (build-package-lib-c-abi-owned-paths
+                  (& checked-raw-paths)
+                  (& request.lib-sources))]
+              [c-abi-target : compiler_abi.CompilerRegTargetAbi
+                (if (be_facts.compiler-backend-target-windows? target)
+                  compiler_abi.CompilerRegTargetAbi.Windows
+                  compiler_abi.CompilerRegTargetAbi.Linux)]
+              [c-abi-table : ffi_abi.FfiAbiTable
+                (match (ffi_abi.ffi-abi-table-from-checked-owned
+                  ctx
+                  (& c-abi-owned-paths)
+                  (string.copy (& request.manifest.name))
+                  c-abi-target)
+                  [(Ok table) table]
+                  [(Err diagnostics)
+                    (let
+                      [message : String
+                        (if (events.machine?)
+                          (begin
+                            (compiler_driver_core.compiler-driver-emit-diagnostics!
+                              (& diagnostics))
+                            "")
+                          (compiler_driver_core.compiler-driver-render-source-diagnostic
+                            (compiler_diagnostic.compiler-diagnostic-list-first
+                              (& diagnostics))))]
+                      (tc_core.tc-global-call-effects-finish! job)
+                      (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                      (build-package-runtime-scope-release! scope)
+                      (build-package-clean-stage (& stage))
+                      (events.report-error message)
+                      (return 1))])]
               [exports : ResultBuildPackageTlciExports
                 (build-package-tlci-capture-exports
                   (&
@@ -9669,10 +9906,7 @@
                   (& request.resolved.stdlib-bindings)
                   mode
                   (& checked-decls)
-                  (build-package-lib-checked-raw-paths
-                    (& checked-paths)
-                    (& raw-paths)
-                    (& raw-by-owned))
+                  checked-raw-paths
                   (& request.manifest-dir)
                   (& request.lib-sources))]
               [macro-names : (__tl_dyn-array String)
@@ -9765,7 +9999,8 @@
                       target
                       mode
                       request
-                      (& scope.state.load-session)))]
+                      (& scope.state.load-session)
+                      (& c-abi-table)))]
                 ;; Lowering above emits the full bundle's generated objects into
                 ;; the archive; the published interface omits modules an attached
                 ;; upstream bundle owns and pins their imports to its digests.
@@ -9782,6 +10017,19 @@
                 ;; The extracted bundle still names package-runtime strings: encode it
                 ;; while the runtime is live, so finishing reads only owned bytes.
                 [host (build-package-host-capture (& exports) source-digest)]
+                [c-abi-canonical : String
+                  (if (> c-abi-table.exports.len 0)
+                    (ffi_abi.ffi-abi-table-canonical-serialize (& c-abi-table))
+                    "")]
+                [c-abi-digest : String
+                  (if (> c-abi-table.exports.len 0)
+                    (ffi_abi.ffi-abi-canonical-semantic-digest
+                      (& c-abi-canonical))
+                    "")]
+                [c-header-text : String
+                  (if (> c-abi-table.exports.len 0)
+                    (ffi_header.ffi-header-render (& c-abi-table))
+                    "")]
                 [interface : ResultBuildPackageLibInterface
                   (build-package-lib-encode-interface (&mut bundle))]
                 (match (& code)
@@ -9863,7 +10111,10 @@
                               target
                               session
                               tlci-text
-                              host)]
+                              host
+                              c-abi-digest
+                              c-header-text
+                              c-abi-canonical)]
                           [_
                             (build-package-lib-publish-staged!
                               request
@@ -9872,7 +10123,8 @@
                               input-transcript
                               ""
                               host
-                              tlci-text)]))]))))])))))
+                              tlci-text
+                              false)]))]))))])))))
 
 (define (build-package-doctest-paths
   [owner : (& str)]
@@ -9973,6 +10225,8 @@
     (artifact-path String)
     (tli-path String)
     (tlci-path String)
+    (c-header-path String)
+    (c-manifest-path String)
     (admission bool)
     (lib-coordinate String)
     (lib-input-transcript String)
@@ -10008,7 +10262,8 @@
     [inputs-dirty : bool]
     [tli-dirty : bool]
     [has-tlci : bool]
-    [tlci-dirty : bool]) : unit
+    [tlci-dirty : bool]
+    [has-c-abi : bool]) : unit
     (when
       (events.enabled?)
       (let
@@ -10042,7 +10297,19 @@
             "runtime-inputs"
             (&
               (build-package-runtime-fingerprint-path (& request.artifact-path)))
-            inputs-dirty))
+            inputs-dirty)
+          (when
+            has-c-abi
+            (build-artifact!
+              (& identity)
+              "c-header"
+              (& request.c-header-path)
+              runtime-dirty)
+            (build-artifact!
+              (& identity)
+              "c-abi-manifest"
+              (& request.c-manifest-path)
+              runtime-dirty)))
         (build-artifact! (& identity) "tli" (& request.tli-path) tli-dirty)
         (when
           has-tlci
@@ -10559,11 +10826,18 @@
     (let
       [cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))]
+      [stdlib-cfgs : sym_i64_env.SymI64Env
+        (if request.root-debug
+          (cfg_core.compiler-cfg-enable cfgs "compiler-backtrace")
+          (cfg_core.compiler-cfg-remove-id
+            cfgs
+            (ci.intern "compiler-backtrace")))]
       [is-lib : bool
         (build-package-kind-lib?
           (load.clone-compiler-pkg-kind (& request.kind)))]
       [req-target : be_state.CompilerBackendTarget
         (be_state.clone-compiler-backend-target (& request.target))]
+      (set! scope.state.debug-stdlib request.root-debug)
       (match (compiler_driver_core.compiler-driver-package-runtime-open-tli!
         (& scope)
         (& request.entry-path)
@@ -10571,6 +10845,7 @@
         (& request.manifest.deps)
         req-target
         (& request.resolved.stdlib-bindings)
+        stdlib-cfgs
         cfgs
         (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
         (& request.graph-roots)
@@ -10604,11 +10879,9 @@
             request.emit-entry
             load-cfgs
             ;; Its stdlib providers read the graph root's debug (#11970).
-            (if request.root-debug
-              (cfg_core.compiler-cfg-enable load-cfgs "compiler-backtrace")
-              (cfg_core.compiler-cfg-remove-id
-                load-cfgs
-                (ci.intern "compiler-backtrace"))))]
+            (compiler_check_core.compiler-check-observer-cfgs
+              (& session.state)
+              stdlib-cfgs))]
         [stdlib-ids : cli_svec.Vec (cli_svec.new)]
         [input-transcript : String
           (if capture-inputs
@@ -10698,7 +10971,8 @@
                       false
                       false
                       (pg.has-host? (& session.prior))
-                      false)
+                      false
+                      (pg.has-c-abi? (& session.prior)))
                     (return
                       (ObservedLive
                         (Finished
@@ -11073,6 +11347,30 @@
       [tli-path : String (string.copy (& artifact-paths.tli))]
       [tlci-path : String
         (build-package-host-tlci-artifact-path artifact-paths)]
+      [c-header-path : String
+        (if (build-package-kind-lib? kind)
+          (let
+            [base
+              (build-package-c-header-path-profile
+                (& manifest-dir)
+                (& name)
+                profile)]
+            (if dependency?
+              (tli_cli.tli-package-dependency-path (& base))
+              base))
+          "")]
+      [c-manifest-path : String
+        (if (build-package-kind-lib? kind)
+          (let
+            [base
+              (build-package-c-manifest-path-profile
+                (& manifest-dir)
+                (& name)
+                profile)]
+            (if dependency?
+              (tli_cli.tli-package-dependency-path (& base))
+              base))
+          "")]
       [_reset-file-state : unit
         (compiler_driver_core.compiler-driver-reset-file-state!)]
       [_package-artifact-profile : unit
@@ -11202,6 +11500,8 @@
                 artifact-path
                 tli-path
                 tlci-path
+                c-header-path
+                c-manifest-path
                 admission
                 lib-coordinate
                 lib-input-transcript

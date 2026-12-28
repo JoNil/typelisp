@@ -1,16 +1,13 @@
-;; compiler_backend_peephole.tl - Legacy-text frame lowering, stack probes and Win64 unwind.
+;; compiler_backend_peephole.tl - Win64 unwind lowering of assembly text.
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
 (import stdlib.comptime)
 (import stdlib.iterator)
-(import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
 (import stdlib.vector)
 (import stdlib.arena)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
-
-;; Block labels are interned ids, so their maps are integer-keyed.
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
 
@@ -44,54 +41,15 @@
           checks)))
     `(or ,@checks)))
 
-;; Start index of the signed decimal immediately preceding `pos`, or -1 when
-;; there is none (a bare/indexed form the audit must reject).
-(define (compiler-backend-text-int-start
-  [data : (Ptr u8)]
-  [line-start : i64]
-  [pos : i64]) : i64
-  (let
-    [j : i64 pos]
-    (while (and
-      (> j line-start)
-      (let
-        [b : i64 (asm-byte data (- j 1))]
-        (and (>= b 48) (<= b 57))))
-      (-= j 1))
-    (if (= j pos)
-      -1
-      (if (and (> j line-start) (asm-byte-is? data (- j 1) 45))
-        (- j 1)
-        j))))
-
-;; Parse the (optionally '-'-signed) decimal in [start,end).
-(define (compiler-backend-text-parse-int
-  [data : (Ptr u8)]
-  [start : i64]
-  [end : i64]) : i64
-  (let
-    [neg : bool (asm-byte-is? data start 45)]
-    [v : i64 0]
-    (for [j
-      (iterator.range
-        (if neg
-          (+ start 1)
-          start)
-        end)]
-      (set! v (+ (* v 10) (- (asm-byte data j) 48))))
-    (if neg
-      (- 0 v)
-      v)))
-
 ;; ---------------------------------------------------------------------------
 ;; Win64 unwind lowering: shared `.xdata` records and leaf omission.
 ;;
 ;; A `.seh_proc` function gets one UNWIND_INFO record from the assembler, and
 ;; most functions spell one of a few hundred prologues. On the group's final
 ;; text, every prologue made of pushes, register/XMM saves, a frame-pointer
-;; setup, a stack allocation and the `__chkstk` probe is encoded here, byte for byte as the assembler encodes its
-;; `.seh_*` directives, and interned per emission: the function keeps its
-;; `.pdata` row (`.rva start, end, record`) and names the emission's single
+;; setup, a stack allocation and the `__chkstk` probe is encoded here, byte for
+;; byte as the assembler encodes its `.seh_*` directives, and interned per
+;; emission: the function keeps its `.pdata` row (`.rva start, end, record`) and names the emission's single
 ;; copy of its record. A function whose record would hold no codes and whose
 ;; body neither calls nor moves %rsp is a Win64 leaf: the unwinder treats a
 ;; function without a `.pdata` row exactly so, and the row is dropped. Any
@@ -1154,100 +1112,3 @@
               (set! from edit.end)))
           (text_buf_borrowed.copy-byte-range-into data from (- n from) dst pos)
           (string-from-bytes (ptr-cast dst : (Ptr u8)) total))))))
-
-;; A `subq $N, %rsp` allocating more than a page, or 0 for any other line.
-(define (compiler-backend-stack-probe-amount
-  [data : (Ptr u8)]
-  [line : i64]
-  [end : i64]) : i64
-  (let
-    [ms : i64 line]
-    (while (and
-      (< ms end)
-      (or (asm-byte-is? data ms 32) (asm-byte-is? data ms 9)))
-      (+= ms 1))
-    (let
-      [start : i64 (+ ms 6)]
-      [stop : i64 (- end 6)]
-      (if (and
-        ;; Reject the common small immediates before inspecting their text.
-        (>= (- stop start) 4)
-        (or (> (- stop start) 4) (>= (asm-byte data start) 52))
-        (> (- end ms) 12)
-        (asm-eq? data ms (+ ms 4) "subq")
-        (asm-byte-is? data (+ ms 4) 32)
-        (asm-byte-is? data (- start 1) 36)
-        (asm-eq? data stop end ", %rsp")
-        (= (compiler-backend-text-int-start data start stop) start))
-        (let
-          [amount : i64 (compiler-backend-text-parse-int data start stop)]
-          (if (> amount 4096)
-            amount
-            0))
-        0))))
-
-;; Stack probes of assembly text. A page-crossing stack allocation that
-;; directly follows a `# tl-stack-entry` marker is a function's entry
-;; allocation: the marker is dropped on every target, and Linux probes the
-;; allocation only beyond 32 KiB, the guard gap its callers leave. Every other
-;; page-crossing allocation is probed on Linux. Returns `text` itself when no
-;; line changes.
-(define (compiler-backend-expand-stack-probes [text : String] [linux? : bool]) : String
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data (& text)))]
-    [n : i64 (string.string-length (& text))]
-    [out : text_buf.TextBuf (text_buf.empty)]
-    [copied : i64 0]
-    [prev : i64 -1]
-    [prev-end : i64 -1]
-    [i : i64 0]
-    (while (< i n)
-      (let
-        [nl : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
-        [amount : i64 (compiler-backend-stack-probe-amount data i nl)]
-        (when
-          (> amount 0)
-          (let
-            [entry? : bool
-              (and
-                (>= prev 0)
-                (= (- prev-end prev) 16)
-                (asm-eq? data prev prev-end "# tl-stack-entry"))]
-            [expand? : bool (and linux? (or (not entry?) (> amount 32768)))]
-            (when
-              (or entry? expand?)
-              (set!
-                out
-                (text_buf.append
-                  out
-                  (string.substring
-                    (& text)
-                    copied
-                    (-
-                      (if entry?
-                        prev
-                        i)
-                      copied))))
-              (if expand?
-                (begin
-                  (set!
-                    out
-                    (text_buf.append
-                      out
-                      (be_operand.compiler-backend-emit-stack-probe amount)))
-                  (set!
-                    copied
-                    (if (< nl n)
-                      (+ nl 1)
-                      n)))
-                (set! copied i)))))
-        (set! prev i)
-        (set! prev-end nl)
-        (set! i (+ nl 1))))
-    (if (= copied 0)
-      text
-      (text_buf.render
-        (text_buf.append out (string.substring (& text) copied (- n copied)))))))

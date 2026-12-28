@@ -1,9 +1,6 @@
-;; Hosted Linux stack oracle using the production final assembler.
-(import compiler_backend_operands as be_operand)
+;; Test programs and in-process objects for the Linux stack gate.
 (import compiler_backend_state as be_state)
 (import build_run_core as build)
-(import compiler_backend as backend)
-(import compiler_assemble_linux_x64 as asm)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.vector)
 (import (vector.vector String) as roots)
@@ -11,7 +8,6 @@
 (import stdlib.io)
 (import stdlib.byte_buf)
 (import stdlib.string)
-(import stdlib.str_cat)
 
 (define (generate-small [path : String]) : unit
   (let
@@ -19,61 +15,8 @@
       "(define (dive [n : i64]) (:export-symbol \"stack_dive\") : i64\n  (let [child : i64 (dive (+ n 1))]\n    (+ child n)))\n(define (main) : i64 (+ (dive 1) 1))\n"]
     (io.write-file path (byte_buf.str-as-bytes (& source)))))
 
-;; `op` SPACE bytes on %rsp; nothing for a zero SPACE.
-(define (move-rsp [op : (& str)] [space : i64]) : String
-  (if (= space 0)
-    ""
-    (str_cat.str-cat "    " op " $" (string.int->string space) ", %rsp\n")))
-
-;; A function's entry allocation. Above one page the marker names it as such to
-;; the stack-probe expansion.
-(define (entry-sub [frame : i64]) : String
-  (str_cat.str-cat
-    (if (> frame 4096)
-      "# tl-stack-entry\n"
-      "")
-    (move-rsp "subq" frame)))
-
 (define (main) : i64
   (cond
-    [(and
-        (= (io.arg-count) 5)
-        (or (string.eq (io.arg 1) "combo") (string.eq (io.arg 1) "combo-plain")))
-      (let
-        [entry : i64 (string.>int (io.arg 2))]
-        [staging : i64 (string.>int (io.arg 3))]
-        [raw : String
-          (str_cat.str-cat
-            ".text\n.globl combo\n.type combo,@function\ncombo:\n"
-            (entry-sub entry)
-            (move-rsp "subq" staging)
-            "    movb $0, (%rsp)\n    incq body_count(%rip)\n"
-            (move-rsp "addq" staging)
-            (move-rsp "addq" entry)
-            "    ret\n.size combo, .-combo\n")]
-        [assembly : String
-          (if (string.eq (io.arg 1) "combo-plain")
-            raw
-            (backend.compiler-backend-whole-text-finish
-              raw
-              (be_state.CompilerBackendTarget.Linux)))]
-        (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& assembly)))
-        0)]
-    [(and (= (io.arg-count) 5) (string.eq (io.arg 1) "probe"))
-      (let
-        [size : i64 (string.>int (io.arg 2))]
-        [assembly : String
-          (str_cat.str-cat
-            ".text\n.globl probe\nprobe:\n    pushq %rbp\n    movq %rsp, %rbp\n"
-            (be_operand.compiler-backend-emit-stack-probe size))]
-        (io.write-file (io.arg 3) (byte_buf.str-as-bytes (& assembly)))
-        (match (asm.assemble-linux-x64 (& assembly))
-          [(Ok bytes)
-            (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& bytes)))
-            0]
-          [(Err message)
-            (io.eprintln "{}" message)
-            1]))]
     [(and (= (io.arg-count) 3) (string.eq (io.arg 1) "generate-small"))
       (generate-small (io.arg 2))
       0]
@@ -111,5 +54,5 @@
             1]))]
     [else
       (io.eprintln
-        "usage: linux-stack-protection plan|transient SIZE ASM OBJECT | combo ENTRY STAGING ASM | generate-small SOURCE | object SOURCE OPT OUTPUT")
+        "usage: linux-stack-protection generate-small SOURCE | object SOURCE OPT OUTPUT")
       2]))

@@ -23,6 +23,7 @@
 ;; one: `(:align N)` on a struct or field and zero-length array fields are
 ;; rejected, and any other difference fails the table.
 (import stdlib.byte_buf)
+(import stdlib.crypto_sha256 as sha)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -536,7 +537,7 @@
       (+= k 1))
     (text_buf.render (text_buf.append buf "end\n"))))
 
-(define (ffi-abi-export-text [e : (& FfiAbiExport)]) : String
+(define (ffi-abi-export-text-impl [e : (& FfiAbiExport)] [include-at? : bool]) : String
   (let
     [buf : text_buf.TextBuf
       (text_buf.append
@@ -548,16 +549,19 @@
           (& e.name)
           " "
           (& e.link)
-          "\nat "
-          (string.int->string e.span.start-line)
-          " "
-          (string.int->string e.span.start-col)
-          " "
-          (string.int->string e.span.end-line)
-          " "
-          (string.int->string e.span.end-col)
-          " "
-          (& e.path)
+          (if include-at?
+            (str_cat.str-cat
+              "\nat "
+              (string.int->string e.span.start-line)
+              " "
+              (string.int->string e.span.start-col)
+              " "
+              (string.int->string e.span.end-line)
+              " "
+              (string.int->string e.span.end-col)
+              " "
+              (& e.path))
+            "")
           "\nret "
           (ffi-abi-type-text (& e.ret))
           "\n"))]
@@ -574,7 +578,9 @@
       (+= k 1))
     (text_buf.render (text_buf.append buf "end\n"))))
 
-(define (ffi-abi-table-serialize [table : (& FfiAbiTable)]) : String
+(define (ffi-abi-table-serialize-impl
+  [table : (& FfiAbiTable)]
+  [include-at? : bool]) : String
   (let
     [buf : text_buf.TextBuf
       (text_buf.append
@@ -610,9 +616,33 @@
         buf
         (text_buf.append
           buf
-          (ffi-abi-export-text (& (array-ref table.exports.slots i)))))
+          (ffi-abi-export-text-impl
+            (& (array-ref table.exports.slots i))
+            include-at?)))
       (+= i 1))
     (text_buf.render buf)))
+
+(define (ffi-abi-table-serialize [table : (& FfiAbiTable)]) : String
+  (ffi-abi-table-serialize-impl table true))
+
+;; Portable span/path-free projection of TABLE, identical to
+;; `ffi-abi-table-serialize` except omitting diagnostic-only `at ...` lines.
+(define (ffi-abi-table-canonical-serialize [table : (& FfiAbiTable)]) : String
+  (ffi-abi-table-serialize-impl table false))
+
+;; Domain-separated SHA-256 of an already-canonicalized ABI projection.
+(define (ffi-abi-canonical-semantic-digest [canonical : (& str)]) : String
+  (let
+    [payload : String
+      (str_cat.str-cat "typelisp-ffi-abi-semantic-v1\n" canonical)]
+    (match (sha.digest (byte_buf.str-as-bytes (& payload)))
+      [(Sha256FinalizeOk digest) (sha.to-hex (& digest))]
+      [(Sha256FinalizeErr _) ""])))
+
+;; Domain-separated SHA-256 of the portable canonical ABI projection.
+(define (ffi-abi-table-semantic-digest [table : (& FfiAbiTable)]) : String
+  (ffi-abi-canonical-semantic-digest
+    (& (ffi-abi-table-canonical-serialize table))))
 
 ;; --- fail-closed deserialization ---------------------------------------------
 (defenum ResultFfiAbiParsedType
@@ -839,11 +869,10 @@
         (return Err))
       (Ok path (FfiAbiSpan sl sc el ec)))))
 
-;; Fail-closed decoder for the canonical `typelisp-ffi-abi` table grammar.
-;; Rejects unknown schema versions, targets, record tags/extensions, export
-;; kinds, types, truncation, non-canonical ordering, duplicates, layout
-;; mismatches, and forged linker identities.
-(define (ffi-abi-table-deserialize [text : (& str)]) : ResultFfiAbiTableDecode
+;; Fail-closed decoder for the `typelisp-ffi-abi` table grammar.
+;; When EXPECT-AT? is true, each export requires an `at` provenance line;
+;; when false, each export forbids `at` (canonical manifest projection).
+(define (ffi-abi-table-deserialize-impl [text : (& str)] [expect-at? : bool]) : ResultFfiAbiTableDecode
   (let
     [lines : ffi_svec.Vec (ffi_svec.new)]
     (unless
@@ -1109,86 +1138,94 @@
                       (when
                         (>= idx lines.len)
                         (return (Err "ffi abi: truncated export record")))
-                      (match (ffi-abi-parse-at-line
-                        (& (array-ref lines.slots idx)))
-                        [(Err)
-                          (return (Err "ffi abi: malformed export provenance"))]
-                        [(Ok path span)
-                          (+= idx 1)
-                          (when
-                            (>= idx lines.len)
-                            (return (Err "ffi abi: truncated export record")))
-                          (let
-                            [rtoks : ffi_svec.Vec (ffi_svec.new)]
-                            (unless
-                              (and
-                                (ffi-abi-split-single-spaces
-                                  (& (array-ref lines.slots idx))
-                                  (&mut rtoks))
-                                (>= rtoks.len 2)
-                                (string.eq (& (array-ref rtoks.slots 0)) "ret"))
+                      (let
+                        [path : String ""]
+                        [span : FfiAbiSpan (ffi-abi-span-none)]
+                        (when
+                          expect-at?
+                          (match (ffi-abi-parse-at-line
+                            (& (array-ref lines.slots idx)))
+                            [(Err)
                               (return
-                                (Err
-                                  "ffi abi: missing or malformed export return type")))
-                            (match (ffi-abi-parse-type-from-tokens
-                              (& rtoks)
-                              1
-                              ffi-abi-position-result)
-                              [(Err msg) (return (Err msg))]
-                              [(Ok ret-ty)
-                                (+= idx 1)
-                                (let
-                                  [params : ffi_type_vec.Vec (ffi_type_vec.new)]
-                                  [closed : bool false]
-                                  (while (and (< idx lines.len) (not closed))
+                                (Err "ffi abi: malformed export provenance"))]
+                            [(Ok parsed-path parsed-span)
+                              (set! path parsed-path)
+                              (set! span parsed-span)
+                              (+= idx 1)]))
+                        (when
+                          (>= idx lines.len)
+                          (return (Err "ffi abi: truncated export record")))
+                        (let
+                          [rtoks : ffi_svec.Vec (ffi_svec.new)]
+                          (unless
+                            (and
+                              (ffi-abi-split-single-spaces
+                                (& (array-ref lines.slots idx))
+                                (&mut rtoks))
+                              (>= rtoks.len 2)
+                              (string.eq (& (array-ref rtoks.slots 0)) "ret"))
+                            (return
+                              (Err
+                                "ffi abi: missing or malformed export return type")))
+                          (match (ffi-abi-parse-type-from-tokens
+                            (& rtoks)
+                            1
+                            ffi-abi-position-result)
+                            [(Err msg) (return (Err msg))]
+                            [(Ok ret-ty)
+                              (+= idx 1)
+                              (let
+                                [params : ffi_type_vec.Vec (ffi_type_vec.new)]
+                                [closed : bool false]
+                                (while (and (< idx lines.len) (not closed))
+                                  (let
+                                    [ptoks : ffi_svec.Vec (ffi_svec.new)]
+                                    (unless
+                                      (ffi-abi-split-single-spaces
+                                        (& (array-ref lines.slots idx))
+                                        (&mut ptoks))
+                                      (return
+                                        (Err
+                                          "ffi abi: malformed export body line")))
                                     (let
-                                      [ptoks : ffi_svec.Vec (ffi_svec.new)]
-                                      (unless
-                                        (ffi-abi-split-single-spaces
-                                          (& (array-ref lines.slots idx))
-                                          (&mut ptoks))
-                                        (return
-                                          (Err
-                                            "ffi abi: malformed export body line")))
-                                      (let
-                                        [ptag : String
-                                          (string.copy
-                                            (& (array-ref ptoks.slots 0)))]
-                                        (cond
-                                          [(and
-                                            (string.eq (& ptag) "end")
-                                            (= ptoks.len 1))
-                                            (set! closed true)
-                                            (+= idx 1)]
-                                          [(string.eq (& ptag) "param")
-                                            (match (ffi-abi-parse-type-from-tokens
-                                              (& ptoks)
-                                              1
-                                              ffi-abi-position-param)
-                                              [(Err msg) (return (Err msg))]
-                                              [(Ok pty)
-                                                (ffi_type_vec.push-ref!
-                                                  (&mut params)
-                                                  pty)
-                                                (+= idx 1)])]
-                                          [else
-                                            (return
-                                              (Err
-                                                "ffi abi: unknown export record field"))]))))
-                                  (unless
-                                    closed
-                                    (return
-                                      (Err "ffi abi: truncated export record")))
-                                  (ffi_export_vec.push-ref!
-                                    (&mut exports)
-                                    (FfiAbiExport
-                                      (FfiAbiExportKind.Function)
-                                      name
-                                      link
-                                      ret-ty
-                                      params
-                                      path
-                                      span)))]))]))]
+                                      [ptag : String
+                                        (string.copy
+                                          (& (array-ref ptoks.slots 0)))]
+                                      (cond
+                                        [(and
+                                          (string.eq (& ptag) "end")
+                                          (= ptoks.len 1))
+                                          (set! closed true)
+                                          (+= idx 1)]
+                                        [(string.eq (& ptag) "param")
+                                          (match (ffi-abi-parse-type-from-tokens
+                                            (& ptoks)
+                                            1
+                                            ffi-abi-position-param)
+                                            [(Err msg) (return (Err msg))]
+                                            [(Ok pty)
+                                              (ffi_type_vec.push-ref!
+                                                (&mut params)
+                                                pty)
+                                              (+= idx 1)])]
+                                        [else
+                                          (return
+                                            (Err
+                                              "ffi abi: unknown export record field"))]))))
+                                (unless
+                                  closed
+                                  (return
+                                    (Err "ffi abi: truncated export record")))
+                                (ffi_export_vec.push-ref!
+                                  (&mut exports)
+                                  (FfiAbiExport
+                                    (FfiAbiExportKind.Function)
+                                    name
+                                    link
+                                    ret-ty
+                                    params
+                                    path
+                                    span)))]))))]
                   [else (return (Err "ffi abi: unknown or trailing record"))]))))
           (let
             [table : FfiAbiTable
@@ -1203,6 +1240,12 @@
             (if (string.eq (& ref-err) "")
               (Ok table)
               (Err ref-err))))))))
+
+(define (ffi-abi-table-deserialize [text : (& str)]) : ResultFfiAbiTableDecode
+  (ffi-abi-table-deserialize-impl text true))
+
+(define (ffi-abi-table-canonical-deserialize [text : (& str)]) : ResultFfiAbiTableDecode
+  (ffi-abi-table-deserialize-impl text false))
 
 ;; --- building the table from a checked program ------------------------------
 ;; The aggregates reached so far. `ids` holds every nominal name id already
@@ -1774,11 +1817,13 @@
       (+= slot 1))
     false))
 
-(define (ffi-abi-select-exports
+;; Selection modes: 0 = all declarations, 1 = entry file (must be non-empty),
+;; 2 = declarations with non-empty owned path (empty allowed).
+(define (ffi-abi-select-exports-mode
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
-  [filter-entry? : bool]) : ResultFfiAbiCandidates
+  [mode : i64]) : ResultFfiAbiCandidates
   (let
     [out : ffi_candidate_vec.Vec (ffi_candidate_vec.new)]
     [n : i64 (ast.ast-decl-list-len decls)]
@@ -1793,7 +1838,10 @@
             (let
               [decl-path : String (ast.ast-decl-path-list-get paths slot "")]
               (when
-                (or (not filter-entry?) (string.eq (& decl-path) entry-path))
+                (cond
+                  [(= mode 0) true]
+                  [(= mode 1) (string.eq (& decl-path) entry-path)]
+                  [else (> (string.string-length (& decl-path)) 0)])
                 (let
                   [name : String (ffi-abi-decl-c-export-name decl)]
                   (unless
@@ -1807,13 +1855,26 @@
                         cur-module-id
                         decl-path))))))]))
       (+= slot 1))
-    (if (and filter-entry? (= out.len 0))
+    (if (and (= mode 1) (= out.len 0))
       (Err
         (cdiag.compiler-diagnostic-list-single
           (cdiag.compiler-diagnostic-at-start
             (string.copy entry-path)
             "C export: no top-level function in this file carries (:c-export \"...\")")))
       (Ok out))))
+
+(define (ffi-abi-select-exports
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [entry-path : (& str)]
+  [filter-entry? : bool]) : ResultFfiAbiCandidates
+  (ffi-abi-select-exports-mode
+    decls
+    paths
+    entry-path
+    (if filter-entry?
+      1
+      0)))
 
 (define (ffi-abi-collect-raw-export-symbols [decls : (& ast.AstDeclList)]) : ffi_svec.Vec
   (let
@@ -2005,9 +2066,8 @@
         [(ErrIoBytes _) ""])]
     [else ""]))
 
-;; Build and validate the C export table for all `(:c-export ...)` declarations
-;; in ENTRY-PATH (when FILTER-ENTRY? is true) or across the whole checked
-;; program (when FILTER-ENTRY? is false).
+;; Build and validate the C export table for `(:c-export ...)` declarations
+;; selected by MODE (0 = all, 1 = entry file, 2 = non-empty owned paths).
 (define (ffi-abi-table-from-checked-impl
   [ctx : tc.TcContext]
   [paths : (& ast.AstDeclPathList)]
@@ -2015,13 +2075,13 @@
   [source : (& str)]
   [module : String]
   [target : compiler_abi.CompilerRegTargetAbi]
-  [filter-entry? : bool]) : ResultFfiAbiTable
+  [mode : i64]) : ResultFfiAbiTable
   (let
     [program : ast.AstProgram (tc.tc-context-program ctx)]
     [decls : ast.AstDeclList
       (match program
         [(Program decls-box) (deref decls-box)])]
-    (match (ffi-abi-select-exports (& decls) paths entry-path filter-entry?)
+    (match (ffi-abi-select-exports-mode (& decls) paths entry-path mode)
       [(Err diags) (Err diags)]
       [(Ok candidates)
         (let
@@ -2157,14 +2217,31 @@
   [source : (& str)]
   [module : String]
   [target : compiler_abi.CompilerRegTargetAbi]) : ResultFfiAbiTable
-  (ffi-abi-table-from-checked-impl
-    ctx
-    paths
-    entry-path
-    source
-    module
-    target
-    true))
+  (ffi-abi-table-from-checked-impl ctx paths entry-path source module target 1))
+
+;; Build and validate the C export table for package-owned declarations
+;; (those with non-empty path in OWNED-PATHS). Returns an empty table when
+;; the package declares no `:c-export`.
+(define (ffi-abi-table-from-checked-owned
+  [ctx : tc.TcContext]
+  [owned-paths : (& ast.AstDeclPathList)]
+  [module : String]
+  [target : compiler_abi.CompilerRegTargetAbi]) : ResultFfiAbiTable
+  (let
+    [program : ast.AstProgram (tc.tc-context-program ctx)]
+    [decls : ast.AstDeclList
+      (match program
+        [(Program decls-box) (deref decls-box)])]
+    (if (not (ffi-abi-program-has-c-export? (& decls)))
+      (Ok
+        (FfiAbiTable
+          ffi-abi-schema-version
+          target
+          module
+          (ffi_svec.new)
+          (ffi_struct_vec.new)
+          (ffi_export_vec.new)))
+      (ffi-abi-table-from-checked-impl ctx owned-paths "" "" module target 2))))
 
 ;; Validate every `(:c-export ...)` declaration across the checked program in
 ;; CTX. Zero-allocation fast exit when no declaration carries `:c-export`.
@@ -2186,7 +2263,7 @@
         ""
         ""
         compiler_abi.CompilerRegTargetAbi.Linux
-        false)
+        0)
         [(Ok _) (cdiag.compiler-diagnostic-list-empty)]
         [(Err diags) diags]))))
 

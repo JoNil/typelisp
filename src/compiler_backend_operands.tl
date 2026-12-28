@@ -24,35 +24,6 @@
     "_"
     (compiler_ir_types.compiler-ir-label-text label)))
 
-;; R11 may hold an indirect-call target at transient allocation sites. Save it
-;; INSIDE the new allocation, then use it as the page-loop endpoint. The save
-;; consumes eight of FRAME bytes; every following descent is at most 4096 and
-;; is touched before the next descent. Numeric local labels are assembler-local
-;; to this contiguous sequence, including when several probes share a function.
-(define (compiler-backend-emit-stack-probe [frame : i64]) : String
-  (let
-    [remaining : i64 (- frame 8)]
-    [tail : i64 (% remaining 4096)]
-    [pages : i64 (- remaining tail)]
-    (str_cat.str-cat
-      "    pushq %r11\n"
-      (if (> pages 0)
-        (str_cat.str-cat
-          "    leaq -"
-          (string.int->string pages)
-          "(%rsp), %r11\n997:\n"
-          "    subq $4096, %rsp\n    testb $0, (%rsp)\n    cmpq %r11, %rsp\n    jne 997b\n")
-        "")
-      (if (> tail 0)
-        (str_cat.str-cat
-          "    subq $"
-          (string.int->string tail)
-          ", %rsp\n    testb $0, (%rsp)\n")
-        "")
-      "    movq "
-      (string.int->string remaining)
-      "(%rsp), %r11\n")))
-
 (define (compiler-backend-float-type? [ty : (& ty compiler_ast_types.AstType)]) : bool
   (match ty
     [(or (F64) (F32)) true]

@@ -16476,7 +16476,8 @@
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]
   [path-id : i64]
-  [span : ast.AstSourceSpan]) : unit
+  [span : ast.AstSourceSpan]
+  [unsigned-index? : bool]) : unit
   (match (ir.compiler-source-spans-instr-key function instr)
     [(No) unit]
     [(Some key)
@@ -16484,7 +16485,8 @@
         (lower-state-spans-ptr state)
         key
         path-id
-        span)]))
+        span
+        unsigned-index?)]))
 
 (define (lower-state-emit-at-location
   [state : LowerState]
@@ -16500,7 +16502,8 @@
             (__tl-project-field (__tl-box-place data) function))
           (& instr)
           (lower-instruction-source-path-id state location.path-id)
-          location.span))]
+          location.span
+          false))]
     [(No) unit])
   (lower-state-emit state instr))
 
@@ -16536,6 +16539,7 @@
 (define (lower-state-record-latest-bounds-check
   [state : LowerState]
   [label-prefix : String]
+  [unsigned-index? : bool]
   [source : (& ir.CompilerMaybeSourceLocation)]) : LowerState
   (if (and
     (lower-state-current-decl-generated? state)
@@ -16557,17 +16561,25 @@
               (__tl-project-field (__tl-box-place data) function))
             (& (BoundsCheck Unit Unit bounds-label))
             (lower-instruction-source-path-id state location.path-id)
-            location.span)
+            location.span
+            unsigned-index?)
           state)])))
 
 (define (lower-state-record-latest-bounds-check-at-id
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
-  [expr-id : i64]) : LowerState
+  [expr-id : i64]
+  [unsigned-index? : bool]) : LowerState
   (lower-state-record-latest-bounds-check
     state
     "bounds_ok"
+    unsigned-index?
     (& (lower-expression-id-location ctx state expr-id))))
+
+(define (lower-unsigned-index? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(U64) true]
+    [_ false]))
 
 (define (lower-state-finish-block [state : LowerState] [next-label : i64]) : LowerState
   (let
@@ -21635,16 +21647,14 @@
           state
           arr-id
           index-id
-          origin)))
+          origin
+          source)))
       [(LowerExpr.Expr addressed elem-ptr elem-type)
         (return
           (Ok
             (lower-borrow-place-slot-reference
               scope.ctx
-              (lower-state-record-latest-bounds-check
-                addressed
-                "bounds_ok"
-                source)
+              addressed
               elem-ptr
               (& elem-type)
               result-ty
@@ -21739,6 +21749,7 @@
                                 (lower-state-record-latest-bounds-check
                                   addr-state
                                   "bounds_ok"
+                                  (lower-unsigned-index? (& idx-ty))
                                   source)
                                 elem-ptr
                                 (& elem-type)
@@ -36004,6 +36015,7 @@
                         (lower-state-record-latest-bounds-check
                           loaded-state
                           "str_bounds_ok"
+                          (lower-unsigned-index? (& index-ty))
                           (&
                             (lower-expression-id-location
                               scope.ctx
@@ -36179,6 +36191,7 @@
   [ctx : (& tc_core.TcContext)]
   [s : LowerState]
   [idx : ir.CompilerIrValue]
+  [unsigned-index? : bool]
   [lim : ir.CompilerIrValue]
   [next : i64]
   [origin : i64]) : LowerState
@@ -36187,7 +36200,8 @@
       (lower-state-record-latest-bounds-check-at-id
         ctx
         (lower-emit-bounds-check s idx lim)
-        origin))
+        origin
+        unsigned-index?))
     next))
 
 ;; The first half of a view's range check: branch to PREFIX_bounds_fail unless
@@ -36243,7 +36257,9 @@
   [src-ptr : ir.CompilerIrValue]
   [src-len : ir.CompilerIrValue]
   [start-value : ir.CompilerIrValue]
+  [unsigned-start? : bool]
   [len-value : ir.CompilerIrValue]
+  [unsigned-len? : bool]
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
@@ -36292,10 +36308,12 @@
                                   (& ctx)
                                   fs
                                   start-value
+                                  unsigned-start?
                                   src-len
                                   fail-len
                                   origin)
                                 len-value
+                                unsigned-len?
                                 rem
                                 copy-label
                                 origin)
@@ -36359,7 +36377,9 @@
                             src-ptr
                             src-len
                             start-value
+                            (lower-unsigned-index? (& start-ty))
                             len-value
+                            (lower-unsigned-index? (& len-ty))
                             elem-ty
                             result-ty
                             origin)])])])])]))
@@ -36467,6 +36487,7 @@
                               (lower-oob-abort fail-start)
                               ok-label)
                             "slice_split_at_ok"
+                            false
                             (&
                               (lower-expression-id-location ctx cmp-done origin)))]
                         (match (lower-emit-binop-borrowed
@@ -43476,7 +43497,8 @@
                       (lower-state-record-latest-bounds-check-at-id
                         scope.ctx
                         addr-state
-                        index-id)
+                        index-id
+                        (lower-unsigned-index? (& idx-ty)))
                       elem-ptr
                       elem-ptr-ty))])])]
         [(Err message) (Err (lower-err-at-id scope.ctx index-id message))])]))
@@ -44207,7 +44229,8 @@
                                       (lower-state-record-latest-bounds-check-at-id
                                         scope.ctx
                                         addr-state
-                                        index-id)
+                                        index-id
+                                        (lower-unsigned-index? (& idx-ty)))
                                       (& elem-ptr)
                                       elem-ir-ty)])]
                               [(or (Ref _ inner) (MutRef _ inner))
@@ -44226,7 +44249,8 @@
                                         (lower-state-record-latest-bounds-check-at-id
                                           scope.ctx
                                           addr-state
-                                          index-id)
+                                          index-id
+                                          (lower-unsigned-index? (& idx-ty)))
                                         (& elem-ptr)
                                         elem-ir-ty)])
                                   (Err
@@ -44252,7 +44276,8 @@
                                           (lower-state-record-latest-bounds-check-at-id
                                             scope.ctx
                                             addr-state
-                                            index-id)
+                                            index-id
+                                            (lower-unsigned-index? (& idx-ty)))
                                           Unit
                                           elem-ir-ty))
                                       (lower-array-elem-ref-result
@@ -44260,7 +44285,8 @@
                                         (lower-state-record-latest-bounds-check-at-id
                                           scope.ctx
                                           addr-state
-                                          index-id)
+                                          index-id
+                                          (lower-unsigned-index? (& idx-ty)))
                                         (& elem-ptr)
                                         elem-ir-ty))])]
                               [_
@@ -44451,12 +44477,18 @@
 (defenum LowerPendingBounds
   (None)
   ;; The index as an unsigned bounds operand, and the length it must stay below.
-  (Check ir.CompilerIrValue ir.CompilerIrValue)
+  (Check ir.CompilerIrValue ir.CompilerIrValue bool)
   ;; A dynamic element: the index extended to 64 bits by
   ;; `lower-emit-bounds-operand`, and its type, checked against the array's
   ;; current length. While the place is the element itself (`element?`), its own
   ;; index is a placeholder normalized where it is used.
   (Current ir.CompilerIrValue ast.AstType))
+
+(define (lower-pending-unsigned-index? [pending : (& LowerPendingBounds)]) : bool
+  (match pending
+    [(Check _ _ unsigned-index?) unsigned-index?]
+    [(Current _ ty) (lower-unsigned-index? ty)]
+    [(None) false]))
 
 (defstruct LowerStorePlace
   (dynamic? bool)
@@ -44624,7 +44656,8 @@
                 [(LowerPendingBounds.Current evaluated _) evaluated]
                 [_ place.index])
               length)
-            origin)])]))
+            origin
+            (lower-pending-unsigned-index? (& place.pending)))])]))
 
 (define (lower-store-place-dynamic-address
   [ctx : tc_core.TcContext]
@@ -44668,7 +44701,8 @@
 (define (lower-store-place-pending? [place : (& place LowerStorePlace)]) : bool
   (match (& place.pending)
     [(LowerPendingBounds.None) false]
-    [(or (LowerPendingBounds.Check _ _) (LowerPendingBounds.Current _ _)) true]))
+    [(or (LowerPendingBounds.Check _ _ _) (LowerPendingBounds.Current _ _))
+      true]))
 
 ;; The i64 index of `place`. An element place owing a dynamic check holds a
 ;; placeholder (`LowerPendingBounds.Current`): its evaluated index is
@@ -44696,11 +44730,12 @@
       (let
         [checked : LowerState
           (match (& place.pending)
-            [(LowerPendingBounds.Check bound length)
+            [(LowerPendingBounds.Check bound length unsigned-index?)
               (lower-state-record-latest-bounds-check-at-id
                 ctx
                 (lower-emit-bounds-check indexed bound length)
-                origin)]
+                origin
+                unsigned-index?)]
             [_ indexed])]
         (lower-store-place-resolve-address ctx checked place index origin))]))
 
@@ -44717,11 +44752,12 @@
     [checked : LowerState
       (match (& place.pending)
         [(LowerPendingBounds.None) state]
-        [(LowerPendingBounds.Check bound length)
+        [(LowerPendingBounds.Check bound length unsigned-index?)
           (lower-state-record-latest-bounds-check-at-id
             ctx
             (lower-emit-bounds-check state bound length)
-            origin)]
+            origin
+            unsigned-index?)]
         [(LowerPendingBounds.Current _ _)
           (match (lower-store-place-descriptor ctx state (& place) origin)
             [(LowerExpr.Expr rooted descriptor _)
@@ -45366,7 +45402,10 @@
                     element.offset
                     element.ty
                     element.element?
-                    (LowerPendingBounds.Check unsigned-index length)
+                    (LowerPendingBounds.Check
+                      unsigned-index
+                      length
+                      (lower-unsigned-index? (& index-ty)))
                     element.holder
                     element.elem-size))]
               [(ResultLowerStorePlace.Err error)
@@ -45974,17 +46013,13 @@
   [origin : i64]
   [source : (& ir.CompilerMaybeSourceLocation)]) : ResultLowerExpr
   (if (lower-owned-place? scope state arr-id)
-    (match (try
-      (lower-captured-array-element-address scope state arr-id index-id origin))
-      [(LowerExpr.Expr addressed address ty)
-        (ResultLowerExpr.Ok
-          (LowerExpr.Expr
-            (lower-state-record-latest-bounds-check
-              addressed
-              "bounds_ok"
-              source)
-            address
-            ty))])
+    (lower-captured-array-element-address
+      scope
+      state
+      arr-id
+      index-id
+      origin
+      source)
     (match (lower-expr-result-type-or-check-id scope state arr-id)
       [(Ok arr-ty)
         (match (tc_core.tc-array-set-receiver scope.ctx arr-ty)
@@ -46009,7 +46044,8 @@
   [state : LowerState]
   [arr-id : i64]
   [index-id : i64]
-  [origin : i64]) : ResultLowerExpr
+  [origin : i64]
+  [source : (& ir.CompilerMaybeSourceLocation)]) : ResultLowerExpr
   (match (lower-capture-array-store-place
     scope
     state
@@ -46018,8 +46054,17 @@
     origin
     index-id)
     [(ResultLowerStorePlace.Ok captured place)
-      (ResultLowerExpr.Ok
-        (lower-store-place-address scope.ctx captured (& place) origin))]
+      (match (lower-store-place-address scope.ctx captured (& place) origin)
+        [(LowerExpr.Expr addressed address ty)
+          (Ok
+            (Expr
+              (lower-state-record-latest-bounds-check
+                addressed
+                "bounds_ok"
+                (lower-pending-unsigned-index? (& place.pending))
+                source)
+              address
+              ty))])]
     [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]))
 
 (define (lower-mutable-place-address
@@ -58606,7 +58651,8 @@
               (lower-state-record-latest-bounds-check-at-id
                 scope.ctx
                 addr-state
-                index-id)
+                index-id
+                (lower-unsigned-index? (& index-ty)))
               elem-ptr
               elem-ty)
               [(Expr load-state (Var loaded-var) _)
@@ -62460,7 +62506,10 @@
           (lower-state-record-latest-bounds-check-at-id
             (& (lower-mctx-ctx m))
             s
-            index-id))
+            index-id
+            (match (lower-spmd-scope-expr-type (lower-mctx-scope m) s index-id)
+              [(Ok ty) (lower-unsigned-index? (& ty))]
+              [(Err _) false])))
         (set! s (lower-spmd-end-block s (Jump loop.header) loop.exit)))
       (lower-spmd-jump-to s ok-label))))
 

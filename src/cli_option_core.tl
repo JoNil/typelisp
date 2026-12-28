@@ -462,6 +462,7 @@
   (stdlib-root-spellings cli_svec.Vec)
   (verify-dependency-tlci bool)
   (force-dependency-source bool)
+  (force-stdlib-source bool)
   (origins CompilerInvocationOrigins)
   (fetched-sources pkg_cache.PackageSourceInputs)
   (lock-controls lock_controls.PackageLockTestControls)
@@ -760,6 +761,7 @@
         dependency-tlci-verification
         (string.eq (env.var-value "TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE") "1")
         false)
+      false
       (CompilerInvocationOrigins
         temp.origin
         lazy-origin
@@ -793,6 +795,7 @@
     (cli_svec.clone-vec (& paths.stdlib-root-spellings))
     paths.verify-dependency-tlci
     paths.force-dependency-source
+    paths.force-stdlib-source
     (clone-compiler-invocation-origins (& paths.origins))
     (pkg_cache.clone-package-source-inputs (& paths.fetched-sources))
     (lock_controls.clone-controls (& paths.lock-controls))

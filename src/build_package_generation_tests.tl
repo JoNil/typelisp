@@ -5,9 +5,15 @@
 ;; replaces damaged generations, and collects only when every record can be
 ;; read. Fake scratch outputs only.
 (import build_artifact_generation as gen)
+(import compiler_abi)
+(import compiler_archive as archive)
+(import compiler_backend_state as target_state)
 (import compiler_build_identity as identity)
+(import compiler_ffi_abi as ffi_abi)
+(import compiler_object_archive as obj_archive)
 (import compiler_tli_codec as codec)
 (import compiler_tli_types as tli)
+(import ffi_header_core as ffi_header)
 (import build_package_generation as pg)
 (import stdlib.byte_buf)
 (import stdlib.fs)
@@ -18,6 +24,11 @@
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector String) as test_svec)
+(import (vector.vector ffi_abi.FfiAbiType core) as test_type_vec)
+(import (vector.vector ffi_abi.FfiAbiStruct core) as test_struct_vec)
+(import (vector.vector ffi_abi.FfiAbiExport core) as test_export_vec)
 
 (define (temp-dir) : String
   (match (fs.try-create-temp-dir "typelisp-generation")
@@ -1121,6 +1132,8 @@
       (pg.LibraryPublication
         (pg.Component "assembly" "" "")
         (pg.Component "archive" "" (fs.path-join out archive))
+        (pg.Component "c-header" "" "")
+        (pg.Component "c-abi-manifest" "" "")
         (pg.Component
           "interface"
           (fs.path-join (& dir) "i.tli")
@@ -1128,6 +1141,7 @@
         (pg.Component "transcript" (fs.path-join (& dir) "f.runtime-inputs") "")
         (pg.Component "tlci" "" "")
         (pg.Component "lint" "" "")
+        false
         false
         false
         false
@@ -1275,4 +1289,269 @@
               (& (str_cat.str-cat "assembly:" (string.copy tag)))
               (& views))
             "image and matching symbols"))))
+    (remove-tree (& out))))
+
+(define (sample-c-abi-table) : ffi_abi.FfiAbiTable
+  (let
+    [params : test_type_vec.Vec (test_type_vec.new)]
+    [exports : test_export_vec.Vec (test_export_vec.new)]
+    (test_type_vec.push-ref! (&mut params) (ffi_abi.FfiAbiType.Int 32 true))
+    (test_export_vec.push-ref!
+      (&mut exports)
+      (ffi_abi.FfiAbiExport
+        (ffi_abi.FfiAbiExportKind.Function)
+        "sample_inc"
+        (ffi_abi.ffi-abi-link-identity
+          compiler_abi.CompilerRegTargetAbi.Linux
+          "sample_inc")
+        (ffi_abi.FfiAbiType.Int 32 true)
+        params
+        "src/lib.tl"
+        (ffi_abi.FfiAbiSpan 1 1 2 5)))
+    (ffi_abi.FfiAbiTable
+      ffi_abi.ffi-abi-schema-version
+      compiler_abi.CompilerRegTargetAbi.Linux
+      "sample"
+      (test_svec.new)
+      (test_struct_vec.new)
+      exports)))
+
+(define (empty-gnu-archive-bytes) : byte_buf.ByteBuf
+  (let
+    [objs (__tl_make-array obj_archive.Member 1)]
+    (set!
+      (array-ref objs 0)
+      (obj_archive.Member
+        "000_sample.o"
+        (target_state.CompilerBackendTarget.Linux)
+        (obj_archive.Object "obj" (obj_archive.empty-summary))))
+    (match (archive.encode
+      objs
+      (target_state.CompilerBackendTarget.Linux)
+      (archive.default-limits))
+      [(Ok bytes) bytes]
+      [(Err why) (io.panic why)])))
+
+(define (commit-staticlib-c-abi
+  [out : (& str)]
+  [with-c-abi? : bool]
+  [override-manifest : (& str)]) : pg.Committed
+  (let
+    [producer (identity.compiler-build-producer-identity)]
+    [prefix
+      (pg.coordinate
+        "sample"
+        "1"
+        "dev"
+        "x86_64-unknown-linux-gnu"
+        false
+        (& producer))]
+    [txn (gen.txn (gen.no-faults))]
+    [dir
+      (match (pg.begin-scratch! (&mut txn) out)
+        [(StageDir path) path]
+        [(StageFailed why) (io.panic why)])]
+    [bundle
+      (tli.TliBundle
+        0
+        (string.copy (& producer))
+        "x86_64-unknown-linux-gnu"
+        (__tl_make-array tli.TliModuleRecord 0)
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array tli.TliCompactBodyEntry 0))]
+    [table (sample-c-abi-table)]
+    [canonical-table
+      (if with-c-abi?
+        (ffi_abi.ffi-abi-table-canonical-serialize (& table))
+        "")]
+    [abi-dig
+      (if with-c-abi?
+        (ffi_abi.ffi-abi-canonical-semantic-digest (& canonical-table))
+        "")]
+    [hdr-text (ffi_header.ffi-header-render (& table))]
+    [arch-buf (empty-gnu-archive-bytes)]
+    [arch-art
+      (ffi_header.FfiCAbiArtifact
+        "libsample.a"
+        (byte_buf.len (& arch-buf))
+        (gen.bytes-digest (byte_buf.as-bytes (& arch-buf))))]
+    [hdr-art
+      (ffi_header.FfiCAbiArtifact
+        "sample.h"
+        (string.string-length (& hdr-text))
+        (pg.digest (& hdr-text)))]
+    [man-text
+      (if (string.eq override-manifest "")
+        (ffi_header.ffi-c-abi-manifest-encode-canonical
+          ffi_header.ffi-c-abi-manifest-schema-version
+          (& producer)
+          "sample"
+          "1"
+          "linux-x86_64"
+          "dev"
+          (& abi-dig)
+          (& arch-art)
+          (& hdr-art)
+          (& canonical-table))
+        (string.copy override-manifest))]
+    [pub
+      (pg.LibraryPublication
+        (pg.Component
+          "assembly"
+          (fs.path-join (& dir) "a.s")
+          (fs.path-join out "sample.s"))
+        (pg.Component
+          "archive"
+          (fs.path-join (& dir) "r.a")
+          (fs.path-join out "libsample.a"))
+        (pg.Component
+          "c-header"
+          (fs.path-join (& dir) "h.h")
+          (fs.path-join out "sample.h"))
+        (pg.Component
+          "c-abi-manifest"
+          (fs.path-join (& dir) "m.c-abi-manifest")
+          (fs.path-join out "sample.c-abi-manifest"))
+        (pg.Component
+          "interface"
+          (fs.path-join (& dir) "i.tli")
+          (fs.path-join out "sample.tli"))
+        (pg.Component
+          "transcript"
+          (fs.path-join (& dir) "f.runtime-inputs")
+          (fs.path-join out "libsample.a.runtime-inputs"))
+        (pg.Component "tlci" "" "")
+        (pg.Component "lint" "" "")
+        with-c-abi?
+        true
+        false
+        false
+        false)]
+    [lib (pg.empty-library)]
+    [wire (byte_buf.from-array (codec.tli-encode-bundle (& bundle)))]
+    (write-text (& pub.assembly.scratch) "; empty library package\n")
+    (test.assert-true
+      (io.result-unit-ok?
+        (io.try-write-file
+          (& pub.archive.scratch)
+          (byte_buf.as-bytes (& arch-buf))))
+      "write staged archive")
+    (when
+      with-c-abi?
+      (write-text (& pub.c-header.scratch) (& hdr-text))
+      (write-text (& pub.c-manifest.scratch) (& man-text)))
+    (test.assert-true
+      (io.result-unit-ok?
+        (io.try-write-file
+          (& pub.interface.scratch)
+          (byte_buf.as-bytes (& wire))))
+      "write staged interface")
+    (set!
+      lib.request
+      (str_cat.str-cat (string.copy (& prefix)) (pg.field "mode" "archive")))
+    (set! lib.resolved "resolved")
+    (set!
+      lib.native
+      (str_cat.str-cat
+        (pg.field "archive-route" "in-process-assembler-exports")
+        (pg.field "archive-profile" (archive.profile-name (Linux)))
+        (pg.field "empty" "000_sample.s")
+        (pg.field "partitions" "")
+        (pg.field "identities" "")
+        (pg.field "providers" "")
+        (pg.field "c-abi" (string.copy (& abi-dig)))))
+    (test_svec.push-ref! (&mut lib.members) "000_sample.o")
+    (let
+      [result
+        (pg.commit-library!
+          (&mut txn)
+          (&mut lib)
+          (&mut pub)
+          (& prefix)
+          0
+          cancelled?)]
+      (test.assert-true (pg.remove-scratch! (& dir)) "cleanup scratch")
+      result)))
+
+(test
+  package-library-c-abi-generation-and-retirement
+  (let
+    [out (temp-dir)]
+    [producer (identity.compiler-build-producer-identity)]
+    [prefix
+      (pg.coordinate
+        "sample"
+        "1"
+        "dev"
+        "x86_64-unknown-linux-gnu"
+        false
+        (& producer))]
+    [arch-path (fs.path-join (& out) "libsample.a")]
+    [hdr-path (fs.path-join (& out) "sample.h")]
+    [man-path (fs.path-join (& out) "sample.c-abi-manifest")]
+    ;; Unknown schema manifest fails closed before commit.
+    (match (commit-staticlib-c-abi
+      (& out)
+      true
+      "typelisp-c-abi-manifest 2\nschema 2\n")
+      [(CommitFailed _) unit]
+      [_ (test.assert-true false "unknown schema manifest must fail")])
+    ;; Valid 4-component native generation commits and opens cleanly.
+    (expect
+      (& (commit-text (& (commit-staticlib-c-abi (& out) true ""))))
+      "committed"
+      "c-abi library commit")
+    (let
+      [opened (pg.open-library (& arch-path) (& prefix))]
+      (test.assert-true (pg.has-c-abi? (& opened)) "opened has c-abi")
+      (test.assert-false (gen.absent? (& hdr-path)) "header view exists")
+      (test.assert-false (gen.absent? (& man-path)) "manifest view exists")
+      ;; Tampering or removing a conventional view fails closed.
+      (let
+        [saved-hdr (read-text (& hdr-path))]
+        (write-text (& hdr-path) "/* tampered */")
+        (test.assert-false
+          (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
+          "tampered header view fails closed")
+        (test.assert-true (gen.remove-file-at! (& out) "sample.h") "rm hdr")
+        (test.assert-false
+          (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
+          "missing header view fails closed")
+        (write-text (& hdr-path) (& saved-hdr)))
+      (let
+        [saved-man (read-text (& man-path))]
+        (write-text (& man-path) "tampered\n")
+        (test.assert-false
+          (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
+          "tampered manifest view fails closed")
+        (write-text (& man-path) (& saved-man)))
+      ;; Wrong profile coordinate fails closed.
+      (let
+        [rel-prefix
+          (pg.coordinate
+            "sample"
+            "1"
+            "release"
+            "x86_64-unknown-linux-gnu"
+            false
+            (& producer))]
+        (test.assert-false
+          (pg.has-runtime? (& (pg.open-library (& arch-path) (& rel-prefix))))
+          "wrong profile coordinate fails closed"))
+      ;; Transition to 0 C exports retires stale header & manifest views.
+      (expect
+        (& (commit-text (& (commit-staticlib-c-abi (& out) false ""))))
+        "committed"
+        "retire c-abi commit")
+      (test.assert-true (gen.absent? (& hdr-path)) "header retired")
+      (test.assert-true (gen.absent? (& man-path)) "manifest retired")
+      (let
+        [retired (pg.open-library (& arch-path) (& prefix))]
+        (test.assert-true (pg.has-runtime? (& retired)) "retired opens")
+        (test.assert-false (pg.has-c-abi? (& retired)) "retired has no c-abi"))
+      ;; A stray header beside a 0-export library fails closed.
+      (write-text (& hdr-path) "/* stale */")
+      (test.assert-false
+        (pg.has-runtime? (& (pg.open-library (& arch-path) (& prefix))))
+        "stray header fails closed"))
     (remove-tree (& out))))

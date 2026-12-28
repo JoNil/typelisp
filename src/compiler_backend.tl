@@ -1102,7 +1102,7 @@
               0))))]
     [batch-limit : i64
       (if streaming?
-        be_state.compiler-backend-assembly-stream-batch-function-limit
+        64
         32)]
     [ipra-ctx-addr : i64
       (if (and ipra-enabled? streaming?)
@@ -1641,10 +1641,8 @@ tl_shared_object_init:
       (not
         (be_state.compiler-backend-state-function-sections? state policy.target))
       (>=
-        (+
-          (be_state.compiler-backend-state-abort-site-counter state)
-          (mir_obj.mir-data-sink-abort-count
-            (be_state.compiler-backend-state-mir-data-sink-address state)))
+        (mir_obj.mir-data-sink-abort-count
+          (be_state.compiler-backend-state-mir-data-sink-address state))
         (if (be_state.compiler-backend-target-coff? policy.target)
           128
           512)))
@@ -1738,14 +1736,6 @@ tl_shared_object_init:
           (runtime_common.compiler-backend-runtime-default?
             (& runtime-features))))]
     [inline-runtime? : bool (and emit-entry (not runtime-member?))]
-    [direct-tail? : bool
-      (and
-        inline-runtime?
-        (!= sink 0)
-        (not target-policy.shared-object)
-        (not archive-runtime?)
-        (unsafe
-          (deref (be_state.compiler-backend-state-view backend-state)).opt1))]
     (begin
       (cfg
         compile-profile
@@ -1822,9 +1812,7 @@ tl_shared_object_init:
             (begin
               (compiler-backend-assembly-stream-append-buffer!
                 prefix-buf
-                backend-state
                 stream
-                true
                 false)
               ;; The prefix bytes now live in the flushed output stream, and the
               ;; symbol cache that could still name region-owned strings is
@@ -1895,8 +1883,7 @@ tl_shared_object_init:
                           (be_scalar.compiler-backend-abort-table-trailer
                             target
                             target-policy.shared-object
-                            (be_state.compiler-backend-state-abort-site-counter
-                              backend-state)
+                            0
                             (mir_obj.mir-data-sink-abort-kinds sink)
                             debug?
                             (and
@@ -2044,9 +2031,7 @@ tl_shared_object_init:
                                 (begin
                                   (compiler-backend-assembly-stream-append-buffer!
                                     buf
-                                    backend-state
                                     stream
-                                    direct-tail?
                                     target-policy.seh-unwind)
                                   (when
                                     prune-opt-mir?
@@ -2066,9 +2051,7 @@ tl_shared_object_init:
                                         (text_buf.append
                                           (text_buf.empty)
                                           (emit-trailers))
-                                        backend-state
                                         stream
-                                        direct-tail?
                                         target-policy.seh-unwind)))
                                   (compiler-backend-assembly-stream-output
                                     stream))
@@ -2193,7 +2176,6 @@ tl_shared_object_init:
       (profile_state.compiler-profile-state-metrics profile-state))
     (be_state.compiler-backend-state-user-symbol-cache-reset! backend-state)
     (compiler-backend-copy-thunks-reset! backend-state)
-    (be_state.compiler-backend-state-set-abort-site-counter! backend-state 0)
     ;; A 4-byte table entry holding an absolute case address needs a
     ;; 32-bit-absolute relocation, which only a non-PIC, non-shared ELF image
     ;; below 2 GiB can carry; every other model keeps the rip-relative table.
@@ -2360,80 +2342,13 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-clear-emission-arena! backend-state)
     result))
 
-(define (compiler-backend-assembly-stream-carry-home-current!
-  [stream : be_state.CompilerBackendStreamState]
-  [home-arena : arena.Arena]) : unit
-  ;; Rendering/appending the retained group can grow `home-arena`; its stable
-  ;; root remains the owner used by every later flush.
-  (unsafe
-    (set!
-      (deref (be_state.compiler-backend-stream-state-ptr stream)).assembly-home-arena
-      home-arena)))
-
-;; Flush one raw function group. `scratch` is active on entry and rewound before
-;; return; only the group's final text escapes into `home`. The text
-;; is final as emitted apart from its stack probes and, on Win64, its unwind
-;; records, so the group is rendered once: straight into `home`, or into scratch
-;; for the unwind lowering to write the home copy.
-(define (compiler-backend-assembly-stream-flush-group
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [out : text_buf.TextBuf]
-  [group : text_buf.TextBuf]
-  [scratch-mark : arena.ArenaMark]
-  [home-arena : arena.Arena]) : text_buf.TextBuf
-  (let
-    [policy : be_state.CompilerBackendTargetPolicy
-      (be_state.compiler-backend-state-emission-target-policy backend-state)]
-    [kept : String
-      (if policy.seh-unwind
-        (be_peephole.compiler-backend-win64-lower-unwind
-          stream
-          (be_peephole.compiler-backend-expand-stack-probes
-            (text_buf.render group)
-            policy.linux)
-          home-arena)
-        (unsafe
-          ;; unsafe: a bare handle to the same home arena keeps an `in-arena`
-          ;; result from naming a caller region; the text lives in that arena,
-          ;; whose owner outlives every use of it
-          (in-arena
-            (arena.from-raw-handle (arena.raw-handle home-arena))
-            (be_peephole.compiler-backend-expand-stack-probes
-              (text_buf.render group)
-              policy.linux))))]
-    [finished : text_buf.TextBuf
-      (unsafe
-        (in-arena
-          (arena.from-raw-handle (arena.raw-handle home-arena))
-          (text_buf.append out kept)))]
-    (compiler-backend-assembly-stream-carry-home-current! stream home-arena)
-    (unsafe
-      (arena.rewind scratch-mark))
-    finished))
-
 (define (compiler-backend-assembly-stream-start!
   [stream : be_state.CompilerBackendStreamState]
-  [raw-arena : arena.Arena]
-  [raw-mark : arena.ArenaMark]
-  [peephole-arena : arena.Arena]
-  [peephole-mark : arena.ArenaMark]
   [home-arena : arena.Arena]) : unit
   (let
-    ;; unsafe: the stream state keeps these buffers while raw-arena and
-    ;; home-arena live; a bare arena parameter's allocation cannot leave the call.
-    [batch : text_buf.TextBuf
-      (unsafe
-        (in-arena
-          (arena.from-raw-handle (arena.raw-handle raw-arena))
-          (text_buf.empty)))]
     [data : (MutPtr be_state.CompilerBackendStreamStateData)
       (be_state.compiler-backend-stream-state-ptr stream)]
     (unsafe
-      (set! (deref data).assembly-raw-arena raw-arena)
-      (set! (deref data).assembly-raw-mark raw-mark)
-      (set! (deref data).assembly-peephole-arena peephole-arena)
-      (set! (deref data).assembly-peephole-mark peephole-mark)
       (set!
         (deref data).assembly-out
         (in-arena
@@ -2447,32 +2362,17 @@ tl_shared_object_init:
       (set! (deref data).win64-xdata-count 0)
       (set! (deref data).win64-unwind-end-count 0)
       (set! (deref data).assembly-home-arena home-arena)
-      (set! (deref data).assembly-batch batch)
-      (set! (deref data).assembly-batch-count 0)
-      (set! (deref data).assembly-raw-ready false)
       (set! (deref data).assembly-active true))))
 
-;; The prefix and -O1 MIR executable tail have no probe-sized decrements or
-;; entry markers. Flush pending functions/adapters before reading the home
-;; handle. Win64 plans tail unwind edits in emission scratch and writes home.
+;; Append finished text to the stream. Its final copy, after the Win64 unwind
+;; lowering when `unwind?`, lives in the home arena.
 (define (compiler-backend-assembly-stream-append-buffer!
   [raw : text_buf.TextBuf]
-  [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
-  [passthrough? : bool]
   [unwind? : bool]) : unit
-  (compiler-backend-assembly-stream-flush-batch! backend-state stream)
   (when (text_buf.empty? (& raw)) (return unit))
   (let
     [data (be_state.compiler-backend-stream-state-ptr stream)]
-    (unless
-      passthrough?
-      ;; Flush the text as one batch, which also lowers its unwind.
-      (unsafe
-        (set! (deref data).assembly-batch raw)
-        (set! (deref data).assembly-batch-count 1))
-      (return
-        (compiler-backend-assembly-stream-flush-batch! backend-state stream)))
     (unsafe
       (let
         [home (arena.raw-handle (deref data).assembly-home-arena)]
@@ -2489,46 +2389,6 @@ tl_shared_object_init:
             (deref data).assembly-out
             (text_buf.append (deref data).assembly-out kept)))))))
 
-;; Flush the current bounded raw batch, then reclaim its arena before the next
-;; batch. The output and metadata cursor survive in the home-owned stream.
-(define (compiler-backend-assembly-stream-flush-batch!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (let
-    [data : be_state.CompilerBackendStreamStateData
-      (be_state.compiler-backend-stream-state-data stream)]
-    (unless
-      (or (not data.assembly-active) (text_buf.empty? (& data.assembly-batch)))
-      (let
-        [source-arena : arena.Arena (arena.current)]
-        (unsafe
-          (arena.set! data.assembly-peephole-arena))
-        (let
-          [flushed : text_buf.TextBuf
-            (compiler-backend-assembly-stream-flush-group
-              backend-state
-              stream
-              data.assembly-out
-              data.assembly-batch
-              data.assembly-peephole-mark
-              data.assembly-home-arena)]
-          ;; The flush may carry a grown home-arena head and the Win64 unwind
-          ;; intern tables. Reload every field it published before updating
-          ;; the assembly half of the same aggregate.
-          [current : be_state.CompilerBackendStreamStateData
-            (be_state.compiler-backend-stream-state-data stream)]
-          (set! current.assembly-out flushed)
-          (set! current.assembly-batch-count 0)
-          (unsafe
-            (arena.set! current.assembly-raw-arena))
-          (unsafe
-            (arena.rewind current.assembly-raw-mark))
-          (set! current.assembly-batch (text_buf.empty))
-          (set! current.assembly-raw-ready true)
-          (be_state.compiler-backend-stream-state-data-set! stream current)
-          (unsafe
-            (arena.set! source-arena)))))))
-
 (define (compiler-backend-assembly-stream-output
   [stream : be_state.CompilerBackendStreamState]) : text_buf.TextBuf
   (let
@@ -2540,28 +2400,13 @@ tl_shared_object_init:
         (text_buf.empty)))))
 
 (define (compiler-backend-assembly-stream-finish!
-  [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]) : text_buf.TextBuf
-  (compiler-backend-assembly-stream-flush-batch! backend-state stream)
   (let
     [out : text_buf.TextBuf (compiler-backend-assembly-stream-output stream)]
-    [data : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
     (unsafe
-      (set! (deref data).assembly-active false)
       (set!
-        (deref data).assembly-raw-arena
-        (unsafe
-          (arena.from-raw-handle 0)))
-      (set! (deref data).assembly-raw-mark (arena.mark-from-raw-handle 0))
-      (set!
-        (deref data).assembly-peephole-arena
-        (unsafe
-          (arena.from-raw-handle 0)))
-      (set! (deref data).assembly-peephole-mark (arena.mark-from-raw-handle 0))
-      (set! (deref data).assembly-batch (text_buf.empty))
-      (set! (deref data).assembly-batch-count 0)
-      (set! (deref data).assembly-raw-ready false))
+        (deref (be_state.compiler-backend-stream-state-ptr stream)).assembly-active
+        false))
     out))
 
 (define (compiler-backend-assembly-stream-abort!
@@ -2571,33 +2416,8 @@ tl_shared_object_init:
       (be_state.compiler-backend-stream-state-ptr stream)]
     (unsafe
       (set! (deref data).assembly-active false)
-      (set!
-        (deref data).assembly-raw-arena
-        (unsafe
-          (arena.from-raw-handle 0)))
-      (set! (deref data).assembly-raw-mark (arena.mark-from-raw-handle 0))
-      (set!
-        (deref data).assembly-peephole-arena
-        (unsafe
-          (arena.from-raw-handle 0)))
-      (set! (deref data).assembly-peephole-mark (arena.mark-from-raw-handle 0))
-      (set!
-        (deref data).assembly-home-arena
-        (unsafe
-          (arena.from-raw-handle 0)))
-      (set! (deref data).assembly-out (text_buf.empty))
-      (set! (deref data).assembly-batch (text_buf.empty))
-      (set! (deref data).assembly-batch-count 0)
-      (set! (deref data).assembly-raw-ready false))))
-
-;; PIC emits the whole program as one text, final as emitted apart from the stack
-;; probes of the runtime text, lowered here for the target.
-(define (compiler-backend-whole-text-finish
-  [asm : String]
-  [target : be_state.CompilerBackendTarget]) : String
-  (be_peephole.compiler-backend-expand-stack-probes
-    asm
-    (be_state.compiler-backend-target-policy-new target).linux))
+      (set! (deref data).assembly-home-arena (arena.from-raw-handle 0))
+      (set! (deref data).assembly-out (text_buf.empty)))))
 
 (define (compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -2609,9 +2429,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
-  ;; Stream functions and adapters to the output in bounded batches.
-  ;; Each function's raw arena is rewound as soon as its final output chunk is
-  ;; copied home, so the backend never retains the program's raw function text.
+  ;; Text is built in `emit-arena`; the stream copies each finished part home.
   (let
     [export-hashes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [home-arena : arena.Arena (arena.current)]
@@ -2622,104 +2440,72 @@ tl_shared_object_init:
         backend-state
         home-arena)]
     [emit-arena : arena.Arena (arena.make)]
-    [raw-arena : arena.Arena (arena.make)]
-    [peephole-arena : arena.Arena (arena.make)]
     (unsafe
-      (arena.set! raw-arena))
+      (arena.set! emit-arena))
+    (compiler-backend-assembly-stream-start! stream home-arena)
     (let
-      [raw-mark : arena.ArenaMark (arena.mark)]
-      (unsafe
-        (arena.set! peephole-arena))
-      (let
-        [peephole-mark : arena.ArenaMark (arena.mark)]
-        (unsafe
-          (arena.set! emit-arena))
-        (compiler-backend-assembly-stream-start!
-          stream
-          raw-arena
-          raw-mark
-          peephole-arena
-          peephole-mark
-          home-arena)
-        (let
-          [emitted : be_state.ResultCompilerBackendBuffer
-            (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+      [emitted : be_state.ResultCompilerBackendBuffer
+        (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+          backend-state
+          type-segment-bases
+          program
+          target
+          mode
+          spans
+          emit-entry
+          crt-entry
+          false
+          (&mut export-hashes)
+          profile-state)]
+      (match emitted
+        [(Ok _)
+          (let
+            [final : text_buf.TextBuf
+              (compiler-backend-assembly-stream-finish! stream)]
+            (unsafe
+              (arena.set! home-arena))
+            (unsafe
+              (arena.destroy emit-arena))
+            (compiler-backend-fold-mir-functions!
               backend-state
-              type-segment-bases
-              program
-              target
-              mode
-              spans
-              emit-entry
-              crt-entry
-              false
-              (&mut export-hashes)
-              profile-state)]
-          [stream-data : (MutPtr be_state.CompilerBackendStreamStateData)
-            (be_state.compiler-backend-stream-state-ptr stream)]
-          (match emitted
-            [(Ok _)
-              (let
-                [final-home-arena : arena.Arena
-                  (unsafe
-                    (deref stream-data).assembly-home-arena)]
-                [final : text_buf.TextBuf
-                  (compiler-backend-assembly-stream-finish!
-                    backend-state
-                    stream)]
-                (unsafe
-                  (arena.destroy emit-arena))
-                (unsafe
-                  (arena.destroy raw-arena))
-                (unsafe
-                  (arena.set! final-home-arena))
-                (unsafe
-                  (arena.destroy peephole-arena))
-                (compiler-backend-fold-mir-functions!
-                  backend-state
-                  (& export-hashes)
-                  emit-entry)
-                (cond
-                  [(be_state.compiler-backend-state-emission-target-policy
-                      backend-state).shared-object
-                    (if (=
-                      (be_state.compiler-backend-state-mir-data-sink-address
-                        backend-state)
-                      0)
-                      (be_data.compiler-backend-shared-object-assembly
-                        (text_buf.render final))
-                      (Ok final))]
-                  ;; COFF retains its runtime fragments and unwind records.
-                  [(and
-                      (be_state.compiler-backend-state-closed-executable?
-                        backend-state)
-                      (be_state.compiler-backend-target-elf? target))
-                    (Ok
-                      (text_buf.append
-                        (text_buf.empty)
-                        (compiler-backend-closed-executable-finish
-                          backend-state
-                          (text_buf.render final))))]
-                  [else (Ok final)]))]
-            [(Err message)
-              (let
-                [owned-message : (Box compiler_diagnostic.CompilerDiagnostic)
-                  (in-arena
-                    home-arena
-                    (box
-                      (compiler_diagnostic.compiler-diagnostic-copy
-                        (deref message))))]
-                (compiler-backend-assembly-stream-abort! stream)
-                (unsafe
-                  (arena.destroy emit-arena))
-                (unsafe
-                  (arena.destroy raw-arena))
-                (unsafe
-                  (arena.set! home-arena))
-                (unsafe
-                  (arena.destroy peephole-arena))
-                (compiler-backend-cold-callees-clear!)
-                (Err owned-message))]))))))
+              (& export-hashes)
+              emit-entry)
+            (cond
+              [(be_state.compiler-backend-state-emission-target-policy
+                  backend-state).shared-object
+                (if (=
+                  (be_state.compiler-backend-state-mir-data-sink-address
+                    backend-state)
+                  0)
+                  (be_data.compiler-backend-shared-object-assembly
+                    (text_buf.render final))
+                  (Ok final))]
+              ;; COFF retains its runtime fragments and unwind records.
+              [(and
+                  (be_state.compiler-backend-state-closed-executable?
+                    backend-state)
+                  (be_state.compiler-backend-target-elf? target))
+                (Ok
+                  (text_buf.append
+                    (text_buf.empty)
+                    (compiler-backend-closed-executable-finish
+                      backend-state
+                      (text_buf.render final))))]
+              [else (Ok final)]))]
+        [(Err message)
+          (let
+            [owned-message : (Box compiler_diagnostic.CompilerDiagnostic)
+              (in-arena
+                home-arena
+                (box
+                  (compiler_diagnostic.compiler-diagnostic-copy (deref message))))]
+            (compiler-backend-assembly-stream-abort! stream)
+            (unsafe
+              (arena.set! home-arena))
+            (unsafe
+              (arena.destroy emit-arena))
+            (compiler-backend-cold-callees-clear!)
+            (Err owned-message))]))))
 
 (define (compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -2795,15 +2581,11 @@ tl_shared_object_init:
   [unit-out : (& mir_obj.MirObjectUnit)]) : String
   (let
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
-    [sites : i64
-      (+
-        (be_state.compiler-backend-state-abort-site-counter backend-state)
-        unit-out.fn-rows.len)]
     (str_cat.str-cat
       (be_scalar.compiler-backend-abort-table-trailer
         target
         true
-        sites
+        unit-out.fn-rows.len
         0
         debug?
         false)
@@ -2985,12 +2767,7 @@ tl_shared_object_init:
                 backend-state
                 (& export-hashes)
                 emit-entry)
-              (Ok
-                (text_buf.append
-                  (text_buf.empty)
-                  (compiler-backend-whole-text-finish
-                    (text_buf.render buf)
-                    target)))]
+              (Ok buf)]
             [(Err diag) (Err diag)])]
         (mir_obj.mir-data-sink-detach-and-finish backend-state sink peep-res)))))
 

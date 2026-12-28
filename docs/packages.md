@@ -910,13 +910,19 @@ selects immutable metadata under the adjacent `.generations` directory.
 The metadata contains the interface and one length-framed transcript of
 the request, resolved sources and providers, compiler settings, selected
 outputs and any lint results. It selects the assembly and archive together
-and the host image when present. An interface-only check can publish a
-selection without an archive.
+(along with `<package>.h` and `<package>.c-abi-manifest` when the package
+declares package-owned `(:c-export ...)` functions) and the host image when
+present. When a `staticlib` package has zero package-owned `(:c-export ...)`
+declarations, `<package>.h` and `<package>.c-abi-manifest` are omitted and
+any stale copies are retired on commit; `typelisp clean` removes them as well.
+An interface-only check can publish a selection without an archive.
 
 The compiler checks the selected files against their recorded sizes and
 SHA-256 digests before reusing either side. It also checks the interface,
-host catalog and archive inventory. A missing, damaged or inconsistent
-selection triggers a rebuild. A matching request still requires a load
+host catalog, archive inventory, and (when present) the C ABI manifest schema,
+build coordinates, semantic `abi-digest`, archive/header bindings, and
+conventional `<package>.h`/`<package>.c-abi-manifest` copies. A missing,
+damaged or inconsistent selection triggers a rebuild. A matching request still requires a load
 to check which imports actually resolved. Required lint work can report
 `Built` even when the per-artifact events show a retained archive.
 

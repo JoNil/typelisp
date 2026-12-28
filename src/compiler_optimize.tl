@@ -68228,7 +68228,7 @@
               (Bounds sym dst))]
           [(Earlier label check offset)
             (let
-              [location : ir.CompilerMaybeSourceLocation
+              [location : ir.CompilerInstrSite
                 (ir.compiler-source-spans-lookup-bounds-location
                   spans
                   sym
@@ -105482,9 +105482,9 @@
 (define (opt-source-spans-lookup-instr-location
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
-  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
+  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerInstrSite
   (if (opt-runtime-abort-instr? instr)
-    (ir.compiler-source-spans-lookup-instr-location source-spans function instr)
+    (ir.compiler-source-spans-lookup-instr-site source-spans function instr)
     (No)))
 
 ;; One clone-span probe for both build modes: a `-g` build wants every cloned
@@ -105493,9 +105493,9 @@
 (define (opt-inline-clone-span-location
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
-  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
+  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerInstrSite
   (if (ir.compiler-source-spans-debug? source-spans)
-    (ir.compiler-source-spans-lookup-instr-location source-spans function instr)
+    (ir.compiler-source-spans-lookup-instr-site source-spans function instr)
     (opt-source-spans-lookup-instr-location source-spans function instr)))
 
 (defstruct OptInlineCloneCtx
@@ -105521,16 +105521,10 @@
   [out : ir.CompilerSourceSpans]
   [caller : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]
-  [location : ir.CompilerMaybeSourceLocation]) : ir.CompilerSourceSpans
-  (match location
-    [(Some (ir.CompilerSourceLocation path-id span))
-      (ir.compiler-source-spans-insert-instr-located
-        out
-        caller
-        instr
-        path-id
-        span)]
-    [_ out]))
+  [location : ir.CompilerInstrSite]) : ir.CompilerSourceSpans
+  (match (ir.compiler-source-spans-instr-key caller instr)
+    [(Some key) (ir.compiler-source-spans-insert-site out key location)]
+    [(No) out]))
 
 (define (opt-inline-record-clone-span!
   [source-spans : (& ir.CompilerSourceSpans)]
@@ -105541,17 +105535,17 @@
   [cloned : (& ir.CompilerIrInstr)]) : unit
   (let
     [caller : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id ctx.caller)]
-    [location : ir.CompilerMaybeSourceLocation
+    [location : ir.CompilerInstrSite
       (opt-inline-clone-span-location
         source-spans
         (ir.compiler-ir-symbol-typed-id ctx.callee)
         instr)]
-    [resolved : ir.CompilerMaybeSourceLocation
+    [resolved : ir.CompilerInstrSite
       (match location
         [(No) (opt-inline-clone-span-location source-spans caller site)]
         [_ location])]
     (match resolved
-      [(Some _)
+      [(or (Some _) (UnsignedIndex _))
         (set!
           (deref out)
           (match (replace! (deref out) (OptInlineSpanEdits.Vacant))
@@ -125288,14 +125282,10 @@
   [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
   [spans : ir.CompilerSourceSpans]
   [key : ir.CompilerSourceSpansInstrKey]) : ir.CompilerSourceSpans
-  (match (ir.compiler-source-spans-instr-entry-list-lookup instr-entries key)
-    [(Some (ir.CompilerSourceLocation path-id span))
-      (ir.compiler-source-spans-insert-instr-entry-located
-        spans
-        key
-        path-id
-        span)]
-    [(No) spans]))
+  (ir.compiler-source-spans-insert-site
+    spans
+    key
+    (ir.compiler-source-spans-instr-entry-list-lookup instr-entries key)))
 
 ;; A widened bounds check keeps its record.
 (define (opt-remap-record

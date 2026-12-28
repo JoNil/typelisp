@@ -251,9 +251,13 @@ build_sysroot 1 > "$WORK/sysroot-serial.log" 2>&1 || {
     tail -n 40 "$WORK/sysroot-serial.log" >&2
     fail "serial sysroot production failed"
 }
-cp "$PAIR/stdlib.tli" "$WORK/first.tli"
-cp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
-cp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
+mkdir -p "$WORK/first"
+cp "$PAIR"/*.tli "$PAIR"/*.a "$WORK/first/"
+compare_sysroot() {
+    for name in stdlib.tli libstdlib.a libstdlib-s.a stdlib-d.tli libstdlib-d.a; do
+        cmp "$PAIR/$name" "$WORK/first/$name" || fail "published $name changed"
+    done
+}
 build_sysroot 2 > "$WORK/sysroot-parallel.log" 2>&1 &
 first_publisher=$!
 build_sysroot 3 > "$WORK/sysroot-concurrent.log" 2>&1 &
@@ -265,9 +269,7 @@ if [ "$status" -ne 0 ]; then
     tail -n 40 "$WORK/sysroot-parallel.log" "$WORK/sysroot-concurrent.log" >&2
     fail "concurrent sysroot publication failed"
 fi
-cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
-cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
-cmp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
+compare_sysroot
 
 # Advertise exchange support while rejecting the operation on this filesystem.
 # Also exercise a persistent failure at the last portable destination, and
@@ -287,14 +289,17 @@ if [ "$1" = --no-copy ] && [ "$2" = --exchange ]; then
     echo 'injected unsupported directory exchange' >&2
     exit 96
 fi
-if [ "${FAIL_ARCHIVE_RENAME:-0}" = 1 ] &&
-    [ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$4" = "$PAIR/libstdlib-s.a" ]; then
+if [ -n "${FAIL_ARCHIVE_RENAME:-}" ] &&
+    [ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$4" = "$PAIR/$FAIL_ARCHIVE_RENAME" ]; then
     case "$3" in
         */.stage.*/lib/*/libstdlib-s.a)
             cp "$PAIR/stdlib.tli" "$PAIR/libstdlib.a" "$3" "$SPEED"
             # Distinguish the first replacement from the previous generation
             # even when both builds would produce the same interface bytes.
             printf 'injected during publication\n' >> "$PAIR/stdlib.tli"
+            ;;
+        */.stage.*/lib/*/libstdlib-d.a)
+            printf 'injected during publication\n' >> "$PAIR/stdlib-d.tli"
             ;;
     esac
     echo 'injected archive publication failure' >&2
@@ -303,24 +308,24 @@ fi
 exec "$REAL_MV" "$@"
 EOF_MV
 chmod +x "$WORK/tools/mv"
-if FAIL_ARCHIVE_RENAME=1 PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
-    scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 2 --jobs 2 \
-    > "$WORK/sysroot-failed.log" 2>&1; then
-    fail "sysroot unexpectedly published after an injected rename failure"
-fi
-grep -F 'injected archive publication failure' "$WORK/sysroot-failed.log"
-if grep -F 'rollback failed' "$WORK/sysroot-failed.log"; then
-    fail "rollback attempted to rename the untouched archive"
-fi
-cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
-cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
-cmp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
-[ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "failed publication retained its lock"
+for archive in libstdlib-s.a libstdlib-d.a; do
+    if FAIL_ARCHIVE_RENAME="$archive" PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
+        scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 2 --jobs 2 \
+        > "$WORK/sysroot-failed.log" 2>&1; then
+        fail "sysroot unexpectedly published after an injected rename failure"
+    fi
+    grep -F 'injected archive publication failure' "$WORK/sysroot-failed.log"
+    if grep -F 'rollback failed' "$WORK/sysroot-failed.log"; then
+        fail "rollback attempted to rename the untouched archive"
+    fi
+    compare_sysroot
+    [ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "failed publication retained its lock"
+done
 
 # One interface serves every archive: it does not depend on the opt level, and
 # the -Os archive defines the same symbols as the -O2 one. Abort helpers are
 # not part of it: each object has its own copy of those its code reaches.
-cmp "$SPEED/stdlib.tli" "$WORK/first.tli"
+cmp "$SPEED/stdlib.tli" "$WORK/first/stdlib.tli"
 for archive in "$SPEED/libstdlib.a" "$SPEED/libstdlib-s.a"; do
     "$NM" --defined-only --extern-only "$archive" |
         awk 'NF == 3 && $3 !~ /^tl_(abort_(thunk|lookup)|site_)/ { print $2, $3 }' | LC_ALL=C sort > "$archive.symbols"
@@ -343,8 +348,6 @@ build_sysroot 2 > "$WORK/sysroot-retry.log" 2>&1 || {
     fail "sysroot publication retry failed"
 }
 grep -F 'injected unsupported directory exchange' "$WORK/sysroot-retry.log"
-cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
-cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
-cmp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
+compare_sysroot
 [ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "publication retry retained its lock"
 echo "sysroot reproduced across worker counts, survived failed publication and retried through portable publication"
