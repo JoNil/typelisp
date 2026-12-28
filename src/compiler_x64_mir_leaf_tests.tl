@@ -9842,6 +9842,179 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
                   (cast (array-ref u.fn-instrs.slots (+ i 1)).cc : i64)))))))))
   -1)
 
+(test
+  mir-plans-index-load-casts-and-select-before-reloads
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        st
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
+        (profile_state.compiler-profile-state-new))]
+    [blocks
+      (irt.blocks
+        "entry:
+  %3 = add %1, 7 : i64
+  %4 = gep %0, %3 : u8
+  %5 = load %4 : u8
+  %6 = cast %5 : u8 to i64
+  %7 = cast %2 : u64 to i64
+  %8 = lt %6, 12 : i64
+  %9 = select %8, 42, %7 lanes 0 : i64
+  return %9
+symbol:
+  %10 = gep &@field_data, 1 : i64
+  %11 = load %10 : i64
+  %12 = eq %11, 0 : i64
+  %13 = select %12, 42, %2 lanes 0 : i64
+  return %13")]
+    [ctx (division-ctx 0 0)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [g (mir_leaf.scalar-group 0)]
+    [regs (__tl_make-array i64 14)]
+    [slots (__tl_make-array i64 14)]
+    [uses (__tl_make-array i64 14)]
+    (for [i (iterator.range 0 14)]
+      (set! (array-ref uses i) 1)
+      (set! (array-ref regs i) abi.compiler-reg-id-rdi))
+    (set! (array-ref regs 0) mir_leaf.reg-spill)
+    (set! (array-ref regs 1) mir_leaf.reg-spill)
+    (set! (array-ref regs 2) abi.compiler-reg-id-rax)
+    (set! (array-ref regs 7) abi.compiler-reg-id-rax)
+    (set! (array-ref regs 9) mir_leaf.reg-spill)
+    (set! (array-ref regs 13) mir_leaf.reg-spill)
+    (set! (array-ref slots 13) 48)
+    (set! (array-ref slots 0) 24)
+    (set! (array-ref slots 1) 32)
+    (set! (array-ref slots 9) 40)
+    (set! ctx.regs regs)
+    (set! ctx.uses uses)
+    (set! ctx.slots slots)
+    (set! ctx.tys (__tl_make-array i64 14))
+    (set! ctx.daddr (__tl_make-array mir_leaf.MirAddr 14))
+    (match (& blocks)
+      [(Array seq)
+        (let
+          [ins (mir_leaf.blk-instrs seq 0)]
+          [live (__tl_make-array i64 ins.len)]
+          [busy (mir_leaf.Busy (__tl_make-array (__tl_dyn-array i64) 2) 0)]
+          (test.assert-true
+            (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 0)
+            "both address reloads and the select fit one group")
+          (test.assert-i64-eq
+            g.end
+            7
+            "the flags reach past both casts to the select")
+          (test.assert-i64-eq
+            g.scratch
+            2
+            "the select needs a result and a constant register")
+          (test.assert-i64-eq g.addr.disp 7 "the index add is the displacement")
+          (test.assert-i64-eq g.pre 24 "base reload slot")
+          (test.assert-i64-eq g.ipre 32 "index reload slot")
+          (set! (array-ref live 6) (bit-or 1 (shl 2 16)))
+          (set! (array-ref live 7) 4)
+          (set! (array-ref busy.regs 0) live)
+          (test.assert-true
+            (mir_leaf.reserve-scalar!
+              (&mut g)
+              (&mut ctx)
+              pi
+              seq
+              (& busy)
+              0
+              true
+              0)
+            "reserve the exact group")
+          (test.assert-i64-eq
+            g.addr.base
+            abi.compiler-reg-id-rdi
+            "base uses the folded load home")
+          (test.assert-i64-eq
+            g.addr.idx
+            abi.compiler-reg-id-rdx
+            "index avoids the select's live and fixed registers, ignoring the return")
+          (let
+            [symbols (mir_leaf.blk-instrs seq 1)]
+            [all-busy (__tl_make-array i64 symbols.len)]
+            (test.assert-true
+              (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi symbols 0)
+              "select from a RIP-relative compare")
+            (test.assert-i64-eq g.addr.base mir_obj.mir-rip-reg "symbolic base")
+            (test.assert-i64-eq g.addr.disp 8 "no symbol index allocated")
+            (set! (array-ref all-busy 3) 0xffff)
+            (set! (array-ref busy.regs 1) all-busy)
+            (test.assert-true
+              (not
+                (mir_leaf.reserve-scalar!
+                  (&mut g)
+                  (&mut ctx)
+                  pi
+                  seq
+                  (& busy)
+                  1
+                  true
+                  0))
+              "reject the spilled select before committing a symbol or reload")
+            (test.assert-true
+              (mir_leaf.match-scalar! (&mut g) (& b) (& ctx) pi ins 0)
+              "reuse the record after failed reservation")
+            (test.assert-i64-eq g.scratch 2 "discard the rejected request")
+            (test.assert-i64-eq g.end 7 "replace the aborted span"))
+          (test.assert-i64-eq b.instrs.len 0 "planning emits no reloads")
+          (test.assert-i64-eq b.syms.len 0 "planning interns no symbols"))])))
+
+(test
+  mir-float-negated-equality-keeps-unordered-branch-and-phi
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @different(a=%0:f64, b=%1:f64) -> i64 vars 6 cold {
+entry:
+  %2 = eq %0, %1 : f64
+  %3 = not %2 : bool
+  branch %3, join, equal
+equal:
+  %4 = mov 3 : i64
+  jump join
+join:
+  %5 = phi [7, entry], [%4, equal] : i64
+  return %5
+}"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (for [lvl (array (cast 0 : i64) (cast 2 : i64))]
+        (let
+          [u (ir-debug-unit (& text) target lvl true (= lvl 0))]
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "different" mir_obj.mir-op-setcc)
+            0
+            "the parity and equality flags feed the branch directly"))))
+    (when
+      (cfg linux true false)
+      (let
+        [out
+          (ir-build-run
+            (& text)
+            "entry:
+  %0 = call different(float-bits:9221120237041090560, float-bits:0) : i64
+  %1 = call different(float-bits:0, float-bits:0) : i64
+  %2 = mul %0, 10 : i64
+  %3 = add %2, %1 : i64
+  return %3")]
+        (test.assert-string-eq
+          out
+          "73|"
+          "unordered takes the negated edge and equal falls through")))))
+
 ;; A narrow load widened only to be compared with a constant is compared in
 ;; memory when the constant is the widening of its own low bytes: zero
 ;; extension compares unsigned, sign extension keeps the compare's own order.
@@ -13051,7 +13224,14 @@ no:
       (mir_leaf.alu! (&mut b) mir_obj.mir-op-dec 8 0 7 0 0)
       (let
         [cc
-          (mir_leaf.emit-cmp-rv! (&mut b) (& ctx) pi 7 (& zero) 24 false 12 8)]
+          (mir_leaf.emit-cmp!
+            (&mut b)
+            (& ctx)
+            pi
+            (& (ir.CompilerIrBinOp.Lt))
+            (& (ir.CompilerIrValue.Var 0))
+            (& zero)
+            24)]
         (test.assert-i64-eq
           cc
           (if (= mode 2)
