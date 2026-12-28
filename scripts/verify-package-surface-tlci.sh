@@ -1159,7 +1159,8 @@ EOF
 verify_package_cases() (
     echo "[package-surface-tlci] package cleanup ownership and imported macro layout"
     TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh \
-        tests/cli/package-cleanup.cases tests/cli/package-imported-layout.cases
+        tests/cli/package-cleanup.cases tests/cli/package-imported-layout.cases \
+        tests/cli/package-collection-debug.cases
 )
 
 # The direct family shares consumer/dependency caches across its transitions.
