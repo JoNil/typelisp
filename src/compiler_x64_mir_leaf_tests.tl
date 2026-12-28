@@ -9971,6 +9971,162 @@ symbol:
           (test.assert-i64-eq b.syms.len 0 "planning interns no symbols"))])))
 
 (test
+  mir-scratch-span-phi-copies-and-cycles
+  (let
+    [pm (mir_leaf.par-new 8)]
+    (mir_leaf.par-add-loc! (&mut pm) 3 0 1 0)
+    (mir_leaf.par-add-loc! (&mut pm) 2 0 0 0)
+    (mir_leaf.par-add-loc! (&mut pm) 0 1 0 0)
+    (test.assert-i64-eq
+      (mir_leaf.phi-loc-scratch (& pm))
+      0
+      "slot widths alias and the two register files are distinct")
+    (mir_leaf.par-add-loc! (&mut pm) 0 0 0 1)
+    (test.assert-i64-eq
+      (mir_leaf.phi-loc-scratch (& pm))
+      1
+      "two readers of a register in a swap need one scratch")
+    (mir_leaf.par-add-loc! (&mut pm) 1 8 3 16)
+    (mir_leaf.par-add-loc! (&mut pm) 1 16 0 2)
+    (mir_leaf.par-add-loc! (&mut pm) 0 2 3 16)
+    (test.assert-i64-eq
+      (mir_leaf.phi-loc-scratch (& pm))
+      1
+      "a slot copy leading into a cycle finishes before the cycle"))
+  (let
+    [n : i64 2048]
+    [pm (mir_leaf.par-new (+ n 1))]
+    (for [i (iterator.range 0 n)]
+      (mir_leaf.par-add-loc! (&mut pm) 1 (* i 8) 3 (* (+ i 1) 8)))
+    (test.assert-i64-eq
+      (mir_leaf.phi-loc-scratch (& pm))
+      1
+      "an acyclic chain reuses the same scratch")
+    (mir_leaf.par-add-loc! (&mut pm) 1 (* n 8) 3 0)
+    (test.assert-i64-eq
+      (mir_leaf.phi-loc-scratch (& pm))
+      2
+      "closing the slot cycle needs a second scratch for copies")))
+
+(test
+  mir-scratch-span-keeps-both-sums-of-a-shift
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @shift_sums(x=%0:i64) -> i64 vars 20 {
+entry:
+  %1 = mul %0, 51 : i64
+  %2 = mul %0, 52 : i64
+  %3 = mul %0, 53 : i64
+  %4 = mul %0, 54 : i64
+  %5 = mul %0, 55 : i64
+  %6 = mul %0, 56 : i64
+  %7 = shl %0, 1 : i64
+  %8 = add %7, 11 : i64
+  %9 = add %7, 23 : i64
+  %10 = addr_of %9 storage 1
+  %11 = load %10 : i64
+  %12 = add %8, %11 : i64
+  %13 = add %12, %0 : i64
+  %14 = add %13, %1 : i64
+  %15 = add %14, %2 : i64
+  %16 = add %15, %3 : i64
+  %17 = add %16, %4 : i64
+  %18 = add %17, %5 : i64
+  %19 = add %18, %6 : i64
+  return %19
+}"]
+    (when
+      (cfg linux true false)
+      (test.assert-string-eq
+        (ir-build-run
+          (& text)
+          "entry:
+  %0 = call shift_sums(0) : i64
+  return %0")
+        "34|"
+        "the spilled second sum preserves the first sum"))
+    (test.assert-i64-eq
+      (run-unit-windows
+        "shift_sums"
+        (ir-unit (& text) (be_state.CompilerBackendTarget.Windows) 2 true)
+        ".text
+.globl _tl_start
+_tl_start:
+    subq $40, %rsp
+    xorl %ecx, %ecx
+    call _tl_shift_sums
+    addq $40, %rsp
+    ret
+")
+      (if (cfg windows true false)
+        34
+        42)
+      "the first sum also survives the spill on Windows")))
+
+(test
+  mir-scratch-span-float-branch-reuses-the-loop-phi-swap
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [eq? (array true false)]
+    (let
+      [text
+        (str_cat.str-cat
+          "function @swap_loop(a=%0:f64, b=%1:f64, x=%2:i64) -> i64 vars 19 {
+entry:
+  %3 = mul %2, 51 : i64
+  %4 = mul %2, 52 : i64
+  %5 = mul %2, 53 : i64
+  %6 = mul %2, 54 : i64
+  jump loop
+loop:
+  %7 = phi [11, entry], [%8, loop] : i64
+  %8 = phi [23, entry], [%7, loop] : i64
+  %9 = phi [%0, entry], [%1, loop] : f64
+  %10 = "
+          (if eq?
+            "eq"
+            "ne")
+          " %9, %1 : f64
+  %11 = not %10 : bool
+  branch %11, "
+          (if eq?
+            "loop, exit"
+            "exit, loop")
+          "
+exit:
+  %12 = phi [5, loop] : i64
+  %13 = add %7, %12 : i64
+  %14 = add %13, %2 : i64
+  %15 = add %14, %3 : i64
+  %16 = add %15, %4 : i64
+  %17 = add %16, %5 : i64
+  %18 = add %17, %6 : i64
+  return %18
+}")]
+      (for [target
+        (array
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+        (let
+          [u (ir-unit (& text) target 2 true)]
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "swap_loop" mir_obj.mir-op-mov-rr)
+            3
+            "only the loop head needs a scratch register for the swap")))
+      (when
+        (cfg linux true false)
+        (test.assert-string-eq
+          (ir-build-run
+            (& text)
+            "entry:
+  %0 = call swap_loop(float-bits:9221120237041090560, float-bits:0, 0) : i64
+  %1 = call swap_loop(float-bits:0, float-bits:0, 0) : i64
+  %2 = sub %0, %1 : i64
+  return %2")
+          "12|"
+          "only unordered input takes the swap before exiting")))))
+
+(test
   mir-float-negated-equality-keeps-unordered-branch-and-phi
   (cbi.compiler-builtin-initialize-for-parse!)
   (let

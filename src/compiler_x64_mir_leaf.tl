@@ -7594,11 +7594,13 @@
   [tramps : (&mut phi_tramps.Vec)]
   [from-lbl : i64]
   [eq? : bool]
-  [tb : i64]
-  [fb : i64]
+  [yes : i64]
+  [no : i64]
   [cur : i64]) : bool
   (let
     [nxt : i64 (+ cur 1)]
+    [tb : i64 (pick eq? yes no)]
+    [fb : i64 (pick eq? no yes)]
     (when (= tb fb) (return (emit-edge! b ctx pi seq from-lbl tb nxt)))
     (let
       [ht : i64 (head-edge ctx from-lbl tb)]
@@ -7607,73 +7609,30 @@
       [fp? : bool (and (< hf 0) (phi-edge-moves? ctx pi seq from-lbl fb))]
       [mtb : i64 (pick (>= ht 0) ht (blk-lbl ctx tb))]
       [mfb : i64 (pick (>= hf 0) hf (blk-lbl ctx fb))]
-      (if eq?
-        ;; Eq: NaN (PF=1) -> fb; ordered ZF=1 -> tb, ZF=0 -> fb.
-        (cond
-          [(and (not fp?) (= mfb nxt))
-            (let
-              [skip : i64 (mo.mir-fn-builder-new-label! b)]
-              [t-tgt : i64
-                (if tp?
-                  (edge-tramp! ctx tramps from-lbl tb)
-                  mtb)]
-              (br! b mo.mir-op-jcc-local 10 skip)
-              (br! b mo.mir-op-jcc 4 t-tgt)
-              (br! b mo.mir-op-local 0 skip)
-              true)]
-          [(and (not tp?) (= mtb nxt))
-            (let
-              [f-tgt : i64
-                (if fp?
-                  (edge-tramp! ctx tramps from-lbl fb)
-                  mfb)]
-              (br! b mo.mir-op-jcc 10 f-tgt)
-              (br! b mo.mir-op-jcc 5 f-tgt)
-              true)]
-          [else
-            (let
-              [t-tgt : i64
-                (if tp?
-                  (edge-tramp! ctx tramps from-lbl tb)
-                  mtb)]
-              [skip : i64 (mo.mir-fn-builder-new-label! b)]
-              (br! b mo.mir-op-jcc-local 10 skip)
-              (br! b mo.mir-op-jcc 4 t-tgt)
-              (br! b mo.mir-op-local 0 skip)
-              (emit-edge! b ctx pi seq from-lbl fb nxt))])
-        ;; Ne: NaN (PF=1) -> tb; ordered ZF=0 -> tb, ZF=1 -> fb.
-        (cond
-          [(and (not tp?) (= mtb nxt))
-            (let
-              [skip : i64 (mo.mir-fn-builder-new-label! b)]
-              [f-tgt : i64
-                (if fp?
-                  (edge-tramp! ctx tramps from-lbl fb)
-                  mfb)]
-              (br! b mo.mir-op-jcc-local 10 skip)
-              (br! b mo.mir-op-jcc 4 f-tgt)
-              (br! b mo.mir-op-local 0 skip)
-              true)]
-          [(and (not fp?) (= mfb nxt))
-            (let
-              [t-tgt : i64
-                (if tp?
-                  (edge-tramp! ctx tramps from-lbl tb)
-                  mtb)]
-              (br! b mo.mir-op-jcc 10 t-tgt)
-              (br! b mo.mir-op-jcc 5 t-tgt)
-              true)]
-          [else
-            (let
-              [f-tgt : i64
-                (if fp?
-                  (edge-tramp! ctx tramps from-lbl fb)
-                  mfb)]
-              [skip : i64 (mo.mir-fn-builder-new-label! b)]
-              (br! b mo.mir-op-jcc-local 10 skip)
-              (br! b mo.mir-op-jcc 4 f-tgt)
-              (br! b mo.mir-op-local 0 skip)
-              (emit-edge! b ctx pi seq from-lbl tb nxt))])))))
+      (if (and (not tp?) (= mtb nxt))
+        (let
+          [f-tgt : i64
+            (if fp?
+              (edge-tramp! ctx tramps from-lbl fb)
+              mfb)]
+          (br! b mo.mir-op-jcc 10 f-tgt)
+          (br! b mo.mir-op-jcc 5 f-tgt)
+          true)
+        (let
+          [t-tgt : i64
+            (if tp?
+              (edge-tramp! ctx tramps from-lbl tb)
+              mtb)]
+          [skip : i64 (mo.mir-fn-builder-new-label! b)]
+          (br! b mo.mir-op-jcc-local 10 skip)
+          (br! b mo.mir-op-jcc 4 t-tgt)
+          (br! b mo.mir-op-local 0 skip)
+          (cond
+            [(and (not fp?) (= mfb nxt)) true]
+            [(>= hf 0)
+              (br! b mo.mir-op-jmp 0 hf)
+              true]
+            [else (emit-edge! b ctx pi seq from-lbl fb nxt)]))))))
 
 ;; Materialize bool result (0 or 1) of a scalar float compare into GP `dr`.
 (define (emit-fp-cmp-bool!
@@ -22679,25 +22638,51 @@
     (set! ctx.s1 (first-free free))
     (set! ctx.s2 (first-free (bit-and free (- free 1))))))
 
-(define (phi-cycle? [pm : (& ParMoves)] [start : i64]) : bool
+(define (phi-loc-key [pm : (& ParMoves)] [k : i64]) : i64
   (let
-    [at : i64 start]
-    (for [_ (it.range 0 pm.lcnt)]
+    [kind : i64 (array-ref pm.loc k)]
+    (bit-or (shl (array-ref pm.loc (+ k 1)) 2) (pick (= kind 3) 1 kind))))
+
+(define (phi-loc-scratch [pm : (& ParMoves)]) : i64
+  (when (= pm.lcnt 0) (return 0))
+  (let
+    [dst (lmap.with-capacity pm.lcnt)]
+    [seen (__tl_make-array i64 pm.lcnt)]
+    [step : i64 0]
+    [need : i64 0]
+    (for [i (it.range 0 pm.lcnt)]
+      (lmap.insert-ref! (&mut dst) (phi-loc-key pm (* i 4)) i))
+    (for [i (it.range 0 pm.lcnt)]
       (let
-        [k : i64 (array-ref pm.loc (+ at 2))]
-        [v : i64 (array-ref pm.loc (+ at 3))]
-        [next : i64 -1]
-        (for [j (it.range 0 pm.lcnt)]
+        [start : i64 step]
+        [last-copy : i64 0]
+        [at : i64 i]
+        (while (>= at 0)
           (let
-            [b : i64 (* j 4)]
+            [mark : i64 (array-ref seen at)]
             (when
-              (loc-same? k v (array-ref pm.loc b) (array-ref pm.loc (+ b 1)))
-              (set! next b)
-              (break))))
-        (when (or (< next 0) (= next at)) (return false))
-        (when (= next start) (return true))
-        (set! at next)))
-    false))
+              (> mark 0)
+              (when
+                (> mark start)
+                (when (>= last-copy mark) (return 2))
+                (set! need 1))
+              (break))
+            (+= step 1)
+            (set! (array-ref seen at) step)
+            (let
+              [k : i64 (* at 4)]
+              [src : i64 (phi-loc-key pm (+ k 2))]
+              [next : i64
+                (lmap.lookup-value-or (lmap.get-borrowed (& dst) src) -1)]
+              (when (= next at) (break))
+              (when
+                (and
+                  (!= (bit-and src 1) 0)
+                  (!= (bit-and (array-ref pm.loc k) 1) 0))
+                (set! last-copy step)
+                (set! need 1))
+              (set! at next))))))
+    need))
 
 (define (return-swap?
   [ctx : (& c LeafCtx)]
@@ -22726,8 +22711,10 @@
     (when (or (= n 0) (>= (head-edge ctx from to) 0)) (return 0))
     (let
       [pm : ParMoves (par-new (* 2 n))]
-      [need : i64 0]
       (unless (collect-phi-moves! (&mut pm) ctx pi seq from to) (return 3))
+      (let
+        [need : i64 (phi-loc-scratch (& pm))]
+        (when (> need 0) (return need)))
       (for [i (it.range 0 pm.ccnt)]
         (let
           [k : i64 (* i 3)]
@@ -22738,31 +22725,9 @@
               [(Some v)
                 (unless
                   (imm32? (norm-imm v (array-ref pm.cmeta (+ k 2))))
-                  (set! need 1))]
-              [_ (set! need 1)]))))
-      (for [i (it.range 0 pm.lcnt)]
-        (let
-          [k : i64 (* i 4)]
-          [dk : i64 (array-ref pm.loc k)]
-          [sk : i64 (array-ref pm.loc (+ k 2))]
-          [slot-copy? : bool
-            (and (or (= dk 1) (= dk 3)) (or (= sk 1) (= sk 3)))]
-          (unless
-            (loc-same?
-              dk
-              (array-ref pm.loc (+ k 1))
-              sk
-              (array-ref pm.loc (+ k 3)))
-            (cond
-              [(and
-                (or slot-copy? (= need 0))
-                (> pm.lcnt 1)
-                (phi-cycle? (& pm) k))
-                (when slot-copy? (return 2))
-                (set! need 1)]
-              [slot-copy? (set! need 1)]
-              [else unit]))))
-      need)))
+                  (return 1))]
+              [_ (return 1)]))))
+      0)))
 
 (define (plan-store-save!
   [g : (&mut ScalarGroup)]
@@ -23188,6 +23153,7 @@
               (if (>= tk 0)
                 (bt-end di tk)
                 base-hi)]
+            [rej : bool false]
             [r0 : i64 b.rows.len]
             [k0 : i64 b.thunk-keys.len]
             [tr0 : i64 tramps.len]
@@ -23205,10 +23171,16 @@
               (set!
                 nxt
                 (lower-ins! b ctx fa plan pi seq tramps clob dlbl di ii cur)))
+            (when
+              (and
+                local?
+                (> nxt hi)
+                (!= (busy-at busy dbi ii nxt) (busy-at busy dbi ii hi)))
+              (set! rej true))
             ;; Narrow an over-wide fusion window to exact single-instruction liveness
             ;; before asking for an emergency scratch slot.
             (when
-              (and (< nxt 0) local? (> hi (+ ii 1)))
+              (or rej (and (< nxt 0) local? (> hi (+ ii 1))))
               (set! b.instrs.len i0)
               (set! b.rows.len r0)
               (set! b.thunk-keys.len k0)
