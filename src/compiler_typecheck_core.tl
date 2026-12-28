@@ -22543,7 +22543,7 @@
           [(ast.AstExpr.Var _) false]
           [(ast.AstExpr.Set name value)
             (or
-              (tc-selected-name-may-denote-root? ctx env name root)
+              (tc-selected-name-may-denote-root? ctx name root)
               (tc-selected-writes-root? ctx env value root global? budget))]
           [(or (ast.AstExpr.Replace place-box _)
                (ast.AstExpr.StructSet place-box _ _)
@@ -22643,30 +22643,23 @@
              (ast.AstExpr.ArrayRef inner-box _))
           (tc-selected-place-roots-at? ctx env inner-box root)]
         [(ast.AstExpr.Var name)
-          (tc-selected-name-may-denote-root? ctx env name root)]
+          (tc-selected-name-may-denote-root? ctx name root)]
         [_ false]))))
 
-;; Whether `name` can denote the variable `root`: the same identity, or a
-;; dotted local-field spelling whose leading segment may be `root`. Structural
-;; (hygienic) identities are not decomposed and conservatively match.
+;; Whether `name` can denote the variable `root`: the same identity, or a dotted
+;; structural (hygienic) one, which is not decomposed and conservatively
+;; matches. A dotted source name is a module's: typing rewrote any projection.
 (define (tc-selected-name-may-denote-root?
   [ctx : TcContext]
-  [env : TcTypeEnv]
   [name : i64]
   [root : i64]) : bool
-  (if (= name root)
-    true
-    (let
-      [capacity : i64 (ci.intern-capacity)]
-      (if (and (>= name 0) (< name capacity))
-        (and
-          (tc-dotted-local-field-name-id? ctx env name)
-          (or
-            (not (and (>= root 0) (< root capacity)))
-            (= (ci.intern-leading-dot-id name) root)))
-        (>=
-          (tc-dotted-name-first-dot-id (tc-context-structural-session ctx) name)
-          0)))))
+  (or
+    (= name root)
+    (and
+      (or (< name 0) (>= name (ci.intern-capacity)))
+      (>=
+        (tc-dotted-name-first-dot-id (tc-context-structural-session ctx) name)
+        0))))
 
 (define (tc-selected-call-abi [ctx : TcContext] [key : i64]) : TcMaybeExternAbi
   (if (< key 0)
@@ -49729,46 +49722,26 @@
       name-id
       prefix-id)))
 
-(define (tc-source-leading-segment-wins-over-exact-id-from-dot?
-  [ctx : TcContext]
+;; Whether the dotted source name `name-id` starts with a local binding, which
+;; it then projects from, whatever the modules in scope hold (SPEC 4.4.3). A
+;; nearer local that is itself named `name-id` still wins.
+(define (tc-dotted-name-local-root?
   [env : TcTypeEnv]
   [name-id : i64]
   [first-dot : i64]) : bool
-  (if (or (<= first-dot 0) (< name-id 0) (>= name-id (ci.intern-capacity)))
-    false
+  (and
+    (> first-dot 0)
+    (>= name-id 0)
+    (< name-id (ci.intern-capacity))
     (let
-      [prefix-id : i64 (ci.intern-leading-dot-id name-id)]
+      [root : i64 (ci.intern-leading-dot-id name-id)]
       (and
-        (>= prefix-id 0)
-        (tc-source-leading-segment-wins-over-exact-id? env name-id prefix-id)
-        ;; A top-level definition or unqualified import in the entry module is
-        ;; hidden from named modules (#11194); it must not shadow an imported
-        ;; module's import alias. Lexical bindings and this module's own
-        ;; top-level bindings remain visible.
-        (not
+        (or
           (and
-            (tc-entry-hidden-filter-hit? prefix-id)
-            (tc-entry-name-hidden?
-              ctx
-              env
-              prefix-id
-              (tc-env-name-key-id
-                (tc-type-env-structural-session env)
-                prefix-id))
-            (not
-              (tc-source-name-bound-exact-id?
-                env
-                (tc-entry-hidden-key-id ctx prefix-id)))))
-        ;; A bare variant can bind the same name as its enum. A lexical
-        ;; binding or a struct value still provides an ordinary field root.
-        (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
-          [(Some _)
-            (or
-              (tc-name-lexically-bound-id? env prefix-id)
-              (match (tc-lookup-visible-id ctx env prefix-id)
-                [(Ok ty) (not (tc-variant-constructor-shaped-type? ctx ty))]
-                [(Err _) false]))]
-          [(None) true])))))
+            (tc-type-env-scoped-runtime-active? env)
+            (>= (tc-type-env-scoped-runtime-lookup-index env root) 0))
+          (tc-name-bound-before-hygiene-global-boundary-id? env root))
+        (tc-source-leading-segment-wins-over-exact-id? env name-id root)))))
 
 (define (tc-dotted-field-index-message [name : String]) : String
   (str_cat.str-cat
@@ -49843,23 +49816,6 @@
               (if (= old-source-id name-id)
                 source-id
                 (+ (- name-id old-source-id) source-id)))])])))
-
-(define (tc-dotted-local-field-name-id?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]) : bool
-  (if (or (< name-id 0) (>= name-id (ci.intern-capacity)))
-    false
-    (let
-      [first-dot : i64
-        (tc-name-first-dot-id (tc-type-env-structural-session env) name-id)]
-      (if (< first-dot 0)
-        false
-        (tc-source-leading-segment-wins-over-exact-id-from-dot?
-          ctx
-          env
-          name-id
-          first-dot)))))
 
 ;; Follow the same name and constructor lookup as a Var, stopping before
 ;; access checks, type construction, or semantic reference observation.
@@ -49957,11 +49913,7 @@
           [first-dot : i64 (tc-name-first-dot-id session name-id)]
           (cond
             [(< first-dot 0) -1]
-            [(tc-source-leading-segment-wins-over-exact-id-from-dot?
-                ctx
-                env
-                name-id
-                first-dot)
+            [(tc-dotted-name-local-root? env name-id first-dot)
               (ci.intern-leading-dot-id name-id)]
             [(tc-source-value-declared? ctx env name-id false) -1]
             [else
@@ -50041,6 +49993,24 @@
                 -1))))]
       [else -1])))
 
+;; The lookup key of the declaration that the value name `name-id` denotes in
+;; the current module, or -1.
+(define (tc-value-declaration-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [handle : i64 (tc-selected-value-symbol-handle ctx name-id)]
+    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (or
+        (= kind (csym.compiler-symbol-kind-function-define))
+        (= kind (csym.compiler-symbol-kind-value-define))
+        (= kind (csym.compiler-symbol-kind-extern))
+        (= kind (csym.compiler-symbol-kind-defdispatch))))
+      (tc-tli-hydrated-decl-canonical-id
+        ctx
+        (csym.compiler-symbol-handle-index handle))
+      -1)))
+
 (define (tc-dotted-place-name-id?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -50096,24 +50066,6 @@
           (ast.ast-node-push
             (Var (tc-dotted-name-with-source-id session name-id root-source-id))))))))
 
-(define (tc-dotted-local-field-expr-id-from-source-name-id
-  [session : cis.InternStructuralSessionHandle]
-  [name-id : i64]) : ResultTcExprId
-  (tc-dotted-place-expr-id
-    session
-    name-id
-    (ci.intern-leading-dot-id (tc-dotted-name-source-id session name-id))))
-
-(define (tc-dotted-local-field-expr-id
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]) : ResultTcExprId
-  (if (tc-dotted-local-field-name-id? ctx env name-id)
-    (tc-dotted-local-field-expr-id-from-source-name-id
-      (tc-type-env-structural-session env)
-      name-id)
-    (Err "")))
-
 (define (tc-dotted-place-set-expr-id
   [expr-bases : i64]
   [session : cis.InternStructuralSessionHandle]
@@ -50127,21 +50079,6 @@
       [(StructGet receiver-box field)
         (Ok (ast.ast-expr-struct-set-id receiver-box field value))]
       [_ (Err "typecheck: internal dotted field target mismatch")])))
-
-(define (tc-dotted-local-field-set-expr-id
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [name-id : i64]
-  [value : i64]) : ResultTcExprId
-  (if (tc-dotted-local-field-name-id? ctx env name-id)
-    (tc-dotted-place-set-expr-id
-      expr-bases
-      (tc-type-env-structural-session env)
-      name-id
-      (ci.intern-leading-dot-id name-id)
-      value)
-    (Err "")))
 
 ;; Typed macro operands are checked before they are captured. Dotted-place
 ;; checking normally canonicalizes the source node in place, but retaining that
@@ -53031,11 +52968,7 @@
   (when
     (and
       check-local-field
-      (tc-source-leading-segment-wins-over-exact-id-from-dot?
-        ctx
-        env
-        name-id
-        first-dot))
+      (tc-dotted-name-local-root? env name-id first-dot))
     (return (Ok name name-id)))
   ;; The environment binds no variant, and a module's value can have the
   ;; variant's key, so a variant keeps its own spelling.
@@ -61915,7 +61848,8 @@
                     (let
                       [saved : i64
                         (tc-persistent-shadow-tracking-enter-mode! 2)]
-                      [res : ResultTcType (tc-expr ctx env expr)]
+                      [res : ResultTcType
+                        (tc-expr ctx (tc-hygiene-global-env env) expr)]
                       (tc-persistent-shadow-tracking-restore! saved)
                       res)
                     (let
@@ -61945,7 +61879,8 @@
                           (tc-context-set-provenance-id! ctx decl-prov-id))]
                       [saved : i64
                         (tc-persistent-shadow-tracking-enter-mode! 2)]
-                      [res : ResultTcType (tc-expr ctx env expr)]
+                      [res : ResultTcType
+                        (tc-expr ctx (tc-hygiene-global-env env) expr)]
                       [_restore-shadow : unit
                         (tc-persistent-shadow-tracking-restore! saved)]
                       [_restore-provider : unit
@@ -72360,11 +72295,7 @@
                         source-id)]
                     (if (or
                       (< first-dot 0)
-                      (tc-source-leading-segment-wins-over-exact-id-from-dot?
-                        ctx
-                        env
-                        source-id
-                        first-dot))
+                      (tc-dotted-name-local-root? env source-id first-dot))
                       source-id
                       (let
                         [current-module-id : i64 (tc-context-module-id ctx)]

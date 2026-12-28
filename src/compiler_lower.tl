@@ -5384,6 +5384,34 @@
       (lower-name-cache-global-resolve-module-path-id cache source-id fallback)
       result)))
 
+;; Whether `source-id` is an identity rooted at the entry module, used in
+;; another one. It names the entry's own binding, which the aliases of the
+;; module that uses it (`import m.*`, `import m.item`) must not capture.
+(define (lower-name-cache-entry-identity?
+  [cache : (& LowerNameCache)]
+  [source-id : i64]) : bool
+  (and
+    cis.intern-root-macro-global-issued
+    (>= source-id (ci.intern-structural-key-base))
+    (match cache.parent
+      [(Global) true]
+      [(None) false])
+    (>=
+      (cis.intern-macro-global-source-id-or-neg
+        (lower-name-cache-structural-session cache)
+        source-id
+        4)
+      0)))
+
+;; The declaration at `key-id`, the key of `source-id`.
+(define (lower-name-cache-lookup-key-logical-id
+  [cache : (& LowerNameCache)]
+  [source-id : i64]
+  [key-id : i64]) : i64
+  (if (lower-name-cache-entry-identity? cache source-id)
+    (lower-name-cache-global-lookup-logical-id cache key-id -1)
+    (lower-name-cache-lookup-logical-id cache key-id -1)))
+
 (define (lower-name-cache-resolve-logical-id
   [cache : (& cache LowerNameCache)]
   [source-id : i64]
@@ -5457,7 +5485,10 @@
       module-local
       (let
         [direct : i64
-          (lower-name-cache-lookup-logical-id cache source-key-id -1)]
+          (lower-name-cache-lookup-key-logical-id
+            cache
+            source-id
+            source-key-id)]
         (if (>= direct 0)
           direct
           (if (and
@@ -5518,9 +5549,11 @@
               (lower-module-name-key-id-by-id module target)
               target
               (csym.compiler-symbol-module-key-by-id module target)))))))
-  (if (< logical-id 0)
-    fallback
-    (lower-name-cache-lookup-symbol-id cache logical-id fallback)))
+  (cond
+    [(< logical-id 0) fallback]
+    [(lower-name-cache-entry-identity? cache source-id)
+      (lower-name-cache-global-lookup-symbol-id cache logical-id fallback)]
+    [else (lower-name-cache-lookup-symbol-id cache logical-id fallback)]))
 
 (define (lower-name-cache-contains-local-id?
   [cache : (& cache LowerNameCache)]
@@ -5701,7 +5734,7 @@
         type-env
         (string.copy (& lookup-name))
         lookup-name-id
-        true)
+        false)
         [(Ok resolved-name) resolved-name]
         [(Err _) (csym.compiler-symbol-module-key module lookup-name)])
       (csym.compiler-symbol-module-key module lookup-name))))
@@ -5810,7 +5843,7 @@
         type-env
         source-name
         source-id
-        true))))
+        false))))
 
 (define (lower-lookup-structural-hygiene-type-id
   [ctx : tc_core.TcContext]
@@ -5904,19 +5937,14 @@
   [name : String]
   [name-id : i64]) : tc_core.ResultTcType
   (cond
-    [(tc_core.tc-dotted-local-field-name-id? ctx type-env name-id)
-      (let
-        [virtual-id
-          (try
-            (tc_core.tc-dotted-local-field-expr-id-from-source-name-id
-              (tc_core.tc-context-structural-session ctx)
-              name-id))]
-        (lower-query-with-visible-lifetimes
-          type-env
-          (tc_core.tc-expr
-            ctx
-            type-env
-            (& (lower-context-expr-get ctx virtual-id)))))]
+    ;; Typecheck rewrote every field projection to a `StructGet`: a dotted name
+    ;; of a checked body is a qualified one, and nothing here decides it again.
+    [(sym_i64_env.sym-i64-contains-id env (ci.intern-leading-dot-id name-id))
+      (Err
+        (str_cat.str-cat
+          "lower: internal error: the type checker left the field projection `"
+          name
+          "` unresolved; please report this compiler bug"))]
     [(tc_core.tc-hygiene-global-name? name)
       (lower-type-cache-lookup-hygiene-id
         (tc_core.tc-context-structural-session ctx)
@@ -5996,6 +6024,28 @@
       scope.env
       scope.type-env
       name-id)))
+
+;; The type of `name-id`, whose storage or function this use addresses by its
+;; symbol: the declaration must be the checked one (`lower-name-disagreement`).
+(define (lower-scope-lookup-symbol-type-id
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name-id : i64]) : tc_core.ResultTcType
+  (unless
+    (sym_i64_env.sym-i64-contains-id scope.env name-id)
+    (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+      scope.ctx
+      scope.type-env
+      (tc_core.tc-hygiene-name-text-id name-id)
+      name-id
+      false)
+      [(Ok _ lookup-id)
+        (let
+          [message : String
+            (lower-name-disagreement (& scope.ctx) state name-id lookup-id)]
+          (when (> (string.string-length message) 0) (return (Err message))))]
+      [(Err _) unit]))
+  (lower-scope-lookup-type-id scope state name-id))
 
 (define (lower-lookup-type-id
   [ctx : tc_core.TcContext]
@@ -6771,6 +6821,58 @@
       [else
         (lower-derived-symbol-id
           (lower-name-cache-display-name names source-id resolved-id))])))
+
+;; "" when the declaration this phase resolves the non-local `source-id` to is
+;; the one typecheck checked the use against, whose lookup key is `lookup-id`.
+;; Otherwise the emitted code would use a value of another type than checked.
+(define (lower-name-disagreement
+  [ctx : (& tc_core.TcContext)]
+  [state : LowerState]
+  [source-id : i64]
+  [lookup-id : i64]) : String
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [names (& (__tl-project-field (__tl-box-place data) names))]
+    [identity? : bool (>= source-id (ci.intern-structural-key-base))]
+    [lowered : i64
+      (if (or identity? (and (>= lookup-id 0) (!= lookup-id source-id)))
+        (lower-name-cache-resolve-logical-id names source-id -1)
+        -1)]
+    [checked : i64
+      (cond
+        [(or (< lowered 0) (= lowered lookup-id)) -1]
+        ;; The entry file of a package can own its declarations by path: the
+        ;; global index knows their names here.
+        [identity?
+          (let
+            [key : i64
+              (tc_core.tc-value-declaration-key-id (deref ctx) source-id)]
+            (if (< key 0)
+              -1
+              (lower-name-cache-global-lookup-logical-id names key key)))]
+        [else (lower-name-cache-resolve-logical-id names lookup-id -1)])]
+    (if (or (< checked 0) (= checked lowered))
+      ""
+      (lower-name-disagreement-message
+        (lower-name-cache-structural-session names)
+        source-id
+        checked
+        lowered))))
+
+(define (lower-name-disagreement-message
+  [session : cis.InternStructuralSessionHandle]
+  [source-id : i64]
+  [checked : i64]
+  [lowered : i64])
+  (:cold) : String
+  (str_cat.str-cat
+    "lower: internal error: `"
+    (tc_core.tc-hygiene-name-text-id-for-session session source-id)
+    "` was checked as `"
+    (tc_core.tc-env-key-display session checked)
+    "`, but the generated code would use `"
+    (tc_core.tc-env-key-display session lowered)
+    "`; please report this compiler bug"))
 
 (define (lower-resolve-name-symbol-id [state : LowerState] [source-id : i64]) : i64
   (lower-resolve-name-symbol-id-with state source-id -1 "" false))
@@ -9762,7 +9864,7 @@
                 type-env
                 raw-text
                 source-id
-                true)]))]
+                false)]))]
       [_ (Err "")])))
 
 (define (lower-spmd-inline-helper-lookup-resolved
@@ -11770,7 +11872,7 @@
     [hygiene-logical-id : i64
       (if (= hygiene-key-id source-id)
         -1
-        (lower-name-cache-lookup-logical-id (& names) hygiene-key-id -1))]
+        (lower-name-cache-lookup-key-logical-id (& names) source-id hygiene-key-id))]
     [logical-id : i64
       (if (>= hygiene-logical-id 0)
         hygiene-logical-id
@@ -11793,7 +11895,7 @@
     [hygiene-logical-id : i64
       (if (= hygiene-key-id source-id)
         -1
-        (lower-name-cache-lookup-logical-id names hygiene-key-id -1))]
+        (lower-name-cache-lookup-key-logical-id names source-id hygiene-key-id))]
     [logical-id : i64
       (if (>= hygiene-logical-id 0)
         hygiene-logical-id
@@ -11934,7 +12036,7 @@
     [hygiene-logical-id : i64
       (if (= hygiene-key-id source-id)
         -1
-        (lower-name-cache-lookup-logical-id names hygiene-key-id -1))]
+        (lower-name-cache-lookup-key-logical-id names source-id hygiene-key-id))]
     [logical-id : i64
       (if (>= hygiene-logical-id 0)
         hygiene-logical-id
@@ -12333,7 +12435,7 @@
     [hygiene-logical-id : i64
       (if (= hygiene-key-id name-id)
         -1
-        (lower-name-cache-lookup-logical-id names hygiene-key-id -1))]
+        (lower-name-cache-lookup-key-logical-id names name-id hygiene-key-id))]
     (cond
       [(>= hygiene-logical-id 0) hygiene-logical-id]
       [(tc_core.tc-name-qualified-id? session name-id)
@@ -15276,19 +15378,6 @@
         [(Some name) name]
         [_ -1])]
     [binding : i64 (sym_i64_env.sym-i64-lookup-id-or env root -1)]
-    (when
-      (and
-        (< binding 0)
-        (tc_core.tc-dotted-local-field-name-id? ctx type-env root))
-      (match (tc_core.tc-dotted-local-field-expr-id ctx type-env root)
-        [(Ok projected)
-          (lower-exposure-place!
-            scan
-            env
-            type-env
-            (lower-context-expr-get ctx projected))]
-        [(Err _) (set! scan.facts.complete false)])
-      (return unit))
     (when
       (>= binding 0)
       (let
@@ -20420,20 +20509,17 @@
         (tc_core.tc-context-structural-session ctx)
         name-id
         name-id)]
-    (and
-      (not (tc_core.tc-dotted-local-field-name-id? ctx type-env source-id))
-      (or
-        (lower-string-concat-legacy-call-id?
-          ctx
-          env
-          state
-          type-env
-          source-id
-          name-id)
-        (match (lower-source-name-lookup-key-id ctx type-env source-id)
-          [(Ok lookup-name)
-            (lower-string-concat-public-target? ctx lookup-name)]
-          [(Err _) false])))))
+    (or
+      (lower-string-concat-legacy-call-id?
+        ctx
+        env
+        state
+        type-env
+        source-id
+        name-id)
+      (match (lower-source-name-lookup-key-id ctx type-env source-id)
+        [(Ok lookup-name) (lower-string-concat-public-target? ctx lookup-name)]
+        [(Err _) false]))))
 
 (define (lower-string-concat-call-parts
   [ctx : tc_core.TcContext]
@@ -21311,7 +21397,7 @@
   [name : i64]
   [origin : i64]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-scope-lookup-type-id scope state name)
+  (match (lower-scope-lookup-symbol-type-id scope state name)
     [(Ok place-ty)
       (match (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))
         [(or (Ref _ _) (MutRef _ _))
@@ -21550,19 +21636,7 @@
       (match (ast.ast-expr-unspan-view-ref (& uview))
         [(or (StructGet inner _) (TupleRef inner _) (ArrayRef inner _))
           (lower-owned-place? scope state inner)]
-        [(Var name)
-          (or
-            (not
-              (tc_core.tc-dotted-local-field-name-id?
-                scope.ctx
-                scope.type-env
-                name))
-            (match (tc_core.tc-dotted-local-field-expr-id
-              scope.ctx
-              scope.type-env
-              name)
-              [(Ok virtual-id) (lower-owned-place? scope state virtual-id)]
-              [(Err _) false]))]
+        [(Var _) true]
         [_ false]))))
 
 ;; Whether `id` is a tuple stored in a field, tuple slot or array element.
@@ -21805,24 +21879,7 @@
     [semantic : i64 (lower-context-semantic-id (& scope.ctx) place-id)]
     (match (tc_core.tc-context-expr-get scope.ctx semantic)
       [(Var name)
-        (if (tc_core.tc-dotted-local-field-name-id?
-          scope.ctx
-          scope.type-env
-          name)
-          (match (tc_core.tc-dotted-local-field-expr-id
-            scope.ctx
-            scope.type-env
-            name)
-            [(Ok virtual-id)
-              (lower-borrow-place-address-in-source
-                scope
-                state
-                virtual-id
-                origin
-                source
-                result-ty)]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
-          (lower-borrow-var-address scope state name origin result-ty))]
+        (lower-borrow-var-address scope state name origin result-ty)]
       [(StructGet receiver-box field)
         (lower-borrow-struct-field-address
           scope
@@ -28046,47 +28103,21 @@
       (lower-snapshot-effect-free-children? ctx children (+ index 1) budget))))
 
 ;; Whether `name` can denote the local binding `root`: the same identity, or a
-;; dotted local-field spelling whose leading segment may be `root`. Structural
-;; (hygienic) identities are not decomposed here and conservatively match.
-(define (lower-snapshot-name-may-denote-root-with-cap?
+;; dotted structural (hygienic) one, which is not decomposed here and
+;; conservatively matches. A dotted source name is a module's.
+(define (lower-snapshot-name-may-denote-root?
   [ctx : (& tc_core.TcContext)]
-  [type-env : (& tc_core.TcTypeEnv)]
   [name : i64]
-  [root : i64]
-  [capacity : i64]
-  [plain-root? : bool]) : bool
-  (if (= name root)
-    true
-    (if (and (>= name 0) (< name capacity))
-      (and
-        (>= (ci.intern-first-dot name) 0)
-        (or (not plain-root?) (= (ci.intern-leading-dot-id name) root))
-        (tc_core.tc-dotted-local-field-name-id?
-          (deref ctx)
-          (deref type-env)
-          name))
+  [root : i64]) : bool
+  (or
+    (= name root)
+    (and
+      (or (< name 0) (>= name (ci.intern-capacity)))
       (>=
         (tc_core.tc-dotted-name-first-dot-id
           (tc_core.tc-context-structural-session (deref ctx))
           name)
         0))))
-
-(define (lower-snapshot-name-may-denote-root?
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [name : i64]
-  [root : i64]) : bool
-  (if (= name root)
-    true
-    (let
-      [capacity : i64 (ci.intern-capacity)]
-      (lower-snapshot-name-may-denote-root-with-cap?
-        (& ctx)
-        (& type-env)
-        name
-        root
-        capacity
-        (and (>= root 0) (< root capacity))))))
 
 ;; Whether evaluating `expr-id` may write the local `root`. `moved?` says its
 ;; value has been moved out: a `with` inside then cannot take over the storage
@@ -28111,7 +28142,7 @@
             [(ast.AstExpr.Var _) false]
             [(ast.AstExpr.Set name value)
               (or
-                (lower-snapshot-name-may-denote-root? ctx type-env name root)
+                (lower-snapshot-name-may-denote-root? (& ctx) name root)
                 (lower-snapshot-writes-root?
                   ctx
                   type-env
@@ -28210,7 +28241,7 @@
              (TupleRef inner-box _) (ArrayRef inner-box _))
           (lower-snapshot-place-roots-at? ctx type-env inner-box root)]
         [(Var name)
-          (lower-snapshot-name-may-denote-root? ctx type-env name root)]
+          (lower-snapshot-name-may-denote-root? (& ctx) name root)]
         [_ false]))))
 
 (define (lower-snapshot-writes-root-children?
@@ -29182,16 +29213,9 @@
                     lifetime
                     (& referent-ty))))]))]
       [(Var name)
-        (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-          (lower-checked-type-or-query
-            ctx
-            (lower-checked-type-key-id ctx arg-id)
-            ast.AstMaybeType.No
-            false
-            (tc_core.tc-call-arg-expr-type ctx type-env effective-arg))
-          (match (tc_core.tc-lookup-id type-env name)
+        (match (tc_core.tc-lookup-id type-env name)
             [(Ok ty) (Ok ty)]
-            [(Err _) (tc_core.tc-call-arg-expr-type ctx type-env effective-arg)]))]
+            [(Err _) (tc_core.tc-call-arg-expr-type ctx type-env effective-arg)])]
       [_
         (lower-checked-type-or-query
           ctx
@@ -29281,17 +29305,7 @@
         scope
         (lower-context-expr-get scope.ctx inner))]
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id
-          scope.ctx
-          scope.type-env
-          name)
-          [(Ok id)
-            (lower-call-arg-field-place
-              scope
-              (lower-context-expr-get scope.ctx id))]
-          [(Err _) (No)])
-        (let
+      (let
           [local-id : i64
             (sym_i64_env.sym-i64-lookup-id-or
               scope.env
@@ -29314,7 +29328,7 @@
                           resolved))]
                     [_ (No)]))]
               [(Err _) (No)])
-            (No))))]
+            (No)))]
     [(StructGet receiver field)
       (match (lower-call-arg-field-place
         scope
@@ -29361,32 +29375,14 @@
           arg-ty
           (lower-context-expr-get scope.ctx inner))]
       [(Var name)
-        (if (tc_core.tc-dotted-local-field-name-id?
-          scope.ctx
-          scope.type-env
-          name)
-          (match (tc_core.tc-dotted-local-field-expr-id
-            scope.ctx
-            scope.type-env
-            name)
-            [(Ok id)
-              (lower-call-arg-mut-borrow-place-as
-                scope
-                state
-                arg-id
-                explicit-borrow?
-                effective-arg
-                arg-ty
-                (lower-context-expr-get scope.ctx id))]
-            [(Err message) (Err (lower-err-at-id scope.ctx arg-id message))])
-          (lower-call-arg-mut-borrow-var-as
+        (lower-call-arg-mut-borrow-var-as
             scope
             state
             arg-id
             explicit-borrow?
             effective-arg
             arg-ty
-            name))]
+            name)]
       [(StructGet _ _)
         (match (lower-call-arg-field-place scope place)
           [(Some field)
@@ -29442,7 +29438,7 @@
   [effective-arg : (& ast.AstExpr)]
   [arg-ty : (& ast.AstType)]
   [name-id : i64]) : ResultLowerCallArg
-  (match (lower-scope-lookup-type-id scope state name-id)
+  (match (lower-scope-lookup-symbol-type-id scope state name-id)
     [(Ok place-ty)
       (let
         [referent-ty : ast.AstType (tc_core.tc-borrow-referent-type place-ty)]
@@ -31191,7 +31187,8 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [name-id : i64]
-  [expr-ty : ast.AstType]) : ResultLowerExpr
+  [expr-ty : ast.AstType]
+  [origin : i64]) : ResultLowerExpr
   (let
     [local-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
@@ -31220,8 +31217,18 @@
           scope.type-env
           name
           name-id
-          true)
+          false)
           [(Ok _ lookup-name-id)
+            (let
+              [message : String
+                (lower-name-disagreement
+                  (& scope.ctx)
+                  state
+                  name-id
+                  lookup-name-id)]
+              (when
+                (> (string.string-length message) 0)
+                (return (Err (lower-err-at-id scope.ctx origin message)))))
             (lower-nullary-variant-or-function-value
               (LowerExprScope
                 scope.ctx
@@ -32044,7 +32051,7 @@
         name
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? local-id)
-      (match (lower-scope-lookup-type-id scope state name)
+      (match (lower-scope-lookup-symbol-type-id scope state name)
         [(Ok place-ty)
           (if (or
             (lower-state-view-place? state local-id)
@@ -32062,7 +32069,7 @@
                 (tc_core.tc-type-without-regions
                   (tc_core.tc-resolve-type scope.ctx place-ty)))))]
         [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
-      (match (lower-scope-lookup-type-id scope state name)
+      (match (lower-scope-lookup-symbol-type-id scope state name)
         [(Ok place-ty)
           (Ok
             (Expr
@@ -32868,14 +32875,7 @@
         (lower-macro-origin-path-or provenance -1)
         (lower-expr-origin-id scope state inner-box origin))]
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id
-          scope.ctx
-          scope.type-env
-          name)
-          [(Ok virtual-id) (lower-expr-origin-id scope state virtual-id origin)]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
-        (match (lower-scope-lookup-type-id scope state name)
+      (match (lower-scope-lookup-type-id scope state name)
           [(Ok expr-ty)
             (lower-expr-with-type-unwrapped
               scope
@@ -32883,7 +32883,7 @@
               expr
               origin
               (tc_core.tc-type-without-regions expr-ty))]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
+          [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
     [(or (Ann _ ty-id) (Cast _ ty-id))
       (lower-expr-with-type-unwrapped
         scope
@@ -33934,15 +33934,7 @@
           expr-ty
           origin))]
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id
-          scope.ctx
-          scope.type-env
-          name)
-          [(Ok virtual-id)
-            (lower-expr-with-type-id scope state virtual-id origin expr-ty)]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
-        (lower-var-or-nullary-variant-id scope state name expr-ty))]
+      (lower-var-or-nullary-variant-id scope state name expr-ty origin)]
     [(Ann inner-box _)
       (match (try (lower-expr-expected-id scope state inner-box expr-ty origin))
         [(Expr inner-state value _) (Ok (Expr inner-state value expr-ty))])]
@@ -34021,20 +34013,7 @@
       (let
         [name-id : i64 name]
         [name-text : String (tc_core.tc-env-key-name-text name)]
-        (if (tc_core.tc-dotted-local-field-name-id?
-          scope.ctx
-          scope.type-env
-          name)
-          (match (tc_core.tc-dotted-local-field-set-expr-id
-            scope.ctx
-            (tc_core.tc-context-expr-bases scope.ctx)
-            scope.type-env
-            name
-            value-box)
-            [(Ok virtual-id)
-              (lower-expr-with-type-id scope state virtual-id origin expr-ty)]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
-          (match (lower-scope-lookup-type-id scope state name-id)
+        (match (lower-scope-lookup-symbol-type-id scope state name-id)
             [(Ok store-ty)
               (let
                 [target-ty : ast.AstType
@@ -34188,7 +34167,7 @@
                   origin
                   (str_cat.str-cat
                     "lower: assignment to unknown local "
-                    name-text)))])))]
+                    name-text)))]))]
     [(If cond-box then-branch-box else-branch-box)
       (lower-if-branch-ids
         scope
@@ -40081,6 +40060,16 @@
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
+  (let
+    [message : String
+      (lower-name-disagreement
+        (& scope.ctx)
+        state
+        names.source-id
+        names.lookup-id)]
+    (when
+      (> (string.string-length message) 0)
+      (return (Err (lower-err-at-id scope.ctx origin message)))))
   (if (lower-bytes-view-from-parts-name? (& name))
     (lower-bytes-view-from-parts-call scope state args result-ty origin)
     (match (lower-scope-lookup-type-id scope state names.lookup-id)
@@ -40096,7 +40085,8 @@
                     scope
                     state
                     names.source-id
-                    (ast.AstType.CFunc signature mode)))]
+                    (ast.AstType.CFunc signature mode)
+                    origin))]
               (match lowered
                 [(Expr value-state value _)
                   (lower-indirect-call-dispatch
@@ -41114,7 +41104,8 @@
                 scope
                 state
                 names.source-id
-                (deref (& fn-ty))))]
+                (deref (& fn-ty))
+                origin))]
           (match lowered-func
             [(Expr func-state func-value _)
               (lower-indirect-call
@@ -41262,7 +41253,7 @@
           scope.type-env
           name
           raw-name-id
-          true)
+          false)
           [(Ok _ resolved-id) resolved-id]
           [(Err _) raw-name-id])]
       [callable-lookup-id : i64
@@ -41377,17 +41368,12 @@
                   (deref result-ty))]
               [_ (No)]))]
         [(Var name)
-          (if (tc_core.tc-dotted-local-field-name-id?
-            scope.ctx
-            scope.type-env
-            name)
-            (No)
-            (lower-direct-nullary-variant-into
+          (lower-direct-nullary-variant-into
               scope
               state
               dst
               name
-              (deref result-ty)))]
+              (deref result-ty))]
         [_ (No)]))
     (No)))
 
@@ -41870,31 +41856,7 @@
         ;; dispatch below (length/string-length inline loads, etc.) fires just as it
         ;; does for hand-written calls. `raw-name` still keys the local-variable
         ;; lookup, and the generic call path strips the prefix itself.
-        (if (tc_core.tc-dotted-local-field-name-id?
-          scope.ctx
-          scope.type-env
-          raw-name)
-          (let
-            [first-var : i64 (lower-state-next-var state)]
-            [lowered-func (try (lower-expr-id scope state func-id))]
-            (match lowered-func
-              [(Expr func-state func-value func-ty)
-                (if (lower-function-type? (& func-ty))
-                  (lower-indirect-call
-                    scope
-                    func-state
-                    func-ty
-                    func-value
-                    (LowerIndirectCallSite -1 first-var)
-                    args
-                    result-ty
-                    origin)
-                  (Err
-                    (lower-err-at-id
-                      scope.ctx
-                      func-id
-                      "lower: call target is not a function")))]))
-          (let
+        (let
             [local-id : i64
               (sym_i64_env.sym-i64-lookup-id-or
                 scope.env
@@ -41949,7 +41911,7 @@
                     scope.type-env
                     (string.copy (& raw-text))
                     raw-name
-                    true)
+                    false)
                     [(Ok _ resolved-id)
                       (tc_core.TcNameLookup.Ok
                         (tc_core.tc-hygiene-global-call-name raw-text)
@@ -41972,7 +41934,7 @@
                       scope.type-env
                       raw-text
                       raw-name
-                      true)))
+                      false)))
                   [(Ok name lookup-name-id)
                     ;; `array-length`/`length` on a dynamic array and private
                     ;; string intrinsics load fat-value fields directly instead of
@@ -42377,7 +42339,7 @@
                             (& result-ty)
                             origin)]))]
                   [(Err message)
-                    (Err (lower-err-at-id scope.ctx origin message))])))))]
+                    (Err (lower-err-at-id scope.ctx origin message))]))))]
       [_
         (let
           [first-var : i64 (lower-state-next-var state)]
@@ -44362,7 +44324,7 @@
   [state : LowerState]
   [name : i64]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-scope-lookup-type-id scope state name)
+  (match (lower-scope-lookup-symbol-type-id scope state name)
     [(Ok place-ty)
       (let
         [resolved : ast.AstType
@@ -45948,24 +45910,11 @@
                 [_ unit])
               bound-result)])]
       [(ast.AstExpr.Var name)
-        (if (tc_core.tc-dotted-local-field-name-id?
-          scope.ctx
-          scope.type-env
-          name)
-          (match (tc_core.tc-dotted-local-field-expr-id
-            scope.ctx
-            scope.type-env
-            name)
-            [(tc_core.ResultTcExprId.Ok id)
-              (lower-capture-store-place scope state id origin)]
-            [(tc_core.ResultTcExprId.Err error)
-              (ResultLowerStorePlace.Err
-                (lower-err-at-id scope.ctx origin error))])
-          (let
+        (let
             [inline-global? : bool
               (and
                 (not (sym_i64_env.sym-i64-contains-id scope.env name))
-                (match (lower-scope-lookup-type-id scope state name)
+                (match (lower-scope-lookup-symbol-type-id scope state name)
                   [(Ok var-ty)
                     (lower-borrow-place-value-reference? scope.ctx var-ty)]
                   [_ false]))]
@@ -45979,7 +45928,7 @@
               [(LowerExpr.Expr addressed address ty)
                 (if inline-global?
                   (lower-store-place-fixed-direct addressed address ty)
-                  (lower-store-place-fixed addressed address ty))])))]
+                  (lower-store-place-fixed addressed address ty))]))]
       [(ast.AstExpr.StructGet receiver field)
         (match (lower-capture-store-place scope state receiver origin)
           [(ResultLowerStorePlace.Ok captured parent)
@@ -46100,23 +46049,7 @@
     [semantic : i64 (lower-context-semantic-id (& scope.ctx) place-id)]
     (match (tc_core.tc-context-expr-get scope.ctx semantic)
       [(Var name)
-        (if (tc_core.tc-dotted-local-field-name-id?
-          scope.ctx
-          scope.type-env
-          name)
-          (match (tc_core.tc-dotted-local-field-expr-id
-            scope.ctx
-            scope.type-env
-            name)
-            [(Ok virtual-id)
-              (lower-mutable-place-address-in-source
-                scope
-                state
-                virtual-id
-                origin
-                source)]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
-          (lower-mutable-var-address-id scope state name origin))]
+        (lower-mutable-var-address-id scope state name origin)]
       [(StructGet receiver-box field)
         (let
           [lowered
@@ -46871,7 +46804,6 @@
           (and
             (compiler-lower-function-state-raw-address-free? function-state)
             (sym_i64_env.sym-i64-contains-id env name)
-            (not (tc_core.tc-dotted-local-field-name-id? ctx type-env name))
             (not
               (lower-snapshot-writes-root?
                 ctx
@@ -47765,7 +47697,6 @@
 (define (lower-let-scope-alias-safe?
   [ctx : tc_core.TcContext]
   [function-state : CompilerLowerFunctionState]
-  [type-env : tc_core.TcTypeEnv]
   [scope : (& scope ast.AstLetBindingList)]
   [scope-index : i64]
   [body-id : i64]
@@ -47774,15 +47705,8 @@
     (>= body-id 0)
     (compiler-lower-function-state-raw-address-free? function-state)
     (let
-      [capacity : i64 (ci.intern-capacity)]
       [proof : LowerAliasProof
-        (LowerAliasProof
-          ctx
-          type-env
-          name
-          (tc_core.tc-context-expr-segment-bases ctx)
-          capacity
-          (and (>= name 0) (< name capacity)))]
+        (LowerAliasProof ctx name (tc_core.tc-context-expr-segment-bases ctx))]
       ;; Reuse one backing array across the binding and body scans.
       [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
       [budget : i64 lower-snapshot-scan-budget]
@@ -47818,11 +47742,8 @@
 
 (defstruct LowerAliasProof
   (ctx tc_core.TcContext)
-  (type-env tc_core.TcTypeEnv)
   (name i64)
-  (bases i64)
-  (intern-capacity i64)
-  (plain-root? bool))
+  (bases i64))
 
 (define (lower-alias-place-roots-at?
   [proof : (& proof LowerAliasProof)]
@@ -47842,13 +47763,7 @@
               (set! cur inner)]
             [(ast.AstExpr.Var name)
               (return
-                (lower-snapshot-name-may-denote-root-with-cap?
-                  (& proof.ctx)
-                  (& proof.type-env)
-                  name
-                  proof.name
-                  proof.intern-capacity
-                  proof.plain-root?))]
+                (lower-snapshot-name-may-denote-root? (& proof.ctx) name proof.name))]
             [_ (return false)]))))
     false))
 
@@ -47893,13 +47808,7 @@
                     [(ast.AstExpr.Literal _) (return written)]
                     [(ast.AstExpr.Var name)
                       (return
-                        (if (lower-snapshot-name-may-denote-root-with-cap?
-                          (& proof.ctx)
-                          (& proof.type-env)
-                          name
-                          proof.name
-                          proof.intern-capacity
-                          proof.plain-root?)
+                        (if (lower-snapshot-name-may-denote-root? (& proof.ctx) name proof.name)
                           -1
                           written))]
                     [(or (ast.AstExpr.StructGet place _)
@@ -47935,13 +47844,7 @@
                               after))))]
                     [(ast.AstExpr.Set target value)
                       (return
-                        (if (lower-snapshot-name-may-denote-root-with-cap?
-                          (& proof.ctx)
-                          (& proof.type-env)
-                          target
-                          proof.name
-                          proof.intern-capacity
-                          proof.plain-root?)
+                        (if (lower-snapshot-name-may-denote-root? (& proof.ctx) target proof.name)
                           -1
                           (lower-alias-scan-written
                             (lower-alias-scan
@@ -48419,7 +48322,6 @@
               [(lower-let-scope-alias-safe?
                   ctx
                   (lower-state-function-state init-state)
-                  type-env
                   scope
                   scope-index
                   body-id
@@ -74811,6 +74713,13 @@
   [slot : LowerSlotDest]
   [origin : i64]) : LowerSlotStore
   (let
+    [message : String
+      (lower-name-disagreement (& scope.ctx) state raw-name-id lookup-name-id)]
+    (when
+      (> (string.string-length message) 0)
+      (return
+        (LowerSlotStore.Err (lower-err-at-id scope.ctx origin message)))))
+  (let
     [variant-handle : i64
       (tc_core.tc-typed-expression-variant-handle
         scope.ctx
@@ -74883,12 +74792,7 @@
     [uview (ast.ast-expr-unspan-view func)]
     (match (ast.ast-expr-unspan-view-ref (& uview))
       [(ast.AstExpr.Var raw-name)
-        (if (or
-          (sym_i64_env.sym-i64-contains-id scope.env raw-name)
-          (tc_core.tc-dotted-local-field-name-id?
-            scope.ctx
-            scope.type-env
-            raw-name))
+        (if (sym_i64_env.sym-i64-contains-id scope.env raw-name)
           (LowerSlotStore.No state)
           (let
             [source-id : i64
@@ -74907,7 +74811,7 @@
                 scope.type-env
                 raw-text
                 raw-name
-                true)
+                false)
                 [(tc_core.TcNameLookup.Ok _ resolved-id)
                   (tc_core.TcNameLookup.Ok
                     (lower-hygiene-source-name-in-context-id
@@ -74938,7 +74842,7 @@
                   scope.type-env
                   raw-text
                   raw-name
-                  true)))
+                  false)))
               [(tc_core.TcNameLookup.Ok name lookup-name-id)
                 (lower-call-name-into-slot
                   scope
@@ -75200,22 +75104,7 @@
           (& (lower-context-expr-get scope.ctx inner))
           outgoing-stack-args?)]
       [(Var name)
-        (if (tc_core.tc-dotted-local-field-name-id?
-          scope.ctx
-          scope.type-env
-          name)
-          (match (tc_core.tc-dotted-local-field-expr-id
-            scope.ctx
-            scope.type-env
-            name)
-            [(Ok id)
-              (lower-tail-call-external-place?
-                scope
-                state
-                (& (lower-context-expr-get scope.ctx id))
-                outgoing-stack-args?)]
-            [(Err _) false])
-          (or
+        (or
             ;; A typed global binding has no local IR binding. Its storage
             ;; outlives this frame, including a mutable borrow of that storage.
             (and
@@ -75251,7 +75140,7 @@
                                 scope.ctx
                                 (lower-state-mode state)
                                 resolved))))]))]
-                [(Err _) false]))))]
+                [(Err _) false])))]
       [(or (StructGet receiver _) (TupleRef receiver _))
         (lower-tail-call-external-place?
           scope
@@ -75663,7 +75552,7 @@
                 unshadowed
                 ;; Prove argument storage survives this frame's release using
                 ;; the same formal types and implicit borrows as argument lowering.
-                (match (lower-scope-lookup-type-id scope state name)
+                (match (lower-scope-lookup-symbol-type-id scope state name)
                   [(Ok func-ty)
                     (not
                       (lower-tail-call-frame-risk?
@@ -75935,10 +75824,7 @@
             (match (ast.ast-expr-unspan-owned place)
               [(Var name)
                 (when
-                  (and
-                    (< borrow-lt 0)
-                    (not
-                      (tc_core.tc-dotted-local-field-name-id? ctx type-env name)))
+                  (< borrow-lt 0)
                   (match (tc_core.tc-lookup-id type-env name)
                     [(Ok var-ty)
                       (let

@@ -1,0 +1,9 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"workspaceFolders":[{"uri":"${{TMP_URI}}/root","name":"qualified-over-global"}],"capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl","languageId":"typelisp","version":1,"text":"(import dep as m)\n(defstruct Own (n i64) (k i64))\n(define m : Own (Own 1 5))\n(define (main) : i64 (+ m.n m.k))\n(define (local [m : Own]) : i64 m.n)\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":3,"character":26}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":3,"character":30}}},
+  {"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":4,"character":34}}},
+  {"jsonrpc":"2.0","id":5,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]
