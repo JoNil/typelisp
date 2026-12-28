@@ -10022,17 +10022,18 @@
                 ;; The extracted bundle still names package-runtime strings: encode it
                 ;; while the runtime is live, so finishing reads only owned bytes.
                 [host (build-package-host-capture (& exports) source-digest)]
+                [c-abi-canonical : String
+                  (if (> c-abi-table.exports.len 0)
+                    (ffi_abi.ffi-abi-table-canonical-serialize (& c-abi-table))
+                    "")]
                 [c-abi-digest : String
                   (if (> c-abi-table.exports.len 0)
-                    (ffi_abi.ffi-abi-table-semantic-digest (& c-abi-table))
+                    (ffi_abi.ffi-abi-canonical-semantic-digest
+                      (& c-abi-canonical))
                     "")]
                 [c-header-text : String
                   (if (> c-abi-table.exports.len 0)
                     (ffi_header.ffi-header-render (& c-abi-table))
-                    "")]
-                [c-abi-canonical : String
-                  (if (> c-abi-table.exports.len 0)
-                    (ffi_abi.ffi-abi-table-canonical-serialize (& c-abi-table))
                     "")]
                 [interface : ResultBuildPackageLibInterface
                   (build-package-lib-encode-interface (&mut bundle))]

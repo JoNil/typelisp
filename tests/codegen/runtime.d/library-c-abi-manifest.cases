@@ -40,7 +40,8 @@ in file {{out}}/calc.c-abi-manifest
 contains typelisp-c-abi-manifest 1
 contains schema 1
 contains package calc
-contains version 0.2.0
+contains version 5
+contains 0.2.0
 contains target {{host-target}}
 contains profile dev
 contains header calc.h
@@ -305,3 +306,28 @@ step win-c-consumer-os-link
 exec sh "{{dir}}/wincheck.sh" "{{native-dir}}" "{{compiler}}" s
 exit 0
 end-if
+
+case library-c-abi-manifest-spaced-version
+file beta/typelisp.pkg
+(package (name "beta") (version "0.1.0 beta") (kind staticlib))
+end-file
+file beta/src/lib.tl
+(define (beta-inc [x : i32]) (:c-export "beta_inc") : i32 (+ x 1))
+end-file
+cwd beta
+step build-spaced-version
+exec "{{compiler}}" build --target {{host-target}}
+exit 0
+stdout contains Built
+test -s "{{dir}}/beta/target/dev/beta.h"
+test -s "{{dir}}/beta/target/dev/beta.c-abi-manifest"
+in file {{dir}}/beta/target/dev/beta.c-abi-manifest
+contains typelisp-c-abi-manifest 1
+contains package beta
+contains version 10
+contains 0.1.0 beta
+contains export function beta_inc
+step warm-hit-spaced-version
+exec "{{compiler}}" build --target {{host-target}}
+exit 0
+stdout contains Fresh

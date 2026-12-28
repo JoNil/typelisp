@@ -274,4 +274,190 @@ extern \"C\" {
     (match (header.ffi-c-abi-manifest-decode
       (& (str_cat.str-cat (string.copy (& encoded)) "trailing\n")))
       [(Ok _) (io.panic "trailing data accepted")]
+      [(Err _) unit])
+    ;; Decode-side package != table.module rejection.
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\npackage sample\n"
+          "\npackage other\n")))
+      [(Ok _) (io.panic "package != table.module accepted by decode")]
+      [(Err _) unit])
+    ;; Strict printable ASCII (0x21..0x7e) token checks: DEL (0x7f) and
+    ;; non-ASCII (0x80) rejected in compiler and package.
+    (let
+      [del-compiler : String
+        (byte_buf.to-string
+          (byte_buf.push
+            (byte_buf.from-string "0123456789abcdef")
+            (cast 127 : u8)))]
+      [del-pkg : String
+        (byte_buf.to-string
+          (byte_buf.push (byte_buf.from-string "sample") (cast 127 : u8)))]
+      [hi-pkg : String
+        (byte_buf.to-string
+          (byte_buf.push (byte_buf.from-string "sample") (cast 128 : u8)))]
+      (test.assert-false
+        (header.ffi-c-abi-token? (& del-compiler))
+        "0x7f token rejected")
+      (test.assert-false
+        (header.ffi-c-abi-token? (& hi-pkg))
+        "0x80 token rejected")
+      (match (header.ffi-c-abi-manifest-decode
+        (&
+          (string.replace
+            (string.copy (& encoded))
+            "\ncompiler 0123456789abcdef0123456789abcdef01234567\n"
+            (str_cat.str-cat "\ncompiler " (& del-compiler) "\n"))))
+        [(Ok _) (io.panic "0x7f in compiler accepted")]
+        [(Err _) unit])
+      (match (header.ffi-c-abi-manifest-decode
+        (&
+          (string.replace
+            (string.copy (& encoded))
+            "\npackage sample\n"
+            (str_cat.str-cat "\npackage " (& del-pkg) "\n"))))
+        [(Ok _) (io.panic "0x7f in package accepted")]
+        [(Err _) unit])
+      (match (header.ffi-c-abi-manifest-decode
+        (&
+          (string.replace
+            (string.copy (& encoded))
+            "\npackage sample\n"
+            (str_cat.str-cat "\npackage " (& hi-pkg) "\n"))))
+        [(Ok _) (io.panic "0x80 in package accepted")]
+        [(Err _) unit]))
+    ;; Malformed version length-framing rejected by decode.
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion 0\n\n")))
+      [(Ok _) (io.panic "empty version length 0 accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion 05\n0.1.0\n")))
+      [(Ok _) (io.panic "leading zero in version length accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion -1\n0.1.0\n")))
+      [(Ok _) (io.panic "negative version length accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion 4\n0.1.0\n")))
+      [(Ok _) (io.panic "short version length accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion 6\n0.1.0\n")))
+      [(Ok _) (io.panic "overlong version length accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion 999999\n0.1.0\n")))
+      [(Ok _) (io.panic "out-of-bounds version length accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion 5\r\n0.1.0\n")))
+      [(Ok _) (io.panic "CRLF on version header accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "\nversion 5\n0.1.0\n"
+          "\nversion 5\n0.1.0\r\n")))
+      [(Ok _) (io.panic "CRLF after version payload accepted")]
       [(Err _) unit])))
+
+(define (ffi-header-test-version-round-trip [ver : (& str)]) : unit
+  (let
+    [table : abi.FfiAbiTable (ffi-header-test-sample-table)]
+    [hdr : String (header.ffi-header-render (& table))]
+    [canonical : String (abi.ffi-abi-table-canonical-serialize (& table))]
+    [abi-dig : String (abi.ffi-abi-canonical-semantic-digest (& canonical))]
+    [arch : header.FfiCAbiArtifact
+      (header.FfiCAbiArtifact
+        "libsample.a"
+        128
+        (ffi-header-test-sha "archive-bytes"))]
+    [hdr-art : header.FfiCAbiArtifact
+      (header.FfiCAbiArtifact
+        "sample.h"
+        (string.string-length (& hdr))
+        (ffi-header-test-sha (& hdr)))]
+    [encoded : String
+      (header.ffi-c-abi-manifest-encode-canonical
+        header.ffi-c-abi-manifest-schema-version
+        "0123456789abcdef0123456789abcdef01234567"
+        "sample"
+        ver
+        "linux-x86_64"
+        "dev"
+        (& abi-dig)
+        (& arch)
+        (& hdr-art)
+        (& canonical))]
+    (match (header.ffi-c-abi-manifest-decode (& encoded))
+      [(Err why) (io.panic why)]
+      [(Ok back)
+        (ffi-header-test-eq
+          (string.copy (& back.version))
+          (string.copy ver)
+          "version round-trip")
+        (ffi-header-test-eq
+          (string.copy (& back.target))
+          "linux-x86_64"
+          "target preserved")
+        (ffi-header-test-eq
+          (string.copy (& back.profile))
+          "dev"
+          "profile preserved")
+        (ffi-header-test-eq
+          (header.ffi-c-abi-manifest-encode (& back))
+          (string.copy (& encoded))
+          "manifest re-encode identical")
+        (ffi-header-test-eq
+          (header.ffi-c-abi-manifest-verify
+            (& back)
+            "0123456789abcdef0123456789abcdef01234567"
+            "sample"
+            ver
+            "linux-x86_64"
+            "dev"
+            (& arch)
+            (& hdr-art)
+            (& hdr))
+          ""
+          "manifest verifies")])))
+
+(test
+  ffi-c-abi-manifest-version-framing
+  (ffi-header-test-version-round-trip "0.1.0 beta")
+  (ffi-header-test-version-round-trip
+    "0.1.0\ntarget windows-x86_64\nprofile release")
+  (ffi-header-test-version-round-trip "0.1.0\r\nbeta"))

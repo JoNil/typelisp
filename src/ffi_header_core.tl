@@ -305,12 +305,14 @@
 ;; Kept independent of static archive publication so shared libraries can reuse
 ;; the same record and verification logic.
 ;;
-;; Grammar (ASCII, LF line ends, no self-referential digest):
+;; Grammar (ASCII framing with length-framed version payload, LF line ends, no
+;; self-referential digest):
 ;;   typelisp-c-abi-manifest 1
 ;;   schema 1
 ;;   compiler <producer-identity>
 ;;   package <package-name>
-;;   version <package-version>
+;;   version <byte-len>
+;;   <exact byte-len bytes of package version>
 ;;   target <linux-x86_64|windows-x86_64>
 ;;   profile <dev|release>
 ;;   abi-digest <64-hex>
@@ -350,7 +352,9 @@
     (and
       (> n 0)
       (all? [i (iterator.range 0 n)]
-        (> (string.string-ref text i) ' ')))))
+        (let
+          [b : i64 (cast (string.string-ref text i) : i64)]
+          (and (> b 32) (< b 127)))))))
 
 (define (ffi-c-abi-safe-name? [name : (& str)]) : bool
   (and
@@ -390,6 +394,8 @@
     "\npackage "
     package
     "\nversion "
+    (string.int->string (string.string-length version))
+    "\n"
     version
     "\ntarget "
     target
@@ -433,23 +439,10 @@
     [pos : i64 (deref at)]
     [nl : i64 (string.index-of-byte text pos (cast 10 : u8))]
     (when (or (< nl 0) (= nl pos)) (return false))
-    (let
-      [line : String (string.substring text pos (- nl pos))]
-      [n : i64 (string.string-length (& line))]
-      [start : i64 0]
-      (set! (deref at) (+ nl 1))
-      (while (< start n)
-        (when (= (string.char-at (& line) start) ' ') (return false))
-        (let
-          [end : i64 start]
-          (while (and (< end n) (!= (string.char-at (& line) end) ' '))
-            (+= end 1))
-          (hdr_svec.push-ref!
-            out
-            (string.substring (& line) start (- end start)))
-          (when (= end (- n 1)) (return false))
-          (set! start (+ end 1))))
-      (> out.len 0))))
+    (set! (deref at) (+ nl 1))
+    (abi.ffi-abi-split-single-spaces
+      (string.substring-view text pos (- nl pos))
+      out)))
 
 (define (ffi-c-abi-take-pair [text : (& str)] [at : (&mut i64)] [key : (& str)]) : String
   (let
@@ -460,6 +453,21 @@
       (string.eq (& (array-ref toks.slots 0)) key)
       (ffi-c-abi-token? (& (array-ref toks.slots 1))))
       (string.copy (& (array-ref toks.slots 1)))
+      "")))
+
+(define (ffi-c-abi-take-version [text : (& str)] [at : (&mut i64)]) : String
+  (let
+    [len-str : String (ffi-c-abi-take-pair text at "version")]
+    [ver-len : i64 (abi.ffi-abi-parse-uint (& len-str))]
+    [pos : i64 (deref at)]
+    [rem : i64 (- (string.string-length text) pos)]
+    (if (and
+      (> ver-len 0)
+      (< ver-len rem)
+      (= (string.char-at text (+ pos ver-len)) '\n'))
+      (begin
+        (set! (deref at) (+ (+ pos ver-len) 1))
+        (string.substring text pos ver-len))
       "")))
 
 (define (ffi-c-abi-take-artifact
@@ -490,10 +498,7 @@
     [n : i64 (string.string-length text)]
     [at : i64 0]
     (when
-      (or
-        (= n 0)
-        (!= (string.char-at text (- n 1)) '\n')
-        (string.contains text "\r"))
+      (or (= n 0) (!= (string.char-at text (- n 1)) '\n'))
       (return (Err "c abi manifest: malformed line endings or empty")))
     (let
       [tag-ver : String
@@ -501,7 +506,7 @@
       [schema-ver : String (ffi-c-abi-take-pair text (&mut at) "schema")]
       [compiler : String (ffi-c-abi-take-pair text (&mut at) "compiler")]
       [package : String (ffi-c-abi-take-pair text (&mut at) "package")]
-      [version : String (ffi-c-abi-take-pair text (&mut at) "version")]
+      [version : String (ffi-c-abi-take-version text (&mut at))]
       [target : String (ffi-c-abi-take-pair text (&mut at) "target")]
       [profile : String (ffi-c-abi-take-pair text (&mut at) "profile")]
       [abi-digest : String (ffi-c-abi-take-pair text (&mut at) "abi-digest")]
@@ -543,6 +548,8 @@
               (cond
                 [(= table.exports.len 0)
                   (Err "c abi manifest: empty C export table")]
+                [(not (string.eq (& package) (& table.module)))
+                  (Err "c abi manifest: table module mismatch")]
                 [(not
                     (string.eq
                       (& target)

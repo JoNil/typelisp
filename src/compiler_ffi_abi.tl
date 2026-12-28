@@ -630,16 +630,19 @@
 (define (ffi-abi-table-canonical-serialize [table : (& FfiAbiTable)]) : String
   (ffi-abi-table-serialize-impl table false))
 
-;; Domain-separated SHA-256 of the portable canonical ABI projection.
-(define (ffi-abi-table-semantic-digest [table : (& FfiAbiTable)]) : String
+;; Domain-separated SHA-256 of an already-canonicalized ABI projection.
+(define (ffi-abi-canonical-semantic-digest [canonical : (& str)]) : String
   (let
     [payload : String
-      (str_cat.str-cat
-        "typelisp-ffi-abi-semantic-v1\n"
-        (ffi-abi-table-canonical-serialize table))]
+      (str_cat.str-cat "typelisp-ffi-abi-semantic-v1\n" canonical)]
     (match (sha.digest (byte_buf.str-as-bytes (& payload)))
       [(Sha256FinalizeOk digest) (sha.to-hex (& digest))]
       [(Sha256FinalizeErr _) ""])))
+
+;; Domain-separated SHA-256 of the portable canonical ABI projection.
+(define (ffi-abi-table-semantic-digest [table : (& FfiAbiTable)]) : String
+  (ffi-abi-canonical-semantic-digest
+    (& (ffi-abi-table-canonical-serialize table))))
 
 ;; --- fail-closed deserialization ---------------------------------------------
 (defenum ResultFfiAbiParsedType

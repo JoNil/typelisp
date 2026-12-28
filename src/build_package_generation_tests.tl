@@ -1360,9 +1360,13 @@
         (__tl_make-array tli.TliCompactGlobal 0)
         (__tl_make-array tli.TliCompactBodyEntry 0))]
     [table (sample-c-abi-table)]
+    [canonical-table
+      (if with-c-abi?
+        (ffi_abi.ffi-abi-table-canonical-serialize (& table))
+        "")]
     [abi-dig
       (if with-c-abi?
-        (ffi_abi.ffi-abi-table-semantic-digest (& table))
+        (ffi_abi.ffi-abi-canonical-semantic-digest (& canonical-table))
         "")]
     [hdr-text (ffi_header.ffi-header-render (& table))]
     [arch-buf (empty-gnu-archive-bytes)]
@@ -1388,7 +1392,7 @@
           (& abi-dig)
           (& arch-art)
           (& hdr-art)
-          (& (ffi_abi.ffi-abi-table-canonical-serialize (& table))))
+          (& canonical-table))
         (string.copy override-manifest))]
     [pub
       (pg.LibraryPublication
