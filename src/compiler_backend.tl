@@ -2705,7 +2705,15 @@ tl_shared_object_init:
           backend-state
           target
           unit-out)
-          [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
+          [(Ok buf)
+            (let
+              [text (text_buf.render buf)]
+              (be_state.ResultCompilerBackend.Ok
+                (if (be_state.compiler-backend-state-debug-info? backend-state)
+                  (compiler-backend-pic-debug-map
+                    (& text)
+                    (be_state.compiler-backend-target-coff? target))
+                  text)))]
           [(Err diag) (be_state.ResultCompilerBackend.Err diag)])]
       (unsafe
         (arena.set! caller-arena))
@@ -2996,6 +3004,41 @@ tl_shared_object_init:
     [(or (string.eq name ".rdata") (string.eq name ".rodata")) "rodata"]
     [else ""]))
 
+(define (compiler-backend-pic-debug-map [text : (& text str)] [coff : bool]) : String
+  (let
+    [directive
+      (if coff
+        ".section .rdata$TLBTM,\"dr\""
+        ".section tl_backtrace_map_data,\"ao\",@progbits,")]
+    [metadata
+      (if coff
+        ".section .rdata$TLBTM,\"yn\""
+        ".section tl_backtrace_map_data,\"o\",@progbits,")]
+    [out (text_buf_borrowed.empty-like text)]
+    [start : i64 0]
+    [line : i64 0]
+    (while (>= line 0)
+      (let
+        [at
+          (if (string.is-string-prefix-at text "    " line)
+            (+ line 4)
+            line)]
+        (when
+          (string.is-string-prefix-at text (& directive) at)
+          (set!
+            out
+            (text_buf_borrowed.append-slice out text start (- at start)))
+          (set! out (text_buf_borrowed.append-copy out (& metadata)))
+          (set! start (+ at (string.string-length (& directive))))))
+      (set! line (string.index-of-byte text line 10))
+      (when (>= line 0) (+= line 1)))
+    (text_buf_borrowed.render
+      (text_buf_borrowed.append-slice
+        out
+        text
+        start
+        (- (string.string-length text) start)))))
+
 (defenum ResultCompilerBackendPicSlots
   (:must-use)
   (Ok i64)
@@ -3024,9 +3067,13 @@ tl_shared_object_init:
         ;; The debug backtrace map belongs to the ordinary link, outside the
         ;; runtime-free image's data and rodata fixup table.
         [backtrace?
-          (or
-            (string.eq (& section.name) ".typelisp_backtrace")
-            (string.eq (& section.name) ".rdata$TLBT"))]
+          (if image.coff
+            (and
+              (= section.flags 8)
+              (string.eq (& section.name) ".rdata$TLBTM"))
+            (and
+              (= section.flags 128)
+              (string.eq (& section.name) "tl_backtrace_map_data")))]
         (for [i (iterator.range 0 section.relocations.len)]
           (let
             [reloc : (& img asm.Rela)
@@ -3164,14 +3211,13 @@ tl_shared_object_init:
                 (& (array-ref image.items.slots id))]
               [kind (compiler-backend-pic-section-name (& section.name))]
               [slot (array-ref next id)]
+              (when (string.eq (& kind) "") (continue))
               (while (and
                 (< slot section.relocations.len)
                 (!= (array-ref section.relocations.slots slot).ty 1))
                 (+= slot 1))
               (set! (array-ref next id) slot)
-              (when
-                (or (string.eq (& kind) "") (= slot section.relocations.len))
-                (continue))
+              (when (= slot section.relocations.len) (continue))
               (let
                 [reloc : (& img asm.Rela)
                   (& (array-ref section.relocations.slots slot))]
