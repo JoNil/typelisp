@@ -1492,36 +1492,7 @@
   [capability : (& (source.HttpBodyCapability cap-life))]) : bool
   (and
     (descriptor-matches-intent? descriptor intent)
-    (match capability
-      [(HttpBodyNoBody)
-        (and
-          (match (& descriptor.framing)
-            [(HttpBodyNone) true]
-            [_ false])
-          (match intent
-            [(HttpRequestBodyNone) true]
-            [_ false]))]
-      [(HttpBodyTrivialZero)
-        (and
-          (match (& descriptor.framing)
-            [(HttpBodyExact 0) true]
-            [_ false])
-          (match intent
-            [(HttpRequestBodyFixed 0) true]
-            [_ false]))]
-      [(HttpBodyOneShot cap-desc)
-        (source.body-descriptors-eq? descriptor (& cap-desc))]
-      [(HttpBodyReplay replay)
-        (let
-          [policy-desc (source.body-replay-descriptor replay)]
-          (and
-            (source.body-descriptors-eq? descriptor (& policy-desc))
-            (match attempt-origin
-              [(HttpBodyFactoryAttempt token)
-                (source.body-replay-token-eq?
-                  token
-                  (source.body-replay-token replay))]
-              [_ false])))])))
+    (source.capability-matches-source? capability descriptor attempt-origin)))
 
 ;: Move-only handle to a live pooled HTTP response stream with deterministic `:cleanup`.
 ;: Abandoning the response closes the underlying connection without returning it to the pool.
@@ -2233,21 +2204,18 @@
   (let
     [origin-key : String (url.http-origin-key origin)]
     [write-started-ms : i64 (cap.transport.now-ms cap.transport.context)]
+    [cancel (exchange.source-cancellation (& pending) cap.canceled)]
     (when
       (< write-started-ms 0)
-      (let
-        [counts : source.HttpBodySourceCounts
-          (exchange.exchange-source-counts (& pending))]
-        (exchange.exchange-abandon-source pending)
-        (return
-          (DriveSourceTransportErr
-            (connector.HttpTransportError
-              (connector.HttpPhaseRequestWrite)
-              (connector.ClockUnavailable)
-              origin-key
-              (connector.HttpRetryBeforeRequestBytes)
-              (connector.HttpDispositionClosed))
-            (exchange.HttpExchangeSourceReport counts (source.HttpBodyClosed))))))
+      (return
+        (DriveSourceTransportErr
+          (connector.HttpTransportError
+            (connector.HttpPhaseRequestWrite)
+            (connector.ClockUnavailable)
+            origin-key
+            (connector.HttpRetryBeforeRequestBytes)
+            (connector.HttpDispositionClosed))
+          (exchange.retire-pending-source pending))))
     (let
       [write-deadline : i64
         (connector.phase-deadline-at
@@ -2286,21 +2254,15 @@
                 (set! stalls 0)
                 (when
                   (< now-ms 0)
-                  (let
-                    [scounts : source.HttpBodySourceCounts
-                      (exchange.exchange-source-counts (& next))]
-                    (exchange.exchange-abandon-source next)
-                    (return
-                      (DriveSourceTransportErr
-                        (connector.HttpTransportError
-                          (connector.HttpPhaseResponseHeader)
-                          (connector.ClockUnavailable)
-                          origin-key
-                          (connector.HttpRetryUnknown)
-                          (connector.HttpDispositionClosed))
-                        (exchange.HttpExchangeSourceReport
-                          scounts
-                          (source.HttpBodyClosed))))))
+                  (return
+                    (DriveSourceTransportErr
+                      (connector.HttpTransportError
+                        (connector.HttpPhaseResponseHeader)
+                        (connector.ClockUnavailable)
+                        origin-key
+                        (connector.HttpRetryUnknown)
+                        (connector.HttpDispositionClosed))
+                      (exchange.retire-pending-source next))))
                 (set!
                   header-deadline
                   (connector.phase-deadline-at
@@ -2326,7 +2288,6 @@
                     (+ scounts.produced (+ scounts.fills scounts.finalizes)))]
                 (when
                   (< now-ms 0)
-                  (exchange.exchange-abandon-source next)
                   (return
                     (DriveSourceTransportErr
                       (connector.HttpTransportError
@@ -2337,9 +2298,7 @@
                           (connector.HttpRetryBeforeRequestBytes)
                           (connector.HttpRetryUnknown))
                         (connector.HttpDispositionClosed))
-                      (exchange.HttpExchangeSourceReport
-                        scounts
-                        (source.HttpBodyClosed)))))
+                      (exchange.retire-pending-source next))))
                 (if (!= sig last-sig)
                   (begin
                     (set! last-sig sig)
@@ -2353,7 +2312,6 @@
                     (set! stalls (+ stalls 1))
                     (when
                       (> stalls io-work)
-                      (exchange.exchange-abandon-source next)
                       (return
                         (DriveSourceTransportErr
                           (connector.HttpTransportError
@@ -2364,9 +2322,7 @@
                               (connector.HttpRetryBeforeRequestBytes)
                               (connector.HttpRetryUnknown))
                             (connector.HttpDispositionClosed))
-                          (exchange.HttpExchangeSourceReport
-                            scounts
-                            (source.HttpBodyClosed)))))))
+                          (exchange.retire-pending-source next))))))
                 (let
                   [canceled? : bool (cap.canceled)]
                   [control : exchange.HttpExchangeControl
@@ -2388,7 +2344,7 @@
                     (exchange.exchange-source-step-with-cancellation
                       next
                       control
-                      (source.body-cancellation canceled?))))))]))
+                      cancel)))))]))
       (exchange.exchange-drop-source-step step))
     (DriveSourceTransportErr
       (connector.HttpTransportError

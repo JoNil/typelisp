@@ -1764,8 +1764,7 @@
       (not (string.eq component "."))
       (not (string.eq component ".."))
       (< (string.index-of-byte component 0 (cast 0 : u8)) 0)
-      (< (string.index-of-byte component 0 (cast '/' : u8)) 0)
-      (< (string.index-of-byte component 0 (cast '\\' : u8)) 0))))
+      (< (string.index-of-byte component 0 (cast '/' : u8)) 0))))
 
 ;: Allocate one NUL-terminated copy after validation has bounded `len + 1`.
 (define (linux-rooted-c-string [text : (& text str)]) : (__tl_dyn-array u8)
@@ -1799,8 +1798,7 @@
     (if cancelled
       LinuxRootedCancelled
       (let
-        [stat-bytes : (__tl_dyn-array u8)
-          (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+        [stat-bytes : (Array u8 160) (make-array u8 160)]
         [statbuf : (MutPtr u8)
           (unsafe
             (__tl_array-data stat-bytes))]
@@ -2474,7 +2472,7 @@
           (linux-rooted-state-read cursor.state).fd)]
       (with-scratch
         (let
-          [page (__tl_make-array u8 fs.fs-read-dir-buffer-size)]
+          [page (__tl_make-array u8 4096)]
           [out (buffer.byte-buf-builder-new)]
           [count : i64 0]
           [result : FsLinuxRootedResult LinuxRootedOk]
@@ -2715,8 +2713,7 @@
           (FsLinuxRootedFileMetadata LinuxRootedClosed -1 false)]
         [else
           (let
-            [stat-bytes : (__tl_dyn-array u8)
-              (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+            [stat-bytes : (Array u8 160) (make-array u8 160)]
             [statbuf : (MutPtr u8) (__tl_array-data stat-bytes)]
             [raw : i64 (linux-rooted-raw-fstat state.fd statbuf)]
             (if (< raw 0)
@@ -2834,8 +2831,7 @@
 (unsafe
   (define (linux-rooted-fd-source-snapshot [fd : i64]) : FsLinuxRootedSourceSnapshot
     (let
-      [stat-bytes : (__tl_dyn-array u8)
-        (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+      [stat-bytes : (Array u8 160) (make-array u8 160)]
       [statbuf : (MutPtr u8)
         (unsafe
           (__tl_array-data stat-bytes))]
@@ -2885,32 +2881,41 @@
         (unless
           (linux-rooted-result-ok? created.result)
           (return (FsLinuxRootedFinishResult created.result LinuxRootedClosed)))
-        (with
-          ([reader
-              (linux-rooted-reopen-file parent name cancel)
-              cleanup-linux-rooted-read-file])
+        (let
+          [ready (linux-rooted-child-status parent name)]
+          (unless
+            (linux-rooted-result-ok? ready)
+            (return (FsLinuxRootedFinishResult ready LinuxRootedClosed)))
+          (when
+            (cancel)
+            (return
+              (FsLinuxRootedFinishResult LinuxRootedCancelled LinuxRootedClosed)))
           (let
-            [state (linux-rooted-state-read reader.state)]
-            (unless
-              (linux-rooted-result-ok? state.result)
-              (return (FsLinuxRootedFinishResult state.result state.close)))
+            [fd (linux-rooted-open-existing-fd parent name false)]
+            (when
+              (< fd 0)
+              (return
+                (FsLinuxRootedFinishResult
+                  (if (= fd -6)
+                    LinuxRootedWrongKind
+                    (linux-rooted-admission-result fd Inspection))
+                  LinuxRootedClosed)))
             (let
-              [current (linux-rooted-fd-source-snapshot state.fd)]
-              [result (linux-rooted-source-compare (& created) (& current))]
+              [result
+                (if (cancel)
+                  LinuxRootedCancelled
+                  (let
+                    [current (linux-rooted-fd-source-snapshot fd)]
+                    (linux-rooted-source-compare (& created) (& current))))]
               (unless
                 (linux-rooted-result-ok? result)
                 (return
                   (FsLinuxRootedFinishResult
                     result
-                    (linux-rooted-read-file-close! (&mut reader)))))
-              ;; Poison the temporary owner before giving the pin its descriptor.
+                    (linux-rooted-close-fd-once fd))))
               (linux-rooted-state-write!
-                reader.state
-                (FsLinuxRootedHandleState
-                  -1
-                  LinuxRootedClosed
-                  LinuxRootedClosed))
-              (linux-rooted-state-write! pin.state state)
+                pin.state
+                (FsLinuxRootedHandleState fd LinuxRootedOk LinuxRootedClosed))
               (FsLinuxRootedFinishResult LinuxRootedOk LinuxRootedClosed))))))))
 
 ;: Compare a fresh snapshot of a name with the admitted one. A different
@@ -4027,8 +4032,7 @@
 (unsafe
   (define (linux-rooted-verify-stage-mode [fd : i64] [permissions : i64]) : FsLinuxRootedResult
     (let
-      [stat-bytes : (__tl_dyn-array u8)
-        (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+      [stat-bytes : (Array u8 160) (make-array u8 160)]
       [statbuf : (MutPtr u8)
         (unsafe
           (__tl_array-data stat-bytes))]
@@ -4059,8 +4063,7 @@
     [fd : i64]
     [source : (& source FsLinuxRootedSourceSnapshot)]) : FsLinuxRootedResult
     (let
-      [stat-bytes : (__tl_dyn-array u8)
-        (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+      [stat-bytes : (Array u8 160) (make-array u8 160)]
       [statbuf : (MutPtr u8)
         (unsafe
           (__tl_array-data stat-bytes))]
@@ -4669,9 +4672,12 @@
       (test.assert-false
         (linux-rooted-component-valid? "a/b")
         "slash component is invalid")
-      (test.assert-false
+      (test.assert-true
         (linux-rooted-component-valid? "a\\b")
-        "backslash component is invalid")
+        "backslash component is valid on Linux")
+      (test.assert-true
+        (linux-rooted-component-valid? "file:1.tl")
+        "colon component is valid on Linux")
       (test.assert-false
         (linux-rooted-component-valid? (& with-nul))
         "embedded NUL component is invalid")

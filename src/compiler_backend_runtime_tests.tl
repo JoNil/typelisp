@@ -1,10 +1,14 @@
 ;; compiler_backend_runtime_tests.tl - Focused runtime leaf composition tests.
+(import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
+(import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
+(import compiler_str_cat as str_cat)
 (import stdlib.hash)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -61,6 +65,83 @@
     true
     true
     63))
+
+;; Runtime text carries its own stack probes: nothing downstream adds them. A
+;; helper that needs more than one page must touch every page itself, as
+;; `__chkstk` does. Counts the constants a helper subtracts from %rsp and refuses
+;; every other write to it but `add` of a constant and the frame-pointer restore.
+(define (runtime-frames-within-one-page? [text : (& str)]) : bool
+  (let
+    [at : i64 0]
+    [frame : i64 0]
+    (while (< at (string.string-length text))
+      (let
+        [end : i64 (string.index-of-byte text at 10)]
+        [line : String (string.substring text at (- end at))]
+        [target : i64 (- (string.string-length (& line)) 6)]
+        [literal : i64 (string.index-of-byte (& line) 0 36)]
+        [amount : i64
+          (if (and (>= literal 0) (> target literal))
+            (string.>int
+              (string.substring (& line) (+ literal 1) (- (- target literal) 1)))
+            -1)]
+        (cond
+          [(and
+              (string.is-string-prefix-at (& line) ":" (+ target 5))
+              (not (string.is-string-prefix-at (& line) ".L" 0)))
+            (set! frame 0)]
+          [(or
+              (not (string.is-string-prefix-at (& line) ", %rsp" target))
+              (string.contains (& line) " %rbp, %rsp"))
+            unit]
+          [(and (>= amount 0) (string.contains (& line) " sub"))
+            (+= frame amount)
+            (when (> frame 4096) (return false))]
+          [(and (>= amount 0) (string.contains (& line) " add")) unit]
+          [else (return false)])
+        (set! at (+ end 1))))
+    true))
+
+(test
+  compiler-backend-runtime-frames-stay-within-one-page
+  (let
+    [base : runtime_common.CompilerBackendRuntimeFeatures
+      (compiler-backend-runtime-test-full-features)]
+    [features : runtime_common.CompilerBackendRuntimeFeatures
+      (runtime_common.CompilerBackendRuntimeFeatures
+        base.alloc
+        base.region-mark
+        base.region-reset
+        base.arena-debug
+        base.profile
+        base.tlci-macro-entry
+        base.startup-profile
+        base.backtrace
+        127)]
+    (for [variant (iterator.range 0 4)]
+      (let
+        [text : String
+          (be_data.compiler-backend-runtime-functions-for-target
+            (if (< variant 2)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            features
+            false
+            (= (% variant 2) 1)
+            true
+            true)]
+        (test.assert-true
+          (runtime-frames-within-one-page? (& text))
+          "a runtime helper lowers %rsp by more than a page, or unreadably")))
+    (for [body
+      (array
+        "    subq $4096, %rsp\n    subq $8, %rsp\n"
+        "    leaq -8192(%rsp), %rsp\n"
+        "    addq $-8192, %rsp\n")]
+      (test.assert-true
+        (not
+          (runtime-frames-within-one-page? (& (str_cat.str-cat "f:\n" body))))
+        body))))
 
 (test
   compiler-backend-runtime-global-storage-page
@@ -144,13 +225,25 @@
     [windows-full-data : String
       (runtime_windows.compiler-backend-runtime-data (& full) false)]
     [linux-min-functions : String
-      (runtime_linux.compiler-backend-runtime-functions (& minimal))]
+      (runtime_linux.compiler-backend-runtime-functions-for-executable
+        (& minimal)
+        false
+        false)]
     [windows-min-functions : String
-      (runtime_windows.compiler-backend-runtime-functions (& minimal))]
+      (runtime_windows.compiler-backend-runtime-functions-for-executable
+        (& minimal)
+        false
+        true)]
     [linux-full-functions : String
-      (runtime_linux.compiler-backend-runtime-functions (& full))]
+      (runtime_linux.compiler-backend-runtime-functions-for-executable
+        (& full)
+        false
+        false)]
     [windows-full-functions : String
-      (runtime_windows.compiler-backend-runtime-functions (& full))]
+      (runtime_windows.compiler-backend-runtime-functions-for-executable
+        (& full)
+        false
+        true)]
     [linux-externs : String
       (runtime_linux.compiler-backend-runtime-externs (& full))]
     [windows-min-externs : String

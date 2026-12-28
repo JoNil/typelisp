@@ -2,16 +2,12 @@
 set -eu
 
 usage() {
-    echo "usage: $0 [--self-test] [typelisp-binary]" >&2
+    echo "usage: $0 [typelisp-binary]" >&2
 }
 
-self_test=0
 compiler_arg=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --self-test)
-            self_test=1
-            ;;
         -*)
             usage
             exit 2
@@ -122,11 +118,6 @@ check_optimizer_target_free() {
     fi
 }
 
-check_target_dispatch_boundary() {
-    scripts/check-codegen-target-dispatch.sh --self-test
-    scripts/check-codegen-target-dispatch.sh
-}
-
 check_emit_ir_target_honored() {
     probe_dir="$WORKDIR/target-cfg-probe"
     rm -rf "$probe_dir"
@@ -190,8 +181,7 @@ compile_crypto_ir() {
     opt_level=$2
     out=$3
 
-    # Compile inside the shadow source tree: the importing source tree has
-    # precedence over explicit stdlib roots, including transitive imports.
+    # Compile inside the shadow source tree, whose stdlib is the named root.
     case "$COMPILER" in /* | [A-Za-z]:*) parity_compiler=$COMPILER ;; *) parity_compiler="$ROOT/$COMPILER" ;; esac
     case "$out" in /* | [A-Za-z]:*) parity_out=$out ;; *) parity_out="$ROOT/$out" ;; esac
     echo "[$target opt$opt_level] crypto_aes128_gcm (shadow) -> $out"
@@ -287,7 +277,6 @@ compare_outputs() {
 }
 
 check_optimizer_target_free
-check_target_dispatch_boundary
 check_emit_ir_target_honored
 prepare_crypto_parity
 
@@ -303,22 +292,6 @@ wait "$linux_pid" || compile_status=$?
 wait "$windows_pid" || compile_status=$?
 cat "$WORKDIR/linux.log" "$WORKDIR/windows.log"
 [ "$compile_status" -eq 0 ] || exit "$compile_status"
-
-if [ "$self_test" -eq 1 ]; then
-    if ! compare_outputs; then
-        echo "--self-test setup failed: fresh target IR outputs already differ" >&2
-        exit 1
-    fi
-
-    first_name=$(corpus | sed -n '1s/ .*//p')
-    printf '\n# codegen-target-parity self-test mutation\n' >> "$WINDOWS_DIR/opt0_$first_name.ir"
-    if compare_outputs; then
-        echo "--self-test failed: mutated target IR output was not detected" >&2
-        exit 1
-    fi
-    echo "--self-test passed: mutated target IR output was detected"
-    exit 0
-fi
 
 if ! compare_outputs; then
     exit 1

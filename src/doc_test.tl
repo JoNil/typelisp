@@ -1110,6 +1110,7 @@
       target
       roots
       cfgs
+      cfgs
       (cfg_core.compiler-cfg-snapshot-to-env
         (& package-run.check-config.graph.cfgs))
       (& package-run.check-config.graph.roots)
@@ -1157,9 +1158,11 @@
                 (be_state.clone-compiler-backend-mode (& package-run.mode))
                 decls
                 owned-paths
+                (doc_svec.clone-vec roots)
                 cfgs
                 opt-level
-                (compiler_load.compiler-load-dirname path))
+                (compiler_load.compiler-load-dirname path)
+                lower.LowerPostExpand.Keep)
               target
               true
               (be_state.clone-compiler-backend-mode (& package-run.mode))
@@ -1780,10 +1783,7 @@
               (string.copy manifest-dir)
               (string.copy dep-path))))]
       (when
-        (and
-          (not
-            (compiler_load.compiler-load-github-dependency-path? (& dep-path)))
-          (doc-test-path-under-root? path dep-root))
+        (and (not dep.remote) (doc-test-path-under-root? path dep-root))
         (return true))))
   false)
 

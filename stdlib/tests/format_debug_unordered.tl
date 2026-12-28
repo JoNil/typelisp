@@ -27,11 +27,15 @@
 
 (clone.gen-clone Tag)
 
+(define tag-renders : i64
+  0)
+
 ;; lint-allow: function-name-case -- exact nominal suffix is the protocol key.
 (define (debug-Tag
   [value : (& Tag)]
   [sink : (&mut sink format.Formatter)]
   [_context : format.DebugContext]) : format.FormatResult
+  (+= tag-renders 1)
   (format.formatter-write-string! sink (string.copy (& value.label)))
   (format.formatter-result sink))
 
@@ -41,6 +45,7 @@
 
 (import (set.set i64) as int-set)
 (import (set.set String) as text-set)
+(import (set.set Tag) as tag-set)
 (import (hashmap.hashmap i64 i64) as int-map)
 (import (hashmap.hashmap String i64) as text-map)
 (import (hashmap.hashmap String Point) as point-map)
@@ -256,6 +261,22 @@
     (opaque-map.insert! m 1 (Opaque 7))
     (= (opaque-map.len (& m)) 1)))
 
+(define (set-keys-ok?) : bool
+  (let
+    [ints : int-set.Set (int-set.with-capacity 1)]
+    [tags : tag-set.Set (tag-set.new)]
+    (int-set.insert! ints 0)
+    (int-set.insert! ints (- -9223372036854775807 1))
+    (int-set.insert! ints 1)
+    (tag-set.insert! tags (Tag 1 "z"))
+    (tag-set.insert! tags (Tag 2 "a"))
+    (tag-set.insert! tags (Tag 3 "z"))
+    (set! tag-renders 0)
+    (and
+      (string.eq (format.format "{:?}" ints) "{-9223372036854775808, 0, 1}")
+      (string.eq (format.format "{:?}" tags) "{a, z, z}")
+      (= tag-renders 3))))
+
 (define (main) : i64
   (if (and
     (int-set-sets-ok?)
@@ -263,6 +284,7 @@
     (text-sets-ok?)
     (text-maps-ok?)
     (rendered-key-ties-ok?)
+    (set-keys-ok?)
     (modes-ok?)
     (nested-ok?)
     (opaque-map-ok?))

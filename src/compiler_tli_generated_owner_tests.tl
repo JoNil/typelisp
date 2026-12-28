@@ -99,13 +99,13 @@
     [request : api.TypecheckRequest
       (match (load.compiler-load-core-macro-prelude-with-roots-cfg
         (sym_env.sym-i64-empty)
-        (& roots)
+        (& stdlib-roots)
         cfgs)
         [(Ok prelude prelude-paths _ seen)
           (match (load.compiler-load-stdlib-prelude-file-with-roots-cfg
             (& path)
             seen
-            (& roots)
+            (& stdlib-roots)
             cfgs)
             [(Ok decls paths _ _)
               (api.typecheck-request-serial
@@ -150,7 +150,8 @@
             (extract.tli-extract-add-generated-sources
               ctx
               (& checked-paths)
-              (& sources))]
+              (& sources)
+              true)]
           [bundle : tli.TliBundle
             (extract.tli-extract-checked
               ctx

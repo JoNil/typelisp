@@ -19,7 +19,6 @@
 ;;
 ;; This is a main-free core (like the other `*_cli_core.tl` modules): the entry
 ;; `compile-cli-run [count]` reads the filtered argv from the public dispatcher.
-(import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
@@ -287,7 +286,7 @@
 (define (compile-cli-file-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
      --extra-tli <file> -o <file> --pic --no-entry --emit-ir --emit-tli
      --dump-ir --verify-ir --trace-passes "
@@ -296,7 +295,7 @@
 (define (compile-cli-batch-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
    --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
    --extra-tli <file> -o --emit-ir --dump-ir --emit-tli --pic --no-entry --verify-ir
    --prefix-cache-stats --windows-coff-plan "
@@ -386,8 +385,11 @@
           (& options)
           true)
         (set! request.paths.max-errors options.paths.max-errors)
+        (set! request.paths.comptime-fuel options.paths.comptime-fuel)
         (compiler_driver_core.compiler-driver-use-error-limit!
           options.paths.max-errors)
+        (compiler_driver_core.compiler-driver-use-comptime-fuel!
+          options.paths.comptime-fuel)
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
@@ -518,8 +520,11 @@
             [else (compile-cli-unknown-argument! (&mut args))])))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
       (set! request.paths.max-errors options.paths.max-errors)
+      (set! request.paths.comptime-fuel options.paths.comptime-fuel)
       (compiler_driver_core.compiler-driver-use-error-limit!
         options.paths.max-errors)
+      (compiler_driver_core.compiler-driver-use-comptime-fuel!
+        options.paths.comptime-fuel)
       (let
         [resolved : compiler_load.ResolvedCompilerConfig
           (compiler_load.compiler-resolve-source-config (& options))]
@@ -739,8 +744,13 @@
           cfgs)]
       (if (= doctest-status 0)
         (let
+          [static-inline-preflight? : bool
+            (and
+              inline-preflight
+              (test_cli_core.tltest-readable-source-has-inline-tests?
+                input-path))]
           [inline-test-status : i64
-            (if inline-preflight
+            (if static-inline-preflight?
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 input-path
                 (& stdlib-roots)
@@ -798,6 +808,14 @@
                     compile-startup-profile
                     (startup_profile.compiler-startup-profile-mark-file-state-reset-end!)
                     unit)]
+                [post-roots : cli_svec.Vec
+                  (if (and inline-preflight (not static-inline-preflight?))
+                    (cli_svec.clone-vec (& stdlib-roots))
+                    (cli_svec.new))]
+                [post-output-path : String
+                  (if (and inline-preflight (not static-inline-preflight?))
+                    (string.copy (& output-path))
+                    "")]
                 [status : i64
                   (begin
                     (cfg
@@ -861,7 +879,31 @@
                 (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
                   state)
-                status))
+                (if (and
+                  (= status 0)
+                  inline-preflight
+                  (not static-inline-preflight?)
+                  (test_cli_core.tltest-job-has-expanded-test-for-source?
+                    (compiler_driver_core.compiler-driver-state-typecheck state)
+                    input-path))
+                  (let
+                    [post-status : i64
+                      (test_cli_core.tltest-inline-typecheck-file-with-cfg-forced
+                        input-path
+                        (& post-roots)
+                        target
+                        cfgs
+                        "typecheck-prefix-inline-compile"
+                        true)]
+                    (when
+                      (and
+                        (!= post-status 0)
+                        (not (string.eq (& post-output-path) "-")))
+                      (match (fs.try-remove-file-if-exists (& post-output-path))
+                        [(OkIoUnit) unit]
+                        [(ErrIoUnit _) unit]))
+                    post-status)
+                  status)))
             inline-test-status))
         (begin
           (cfg
@@ -1778,17 +1820,10 @@
   [entry-count : i64])
   (:cold) : unit
   (let
-    [backend-state : be_state.CompilerBackendState
-      (compiler_driver_core.compiler-driver-state-backend state)]
     [typecheck-state : tc_core.TcJobState
       (compiler_driver_core.compiler-driver-state-typecheck state)]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state typecheck-state)]
-    (be_operand.compiler-backend-state-slot-frame-cache-storage-ensure!
-      backend-state)
-    (be_operand.compiler-backend-state-immediate-cache-storage-ensure!
-      backend-state)
-    (be_facts.compiler-backend-state-slot-cache-reset! backend-state)
     (tc_core.tc-type-needs-resolution-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-size-cache-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-align-cache-storage-ensure-for-job! typecheck-state)
@@ -2511,7 +2546,7 @@
             (load.compiler-load-serial-test-session-state)]
           (match (compiler_driver_core.compiler-driver-open-tli-catalog-for-session!
             (& load-state)
-            (& input-path)
+            false
             target-cfg
             (& stdlib-roots)
             emit-cfgs
@@ -2603,7 +2638,8 @@
                             (tli_extract.tli-extract-add-generated-sources
                               ctx
                               (& checked-paths)
-                              (& pre-sources))]
+                              (& pre-sources)
+                              true)]
                           [all-records : (__tl_dyn-array
                             tli_extract.TliExtractModule)
                             (tli_extract.tli-extract-extend-records

@@ -211,6 +211,30 @@
   (match block
     [(Block label _) label]))
 
+(defenum LoopOffset
+  (No)
+  (Some i64 i64))
+
+(define (loop-offset
+  [op : ir.CompilerIrBinOp]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [ty : ir.CompilerIrType]) : LoopOffset
+  (unless (ir.ir-type-i64-or-u64? ty) (return (No)))
+  (match lhs
+    [(Var base)
+      (match rhs
+        [(I64 k)
+          (match op
+            [(Add) (Some base k)]
+            [(Sub)
+              (if (= k -9223372036854775808)
+                (No)
+                (Some base (- 0 k)))]
+            [_ (No)])]
+        [_ (No)])]
+    [_ (No)]))
+
 ;; Recognise the loop of BODY, which has one latch. HEADER-AT and LATCH-AT are the
 ;; positions of two of its blocks.
 (define (counted-loop
@@ -293,11 +317,11 @@
     [(Some _ update)
       (match update
         [(BinOp next-var (Add) lhs rhs ty)
-          (match (loop-value body rhs)
-            [(I64 amount)
-              (if (or (= amount 0) (not (ir.ir-type-i64-or-u64? ty)))
+          (match (loop-offset (Add) lhs (& (loop-value body rhs)) ty)
+            [(Some base amount)
+              (if (= amount 0)
                 (No)
-                (match (loop-def body (& (loop-value body lhs)))
+                (match (loop-def body (& (loop-value body (Var base))))
                   [(Some at phi)
                     (match phi
                       [(Phi counter inputs _)

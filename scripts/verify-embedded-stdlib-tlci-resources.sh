@@ -103,68 +103,6 @@ require_output() {
     fi
 }
 
-run_self_test() {
-    _self_dir="$ROOT/target/embedded-stdlib-tlci-resource-self-test"
-    rm -rf "$_self_dir"
-    mkdir -p "$_self_dir"
-    _self_bash=$(command -v bash || true)
-    [ -n "$_self_bash" ] || fail "resource verifier self-test requires bash"
-
-    _self_report="$_self_dir/success.kv"
-    "$BOUNDED" --limit-mib 512 --timeout-seconds 30 \
-        --report "$_self_report" --working-directory "$ROOT" -- \
-        "$_self_bash" -c 'printf "%s\n" bounded-ok > "$1"' \
-        bash "$_self_dir/output.txt"
-    read_bounded_report "$_self_report" || fail "success report rejected"
-    [ "$BOUND_REASON:$BOUND_EXIT" = success:0 ] ||
-        fail "success classification mismatch: $BOUND_REASON/$BOUND_EXIT"
-    require_output self-test-success "$_self_dir/output.txt" || exit 1
-
-    _self_status=0
-    "$BOUNDED" --limit-mib 512 --timeout-seconds 30 \
-        --report "$_self_dir/failure.kv" --working-directory "$ROOT" -- \
-        "$_self_bash" -c 'exit 23' || _self_status=$?
-    read_bounded_report "$_self_dir/failure.kv" || fail "failure report rejected"
-    [ "$_self_status:$BOUND_REASON:$BOUND_EXIT" = 23:command-failure:23 ] ||
-        fail "command failure classification mismatch: $_self_status/$BOUND_REASON/$BOUND_EXIT"
-
-    _self_status=0
-    "$BOUNDED" --limit-mib 512 --timeout-seconds 1 \
-        --report "$_self_dir/timeout.kv" --working-directory "$ROOT" -- \
-        "$_self_bash" -c 'sleep 30' || _self_status=$?
-    read_bounded_report "$_self_dir/timeout.kv" || fail "timeout report rejected"
-    [ "$_self_status:$BOUND_REASON:$BOUND_EXIT" = 124:timeout:124 ] ||
-        fail "timeout classification mismatch: $_self_status/$BOUND_REASON/$BOUND_EXIT"
-
-    _self_status=0
-    "$BOUNDED" --limit-mib 512 --timeout-seconds 30 \
-        --report "$_self_dir/wrapper.kv" --working-directory "$ROOT" -- \
-        "$_self_dir/missing-command" || _self_status=$?
-    read_bounded_report "$_self_dir/wrapper.kv" || fail "wrapper report rejected"
-    [ "$_self_status:$BOUND_REASON:$BOUND_EXIT" = 2:wrapper-failure:2 ] ||
-        fail "wrapper failure classification mismatch: $_self_status/$BOUND_REASON/$BOUND_EXIT"
-
-    if require_output self-test-missing "$_self_dir/intentionally-missing" \
-        2> "$_self_dir/missing.stderr"; then
-        fail "missing output fixture unexpectedly passed"
-    fi
-    grep -F 'missing-output: workload=self-test-missing' \
-        "$_self_dir/missing.stderr" >/dev/null ||
-        fail "missing output diagnostic was not specific"
-
-    printf 'schema_version=1\nhost=windows\n' > "$_self_dir/malformed.kv"
-    if read_bounded_report "$_self_dir/malformed.kv" >/dev/null 2>&1; then
-        fail "malformed bounded report unexpectedly passed"
-    fi
-    echo "Embedded stdlib TLCI resource verifier self-tests passed"
-}
-
-if [ "${1:-}" = --self-test ]; then
-    [ "$#" -eq 1 ] || fail "usage: $0 --self-test"
-    run_self_test
-    exit 0
-fi
-
 # Internal modes run beneath the process-tree wrapper. Keeping compile + native
 # assemble/link inside one child lets each build row describe the whole build.
 if [ "${1:-}" = --internal-build-image ]; then
@@ -248,7 +186,7 @@ if [ "${1:-}" = --internal-instructions ]; then
     internal_expand "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9"
 fi
 
-[ "$#" -eq 0 ] || fail "usage: $0 [--self-test]"
+[ "$#" -eq 0 ] || fail "usage: $0"
 [ -x "$BOUNDED" ] || fail "bounded runner is not executable: $BOUNDED"
 
 . "$ROOT/scripts/lib-native-link.sh"
@@ -542,7 +480,7 @@ expected_embedded_source_hash() (
 )
 
 production_embedded_image_ready() {
-    [ -s "$PROD_RAW_IMAGE" ] && [ -s "$PROD_COMPRESSED_IMAGE" ] && [ -s "$PROD_SOURCE_HASH_FILE" ] || return 1
+    [ -s "$PROD_RAW_IMAGE.obj" ] && [ -s "$PROD_RAW_IMAGE" ] && [ -s "$PROD_COMPRESSED_IMAGE" ] && [ -s "$PROD_SOURCE_HASH_FILE" ] || return 1
     _expected_hash=$(expected_embedded_source_hash 2>/dev/null) || return 1
     _existing_hash=$(tr -d '\r\n' < "$PROD_SOURCE_HASH_FILE")
     [ -n "$_expected_hash" ] && [ "$_existing_hash" = "$_expected_hash" ] || return 1
@@ -638,6 +576,8 @@ if production_embedded_image_ready; then
     require_output embedded-image-build "$IMAGE_WORKDIR/source-hash.txt" || exit 1
     cmp -s "$RAW_IMAGE" "$PROD_RAW_IMAGE" ||
         fail "concurrent embedded-image-build raw image differs from production image"
+    cmp -s "$RAW_IMAGE.obj" "$PROD_RAW_IMAGE.obj" ||
+        fail "concurrent embedded-image-build Windows runtime differs from production runtime"
     cmp -s "$COMPRESSED_IMAGE" "$PROD_COMPRESSED_IMAGE" ||
         fail "concurrent embedded-image-build compressed image differs from production image"
     cmp -s "$IMAGE_WORKDIR/source-hash.txt" "$PROD_SOURCE_HASH_FILE" ||

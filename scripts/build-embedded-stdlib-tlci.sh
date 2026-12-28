@@ -252,8 +252,7 @@ printf '%s' "$SOURCE_HASH" > "$SOURCE_HASH_FILE"
 # names interned while loading it. Run from the selected source root with
 # root-relative stdlib/src roots, so those names are the same `stdlib/...`
 # paths the compiler's own embedded-source route uses, and the image bytes do
-# not depend on the absolute checkout location (#9667). The selected root is
-# also the cwd, so cwd-relative stdlib lookups read that tree, never another one.
+# not depend on the absolute checkout location (#9667).
 cd "$SOURCE_ROOT"
 run_builder surface stdlib "$SURFACE" "$HOST_TARGET" "$PRODUCER_IDENTITY" "$SOURCE_HASH"
 run_builder image "$MANIFEST" stdlib "$OUTPUT" "$HOST_TARGET" "$PRODUCER_IDENTITY" "$SURFACE"
@@ -265,6 +264,10 @@ cd "$ROOT"
 }
 
 ENVELOPE="$OUTPUT.tlch"
+[ -s "$OUTPUT.obj" ] || {
+    echo "embedded stdlib builder emitted no Windows runtime: $OUTPUT.obj" >&2
+    exit 1
+}
 [ -s "$ENVELOPE" ] || {
     echo "embedded stdlib tlci encoder emitted no envelope: $ENVELOPE" >&2
     exit 1

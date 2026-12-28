@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-archive-member-limit	4	linux	stage2 archive member limit	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/archive-member-limit.cases	linux-1	-	compiler,stdlib,corpus	Checks that an ordinary Linux project links and runs a GNU static archive containing more than 8,192 members.

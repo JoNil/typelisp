@@ -217,7 +217,7 @@ correctness_pool_job() {
     tl_bin="$WORKDIR/$name.typelisp$EXE"
     c_bin="$WORKDIR/$name.clang_auto$EXE"
     run_build "$WORKDIR/$name.typelisp" \
-        "$COMPILER" build "$dir/bench.tl" -o "$tl_bin" $TARGET_ARGS
+        "$COMPILER" build "$dir/bench.tl" --stdlib-root "$ROOT/stdlib" -o "$tl_bin" $TARGET_ARGS
     run_build "$WORKDIR/$name.clang_auto" \
         clang -O2 "$dir/baseline.c" -o "$c_bin"
 

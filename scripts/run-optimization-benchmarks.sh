@@ -247,10 +247,10 @@ compile_tl_correctness() {
     set +e
     if [ -n "$TL_CORRECTNESS_OPT_LEVEL" ]; then
         # shellcheck disable=SC2086
-        "$COMPILER" compile "$_src" -o "$_asm" $TL_COMPILE_TARGET_ARGS --opt-level "$TL_CORRECTNESS_OPT_LEVEL" > "$_out" 2> "$_err"
+        "$COMPILER" compile "$_src" --stdlib-root "$ROOT/stdlib" -o "$_asm" $TL_COMPILE_TARGET_ARGS --opt-level "$TL_CORRECTNESS_OPT_LEVEL" > "$_out" 2> "$_err"
     else
         # shellcheck disable=SC2086
-        "$COMPILER" compile "$_src" -o "$_asm" $TL_COMPILE_TARGET_ARGS > "$_out" 2> "$_err"
+        "$COMPILER" compile "$_src" --stdlib-root "$ROOT/stdlib" -o "$_asm" $TL_COMPILE_TARGET_ARGS > "$_out" 2> "$_err"
     fi
     _status=$?
     set -e

@@ -172,3 +172,203 @@ run build "{{dir}}/main.tl" --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
 stderr empty
 exec "{{dir}}/source{{exe}}"
 exit 42
+
+# An unaliased import of a module that an earlier import generated declares its
+# types for the importer's layouts, whichever import comes first (#12718). Each
+# `same!` compares a layout with that of a handwritten type and rejects the
+# program when they differ. A type that nothing declares stays unknown.
+case comptime-layout-unaliased-import
+file g.tl
+(import stdlib.comptime)
+(defmacro (emit-m) : Module
+  `(begin
+    (module gen.m)
+    (defstruct Late (a i64) (b i64) (c i64))
+    (defenum Choice (A i64 i64) (B) (C))
+    (defstruct Inner (p Late) (q Late))
+    (defstruct View (:lifetimes a) (p (& a i64)))))
+(defmacro (user) : Module
+  `(begin
+    (module gen.user)
+    (import g)
+    (import (g.emit-m))
+    (defstruct Wrap (x Late) (y i64))))
+end-file
+file lib.tl
+(import g)
+(import (g.emit-m))
+(defstruct Wrap (x Late) (y i64))
+(defstruct Chosen (x Choice) (y i64))
+(defstruct Nest (x Wrap) (y Wrap))
+(defenum Payload (P Inner) (Q))
+end-file
+file hand.tl
+(defstruct Late (a i64) (b i64) (c i64))
+(defenum Choice (A i64 i64) (B) (C))
+(defstruct Inner (p Late) (q Late))
+(defstruct Wrap (x Late) (y i64))
+(defstruct Chosen (x Choice) (y i64))
+(defstruct Nest (x Wrap) (y Wrap))
+(defenum Payload (P Inner) (Q))
+end-file
+file size.tl
+(import stdlib.comptime)
+(defmacro (of [t : type]) : i64
+  (comptime.expr-int (size-of t)))
+(defmacro (same! [t : type] [hand : type]) : i64
+  (if (= (size-of t) (size-of hand))
+    (comptime.expr-int 10)
+    (comptime.comptime-error "size differs from the handwritten type")))
+(defmacro (of-value [e : Expr]) : i64
+  (comptime.expr-int (size-of (comptime.expr-type e))))
+(defmacro (typed [e : Expr]) : i64
+  (let
+    [_t : Expr (comptime.expr-type e)]
+    (comptime.expr-int 1)))
+end-file
+file generated-first.tl
+(import g)
+(import size)
+(import hand)
+(import (g.emit-m) as m)
+(import lib)
+(define all : i64
+  (+ (+ (size.same! lib.Wrap hand.Wrap) (size.same! lib.Chosen hand.Chosen))
+    (+ (size.same! lib.Nest hand.Nest) (size.same! lib.Payload hand.Payload))))
+(define (main) : i64 (+ all (size.of lib.Wrap)))
+end-file
+file generated-last.tl
+(import g)
+(import size)
+(import hand)
+(import lib)
+(import (g.emit-m) as m)
+(define all : i64
+  (+ (+ (size.same! lib.Wrap hand.Wrap) (size.same! lib.Chosen hand.Chosen))
+    (+ (size.same! lib.Nest hand.Nest) (size.same! lib.Payload hand.Payload))))
+(define (main) : i64 (+ all (size.of lib.Wrap)))
+end-file
+file generated-importer.tl
+(import g)
+(import size)
+(import hand)
+(import (g.emit-m) as m)
+(import (g.user) as u)
+(define (main) : i64 (+ (size.same! u.Wrap hand.Wrap) (size.of u.Wrap)))
+end-file
+file producer-m.tl
+(import g)
+(import (g.emit-m) as m)
+(define (main) : i64 0)
+end-file
+file producer-lib.tl
+(import lib)
+(define (main) : i64 0)
+end-file
+# The import must not leave answers from before it: `B` is a variant of both
+# enums, `C` only of the generated one, and `Held` holds a reference only
+# through the generated struct.
+file variants.tl
+(import g)
+(import size)
+(import (g.emit-m) as m)
+(defenum Near (B) (Own i64))
+(define (tag [n : Near]) : i64
+  (match n [(B) 2] [(Own _) 1]))
+(define (before) : i64
+  (+ (size.of-value B) (tag B)))
+(define (shadow [C : i64]) : i64
+  (size.of-value C))
+(import (g.emit-m))
+(define (after) : i64
+  (+ (size.of-value B) (tag B)))
+(define (main) : i64
+  (+ (+ (before) (after)) (+ (shadow 1) (size.of-value C))))
+end-file
+file near.tl
+(import g)
+(import size)
+(defstruct Held (:lifetimes a) (v (View a)))
+(define (pick [h : (Held a)] [_n : i64]) : (Held a)
+  h)
+(define (held-before [h : (Held a)]) : i64
+  (size.typed (pick h 1)))
+(import (g.emit-m))
+(define (held-after [x : (& a i64)]) : i64
+  (size.of-value (pick (Held (View x)) 1)))
+end-file
+file holds.tl
+(import g)
+(import (g.emit-m) as m)
+(import near)
+(define (main) : i64
+  (let
+    [x : i64 1]
+    (+ (near.held-before (near.Held (m.View (& x)))) (near.held-after (& x)))))
+end-file
+file undeclared.tl
+(import g)
+(import size)
+(import (g.emit-m) as m)
+(import (g.emit-m))
+(defstruct Wrap (x Late) (y Nowhere))
+(define (main) : i64 (size.of Wrap))
+end-file
+cwd {{dir}}
+step generated-first-check
+run check generated-first.tl
+stderr empty
+step generated-first
+run run generated-first.tl
+exit 72
+stderr empty
+step generated-first-source-stdlib
+run run generated-first.tl --no-prebuilt-stdlib
+exit 72
+stderr empty
+step generated-last-check
+run check generated-last.tl
+stderr empty
+step generated-last
+run run generated-last.tl
+exit 72
+stderr empty
+step generated-last-source-stdlib
+run run generated-last.tl --no-prebuilt-stdlib
+exit 72
+stderr empty
+step generated-importer-check
+run check generated-importer.tl
+stderr empty
+step generated-importer
+run run generated-importer.tl
+exit 42
+stderr empty
+step same-variant-before-and-after
+run run variants.tl
+exit 68
+stderr empty
+step holding-struct-before-and-after
+run run holds.tl
+exit 9
+stderr empty
+step prebuilt-generated-module
+run compile producer-m.tl --emit-tli --target {{host-target}} -o producer-m.tli
+stderr empty
+run compile generated-first.tl --target {{host-target}} --extra-tli producer-m.tli -o first.s
+stderr empty
+step prebuilt-importer
+run compile producer-lib.tl --emit-tli --target {{host-target}} -o producer-lib.tli
+stderr empty
+run compile generated-first.tl --target {{host-target}} --extra-tli producer-lib.tli -o first.s
+stderr empty
+run compile generated-last.tl --target {{host-target}} --extra-tli producer-lib.tli -o last.s
+stderr empty
+step undeclared-type
+run check undeclared.tl
+exit nonzero
+stderr contains error[E0506]: size-of expects a known type argument
+step undeclared-type-build
+run build undeclared.tl -o undeclared{{exe}}
+exit nonzero
+stderr contains error[E0506]: size-of expects a known type argument

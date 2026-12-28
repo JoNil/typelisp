@@ -12,6 +12,7 @@
 (import stdlib.string)
 (import stdlib.str_cat)
 (import compiler_driver_core as driver)
+(import compiler_lower)
 (import compiler_ast_types as ast)
 (import compiler_parse_core as parser)
 (import compiler_assemble_linux_x64 as linux_asm)
@@ -61,9 +62,11 @@
                             (Scalar)
                             (deref decls-box)
                             (ast.ast-decl-path-list-new)
+                            (roots_vec.new)
                             (cfg_core.compiler-cfg-empty)
                             level
-                            ""))]
+                            ""
+                            compiler_lower.LowerPostExpand.Keep))]
                       (match (unsafe
                         ;; unsafe: the optimizer's global pass state is reset before this arena ends
                         (driver.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt

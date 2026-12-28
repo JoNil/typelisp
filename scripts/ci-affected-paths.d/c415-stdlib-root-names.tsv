@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/cli/c415-stdlib-root-names.cases	stage2-c415-stdlib-root-names	@corpus	Stdlib root symbol name cases.

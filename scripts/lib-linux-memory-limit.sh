@@ -196,6 +196,7 @@ linux_memory_limit_systemd_available() {
         --collect \
         --same-dir \
         --service-type=exec \
+        --nice="$(nice)" \
         --expand-environment=no \
         --property=MemoryAccounting=yes \
         --property=MemoryMax=67108864 \
@@ -442,6 +443,7 @@ linux_memory_limit_run_systemd() {
     # The hook writes labelled lines, and its own errors, so an OOM report can
     # show what it saw: `ran`, `cgroup PATH`, `kills N` and `peak N`.
     _linux_memory_limit_record_peak='{ echo ran; while read -r line; do case $line in 0::*) cgroup="/sys/fs/cgroup${line#0::}"; cgroup="${cgroup%/.control}/workload"; echo "cgroup $cgroup"; kills=0; while read -r key value; do if [ "$key" = oom_kill ]; then kills=$value; fi; done < "$cgroup/tlmem-run/memory.events"; echo "kills $kills"; read -r peak < "$cgroup/memory.peak" && echo "peak $peak" ;; esac; done < /proc/self/cgroup; } > "$TYPELISP_LINUX_MEMORY_LIMIT_CGROUP_PEAK_FILE" 2>&1 || true'
+    # A unit starts at the user manager's nice value, so pass the caller's own.
     _linux_memory_limit_status=0
     set -- env "TYPELISP_LINUX_MEMORY_LIMIT_CGROUP_PEAK_FILE=$_linux_memory_limit_cgroup_peak" \
         LC_ALL=C SYSTEMD_COLORS=0 systemd-run \
@@ -451,6 +453,7 @@ linux_memory_limit_run_systemd() {
         --collect \
         --same-dir \
         --service-type=exec \
+        --nice="$(nice)" \
         --property=MemoryAccounting=yes \
         --property="MemoryMax=$_linux_memory_limit_service_bytes" \
         --property=MemorySwapMax=0 \
@@ -1232,6 +1235,11 @@ linux_memory_limit_sample_workload() {
         echo "process-group sampler cannot read monotonic launch time" >&2
         return 1
     }
+    # POSIX asynchronous lists may replace fd 0 with /dev/null before applying
+    # their redirections (dash does). Save stdin before starting that list, and
+    # reset INT/QUIT via env because dash 0.5.12 cannot reset them in a
+    # non-interactive subshell (#9359).
+    exec 3<&0
     setsid sh -c '
         gate=$1
         leaf=$2
@@ -1245,10 +1253,11 @@ linux_memory_limit_sample_workload() {
         unset TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT
         TYPELISP_LINUX_MEMORY_LIMIT_NODE=$node
         export TYPELISP_LINUX_MEMORY_LIMIT_NODE
-        exec "$@"
+        exec env --default-signal=INT,QUIT -- "$@"
     ' sh "$_linux_memory_limit_gate" "$_linux_memory_limit_leaf" \
-        "$_linux_memory_limit_workload" "$@" &
+        "$_linux_memory_limit_workload" "$@" <&3 3<&- &
     _linux_memory_limit_pid=$!
+    exec 3<&-
     _linux_memory_limit_gate_status=0
     linux_memory_limit_open_gate "$_linux_memory_limit_isolation_start" ||
         _linux_memory_limit_gate_status=$?

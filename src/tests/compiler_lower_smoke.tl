@@ -332,7 +332,7 @@
           cfgs
           true
           2
-          driver.CompilerDriverAfterLoadObserver.None)
+          lower.LowerPostExpand.Keep)
           [(Ok _ _ _ _ _ _ lower-owner)
             (lower.compiler-lower-arena-state-release!
               (lower.compiler-lower-state-arenas lower-owner))
@@ -392,7 +392,7 @@
             cfgs
             true
             2
-            driver.CompilerDriverAfterLoadObserver.None)
+            lower.LowerPostExpand.Keep)
             [(Ok _ _ _ _ _ _ lower-owner)
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas lower-owner))

@@ -1,0 +1,19 @@
+# Two stack arguments of different width trade places in a tail call: each
+# moves in its own width, so the i64 keeps its upper half.
+file swap.tl
+(define (g [a : i64] [b : i64] [c : i64] [d : i64] [p : i64] [q : i64] [s : f64] [t : f64] [u : f64] [v : f64] [w : f64] [x : f64] [y : f64] [z : f64] [r : f32] [e : i64]) (:cold) : i64
+  (if (> a 1000)
+    (g (- a 1) b c d p q s t u v w x y z r e)
+    (+ a b c d p q (cast (+ s t u v w x y z) : i64) (cast r : i64) (shr e 40))))
+(define (fwd [a : i64] [b : i64] [c : i64] [d : i64] [p : i64] [q : i64] [s : f64] [t : f64] [u : f64] [v : f64] [w : f64] [x : f64] [y : f64] [z : f64] [e : i64] [r : f32]) (:cold) : i64
+  (g a b c d p q s t u v w x y z r e))
+(define (main) : i64
+  (fwd 1 1 1 1 1 1 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 (shl 24 40) (cast 4.0 : f32)))
+end-file
+
+case argument-slot-swap-widths
+source {{work}}/swap.tl
+args --stdlib-root {{root}}/stdlib
+opt 0 1 2 s
+do build-run
+exit 42

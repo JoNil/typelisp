@@ -104,7 +104,7 @@
     (str_cat.str-cat "encodes: " (string.copy (& expected))))
   (test.assert-string-eq
     (str_cat.str-cat
-      (mir_print.mir-instr-format-placeholder (& ins))
+      (mir_print.format-non-layout-instr (& ins) "sym" 0)
       reads
       " >"
       (spell (fx.mir-instr-writes (& ins))))
@@ -137,7 +137,7 @@
       16]
     [(= op mo.mir-op-jcc-local) (+ mo.mir-cc-jmp-local 1)]
     [(= op mo.mir-op-sys) 5]
-    [(= op mo.mir-op-fp) mo.mir-fp-subop-count]
+    [(= op mo.mir-op-fp) mo.mir-fp-count]
     [else 1]))
 
 (define (register-named [name : (& str)]) : i64
@@ -419,7 +419,7 @@
 ;; general register just when the text has it.
 (define (check-masks [ins : (& mo.MirInstr)]) : String
   (let
-    [text : String (mir_print.mir-instr-format-placeholder ins)]
+    [text : String (mir_print.format-non-layout-instr ins "sym" 0)]
     [named : i64 (named-in (& text))]
     [uses : i64 (fx.mir-instr-uses ins)]
     [writes : i64 (fx.mir-instr-writes ins)]
@@ -619,9 +619,9 @@
         (array 32 mem forms.vmovdqu-store)
         (array 65 mem forms.vmovdqu64-z-store)
         (array 64 reg forms.vpcmpq-z)
-        (array 64 reg forms.kandw)
+        (array 64 reg forms.kandq)
         (array 64 reg forms.kmovw-gk)
-        (array 64 reg forms.kmovw-kk)
+        (array 64 reg forms.kmovq-kk)
         (array 32 mo.mir-fp-vzeroupper 0))]
       (test.assert-i64-eq
         (bit-and
@@ -776,7 +776,7 @@
   ;; The vector sub-ops and `vzeroupper`, the last three, have no row.
   (test.assert-i64-eq
     (+ (cast (length fx.fp-rows) : i64) 3)
-    mo.mir-fp-subop-count
+    mo.mir-fp-count
     "a row for each fp sub-op")
   (for [i (iterator.range 0 mo.mir-fp-vec)]
     (test.assert-i64-eq (array-ref fx.fp-rows i).op i "fp row"))
@@ -803,8 +803,8 @@
       ;; One element, whatever the mask.
       (array 66 forms.vpbroadcastq-z 8)
       ;; An opmask, which has 64 bits at most.
-      (array 64 forms.kmovw-kk 8)
-      (array 64 forms.kmovw-store 8))]
+      (array 64 forms.kmovq-kk 8)
+      (array 64 forms.kmovq-store 8))]
     (test.assert-i64-eq
       (fx.mir-instr-mem-bytes
         (&
@@ -851,7 +851,7 @@
     (match (be_data.compiler-backend-shared-object-assembly
       (str_cat.str-cat
         "    .text\nf:\n    "
-        (mir_print.mir-instr-format-placeholder (& arena))
+        (mir_print.format-non-layout-instr (& arena) "sym" 0)
         "\n"))
       [(Ok text)
         (test.assert-true
@@ -1125,11 +1125,12 @@
     (spot
       (vec 66 mem forms.vmovdqu64-z-store 3 4 no-reg 0 8)
       "vmovdqu64 %zmm3, 8(%rsp){%k2} >")
-    (spot (vec 64 reg forms.kandw 3 2 1 0 0) "kandw %k1, %k2, %k3 >")
+    (spot (vec 64 reg forms.kandq 3 2 1 0 0) "kandq %k1, %k2, %k3 >")
     (spot (vec 64 reg forms.kmovw-gk 3 2 0 0 0) "kmovw %edx, %k3 >")
-    (spot (vec 64 reg forms.kmovw-kk 3 2 0 0 0) "kmovw %k2, %k3 >")
-    (spot (vec 64 mem forms.kmovw-kk 3 4 no-reg 0 8) "kmovw 8(%rsp), %k3 >")
-    (spot (vec 64 mem forms.kmovw-store 3 4 no-reg 0 8) "kmovw %k3, 8(%rsp) >")
+    (spot (vec 64 reg forms.kmovq-kg 3 2 0 0 0) "kmovq %k2, %rbx > %rbx")
+    (spot (vec 64 reg forms.kmovq-kk 3 2 0 0 0) "kmovq %k2, %k3 >")
+    (spot (vec 64 mem forms.kmovq-kk 3 4 no-reg 0 8) "kmovq 8(%rsp), %k3 >")
+    (spot (vec 64 mem forms.kmovq-store 3 4 no-reg 0 8) "kmovq %k3, 8(%rsp) >")
     (spot (vec 64 reg forms.knotb 3 2 0 0 0) "knotb %k2, %k3 >")
     (spot (vec 64 reg forms.knotw 3 2 0 0 0) "knotw %k2, %k3 >")
     (spot (vec 32 reg forms.vpxor 3 2 0 0 0) "vpxor %ymm0, %ymm2, %ymm3 > xmm3")

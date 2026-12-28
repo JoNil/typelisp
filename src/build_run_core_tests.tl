@@ -6,6 +6,7 @@
 (import (vector.vector String) as cli_svec)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
+(import compiler_intern as ci)
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.byte_buf)
@@ -15,6 +16,9 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
+(import native_tool_config_core as native_tools)
+(import native_link_manifest_types as native_types)
+(import external_link_plan_windows as win_plan)
 (import native_link_facts as nlf)
 (import native_link_lower as native_lower)
 (import linker_pe_manifest as pe_manifest)
@@ -538,7 +542,8 @@
     asm-dir
     asm-files
     (string.copy empty-name)
-    archive-path)
+    archive-path
+    (& (cli_svec.new)))
     [(Ok names) names]
     [(Err message) (io.panic message)]))
 
@@ -555,13 +560,14 @@
       "missing"
       (& files)
       "empty.s"
-      "missing.a")
+      "missing.a"
+      (& (cli_svec.new)))
       [(Ok _) (test.assert-true false "one member too many")]
       [(Err why)
         (test.assert-true
           (string.eq
             (& why)
-            "Error: cannot archive: more than 8192 archive members")
+            "Error: cannot archive: more than 65535 archive members")
           why)])))
 
 ;; Both targets assemble package and module archives in process with identical
@@ -1245,7 +1251,10 @@
   source-tool-link-extern-rows-keep-their-place
   (let
     [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
-    (ast.ast-decl-path-list-push-with-owner-id (&mut paths) "a.tl" 0)
+    (ast.ast-decl-path-list-push-with-owner-id
+      (&mut paths)
+      "a.tl"
+      (ci.intern "a.tl"))
     (match (parser.parse-ast-source
       "(extern (first) : i64
   (:link-search \"native\")
@@ -1301,7 +1310,7 @@
         (ast.ast-decl-path-list-push-with-owner-id
           (&mut paths)
           (string.copy (& file))
-          0))
+          (ci.intern (string.copy (& file)))))
       (match (parser.parse-ast-source
         "(module dep.lib)
 (unsafe (extern (f) : i64 (:link-lib \"m\") (:link-search \"./native/lib\")
@@ -1401,6 +1410,37 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
               "rows"))]
         [(Err _) (test.assert-true false "load")]))))
 
+;; A package lowers its declarations under the names its symbols use, and their
+;; provenance keeps the file. A synthetic provenance names none.
+(test
+  source-tool-link-extern-file-is-its-provenance
+  (for [synthetic? (iterator.range 0 2)]
+    (let
+      [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut paths)
+        "app/src/main.tl"
+        (ci.intern "app/src/main.tl")
+        (ci.intern
+          (if (= synthetic? 1)
+            "<generated>"
+            "/work/app/src/main.tl")))
+      (match (parser.parse-ast-source
+        "(unsafe (extern (f) : i64 (:link-search \"native\")))")
+        [(Ok (Program decls))
+          (test.assert-string-eq
+            (&
+              (source-tool-link-test-rows
+                (&
+                  (build_run.source-tool-link-inputs-from-decls
+                    (& (deref decls))
+                    (& paths)))))
+            (if (= synthetic? 1)
+              "search-path app/src/native <- extern `f` (app/src/main.tl)\n"
+              "search-path /work/app/src/native <- extern `f` (/work/app/src/main.tl)\n")
+            "declaring file")]
+        [_ (test.assert-true false "extern source")]))))
+
 ;; A hydrated archive links but is nobody's declaration.
 (test
   source-tool-link-facts-hydrated-archive-is-unlisted
@@ -1476,3 +1516,420 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       (& out)
       "m -Wl,--as-needed z -Wl,--no-as-needed z -Wl,--as-needed a.o ./b.so -Wl,--no-as-needed ./b.so "
       "linked rows")))
+
+;; Raw library arguments (`-l`, `-Wl,-l`, `--library`, `-pthread`) linked under
+;; `--as-needed` stay when repeated after `--no-as-needed`, while non-library
+;; raw arguments stay deduplicated.
+(test
+  source-tool-link-rows-keep-raw-library-args-across-as-needed
+  (let
+    [inputs : build_run.SourceToolNativeLink
+      (build_run.source-tool-link-inputs-empty)]
+    [out : String ""]
+    (for [value
+      (array
+        "-L/tmp/lib"
+        "-Wl,--as-needed"
+        "-lfoo"
+        "-lfoo"
+        "-Wl,-lbar"
+        "-Wl,-l,baz"
+        "-Wl,--library=qux"
+        "-Wl,--library,quux"
+        "-pthread"
+        "-Wl,-rpath,-lnotlib"
+        "-Wl,--no-as-needed"
+        "-L/tmp/lib"
+        "-Wl,-rpath,-lnotlib"
+        "-lfoo"
+        "-lfoo"
+        "-Wl,-lbar"
+        "-Wl,-l,baz"
+        "-Wl,--library=qux"
+        "-Wl,--library,quux"
+        "-pthread"
+        "-pthread")]
+      (set!
+        inputs
+        (source-tool-link-test-add inputs (nlf.NativeLinkKind.RawArg) value)))
+    (let
+      [linked : nlf.NativeLinkFacts
+        (source-tool-link-test-linked (Linux) (& inputs))]
+      (for [row (& linked.rows)]
+        (set! out (str_cat.str-cat out (& row.value) " "))))
+    (test.assert-string-eq
+      (& out)
+      "-L/tmp/lib -Wl,--as-needed -lfoo -Wl,-lbar -Wl,-l,baz -Wl,--library=qux -Wl,--library,quux -pthread -Wl,-rpath,-lnotlib -Wl,--no-as-needed -lfoo -Wl,-lbar -Wl,-l,baz -Wl,--library=qux -Wl,--library,quux -pthread "
+      "raw library args repeated across --as-needed/--no-as-needed")))
+
+;; Repeating a library (`(Library)` or raw `-l` / `-Wl,-l` / `--library` /
+;; `-pthread`) across `-Bstatic` and `-Bdynamic` (including comma-separated
+;; `-Wl,...` lists) keeps both lookups while still deduplicating repeats in the
+;; same mode.
+(test
+  source-tool-link-rows-keep-libraries-across-bstatic-bdynamic
+  (let
+    [inputs : build_run.SourceToolNativeLink
+      (build_run.source-tool-link-inputs-empty)]
+    [out : String ""]
+    (for [value
+      (array
+        "-Wl,-Bstatic"
+        "p"
+        "p"
+        "-lpick"
+        "-lpick"
+        "-Wl,-lpick"
+        "-Wl,-l,pick"
+        "-Wl,--library=pick"
+        "-Wl,--library,pick"
+        "-pthread"
+        "a.o"
+        "./b.so"
+        "-Wl,-z,relro,-Bdynamic"
+        "p"
+        "p"
+        "-lpick"
+        "-lpick"
+        "-Wl,-lpick"
+        "-Wl,-l,pick"
+        "-Wl,--library=pick"
+        "-Wl,--library,pick"
+        "-pthread"
+        "a.o"
+        "./b.so"
+        "-Wl,-z,now,-Bstatic,--as-needed"
+        "-lmix"
+        "-Wl,-Bdynamic"
+        "-lmix"
+        "-Wl,--no-as-needed"
+        "-lmix"
+        "-lmix")]
+      (set!
+        inputs
+        (source-tool-link-test-add
+          inputs
+          (if (= (string.string-length value) 1)
+            (nlf.NativeLinkKind.Library)
+            (nlf.NativeLinkKind.RawArg))
+          value)))
+    (let
+      [linked : nlf.NativeLinkFacts
+        (source-tool-link-test-linked (Linux) (& inputs))]
+      (for [row (& linked.rows)]
+        (set! out (str_cat.str-cat out (& row.value) " "))))
+    (test.assert-string-eq
+      (& out)
+      "-Wl,-Bstatic p -lpick -Wl,-lpick -Wl,-l,pick -Wl,--library=pick -Wl,--library,pick -pthread a.o ./b.so -Wl,-z,relro,-Bdynamic p -lpick -Wl,-lpick -Wl,-l,pick -Wl,--library=pick -Wl,--library,pick -pthread -Wl,-z,now,-Bstatic,--as-needed -lmix -Wl,-Bdynamic -lmix -Wl,--no-as-needed -lmix "
+      "libraries repeated across -Bstatic/-Bdynamic")))
+
+(test
+  source-tool-windows-sealed-link-plan-wiring
+  (let
+    [tmp : String
+      (match (fs.try-create-temp-dir "win-sealed-plan")
+        [(OkIoString d) d]
+        [(ErrIoString _) ""])]
+    [um-dir : String (fs.path-join (& tmp) "um")]
+    [work-dir : String (fs.path-join (& tmp) "work")]
+    [arch : (__tl_dyn-array u8)
+      (byte_buf.to-array (byte_buf.from-string "!<arch>\n"))]
+    [sha : (Array u8 32) (make-array u8 32)]
+    [lib-roots : (__tl_dyn-array native_types.NativeRootBinding)
+      (__tl_make-array native_types.NativeRootBinding 1)]
+    [pfiles : (__tl_dyn-array native_types.ProfileFile)
+      (__tl_make-array native_types.ProfileFile 1)]
+    (match (fs.try-mkdir-if-missing (& um-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& work-dir))
+      [_ unit])
+    (io.write-file
+      (& (fs.path-join (& um-dir) "kernel32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (io.write-file
+      (& (fs.path-join (& um-dir) "ntdll.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (io.write-file
+      (& (fs.path-join (& um-dir) "user32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (set!
+      (array-ref lib-roots 0)
+      (native_types.NativeRootBinding "um-lib" (string.copy (& um-dir))))
+    (set!
+      (array-ref pfiles 0)
+      (native_types.ProfileFile
+        "kernel32"
+        (native_types.NativePathRef
+          "um-lib"
+          "kernel32.lib"
+          (native_types.ImportLibraryFile)
+          (native_types.ExactContent
+            (native_types.ContentIdentity (cast 1 : u32) sha)))))
+    (let
+      [tools : native_tools.SourceToolBindings
+        (native_tools.SourceToolBindings
+          (process.command-with-exact-env-list
+            (process.command
+              (fs.path-join (& tmp) "link.exe")
+              (process.args-empty))
+            (process.env-empty))
+          (process.command "" (process.args-empty))
+          (string.copy (& work-dir))
+          (process.env-empty)
+          (native_tools.SourceToolOrigins "" "toolchain profile test" "unused")
+          (native_tools.ProfileSealed
+            (native_tools.SealedSelection
+              (native_tools.SelectionSource
+                "test.md.console"
+                "--toolchain-profile"
+                "gen1"
+                "")
+              lib-roots
+              pfiles
+              (win_plan.MsvcLink)
+              (native_types.ExactContent
+                (native_types.ContentIdentity (cast 1 : u32) sha)))))]
+      [inputs-ok : build_run.SourceToolNativeLink
+        (source-tool-link-test-add
+          (build_run.source-tool-link-inputs-empty)
+          (nlf.NativeLinkKind.Library)
+          "user32")]
+      [inputs-raw : build_run.SourceToolNativeLink
+        (source-tool-link-test-add
+          (build_run.source-tool-link-inputs-empty)
+          (nlf.NativeLinkKind.RawArg)
+          "/NOLOGO")]
+      [obj : String (fs.path-join (& work-dir) "app.obj")]
+      [bin : String (fs.path-join (& work-dir) "app.exe")]
+      (match (build_run.source-tool-windows-link-plan
+        (& tools)
+        (string.copy (& obj))
+        (string.copy (& bin))
+        (& inputs-ok)
+        true
+        "app.pdb"
+        false)
+        [(Ok plan)
+          (let
+            [argv : process.ProcessStringList
+              (process.command-argv (& plan.command))]
+            (test.assert-true plan.sealed? "plan is marked sealed")
+            (test.assert-true
+              plan.artifacts.ilk-disabled
+              "ILK disabled in inventory")
+            (test.assert-true
+              (string.eq (& plan.artifacts.pdb-altpath) "app.pdb")
+              "logical PDB altpath")
+            (test.assert-true
+              (process.command-env-exact? (& plan.command))
+              "exact child env")
+            (test.assert-true
+              (source-tool-string-list-contains? argv "/INCREMENTAL:NO")
+              "pins /INCREMENTAL:NO")
+            (test.assert-true
+              (source-tool-string-list-contains? argv "/PDBALTPATH:app.pdb")
+              "pins /PDBALTPATH")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "user32.lib"))
+              "never passes bare user32.lib")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "kernel32.lib"))
+              "never passes bare kernel32.lib"))]
+        [(Err why) (test.assert-true false why)])
+      (match (build_run.source-tool-windows-link-plan
+        (& tools)
+        obj
+        bin
+        (& inputs-raw)
+        false
+        ""
+        false)
+        [(Ok _)
+          (test.assert-true
+            false
+            "raw --link-arg must fail closed on sealed Windows path")]
+        [(Err why)
+          (test.assert-true
+            (string.contains (& why) "unsafe-argument")
+            (str_cat.str-cat "expected unsafe-argument rejection, got: " why))]))
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-dir) "kernel32.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-dir) "ntdll.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-dir) "user32.lib")))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& um-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& work-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& tmp))
+      [_ unit])))
+
+(test
+  source-tool-windows-sealed-link-plan-later-search-and-nested-sealed-lib
+  (let
+    [tmp : String
+      (match (fs.try-create-temp-dir "win-sealed-nested")
+        [(OkIoString d) d]
+        [(ErrIoString _) ""])]
+    [sdk-dir : String (fs.path-join (& tmp) "sdk")]
+    [um-dir : String (fs.path-join (& sdk-dir) "um")]
+    [um-x64-dir : String (fs.path-join (& um-dir) "x64")]
+    [extra-dir : String (fs.path-join (& tmp) "extra")]
+    [work-dir : String (fs.path-join (& tmp) "work")]
+    [arch : (__tl_dyn-array u8)
+      (byte_buf.to-array (byte_buf.from-string "!<arch>\n"))]
+    [sha : (Array u8 32) (make-array u8 32)]
+    [lib-roots : (__tl_dyn-array native_types.NativeRootBinding)
+      (__tl_make-array native_types.NativeRootBinding 1)]
+    [pfiles : (__tl_dyn-array native_types.ProfileFile)
+      (__tl_make-array native_types.ProfileFile 2)]
+    (match (fs.try-mkdir-if-missing (& sdk-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& um-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& um-x64-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& extra-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& work-dir))
+      [_ unit])
+    ;; Nested profile libraries only exist under sdk/um/x64, never flat at sdk/.
+    (io.write-file
+      (& (fs.path-join (& um-x64-dir) "kernel32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (io.write-file
+      (& (fs.path-join (& um-x64-dir) "user32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    ;; Library resolved via a SearchPath row added AFTER Library rows.
+    (io.write-file
+      (& (fs.path-join (& extra-dir) "extralib.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (set!
+      (array-ref lib-roots 0)
+      (native_types.NativeRootBinding "sdk-lib" (string.copy (& sdk-dir))))
+    (set!
+      (array-ref pfiles 0)
+      (native_types.ProfileFile
+        "kernel32"
+        (native_types.NativePathRef
+          "sdk-lib"
+          "um/x64/kernel32.lib"
+          (native_types.ImportLibraryFile)
+          (native_types.ExactContent
+            (native_types.ContentIdentity (cast 1 : u32) sha)))))
+    (set!
+      (array-ref pfiles 1)
+      (native_types.ProfileFile
+        "user32"
+        (native_types.NativePathRef
+          "sdk-lib"
+          "um/x64/user32.lib"
+          (native_types.ImportLibraryFile)
+          (native_types.ExactContent
+            (native_types.ContentIdentity (cast 1 : u32) sha)))))
+    (let
+      [tools : native_tools.SourceToolBindings
+        (native_tools.SourceToolBindings
+          (process.command-with-exact-env-list
+            (process.command
+              (fs.path-join (& tmp) "link.exe")
+              (process.args-empty))
+            (process.env-empty))
+          (process.command "" (process.args-empty))
+          (string.copy (& work-dir))
+          (process.env-empty)
+          (native_tools.SourceToolOrigins "" "toolchain profile test" "unused")
+          (native_tools.ProfileSealed
+            (native_tools.SealedSelection
+              (native_tools.SelectionSource
+                "test.nested.console"
+                "--toolchain-profile"
+                "gen1"
+                "")
+              lib-roots
+              pfiles
+              (win_plan.MsvcLink)
+              (native_types.ExactContent
+                (native_types.ContentIdentity (cast 1 : u32) sha)))))]
+      [inputs : build_run.SourceToolNativeLink
+        (source-tool-link-test-add
+          (source-tool-link-test-add
+            (source-tool-link-test-add
+              (build_run.source-tool-link-inputs-empty)
+              (nlf.NativeLinkKind.Library)
+              "extralib")
+            (nlf.NativeLinkKind.Library)
+            "user32")
+          (nlf.NativeLinkKind.SearchPath)
+          (& extra-dir))]
+      [obj : String (fs.path-join (& work-dir) "app.obj")]
+      [bin : String (fs.path-join (& work-dir) "app.exe")]
+      [path-mode : win_plan.WindowsPathMode
+        (cfg
+          windows
+          (win_plan.WindowsHostPaths)
+          (if (win_plan.windows-absolute-path? (& work-dir))
+            (win_plan.WindowsHostPaths)
+            (win_plan.PosixFakeToolHostPaths)))]
+      [expected-extra : String
+        (win_plan.join-host-path (& extra-dir) "extralib.lib" (& path-mode))]
+      [expected-k32 : String
+        (win_plan.join-host-path
+          (& sdk-dir)
+          "um/x64/kernel32.lib"
+          (& path-mode))]
+      [expected-u32 : String
+        (win_plan.join-host-path (& sdk-dir) "um/x64/user32.lib" (& path-mode))]
+      (match (build_run.source-tool-windows-link-plan
+        (& tools)
+        obj
+        bin
+        (& inputs)
+        false
+        ""
+        false)
+        [(Ok plan)
+          (let
+            [argv : process.ProcessStringList
+              (process.command-argv (& plan.command))]
+            (test.assert-true
+              (source-tool-string-list-contains? argv (& expected-extra))
+              "resolves Library via later SearchPath row")
+            (test.assert-true
+              (source-tool-string-list-contains? argv (& expected-k32))
+              "matches nested sealed profile kernel32.lib by leaf basename")
+            (test.assert-true
+              (source-tool-string-list-contains? argv (& expected-u32))
+              "matches nested sealed profile user32.lib by leaf basename")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "extralib.lib"))
+              "never passes bare extralib.lib")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "kernel32.lib"))
+              "never passes bare kernel32.lib"))]
+        [(Err why) (test.assert-true false why)]))
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-x64-dir) "kernel32.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-x64-dir) "user32.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& extra-dir) "extralib.lib")))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& um-x64-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& um-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& sdk-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& extra-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& work-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& tmp))
+      [_ unit])))

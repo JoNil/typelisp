@@ -272,21 +272,21 @@ mode avx2 avx512
 do compile
 in fn _tl_gather_overlap_gang_{{each}}
 each gather_i64 index_in_place split_gather lane_offset lane_tagged
-contains vpgatherqq
+match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
 
 case c420-disjoint-gather-i32
 source tests/spmd/gather_overlap_gang.tl
 mode avx2 avx512
 do compile
 in fn _tl_gather_overlap_gang_gather_i32
-contains vpgatherqd
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 
 case c420-disjoint-gather-f32
 source tests/spmd/gather_overlap_gang.tl
 mode avx2 avx512
 do compile
 in fn _tl_gather_overlap_gang_gather_f32
-contains vgatherqps
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 
 # Reading ahead of the store, or a whole gang behind it, is not a conflict.
 case c420-masked-order-kept

@@ -3,7 +3,6 @@
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import package_profile_core as pkg_profile)
-(import package_policy_core as pkg_policy)
 
 ;; build_cli_core_tests.tl - White-box tests for package builds: paths and
 ;; artifact status, assembly, preflight, the package graph and
@@ -49,6 +48,12 @@
 (cfg test (import tlci_core as tlci))
 (cfg test (import compiler_tlci_native_producer))
 (import build_cli_core as build)
+(cfg test (import package_archive as pa))
+(cfg test (import linker_input_file as link_file))
+(cfg test (import build_package_generation as pg))
+(cfg test (import build_package_generation_tests as pgt))
+(cfg test (import compiler_build_identity as producer))
+(cfg test (import stdlib.test))
 
 (cfg
   test
@@ -109,24 +114,84 @@
         ""))
     (io.panic "build package path layout smoke failed")))
 
-(cfg
-  test
-  (define (build-package-artifact-status-smoke-ok?) : bool
-    (and
-      (not (build.build-package-artifact-state-dirty? (& (Clean))))
-      (build.build-package-artifact-state-dirty? (& (Missing)))
-      (build.build-package-artifact-state-dirty? (& (Stale "metadata changed")))
-      (string.eq
-        (build.build-package-artifact-state-render (Stale "metadata changed"))
-        "metadata changed"))))
-
-(cfg
-  test
-  (test
-    build-package-artifact-status-smoke
+(test
+  build-package-worker-request-equality
+  (let
+    [request (pg.field "source" "a.tl")]
+    [resolved (pg.field "path" "one/a.tl")]
+    [policy (pg.field "lint" "deny")]
+    [expected (build.build-package-worker-request (& request) (& policy))]
+    [changed (pg.field "source" "b.tl")]
+    [lib (pg.empty-library)]
+    (set! lib.request (string.copy (& request)))
+    (set! lib.resolved (string.copy (& resolved)))
+    (set!
+      lib.lint
+      (str_cat.str-cat (string.copy (& policy)) (pg.field "outcome" "clean")))
     (unless
-      (build-package-artifact-status-smoke-ok?)
-      (io.panic "build package artifact status smoke failed"))))
+      (and
+        (string.eq
+          (& expected)
+          (& (build.build-package-worker-request (& lib.request) (& policy))))
+        (not
+          (string.eq
+            (& expected)
+            (& (build.build-package-worker-request (& changed) (& policy)))))
+        (not
+          (string.eq
+            (& expected)
+            (& (build.build-package-worker-request (& request) ""))))
+        (not
+          (build.build-package-selected?
+            (& (pg.empty-library))
+            (& request)
+            (& resolved)
+            true
+            ""))
+        (build.build-package-selected?
+          (& lib)
+          (& request)
+          (& resolved)
+          true
+          (& policy))
+        (not
+          (build.build-package-selected?
+            (& lib)
+            (& changed)
+            (& resolved)
+            true
+            (& policy)))
+        (not
+          (build.build-package-selected?
+            (& lib)
+            (& request)
+            (& (pg.field "path" "two/a.tl"))
+            true
+            (& policy)))
+        (not
+          (build.build-package-selected?
+            (& lib)
+            (& request)
+            (& resolved)
+            false
+            (& policy)))
+        (not
+          (build.build-package-selected?
+            (& lib)
+            (& request)
+            (& resolved)
+            true
+            (& (pg.field "lint" "warn")))))
+      (io.panic "worker request or selected inputs differ"))
+    (set! lib.lint "")
+    (when
+      (build.build-package-selected?
+        (& lib)
+        (& request)
+        (& resolved)
+        true
+        (& policy))
+      (io.panic "worker accepted an unlinted selection"))))
 
 (test
   build-package-final-assembly-invalid-fixups
@@ -345,7 +410,7 @@
   [target : be_state.CompilerBackendTarget]) : process.ProcessStringList
   (match (build.build-package-graph-link-inputs
     false
-    true
+    (& (build.Report))
     nodes
     (Release)
     target)
@@ -461,10 +526,14 @@
                 (load.CompilerPkgDep
                   "first-a"
                   "first"
+                  ""
+                  false
                   (package_dep_core.package-dep-activation-default))))
             (load.CompilerPkgDep
               "first-b"
               "first/."
+              ""
+              false
               (package_dep_core.package-dep-activation-default)))]
         [merged-catalog-deps : load.CompilerPkgDepList
           (build.build-package-graph-catalog-deps
@@ -504,6 +573,8 @@
           (load.CompilerPkgDep
             "dep"
             "../dep"
+            ""
+            false
             (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
@@ -524,6 +595,7 @@
         (set! options.target (target_cfg.CompilerTargetCfg.Linux))
         (set! options.opt-level 0)
         (match (build.build-package-schedule-pass
+          (&mut (pa.empty))
           (& (native_tools.bindings (& (native_tools.capture ".")) Linux))
           (& nodes)
           (build_string_i64_map.with-capacity 4)
@@ -548,51 +620,47 @@
           (load.CompilerPkgDep
             "runtime"
             "../runtime"
+            ""
+            false
             (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
             (& (load.compiler-pkg-dep-list-empty))
             dep)]
-        [resolve-manifest : load.CompilerPkgManifest
-          (build-package-graph-test-manifest-with-deps
-            "layer"
-            (load.clone-compiler-pkg-dep-list (& deps)))]
         [graph-node : build.BuildPackageGraphNode
           (build.BuildPackageGraphNode
             "acquired/layer/typelisp.pkg"
+            (build-package-graph-test-manifest-with-deps
+              "layer"
+              (load.clone-compiler-pkg-dep-list (& deps)))
+            (Local)
+            true)]
+        [dup-node : build.BuildPackageGraphNode
+          (build.BuildPackageGraphNode
+            "other/layer/typelisp.pkg"
             (build-package-graph-test-manifest-with-deps "layer" deps)
             (Local)
             true)]
         [state : build.BuildPackageGraphState
-          (build.BuildPackageGraphState
-            (build_string_i64_map.with-capacity 4)
-            (build.build-package-graph-node-vec-with-capacity 4))]
-        [paths : cli_option.CompilerInvocationPaths
-          (cli_option.compiler-invocation-paths)]
-        [_locked : String
-          (pkg_policy.package-policy-option!
-            (&mut paths.package-policy)
-            "--locked")]
-        (and
-          (match (build.build-package-resolve-manifest-deps
-            (&mut paths)
-            "unreadable/typelisp.pkg"
-            (& resolve-manifest)
-            (package_dep_core.PackageDepContext.TestContext)
-            (target_cfg.CompilerTargetCfg.Linux))
-            [(Err (PackageFailure diag))
-              (string.eq
-                (compiler_diagnostic.compiler-diagnostic-message
-                  (& (deref diag)))
-                "build: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [_ false])
-          (match (build.build-package-graph-add-node graph-node state)
-            [(Err (PackageFailure diag))
-              (string.eq
-                (compiler_diagnostic.compiler-diagnostic-message
-                  (& (deref diag)))
-                "build: acquired manifest at acquired/layer/typelisp.pkg: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [_ false]))))
+          (build.build-package-graph-initial-state "root/typelisp.pkg")]
+        (match (build.build-package-graph-add-node graph-node state)
+          [(Err _) false]
+          [(Ok next)
+            (and
+              (= (build.build-package-graph-node-vec-len (& next.order)) 1)
+              (match (build.build-package-graph-add-node dup-node next)
+                [(Err (PackageFailure diag))
+                  (let
+                    [msg
+                      (compiler_diagnostic.compiler-diagnostic-message
+                        (& (deref diag)))]
+                    (and
+                      (string.contains
+                        (& msg)
+                        "package `layer` is reached at two different sources")
+                      (string.contains (& msg) "acquired/layer/typelisp.pkg")
+                      (string.contains (& msg) "other/layer/typelisp.pkg")))]
+                [_ false]))])))
     (io.panic "build package graph vector smoke failed")))
 
 (cfg
@@ -659,7 +727,7 @@
             [next : tlci.TlciSpmdSpecialization
               (tlci.tlci-spmd-specializations-ref emitted 1)]
             (and
-              (string.eq item.abi "spmd-call-v1")
+              (string.eq item.abi "spmd-call-v2")
               (string.eq item.backend "scalar")
               (= item.lanes 1)
               (string.eq item.args "uv")
@@ -853,517 +921,13 @@
 
 (cfg
   test
-  (define (build-package-rollback-test-expect-ok
+  (define (build-package-test-expect-ok
     [result : io.ResultIoUnit]
     [context : String]) : unit
     (match result
       [(OkIoUnit) unit]
       [(ErrIoUnit error)
         (io.panic (str_cat.str-cat context ": " (io.error-message error)))])))
-
-(cfg
-  test
-  (define (build-package-rollback-test-temp [label : String]) : String
-    (match (fs.try-create-temp-dir (& label))
-      [(OkIoString path) path]
-      [(ErrIoString error)
-        (io.panic
-          (str_cat.str-cat
-            "build package rollback test temp: "
-            (io.error-message error)))])))
-
-(cfg
-  test
-  (define (build-package-rollback-test-path
-    [root : (& root str)]
-    [name : String]) : String
-    (fs.path-join root (& name))))
-
-(cfg
-  test
-  (define (build-package-rollback-test-stage [root : (& root str)]) : build.BuildPackageStagePaths
-    (let
-      [name : String "stage"]
-      [dir : String (fs.path-join root (& name))]
-      (build-package-rollback-test-expect-ok
-        (fs.try-mkdir (& dir))
-        "build package rollback test mkdir stage")
-      (build.BuildPackageStagePaths
-        (string.copy (& dir))
-        (build-package-rollback-test-path dir "a")
-        (build-package-rollback-test-path dir "o")
-        (build-package-rollback-test-path dir "r")
-        (build-package-rollback-test-path dir "f")
-        (build-package-rollback-test-path dir "i")
-        (build-package-rollback-test-path dir "t")
-        (build-package-rollback-test-path dir "l")))))
-
-(cfg
-  test
-  (define (build-package-rollback-test-write
-    [path : (& path str)]
-    [text : String]) : unit
-    (build-package-rollback-test-expect-ok
-      (io.try-write-file path (byte_buf.str-as-bytes (& text)))
-      "build package rollback test write")))
-
-(cfg
-  test
-  (define (build-package-rollback-test-path-exists? [path : (& path str)]) : bool
-    (match (io.try-file-exists? path)
-      [(OkIoBool exists) exists]
-      [(ErrIoBool _) false])))
-
-(cfg
-  test
-  (define (build-package-rollback-test-restored-at?
-    [rollback : (& rollback build.BuildPackageRollbackDisposition)]
-    [index : i64]
-    [backup-path : (& backup-path str)]
-    [final-path : (& final-path str)]) : bool
-    (if (>= index rollback.len)
-      false
-      (match (& (array-ref rollback.backups index))
-        [(Restored backup final)
-          (and (string.eq backup backup-path) (string.eq final final-path))]
-        [_ false]))))
-
-(cfg
-  test
-  (define (build-package-rollback-test-retained-at?
-    [rollback : (& rollback build.BuildPackageRollbackDisposition)]
-    [index : i64]
-    [backup-path : (& backup-path str)]
-    [final-path : (& final-path str)]) : bool
-    (if (>= index rollback.len)
-      false
-      (match (& (array-ref rollback.backups index))
-        [(Retained backup final error)
-          (and
-            (string.eq backup backup-path)
-            (string.eq final final-path)
-            (> (string.string-length error) 0))]
-        [_ false]))))
-
-(cfg
-  test
-  (define (build-package-rollback-test-clean
-    [root : String]
-    [stage : build.BuildPackageStagePaths]
-    [final-a : String]
-    [final-b : String]) : unit
-    (build.build-package-clean-stage (& stage))
-    (fs.try-remove-file-if-exists (& final-a))
-    (fs.try-remove-file-if-exists (& final-b))
-    (fs.try-remove-dir-if-exists (& final-a))
-    (fs.try-remove-dir-if-exists (& final-b))
-    (let
-      [stage-dir : String stage.dir]
-      (fs.try-remove-dir-if-exists (& stage-dir)))
-    (fs.try-remove-dir-if-exists (& root))
-    unit))
-
-(cfg
-  test
-  (define (build-package-rollback-partial-restore-test-ok?) : bool
-    (let
-      [root : String
-        (build-package-rollback-test-temp "typelisp build rollback partial")]
-      [stage : build.BuildPackageStagePaths
-        (build-package-rollback-test-stage root)]
-      [final-a : String (build-package-rollback-test-path root "final-a")]
-      [final-b : String (build-package-rollback-test-path root "final-b")]
-      [backup-a : String
-        (str_cat.str-cat (string.copy (& stage.asm)) ".previous")]
-      [backup-b : String
-        (str_cat.str-cat (string.copy (& stage.obj)) ".previous")]
-      [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add
-          (build.build-package-commit-plan-add
-            (build.build-package-commit-plan-new)
-            (& final-a)
-            (& stage.asm))
-          (& final-b)
-          (& stage.obj))]
-      (build-package-rollback-test-write backup-a "old-a")
-      (build-package-rollback-test-write backup-b "old-b")
-      (build-package-rollback-test-expect-ok
-        (fs.try-mkdir (& final-b))
-        "build package rollback test mkdir restore collision")
-      (build.build-package-commit-plan-set-had-old! (&mut plan) 0)
-      (build.build-package-commit-plan-set-had-old! (&mut plan) 1)
-      (let
-        [rollback : build.BuildPackageRollbackDisposition
-          (build.build-package-commit-plan-rollback plan 0 2)]
-        [diagnostic : String
-          (build.build-package-commit-error-message
-            "primary commit error"
-            (& rollback)
-            (& stage.dir))]
-        (build.build-package-clean-stage-after-rollback stage (& rollback))
-        (build.build-package-clean-stage-after-rollback stage (& rollback))
-        (let
-          [primary-needle : String "primary commit error"]
-          [restore-needle : String
-            "rollback failed to restore previous package artifact"]
-          [stage-needle : String "retained package artifact recovery stage"]
-          [ok : bool
-            (and
-              (= rollback.len 2)
-              (build-package-rollback-test-retained-at?
-                rollback
-                0
-                backup-b
-                final-b)
-              (build-package-rollback-test-restored-at?
-                rollback
-                1
-                backup-a
-                final-a)
-              (build.build-package-rollback-recovery-required? (& rollback))
-              (build.build-package-file-text-eq? (& final-a) "old-a")
-              (build.build-package-file-text-eq? (& backup-b) "old-b")
-              (build-package-rollback-test-path-exists? stage.dir)
-              (string.eq
-                (string.substring
-                  (& diagnostic)
-                  0
-                  (string.string-length primary-needle))
-                primary-needle)
-              (string.contains (& diagnostic) (& restore-needle))
-              (string.contains (& diagnostic) (& stage-needle)))]
-          (build-package-rollback-test-clean root stage final-a final-b)
-          ok)))))
-
-(cfg
-  test
-  (define (build-package-rollback-complete-test-ok?) : bool
-    (let
-      [root : String
-        (build-package-rollback-test-temp "typelisp build rollback complete")]
-      [stage : build.BuildPackageStagePaths
-        (build-package-rollback-test-stage root)]
-      [final : String (build-package-rollback-test-path root "final")]
-      [unused : String (build-package-rollback-test-path root "unused")]
-      [backup : String
-        (str_cat.str-cat (string.copy (& stage.asm)) ".previous")]
-      [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add
-          (build.build-package-commit-plan-new)
-          (& final)
-          (& stage.asm))]
-      (build-package-rollback-test-write final "new")
-      (build-package-rollback-test-write backup "old")
-      (build.build-package-commit-plan-set-had-old! (&mut plan) 0)
-      (let
-        [rollback : build.BuildPackageRollbackDisposition
-          (build.build-package-commit-plan-rollback plan 1 1)]
-        (build.build-package-clean-stage-after-rollback stage (& rollback))
-        (let
-          [ok : bool
-            (and
-              (= rollback.len 1)
-              (= (string.string-length rollback.errors) 0)
-              (not
-                (build.build-package-rollback-recovery-required? (& rollback)))
-              (build-package-rollback-test-restored-at? rollback 0 backup final)
-              (build.build-package-file-text-eq? (& final) "old")
-              (not (build-package-rollback-test-path-exists? backup))
-              (not (build-package-rollback-test-path-exists? stage.dir)))]
-          (build-package-rollback-test-clean root stage final unused)
-          ok)))))
-
-(cfg
-  test
-  (define (build-package-rollback-remove-failure-test-ok?) : bool
-    (let
-      [root : String
-        (build-package-rollback-test-temp "typelisp build rollback remove")]
-      [stage : build.BuildPackageStagePaths
-        (build-package-rollback-test-stage root)]
-      ;; Empty paths are explicitly invalid on both hosts, so this injects a
-      ;; deterministic removal failure without relying on directory unlink
-      ;; differences between Linux and Windows.
-      [final : String ""]
-      [unused : String (build-package-rollback-test-path root "unused")]
-      [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add
-          (build.build-package-commit-plan-new)
-          (& final)
-          (& stage.asm))]
-      [rollback : build.BuildPackageRollbackDisposition
-        (build.build-package-commit-plan-rollback plan 1 0)]
-      (build.build-package-clean-stage-after-rollback stage (& rollback))
-      (let
-        [needle : String "rollback failed to remove installed package artifact"]
-        [invalid-needle : String "io: invalid path"]
-        [ok : bool
-          (and
-            (= rollback.len 0)
-            (> (string.string-length rollback.errors) 0)
-            (string.contains (& rollback.errors) (& needle))
-            (string.contains (& rollback.errors) (& invalid-needle))
-            (not (build.build-package-rollback-recovery-required? (& rollback)))
-            (not (build-package-rollback-test-path-exists? stage.dir)))]
-        (build-package-rollback-test-clean root stage final unused)
-        ok))))
-
-(cfg
-  test
-  (define (build-package-commit-preflight-test-ok?) : bool
-    (let
-      [root : String
-        (build-package-rollback-test-temp "typelisp build commit preflight")]
-      [stage : build.BuildPackageStagePaths
-        (build-package-rollback-test-stage root)]
-      [final : String (build-package-rollback-test-path root "final")]
-      [unused : String (build-package-rollback-test-path root "unused")]
-      [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add
-          (build.build-package-commit-plan-new)
-          (& final)
-          (& stage.asm))]
-      (match (build.build-package-commit-plan-run-checked plan fs.try-rename -1)
-        [(Ok)
-          (build-package-rollback-test-clean root stage final unused)
-          false]
-        [(Err message rollback)
-          (build.build-package-clean-stage-after-rollback stage (& rollback))
-          (let
-            [needle : String
-              "staged package artifact is missing or non-regular"]
-            [ok : bool
-              (and
-                (= rollback.len 0)
-                (= (string.string-length rollback.errors) 0)
-                (string.contains (& message) (& needle))
-                (not (build-package-rollback-test-path-exists? stage.dir)))]
-            (build-package-rollback-test-clean root stage final unused)
-            ok)]))))
-
-(cfg
-  test
-  (define (build-package-commit-success-cleanup-test-ok?) : bool
-    (let
-      [root : String
-        (build-package-rollback-test-temp "typelisp build commit success")]
-      [stage : build.BuildPackageStagePaths
-        (build-package-rollback-test-stage root)]
-      [final : String (build-package-rollback-test-path root "final")]
-      [unused : String (build-package-rollback-test-path root "unused")]
-      [backup : String
-        (str_cat.str-cat (string.copy (& stage.asm)) ".previous")]
-      [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add
-          (build.build-package-commit-plan-new)
-          (& final)
-          (& stage.asm))]
-      (build-package-rollback-test-write final "old")
-      (build-package-rollback-test-write stage.asm "new")
-      (match (build.build-package-commit-plan-run-checked plan fs.try-rename -1)
-        [(Err _ rollback)
-          (build.build-package-clean-stage-after-rollback stage (& rollback))
-          (build-package-rollback-test-clean root stage final unused)
-          false]
-        [(Ok)
-          (build.build-package-clean-stage (& stage))
-          (let
-            [ok : bool
-              (and
-                (build.build-package-file-text-eq? (& final) "new")
-                (not (build-package-rollback-test-path-exists? backup))
-                (not (build-package-rollback-test-path-exists? stage.dir)))]
-            (build-package-rollback-test-clean root stage final unused)
-            ok)]))))
-
-(cfg
-  test
-  (define (build-package-archive-test-rename-interrupted
-    [from : (& str)]
-    [to : (& str)]) : io.ResultIoUnit
-    (let
-      [name : String (fs.basename from)]
-      (if (string.eq (& name) "f")
-        (let
-          [root : String (fs.dirname to)]
-          [archive : String (fs.path-join (& root) "libsample.a")]
-          [tlci : String (fs.path-join (& root) "sample.tlci")]
-          (unless
-            (and
-              (build.build-package-file-text-eq? (& archive) "replacement")
-              (not (build-package-rollback-test-path-exists? (& tlci))))
-            (io.panic
-              "archive or TLCI retirement did not precede the fingerprint"))
-          (ErrIoUnit (IoInterrupted (string.copy to))))
-        (fs.try-rename from to)))))
-
-(cfg
-  test
-  (define (build-package-archive-commit-interrupted-test!) : unit
-    (let
-      [root : String
-        (build-package-rollback-test-temp
-          "typelisp archive commit interruption")]
-      [stage : build.BuildPackageStagePaths
-        (build-package-rollback-test-stage (& root))]
-      [archive : String (fs.path-join (& root) "libsample.a")]
-      [assembly : String (fs.path-join (& root) "sample.s")]
-      [tli : String (fs.path-join (& root) "sample.tli")]
-      [tlci : String (fs.path-join (& root) "sample.tlci")]
-      [fingerprint : String
-        (fs.path-join (& root) "libsample.a.runtime-inputs")]
-      [finals : (Array String 5)
-        (array
-          (string.copy (& assembly))
-          (string.copy (& tli))
-          (string.copy (& archive))
-          (string.copy (& tlci))
-          (string.copy (& fingerprint)))]
-      [staged : (Array String 5)
-        (array
-          (string.copy (& stage.asm))
-          (string.copy (& stage.tli))
-          (string.copy (& stage.artifact))
-          (string.copy (& stage.tlci))
-          (string.copy (& stage.fingerprint)))]
-      [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-new)]
-      (for [i (iterator.range 0 5)]
-        (let
-          [final-path (& (array-ref finals i))]
-          [staged-path (& (array-ref staged i))]
-          (build-package-rollback-test-write final-path "previous")
-          (if (= i 3)
-            (set!
-              plan
-              (build.build-package-commit-plan-add-tlci
-                plan
-                final-path
-                staged-path
-                false
-                false))
-            (begin
-              (build-package-rollback-test-write staged-path "replacement")
-              (set!
-                plan
-                (build.build-package-commit-plan-add
-                  plan
-                  (& final-path)
-                  (& staged-path)))))))
-      (match (build.build-package-commit-plan-run-checked
-        plan
-        build-package-archive-test-rename-interrupted
-        -1)
-        [(Ok) (io.panic "interrupted archive commit succeeded")]
-        [(Err message rollback)
-          (unless
-            (and
-              (string.contains (& message) "io: interrupted")
-              (= rollback.len 5)
-              (string.eq (& rollback.errors) ""))
-            (io.panic message))
-          (build.build-package-clean-stage-after-rollback
-            (& stage)
-            (& rollback))])
-      (when
-        (build-package-rollback-test-path-exists? (& stage.dir))
-        (io.panic "archive rollback left a private stage"))
-      (for [path (& finals)]
-        (unless
-          (build.build-package-file-text-eq? (& path) "previous")
-          (io.panic "archive rollback did not restore the previous generation"))
-        (build-package-rollback-test-expect-ok
-          (fs.try-remove-file path)
-          "remove restored file"))
-      (build-package-rollback-test-expect-ok
-        (fs.try-remove-dir (& root))
-        "remove archive test directory"))))
-
-(cfg
-  test
-  (define (build-package-debug-test-rename-interrupted
-    [from : (& str)]
-    [to : (& str)]) : io.ResultIoUnit
-    (if (string.eq (fs.basename from) "r.exe")
-      (ErrIoUnit (IoInterrupted (string.copy to)))
-      (fs.try-rename from to))))
-
-(cfg
-  test
-  (test
-    build-package-debug-pair-rollback
-    (let
-      [root : String (build-package-rollback-test-temp "typelisp debug pair")]
-      [exe : String (fs.path-join (& root) "sample.exe")]
-      [pdb : String (build.build-package-pdb-path (& exe))]
-      [stage : build.BuildPackageStagePaths
-        (match (build.build-package-stage-paths-with-tli
-          (string.copy (& root))
-          ""
-          ""
-          (& exe)
-          ""
-          ""
-          "")
-          [(Ok paths) paths]
-          [(Err message) (io.panic message)])]
-      [staged-pdb : String
-        (build.build-package-staged-pdb-path (& stage.artifact))]
-      [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add
-          (build.build-package-commit-plan-add
-            (build.build-package-commit-plan-new)
-            (& pdb)
-            (& staged-pdb))
-          (& exe)
-          (& stage.artifact))]
-      (build-package-rollback-test-write (& exe) "old image")
-      (build-package-rollback-test-write (& pdb) "old symbols")
-      (build-package-rollback-test-write (& stage.artifact) "new image")
-      (build-package-rollback-test-write (& staged-pdb) "new symbols")
-      (match (build.build-package-commit-plan-run-checked
-        plan
-        build-package-debug-test-rename-interrupted
-        -1)
-        [(Ok) (io.panic "interrupted debug pair commit succeeded")]
-        [(Err message rollback)
-          (unless
-            (and
-              (string.contains (& message) "io: interrupted")
-              (= rollback.len 2)
-              (string.eq (& rollback.errors) ""))
-            (io.panic message))
-          (build.build-package-clean-stage-after-rollback
-            (& stage)
-            (& rollback))])
-      (unless
-        (and
-          (build.build-package-file-text-eq? (& exe) "old image")
-          (build.build-package-file-text-eq? (& pdb) "old symbols")
-          (not (build-package-rollback-test-path-exists? (& stage.dir))))
-        (io.panic "debug pair rollback did not restore the previous generation"))
-      (build-package-rollback-test-clean root stage exe pdb))))
-
-(cfg
-  test
-  (test
-    build-package-commit-rollback-recovery
-    (unless
-      (build-package-rollback-partial-restore-test-ok?)
-      (io.panic "build package rollback partial restore test failed"))
-    (unless
-      (build-package-rollback-complete-test-ok?)
-      (io.panic "build package rollback complete test failed"))
-    (unless
-      (build-package-rollback-remove-failure-test-ok?)
-      (io.panic "build package rollback removal failure test failed"))
-    (unless
-      (build-package-commit-preflight-test-ok?)
-      (io.panic "build package commit preflight test failed"))
-    (unless
-      (build-package-commit-success-cleanup-test-ok?)
-      (io.panic "build package commit success cleanup test failed"))
-    (build-package-archive-commit-interrupted-test!)))
 
 (test
   build-package-worker-resolved-deps-args-smoke
@@ -1373,11 +937,15 @@
         (load.CompilerPkgDep
           "remote"
           "target/typelisp/git-deps/remote"
+          ""
+          false
           (package_dep_core.package-dep-activation-default))]
       [local : load.CompilerPkgDep
         (load.CompilerPkgDep
           "local"
           "../local"
+          ""
+          false
           (package_dep_core.package-dep-activation-default))]
       [deps : load.CompilerPkgDepList
         (load.compiler-pkg-dep-list-push
@@ -1401,10 +969,14 @@
         (build_run_core.source-tool-args-append
           (build_run_core.source-tool-args-append
             (build_run_core.source-tool-args-append
-              expected1
-              "target/typelisp/git-deps/remote")
-            "normal")
-          "all")]
+              (build_run_core.source-tool-args-append
+                (build_run_core.source-tool-args-append
+                  expected1
+                  "target/typelisp/git-deps/remote")
+                "normal")
+              "all")
+            "0")
+          "")]
       [expected3 : process.ProcessStringList
         (build_run_core.source-tool-args-append expected2 "--resolved-dep")]
       [expected4 : process.ProcessStringList
@@ -1412,11 +984,182 @@
       [expected : process.ProcessStringList
         (build_run_core.source-tool-args-append
           (build_run_core.source-tool-args-append
-            (build_run_core.source-tool-args-append expected4 "../local")
-            "normal")
-          "all")]
+            (build_run_core.source-tool-args-append
+              (build_run_core.source-tool-args-append
+                (build_run_core.source-tool-args-append expected4 "../local")
+                "normal")
+              "all")
+            "0")
+          "")]
       (build_run_tests.source-tool-string-list-eq? actual expected))
     (io.panic "build package worker resolved deps args smoke failed")))
+
+(cfg
+  test
+  (define (build-package-worker-test-node [dir : (& str)]) : build.BuildPackageGraphNode
+    (let
+      [path (fs.path-join dir "typelisp.pkg")]
+      [src (fs.path-join dir "src")]
+      (build-package-test-expect-ok
+        (fs.try-mkdir (& src))
+        "create worker source directory")
+      (pgt.write-text
+        (& path)
+        "(package (name \"second\") (version \"1\") (kind lib))")
+      (pgt.write-text
+        (& (fs.path-join (& src) "lib.tl"))
+        "(define (answer) : i64 42)")
+      (match (build.build-load-manifest (string.copy (& path)))
+        [(Ok manifest) (build.BuildPackageGraphNode path manifest (Local) true)]
+        [(Err failure) (io.panic (build.build-package-render-failure failure))]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-check-selected-archive [selected : (& pa.Selections)]) : unit
+    (test.assert-i64-eq
+      selected.items.len
+      1
+      "one archive across repeated admissions")
+    (let
+      [item (& (array-ref selected.items.slots 0))]
+      [record (pg.record-path (& item.path))]
+      [inputs
+        (build_run_core.source-tool-link-inputs-add
+          (build_run_core.source-tool-link-inputs-empty)
+          (nlf.Archive)
+          (& item.path)
+          (nlf.DependencyArchive "second" "typelisp.pkg"))]
+      (test.assert-true
+        (io.file-exists? (string.copy (& item.path)))
+        "conventional archive exists")
+      (match (build_run_core.source-tool-check-archives (& inputs))
+        [(Ok) (io.panic "accepted an unselected dependency archive")]
+        [(Err _) unit])
+      (pa.extend! (&mut inputs.facts.archives) selected)
+      (match (build_run_core.source-tool-check-archives (& inputs))
+        [(Ok) unit]
+        [(Err message) (io.panic message)])
+      (pgt.write-text (& record) "superseded")
+      (match (build_run_core.source-tool-check-archives (& inputs))
+        [(Ok) (io.panic "accepted a superseded generation")]
+        [(Err _) unit])
+      (pgt.write-text (& record) (& item.head))
+      (let
+        [other (pa.clone-archive item)]
+        (set! other.head "another generation")
+        (pa.add! (&mut inputs.facts.archives) other))
+      (match (build_run_core.source-tool-check-archives (& inputs))
+        [(Ok) (io.panic "accepted two different selections")]
+        [(Err _) unit])
+      (match (link_file.read-archive selected (& item.path) (- item.size 1))
+        [(Limit) unit]
+        [_ (io.panic "ignored remaining archive budget")])
+      (match (link_file.read-archive selected (& item.path) item.size)
+        [(Ok bytes)
+          (byte_buf.bytes-set!
+            (byte_buf.as-mut-bytes (&mut bytes))
+            0
+            (cast 0 : u8))
+          (test.assert-true
+            (io.result-unit-ok?
+              (io.try-write-file (& item.file) (byte_buf.as-bytes (& bytes))))
+            "replace archive with same-size bytes")]
+        [_ (io.panic "could not read selected archive")])
+      (match (link_file.read-archive selected (& item.path) item.size)
+        [(Failure _) unit]
+        [_ (io.panic "accepted changed archive bytes")])
+      (build-package-test-expect-ok
+        (fs.try-remove-file (& item.file))
+        "remove selected archive")
+      (test.assert-false (pg.current-archive? item) "missing selected archive")
+      (match (link_file.read-archive selected (& item.path) item.size)
+        [(Failure _) unit]
+        [_ (io.panic "fell back to conventional archive")]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (test
+    build-package-worker-checks-scheduled-inputs
+    (let
+      [dir (pgt.temp-dir)]
+      [node (build-package-worker-test-node (& dir))]
+      [selected (pa.empty)]
+      [options (cli_option.cli-compile-options)]
+      (set! options.paths.sysroot.disabled true)
+      (let
+        [session (load.compiler-command-session-enter (& options.paths))]
+        [expected
+          (match (build.build-package-worker-witness
+            (&mut selected)
+            (& node)
+            (& options)
+            (build.build-package-worker-dependency (& node) (& options) false)
+            "")
+            [(Ok text) text]
+            [(Err failure)
+              (io.panic (build.build-package-render-failure failure))])]
+        (test.assert-false
+          (io.file-exists? (fs.path-join (& dir) "target"))
+          "scheduling only reads")
+        (test.assert-i64-eq
+          (build.build-package-emit-one-job
+            (&mut selected)
+            (& (native_tools.empty-bindings))
+            (string.copy (& node.manifest-path))
+            (load.clone-compiler-pkg-manifest (& node.manifest))
+            (build.build-package-worker-dependency (& node) (& options) false)
+            (& options)
+            (build_run_core.source-tool-link-inputs-empty)
+            (load.compiler-pkg-dep-list-empty)
+            (producer.compiler-build-producer-identity)
+            false
+            false
+            (ValidateAcquired))
+          0
+          "build worker outputs")
+        (let
+          [view (fs.path-join (& dir) "target/dev/second.tli")]
+          (build-package-test-expect-ok
+            (fs.try-remove-file (& view))
+            "remove conventional interface")
+          (for [_ (iterator.range 0 2)]
+            (match (build.build-package-worker-witness
+              (&mut selected)
+              (& node)
+              (& options)
+              (build.build-package-worker-dependency (& node) (& options) false)
+              (& expected))
+              [(Ok actual)
+                (test.assert-string-eq
+                  (& actual)
+                  (& expected)
+                  "same worker request")]
+              [(Err failure)
+                (io.panic (build.build-package-render-failure failure))])
+            (test.assert-false
+              (io.file-exists? (string.copy (& view)))
+              "parent did not rebuild"))
+          (pgt.write-text
+            (& (fs.path-join (& dir) "src/lib.tl"))
+            "(define (answer) : i64 43)")
+          (for [_ (iterator.range 0 2)]
+            (match (build.build-package-worker-witness
+              (&mut selected)
+              (& node)
+              (& options)
+              (build.build-package-worker-dependency (& node) (& options) false)
+              (& expected))
+              [(Ok _) (io.panic "accepted superseded worker request")]
+              [(Err _) unit])
+            (test.assert-false
+              (io.file-exists? (string.copy (& view)))
+              "no parent publication")))
+        (build-package-check-selected-archive (& selected))
+        (test.assert-i64-eq
+          (load.compiler-command-session-finish session 0)
+          0
+          "finish worker session"))
+      (pgt.remove-tree (& dir)))))
 
 (cfg
   test
@@ -1432,10 +1175,10 @@
   test
   (test
     build-package-worker-start-error-drains-started-child
-    (build-package-rollback-test-expect-ok
+    (build-package-test-expect-ok
       (fs.try-mkdir-if-missing "target")
       "create target directory")
-    (build-package-rollback-test-expect-ok
+    (build-package-test-expect-ok
       (fs.try-mkdir-if-missing "target/exp")
       "create experiment directory")
     (let
@@ -1463,7 +1206,7 @@
       [nodes : build.BuildPackageGraphNodeVec
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 1)
-          (build-package-graph-test-node "second/typelisp.pkg" "second"))]
+          (build-package-worker-test-node (& root)))]
       ;; Reject worker two before spawning, independently of the host tools.
       (set! options.paths.executable "")
       (match (process.start
@@ -1478,15 +1221,15 @@
             [worker : build.BuildPackageGraphWorker
               (build.BuildPackageGraphWorker
                 (build-package-graph-test-node "first/typelisp.pkg" "first")
-                (build.BuildPackageArtifactPaths
-                  (string.copy (& artifact))
-                  ""
-                  "")
+                (cli_option.clone-cli-compile-options (& options))
+                false
+                "first"
                 child)]
             (unless
               (= (build-package-schedule-test-child-slot-state slot) 1)
               (io.panic "package scheduler test expected an issued child"))
             (match (build.build-package-schedule-pass-with
+              (&mut (pa.empty))
               (& (native_tools.empty-bindings))
               (& nodes)
               (build_string_i64_map.new)
@@ -1523,11 +1266,12 @@
                         (byte_buf.bytes-to-string (byte_buf.as-bytes (& data)))))
                     "finished")
                   (io.panic "package worker artifact was incomplete"))])
-            (build-package-rollback-test-expect-ok
+            (build-package-test-expect-ok
               (fs.try-remove-file (& artifact))
               "remove worker artifact")
-            (build-package-rollback-test-expect-ok
-              (fs.try-remove-dir (& root))
+            (pgt.remove-tree (& root))
+            (test.assert-false
+              (io.file-exists? (string.copy (& root)))
               "remove worker directory"))]))))
 
 ;; A `(link ...)` scope with at most one value per field ("" omits it).
@@ -1603,7 +1347,7 @@
     [target : be_state.CompilerBackendTarget]) : build_run_core.SourceToolNativeLink
     (match (build.build-package-graph-link-inputs
       false
-      true
+      (& (build.Report))
       nodes
       (Release)
       target)
@@ -1621,7 +1365,7 @@
     [node : build.BuildPackageGraphNode]) : String
     (match (build.build-package-graph-link-inputs
       false
-      true
+      (& (build.Report))
       (&
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 1)
@@ -1644,7 +1388,7 @@
         (build-package-graph-test-link-set "" "" "")
         (fs.string-vector-new)
         (load.compiler-pkg-windows-manifest-unset))
-      (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))))
+      (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))))
 
 ;; A direct dependency's `(link ...)` section reaches the binary's link (#6982):
 ;; archives, then libraries and search paths merged once across wrappers, raw
@@ -2095,7 +1839,7 @@
       (let
         [checkout (fs.path-join (& paths.cwd) "0")]
         [other-manifest (fs.path-join (& paths.cwd) "1/typelisp.pkg")]
-        [implicit (fs.path-join (& checkout) "stdlib")]
+        [unnamed (fs.path-join (& checkout) "stdlib")]
         [local (fs.path-join (& paths.cwd) "local-stdlib")]
         [empty : cli_svec.Vec (cli_svec.new)]
         [local-roots : cli_svec.Vec (cli_svec.new)]
@@ -2103,7 +1847,7 @@
         (load.compiler-load-test-mkdir "target/exp")
         (load.compiler-load-test-mkdir (& paths.cwd))
         (load.compiler-load-test-mkdir (& checkout))
-        (load.compiler-load-test-mkdir (& implicit))
+        (load.compiler-load-test-mkdir (& unnamed))
         (load.compiler-load-test-mkdir (& local))
         (set! paths.cwd checkout)
         (let
@@ -2117,11 +1861,10 @@
               (& empty))]
           (unless
             (and
-              (= (process.args-count (& args)) 6)
-              (string.eq (process.args-ref (& args) 2) "0")
-              (string.eq (process.args-ref (& args) 5) "1"))
+              (= (process.args-count (& args)) 3)
+              (string.eq (process.args-ref (& args) 2) "1"))
             (io.panic
-              "worker did not select the implicit admitted stdlib proof")))
+              "worker carried a proof for the cwd's unnamed stdlib directory")))
         (cli_svec.push-ref! (&mut local-roots) "../local-stdlib")
         (let
           [args
@@ -2188,6 +1931,150 @@
           "path `target/dev` is outside the committed checkout inventory"))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
 
+(test
+  build-package-fetched-subdir-link-confinement
+  (let
+    [root : String (fs.current-dir)]
+    [escape-self-target : fs.FsStringVector (fs.string-vector-new)]
+    [escape-other-target : fs.FsStringVector (fs.string-vector-new)]
+    [subdir-target : fs.FsStringVector (fs.string-vector-new)]
+    (fs.string-vector-push! (&mut escape-self-target) "../sublib/target")
+    (fs.string-vector-push! (&mut escape-other-target) "../other/target")
+    (fs.string-vector-push! (&mut subdir-target) "target/dev")
+    (unless
+      (and
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& escape-self-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is not confined to locked checkout")]
+          [(Ok _) false])
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& escape-other-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is not confined to locked checkout")]
+          [(Ok _) false])
+        (match (build.build-package-fetched-search-paths
+          (& root)
+          "packages/sublib"
+          "sublib"
+          "search-paths"
+          (& subdir-target))
+          [(Err failure)
+            (string.contains
+              (& (build.build-package-render-failure failure))
+              "is outside the committed checkout inventory")]
+          [(Ok _) false]))
+      (io.panic "build: fetched subdir link confinement test failed"))))
+
+(test
+  build-package-fetched-subdir-edge-cases
+  ;; 1. Extern `(:link-search ...)` from a tracked checkout file outside `subdir`
+  ;; (empty `member-local`) must be rejected even if the path would otherwise
+  ;; normalize under `subdir`.
+  (let
+    [root : String (fs.current-dir)]
+    [inputs : cache.PackageSourceInputs (cache.package-source-inputs-empty)]
+    [empty-inv : inventory.GitCheckoutInventory
+      (inventory.GitCheckoutInventory
+        (Sha1)
+        "0123456789abcdef0123456789abcdef01234567"
+        "0123456789abcdef0123456789abcdef01234567"
+        (__tl_make-array inventory.GitInventoryEntry 0))]
+    [_
+      (cache.package-source-inputs-add! (&mut inputs) (& root) "" (& empty-inv))]
+    [items-arr : (__tl_dyn-array ast.AstExternLinkInput)
+      (__tl_make-array ast.AstExternLinkInput 1)]
+    [_
+      (set!
+        (array-ref items-arr 0)
+        (ast.AstExternLinkInput
+          (Search)
+          "sublib/target"
+          (ast.ast-source-span 1 1 1 1)
+          true))]
+    [items : ast.AstExternLinkInputList
+      (ast.AstExternLinkInputList items-arr 1)]
+    [extern-err : String
+      (match (build.build-package-fetched-extern-links
+        (& (array-ref inputs.indexes.slots 0))
+        "packages/sublib"
+        (& root)
+        "sublib"
+        "packages/helper.tl"
+        "packages/helper.tl"
+        "ext_sym"
+        (& items))
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    ;; 2. `build-package-validate-fetched-checkout` must reject escaping or
+    ;; absolute `manifest.entry` paths before joining with `subdir`.
+    [prov : build.BuildPackageSourceProvenance
+      (Fetched
+        "other"
+        (string.copy (& root))
+        "packages/other"
+        (events.CacheRemote "" false))]
+    [escaping-manifest : load.CompilerPkgManifest
+      (load.CompilerPkgManifest
+        "other"
+        "0.1.0"
+        (CompilerPkgKindLib)
+        "../mid/src/lib.tl"
+        (load.compiler-pkg-deps-empty)
+        (load.compiler-pkg-link-empty)
+        (load.compiler-pkg-settings-empty)
+        ""
+        ""
+        ""
+        (load.compiler-pkg-unread-lock))]
+    [abs-manifest : load.CompilerPkgManifest
+      (load.CompilerPkgManifest
+        "other"
+        "0.1.0"
+        (CompilerPkgKindLib)
+        "/src/lib.tl"
+        (load.compiler-pkg-deps-empty)
+        (load.compiler-pkg-link-empty)
+        (load.compiler-pkg-settings-empty)
+        ""
+        ""
+        ""
+        (load.compiler-pkg-unread-lock))]
+    [escaping-err : String
+      (match (build.build-package-validate-fetched-checkout
+        (& prov)
+        (& root)
+        (& escaping-manifest)
+        false)
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    [abs-err : String
+      (match (build.build-package-validate-fetched-checkout
+        (& prov)
+        (& root)
+        (& abs-manifest)
+        false)
+        [(Err failure) (build.build-package-render-failure failure)]
+        [(Ok _) ""])]
+    (unless
+      (and
+        (string.contains (& extern-err) "is not confined to locked checkout")
+        (string.contains (& escaping-err) "is not confined to locked checkout")
+        (string.contains (& abs-err) "is not confined to locked checkout"))
+      (io.panic "build: fetched subdir edge-case confinement test failed"))))
+
 ;; Fetched dependencies may not pass raw linker arguments in any scope; local
 ;; ones still may (#11198).
 (cfg
@@ -2228,15 +2115,15 @@
     [all : String
       (build-package-graph-test-args-error
         0
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [linux : String
       (build-package-graph-test-args-error
         1
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [windows : String
       (build-package-graph-test-args-error
         2
-        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+        (Fetched "fetched" (fs.current-dir) "" (events.CacheRemote "" false)))]
     [local : String (build-package-graph-test-args-error 0 (Local))]
     [policy : String
       "; only the root package and local path dependencies may pass raw linker arguments"]
@@ -2364,7 +2251,7 @@
         "")
       (string.eq
         (build-package-dep-contexts-error "staticlib" "(core \"../core\")")
-        "library package `app` cannot declare normal dependency `core`; declare `core` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")
+        "")
       (string.eq
         (build-package-dep-contexts-error
           "bin"
@@ -2430,6 +2317,34 @@
             (string.eq git.pin-kind "rev")
             (string.eq git.pin-value "0123"))]
         [_ false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://Git.Example.Test:8443/team/kit/#tag=v1.0")
+        [(Ok (PackageDepGit git))
+          (and
+            (string.eq git.remote "https://git.example.test:8443/team/kit.git")
+            (string.eq git.pin-kind "tag")
+            (string.eq git.pin-value "v1.0"))]
+        [_ false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://Git.Example.Test:8443/team/kit?q=1#tag=v1.0")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://127.0.0.1:8080/team/kit#branch=main")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://localhost:8080/team/kit#branch=main")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "http://git.example.test/team/kit.git#rev=0123")
+        [(Err _) true]
+        [(Ok _) false])
+      (match (package_dep_core.package-dep-source-from-location
+        "https://user:pass@git.example.test/team/kit.git#rev=0123")
+        [(Err _) true]
+        [(Ok _) false])
       (match (package_dep_core.package-dep-source-from-location "../kit")
         [(Ok (PackageDepPath path)) (string.eq path "../kit")]
         [_ false])
@@ -2460,16 +2375,22 @@
               (load.CompilerPkgDep
                 "core"
                 "https://github.com/o/core.git#rev=1111111111111111111111111111111111111111"
+                ""
+                true
                 (package_dep_core.package-dep-activation-default))))
           (load.CompilerPkgDep
             "kit"
             "https://github.com/o/kit.git#tag=v1"
+            ""
+            true
             (package_dep_core.PackageDepActivation
               true
               (package_dep_core.PackageDepTargets.AllTargets)))))
       (load.CompilerPkgDep
         "winx"
         "https://github.com/o/winx.git#branch=main"
+        ""
+        true
         (package_dep_core.PackageDepActivation
           true
           (package_dep_core.PackageDepTargets.WindowsTarget))))))
@@ -2691,7 +2612,7 @@
       [merged : build_run_core.SourceToolNativeLink
         (match (build.build-package-graph-link-inputs
           false
-          true
+          (& (build.Report))
           (& dep-ok-nodes)
           (Release)
           (Windows))
@@ -2731,7 +2652,7 @@
             dep-non-default)]
         (match (build.build-package-graph-link-inputs
           false
-          true
+          (& (build.Report))
           (& bad-nodes)
           (Release)
           (Windows))

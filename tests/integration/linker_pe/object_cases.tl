@@ -7,6 +7,7 @@
 ;; mode still produces a complete live plan. Each goes through the public
 ;; `linker.link`, `linker.link-debug` or `linker.resolve-graph!` over inputs
 ;; written to a scratch directory.
+(import package_archive as pa)
 (import compiler_archive as archives)
 (import compiler_backend_state as target)
 (import compiler_object_archive as summary)
@@ -143,7 +144,9 @@
     [in (inputs! dir primary library)]
     [explained
       (linker.link
+        (& (pa.empty))
         (& in.object)
+        (__tl_make-array u8 0)
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
@@ -169,6 +172,7 @@
     [in (inputs! dir primary library)]
     [explained
       (linker.link-debug
+        (& (pa.empty))
         (& in.object)
         (& in.libraries)
         (& (process.args-empty))
@@ -525,7 +529,9 @@
     [in (lazy-inputs! dir primary)]
     [explained
       (linker.link
+        (& (pa.empty))
         (& in.object)
+        (__tl_make-array u8 0)
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
@@ -608,12 +614,14 @@
               "\n"))))
       (test.assert-string-eq
         (& out)
-        "example.dll  7 0\nexample.dll Data 0 1\nexample.dll Func 0 0\n"
+        "example.dll Func 0 0\nexample.dll Data 0 1\nexample.dll  7 0\n"
         "GNU import rows")
       (let
         [explained
           (linker.link
+            (& (pa.empty))
             (& object)
+            (__tl_make-array u8 0)
             (& libraries)
             (& (process.args-empty))
             (& (mf.none))

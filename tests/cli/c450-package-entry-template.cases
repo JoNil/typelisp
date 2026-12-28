@@ -1,0 +1,135 @@
+do none
+target -
+opt 0 2
+
+# An entry file without a module line: its path owns its functions (#12875).
+case package-entry-template
+file picks/typelisp.pkg
+(package (name "picks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file picks/src/lib.tl
+(define (secret [x : i64]) : i64
+  (+ x 60))
+
+(define (f [comptime T : type] [x : T]) : i64
+  (secret 0))
+
+(define (g) : i64
+  (f (type i64) 3))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (picks "../picks")))
+end-file
+file app/src/helper.tl
+(define (f [comptime T : type] [x : T]) : i64
+  20)
+
+(define (g) : i64
+  (f (type i64) 3))
+end-file
+file app/src/main.tl
+(import helper as h)
+(import picks.src.lib as p)
+(import stdlib.io)
+
+(defstruct Item
+  (value i64))
+
+(define total : i64 1)
+
+(define (hidden [x : i64]) : i64
+  (+ x total))
+
+(define (f [comptime T : type] [x : T]) : T
+  x)
+
+(define (addn [comptime n : i64] [x : i64]) : i64
+  (hidden (+ x n)))
+
+(define (twice [comptime n : i64] [x : i64]) : i64
+  (addn n (addn n (f (type i64) x))))
+
+(define (down [comptime T : type] [x : T] [n : i64]) : i64
+  (if (<= n 0)
+    0
+    (+ 1 (down (type i64) n (- n 1)))))
+
+(define (expect [got : i64] [want : i64]) : unit
+  (unless (= got want) (io.panic "wrong instance")))
+
+(define (main) : i64
+  (let
+    [item : Item (f (type Item) (Item 5))]
+    (expect item.value 5)
+    (expect (f (type i64) 9) 9)
+    (expect (addn 10 1) 12)
+    (expect (twice 2 1) 7)
+    (expect (down (type bool) true 4) 4)
+    (expect (h.f (type i64) 3) 20)
+    (expect (h.g) 20)
+    (expect (p.f (type i64) 3) 60)
+    (expect (p.g) 60)
+    42))
+
+(cfg
+  test
+  (test
+    entry-template
+    (expect (twice 3 1) 9)))
+end-file
+file edited.tl
+(define (addn [comptime n : i64] [x : i64]) : i64
+  (+ x (+ n 1)))
+
+(define (main) : i64
+  (addn 2 40))
+end-file
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step source-stdlib
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step run
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step test
+run test --manifest-path "{{dir}}/app/typelisp.pkg"
+step body-edit
+sh sed "s/(+ n 1)/n/" "{{dir}}/edited.tl" > "{{dir}}/app/src/main.tl"
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+sh cp "{{dir}}/edited.tl" "{{dir}}/app/src/main.tl"
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 43
+
+# With a module line both sides already spelled the module's name.
+case package-named-entry-template
+file typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file src/main.tl
+(module main)
+(import helper as h)
+
+(define (f [comptime T : type] [x : T]) : i64
+  22)
+
+(define (main) : i64
+  (+ (f (type i64) 3) (h.g)))
+end-file
+file src/helper.tl
+(import main as m)
+
+(define (g) : i64
+  (- (m.f (type i64) 3) 2))
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/target/dev/app{{exe}}"
+exit 42

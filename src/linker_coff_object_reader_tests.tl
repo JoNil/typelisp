@@ -432,6 +432,33 @@
       (le.set-u32! (&mut data) 180 2)
       (expect (& data) "invalid-name@176#0" "symbol name inside the size word"))))
 
+(test
+  coff-string-table-limit-and-terminator
+  (let
+    [data (sample)]
+    [limits (cor.default-limits)]
+    (set! limits.max-name-bytes 20)
+    (test.assert-string-eq
+      (outcome-with (& data) (& limits))
+      (sample-records)
+      "terminator at exact name limit")
+    (set! (array-ref data 257) 65)
+    (test.assert-string-eq
+      (outcome-with (& data) (& limits))
+      "name-limit@176#0"
+      "nonzero byte at limit")
+    (set! limits.max-name-bytes 21)
+    (test.assert-string-eq
+      (outcome-with (& data) (& limits))
+      "unterminated-name@176#0"
+      "end of table at limit")
+    (set! (array-ref data 257) 0)
+    (le.set-u32! (&mut data) 212 45)
+    (test.assert-string-eq
+      (outcome-with (& data) (& limits))
+      "unterminated-name@176#0"
+      "terminator outside declared table")))
+
 (define (overflow-tests) : unit
   ;; A section whose first row's VirtualAddress holds the real count.
   (let

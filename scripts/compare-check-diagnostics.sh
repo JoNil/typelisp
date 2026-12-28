@@ -24,7 +24,7 @@ export OUT
 check_one() {
     compiler=$1 side=$2 file=$3
     name=$(printf '%s' "$file" | tr '/' '_')
-    timeout 300 "$compiler" check "$file" >"$OUT/$side/$name.out" 2>&1
+    timeout 300 "$compiler" check "$file" --stdlib-root stdlib >"$OUT/$side/$name.out" 2>&1
     echo "exit=$?" >>"$OUT/$side/$name.out"
 }
 export -f check_one

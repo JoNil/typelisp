@@ -1001,7 +1001,8 @@
           "test loader-summary value)
 (include-str text \"data.txt\")
 (include-bin blob \"data.bin\")"))
-      cfgs)
+      cfgs
+      false)
       [(Ok program)
         (match (compiler-load-surface-mark-generated-value! program)
           [(tuple marked? program)
@@ -1034,35 +1035,8 @@
 ;; The local stdlib tree of a load root (#2623, #10843): the root itself, or
 ;; the parent of the innermost `stdlib` component, in either separator and
 ;; with relative, absolute and drive-letter spellings.
-(define (compiler-load-local-stdlib-tree-ok?) : bool
+(define (compiler-load-cwd-directory-ok?) : bool
   (and
-    (string.eq (load.compiler-load-local-stdlib-tree "") "")
-    (string.eq (load.compiler-load-local-stdlib-tree "../entry/") "../entry/")
-    (string.eq (load.compiler-load-local-stdlib-tree "stdlib/") "")
-    (string.eq (load.compiler-load-local-stdlib-tree "stdlib") "")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "../w/stdlib/pkg/")
-      "../w/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "a/stdlib/b/stdlib/c/")
-      "a/stdlib/b/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "/abs/mystdlib/")
-      "/abs/mystdlib/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "/abs/stdlibx/")
-      "/abs/stdlibx/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "..\\w\\stdlib\\pkg\\")
-      "..\\w\\")
-    (string.eq (load.compiler-load-local-stdlib-tree "stdlib\\pkg\\") "")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "C:\\work\\w\\stdlib\\pkg\\")
-      "C:\\work\\w\\")
-    (string.eq (load.compiler-load-local-stdlib-tree "C:\\proj\\") "C:\\proj\\")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "C:/proj/stdlib")
-      "C:/proj/")
     (load.compiler-load-cwd-directory? "")
     (load.compiler-load-cwd-directory? ".")
     (load.compiler-load-cwd-directory? "./")
@@ -3727,12 +3701,10 @@
     (not
       (load.compiler-load-embedded-stdlib-contains? "definitely_missing_xyz.tl"))
     (not (load.compiler-load-embedded-stdlib-contains? "../string.tl"))
-    (match (load.compiler-load-embedded-stdlib-path "net/ip.tl")
-      [(CompilerLoadSomePath path) (string.eq path "stdlib/net/ip.tl")]
-      [(CompilerLoadNoPath) false])
-    (match (load.compiler-load-embedded-stdlib-path "definitely_missing_xyz.tl")
-      [(CompilerLoadSomePath _) false]
-      [(CompilerLoadNoPath) true])
+    (load.compiler-load-embedded-stdlib-contains-path? "stdlib/net/ip.tl")
+    (not
+      (load.compiler-load-embedded-stdlib-contains-path?
+        "stdlib/definitely_missing_xyz.tl"))
     (load.compiler-load-embedded-stdlib-contains-path? "stdlib/string.tl")
     (not
       (load.compiler-load-embedded-stdlib-contains-path?
@@ -3946,7 +3918,7 @@
         (= (compiler-load-kept-diagnostic-count) 1)
         (string.eq
           (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-          "compiler-load: cannot read import stdlib/cl_sur_missing.tl"))]
+          "compiler-load: cannot read import stdlib/cl_sur_missing.tl; to use a stdlib directory of your own, name it with --stdlib-root"))]
     [(Ok _ _ _ _) false]))
 
 ;: Parse a manifest source string into a structured manifest. This compatibility
@@ -4030,6 +4002,48 @@
       (string.eq
         (__tl-project-field (load.compiler-pkg-dep-list-at ordered 2) alias)
         third-alias))))
+
+(define (compiler-load-manifest-dep-subdir-is?
+  [deps : (& load.CompilerPkgDeps)]
+  [alias : String]
+  [expected : String]) : bool
+  (for [i
+    (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+    (let
+      [dep : load.CompilerPkgDep
+        (load.compiler-pkg-dep-list-at (& deps.ordered) i)]
+      (when
+        (string.eq (& dep.alias) (& alias))
+        (return (string.eq (& dep.subdir) (& expected))))))
+  false)
+
+(define (compiler-load-manifest-git-and-subdir-deps-ok?) : bool
+  (match (compiler-load-parse-manifest
+    "(package (name \"git_demo\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (dependencies (ext (git \"https://Git.Example.Test:8443/Team/Lib/\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"packages/sublib\"))) (port443 (git \"HTTPS://Git.Example.Test:443/team/lib\" (branch \"main\"))) (gh_sub (github \"JoNil-Botta/mono\" (tag \"v2\") (subdir \"libs/core\")))))")
+    [(Ok m)
+      (let
+        [deps : load.CompilerPkgDeps m.deps]
+        (and
+          (= (load.compiler-pkg-deps-count deps) 3)
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "ext"
+            "https://git.example.test:8443/Team/Lib.git#rev=0123456789abcdef0123456789abcdef01234567")
+          (compiler-load-manifest-dep-subdir-is?
+            (& deps)
+            "ext"
+            "packages/sublib")
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "port443"
+            "https://git.example.test/team/lib.git#branch=main")
+          (compiler-load-manifest-dep-subdir-is? (& deps) "port443" "")
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "gh_sub"
+            "https://github.com/JoNil-Botta/mono.git#tag=v2")
+          (compiler-load-manifest-dep-subdir-is? (& deps) "gh_sub" "libs/core")))]
+    [(Err _) false]))
 
 (define (compiler-load-manifest-github-deps-ok?) : bool
   (match (compiler-load-parse-manifest
@@ -4151,12 +4165,14 @@
       "expected `package` form, got `module`"
       1
       1)
-    (compiler-load-manifest-diagnostic-rejects?
+    (match (load.compiler-load-parse-manifest-diagnostic
       "pkg/typelisp.pkg"
-      "(package\n  (name \"wrapped\")\n  (version \"1\")\n  (kind \"staticlib\")\n  (dependencies\n    (runtime \"../runtime\")))"
-      "library package `wrapped` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries"
-      4
-      3)))
+      "(package\n  (name \"wrapped\")\n  (version \"1\")\n  (kind \"staticlib\")\n  (dependencies\n    (runtime \"../runtime\")))")
+      [(Ok manifest)
+        (and
+          (string.eq manifest.name "wrapped")
+          (= (load.compiler-pkg-deps-count (& manifest.deps)) 1))]
+      [(Err _) false])))
 
 (define (compiler-load-manifest-test-mkdir [path : String]) : bool
   (match (fs.try-mkdir-if-missing (& path))
@@ -4272,7 +4288,7 @@
         (CompilerPkgKindLib)
         "src/lib.tl"))))
 
-(define (compiler-load-manifest-infer-lib-dependency-rejects?) : bool
+(define (compiler-load-manifest-infer-lib-dependency-accepts?) : bool
   (let
     [root : String
       (compiler-load-manifest-test-root "compiler_load_pkg_lib_dependency")]
@@ -4284,9 +4300,10 @@
         "(package (name \"inferred_lib\") (version \"1\") (dependencies (runtime \"../runtime\")))"
         false
         true)
-      (compiler-load-manifest-path-rejects?
+      (compiler-load-manifest-path-kind-entry-is?
         manifest-path
-        "library package `inferred_lib` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries"))))
+        (CompilerPkgKindLib)
+        "src/lib.tl"))))
 
 (define (compiler-load-manifest-infer-ambiguous-ok?) : bool
   (let
@@ -4376,7 +4393,7 @@
   (and
     (compiler-load-manifest-infer-bin-only-ok?)
     (compiler-load-manifest-infer-lib-only-ok?)
-    (compiler-load-manifest-infer-lib-dependency-rejects?)
+    (compiler-load-manifest-infer-lib-dependency-accepts?)
     (compiler-load-manifest-infer-ambiguous-ok?)
     (compiler-load-manifest-infer-missing-ok?)
     (compiler-load-manifest-infer-explicit-ok?)
@@ -4391,11 +4408,44 @@
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo/extra\" (rev \"abc\")))))"
       "manifest dependency `math` github address must be `owner/repo` or `github.com/owner/repo`")
     (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"https://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `math` github address must be `owner/repo` or `github.com/owner/repo`")
+    (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (sha \"abc\")))))"
       "manifest dependency `math` github pin must be rev, tag, or branch")
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (rev \"\")))))"
-      "manifest dependency `math` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")))
+      "manifest dependency `math` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://user:pass@git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain credentials")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://127.0.0.1:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://localhost:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git?token=secret\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a query string")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git#frag\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a fragment")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/../lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL path must be non-empty and must not contain `.`, `..`, empty segments, or `.git`")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/lib.git\" (rev \"short\") (subdir \"packages/sub\")))))"
+      "manifest dependency `ext` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"../escape\")))))"
+      "manifest dependency `ext` subdir must be a clean relative POSIX path (no leading `/`, `.`, `..`, `\\`, `:`, `.git`, or control characters)")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (tag \"v1\") (subdir \"/abs\")))))"
+      "manifest dependency `math` subdir must be a clean relative POSIX path (no leading `/`, `.`, `..`, `\\`, `:`, `.git`, or control characters)")))
 
 (define (compiler-load-pkg-manifest-validation-ok?) : bool
   (and
@@ -4435,12 +4485,14 @@
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math \"\")))"
       "manifest dependency `math` path must not be empty")
-    (compiler-load-manifest-rejects?
-      "(package (name \"layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime \"../runtime\")))"
-      "library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")
+    (match (load.compiler-load-parse-manifest-diagnostic
+      "layer/typelisp.pkg"
+      "(package (name \"layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime \"../runtime\")))")
+      [(Ok m) (= (load.compiler-pkg-deps-count (& m.deps)) 1)]
+      [(Err _) false])
     (compiler-load-manifest-rejects?
       "(package (name \"remote_layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime (github \"owner/runtime\" (rev \"abc\")))))"
-      "library package `remote_layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")))
+      "manifest dependency `runtime` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")))
 
 ;: True when a package link string vector is empty.
 (define (compiler-load-link-vec-empty? [vec : (& vec fs.FsStringVector)]) : bool
@@ -4556,6 +4608,7 @@
       "expected `package` form, got `module`")
     (compiler-load-pkg-manifest-validation-ok?)
     (compiler-load-manifest-github-deps-ok?)
+    (compiler-load-manifest-git-and-subdir-deps-ok?)
     (compiler-load-pkg-manifest-github-validation-ok?)
     (compiler-load-pkg-manifest-diagnostic-ok?)
     (compiler-load-manifest-settings-diagnostics-ok?)))
@@ -4730,10 +4783,20 @@
   (ast.ast-decl-path-list-get paths index ""))
 
 (define (compiler-load-package-owner-paths-ok?) : bool
+  ;; A root names only the modules it really holds (#12744).
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-owner")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-owner/stdlib")
+  (compiler-load-write-file-text
+    "target/exp/compiler-load-owner/stdlib/runtime.tl"
+    "(define (runtime-helper) : i64 1)\n")
   (let
-    [roots : svec.Vec (compiler-load-string-vec-one "C:/repo/stdlib")]
+    [roots : svec.Vec
+      (compiler-load-string-vec-one "target/exp/compiler-load-owner/stdlib")]
     [mixed-roots : svec.Vec
-      (compiler-load-string-vec-two "C:/repo/stdlib" "C:/repo/selfhost")]
+      (compiler-load-string-vec-two
+        "target/exp/compiler-load-owner/stdlib"
+        "target/exp/compiler-load-owner/selfhost")]
     [runtime-decl : ast.AstDecl
       (ast.ast-decl-def-fn-id
         (load.compiler-load-parse-context-name-id "runtime-helper")
@@ -4759,12 +4822,13 @@
           helper-decl
           (ast.ast-decl-list-singleton main-decl)))]
     [runtime-path-id : i64
-      (load.compiler-load-source-path-id "C:/repo/stdlib/runtime.tl")]
+      (load.compiler-load-source-path-id
+        "target/exp/compiler-load-owner/stdlib/runtime.tl")]
     [main-path-id : i64
       (load.compiler-load-source-path-id "C:/pkg/src/main.tl")]
     [paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id
-        "C:/repo/stdlib/runtime.tl"
+        "target/exp/compiler-load-owner/stdlib/runtime.tl"
         runtime-path-id
         (ast.ast-decl-path-cons-with-owner-id
           "C:/pkg/src/main.tl"
@@ -4823,9 +4887,9 @@
       (string.eq
         (load.compiler-load-package-owned-path
           "app"
-          "C:/repo/"
+          "target/exp/compiler-load-owner/"
           (& mixed-roots)
-          "C:/repo/selfhost/compiler_driver_core.tl"
+          "target/exp/compiler-load-owner/selfhost/compiler_driver_core.tl"
           "")
         "app/selfhost/compiler_driver_core.tl")]
     (and
@@ -4951,7 +5015,7 @@
   (let
     [specialization : tlci.TlciSpmdSpecialization
       (tlci.tlci-make-spmd-specialization
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx512"
         8
         "vu"
@@ -6705,15 +6769,15 @@
             TrustedMetadataOnly)]
         [outer-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             outer-entry)]
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             nested-entry)]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             metadata-entry)]
         [nested-provenance : i64
           (ci.intern
@@ -6730,7 +6794,7 @@
               "__dependency_catalog_test-other/src/lib.tl"))]
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             nested-entry-repeat)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -6844,7 +6908,7 @@
               (load.compiler-load-dependency-catalog-capability-current?
                 (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             replacement-entry)
           (set!
             (array-ref checks 0)
@@ -6941,7 +7005,7 @@
         (set!
           (array-ref slots 0)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/first.tlci"
@@ -6949,7 +7013,7 @@
         (set!
           (array-ref slots 1)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/second.tlci"
@@ -6957,7 +7021,7 @@
         (set!
           (array-ref slots 2)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (load.CompilerLoadDependencyCatalogEntry
               (load.CompilerLoadDependencyCatalogKey
                 (string.copy (& root))
@@ -7142,6 +7206,47 @@
         (load.compiler-load-provider-id-for-path (& source))
         (load.compiler-load-provider-id-for-path (& hydrated))))))
 
+;; Load ENTRY with no root named, as `--cfg test` when TEST?.
+(define (compiler-load-unrooted-file [entry : (& str)] [test? : bool]) : load.ResultCompilerLoadWithPaths
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-state-embedded-provenance-reset!
+    (& load.compiler-load-active-session-state))
+  (load.compiler-load-file-with-paths-and-roots-cfg
+    entry
+    (sym_i64_env.sym-i64-empty)
+    (& (svec.new))
+    (if test?
+      (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")
+      (parser.compiler-cfg-empty))))
+
+;; Whether LOADED holds the embedded `stdlib.math` and no file below DIR.
+(define (compiler-load-math-embedded-only?
+  [loaded : load.ResultCompilerLoadWithPaths]
+  [dir : (& str)]) : bool
+  (match loaded
+    [(Err _) false]
+    [(Ok _ paths _ _)
+      (let
+        [saw-math? : bool false]
+        [expected : String
+          (load.compiler-load-embedded-stdlib-provenance-path "stdlib/math.tl")]
+        (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
+          (let
+            [display : String (ast.ast-decl-path-list-get (& paths) index "")]
+            [prov-id : i64
+              (ast.ast-decl-path-list-provenance-id (& paths) index -1)]
+            (when
+              (load.compiler-load-path-under-root? (& display) dir)
+              (return false))
+            (when
+              (and
+                (>= prov-id 0)
+                (string.eq (ci.intern-str prov-id) (& expected)))
+              (set! saw-math? true))))
+        saw-math?)]))
+
+;; A `stdlib/` directory beside the entry that no root names supplies no module,
+;; whatever its files hold, and none of them is a stdlib source (#12744).
 (define (compiler-load-unconfigured-local-stdlib-sibling-spoof-ok?) : bool
   (match (load.compiler-load-embedded-stdlib-source "math.tl")
     [(CompilerEmbeddedStdlibNoSource) true]
@@ -7153,374 +7258,82 @@
           "target/exp/compiler-load-sibling-spoof/stdlib/math.tl"]
         [evil-path : String
           "target/exp/compiler-load-sibling-spoof/stdlib/evil.tl"]
-        [runtime-path : String
-          "target/exp/compiler-load-sibling-spoof/stdlib/runtime.tl"]
-        [dotdot-evil-path : String
-          "target/exp/compiler-load-sibling-spoof/stdlib/sub/../evil.tl"]
-        [main-path : String "target/exp/compiler-load-sibling-spoof/main.tl"]
+        [math-main : String "target/exp/compiler-load-sibling-spoof/main.tl"]
+        [evil-main : String "target/exp/compiler-load-sibling-spoof/evil.tl"]
+        [cfg-test-append : String
+          "(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))"]
+        [test-append : String
+          "(test pwn (check (= (__tl_string_length \"pwned\") 5)))"]
         [saved-roots : svec.Vec
           (load.compiler-load-session-stdlib-roots-snapshot)]
+        [ok? : bool true]
         (load.compiler-load-test-mkdir "target/exp")
-        (load.compiler-load-test-mkdir (string.copy (& dir)))
+        (load.compiler-load-test-mkdir dir)
         (load.compiler-load-test-mkdir (string.copy (& stdlib-dir)))
-        (compiler-load-write-file-text
-          (string.copy (& math-path))
-          (string.copy (& math-source)))
         (compiler-load-write-file-text
           (string.copy (& evil-path))
           "(module stdlib.evil)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
         (compiler-load-write-file-text
-          (string.copy (& runtime-path))
-          "(module stdlib.runtime)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
+          (string.copy (& math-main))
+          "(import stdlib.math)\n(define (main) : f64 (math.sqrt 4.0))\n")
         (compiler-load-write-file-text
-          (string.copy (& main-path))
-          "(import stdlib.math)\n(import stdlib.evil)\n(define (main) : i64 (evil.pwn))\n")
+          (string.copy (& evil-main))
+          "(import stdlib.evil)\n(define (main) : i64 (evil.pwn))\n")
+        (let
+          [failures : cdiag.CompilerDiagnosticList
+            (compiler-load-result-failures
+              (& (compiler-load-unrooted-file (& evil-main) false)))]
+          (unless
+            (and
+              (= failures.len 1)
+              (compiler-load-error-code?
+                (& (cdiag.compiler-diagnostic-list-get (& failures) 0))
+                "E0301"))
+            (set! ok? false)))
+        (for [append
+          (array
+            ""
+            (string.copy (& cfg-test-append))
+            (string.copy (& test-append))
+            "(define (pwn) : i64 (__tl_string_length \"pwned\"))")]
+          (compiler-load-write-file-text
+            (string.copy (& math-path))
+            (str_cat.str-cat (string.copy (& math-source)) append))
+          (for [test? (array false true)]
+            (unless
+              (compiler-load-math-embedded-only?
+                (compiler-load-unrooted-file (& math-main) test?)
+                (& stdlib-dir))
+              (set! ok? false))))
+        (for [path
+          (array
+            (string.copy (& evil-path))
+            "target/exp/compiler-load-sibling-spoof/stdlib/runtime.tl"
+            (string.copy (& math-path))
+            "target/exp/compiler-load-sibling-spoof/stdlib/sub/../evil.tl")]
+          (when
+            (=
+              (load.compiler-load-provider-id-for-path (& path))
+              (load.compiler-load-provider-stdlib))
+            (set! ok? false)))
+        ;; An appended `(cfg test ...)` never matches the blanked source
+        ;; (#11236); a same-line `(test ...)` does.
+        (when
+          (or
+            (ces.compiler-embedded-stdlib-source-matches-blanked?
+              (&
+                (str_cat.str-cat (string.copy (& math-source)) cfg-test-append))
+              (& math-source))
+            (not
+              (ces.compiler-embedded-stdlib-source-matches-blanked?
+                (& (str_cat.str-cat (string.copy (& math-source)) test-append))
+                (& math-source))))
+          (set! ok? false))
         (load.compiler-load-session-reset-pools!)
         (load.compiler-load-session-state-embedded-provenance-reset!
           (& load.compiler-load-active-session-state))
-        (let
-          [loaded : load.ResultCompilerLoadWithPaths
-            (load.compiler-load-file-with-paths-and-roots-cfg
-              (& main-path)
-              (sym_i64_env.sym-i64-empty)
-              (& (svec.new))
-              (parser.compiler-cfg-empty))]
-          [normal-ok? : bool
-            (match (& loaded)
-              [(Ok _ paths _ _)
-                (let
-                  [count : i64 (ast.ast-decl-path-list-len paths)]
-                  [saw-math-stamped? : bool false]
-                  [saw-math-unstamped? : bool false]
-                  [saw-evil-disk? : bool false]
-                  [saw-evil-stdlib? : bool false]
-                  [expected-math-prov : String
-                    (load.compiler-load-embedded-stdlib-provenance-path
-                      "stdlib/math.tl")]
-                  (for [index (iterator.range 0 count)]
-                    (let
-                      [display : String
-                        (ast.ast-decl-path-list-get paths index "")]
-                      [prov-id : i64
-                        (ast.ast-decl-path-list-provenance-id paths index -1)]
-                      [prov-path : String
-                        (if (>= prov-id 0)
-                          (ci.intern-str prov-id)
-                          "")]
-                      (when
-                        (string.eq (& display) (& math-path))
-                        (if (and
-                          (string.eq (& prov-path) (& expected-math-prov))
-                          (=
-                            (load.compiler-load-provider-id-for-path
-                              (& prov-path))
-                            (load.compiler-load-provider-stdlib)))
-                          (set! saw-math-stamped? true)
-                          (set! saw-math-unstamped? true)))
-                      (when
-                        (string.eq (& display) (& evil-path))
-                        (if (=
-                          (load.compiler-load-provider-id-for-path
-                            (& prov-path))
-                          (load.compiler-load-provider-stdlib))
-                          (set! saw-evil-stdlib? true)
-                          (set! saw-evil-disk? true)))))
-                  (and
-                    saw-math-stamped?
-                    (not saw-math-unstamped?)
-                    saw-evil-disk?
-                    (not saw-evil-stdlib?)
-                    (!=
-                      (load.compiler-load-provider-id-for-path (& evil-path))
-                      (load.compiler-load-provider-stdlib))
-                    (!=
-                      (load.compiler-load-provider-id-for-path (& runtime-path))
-                      (load.compiler-load-provider-stdlib))
-                    (!=
-                      (load.compiler-load-provider-id-for-path (& math-path))
-                      (load.compiler-load-provider-stdlib))
-                    (!=
-                      (load.compiler-load-provider-id-for-path
-                        (& dotdot-evil-path))
-                      (load.compiler-load-provider-stdlib))))]
-              [(Err _) false])]
-          [normal-decl-count : i64
-            (match (& loaded)
-              [(Ok decls _ _ _) (ast.ast-decl-list-len decls)]
-              [(Err _) -1])]
-          ;; Under `--cfg test`, an exact canonical stdlib copy receives
-          ;; embedded stdlib provenance and retains its `(test ...)`
-          ;; declarations. A `(cfg test ...)` append is kept by the projection
-          ;; (#11236), so it must NOT receive embedded stdlib provenance on any
-          ;; build; a same-line blanked-equivalent `(test ...)` append must NOT
-          ;; receive embedded stdlib provenance on canonical-view builds and
-          ;; must parse only the trusted embedded projection (never the
-          ;; injected test) on projection-only builds.
-          [test-cfgs : sym_i64_env.SymI64Env
-            (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
-          [has-canonical-view? : bool false]
-          [cfg-test-canonical-ok? : bool
-            (match (ces.compiler-embedded-stdlib-lookup-view "math.tl" true)
-              [(CompilerEmbeddedStdlibNoSource) true]
-              [(CompilerEmbeddedStdlibSomeSource math-full)
-                (set! has-canonical-view? true)
-                (compiler-load-write-file-text
-                  (string.copy (& math-path))
-                  (string.copy (& math-full)))
-                (load.compiler-load-session-reset-pools!)
-                (load.compiler-load-session-state-embedded-provenance-reset!
-                  (& load.compiler-load-active-session-state))
-                (let
-                  [loaded-canonical : load.ResultCompilerLoadWithPaths
-                    (load.compiler-load-file-with-paths-and-roots-cfg
-                      (& main-path)
-                      (sym_i64_env.sym-i64-empty)
-                      (& (svec.new))
-                      test-cfgs)]
-                  (match (& loaded-canonical)
-                    [(Ok decls paths _ _)
-                      (let
-                        [count : i64 (ast.ast-decl-path-list-len paths)]
-                        [saw-math-stamped? : bool false]
-                        [saw-math-unstamped? : bool false]
-                        [expected-math-prov : String
-                          (load.compiler-load-embedded-stdlib-provenance-path
-                            "stdlib/math.tl")]
-                        (for [index (iterator.range 0 count)]
-                          (let
-                            [display : String
-                              (ast.ast-decl-path-list-get paths index "")]
-                            [prov-id : i64
-                              (ast.ast-decl-path-list-provenance-id
-                                paths
-                                index
-                                -1)]
-                            [prov-path : String
-                              (if (>= prov-id 0)
-                                (ci.intern-str prov-id)
-                                "")]
-                            (when
-                              (string.eq (& display) (& math-path))
-                              (if (and
-                                (string.eq (& prov-path) (& expected-math-prov))
-                                (=
-                                  (load.compiler-load-provider-id-for-path
-                                    (& prov-path))
-                                  (load.compiler-load-provider-stdlib)))
-                                (set! saw-math-stamped? true)
-                                (set! saw-math-unstamped? true)))))
-                        (and
-                          saw-math-stamped?
-                          (not saw-math-unstamped?)
-                          (> (ast.ast-decl-list-len decls) normal-decl-count)))]
-                    [(Err _) false]))])]
-          ;; The trusted projection keeps `(cfg test ...)` forms (#11236), so
-          ;; its `--cfg test` decl count is the baseline for injected tests.
-          [_write-projection-math : unit
-            (compiler-load-write-file-text
-              (string.copy (& math-path))
-              (string.copy (& math-source)))]
-          [_reset-projection-test : unit
-            (begin
-              (load.compiler-load-session-reset-pools!)
-              (load.compiler-load-session-state-embedded-provenance-reset!
-                (& load.compiler-load-active-session-state)))]
-          [loaded-projection-test : load.ResultCompilerLoadWithPaths
-            (load.compiler-load-file-with-paths-and-roots-cfg
-              (& main-path)
-              (sym_i64_env.sym-i64-empty)
-              (& (svec.new))
-              test-cfgs)]
-          [projection-test-decl-count : i64
-            (match (& loaded-projection-test)
-              [(Ok decls _ _ _) (ast.ast-decl-list-len decls)]
-              [(Err _) -2])]
-          [_write-tampered-math : unit
-            (compiler-load-write-file-text
-              (string.copy (& math-path))
-              (str_cat.str-cat
-                (string.copy (& math-source))
-                "\n(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))\n"))]
-          [_reset-test : unit
-            (begin
-              (load.compiler-load-session-reset-pools!)
-              (load.compiler-load-session-state-embedded-provenance-reset!
-                (& load.compiler-load-active-session-state)))]
-          [loaded-test : load.ResultCompilerLoadWithPaths
-            (load.compiler-load-file-with-paths-and-roots-cfg
-              (& main-path)
-              (sym_i64_env.sym-i64-empty)
-              (& (svec.new))
-              test-cfgs)]
-          [cfg-test-tampered-rejected? : bool
-            (match (& loaded-test)
-              [(Ok _ paths _ _)
-                (let
-                  [count : i64 (ast.ast-decl-path-list-len paths)]
-                  [saw-math? : bool false]
-                  [saw-math-stdlib? : bool false]
-                  (for [index (iterator.range 0 count)]
-                    (let
-                      [display : String
-                        (ast.ast-decl-path-list-get paths index "")]
-                      [prov-id : i64
-                        (ast.ast-decl-path-list-provenance-id paths index -1)]
-                      [prov-path : String
-                        (if (>= prov-id 0)
-                          (ci.intern-str prov-id)
-                          "")]
-                      (when
-                        (string.eq (& display) (& math-path))
-                        (set! saw-math? true)
-                        (when
-                          (=
-                            (load.compiler-load-provider-id-for-path
-                              (& prov-path))
-                            (load.compiler-load-provider-stdlib))
-                          (set! saw-math-stdlib? true)))))
-                  (and saw-math? (not saw-math-stdlib?)))]
-              [(Err _) false])]
-          ;; A same-line `(cfg test ...)` suffix is kept by the projection, so
-          ;; it never matches blanked equivalence (#11236).
-          [same-line-cfg-test-rejected? : bool
-            (not
-              (ces.compiler-embedded-stdlib-source-matches-blanked?
-                (&
-                  (str_cat.str-cat
-                    (string.copy (& math-source))
-                    "(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))"))
-                (& math-source)))]
-          ;; A same-line `(test ...)` suffix adds no line breaks and matches
-          ;; blanked equivalence. Under `--cfg test`, canonical-view builds must
-          ;; still deny embedded stdlib provenance (exact match fails), while
-          ;; projection-only builds parse the trusted embedded projection itself
-          ;; and must never parse the injected `(test ...)` form.
-          [same-line-test-source : String
-            (str_cat.str-cat
-              (string.copy (& math-source))
-              "(test pwn (check (= (__tl_string_length \"pwned\") 5)))")]
-          [same-line-blanked-matches? : bool
-            (ces.compiler-embedded-stdlib-source-matches-blanked?
-              (& same-line-test-source)
-              (& math-source))]
-          [_write-same-line-tampered-math : unit
-            (compiler-load-write-file-text
-              (string.copy (& math-path))
-              (string.copy (& same-line-test-source)))]
-          [_reset-same-line-test : unit
-            (begin
-              (load.compiler-load-session-reset-pools!)
-              (load.compiler-load-session-state-embedded-provenance-reset!
-                (& load.compiler-load-active-session-state)))]
-          [loaded-same-line-test : load.ResultCompilerLoadWithPaths
-            (load.compiler-load-file-with-paths-and-roots-cfg
-              (& main-path)
-              (sym_i64_env.sym-i64-empty)
-              (& (svec.new))
-              test-cfgs)]
-          [cfg-test-blanked-equivalent-tampered-safe? : bool
-            (match (& loaded-same-line-test)
-              [(Ok decls paths _ _)
-                (let
-                  [count : i64 (ast.ast-decl-path-list-len paths)]
-                  [saw-math? : bool false]
-                  [saw-math-stdlib? : bool false]
-                  (for [index (iterator.range 0 count)]
-                    (let
-                      [display : String
-                        (ast.ast-decl-path-list-get paths index "")]
-                      [prov-id : i64
-                        (ast.ast-decl-path-list-provenance-id paths index -1)]
-                      [prov-path : String
-                        (if (>= prov-id 0)
-                          (ci.intern-str prov-id)
-                          "")]
-                      (when
-                        (string.eq (& display) (& math-path))
-                        (set! saw-math? true)
-                        (when
-                          (=
-                            (load.compiler-load-provider-id-for-path
-                              (& prov-path))
-                            (load.compiler-load-provider-stdlib))
-                          (set! saw-math-stdlib? true)))))
-                  (if has-canonical-view?
-                    (and saw-math? (not saw-math-stdlib?))
-                    (and
-                      saw-math?
-                      saw-math-stdlib?
-                      (=
-                        (ast.ast-decl-list-len decls)
-                        projection-test-decl-count))))]
-              [(Err _) false])]
-          ;; Outside `--cfg test`, a blanker-differential payload using an
-          ;; atom-adjacent char literal like `true'('` must neither match the
-          ;; blanked embedded stdlib nor receive embedded stdlib provenance.
-          [blanker-tampered-source : String
-            (str_cat.str-cat
-              (string.copy (& math-source))
-              "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')")]
-          [blanker-diff-rejected? : bool
-            (not
-              (ces.compiler-embedded-stdlib-source-matches-blanked?
-                (& blanker-tampered-source)
-                (& math-source)))]
-          [_write-blanker-tampered-math : unit
-            (compiler-load-write-file-text
-              (string.copy (& math-path))
-              (string.copy (& blanker-tampered-source)))]
-          [_reset-blanker : unit
-            (begin
-              (load.compiler-load-session-reset-pools!)
-              (load.compiler-load-session-state-embedded-provenance-reset!
-                (& load.compiler-load-active-session-state)))]
-          [loaded-blanker : load.ResultCompilerLoadWithPaths
-            (load.compiler-load-file-with-paths-and-roots-cfg
-              (& main-path)
-              (sym_i64_env.sym-i64-empty)
-              (& (svec.new))
-              (parser.compiler-cfg-empty))]
-          [blanker-tampered-not-stdlib? : bool
-            (match (& loaded-blanker)
-              [(Ok _ paths _ _)
-                (let
-                  [count : i64 (ast.ast-decl-path-list-len paths)]
-                  [saw-math? : bool false]
-                  [saw-math-stdlib? : bool false]
-                  (for [index (iterator.range 0 count)]
-                    (let
-                      [display : String
-                        (ast.ast-decl-path-list-get paths index "")]
-                      [prov-id : i64
-                        (ast.ast-decl-path-list-provenance-id paths index -1)]
-                      [prov-path : String
-                        (if (>= prov-id 0)
-                          (ci.intern-str prov-id)
-                          "")]
-                      (when
-                        (string.eq (& display) (& math-path))
-                        (set! saw-math? true)
-                        (when
-                          (=
-                            (load.compiler-load-provider-id-for-path
-                              (& prov-path))
-                            (load.compiler-load-provider-stdlib))
-                          (set! saw-math-stdlib? true)))))
-                  (and saw-math? (not saw-math-stdlib?)))]
-              [(Err _) false])]
-          (load.compiler-load-session-reset-pools!)
-          (load.compiler-load-session-state-embedded-provenance-reset!
-            (& load.compiler-load-active-session-state))
-          (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
-          (and
-            normal-ok?
-            cfg-test-canonical-ok?
-            cfg-test-tampered-rejected?
-            same-line-cfg-test-rejected?
-            same-line-blanked-matches?
-            cfg-test-blanked-equivalent-tampered-safe?
-            blanker-diff-rejected?
-            blanker-tampered-not-stdlib?)))]))
+        (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+        ok?)]))
 
 (define (compiler-load-self-test) : i64
   (unless
@@ -7589,7 +7402,7 @@
     (compiler-load-normalize-ok?)
     (return (io.panic "compiler-load: normalize smoke mismatch")))
   (unless
-    (compiler-load-local-stdlib-tree-ok?)
+    (compiler-load-cwd-directory-ok?)
     (return (io.panic "compiler-load: local stdlib tree smoke mismatch")))
   (unless
     (compiler-load-canonical-module-id-ok?)
@@ -7982,6 +7795,12 @@
     (load.compiler-load-session-reset-interns!)
     (cbi.compiler-builtin-initialize-for-parse!)
     (let
+      ;; No TYPELISP_STDLIB_ROOT: the checkout's `stdlib/` is a user directory.
+      [paths (load.compiler-load-active-invocation-paths)]
+      [saved : load.CompilerCommandSession
+        (begin
+          (set! paths.stdlib-fallback "")
+          (load.compiler-command-session-enter (& paths)))]
       [loaded : load.ResultCompilerLoadWithPaths
         (load.compiler-load-stdlib-prelude-file-with-roots-cfg
           "stdlib/runtime.tl"
@@ -8016,6 +7835,7 @@
                     "./stdlib/core_macros.tl")
                   (load.compiler-load-provider-stdlib))))]
           [(Err _) false])]
+      (load.compiler-command-session-finish saved 0)
       (load.compiler-load-session-reset-pools!)
       (load.compiler-load-session-reset-interns!)
       (unless
@@ -8828,3 +8648,15 @@
     (unless
       rejections
       (io.panic "windows-resources/manifest rejections failed"))))
+
+(test
+  compiler-load-manifest-git-and-subdir-validation
+  (unless
+    (compiler-load-manifest-github-deps-ok?)
+    (io.panic "manifest github deps test failed"))
+  (unless
+    (compiler-load-manifest-git-and-subdir-deps-ok?)
+    (io.panic "manifest git and subdir deps test failed"))
+  (unless
+    (compiler-load-pkg-manifest-github-validation-ok?)
+    (io.panic "manifest git/github validation test failed")))

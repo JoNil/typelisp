@@ -1,0 +1,10 @@
+# Native integration cases: C466 four compiler fixes (#10944 comptime int types, #10935 located slice-view OOB).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c466_comptime_narrow_unsigned|all|0,2|tests/integration/c466_comptime_narrow_unsigned.tl|42|-|-|-|-
+c466_comptime_narrow_unsigned_src|all|0,2|tests/integration/c466_comptime_narrow_unsigned.tl|42|-|-|-|stage-stdlib
+c466_slice_view_empty_ok|all|0,2|tests/integration/c466_slice_view_oob_located.tl|42|-|0|stdlib/io.tl stdlib/string.tl|-
+c466_slice_view_oob_len|all|0,2|tests/integration/c466_slice_view_oob_located.tl|134|-|1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:21:26: array index out of bounds: index=9 length=6\n
+c466_slice_view_oob_len_src|all|0,2|tests/integration/c466_slice_view_oob_located.tl|134|-|1|stdlib/io.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:21:26: array index out of bounds: index=9 length=6\n
+c466_slice_view_oob_start|all|0,2|tests/integration/c466_slice_view_oob_located.tl|134|-|2|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:22:26: array index out of bounds: index=9 length=7\n
+c466_slice_view_oob_neg_start|all|0,2|tests/integration/c466_slice_view_oob_located.tl|134|-|3|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:23:20: array index out of bounds: index=-1 length=7\n

@@ -5,7 +5,7 @@
 (import stdlib.io)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
-(import compiler_backend)
+(import tests.backend_mir_text as mir_text)
 (import compiler_profile_state as profile_state)
 (import compiler_abi as abi)
 (import compiler_ir_types as ir)
@@ -35,28 +35,28 @@
       (ir.CompilerIrGlobal.Global
         pa
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-push!
       (&mut builder)
       (ir.CompilerIrGlobal.Global
         pb
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-push!
       (&mut builder)
       (ir.CompilerIrGlobal.Global
         pc
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-push!
       (&mut builder)
       (ir.CompilerIrGlobal.Global
         pd
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-to-seq builder)))
 
@@ -177,7 +177,7 @@
       (be_state.compiler-backend-state-set-scalar-registers-enabled!
         backend-state
         true)]
-    (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+    (match (mir_text.emit-program-with-pools
       backend-state
       pools
       program
@@ -194,9 +194,9 @@
             "_tl_win_param_preassign:\n")
           (not
             (be_operand.compiler-backend-string-contains? (& asm) "_tl_f0:\n"))
-          ;; Params a/b/d keep their incoming Win64 arg-register homes
-          ;; (%rcx/%rdx/%r9) and are stored to their globals directly --
-          ;; no stack spill.
+          ;; Every parameter keeps its incoming Win64 arg-register home
+          ;; (%rcx/%rdx/%r8/%r9) and is stored to its global directly -- no
+          ;; stack spill and no copy to another register.
           (be_operand.compiler-backend-string-contains?
             (& asm)
             "    movq %rcx, _tl_win_pa(%rip)\n")
@@ -206,37 +206,16 @@
           (be_operand.compiler-backend-string-contains?
             (& asm)
             "    movq %r9, _tl_win_pd(%rip)\n")
-          ;; Param c arrives in %r8, which doubles as the backend's fixed
-          ;; emit scratch register, so it cannot stay there: it is
-          ;; relocated and stored from the new home -- NOT stacked, and
-          ;; never stored directly out of %r8.
-          ;; With Win64 param-entry scheduling enabled (#8276, WIN1 lifted),
-          ;; this leaf function relocates c to caller-saved %rax (first in
-          ;; the Win64 greedy volatile pool) instead of pushing %r12.
           (be_operand.compiler-backend-string-contains?
             (& asm)
-            "    movq %r8, %rax\n")
-          (be_operand.compiler-backend-string-contains?
-            (& asm)
-            "    movq %rax, _tl_win_pc(%rip)\n")
-          (not
-            (be_operand.compiler-backend-string-contains?
-              (& asm)
-              "    movq %r8, _tl_win_pc(%rip)\n"))
-          ;; The entry-copy schedule constraint, directly: c's home may never
-          ;; be the incoming argument register of a LATER parameter, because
-          ;; d's entry copy has not run yet when c's is emitted.
-          (not
-            (be_operand.compiler-backend-string-contains?
-              (& asm)
-              "    movq %r8, %r9\n")))]
+            "    movq %r8, _tl_win_pc(%rip)\n"))]
       [(Err _) false])))
 
 (test
   windows-param-preassign-backend
   (win-param-preassign-assert-true
     (win-param-preassign-backend-ok?)
-    "Windows scalar param preassignment should keep rcx/rdx/r9 homes and relocate r8 to caller-saved rax"))
+    "Windows scalar param preassignment should keep rcx/rdx/r8/r9 homes"))
 
 (test
   windows-param-preassign-safe-div-regalloc

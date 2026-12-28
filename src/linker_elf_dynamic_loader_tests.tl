@@ -409,3 +409,90 @@
             "without PT_DYNAMIC"
             "no dynamic"))]
       [(Err why) (test.assert-owned-string-eq why "" "first plan")])))
+
+(test
+  loader-external-rpath-origin-gc-and-build-id
+  (let
+    [events
+      : (__tl_dyn-array native.NativeLinkEvent)
+      ;; lint-allow: prefer-dynamic-array-literal
+      (__tl_make-array native.NativeLinkEvent 6)]
+    (set! (array-ref events 0) (shared-input 0))
+    (set!
+      (array-ref events 1)
+      (control 1 (native.RpathControl (path-ref "external" "/opt/a"))))
+    (set!
+      (array-ref events 2)
+      (control 2 (native.RpathControl (path-ref "external" "$ORIGIN/lib"))))
+    (set!
+      (array-ref events 3)
+      (control 3 (native.SectionGcControl (native.CollectUnusedSections))))
+    (set!
+      (array-ref events 4)
+      (native.NativeLinkEvent
+        (cast 4 : u64)
+        "test.4"
+        (native.CommandLineOrigin (cast 4 : u64))
+        (native.ExternalArgument (native.ExternalCompatibilityArg "-z origin"))))
+    (set!
+      (array-ref events 5)
+      (native.NativeLinkEvent
+        (cast 5 : u64)
+        "test.5"
+        (native.CommandLineOrigin (cast 5 : u64))
+        (native.ExternalArgument
+          (native.ExternalCompatibilityArg "--build-id=sha256"))))
+    (let
+      [input : native.NativeLinkSemanticInput
+        (semantic (glibc-profile true) (native.DynamicExecutable) events)]
+      (set!
+        input.manifest.reproducibility
+        (native.ExplicitExternalCompatibility))
+      (match (loader.plan (& input))
+        [(Ok p)
+          (test.assert-true p.use-rpath "DT_RPATH selected")
+          (test.assert-string-eq
+            (& p.runpath)
+            "/opt/a:$ORIGIN/lib"
+            "joined external rpath")
+          (test.assert-true p.gc-sections "gc-sections enabled")
+          (test.assert-i64-eq p.build-id 2 "sha256 build-id")
+          (test.assert-i64-eq (cast p.flags : i64) 9 "DF_ORIGIN | DF_BIND_NOW")
+          (test.assert-i64-eq
+            (cast p.flags-1 : i64)
+            129
+            "DF_1_NOW | DF_1_ORIGIN")
+          (let
+            [check : dynamic.DynamicCheck
+              (dynamic.new-check (& (dynamic.default-limits)))]
+            [table : loader.LoaderTable
+              (loader.loader-table (& p) (&mut check))]
+            (test.assert-true check.ok "rpath loader table")
+            (test.assert-i64-eq
+              (array-ref table.entries 0).tag
+              dynamic.dt-rpath
+              "emits DT_RPATH"))]
+        [(Err why) (test.assert-owned-string-eq why "" "external rpath plan")])))
+  ;; Mixing DT_RPATH and DT_RUNPATH is rejected.
+  (let
+    [both
+      : (__tl_dyn-array native.NativeLinkEvent)
+      ;; lint-allow: prefer-dynamic-array-literal
+      (__tl_make-array native.NativeLinkEvent 3)]
+    (set! (array-ref both 0) (shared-input 0))
+    (set!
+      (array-ref both 1)
+      (control 1 (native.RpathControl (path-ref "external" "/opt/a"))))
+    (set!
+      (array-ref both 2)
+      (control 2 (native.RunpathControl (path-ref "external" "/opt/b"))))
+    (let
+      [input : native.NativeLinkSemanticInput
+        (semantic (glibc-profile true) (native.DynamicExecutable) both)]
+      (set!
+        input.manifest.reproducibility
+        (native.ExplicitExternalCompatibility))
+      (assert-rejected
+        (loader.plan (& input))
+        "cannot emit both DT_RPATH and DT_RUNPATH"
+        "mixed rpath and runpath"))))

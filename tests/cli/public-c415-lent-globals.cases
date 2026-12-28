@@ -548,7 +548,7 @@ file v3/main.tl
 (import (vector.vector P) as vi)
 (import (sort.vec P) as si)
 (define own : vi.Vec (vi.new))
-(define (lt [a : P] [b : P]) : bool (< (+ a.a own.len) b.a))
+(define (lt [a : (& a P)] [b : (& b P)]) : bool (< (+ a.a own.len) b.a))
 (define (main) : i64 (begin (si.sort! (&mut own) lt) 0))
 end-file
 # v4: as v3, cmp pure
@@ -562,7 +562,7 @@ file v4/main.tl
 (import (vector.vector P) as vi)
 (import (sort.vec P) as si)
 (define own : vi.Vec (vi.new))
-(define (lt [a : P] [b : P]) : bool (< a.a b.a))
+(define (lt [a : (& a P)] [b : (& b P)]) : bool (< a.a b.a))
 (define (main) : i64 (begin (si.sort! (&mut own) lt) 0))
 end-file
 # g7: only a generic borrows it
@@ -1215,8 +1215,8 @@ stderr contains error[E0222]
 cwd mid
 step library-dependency
 run build
-exit 1
-stderr contains error[E0404]
+exit 0
+stderr empty
 
 # Every form that writes or mutably borrows a global, or a part of one. Rows of
 # `forms`: number, verdict, kind of global, a write through the form, then the form as a

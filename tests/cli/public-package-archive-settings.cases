@@ -101,25 +101,21 @@ not-contains tl_backtrace_map_begin:
 
 case archive-settings-unc-root
 hosts linux
-file typelisp.pkg
-(package
-  (name "unc_app")
-  (version "1")
-  (stdlib-root "//server/share/stdlib"))
-end-file
 file src/main.tl
 (define (main) : i64 0)
 end-file
+# A root spelled with two slashes that exists; one that does not is an error.
+sh mkdir -p "{{dir}}/std" && printf '(package (name "unc_app") (version "1") (stdlib-root "/%s/std"))\n' "{{dir}}" > "{{dir}}/typelisp.pkg"
 cwd .
 step root
 run build
 in file {{dir}}/target/dev/unc_app.runtime-inputs
-contains stdlib-root 21://server/share/stdlib
+contains :/{{dir}}/std
 step subdirectory
 cwd src
 run build
 in file {{dir}}/target/dev/unc_app.runtime-inputs
-contains stdlib-root 21://server/share/stdlib
+contains :/{{dir}}/std
 
 case archive-settings-paths
 file probe.tl

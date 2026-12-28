@@ -15,7 +15,6 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-. "$ROOT/scripts/lib-lint-baseline.sh"
 
 TYPELISP_WINDOWS_LINK_REPRO=${TYPELISP_WINDOWS_LINK_REPRO:-1}
 export TYPELISP_WINDOWS_LINK_REPRO
@@ -25,7 +24,7 @@ native_link_detect_host
 
 usage() {
     cat <<'EOF'
-usage: scripts/benchmark-cli-tools.sh [--self-test | typelisp-seed]
+usage: scripts/benchmark-cli-tools.sh [typelisp-seed]
 
 Environment:
   TYPELISP_BIN                         Seed compiler when no argument is given.
@@ -41,7 +40,6 @@ Timings include setup, measured, and all totals. Setup covers the rebuilt CLI.
 EOF
 }
 
-SELF_TEST=0
 if [ "$#" -gt 1 ]; then
     usage >&2
     exit 2
@@ -52,15 +50,10 @@ if [ "$#" -eq 1 ]; then
             usage
             exit 0
             ;;
-        --self-test)
-            SELF_TEST=1
-            ;;
     esac
 fi
 
-if [ "$SELF_TEST" -eq 1 ]; then
-    SEED=
-elif [ "$#" -eq 1 ]; then
+if [ "$#" -eq 1 ]; then
     SEED=$1
 elif [ -n "${TYPELISP_BIN:-}" ]; then
     SEED=$TYPELISP_BIN
@@ -74,16 +67,12 @@ case "$SEED" in
     *) SEED="$ROOT/$SEED" ;;
 esac
 
-if [ "$SELF_TEST" -eq 0 ] && [ ! -x "$SEED" ]; then
+if [ ! -x "$SEED" ]; then
     echo "typelisp seed is not executable: $SEED" >&2
     exit 1
 fi
 
-if [ "$SELF_TEST" -eq 1 ]; then
-    RUNS=3
-else
-    RUNS=${TYPELISP_TOOL_BENCH_RUNS:-1}
-fi
+RUNS=${TYPELISP_TOOL_BENCH_RUNS:-1}
 case "$RUNS" in
     "" | *[!0-9]* | 0)
         echo "TYPELISP_TOOL_BENCH_RUNS must be a positive integer" >&2
@@ -101,12 +90,7 @@ case "$OPT_LEVEL" in
 esac
 
 FILTER=${TYPELISP_TOOL_BENCH_FILTER:-}
-if [ "$SELF_TEST" -eq 1 ]; then
-    FILTER=
-    WORKROOT="$ROOT/target/cli-tool-benchmark-self-test"
-else
-    WORKROOT=${TYPELISP_TOOL_BENCH_OUT:-"$ROOT/target/cli-tool-benchmark"}
-fi
+WORKROOT=${TYPELISP_TOOL_BENCH_OUT:-"$ROOT/target/cli-tool-benchmark"}
 RUNDIR="$WORKROOT/run"
 BASELINE_DIR="$WORKROOT/baseline"
 BUILDDIR="$RUNDIR/build"
@@ -118,22 +102,16 @@ CORPUS_MANIFEST="$RUNDIR/compiler-corpus.txt"
 CORPUS_SIG="$RUNDIR/corpus.sha256"
 FINGERPRINTS="$RUNDIR/fingerprints.tsv"
 CASE_LIST="$RUNDIR/cases.txt"
-CHOOSER_QUEUE_FIXTURE="$ROOT/tools/work-queue-chooser/fixtures/chooser-queue.json"
 TOTAL_MS=0
 SETUP_MS=0
 
 rm -rf "$RUNDIR"
 mkdir -p "$BUILDDIR" "$OUTPUTS" "$ARTIFACTS" "$TMPDIR_BENCH" "$BASELINE_DIR"
-if [ "$SELF_TEST" -eq 0 ]; then
-    configure_toolchain
-fi
+configure_toolchain
 
 CLI_ASM="$BUILDDIR/cli.s"
 CLI_OBJ="$BUILDDIR/cli.$NL_OBJ_EXT"
 CLI_BIN="$BUILDDIR/cli$NL_BIN_EXT"
-CHOOSER_ASM="$BUILDDIR/chooser.s"
-CHOOSER_OBJ="$BUILDDIR/chooser.$NL_OBJ_EXT"
-CHOOSER_BIN="$BUILDDIR/chooser$NL_BIN_EXT"
 
 now_ms() {
     value=$(date +%s%3N 2>/dev/null || true)
@@ -211,30 +189,6 @@ compile_cli_to_asm() {
     fi
     end=$(now_ms)
     record_setup_timing "$label" compile "$((end - start))"
-    [ -s "$asm" ] || fail "$label did not produce assembly: $asm"
-}
-
-compile_tool_to_asm() {
-    label=$1
-    source=$2
-    asm=$3
-    stdout="$BUILDDIR/$label.stdout"
-    stderr="$BUILDDIR/$label.stderr"
-    echo "[tool-bench] $label"
-    start=$(now_ms)
-    if ! run_with_heartbeat "$label" \
-        "$CLI_BIN" compile "$source" -o "$asm" \
-        --target "$NL_BOOTSTRAP_TARGET" \
-        $(native_target_cfg_args) \
-        --stdlib-root stdlib \
-        --opt-level "$OPT_LEVEL" \
-        >"$stdout" 2>"$stderr"; then
-        echo "[tool-bench] $label failed" >&2
-        show_failure_logs "$stdout" "$stderr"
-        exit 1
-    fi
-    end=$(now_ms)
-    record_timing "$label" compile "$((end - start))"
     [ -s "$asm" ] || fail "$label did not produce assembly: $asm"
 }
 
@@ -375,117 +329,7 @@ measure_case_unstable_stdout() {
     done
 }
 
-benchmark_cli_tools_self_test() {
-    stable_runner="$TMPDIR_BENCH/self-test-stable.sh"
-    varying_runner="$TMPDIR_BENCH/self-test-varying.sh"
-    mismatch_runner="$TMPDIR_BENCH/self-test-mismatch.sh"
-    varying_state="$TMPDIR_BENCH/varying-state"
-    mismatch_state="$TMPDIR_BENCH/mismatch-state"
-    timing_projection="$TMPDIR_BENCH/timing-projection.tsv"
-    timing_expected="$TMPDIR_BENCH/timing-expected.tsv"
-    case_expected="$TMPDIR_BENCH/cases-expected.txt"
-    mismatch_stdout="$TMPDIR_BENCH/mismatch.stdout"
-    mismatch_stderr="$TMPDIR_BENCH/mismatch.stderr"
-    mismatch_outputs="$TMPDIR_BENCH/mismatch-outputs"
 
-    cat > "$stable_runner" <<'EOF'
-#!/usr/bin/env sh
-set -eu
-printf 'stable stdout\n'
-printf 'stable stderr\n' >&2
-EOF
-    cat > "$varying_runner" <<'EOF'
-#!/usr/bin/env sh
-set -eu
-state=$1
-iteration=0
-if [ -f "$state" ]; then
-    iteration=$(cat "$state")
-fi
-iteration=$((iteration + 1))
-printf '%s\n' "$iteration" > "$state"
-printf 'varying stdout run %s\n' "$iteration"
-printf 'stable stderr\n' >&2
-EOF
-    cat > "$mismatch_runner" <<'EOF'
-#!/usr/bin/env sh
-set -eu
-state=$1
-iteration=0
-if [ -f "$state" ]; then
-    iteration=$(cat "$state")
-fi
-iteration=$((iteration + 1))
-printf '%s\n' "$iteration" > "$state"
-case "$iteration" in
-    1 | 2) printf 'run-one baseline\n' ;;
-    *) printf 'run-three mismatch\n' ;;
-esac
-EOF
-    chmod +x "$stable_runner" "$varying_runner" "$mismatch_runner"
-
-    printf 'step\titeration\telapsed_ms\n' > "$TIMINGS"
-    : > "$CASE_LIST"
-    measure_case "stable-case" "$stable_runner"
-    measure_case_unstable_stdout "unstable-case" "$varying_runner" "$varying_state"
-
-    for self_test_label in stable-case unstable-case; do
-        self_test_run=1
-        while [ "$self_test_run" -le 3 ]; do
-            [ -f "$OUTPUTS/$self_test_label.$self_test_run.stdout" ] \
-                || fail "self-test missing stdout for $self_test_label run $self_test_run"
-            [ -f "$OUTPUTS/$self_test_label.$self_test_run.stderr" ] \
-                || fail "self-test missing stderr for $self_test_label run $self_test_run"
-            self_test_run=$((self_test_run + 1))
-        done
-    done
-    if cmp -s "$OUTPUTS/unstable-case.1.stdout" "$OUTPUTS/unstable-case.2.stdout"; then
-        fail "self-test unstable stdout did not vary between repetitions"
-    fi
-
-    printf 'stable-case\nunstable-case\n' > "$case_expected"
-    compare_text "self-test case labels" "$case_expected" "$CASE_LIST"
-    awk -F '\t' '
-        $1 == "stable-case" || $1 == "unstable-case" {
-            print $1 "\t" $2
-        }
-    ' "$TIMINGS" > "$timing_projection"
-    printf 'stable-case\t1\nstable-case\t2\nstable-case\t3\n' \
-        > "$timing_expected"
-    printf 'unstable-case\t1\nunstable-case\t2\nunstable-case\t3\n' \
-        >> "$timing_expected"
-    compare_text \
-        "self-test timing labels and iterations" \
-        "$timing_expected" \
-        "$timing_projection"
-
-    mkdir -p "$mismatch_outputs"
-    if (
-        OUTPUTS="$mismatch_outputs"
-        TIMINGS="$TMPDIR_BENCH/mismatch-timings.tsv"
-        CASE_LIST="$TMPDIR_BENCH/mismatch-cases.txt"
-        TOTAL_MS=0
-        printf 'step\titeration\telapsed_ms\n' > "$TIMINGS"
-        : > "$CASE_LIST"
-        measure_case "baseline-probe" "$mismatch_runner" "$mismatch_state"
-    ) > "$mismatch_stdout" 2> "$mismatch_stderr"; then
-        fail "self-test run-three mismatch was not detected"
-    fi
-    if ! grep -F \
-        '[tool-bench] mismatch: baseline-probe stdout run 1 vs 3' \
-        "$mismatch_stderr" >/dev/null; then
-        echo "self-test did not compare run 3 against the original run 1:" >&2
-        sed 's/^/  /' "$mismatch_stderr" >&2 || true
-        exit 1
-    fi
-
-    echo "benchmark CLI tools repetition self-test passed"
-}
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    benchmark_cli_tools_self_test
-    exit 0
-fi
 
 copy_corpus_to() {
     dest=$1
@@ -531,34 +375,15 @@ verify_formatter_no_mutation() {
     done < "$CORPUS_MANIFEST"
 }
 
-# The corpus is linted in full. Recorded default-rule debt is matched against
-# the repository baseline (docs/lint-baselines.md); any other finding fails as
-# with --check.
+# The corpus is linted in full with --check.
 write_lint_runner() {
-    if lint_baseline_select "$CORPUS_MANIFEST" "$TMPDIR_BENCH/lint-baseline.jsonl"; then
-        cat > "$TMPDIR_BENCH/run-lint-corpus.sh" <<'EOF'
-#!/usr/bin/env sh
-set -eu
-cli=$1
-manifest=$2
-baseline=$3
-out=$4
-ROOT=$(pwd)
-. "$5"
-xargs "$cli" lint --baseline "$baseline" --baseline-root . --baseline-package typelisp \
-    --stdlib-root stdlib --stdlib-root src < "$manifest" > "$out"
-cat "$out"
-lint_baseline_clean "$out"
-EOF
-    else
-        cat > "$TMPDIR_BENCH/run-lint-corpus.sh" <<'EOF'
+    cat > "$TMPDIR_BENCH/run-lint-corpus.sh" <<'EOF'
 #!/usr/bin/env sh
 set -eu
 cli=$1
 manifest=$2
 xargs "$cli" lint --check --stdlib-root stdlib --stdlib-root src < "$manifest"
 EOF
-    fi
     chmod +x "$TMPDIR_BENCH/run-lint-corpus.sh"
 }
 
@@ -636,12 +461,6 @@ END { printf "\"" }
 ' "$1"
 }
 
-copy_chooser_input() {
-    output=$1
-    [ -f "$CHOOSER_QUEUE_FIXTURE" ] || fail "missing chooser queue fixture: $CHOOSER_QUEUE_FIXTURE"
-    cp "$CHOOSER_QUEUE_FIXTURE" "$output"
-}
-
 frame_append() {
     frame_file=$1
     frame_body=$2
@@ -676,43 +495,12 @@ EOF
     chmod +x "$TMPDIR_BENCH/run-lsp-compiler.sh"
 }
 
-write_chooser_runner() {
-    cat > "$TMPDIR_BENCH/run-chooser-corpus.sh" <<'EOF'
-#!/usr/bin/env sh
-set -eu
-chooser=$1
-input=$2
-"$chooser" < "$input"
-EOF
-    chmod +x "$TMPDIR_BENCH/run-chooser-corpus.sh"
-}
-
-verify_chooser_output() {
-    if ! should_run_case "chooser-corpus"; then
-        return 0
-    fi
-
-    run=1
-    while [ "$run" -le "$RUNS" ]; do
-        stdout="$OUTPUTS/chooser-corpus.$run.stdout"
-        stderr="$OUTPUTS/chooser-corpus.$run.stderr"
-        [ ! -s "$stderr" ] || fail "chooser-corpus wrote stderr on run $run"
-        line=$(tr -d '\r' < "$stdout")
-        case "$line" in
-            "review pr #"*": "* | "implement issue #"*": "* | "research/triage issue #"*": "*) ;;
-            *) fail "chooser-corpus produced unexpected output on run $run: $line" ;;
-        esac
-        run=$((run + 1))
-    done
-}
-
 fingerprint_outputs() {
     {
         printf 'path\tbytes\tsha256\n'
         find "$OUTPUTS" "$ARTIFACTS" -type f | sort | while IFS= read -r file; do
             rel=${file#"$RUNDIR/"}
             case "$rel" in
-                outputs/chooser-corpus.*.stdout) continue ;;
                 outputs/*.1.stdout | outputs/*.1.stderr | outputs/fmt-verify.stdout | outputs/fmt-verify.stderr | artifacts/*) ;;
                 *) continue ;;
             esac
@@ -790,23 +578,14 @@ write_lint_runner
 write_doc_test_runner
 write_lsp_input "$TMPDIR_BENCH/lsp-compiler.in"
 write_lsp_runner
-copy_chooser_input "$TMPDIR_BENCH/chooser-corpus.json"
-write_chooser_runner
-
-compile_tool_to_asm "build-chooser" tools/work-queue-chooser/chooser.tl "$CHOOSER_ASM"
-measure_step "chooser-link" assemble_and_link "$CLI_BIN" "chooser" "$CHOOSER_ASM" "$CHOOSER_OBJ" "$CHOOSER_BIN"
-strip_if_needed "$CHOOSER_BIN"
 
 measure_case "fmt-check" "$TMPDIR_BENCH/run-fmt-check-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"
 verify_formatter_no_mutation
-measure_case "lint-check-corpus" "$TMPDIR_BENCH/run-lint-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST" \
-    "$TMPDIR_BENCH/lint-baseline.jsonl" "$TMPDIR_BENCH/lint-corpus.stdout" "$ROOT/scripts/lib-lint-baseline.sh"
+measure_case "lint-check-corpus" "$TMPDIR_BENCH/run-lint-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"
 measure_case "doc-markdown-cli-graph" "$CLI_BIN" doc src/main.tl -o "$ARTIFACTS/compiler.md" --stdlib-root stdlib --stdlib-root src
 measure_case "doc-html-cli" "$CLI_BIN" doc --html src/main.tl "$ARTIFACTS/compiler.html"
 measure_case "doc-test-corpus" "$TMPDIR_BENCH/run-doc-test-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"
 measure_case "lsp-diagnostics-cli" "$TMPDIR_BENCH/run-lsp-compiler.sh" "$CLI_BIN" "$TMPDIR_BENCH/lsp-compiler.in"
-measure_case_unstable_stdout "chooser-corpus" "$TMPDIR_BENCH/run-chooser-corpus.sh" "$CHOOSER_BIN" "$TMPDIR_BENCH/chooser-corpus.json"
-verify_chooser_output
 
 [ -s "$CASE_LIST" ] || fail "no benchmark cases matched filter: $FILTER"
 

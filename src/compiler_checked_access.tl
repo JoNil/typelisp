@@ -14,7 +14,8 @@
 ;; - `guarded-arrays-tail`: MASK is the tail mask of that index and the guard's end.
 ;; - `guard-access` and `check-gang!`: DATA is the element pointer that belongs to the
 ;;   length compared, so nothing may replace the array between guard and access.
-;;   `lower-spmd-access-log` leaves out of the guards each array a call may replace.
+;;   `lower-spmd-log-accesses!` / `lower-spmd-log-call!` sends loops with effectful
+;;   calls to scalar order (#12959), so no gang body can replace an array.
 ;; - `guard-access` under a tail guard: ACTIVE is a part of the tail mask. It starts as
 ;;   that mask in `lower-avx512-masked-map-body`, and only `lower-mctx-with-mask`
 ;;   changes it: `lower-masked-active-intersect` (`if`), `lower-masked-split-active-mask`

@@ -1,0 +1,238 @@
+# A data pointer loaded from an array header can be the pointer of an array this
+# function made, or of another handle (#12887). A store through it must reach a
+# word read under the other name. store-box, store-box-mut, read-box, store-field
+# and read-field keep two handles of one array. one-handle, push-new and
+# push-pop-push have only one, whose header word is read at two types.
+# The exit code has one bit for each function that returned a wrong value.
+target -
+opt 0 1 2 s
+args --verify-ir
+
+file loaded_root.tl
+(import stdlib.vector)
+(import (vector.vector i64) as i64vec)
+
+(defstruct Seq
+  (slots (__tl_dyn-array i64))
+  (len i64))
+
+(define (sum [s : (& (__tl_dyn-array i64))] [k : i64]) : i64
+  (if (<= k 0)
+    (array-ref s 0)
+    (+ 1 (sum s (- k 1)))))
+
+(define (store-box [h : (& Seq)] [v : (__tl_dyn-array i64)] [k : i64]) : i64
+  (let
+    [b : (Box (__tl_dyn-array i64)) (box v)]
+    [n : i64 (sum (& (__tl-box-place b)) k)]
+    [r (&mut (__tl-box-place b))]
+    [p : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data h.slots) : (Ptr i64)))]
+    [before : i64
+      (unsafe
+        (ptr-read p))]
+    (set! (array-ref r 0) 40)
+    (let
+      [after : i64
+        (unsafe
+          (ptr-read p))]
+      (if (> k 100)
+        (+
+          (store-box
+            h
+            (unsafe
+              (ptr-read (ptr-addr-of v)))
+            (- k 1))
+          after)
+        (+ n (+ before after))))))
+
+(define (store-box-mut [h : (&mut Seq)] [v : (__tl_dyn-array i64)] [k : i64]) : i64
+  (let
+    [b : (Box (__tl_dyn-array i64)) (box v)]
+    [n : i64 (sum (& (__tl-box-place b)) k)]
+    [r (&mut (__tl-box-place b))]
+    [p : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data h.slots) : (Ptr i64)))]
+    [before : i64
+      (unsafe
+        (ptr-read p))]
+    (set! (array-ref r 0) 40)
+    (let
+      [after : i64
+        (unsafe
+          (ptr-read p))]
+      (if (> k 100)
+        (+
+          (store-box-mut
+            h
+            (unsafe
+              (ptr-read (ptr-addr-of v)))
+            (- k 1))
+          after)
+        (+ n (+ before after))))))
+
+(define (read-box [h : (&mut Seq)] [v : (__tl_dyn-array i64)] [k : i64]) : i64
+  (let
+    [b : (Box (__tl_dyn-array i64)) (box v)]
+    [n : i64 (sum (& (__tl-box-place b)) k)]
+    [r (&mut (__tl-box-place b))]
+    [p : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref r)) : (Ptr i64)))]
+    [before : i64
+      (unsafe
+        (ptr-read p))]
+    (set! (array-ref h.slots 0) 40)
+    (let
+      [after : i64
+        (unsafe
+          (ptr-read p))]
+      (if (> k 100)
+        (+
+          (read-box
+            h
+            (unsafe
+              (ptr-read (ptr-addr-of v)))
+            (- k 1))
+          after)
+        (+ n (+ before after))))))
+
+(define (store-field [h : (&mut Seq)] [k : i64]) : i64
+  (let
+    [d : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (set!
+      h.slots
+      (unsafe
+        (ptr-read (ptr-addr-of d))))
+    (let
+      [n : i64 (sum (& h.slots) k)]
+      [before : i64 (array-ref d 0)]
+      (set! (array-ref h.slots 0) 40)
+      (let
+        [after : i64 (array-ref d 0)]
+        (if (> k 100)
+          (+ (store-field h (- k 1)) after)
+          (+ n (+ before after)))))))
+
+(define (read-field [h : (&mut Seq)] [k : i64]) : i64
+  (let
+    [d : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (set!
+      h.slots
+      (unsafe
+        (ptr-read (ptr-addr-of d))))
+    (let
+      [n : i64 (sum (& h.slots) k)]
+      [before : i64 (array-ref h.slots 0)]
+      (set! (array-ref d 0) 40)
+      (let
+        [after : i64 (array-ref h.slots 0)]
+        (if (> k 100)
+          (+ (read-field h (- k 1)) after)
+          (+ n (+ before after)))))))
+
+(define (one-handle [h : (&mut Seq)] [k : i64] [i : i64]) : i64
+  (begin
+    (set! h.slots (__tl_make-array i64 8))
+    (set! (array-ref h.slots i) k)
+    (let
+      [before : i64 (array-ref h.slots i)]
+      (unsafe
+        (ptr-write! (ptr-offset (__tl_array-data h.slots) i) 40))
+      (let
+        [after : i64 (array-ref h.slots i)]
+        (if (> k 100)
+          (+ (one-handle h (- k 1) i) after)
+          (+ before after))))))
+
+(defstruct Holder
+  (items i64vec.Vec))
+
+(define (push-new [h : (&mut Holder)] [k : i64]) : i64
+  (begin
+    (set! h.items.slots (__tl_make-array i64 8))
+    (set! h.items.len 0)
+    (let
+      [before : i64 (array-ref h.items.slots 0)]
+      (i64vec.push-ref! (&mut h.items) 40)
+      (let
+        [after : i64 (array-ref h.items.slots 0)]
+        (if (> k 100)
+          (+ (push-new h (- k 1)) after)
+          (+ k (+ before after)))))))
+
+(defmacro (push-inline! [place : Expr] [value : Expr]) : Expr
+  `(let
+    [index : i64 (__tl-project-field ,place len)]
+    (if (<
+      (cast index : u64)
+      (cast (array-length (__tl-project-field ,place slots)) : u64))
+      unit
+      (set! index 0))
+    (unsafe
+      (ptr-write!
+        (ptr-offset (__tl_array-data (__tl-project-field ,place slots)) index)
+        ,value))
+    (__tl-project-set-field ,place len (+ index 1))))
+
+(defmacro (first-inline [place : Expr]) : Expr
+  `(if (< 0 (__tl-project-field ,place len))
+    (array-ref (__tl-project-field ,place slots) 0)
+    7))
+
+;; What a vector's push, get, pop, push, get leave when they are inlined.
+(define (push-pop-push [h : (&mut Seq)] [k : i64]) : i64
+  (begin
+    (set! h.slots (__tl_make-array i64 8))
+    (set! h.len 0)
+    (push-inline! h k)
+    (let
+      [before : i64 (first-inline h)]
+      (set! h.len (- h.len 1))
+      (push-inline! h 40)
+      (let
+        [after : i64 (first-inline h)]
+        (if (> k 100)
+          (+ (push-pop-push h (- k 1)) after)
+          (+ before after))))))
+
+(define (failed [score : i64] [bit : i64]) : i64
+  (if (= score 41)
+    0
+    bit))
+
+(define (main) : i64
+  (let
+    [a : Seq (Seq (__tl_make-array i64 8) 8)]
+    [b : Seq (Seq (__tl_make-array i64 8) 8)]
+    [c : Seq (Seq (__tl_make-array i64 8) 8)]
+    [e : Seq (Seq (__tl_make-array i64 8) 8)]
+    [x : (__tl_dyn-array i64)
+      (unsafe
+        (ptr-read (ptr-addr-of e.slots)))]
+    [d : Holder (Holder (i64vec.with-capacity 1))]
+    [v : (__tl_dyn-array i64)
+      (unsafe
+        (ptr-read (ptr-addr-of a.slots)))]
+    [w : (__tl_dyn-array i64)
+      (unsafe
+        (ptr-read (ptr-addr-of b.slots)))]
+    [bad : i64 (failed (store-box (& a) v 1) 1)]
+    (+= bad (failed (read-box (&mut b) w 1) 2))
+    (+= bad (failed (store-field (&mut c) 1) 4))
+    (+= bad (failed (read-field (&mut c) 1) 8))
+    (+= bad (failed (one-handle (&mut c) 1 0) 16))
+    (+= bad (failed (push-new (&mut d) 1) 32))
+    (+= bad (failed (store-box-mut (&mut e) x 1) 64))
+    (+= bad (failed (push-pop-push (&mut c) 1) 128))
+    (if (= bad 0)
+      42
+      bad)))
+end-file
+
+case loaded-pointer-root
+source {{work}}/loaded_root.tl
+do link-run
+exit 42

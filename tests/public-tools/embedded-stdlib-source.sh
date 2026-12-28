@@ -86,7 +86,8 @@ grep -Fx '## stdlib.vector.generated.core.i64' vector-core-embedded.md
 grep -Fx '## stdlib.vector.generated.i64' vector-full-embedded.md
 
 # A doc-only change is still authoritative when the macro catalog can use
-# the equivalent compile projection. A working-directory source wins too.
+# the equivalent compile projection. A `stdlib/` directory in the working
+# directory never replaces the named root (#12744).
 mkdir override stdlib
 sed 's/Return a fresh active-arena String by concatenating three borrowed strings./Changed explicit-root documentation./' \
     "$ROOT/stdlib/string.tl" > override/string.tl
@@ -97,9 +98,9 @@ grep -Fq 'Changed explicit-root documentation.' override.md
 sed 's/Changed explicit-root documentation./Changed local documentation./' \
     override/string.tl > stdlib/string.tl
 "$bin" lsp --stdlib-root override < hover.in > local.out
-grep -Fq 'Changed local documentation.' local.out
+grep -Fq 'Changed explicit-root documentation.' local.out
 "$bin" doc string.tl -o local.md --stdlib-root override
-grep -Fq 'Changed local documentation.' local.md
+grep -Fq 'Changed explicit-root documentation.' local.md
 
 printf '(import stdlib.no_such_embedded_source)\n' > unavailable.tl
 if "$bin" doc unavailable.tl -o unavailable.md > unavailable.out 2> unavailable.err; then

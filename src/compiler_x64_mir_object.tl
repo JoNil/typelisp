@@ -32,6 +32,7 @@
 ;; Target-neutral section identity for direct static data units.
 (defenum MirSectionSpec
   (Data)
+  (Bss)
   (Rodata)
   (ElfSectionedRodata String)
   (ElfSectionedData String)
@@ -47,7 +48,6 @@
   (Label String)
   (Alias String String i64)
   (Global String)
-  (TypeObject String)
   (Common String i64 i64)
   (Bytes i64 i64)
   (Zero i64)
@@ -296,7 +296,9 @@
   18)
 (define mir-fp-vzeroupper : i64
   19)
-(define mir-fp-subop-count : i64
+
+;; One past the last sub-op.
+(define mir-fp-count : i64
   20)
 
 ;; `flags` of `mir-fp-load`, `mir-fp-store`, `mir-fp-mov` and `mir-fp-x2g` selecting the
@@ -407,10 +409,13 @@
 
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
-;; One function that fell back from typed MIR to the legacy text backend.
+;; One function that typed MIR refused, which ends the emission with an internal
+;; error.
 (defstruct MirFallbackEntry
   (symbol String)
-  (reason String))
+  (reason String)
+  ;; The IR text of the refused instruction, "" when no single one is to blame.
+  (instr String))
 
 (import (vector.vector MirFallbackEntry core) as mir_fallbacks)
 
@@ -653,7 +658,8 @@
 (define (mir-sink-record-fallback!
   [handle : MirDataSinkHandle]
   [symbol : (& str)]
-  [reason : (& str)]) : unit
+  [reason : (& str)]
+  [instr : (& str)]) : unit
   (when (= handle.address 0) (return unit))
   (let
     [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
@@ -665,8 +671,29 @@
           [fallbacks : mir_fallbacks.Vec (deref ptr).fn-fallbacks]
           (mir_fallbacks.push-ref!
             (&mut fallbacks)
-            (MirFallbackEntry (string.copy symbol) (string.copy reason)))
+            (MirFallbackEntry
+              (string.copy symbol)
+              (string.copy reason)
+              (string.copy instr)))
           (set! (deref ptr).fn-fallbacks fallbacks))))))
+
+;; The last function typed MIR refused.
+(define (mir-sink-last-fallback [handle : MirDataSinkHandle])
+  (:cold) : MirFallbackEntry
+  (let
+    [fallbacks
+      : mir_fallbacks.Vec
+      ;; unsafe: the handle owns the live sink.
+      (unsafe
+        (deref (mir-data-sink-ptr handle)).fn-fallbacks)]
+    (if (= fallbacks.len 0)
+      (MirFallbackEntry "" "lower:other" "")
+      (let
+        [e (& (array-ref fallbacks.slots (- fallbacks.len 1)))]
+        (MirFallbackEntry
+          (string.copy (& e.symbol))
+          (string.copy (& e.reason))
+          (string.copy (& e.instr)))))))
 
 (define (mir-data-sink-append-raw-str-range!
   [handle : MirDataSinkHandle]
@@ -757,16 +784,6 @@
     (in-arena
       home
       (mir-data-sink-push-item-in-home! ptr (Global (string.copy name))))))
-
-(define (mir-data-sink-push-type-object!
-  [handle : MirDataSinkHandle]
-  [name : (& str)]) : unit
-  (let
-    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
-    [home : arena.Arena (mir-data-sink-home-arena ptr)]
-    (in-arena
-      home
-      (mir-data-sink-push-item-in-home! ptr (TypeObject (string.copy name))))))
 
 (define (mir-data-sink-push-common!
   [handle : MirDataSinkHandle]
@@ -910,6 +927,7 @@
           [copied-section : MirSectionSpec
             (match section
               [(Data) (Data)]
+              [(Bss) (Bss)]
               [(Rodata) (Rodata)]
               [(ElfSectionedRodata name)
                 (ElfSectionedRodata (string.copy name))]
@@ -1794,7 +1812,7 @@
             (set! (deref ptr).abort-thunks at)))))))
 
 ;; Abort handler kinds (1 bounds, 2 div, 4 shift, 8 panic) whose rows MIR
-;; functions record; the legacy abort trailer defines their entry stubs.
+;; functions record; runtime text defines their entry stubs.
 (define (mir-data-sink-abort-kinds [address : i64]) : i64
   (if (= address 0)
     0
@@ -2049,7 +2067,7 @@
 
 ;; Transitive dead-function pruning for `optional` MIR units in a closed
 ;; executable: roots are non-optional MIR functions, root static data items
-;; (optional-tier == 0), and non-optional legacy text. Surviving units stay in
+;; (optional-tier == 0), and non-optional runtime text. Surviving units stay in
 ;; place; dead optional units are removed, `abort-kinds` is recomputed over
 ;; live units only, and `mir-data-sink-fn-syms-at` excludes dropped units.
 (define (mir-prune-optional-functions! [address : i64] [legacy-asm : (& str)]) : unit
@@ -2070,8 +2088,8 @@
         [data : (Ptr u8) (string-data legacy-asm)]
         [length : i64 (string.string-length legacy-asm)]
         ;; Collect skip ranges (optional, bundle, literal) in `legacy-asm` and
-        ;; record optional + bundle fragment ranges so mixed legacy+MIR chains
-        ;; stay transitively live.
+        ;; record optional + bundle fragment ranges so chains through runtime text
+        ;; and MIR stay transitively live.
         [skip-starts : mir_i64s.Vec (mir_i64s.new)]
         [skip-ends : mir_i64s.Vec (mir_i64s.new)]
         [opt-starts : mir_i64s.Vec (mir_i64s.new)]
@@ -2267,7 +2285,7 @@
                         (&mut live)
                         (&mut work))]
                     [_ unit])))))
-          ;; Root 3: non-optional legacy text.
+          ;; Root 3: non-optional runtime text.
           (let
             [cur : i64 0]
             (for [si (iterator.range 0 skip-starts.len)]
@@ -2297,7 +2315,7 @@
                 (& next)
                 (&mut live)
                 (&mut work))))
-          ;; Transitive closure over optional MIR units and optional legacy fragments.
+          ;; Transitive closure over optional MIR units and runtime fragments.
           (while (> work.len 0)
             (set! work.len (- work.len 1))
             (let
@@ -2429,9 +2447,6 @@
     (mir_i64s.new)
     (mir_dbg.mir-debug-unit-empty)))
 
-(define (mir-object-unit-function-count [object-unit : (& MirObjectUnit)]) : i64
-  object-unit.fn-units.len)
-
 (define (from-legacy-target
   [target : be_state.CompilerBackendTarget]
   [legacy-asm : String]) : MirObjectUnit
@@ -2458,6 +2473,10 @@
       (if image.coff
         (asm.select-coff-section! image ".data" 1 1 0 -1)
         (asm.select-elf-section! image ".data" 0 0))]
+    [(Bss)
+      (if image.coff
+        (asm.select-coff-section! image ".bss" 8 1 0 -1)
+        (asm.select-elf-section! image ".bss" 0 0))]
     [(Rodata)
       (if image.coff
         (asm.select-coff-section! image ".rdata" 1 0 0 -1)
@@ -2532,11 +2551,6 @@
             [id : i64 (sym.named! (&mut image.table) name)]
             (when (< id 0) (return (Err "invalid symbol name")))
             (sym.set-symbol-global! (&mut image.table) id))]
-        [(TypeObject name)
-          (let
-            [id : i64 (sym.named! (&mut image.table) name)]
-            (when (< id 0) (return (Err "invalid symbol name")))
-            (sym.set-symbol-type! (&mut image.table) id 1))]
         [(Common name size alignment)
           (let
             [id : i64 (sym.named! (&mut image.table) name)]
@@ -4125,6 +4139,11 @@
     fn-unit.cold?
     (not fn-unit.function-section)))
 
+;; A label of the object itself, such as a function value's closure entry, which
+;; every object that needs it emits for itself.
+(define (mir-local-function? [symbol : (& str)]) : bool
+  (string.is-string-prefix-at symbol ".L" 0))
+
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
   [object-unit : (& MirObjectUnit)]
@@ -4149,7 +4168,15 @@
       (let
         [key-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
         (when (< key-id 0) (return (Err "missing COMDAT key")))
-        (asm.select-coff-section! image ".text" 1 4 1 key-id))]
+        (asm.select-coff-section!
+          image
+          ".text"
+          1
+          4
+          (if (mir-local-function? (& fn-unit.symbol))
+            2
+            1)
+          key-id))]
     [else
       (let
         [name : String
@@ -4767,7 +4794,8 @@
     (when
       (and
         (< fn-unit.helper 0)
-        (not (string.eq (& fn-unit.symbol) "__tl$c_entry")))
+        (not (string.eq (& fn-unit.symbol) "__tl$c_entry"))
+        (not (mir-local-function? (& fn-unit.symbol))))
       (sym.set-symbol-global! (&mut image.table) fn-id)
       (when
         (and
@@ -5126,7 +5154,7 @@
     (set! (array-ref taken expression.negative) true)))
 
 ;; `fn-fold` (compiler_x64_mir_shrink) names an earlier identical function
-;; per folded function; the legacy text may still take its address.
+;; per folded function; runtime text may still take its address.
 (define (mir-emit-all-functions-tracked!
   [image : (&mut img asm.Image)]
   [_unwind-state : (&mut unwind.Unwind)]
@@ -5208,26 +5236,6 @@
                 fn-starts
                 fn-ends))))))
     (Ok unit)))
-
-(define (mir-emit-all-functions!
-  [image : (&mut img asm.Image)]
-  [unwind-state : (&mut unwind.Unwind)]
-  [debug : (&mut dbg.Debug)]
-  [codeview : (&mut cv.Debug)]
-  [object-unit : (& u MirObjectUnit)]) : asm.Status
-  (let
-    [empty-starts : (__tl_dyn-array sym.Position)
-      (__tl_make-array sym.Position 0)]
-    [empty-ends : (__tl_dyn-array sym.Position)
-      (__tl_make-array sym.Position 0)]
-    (mir-emit-all-functions-tracked!
-      image
-      unwind-state
-      debug
-      codeview
-      object-unit
-      (&mut empty-starts)
-      (&mut empty-ends))))
 
 (define (mir-object-new-reader [object-unit : (& MirObjectUnit)]) : reader.Reader
   (if object-unit.coff
@@ -5386,7 +5394,7 @@
               ": "
               (io.error-message error)))])]))
 
-;; ---- Cold MIR route inspection TSV report & legacy-asm fallback crosscheck ----
+;; ---- Cold MIR route inspection TSV report & runtime text crosscheck ----
 (defstruct MirRouteReportRow
   (symbol String)
   (route String)
@@ -5781,8 +5789,8 @@
               ": "
               (io.error-message error)))]))))
 
-;; Verify legacy-asm fallback accounting, measure exact relaxed MIR code bytes,
-;; and write the deterministic route-inspection TSV report in a temporary arena.
+;; Check that runtime text defines only runtime helpers, measure exact relaxed
+;; MIR code bytes, and write the deterministic TSV report in a temporary arena.
 (define (mir-object-unit-write-route-report
   [object-unit : (& MirObjectUnit)]
   [report-path : (& str)])

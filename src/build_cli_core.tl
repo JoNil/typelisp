@@ -1,3 +1,5 @@
+(import compiler_build_identity as producer)
+(import package_archive as pa)
 (import cli_event_core as events)
 (import native_tool_config_core as native_tools)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
@@ -57,7 +59,6 @@
 (import linker_pe_input as pe_input)
 (import build_artifact_generation as gen)
 (import build_package_generation as pg)
-(import compiler_archive as archive)
 (import compiler_ast_types as ast)
 (import compiler_load as load)
 (import compiler_symbols as csym)
@@ -67,6 +68,21 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_opt_level as opt_level))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_abi))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_ffi_abi as ffi_abi))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_ffi_abi_return_provenance as ffi_prov))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_pointer_proof_input as pointer_proof))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import ffi_header_core as ffi_header))
 (import doc_test)
 (import test_cli_core)
 (import compiler_source_overlay as source_overlay)
@@ -101,9 +117,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_typecheck_api as tc_api))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import compiler_typecheck_core as tc_core))
+(import compiler_typecheck_core as tc_core)
 (import sym_i64_env)
 
 ;; The package-build parser's result. `Source` only records that a source-file
@@ -166,8 +180,8 @@
 
 (defenum BuildPackageSourceProvenance
   (Local)
-  ;; Declared alias, locked physical checkout root, and its event redaction policy.
-  (Fetched String String events.CacheRemote))
+  ;; Declared alias, locked physical checkout root, optional subdir, and its event redaction policy.
+  (Fetched String String String events.CacheRemote))
 
 (defstruct BuildPackageGraphNode
   (manifest-path String)
@@ -196,34 +210,6 @@
   ;; Optional for library packages (emitted only when macros or SPMD callables exist).
   (tlci String))
 
-(defstruct BuildPackageCommitFile
-  (final-path String)
-  (staged-path String)
-  (backup-path String)
-  (had-old bool))
-
-(defstruct BuildPackageCommitPlan
-  (files (__tl_dyn-array BuildPackageCommitFile))
-  (len i64))
-
-;; Rollback records every previous artifact it attempted to restore. Retained
-;; entries are cleanup capabilities: their `.previous` path must remain owned
-;; by the recovery stage until the user has restored it.
-(defenum BuildPackageBackupRollback
-  (Restored String String)
-  (Retained String String String))
-
-(defstruct BuildPackageRollbackDisposition
-  (:must-use)
-  (backups (__tl_dyn-array BuildPackageBackupRollback))
-  (len i64)
-  (errors String))
-
-(defenum ResultBuildPackageCommit
-  (:must-use)
-  (Ok)
-  (Err String BuildPackageRollbackDisposition))
-
 (defstruct BuildPackageStagePaths
   (dir String)
   (asm String)
@@ -233,7 +219,9 @@
   (tli String)
   (tlci String)
   ;; A library's lint stamp, or none for a runtime artifact.
-  (lint String))
+  (lint String)
+  (c-header String)
+  (c-manifest String))
 
 (defenum ResultBuildPackageStagePaths
   (:must-use)
@@ -245,11 +233,6 @@
   (Ok String)
   (Err String))
 
-(defenum BuildPackageArtifactState
-  (Clean)
-  (Missing)
-  (Stale String))
-
 (defstruct BuildPackageGraphNodeVec
   (slots (__tl_dyn-array BuildPackageGraphNode))
   (len i64))
@@ -259,11 +242,17 @@
 
 (defstruct BuildPackageGraphState
   (seen build_string_i64_map.Map)
+  (names build_string_i64_map.Map)
+  (name-paths cli_svec.Vec)
+  (stack cli_svec.Vec)
+  (lock-entries package_lock_entry_vec.Vec)
+  (has-remote bool)
+  (check-names bool)
   (order BuildPackageGraphNodeVec))
 
-(defenum ResultBuildPackageGraph
+(defenum ResultBuildPackageResolvedGraph
   (:must-use)
-  (Ok BuildPackageGraph)
+  (Ok load.CompilerPkgManifest BuildPackageGraph)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphState
@@ -279,7 +268,8 @@
 (defstruct BuildGitDependency
   (remote String)
   (pin-kind String)
-  (pin-value String))
+  (pin-value String)
+  (subdir String))
 
 (defstruct BuildResolvedGitDependency
   (dep-root String)
@@ -313,25 +303,6 @@
 (defenum ResultBuildPackageLockState
   (:must-use)
   (Ok BuildPackageLockState)
-  (Err BuildPackageFailure))
-
-(defstruct BuildResolvedPkgDep
-  (dep load.CompilerPkgDep)
-  (lock-entry BuildMaybeLockEntry))
-
-(defenum ResultBuildResolvedPkgDep
-  (:must-use)
-  (Ok BuildResolvedPkgDep)
-  (Err BuildPackageFailure))
-
-(defstruct BuildResolvedPkgDeps
-  (deps load.CompilerPkgDepList)
-  (lock-entries package_lock_entry_vec.Vec)
-  (has-remote bool))
-
-(defenum ResultBuildResolvedPkgDeps
-  (:must-use)
-  (Ok BuildResolvedPkgDeps)
   (Err BuildPackageFailure))
 
 (defstruct BuildPackageWorkerConfig
@@ -442,7 +413,7 @@
       (let
         [out : lint_config.ResolvedLintConfig config]
         (match provenance
-          [(Fetched _ _ _)
+          [(Fetched _ _ _ _)
             (match out.baseline.mode
               [(Generate)
                 (set!
@@ -484,22 +455,22 @@
     [(Linted config)
       (let
         [rules : cli_svec.Vec (build-package-lint-configured-rules config)]
-        [out : String "rules"]
-        (for [index (iterator.range 0 (cli_svec.len (& rules)))]
-          (set! out (str_cat.str-cat out " " (cli_svec.get (& rules) index ""))))
         (str_cat.str-cat
-          out
-          " baseline "
-          (lint_schema.baseline-mode-name (& config.baseline.mode))
-          " "
-          (string.copy (& config.baseline.bound-path))
-          " "
-          (if (string.eq (& config.baseline.bound-path) "")
-            ""
-            (match (load.compiler-load-try-read-file-text
-              (& config.baseline.bound-path))
-              [(OkIoString text) (lint_baseline.source-stamp (& text))]
-              [(ErrIoString _) "unreadable"]))))]))
+          (pg.field "rules" (pg.rows "item" (& rules)))
+          (pg.field
+            "baseline-mode"
+            (lint_schema.baseline-mode-name (& config.baseline.mode)))
+          (pg.field
+            "baseline-path"
+            (string.copy (& config.baseline.bound-path)))
+          (pg.field
+            "baseline-sha256"
+            (if (string.eq (& config.baseline.bound-path) "")
+              ""
+              (match (load.compiler-load-try-read-file-text
+                (& config.baseline.bound-path))
+                [(OkIoString text) (pg.digest (& text))]
+                [(ErrIoString _) "unreadable"])))))]))
 
 ;: The worker flags carrying `lint`, the artifact package's resolved value.
 (define (build-package-worker-append-lint
@@ -627,7 +598,9 @@
 (defstruct BuildPackageGraphWorker
   (:cleanup cleanup-build-package-graph-worker)
   (node BuildPackageGraphNode)
-  (artifacts BuildPackageArtifactPaths)
+  (options cli_option.CliCompileOptions)
+  (artifact-lint bool)
+  (expected String)
   (child process.ProcessChild (:owned)))
 
 (defenum ResultBuildPackageGraphWorker
@@ -666,8 +639,6 @@
   (Ok build_string_i64_map.Map)
   (Err i64))
 
-(define build-package-commit-file-capacity : i64
-  6)
 (define build-status-ok : i64
   0)
 (define build-status-already-exists : i64
@@ -702,6 +673,14 @@
   [path : String]
   [message : String])
   (:cold) : BuildPackageFailure
+  (build-package-failure-at kind path (ast.ast-source-span 1 1 1 1) message))
+
+(define (build-package-failure-at
+  [kind : compiler_diagnostic.CompilerPackageKind]
+  [path : String]
+  [span : ast.AstSourceSpan]
+  [message : String])
+  (:cold) : BuildPackageFailure
   (let
     [cache?
       (match kind
@@ -709,10 +688,13 @@
         [_ false])]
     [diag
       (box
-        (compiler_diagnostic.compiler-diagnostic-package-at-start
+        (compiler_diagnostic.compiler-diagnostic-package
           kind
-          path
-          message))]
+          (compiler_diagnostic.compiler-diagnostic-simple
+            path
+            (ast.ast-source-span-start-line span)
+            (ast.ast-source-span-start-col span)
+            message)))]
     (if cache?
       (CacheFailure diag)
       (PackageFailure diag))))
@@ -830,6 +812,8 @@
         [else (set! has-source true)]))
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
@@ -922,16 +906,16 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
-            --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
+            --locked --update-lock --resolved-dep <alias> <path> <context> <targets> <remote> <subdir> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
             --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
             --worker-tools <linker> <cc> <cwd> <as-origin> <link-origin> <cc-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-toolchain-profile <id> <origin> <generation> <store>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
-            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
+            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-stdlib-root-spelling <dir> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --graph-source-stdlib --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
           (cli_option.cli-package-options)
           (tli_cli.tli-sysroot-cli-options))
         idx
@@ -945,6 +929,7 @@
     [inputs : load.CompilerPackageManifestInputs
       (load.compiler-package-manifest-inputs-empty)]
     [extra-tli : cli_svec.Vec (cli_svec.new)]
+    [stdlib-root-spellings : cli_svec.Vec (cli_svec.new)]
     [origins : load.ResolvedCompilerOrigins
       (load.ResolvedCompilerOrigins
         ""
@@ -1000,12 +985,14 @@
           (cli_svec.new)
           false
           false
+          false
           (cli_option.CompilerInvocationOrigins "" "" "" "")
           (package_cache_core.package-source-inputs-empty)
           (lock_controls.empty)
           (native_tools.empty)
           (pkg_policy.package-policy-default)
-          compiler_diagnostic.compiler-error-budget-default))]
+          compiler_diagnostic.compiler-error-budget-default
+          compiler_diagnostic.compiler-comptime-fuel-default))]
     (when
       (= count (+ idx 1))
       (build_run_core.source-tool-read-worker-header!
@@ -1046,6 +1033,10 @@
           (cli_svec.push-ref!
             (&mut extra-tli)
             (cli_option.cli-args-value (& args)))]
+        [(string.eq args.name "--worker-stdlib-root-spelling")
+          (cli_svec.push-ref!
+            (&mut stdlib-root-spellings)
+            (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--worker-config-origins")
           (set!
             origins.manifest-directory
@@ -1081,6 +1072,8 @@
             (&mut graph-roots)
             (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--graph-debug") (set! graph-debug true)]
+        [(string.eq args.name "--graph-source-stdlib")
+          (set! options.paths.force-stdlib-source true)]
         [(string.eq args.name "--worker-lint")
           (for [index (iterator.range 1 9)]
             (cli_svec.push-ref!
@@ -1099,13 +1092,13 @@
           (set! manifest-path (cli_option.cli-args-value (& args)))
           (set! has-manifest true)]
         [(string.eq args.name "--resolved-dep")
-          (set!
-            resolved-deps
-            (load.compiler-pkg-dep-list-push
-              (& resolved-deps)
+          (let
+            [dep
               (load.CompilerPkgDep
                 (cli_option.cli-args-value-at (& args) 1)
                 (cli_option.cli-args-value-at (& args) 2)
+                (cli_option.cli-args-value-at (& args) 6)
+                (string.eq (& (cli_option.cli-args-value-at (& args) 5)) "1")
                 (match (package_dep_core.package-dep-activation-from-names
                   (& (cli_option.cli-args-value-at (& args) 3))
                   (& (cli_option.cli-args-value-at (& args) 4)))
@@ -1115,7 +1108,12 @@
                       (Err
                         (str_cat.str-cat
                           "build: invalid worker dependency: "
-                          message)))]))))]
+                          message)))]))]
+            (if (= inputs.items.len 0)
+              (set!
+                resolved-deps
+                (load.compiler-pkg-dep-list-push (& resolved-deps) dep))
+              (load.compiler-package-manifest-inputs-add-dep! (&mut inputs) dep)))]
         [(string.eq args.name "--dependency-context")
           (match (package_dep_core.package-dep-context-parse
             (& (cli_option.cli-args-value (& args))))
@@ -1304,6 +1302,8 @@
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(not has-manifest)
@@ -1344,6 +1344,9 @@
             (unless (string.eq (& why) "") (return (Err why)))))
         (set! options.paths.sysroot sysroot)
         (set! options.paths.extra-tli-paths extra-tli)
+        (when
+          has-invocation
+          (set! options.paths.stdlib-root-spellings stdlib-root-spellings))
         (set! manifest.deps (load.compiler-pkg-deps-from-list resolved-deps))
         (let
           [opt-level : i64 (cli_option.cli-package-opt-level (& options))]
@@ -1355,9 +1358,11 @@
             (& graph-options)
             true)
           (when args.failed (return (Err args.error)))
-          (set!
-            graph-options.paths.stdlib-root-spellings
-            (cli_svec.clone-vec (& graph-roots)))
+          (unless
+            has-invocation
+            (set!
+              graph-options.paths.stdlib-root-spellings
+              (cli_svec.clone-vec (& graph-roots))))
           (set! graph-options.stdlib-roots graph-roots)
           (set! graph-options.debug graph-debug)
           (if has-origins
@@ -1493,6 +1498,24 @@
     (build-package-output-dir-profile manifest-dir "" profile)
     (str_cat.str-cat name ".tlci")))
 
+(define (build-package-c-header-path-profile
+  [manifest-dir : (& str)]
+  [name : (& str)]
+  [profile : pkg_profile.PackageProfile])
+  (:cold) : String
+  (load.compiler-load-join-root-path
+    (build-package-output-dir-profile (string.copy manifest-dir) "" profile)
+    (str_cat.str-cat-scoped name ".h")))
+
+(define (build-package-c-manifest-path-profile
+  [manifest-dir : (& str)]
+  [name : (& str)]
+  [profile : pkg_profile.PackageProfile])
+  (:cold) : String
+  (load.compiler-load-join-root-path
+    (build-package-output-dir-profile (string.copy manifest-dir) "" profile)
+    (str_cat.str-cat-scoped name ".c-abi-manifest")))
+
 (define (build-package-artifact-path-profile
   [manifest-dir : (& str)]
   [name : (& str)]
@@ -1543,54 +1566,6 @@
   (:cold) : String
   artifacts.tlci)
 
-(define (build-package-artifact-state-dirty?
-  [state : (& BuildPackageArtifactState)])
-  (:cold) : bool
-  (match state
-    [(Clean) false]
-    [_ true]))
-
-(define (build-package-artifact-state-render
-  [state : BuildPackageArtifactState])
-  (:cold) : String
-  (match state
-    [(Clean) "clean"]
-    [(Missing) "missing"]
-    [(Stale reason) reason]))
-
-(define (build-package-artifact-file-state [path : (& str)])
-  (:cold) : BuildPackageArtifactState
-  (match (fs.try-file-metadata path)
-    [(OkFsMetadata metadata)
-      (if (fs.file-kind-regular? (fs.metadata-kind metadata))
-        (Clean)
-        (Stale "not a regular file"))]
-    [(ErrFsMetadata _) (Missing)]))
-
-(define (build-package-artifact-status-failure
-  [package-name : String]
-  [role-name : String]
-  [path : String]
-  [state : BuildPackageArtifactState])
-  (:cold) : BuildPackageFailure
-  (let
-    [kind : compiler_diagnostic.CompilerPackageKind
-      (match (& state)
-        [(Stale _) CacheIntegrity]
-        [_ CacheAdmission])]
-    (build-package-failure
-      kind
-      (string.copy (& path))
-      (str_cat.str-cat
-        "build: package dependency `"
-        package-name
-        "` did not produce "
-        role-name
-        " artifact "
-        path
-        ": "
-        (build-package-artifact-state-render state)))))
-
 (define (build-package-kind-lib? [kind : load.CompilerPkgKind])
   (:cold) : bool
   (match kind
@@ -1621,6 +1596,22 @@
       (build-package-dep-root manifest-dir dep)
       "typelisp.pkg")))
 
+(define (build-package-checkout-root
+  [package-root : (& str)]
+  [subdir : (& str)])
+  (:cold) : String
+  (let
+    [current : String (fs.path-normalize package-root)]
+    (when (string.eq subdir "") (return current))
+    (let
+      [n : i64 (string.string-length subdir)]
+      [depth : i64 1]
+      (for [i (iterator.range 0 n)]
+        (when (= (string.string-ref subdir i) '/') (+= depth 1)))
+      (for [_ (iterator.range 0 depth)]
+        (set! current (fs.dirname (& current))))
+      (load.compiler-load-normalize-path current))))
+
 (define (build-package-cache-remote [path : (& str)] [checkout : (& str)])
   (:cold) : events.CacheRemote
   (unless (events.machine?) (return (events.CacheRemote "" false)))
@@ -1632,20 +1623,40 @@
       (and
         (> hash 0)
         (not (string.contains (string.substring-view path 0 hash) "?"))
-        (git_remote.github-remote? (& (git_remote.github-remote path hash)))))))
+        (match (git_remote.git-remote-from-location path hash)
+          [(Ok _) true]
+          [(Err _) false])))))
 
-(define (build-package-dep-provenance
-  [manifest-dir : (& str)]
-  [declared : load.CompilerPkgDep]
-  [resolved : (& load.CompilerPkgDep)])
-  (:cold) : BuildPackageSourceProvenance
-  (if (load.compiler-load-github-dependency-path? (& declared.path))
-    (let
-      [checkout : String (build-package-dep-root manifest-dir resolved)]
-      [remote : events.CacheRemote
-        (build-package-cache-remote (& declared.path) (& checkout))]
-      (Fetched declared.alias checkout remote))
-    (Local)))
+(define (build-package-confine-fetched-dep
+  [co : (& str)]
+  [owner : (& str)]
+  [dir : (& str)]
+  [decl : (& load.CompilerPkgDep)]
+  [res : (& load.CompilerPkgDep)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [root (load.compiler-load-normalize-path (string.copy co))]
+    [dep (build-package-dep-root dir res)]
+    [n (string.string-length (& root))]
+    [dl (string.string-length (& dep))]
+    [mrel
+      (cond
+        [(or
+            (fs.path-absolute? (& decl.path))
+            (not (source_overlay.compiler-source-path-under? (& root) (& dep))))
+          (string.copy (& decl.path))]
+        [(= dl n) "typelisp.pkg"]
+        [else
+          (fs.path-join
+            (string.substring-view (& dep) (+ n 1) (- dl (+ n 1)))
+            "typelisp.pkg")])]
+    (build-package-checkout-result
+      co
+      (package_source_core.package-source-confined-existing-file
+        (string.copy owner)
+        "dependency"
+        mrel
+        (string.copy co)))))
 
 (define (build-package-checkout-result
   [root : (& str)]
@@ -1656,12 +1667,56 @@
     [(Err message)
       (Err (build-package-failure CacheIntegrity (string.copy root) message))]))
 
+(define (build-package-check-edit-guard-absent [root : (& str)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [guard (package_lock_core.package-edit-guard-name root)]
+    [locks (fs.dirname (& guard))]
+    [tool-dir (fs.dirname (& locks))]
+    ;; A checkout cannot enroll a reader in edit recovery. Its derived
+    ;; target/ may contain arbitrary nodes. Check each guard ancestor
+    ;; before probing a child, including Windows reparse points.
+    (for [member
+      (array
+        (tuple (package_lock_core.package-edit-area root) false)
+        (tuple (fs.dirname (& tool-dir)) true)
+        (tuple tool-dir true)
+        (tuple locks true)
+        (tuple (string.copy (& guard)) false)
+        (tuple (package_lock_core.package-edit-claim (& guard)) false))]
+      (let
+        [path (tuple-ref member 0)]
+        [directory (tuple-ref member 1)]
+        (match (fs.try-file-kind-no-follow (& path))
+          [(OkFsFileKind kind)
+            (unless
+              (and directory (fs.file-kind-directory? kind))
+              (return
+                (Err
+                  (build-package-failure
+                    CacheIntegrity
+                    (string.copy root)
+                    (if directory
+                      "build: fetched package edit guard path is not a physical directory"
+                      "build: fetched checkout contains package edit state")))))]
+          [(ErrFsFileKind error)
+            (match (& error)
+              [(IoNotFound _) (when directory (return (Ok "")))]
+              [_
+                (return
+                  (Err
+                    (build-package-failure
+                      CacheIntegrity
+                      (string.copy root)
+                      (io.error-message error))))])])))
+    (Ok "")))
+
 (define (build-package-validate-fetched-checkout-before-manifest
   [provenance : (& BuildPackageSourceProvenance)])
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
-    [(Fetched alias checkout-root _)
+    [(Fetched alias checkout-root subdir _)
       (let
         [_
           (try
@@ -1670,53 +1725,54 @@
               (package_source_core.package-source-confined-existing-file
                 (string.copy alias)
                 "manifest"
-                "typelisp.pkg"
+                (git_remote.manifest-relative-path (& subdir))
                 (string.copy (& checkout-root)))))]
-        [guard (package_lock_core.package-edit-guard-name (& checkout-root))]
-        [locks (fs.dirname (& guard))]
-        [tool-dir (fs.dirname (& locks))]
-        ;; A checkout cannot enroll a reader in edit recovery. Its derived
-        ;; target/ may contain arbitrary nodes. Check each guard ancestor
-        ;; before probing a child, including Windows reparse points.
-        (for [member
-          (array
-            (tuple
-              (package_lock_core.package-edit-area (& checkout-root))
-              false)
-            (tuple (fs.dirname (& tool-dir)) true)
-            (tuple tool-dir true)
-            (tuple locks true)
-            (tuple (string.copy (& guard)) false)
-            (tuple (package_lock_core.package-edit-claim (& guard)) false))]
-          (let
-            [path (tuple-ref member 0)]
-            [directory (tuple-ref member 1)]
-            (match (fs.try-file-kind-no-follow (& path))
-              [(OkFsFileKind kind)
-                (unless
-                  (and directory (fs.file-kind-directory? kind))
-                  (return
-                    (Err
-                      (build-package-failure
-                        CacheIntegrity
-                        (string.copy (& checkout-root))
-                        (if directory
-                          "build: fetched package edit guard path is not a physical directory"
-                          "build: fetched checkout contains package edit state")))))]
-              [(ErrFsFileKind error)
-                (match (& error)
-                  [(IoNotFound _) (when directory (return (Ok "")))]
-                  [_
-                    (return
-                      (Err
-                        (build-package-failure
-                          CacheIntegrity
-                          (string.copy (& checkout-root))
-                          (io.error-message error))))])])))
-        (Ok ""))]))
+        [_ (try (build-package-check-edit-guard-absent (& checkout-root)))]
+        (if (string.eq (& subdir) "")
+          (Ok "")
+          (build-package-check-edit-guard-absent
+            (& (fs.path-join (& checkout-root) (& subdir))))))]))
+
+(define (build-package-fetched-under-package-target?
+  [root : (& str)]
+  [subdir : (& str)]
+  [checkout-rel : (& str)])
+  (:cold) : bool
+  (let
+    [n : i64 (string.string-length checkout-rel)]
+    [start : i64 0]
+    (while (< start n)
+      (let
+        [slash : i64 (string.index-of-byte checkout-rel start (cast '/' : u8))]
+        [seg-end : i64
+          (if (< slash 0)
+            n
+            slash)]
+        [seg (string.substring-view checkout-rel start (- seg-end start))]
+        (when
+          (cache_inventory.package-inventory-build-output? seg)
+          (if (= start 0)
+            (return true)
+            (let
+              [parent : String (string.substring checkout-rel 0 (- start 1))]
+              (when
+                (or
+                  (and
+                    (> (string.string-length subdir) 0)
+                    (string.eq (& parent) subdir))
+                  (io.file-exists?
+                    (fs.path-join
+                      (& (fs.path-join root (& parent)))
+                      "typelisp.pkg")))
+                (return true))
+              unit)))
+        (when (< slash 0) (return false))
+        (set! start (+ slash 1))))
+    false))
 
 (define (build-package-fetched-search-paths
   [root : (& str)]
+  [subdir : (& str)]
   [name : (& str)]
   [field : (& str)]
   [paths : (& fs.FsStringVector)])
@@ -1724,47 +1780,75 @@
   (for [index (iterator.range 0 (fs.string-vector-len paths))]
     (let
       [path : String (fs.string-vector-get paths index "")]
-      [normalized : String (fs.path-normalize (& path))]
-      (unless
-        (cache_inventory.package-inventory-native-search-path? (& normalized))
+      [local-norm : String (fs.path-normalize (& path))]
+      (when
+        (or
+          (fs.path-absolute? (& path))
+          (fs.path-drive-qualified? (& path))
+          (fs.path-normalized-escapes? (& local-norm)))
         (return
           (Err
             (build-package-failure
               CacheIntegrity
               (string.copy root)
-              (str_cat.str-cat-scoped
-                "build: fetched package `"
-                (string.copy name)
-                "` field `"
+              (package_source_core.package-source-fetched-boundary-message
+                name
                 (string.copy field)
-                "` path `"
-                (string.copy (& path))
-                "` is outside the committed checkout inventory")))))
+                path
+                root)))))
       (let
-        [_
-          (try
-            (build-package-checkout-result
-              root
-              (package_source_core.package-source-confined-existing-path
-                (string.copy name)
-                (string.copy field)
-                (string.copy (& path))
-                (string.copy root)
-                (Directory))))]
+        [checkout-rel : String
+          (fs.path-normalize
+            (& (git_remote.entry-relative-path subdir (& path))))]
         (unless
-          (package_source_core.package-source-fetched-directory-spelling?
-            root
-            (& normalized))
+          (and
+            (cache_inventory.package-inventory-native-search-path?
+              (& local-norm))
+            (cache_inventory.package-inventory-native-search-path?
+              (& checkout-rel))
+            (not
+              (build-package-fetched-under-package-target?
+                root
+                subdir
+                (& checkout-rel))))
           (return
             (Err
               (build-package-failure
                 CacheIntegrity
                 (string.copy root)
-                (package_source_core.package-source-fetched-boundary-message
-                  name
+                (str_cat.str-cat-scoped
+                  "build: fetched package `"
+                  (string.copy name)
+                  "` field `"
                   (string.copy field)
-                  path
-                  root))))))))
+                  "` path `"
+                  (string.copy (& path))
+                  "` is outside the committed checkout inventory")))))
+        (let
+          [_
+            (try
+              (build-package-checkout-result
+                root
+                (package_source_core.package-source-confined-existing-path
+                  (string.copy name)
+                  (string.copy field)
+                  (string.copy (& checkout-rel))
+                  (string.copy root)
+                  (Directory))))]
+          (unless
+            (package_source_core.package-source-fetched-directory-spelling?
+              root
+              (& checkout-rel))
+            (return
+              (Err
+                (build-package-failure
+                  CacheIntegrity
+                  (string.copy root)
+                  (package_source_core.package-source-fetched-boundary-message
+                    name
+                    (string.copy field)
+                    path
+                    root)))))))))
   (Ok ""))
 
 (define (build-package-native-library-name? [name : (& str)])
@@ -1796,6 +1880,7 @@
 
 (define (build-package-fetched-link-set
   [root : (& str)]
+  [subdir : (& str)]
   [name : (& str)]
   [prefix : (& str)]
   [set : (& load.CompilerPkgLinkSet)])
@@ -1806,7 +1891,7 @@
       (Err
         (build-package-failure
           DependencyPolicy
-          (fs.path-join root "typelisp.pkg")
+          (fs.path-join root (& (git_remote.manifest-relative-path subdir)))
           (build-package-fetched-raw-args-message
             name
             (str_cat.str-cat-scoped
@@ -1833,12 +1918,14 @@
                 "`")))))))
   (build-package-fetched-search-paths
     root
+    subdir
     name
     (& (str_cat.str-cat-scoped prefix "search-paths"))
     (& set.search-paths)))
 
 (define (build-package-fetched-files
   [root : (& str)]
+  [subdir : (& str)]
   [name : (& str)]
   [field : (& str)]
   [paths : (& fs.FsStringVector)])
@@ -1846,9 +1933,79 @@
   (for [index (iterator.range 0 (fs.string-vector-len paths))]
     (let
       [path : String (fs.string-vector-get paths index "")]
-      [normalized : String (fs.path-normalize (& path))]
+      [local-norm : String (fs.path-normalize (& path))]
+      (when
+        (or
+          (fs.path-absolute? (& path))
+          (fs.path-drive-qualified? (& path))
+          (fs.path-normalized-escapes? (& local-norm)))
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (package_source_core.package-source-fetched-boundary-message
+                name
+                (string.copy field)
+                path
+                root)))))
+      (let
+        [checkout-rel : String
+          (fs.path-normalize
+            (& (git_remote.entry-relative-path subdir (& path))))]
+        (unless
+          (and
+            (cache_inventory.package-inventory-native-search-path?
+              (& local-norm))
+            (cache_inventory.package-inventory-native-search-path?
+              (& checkout-rel))
+            (not
+              (build-package-fetched-under-package-target?
+                root
+                subdir
+                (& checkout-rel))))
+          (return
+            (Err
+              (build-package-failure
+                CacheIntegrity
+                (string.copy root)
+                (str_cat.str-cat-scoped
+                  "build: fetched package `"
+                  (string.copy name)
+                  "` field `"
+                  (string.copy field)
+                  "` path `"
+                  (string.copy (& path))
+                  "` is outside the committed checkout inventory")))))
+        (let
+          [_
+            (try
+              (build-package-checkout-result
+                root
+                (package_source_core.package-source-confined-existing-path
+                  (string.copy name)
+                  (string.copy field)
+                  (string.copy (& checkout-rel))
+                  (string.copy root)
+                  (package_source_core.PackageSourceConfinedPathKind.File))))]
+          unit))))
+  (Ok ""))
+
+(define (build-package-fetched-search-paths-inventory
+  [root : (& str)]
+  [subdir : (& str)]
+  [name : (& str)]
+  [field : (& str)]
+  [paths : (& fs.FsStringVector)]
+  [inventory : (& inventory_codec.GitCheckoutInventory)])
+  (:cold) : ResultBuildPackageString
+  (for [index (iterator.range 0 (fs.string-vector-len paths))]
+    (let
+      [path : String (fs.string-vector-get paths index "")]
+      [checkout-rel : String
+        (fs.path-normalize (& (git_remote.entry-relative-path subdir (& path))))]
       (unless
-        (cache_inventory.package-inventory-native-search-path? (& normalized))
+        (inventory_codec.git-inventory-dir? inventory (& checkout-rel))
         (return
           (Err
             (build-package-failure
@@ -1861,23 +2018,103 @@
                 (string.copy field)
                 "` path `"
                 (string.copy (& path))
-                "` is outside the committed checkout inventory")))))
-      (let
-        [_
-          (try
-            (build-package-checkout-result
-              root
-              (package_source_core.package-source-confined-existing-path
-                (string.copy name)
-                (string.copy field)
-                (string.copy (& path))
-                (string.copy root)
-                (package_source_core.PackageSourceConfinedPathKind.File))))]
-        unit)))
+                "` is outside the committed checkout inventory")))))))
   (Ok ""))
+
+(define (build-package-fetched-files-inventory
+  [root : (& str)]
+  [subdir : (& str)]
+  [name : (& str)]
+  [field : (& str)]
+  [paths : (& fs.FsStringVector)]
+  [inventory : (& inventory_codec.GitCheckoutInventory)])
+  (:cold) : ResultBuildPackageString
+  (for [index (iterator.range 0 (fs.string-vector-len paths))]
+    (let
+      [path : String (fs.string-vector-get paths index "")]
+      [checkout-rel : String
+        (fs.path-normalize (& (git_remote.entry-relative-path subdir (& path))))]
+      (when
+        (string.eq
+          (inventory_codec.git-inventory-file-id inventory (& checkout-rel))
+          "")
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (str_cat.str-cat-scoped
+                "build: fetched package `"
+                (string.copy name)
+                "` field `"
+                (string.copy field)
+                "` path `"
+                (string.copy (& path))
+                "` is outside the committed checkout inventory")))))))
+  (Ok ""))
+
+(define (build-package-validate-fetched-native-link-inventory
+  [root : (& str)]
+  [subdir : (& str)]
+  [manifest : (& load.CompilerPkgManifest)]
+  [inventory : (& inventory_codec.GitCheckoutInventory)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [_
+      (try
+        (build-package-fetched-search-paths-inventory
+          root
+          subdir
+          (& manifest.name)
+          "search-paths"
+          (& manifest.link.all.search-paths)
+          inventory))]
+    [_
+      (try
+        (build-package-fetched-search-paths-inventory
+          root
+          subdir
+          (& manifest.name)
+          "linux-search-paths"
+          (& manifest.link.linux.search-paths)
+          inventory))]
+    [_
+      (try
+        (build-package-fetched-search-paths-inventory
+          root
+          subdir
+          (& manifest.name)
+          "windows-search-paths"
+          (& manifest.link.windows.search-paths)
+          inventory))]
+    [_
+      (try
+        (build-package-fetched-files-inventory
+          root
+          subdir
+          (& manifest.name)
+          "windows-resources"
+          (& manifest.link.windows-resources)
+          inventory))]
+    (match (& manifest.link.windows-manifest.mode)
+      [(File)
+        (let
+          [paths : fs.FsStringVector (fs.string-vector-new)]
+          (fs.string-vector-push!
+            (&mut paths)
+            (string.copy (& manifest.link.windows-manifest.path)))
+          (build-package-fetched-files-inventory
+            root
+            subdir
+            (& manifest.name)
+            "windows-manifest"
+            (& paths)
+            inventory))]
+      [_ (Ok "")])))
 
 (define (build-package-validate-fetched-native-link
   [root : (& str)]
+  [subdir : (& str)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : ResultBuildPackageString
   (let
@@ -1885,6 +2122,7 @@
       (try
         (build-package-fetched-link-set
           root
+          subdir
           (& manifest.name)
           ""
           (& manifest.link.all)))]
@@ -1892,6 +2130,7 @@
       (try
         (build-package-fetched-link-set
           root
+          subdir
           (& manifest.name)
           "linux-"
           (& manifest.link.linux)))]
@@ -1899,6 +2138,7 @@
       (try
         (build-package-fetched-link-set
           root
+          subdir
           (& manifest.name)
           "windows-"
           (& manifest.link.windows)))]
@@ -1906,6 +2146,7 @@
       (try
         (build-package-fetched-files
           root
+          subdir
           (& manifest.name)
           "windows-resources"
           (& manifest.link.windows-resources)))]
@@ -1918,6 +2159,7 @@
             (string.copy (& manifest.link.windows-manifest.path)))
           (build-package-fetched-files
             root
+            subdir
             (& manifest.name)
             "windows-manifest"
             (& paths)))]
@@ -1950,34 +2192,151 @@
         "build: cannot authenticate fetched manifest "
         (string.copy path)))))
 
+;; Locate the nearest tracked `typelisp.pkg` for MEMBER inside a fetched
+;; checkout (walking up from MEMBER, falling back to root or the first tracked
+;; `typelisp.pkg` in the checkout inventory).
+(define (build-package-fetched-manifest-rel
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [member : (& str)])
+  (:cold) : String
+  (when
+    (> (string.string-length member) 0)
+    (let
+      [dir : String (load.compiler-load-dirname (string.copy member))]
+      (while true
+        (let
+          [n : i64 (string.string-length (& dir))]
+          [trimmed : String
+            (if (and (> n 0) (= (string.string-ref (& dir) (- n 1)) '/'))
+              (string.substring (& dir) 0 (- n 1))
+              (string.copy (& dir)))]
+          [candidate : String (git_remote.manifest-relative-path (& trimmed))]
+          (match (package_cache_core.package-source-index-member
+            index
+            (& candidate))
+            [(Tracked _) (return candidate)]
+            [_ unit])
+          (when (string.eq (& trimmed) "") (break))
+          (set! dir (load.compiler-load-dirname trimmed))))))
+  (match (package_cache_core.package-source-index-member index "typelisp.pkg")
+    [(Tracked _) (return "typelisp.pkg")]
+    [_ unit])
+  (match (package_cache_core.package-cache-read-proof-file
+    (& index.root)
+    (& cache_inventory.package-cache-inventory-name))
+    [(Ok encoded)
+      (match (inventory_codec.git-inventory-decode (& encoded))
+        [(Ok records)
+          (for [i (iterator.range 0 (array-length records.entries))]
+            (let
+              [entry (& (array-ref records.entries i))]
+              [n (string.string-length (& entry.path))]
+              (when
+                (and
+                  (match (& entry.kind)
+                    [(Directory) false]
+                    [(or (Regular) (Executable)) true])
+                  (or
+                    (string.eq (& entry.path) "typelisp.pkg")
+                    (and
+                      (> n 13)
+                      (string.is-string-prefix-at
+                        (& entry.path)
+                        "/typelisp.pkg"
+                        (- n 13)))))
+                (return (string.copy (& entry.path))))))]
+        [(Err _) unit])]
+    [(Err _) unit])
+  "typelisp.pkg")
+
 ;; Extern link metadata from a fetched dependency's sources follows the same
 ;; policy as its manifest `(link ...)`: no raw arguments, plain library names
 ;; and search paths confined to the checkout inventory.
-;; The checkout's package name, read and authenticated once per checkout.
+;; The checkout's package name, read and authenticated from its manifest.
 (define (build-package-fetched-checkout-name
   [index : (& package_cache_core.PackageSourceIndex)]
+  [member : (& str)]
   [names : (&mut cli_svec.Vec)]
   [slot : i64])
   (:cold) : ResultBuildPackageString
   (let
-    [cached : String (cli_svec.get names slot "")]
-    (when (> (string.string-length (& cached)) 0) (return (Ok cached)))
+    [manifest-rel : String (build-package-fetched-manifest-rel index member)]
+    (when
+      (string.eq (& manifest-rel) "typelisp.pkg")
+      (let
+        [cached : String (cli_svec.get names slot "")]
+        (when (> (string.string-length (& cached)) 0) (return (Ok cached)))))
     (match (build-package-read-fetched-manifest
-      (& (fs.path-join (& index.root) "typelisp.pkg"))
+      (& (fs.path-join (& index.root) (& manifest-rel)))
       (&
         (match (package_cache_core.package-source-index-member
           index
-          "typelisp.pkg")
+          (& manifest-rel))
           [(Tracked id) id]
           [_ ""]))
       (& index.root))
       [(Ok manifest)
-        (cli_svec.set-ref! names slot (string.copy (& manifest.name)))
+        (when
+          (string.eq (& manifest-rel) "typelisp.pkg")
+          (cli_svec.set-ref! names slot (string.copy (& manifest.name))))
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
-;; `member` is the declaring file below the checkout `root`.
+(define (build-package-fetched-subdir-from-manifest-rel
+  [manifest-rel : (& str)])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length manifest-rel)]
+    (if (and
+      (> n 13)
+      (string.is-string-prefix-at manifest-rel "/typelisp.pkg" (- n 13)))
+      (string.substring manifest-rel 0 (- n 13))
+      "")))
+
+(define (build-package-fetched-member-local
+  [subdir : (& str)]
+  [member : (& str)])
+  (:cold) : String
+  (let
+    [sn : i64 (string.string-length subdir)]
+    [mn : i64 (string.string-length member)]
+    (cond
+      [(= sn 0) (string.copy member)]
+      [(and
+          (> mn (+ sn 1))
+          (string.is-string-prefix-at member subdir 0)
+          (= (string.string-ref member sn) '/'))
+        (string.substring member (+ sn 1) (- mn (+ sn 1)))]
+      [else ""])))
+
+(define (build-package-fetched-index-dir-tracked?
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [checkout-rel : (& str)])
+  (:cold) : bool
+  (match (package_cache_core.package-cache-read-proof-file
+    (& index.root)
+    (& cache_inventory.package-cache-inventory-name))
+    [(Ok encoded)
+      (when
+        (and
+          (> (string.string-length (& index.digest)) 0)
+          (not
+            (string.eq
+              (& (cache_inventory.package-inventory-digest (& encoded)))
+              (& index.digest))))
+        (return false))
+      (match (inventory_codec.git-inventory-decode (& encoded))
+        [(Ok records)
+          (inventory_codec.git-inventory-dir? (& records) checkout-rel)]
+        [(Err _) false])]
+    [(Err _) false]))
+
+;; `member` is the declaring file below the checkout `root`. It is "" for rows
+;; that a macro made outside every checkout: code of a fetched package can have
+;; taken part in them, so they may only name libraries (SPEC 4.3).
 (define (build-package-fetched-extern-links
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [subdir : (& str)]
   [root : (& str)]
   [name : (& str)]
   [decl-path : (& str)]
@@ -1985,54 +2344,105 @@
   [symbol : String]
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
-  (for [i (iterator.range 0 items.len)]
-    (match (& (array-ref items.slots i).kind)
-      [(Arg)
-        (return
-          (Err
-            (build-package-failure
-              DependencyPolicy
-              (string.copy decl-path)
-              (build-package-fetched-raw-args-message
-                name
-                (str_cat.str-cat-scoped
-                  "extern `"
-                  (string.copy (& symbol))
-                  "` `(:link-arg ...)`")))))]
-      [(Lib)
+  (let
+    [member-local : String (build-package-fetched-member-local subdir member)]
+    (for [i (iterator.range 0 items.len)]
+      (let
+        [text : String (string.copy (& (array-ref items.slots i).text))]
+        [span : ast.AstSourceSpan
+          (ast.clone-ast-source-span (& (array-ref items.slots i).span))]
+        [made? : bool (string.eq member "")]
+        [key : String
+          (match (& (array-ref items.slots i).kind)
+            [(Lib) ":link-lib"]
+            [(Search) ":link-search"]
+            [(Arg) ":link-arg"])]
+        [admitted? : bool
+          (match (& (array-ref items.slots i).kind)
+            [(Lib) (build-package-native-library-name? (& text))]
+            [(Arg) (and made? (array-ref items.slots i).source-literal?)]
+            [(Search)
+              (cond
+                [made? (array-ref items.slots i).source-literal?]
+                [(string.eq (& member-local) "") false]
+                [else
+                  (let
+                    [resolved-local : String
+                      (build_run_core.source-tool-link-resolve-search-path
+                        (& (load.compiler-load-dirname (& member-local)))
+                        (string.copy (& text)))]
+                    [paths : fs.FsStringVector (fs.string-vector-new)]
+                    (fs.string-vector-push!
+                      (&mut paths)
+                      (string.copy (& resolved-local)))
+                    (match (build-package-fetched-search-paths
+                      root
+                      subdir
+                      name
+                      (& key)
+                      (& paths))
+                      [(Ok _)
+                        (let
+                          [checkout-rel : String
+                            (fs.path-normalize
+                              (&
+                                (git_remote.entry-relative-path
+                                  subdir
+                                  (& resolved-local))))]
+                          (build-package-fetched-index-dir-tracked?
+                            index
+                            (& checkout-rel)))]
+                      [(Err _) false]))])])]
         (unless
-          (build-package-native-library-name?
-            (& (array-ref items.slots i).text))
+          admitted?
           (return
             (Err
-              (build-package-failure
-                CacheIntegrity
+              (build-package-failure-at
+                (if (or made? (string.eq key ":link-arg"))
+                  DependencyPolicy
+                  CacheIntegrity)
                 (string.copy decl-path)
-                (str_cat.str-cat-scoped
-                  "build: fetched package `"
-                  (string.copy name)
-                  "` extern `"
-                  (string.copy (& symbol))
-                  "` `:link-lib` requires a plain native library name, got `"
-                  (& (array-ref items.slots i).text)
-                  "`")))))]
-      [(Search)
-        (let
-          [paths : fs.FsStringVector (fs.string-vector-new)]
-          (fs.string-vector-push!
-            (&mut paths)
-            (build_run_core.source-tool-link-resolve-search-path
-              (& (load.compiler-load-dirname member))
-              (string.copy (& (array-ref items.slots i).text))))
-          (let
-            [_
-              (try
-                (build-package-fetched-search-paths
-                  root
-                  name
-                  ":link-search"
-                  (& paths)))]
-            unit))]))
+                ;; A row read from a `.tli` has no span.
+                (if (= (ast.ast-source-span-start-line span) 0)
+                  (ast.ast-source-span 1 1 1 1)
+                  span)
+                (cond
+                  [made?
+                    (str_cat.str-cat-scoped
+                      "build: a macro makes extern `"
+                      symbol
+                      "` with `("
+                      (& key)
+                      " \""
+                      text
+                      "\")`. This build has a fetched package, `"
+                      (string.copy name)
+                      "`, so a macro-made extern may only use `:link-search` or `:link-arg` when both the extern and its string literal originate outside fetched packages")]
+                  [(string.eq key ":link-arg")
+                    (build-package-fetched-raw-args-message
+                      name
+                      (str_cat.str-cat-scoped
+                        "extern `"
+                        symbol
+                        "` `(:link-arg ...)`"))]
+                  [else
+                    (str_cat.str-cat-scoped
+                      "build: fetched package `"
+                      (string.copy name)
+                      "` extern `"
+                      symbol
+                      "` `"
+                      (& key)
+                      (if (string.eq key ":link-lib")
+                        "` requires a plain native library name, got `"
+                        "` path `")
+                      text
+                      (if (string.eq key ":link-lib")
+                        "`"
+                        (str_cat.str-cat-scoped
+                          "` is not confined to locked checkout `"
+                          (string.copy root)
+                          "`")))]))))))))
   (Ok ""))
 
 (define (build-package-validate-fetched-extern-links
@@ -2054,17 +2464,29 @@
               (when
                 (> items.len 0)
                 (let
-                  [path : String (ast.ast-decl-path-list-get paths index "")]
+                  [path : String
+                    (build_run_core.source-tool-decl-file paths index)]
                   [canonical : String
                     (source_overlay.compiler-source-canonical-path
                       (& invocation.cwd)
                       (& path))]
-                  [checkout : i64
+                  [own : i64
                     (load.compiler-load-fetched-source-index
                       invocation
                       (& canonical))]
+                  ;; Outside every checkout only a macro's rows are checked. The
+                  ;; error names the first fetched package.
+                  [checkout : i64
+                    (if (< own 0)
+                      0
+                      own)]
                   (when
-                    (>= checkout 0)
+                    (or
+                      (>= own 0)
+                      (match (ast.ast-decl-generated-meta-ref
+                        (ast.ast-decl-list-ref-borrowed decls index))
+                        [(Some _ _ _ _) true]
+                        [(No) false]))
                     (let
                       [root : String
                         (string.copy
@@ -2072,6 +2494,25 @@
                             (array-ref
                               invocation.fetched-sources.indexes.slots
                               checkout).root))]
+                      [start : i64
+                        (if (< own 0)
+                          (string.string-length (& canonical))
+                          (+ (string.string-length (& root)) 1))]
+                      [member : String
+                        (string.substring
+                          (& canonical)
+                          start
+                          (- (string.string-length (& canonical)) start))]
+                      [manifest-rel : String
+                        (build-package-fetched-manifest-rel
+                          (&
+                            (array-ref
+                              invocation.fetched-sources.indexes.slots
+                              checkout))
+                          (& member))]
+                      [subdir : String
+                        (build-package-fetched-subdir-from-manifest-rel
+                          (& manifest-rel))]
                       [name : String
                         (try
                           (build-package-fetched-checkout-name
@@ -2079,19 +2520,21 @@
                               (array-ref
                                 invocation.fetched-sources.indexes.slots
                                 checkout))
+                            (& member)
                             (&mut names)
                             checkout))]
-                      [start : i64 (+ (string.string-length (& root)) 1)]
                       [_
                         (try
                           (build-package-fetched-extern-links
+                            (&
+                              (array-ref
+                                invocation.fetched-sources.indexes.slots
+                                checkout))
+                            (& subdir)
                             (& root)
                             (& name)
                             (& path)
-                            (string.substring-view
-                              (& canonical)
-                              start
-                              (- (string.string-length (& canonical)) start))
+                            (& member)
                             (ast.ast-extern-metadata-symbol
                               (& (deref metadata)))
                             items))]
@@ -2099,41 +2542,142 @@
         [_ unit])))
   (Ok ""))
 
+;; The link rows of a package's expanded program, and whether its fetched
+;; dependencies may declare theirs.
+(defstruct BuildPackageObservedLinks
+  (:lifetimes p)
+  (home arena.Arena)
+  (invocation (& p cli_option.CompilerInvocationPaths))
+  (inputs build_run_core.SourceToolNativeLink)
+  (admitted ResultBuildPackageString)
+  (expanded-test-paths cli_svec.Vec))
+
+(define (build-package-collect-expanded-test-paths
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(ast.AstDecl.Test _ _ _ _)
+          (let
+            [path : String (ast.ast-decl-path-list-get paths index "")]
+            (when
+              (> (string.string-length (& path)) 0)
+              (let
+                [seen? : bool false]
+                (for [j (iterator.range 0 (cli_svec.len (& out)))]
+                  (when
+                    (string.eq (& (cli_svec.get (& out) j "")) (& path))
+                    (set! seen? true)))
+                (unless
+                  seen?
+                  (cli_svec.push-ref! (&mut out) (string.copy (& path)))))))]
+        [_ unit]))
+    out))
+
+(define (build-package-observe-links
+  [context : i64]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : unit
+  (let
+    [slot : (MutPtr (BuildPackageObservedLinks decls))
+      (unsafe
+        (int->ptr
+          (cast context : u64)
+          : (MutPtr (BuildPackageObservedLinks decls))))]
+    (unsafe
+      (in-arena
+        (deref slot).home
+        (set!
+          (deref slot).admitted
+          (build-package-validate-fetched-extern-links
+            (deref slot).invocation
+            decls
+            paths))
+        (set!
+          (deref slot).inputs
+          (build_run_core.source-tool-link-inputs-from-decls decls paths))
+        (set!
+          (deref slot).expanded-test-paths
+          (build-package-collect-expanded-test-paths decls paths))))))
+
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
   [root : (& str)]
+  [subdir : (& str)]
   [inventory : (& inventory_codec.GitCheckoutInventory)])
   (:cold) : ResultBuildPackageString
-  (match (build-package-read-fetched-manifest
-    (& (fs.path-join root "typelisp.pkg"))
-    (& (inventory_codec.git-inventory-file-id inventory "typelisp.pkg"))
-    alias)
-    [(Ok manifest)
-      (when
-        (string.eq
-          (inventory_codec.git-inventory-file-id inventory (& manifest.entry))
-          "")
+  (let
+    [manifest-rel : String (git_remote.manifest-relative-path subdir)]
+    (match (build-package-read-fetched-manifest
+      (& (fs.path-join root (& manifest-rel)))
+      (& (inventory_codec.git-inventory-file-id inventory (& manifest-rel)))
+      alias)
+      [(Ok manifest)
+        (let
+          [entry-local : String (fs.path-normalize (& manifest.entry))]
+          [entry-rel : String
+            (fs.path-normalize
+              (& (git_remote.entry-relative-path subdir (& manifest.entry))))]
+          (when
+            (or
+              (fs.path-absolute? (& manifest.entry))
+              (fs.path-drive-qualified? (& manifest.entry))
+              (fs.path-normalized-escapes? (& entry-local))
+              (string.eq
+                (inventory_codec.git-inventory-file-id inventory (& entry-rel))
+                ""))
+            (return
+              (Err
+                (build-package-failure
+                  CacheIntegrity
+                  (string.copy root)
+                  (str_cat.str-cat-scoped
+                    "build: fetched package `"
+                    manifest.name
+                    "` field `entry` path `"
+                    manifest.entry
+                    "` does not name a committed file in the checkout inventory"))))))
+        (let
+          [_
+            (try
+              (build-package-validate-fetched-native-link
+                root
+                subdir
+                (& manifest)))]
+          (build-package-validate-fetched-native-link-inventory
+            root
+            subdir
+            (& manifest)
+            inventory))]
+      [(Err failure) (Err failure)])))
+
+(define (build-package-validate-fetched-checkout
+  [provenance : (& BuildPackageSourceProvenance)]
+  [_manifest-dir : (& str)]
+  [manifest : (& load.CompilerPkgManifest)]
+  [audit : bool])
+  (:cold) : ResultBuildPackageString
+  (match provenance
+    [(Local) (Ok "")]
+    [(Fetched _ checkout-root subdir _)
+      (unless
+        (fs.path-safe-relative? (& manifest.entry))
         (return
           (Err
             (build-package-failure
               CacheIntegrity
-              (string.copy root)
-              (str_cat.str-cat-scoped
-                "build: fetched package `"
-                manifest.name
-                "` field `entry` path `"
-                manifest.entry
-                "` does not name a committed file in the checkout inventory")))))
-      (build-package-validate-fetched-native-link root (& manifest))]
-    [(Err failure) (Err failure)]))
-
-(define (build-package-validate-fetched-checkout
-  [provenance : (& BuildPackageSourceProvenance)]
-  [manifest : (& load.CompilerPkgManifest)])
-  (:cold) : ResultBuildPackageString
-  (match provenance
-    [(Local) (Ok "")]
-    [(Fetched _ checkout-root _)
+              (string.copy (& checkout-root))
+              (package_source_core.package-source-fetched-boundary-message
+                (& manifest.name)
+                "entry"
+                (string.copy (& manifest.entry))
+                (& checkout-root))))))
       (let
         [_
           (try
@@ -2142,16 +2686,20 @@
               (package_source_core.package-source-confined-existing-file
                 (string.copy (& manifest.name))
                 "entry"
-                (string.copy (& manifest.entry))
+                (git_remote.entry-relative-path (& subdir) (& manifest.entry))
                 (string.copy (& checkout-root)))))]
-        (let
-          [_
-            (try
-              (build-package-checkout-result
-                (& checkout-root)
-                (package_source_core.package-source-fetched-checkout-audit
-                  (string.copy (& manifest.name))
-                  (string.copy (& checkout-root)))))]
+        [_
+          (try
+            (build-package-validate-fetched-native-link
+              (& checkout-root)
+              (& subdir)
+              manifest))]
+        (if audit
+          (build-package-checkout-result
+            checkout-root
+            (package_source_core.package-source-fetched-checkout-audit
+              (string.copy (& manifest.name))
+              (string.copy checkout-root)))
           (Ok "")))]))
 
 (define (build-package-validate-graph-node-checkout
@@ -2159,7 +2707,9 @@
   (:cold) : ResultBuildPackageString
   (build-package-validate-fetched-checkout
     (& node.provenance)
-    (& node.manifest)))
+    (& (load.compiler-load-dirname (& node.manifest-path)))
+    (& node.manifest)
+    true))
 
 (defmacro (build-git-dep-error [alias : Expr] [message : Expr]) : Expr
   `(str_cat.str-cat
@@ -2171,13 +2721,22 @@
 (define (build-parse-git-dependency
   [manifest-dir : (& str)]
   [alias : String]
-  [path : String])
+  [path : String]
+  [subdir : String])
   (:cold) : ResultBuildGitDependency
+  (unless
+    (or (string.eq (& subdir) "") (git_remote.valid-subdir? (& subdir)))
+    (return
+      (Err
+        (build-package-failure
+          DependencyGraph
+          (string.copy manifest-dir)
+          (build-git-dep-error alias "has invalid subdir")))))
   (match (package_dep_core.package-dep-source-from-location (& path))
     [(Ok (PackageDepGit git))
       (if (load.compiler-load-github-pin-kind-valid?
         (string.copy (& git.pin-kind)))
-        (Ok (BuildGitDependency git.remote git.pin-kind git.pin-value))
+        (Ok (BuildGitDependency git.remote git.pin-kind git.pin-value subdir))
         (Err
           (build-package-failure
             DependencyGraph
@@ -2320,6 +2879,7 @@
           (package_lock_core.package-lock-pin-kind-copy (& entry.pin-kind))
           kind)
         (string.eq (& entry.pin-value) (& dep.pin-value))
+        (string.eq (& entry.subdir) (& dep.subdir))
         (or
           (not (build-git-dep-rev? dep))
           (string.eq (& entry.commit) (& dep.pin-value))))]))
@@ -2340,7 +2900,8 @@
   [manifest-dir : (& str)]
   [entries : (& package_lock_entry_vec.Vec)]
   [alias : (& str)]
-  [dep : (& BuildGitDependency)])
+  [dep : (& BuildGitDependency)]
+  [act : (& package_dep_core.PackageDepActivation)])
   (:cold) : ResultBuildPackageLockEntry
   (let
     [message : String
@@ -2348,7 +2909,11 @@
         [(No) (build-package-lock-missing-message (string.copy alias))]
         [(Some entry)
           (when
-            (build-package-lock-entry-matches? (& entry) alias dep)
+            (and
+              (build-package-lock-entry-matches? (& entry) alias dep)
+              (package_dep_core.package-dep-activation-eq?
+                (& entry.activation)
+                act))
             (return (Ok entry)))
           (build-package-lock-stale-message (string.copy alias))])]
     (Err
@@ -2395,6 +2960,7 @@
         (string.copy (& dep.remote))
         kind
         (string.copy (& dep.pin-value))
+        (string.copy (& dep.subdir))
         activation
         commit))))
 
@@ -2402,7 +2968,11 @@
   [dep : (& dep BuildGitDependency)]
   [commit : String])
   (:cold) : BuildGitDependency
-  (BuildGitDependency (string.copy (& dep.remote)) "rev" commit))
+  (BuildGitDependency
+    (string.copy (& dep.remote))
+    "rev"
+    commit
+    (string.copy (& dep.subdir))))
 
 (define (build-process-output-detail [output : process.ProcessOutput])
   (:cold) : String
@@ -2559,7 +3129,7 @@
     (->
       String
       (& dependency BuildGitDependency)
-      (git_checkout.Target stage)
+      (& stage rooted.Directory)
       String
       (-> cache_tx.Checkpoint bool)
       (&mut attempt git_events.Attempt)
@@ -2590,7 +3160,7 @@
   [dns : (& git_refs.SystemDns)]
   [alias : (& label str)]
   [dep : (& BuildGitDependency)]
-  [stage : (git_checkout.Target live)]
+  [stage : (& live rooted.Directory)]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut git_events.Attempt)])
   (:cold) : git_refs.ResultCheckout
@@ -2630,7 +3200,7 @@
 (define (build-package-cache-checkout
   [alias : String]
   [dep : (& dependency BuildGitDependency)]
-  [stage : (git_checkout.Target stage)]
+  [stage : (& stage rooted.Directory)]
   [path : String]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut attempt git_events.Attempt)])
@@ -2687,6 +3257,7 @@
 
 (define (build-package-cache-create-proof
   [alias : (& alias str)]
+  [subdir : (& str)]
   [attempt : (&mut stage cache_tx.Stage)]
   [key : (& key package_cache_core.PackageCacheKey)]
   [checkout : (& BuildPackageCheckout)]
@@ -2710,7 +3281,8 @@
       (& (cache_tx.stage-checkout attempt cancel cache_tx.ValidateInventory))
       (& key.commit)
       (& checkout.raw)
-      inventory)
+      inventory
+      false)
       [(Err failure)
         (return
           (Err
@@ -2726,7 +3298,7 @@
                   (& failure.path))))))]
       [(Ok _) unit])
     (unless
-      (package_cache_core.package-cache-manifest-regular? stage)
+      (package_cache_core.package-cache-manifest-regular? stage subdir)
       (return
         (Err
           (build-package-failure
@@ -2734,9 +3306,13 @@
             (string.copy stage)
             (build-git-dep-error
               alias
-              "fetched package is missing typelisp.pkg")))))
+              (str_cat.str-cat-scoped
+                "fetched package is missing "
+                (git_remote.manifest-relative-path subdir)))))))
     (let
-      [_ (try (build-package-validate-fetched-manifest alias stage inventory))]
+      [_
+        (try
+          (build-package-validate-fetched-manifest alias stage subdir inventory))]
       [problem
         (cache_tx.write-proofs!
           attempt
@@ -2864,9 +3440,15 @@
   [attempt : (&mut git_events.Attempt)]
   [alias : (& str)]
   [entry : (& str)]
+  [subdir : (& str)]
   [proof : (& package_cache_core.PackageVerifiedInventory)]
   [cancel : (-> cache_tx.Checkpoint bool)]) : ResultBuildPackageCheckpoint
-  (try (build-package-validate-fetched-manifest alias entry (& proof.records)))
+  (try
+    (build-package-validate-fetched-manifest
+      alias
+      entry
+      subdir
+      (& proof.records)))
   (try (build-package-cache-checkpoint cancel cache_tx.ReuseWinner alias entry))
   (build-package-cache-record-proof
     sources
@@ -2891,21 +3473,6 @@
           (Invalid message)))]
     [(Ok proof) (Admitted proof)]))
 
-(define (build-package-cache-admission-error
-  [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)]
-  [checkout : (cache_inventory.Checkout dir)]) : cache_tx.Admission
-  (match (build-package-cache-inventory-admission entry key checkout)
-    [(Invalid reason) (Invalid reason)]
-    [(Unavailable reason) (Unavailable reason)]
-    [(Admitted proof)
-      (match (build-package-validate-fetched-manifest
-        ""
-        entry
-        (& proof.records))
-        [(Err failure) (Unavailable (build-package-render-failure failure))]
-        [(Ok _) (Admitted proof)])]))
-
 (define (build-package-cache-complete-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [attempt : (&mut attempt git_events.Attempt)]
@@ -2929,7 +3496,7 @@
         (populate
           (string.copy alias)
           dep
-          (cache_tx.stage-target stage)
+          (cache_tx.stage-directory stage)
           (string.copy (& path))
           cancel
           attempt))]
@@ -2989,6 +3556,7 @@
                 attempt
                 alias
                 (& entry)
+                (& dep.subdir)
                 (& proof)
                 cancel))
             (return (Ok commit))]
@@ -3001,6 +3569,7 @@
           (try
             (build-package-cache-create-proof
               alias
+              (& dep.subdir)
               stage
               (& key)
               (& checkout)
@@ -3014,8 +3583,14 @@
           (& component)
           (& key)
           cancel
-          build-package-cache-admission-error)
+          build-package-cache-inventory-admission)
           [(Ok published)
+            (try
+              (build-package-validate-fetched-manifest
+                alias
+                (& entry)
+                (& dep.subdir)
+                (& published.proof.records)))
             (build-package-cache-record-proof
               sources
               attempt
@@ -3025,6 +3600,9 @@
               published.outcome)
             (Ok commit)]
           [(Err message)
+            (when
+              (string.contains (& message) "validate cache stage: ")
+              (set! attempt.step (Admission)))
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
 ;; The loader normalizes the checkout while rooted I/O retains the
@@ -3442,6 +4020,7 @@
               attempt
               alias
               (& entry)
+              (& dep.subdir)
               (& proof)
               fetch.cancel))
           (Ok (string.copy expected))]
@@ -3569,10 +4148,40 @@
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
-  [fetch : (& BuildPackageCacheFetch)])
+  [policy : (& pkg_policy.PackagePolicy)]
+  [source : BuildPackageCacheSource]
+  [mask : i64])
   (:cold) : ResultBuildPackageString
   (let
-    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [injected source.cancel]
+    [os-polls : i64 0]
+    [p
+      (unsafe
+        (ptr->int (ptr-addr-of os-polls)))]
+    [cancel
+      (lambda ([phase : cache_tx.Checkpoint]) : bool
+        (or
+          (injected phase)
+          (and
+            (match phase
+              [(or (ValidateInventory) (ValidateStage))
+                (unsafe
+                  (let
+                    [cell : (MutPtr i64) (int->ptr p : (MutPtr i64))]
+                    [n (ptr-read cell)]
+                    (ptr-write! cell (+ n 1))
+                    (= (bit-and n 63) 0)))]
+              [_
+                (unsafe
+                  (ptr-write! (int->ptr p : (MutPtr i64)) 0))
+                true])
+            (build-package-publication-cancelled? mask))))]
+    [fetch
+      (BuildPackageCacheFetch
+        (pkg_policy.clone-package-policy policy)
+        source
+        mask
+        cancel)]
     [_ (try (build-package-cache-checkpoint cancel cache_tx.Root alias path))]
     [_
       (if (pkg_policy.package-policy-frozen? (& fetch.policy))
@@ -3601,7 +4210,7 @@
               alias
               dep
               expected
-              fetch
+              (& fetch)
               path
               (& root))
             (Err (build-package-cache-problem alias path error)))]
@@ -3641,14 +4250,6 @@
           (OperationalFailure
             (build-git-dep-error alias "could not monitor cancellation")))))
     (let
-      [injected source.cancel]
-      [fetch
-        (BuildPackageCacheFetch
-          (pkg_policy.clone-package-policy policy)
-          source
-          mask
-          (lambda ([phase : cache_tx.Checkpoint]) : bool
-            (or (injected phase) (build-package-publication-cancelled? mask))))]
       [result
         (build-package-cache-transaction
           sources
@@ -3657,7 +4258,9 @@
           alias
           dep
           expected
-          (& fetch))]
+          policy
+          source
+          mask)]
       [interrupted
         (cfg
           windows
@@ -3730,6 +4333,13 @@
           (BuildPackageCacheSource
             cache_tx.never-cancelled
             build-package-cache-checkout)))]
+    [dep-root : String
+      (if (string.eq (& dep.subdir) "")
+        checkout.path
+        (load.compiler-load-normalize-path
+          (load.compiler-load-join-root-path
+            checkout.path
+            (string.copy (& dep.subdir)))))]
     (package_lock_core.package-lock-event!
       (& (build-package-lock-path (string.copy manifest-dir)))
       alias
@@ -3737,7 +4347,7 @@
     (set!
       row.activation
       (package_dep_core.clone-package-dep-activation activation))
-    (Ok (BuildResolvedGitDependency checkout.path row))))
+    (Ok (BuildResolvedGitDependency dep-root row))))
 
 (define (build-resolve-github-dependency-without-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3764,6 +4374,13 @@
           (BuildPackageCacheSource
             cache_tx.never-cancelled
             build-package-cache-checkout)))]
+    [dep-root : String
+      (if (string.eq (& dep.subdir) "")
+        checkout.path
+        (load.compiler-load-normalize-path
+          (load.compiler-load-join-root-path
+            checkout.path
+            (string.copy (& dep.subdir)))))]
     [entry
       (try
         (build-package-lock-entry
@@ -3772,7 +4389,7 @@
           (& dep)
           (package_dep_core.clone-package-dep-activation activation)
           checkout.commit))]
-    (Ok (BuildResolvedGitDependency checkout.path entry))))
+    (Ok (BuildResolvedGitDependency dep-root entry))))
 
 (define (build-resolve-github-dependency
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3799,7 +4416,8 @@
               manifest-dir
               lock-entries
               alias
-              (& dep)))]
+              (& dep)
+              activation))]
         (build-resolve-github-dependency-from-lock
           sources
           manifest-dir
@@ -3827,55 +4445,6 @@
             activation
             policy)]))))
 
-(define (build-package-resolve-dep-with-lock
-  [sources : (&mut package_cache_core.PackageSourceInputs)]
-  [manifest-dir : (& str)]
-  [lock-entries : (& package_lock_entry_vec.Vec)]
-  [policy : (& pkg_policy.PackagePolicy)]
-  [dep : load.CompilerPkgDep])
-  (:cold) : ResultBuildResolvedPkgDep
-  (let
-    [activation : package_dep_core.PackageDepActivation
-      (package_dep_core.clone-package-dep-activation (& dep.activation))]
-    [path : String dep.path]
-    [alias : String dep.alias]
-    [path-for-kind : String (string.copy (& path))]
-    (if (load.compiler-load-github-dependency-path? (& path-for-kind))
-      (let
-        [parse-alias : String
-          (string.substring alias 0 (string.string-length alias))]
-        [parse-path : String (string.copy (& path))]
-        [git-dep
-          (try (build-parse-git-dependency manifest-dir parse-alias parse-path))]
-        [resolved
-          (try
-            (build-resolve-github-dependency
-              sources
-              manifest-dir
-              (& alias)
-              git-dep
-              (& activation)
-              lock-entries
-              policy))]
-        (Ok
-          (BuildResolvedPkgDep
-            (load.CompilerPkgDep
-              alias
-              resolved.dep-root
-              (package_dep_core.clone-package-dep-activation (& activation)))
-            (Some resolved.lock-entry))))
-      (Ok
-        (BuildResolvedPkgDep (load.CompilerPkgDep alias path activation) (No))))))
-
-(define (build-package-lock-entry-list-add
-  [entries : package_lock_entry_vec.Vec]
-  [maybe-entry : BuildMaybeLockEntry])
-  (:cold) : package_lock_core.ResultPackageLockEntryList
-  (match maybe-entry
-    [(No) (Ok entries)]
-    [(Some entry)
-      (package_lock_core.package-lock-entry-list-insert entries entry)]))
-
 (define (build-package-dep-active?
   [dep : (& load.CompilerPkgDep)]
   [context : package_dep_core.PackageDepContext]
@@ -3902,42 +4471,43 @@
       (let
         [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
         (when
-          (load.compiler-load-github-dependency-path? (& dep.path))
+          dep.remote
           (let
             [git-dep
               (try
                 (build-parse-git-dependency
                   manifest-dir
                   (string.copy (& dep.alias))
-                  (string.copy (& dep.path))))]
-            [entry
+                  (string.copy (& dep.path))
+                  (string.copy (& dep.subdir))))]
+            [_
               (try
                 (build-package-require-lock-entry
                   manifest-dir
                   (& state.entries)
                   (& dep.alias)
-                  (& git-dep)))]
-            (unless
-              (package_dep_core.package-dep-activation-eq?
-                (& entry.activation)
-                (& dep.activation))
-              (return
-                (Err
-                  (build-package-failure
-                    LockMismatch
-                    (string.copy (& state.path))
-                    (build-package-lock-stale-message
-                      (string.copy (& dep.alias)))))))
+                  (& git-dep)
+                  (& dep.activation)))]
             (+= matched 1)))))
-    ;; Manifest and lock parsing both enforce unique aliases. Once each remote
-    ;; matched, any remaining lock row is surplus (including a local alias).
-    (if (= matched (package_lock_entry_vec.len (& state.entries)))
-      (Ok "")
-      (Err
-        (build-package-failure
-          LockMismatch
-          (string.copy (& state.path))
-          "build: package lock is stale; run with --update-lock to refresh typelisp.lock")))))
+    ;; Manifest and lock parsing both enforce unique aliases. Reject any
+    ;; surplus direct row immediately (before any I/O); transitive `<pkg>/<alias>`
+    ;; rows are verified once the dependency graph is walked.
+    (let
+      [direct : i64 0]
+      (for [i (iterator.range 0 (package_lock_entry_vec.len (& state.entries)))]
+        (when
+          (or
+            (= (load.compiler-pkg-dep-list-count deps) 0)
+            (not
+              (string.contains (& (array-ref state.entries.slots i).alias) "/")))
+          (+= direct 1)))
+      (if (= matched direct)
+        (Ok "")
+        (Err
+          (build-package-failure
+            LockMismatch
+            (string.copy (& state.path))
+            "build: package lock is stale; run with --update-lock to refresh typelisp.lock"))))))
 
 (define (build-read-git-ref
   [dns : (& git_refs.SystemDns)]
@@ -3998,86 +4568,19 @@
 ;; pin is its own commit; a tag or branch keeps its matching row, or (when
 ;; missing, stale, or refreshing) uses native smart HTTP discovery. Inactive
 ;; dependencies are never fetched, checked out, or admitted to the cache.
-(define (build-package-resolve-inactive-lock-rows
-  [manifest-dir : (& str)]
-  [state : (& BuildPackageLockState)]
-  [policy : (& pkg_policy.PackagePolicy)]
-  [deps : (& load.CompilerPkgDepList)]
-  [context : package_dep_core.PackageDepContext]
-  [target : target_cfg.CompilerTargetCfg])
-  (:cold) : ResultBuildResolvedPkgDeps
-  (let
-    [dns : git_refs.SystemDns (Unloaded)]
-    [out : BuildResolvedPkgDeps
-      (BuildResolvedPkgDeps
-        (load.compiler-pkg-dep-list-empty)
-        (package_lock_entry_vec.new)
-        false)]
-    (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
-      (let
-        [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
-        (when
-          (and
-            (load.compiler-load-github-dependency-path? (& dep.path))
-            (not
-              (build-package-dep-active?
-                (& dep)
-                (package_dep_core.clone-package-dep-context (& context))
-                (target_cfg.clone-compiler-target-cfg (& target)))))
-          (let
-            [git-dep
-              (try
-                (build-parse-git-dependency
-                  manifest-dir
-                  (string.copy (& dep.alias))
-                  (string.copy (& dep.path))))]
-            [commit : String
-              (if (build-git-dep-rev? (& git-dep))
-                (string.copy (& git-dep.pin-value))
-                (match (if (pkg_policy.package-policy-update? policy)
-                  (No)
-                  (build-package-lock-matching-entry
-                    (& state.entries)
-                    (& dep.alias)
-                    (& git-dep)))
-                  [(Some entry) entry.commit]
-                  [(No)
-                    (when
-                      (pkg_policy.package-policy-offline? policy)
-                      (return
-                        (Err
-                          (build-package-offline-pin-failure
-                            (string.copy (& state.path))
-                            (& dep.alias)
-                            (& git-dep)))))
-                    (try
-                      (build-resolve-git-pin-remote
-                        (&mut dns)
-                        (& dep.alias)
-                        (& git-dep)))]))]
-            [entry
-              (try
-                (build-package-lock-entry
-                  manifest-dir
-                  (& dep.alias)
-                  (& git-dep)
-                  (package_dep_core.clone-package-dep-activation
-                    (& dep.activation))
-                  commit))]
-            (match (package_lock_core.package-lock-entry-list-insert
-              out.lock-entries
-              entry)
-              [(Ok entries)
-                (set! out.lock-entries entries)
-                (set! out.has-remote true)]
-              [(Err message)
-                (return
-                  (Err
-                    (build-package-failure
-                      DependencyGraph
-                      (string.copy (& state.path))
-                      message)))])))))
-    (Ok out)))
+(define (build-package-lock-insert!
+  [st : (&mut BuildPackageGraphState)]
+  [path : String]
+  [e : package_lock_core.PackageLockEntry])
+  (:cold) : ResultBuildPackageString
+  (match (package_lock_core.package-lock-entry-list-insert
+    (replace! st.lock-entries (package_lock_entry_vec.new))
+    e)
+    [(Ok entries)
+      (set! st.lock-entries entries)
+      (set! st.has-remote true)
+      (Ok "")]
+    [(Err msg) (Err (build-package-failure DependencyGraph path msg))]))
 
 (define (build-package-maybe-write-lock
   [controls : (& lock_controls.PackageLockTestControls)]
@@ -4094,57 +4597,151 @@
 
 (define (build-package-resolve-deps-with-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
-  [manifest-dir : String]
+  [manifest-dir : (& str)]
   [lock-entries : (& package_lock_entry_vec.Vec)]
   [policy : (& pkg_policy.PackagePolicy)]
-  [deps : load.CompilerPkgDepList]
-  [index : i64]
-  [inactive : ResultBuildResolvedPkgDeps])
-  (:cold) : ResultBuildResolvedPkgDeps
-  (if (>= index (load.compiler-pkg-dep-list-count deps))
-    inactive
-    (let
-      [resolved-dep
-        (try
-          (build-package-resolve-dep-with-lock
-            sources
-            (& manifest-dir)
-            lock-entries
-            policy
-            (load.compiler-pkg-dep-list-at deps index)))]
-      [resolved-rest
-        (try
-          (build-package-resolve-deps-with-lock
-            sources
-            (string.copy (& manifest-dir))
-            lock-entries
-            policy
-            deps
-            (+ index 1)
-            inactive))]
-      [resolved-has-lock : bool
-        (match (& resolved-dep.lock-entry)
-          [(No) false]
-          [(Some _) true])]
-      [next-lock-entries
-        (match (build-package-lock-entry-list-add
-          resolved-rest.lock-entries
-          resolved-dep.lock-entry)
-          [(Ok entries) entries]
-          [(Err message)
-            (return
-              (Err
-                (build-package-failure
-                  DependencyGraph
-                  (build-package-lock-path manifest-dir)
-                  message)))])]
-      (Ok
-        (BuildResolvedPkgDeps
-          (load.compiler-pkg-dep-list-cons
-            resolved-dep.dep
-            (& resolved-rest.deps))
-          next-lock-entries
-          (or resolved-rest.has-remote resolved-has-lock))))))
+  [deps : (& load.CompilerPkgDepList)]
+  [context : package_dep_core.PackageDepContext]
+  [prefix : (& str)]
+  [prod : bool]
+  [target : (& target_cfg.CompilerTargetCfg)]
+  [out : (&mut load.CompilerPkgDepList)]
+  [st : (&mut BuildPackageGraphState)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [nested (> (string.string-length prefix) 0)]
+    [lpath (build-package-lock-path (string.copy manifest-dir))]
+    [dns : git_refs.SystemDns (Unloaded)]
+    [inact-err : ResultBuildPackageString (Ok "")]
+    (for [pass (iterator.range 0 2)]
+      (for [i (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
+        (let
+          [dep (load.compiler-pkg-dep-list-at deps i)]
+          [active?
+            (build-package-dep-active?
+              (& dep)
+              (package_dep_core.clone-package-dep-context (& context))
+              (target_cfg.clone-compiler-target-cfg target))]
+          [gh? dep.remote]
+          (when
+            (= (= pass 1) (or active? (and nested dep.activation.test-only)))
+            (cond
+              [(and (= pass 1) (not (and active? gh?)))
+                (when
+                  (or
+                    active?
+                    (build-package-dep-active?
+                      (& dep)
+                      (package_dep_core.PackageDepContext.TestContext)
+                      (target_cfg.clone-compiler-target-cfg target)))
+                  (set! (deref out) (load.compiler-pkg-dep-list-push out dep)))]
+              [gh?
+                (let
+                  [la
+                    (if nested
+                      (str_cat.str-cat
+                        (string.copy prefix)
+                        "/"
+                        (string.copy (& dep.alias)))
+                      (string.copy (& dep.alias)))]
+                  [act
+                    (package_dep_core.clone-package-dep-activation
+                      (& dep.activation))]
+                  [gd
+                    (try
+                      (build-parse-git-dependency
+                        manifest-dir
+                        (string.copy (& la))
+                        (string.copy (& dep.path))
+                        (string.copy (& dep.subdir))))]
+                  (when nested (set! act.test-only (not prod)))
+                  (if active?
+                    (let
+                      [res
+                        (try
+                          (build-resolve-github-dependency
+                            sources
+                            manifest-dir
+                            (& la)
+                            gd
+                            (& act)
+                            lock-entries
+                            policy))]
+                      (try
+                        (build-package-lock-insert!
+                          st
+                          (string.copy (& lpath))
+                          res.lock-entry))
+                      (set!
+                        (deref out)
+                        (load.compiler-pkg-dep-list-push
+                          out
+                          (load.CompilerPkgDep
+                            dep.alias
+                            (if nested
+                              (load.compiler-load-canonical-path
+                                (&
+                                  (load.compiler-load-dependency-root
+                                    manifest-dir
+                                    res.dep-root)))
+                              res.dep-root)
+                            dep.subdir
+                            false
+                            dep.activation))))
+                    (match (cond
+                      [(pkg_policy.package-policy-locked? policy)
+                        (match (build-package-require-lock-entry
+                          manifest-dir
+                          lock-entries
+                          (& la)
+                          (& gd)
+                          (& act))
+                          [(Ok e) (ResultBuildPackageString.Ok e.commit)]
+                          [(Err err) (ResultBuildPackageString.Err err)])]
+                      [(build-git-dep-rev? (& gd))
+                        (ResultBuildPackageString.Ok
+                          (string.copy (& gd.pin-value)))]
+                      [else
+                        (match (if (pkg_policy.package-policy-update? policy)
+                          (No)
+                          (build-package-lock-matching-entry
+                            lock-entries
+                            (& la)
+                            (& gd)))
+                          [(Some e) (ResultBuildPackageString.Ok e.commit)]
+                          [(No)
+                            (if (pkg_policy.package-policy-offline? policy)
+                              (ResultBuildPackageString.Err
+                                (build-package-offline-pin-failure
+                                  (string.copy (& lpath))
+                                  (& la)
+                                  (& gd)))
+                              (build-resolve-git-pin-remote
+                                (&mut dns)
+                                (& la)
+                                (& gd)))])])
+                      [(Ok commit)
+                        (try
+                          (build-package-lock-insert!
+                            st
+                            (string.copy (& lpath))
+                            (try
+                              (build-package-lock-entry
+                                manifest-dir
+                                (& la)
+                                (& gd)
+                                act
+                                commit))))
+                        unit]
+                      [(Err err)
+                        (unless
+                          (pkg_policy.package-policy-offline? policy)
+                          (return (Err err)))
+                        (match (& inact-err)
+                          [(Ok _) (set! inact-err (Err err))]
+                          [(Err _) unit])])))]
+              [else unit])))))
+    inact-err))
 
 ;; Whether a manifest declares any test-only dependency, for any target.
 (define (build-package-declares-test-only? [deps : (& load.CompilerPkgDeps)])
@@ -4166,108 +4763,13 @@
     (set! out.deps deps)
     out))
 
-;; Select the root's active direct dependencies for one context and requested
-;; target before any path, lock, cache, or Git work, then resolve only those.
-;; `--locked` first checks the whole declared remote contract without I/O; the
-;; maintained lock also records inactive declarations without fetching them.
-;; The returned manifest carries the resolved active view in manifest order.
-(define (build-package-resolve-manifest-deps
-  [paths : (&mut cli_option.CompilerInvocationPaths)]
-  [manifest-path : String]
-  [manifest : (& load.CompilerPkgManifest)]
-  [context : package_dep_core.PackageDepContext]
-  [target : target_cfg.CompilerTargetCfg])
-  (:cold) : ResultBuildManifest
-  ;; The rebuilt manifest takes the caller's field views.
-  (let
-    [active : load.CompilerPkgDeps
-      (build_run_core.source-tool-package-deps-view
-        (& manifest.deps)
-        (package_dep_core.clone-package-dep-context (& context))
-        (target_cfg.clone-compiler-target-cfg (& target)))]
-    ;; Libraries have no normal dependency resolution. Validate again here so a
-    ;; future acquired/binary manifest format cannot bypass source-manifest
-    ;; validation and trigger a nested fetch.
-    (match (load.compiler-pkg-manifest-first-library-dependency manifest)
-      [(Dependency dep)
-        (return
-          (Err
-            (build-package-failure
-              DependencyPolicy
-              manifest-path
-              (str_cat.str-cat
-                "build: "
-                (load.compiler-pkg-library-dependency-message
-                  (string.copy (& manifest.name))
-                  dep.alias)))))]
-      [(NoDependency) unit])
-    (let
-      [policy : pkg_policy.PackagePolicy
-        (pkg_policy.clone-package-policy (& paths.package-policy))]
-      [manifest-dir : String (load.compiler-load-dirname (& manifest-path))]
-      [lock-state
-        (try
-          (build-load-package-lock
-            (& paths.lock-controls)
-            (& manifest-path)
-            (& manifest.source-text)
-            (& manifest.lock-input)
-            (pkg_policy.package-policy-update? (& policy))))]
-      [_
-        (if (pkg_policy.package-policy-locked? (& policy))
-          (try
-            (build-package-locked-preflight
-              (& manifest-dir)
-              (& lock-state)
-              (& manifest.deps.ordered)))
-          "")]
-      ;; Settle every inactive row before an active dependency can populate
-      ;; the cache. Publish only after both passes succeed.
-      [inactive
-        (build-package-resolve-inactive-lock-rows
-          (& manifest-dir)
-          (& lock-state)
-          (& policy)
-          (& manifest.deps.ordered)
-          (package_dep_core.clone-package-dep-context (& context))
-          (target_cfg.clone-compiler-target-cfg (& target)))]
-      [resolved
-        (try
-          (build-package-resolve-deps-with-lock
-            (&mut paths.fetched-sources)
-            manifest-dir
-            (& lock-state.entries)
-            (& policy)
-            (load.compiler-pkg-deps-list active)
-            0
-            ;; Offline cannot populate the cache. Preserve its active-cache
-            ;; diagnostic precedence over an unprovable inactive pin.
-            (if (pkg_policy.package-policy-offline? (& policy))
-              inactive
-              (Ok (try inactive)))))]
-      [_
-        (try
-          (build-package-maybe-write-lock
-            (& paths.lock-controls)
-            (& policy)
-            lock-state
-            resolved.has-remote
-            resolved.lock-entries))]
-      (Ok
-        (build-package-manifest-with-deps
-          (load.clone-compiler-pkg-manifest manifest)
-          (load.compiler-pkg-deps-from-list resolved.deps))))))
-
-;; Resolve again once the dependency worker is done: under its policy, and from
-;; the lock it wrote rather than the one MANIFEST was read with, so a branch or
-;; tag keeps the commit the worker built.
-(define (build-package-resolve-after-worker
+(define (build-package-resolve-graph-after-worker
   [paths : (&mut cli_option.CompilerInvocationPaths)]
   [manifest-path : String]
   [manifest : load.CompilerPkgManifest]
   [context : package_dep_core.PackageDepContext]
   [target : target_cfg.CompilerTargetCfg])
-  (:cold) : ResultBuildManifest
+  (:cold) : ResultBuildPackageResolvedGraph
   (set!
     paths.package-policy
     (pkg_policy.package-policy-after-worker (& paths.package-policy)))
@@ -4276,12 +4778,13 @@
     (package_lock_core.package-edit-read-file
       (build-package-lock-path
         (load.compiler-load-dirname (string.copy (& manifest-path))))))
-  (build-package-resolve-manifest-deps
+  (build-package-resolve-graph
     paths
     manifest-path
     (& manifest)
     context
-    target))
+    target
+    true))
 
 (define (build-package-fetched-deps
   [paths : cli_option.CompilerInvocationPaths]
@@ -4290,13 +4793,19 @@
   [context : package_dep_core.PackageDepContext]
   [target : target_cfg.CompilerTargetCfg])
   (:cold) : build_run_core.ResultSourceToolPackageDeps
-  (match (build-package-resolve-after-worker
+  (match (build-package-resolve-graph-after-worker
     (&mut paths)
-    (build-package-normalize-manifest-path manifest-path)
+    (string.copy (& manifest-path))
     manifest
     context
     target)
-    [(Ok resolved) (Ok resolved.deps)]
+    [(Ok rman graph)
+      (let
+        [p (build-package-normalize-manifest-path manifest-path)]
+        (load.compiler-load-session-set-graph-manifests!
+          (& paths)
+          (build-package-graph-manifest-inputs (& p) (& rman) (& graph.order))))
+      (Ok rman.deps)]
     [(Err failure)
       (when
         (events.machine?)
@@ -4386,48 +4895,37 @@
         [(OutsideCheckout)
           (match provenance
             [(Local) (return (build-load-manifest (string.copy path)))]
-            [(Fetched _ _ _) ""])]
+            [(Fetched _ _ _ _) ""])]
         [(Untracked) ""])]
     (build-package-read-fetched-manifest path (& id) alias)))
 
 (define (build-package-load-dep-node
   [paths : (& cli_option.CompilerInvocationPaths)]
-  [manifest-dir : (& str)]
-  [declared-dep : load.CompilerPkgDep]
-  [resolved-dep : load.CompilerPkgDep])
+  [dep-manifest-path : String]
+  [provenance : BuildPackageSourceProvenance]
+  [alias : (& str)]
+  [production : bool])
   (:cold) : ResultBuildPackageGraphNode
-  (let
-    [production : bool (not declared-dep.activation.test-only)]
-    [provenance : BuildPackageSourceProvenance
-      (build-package-dep-provenance manifest-dir declared-dep (& resolved-dep))]
-    [dep-manifest-path : String
-      (build-package-dep-manifest-path manifest-dir (& resolved-dep))]
-    [_
-      (try
-        (build-package-validate-fetched-checkout-before-manifest (& provenance)))]
-    (match (build-package-read-graph-manifest
-      paths
-      (& provenance)
-      (& dep-manifest-path)
-      (& resolved-dep.alias))
-      [(Err failure)
-        (match failure
-          [(ManifestFailure diag)
-            (Err (DependencyManifestFailure resolved-dep.alias diag))]
-          [_ (Err failure)])]
-      [(Ok dep-manifest)
-        (build-package-admitted-dep-node
-          dep-manifest-path
-          dep-manifest
-          (& resolved-dep.alias)
-          provenance
-          production)])))
+  (try (build-package-validate-fetched-checkout-before-manifest (& provenance)))
+  (match (build-package-read-graph-manifest
+    paths
+    (& provenance)
+    (& dep-manifest-path)
+    alias)
+    [(Err (ManifestFailure diag))
+      (Err (DependencyManifestFailure (string.copy alias) diag))]
+    [(Err failure) (Err failure)]
+    [(Ok dep-manifest)
+      (build-package-admitted-dep-node
+        dep-manifest-path
+        dep-manifest
+        alias
+        provenance
+        production)]))
 
 ;; The graph node of a dependency manifest that was read: its fetched checkout
 ;; must pass the audit, it must leave the stdlib to the root package, and it
-;; must be a static library. Do not resolve or read the acquired library's
-;; lock; its dependency-free invariant is checked when the node enters the
-;; graph (build-package-graph-add-node).
+;; must be a static library. A dependency's own lockfile is never consulted.
 (define (build-package-admitted-dep-node
   [dep-manifest-path : String]
   [dep-manifest : load.CompilerPkgManifest]
@@ -4440,7 +4938,9 @@
       (try
         (build-package-validate-fetched-checkout
           (& provenance)
-          (& dep-manifest)))]
+          (& (load.compiler-load-dirname (& dep-manifest-path)))
+          (& dep-manifest)
+          false))]
     (when
       (load.compiler-pkg-settings-stdlib-root? (& dep-manifest.settings))
       (return
@@ -4467,123 +4967,341 @@
           provenance
           production)))))
 
-(define (build-package-acquired-library-dependency-message
-  [node : (& node BuildPackageGraphNode)]
-  [dep : load.CompilerPkgDep])
-  (:cold) : String
-  (str_cat.str-cat
-    "build: acquired manifest at "
-    (string.copy node.manifest-path)
-    ": "
-    (load.compiler-pkg-library-dependency-message
-      (string.copy node.manifest.name)
-      dep.alias)))
+(define (build-package-graph-check-name!
+  [st : (&mut BuildPackageGraphState)]
+  [name : (& str)]
+  [canon : (& str)])
+  (:cold) : ResultBuildPackageString
+  (unless st.check-names (return (Ok "")))
+  (match (build_string_i64_map.get (& st.names) (string.copy name))
+    [(LookupMissing)
+      (build_string_i64_map.insert-ref!
+        (&mut st.names)
+        (string.copy name)
+        (cli_svec.len (& st.name-paths)))
+      (cli_svec.push-ref! (&mut st.name-paths) (string.copy canon))
+      (Ok "")]
+    [(LookupFound i)
+      (let
+        [prev (cli_svec.get (& st.name-paths) i "")]
+        (when (string.eq (& prev) canon) (return (Ok "")))
+        (Err
+          (build-package-failure
+            DependencyGraph
+            (string.copy canon)
+            (str_cat.str-cat
+              "build: package `"
+              (string.copy name)
+              "` is reached at two different sources: "
+              prev
+              " and "
+              (string.copy canon)))))]))
 
 (define (build-package-graph-add-node
   [node : BuildPackageGraphNode]
   [state : BuildPackageGraphState])
   (:cold) : ResultBuildPackageGraphState
-  ;; This second policy boundary is deliberately independent of source
-  ;; parsing. Any future acquired manifest representation must still fail
-  ;; before it can create a deeper graph edge.
-  (match (load.compiler-pkg-manifest-first-library-dependency (& node.manifest))
-    [(Dependency dep)
-      (Err
-        (build-package-failure
-          DependencyPolicy
-          (string.copy node.manifest-path)
-          (build-package-acquired-library-dependency-message (& node) dep)))]
-    [(NoDependency)
-      (unless
-        (build_string_i64_map.contains-borrowed?
-          (& state.seen)
-          (& node.manifest-path))
-        (build_string_i64_map.insert-ref!
-          (&mut state.seen)
-          (string.copy (& node.manifest-path))
-          1)
-        (set! state.order (build-package-graph-node-vec-push state.order node)))
-      (Ok state)]))
+  (let
+    [canon (load.compiler-load-canonical-path (& node.manifest-path))]
+    (try
+      (build-package-graph-check-name!
+        (&mut state)
+        (& node.manifest.name)
+        (& canon)))
+    (unless
+      (build_string_i64_map.contains-borrowed? (& state.seen) (& canon))
+      (build_string_i64_map.insert-ref! (&mut state.seen) canon 2)
+      (set! state.order (build-package-graph-node-vec-push state.order node)))
+    (Ok state)))
 
 (define (build-package-graph-add-deps
-  [paths : (& cli_option.CompilerInvocationPaths)]
-  [manifest-dir : String]
-  [declared-deps : (& load.CompilerPkgDepList)]
-  [resolved-deps : (& load.CompilerPkgDepList)]
-  [index : i64]
-  [production-pass : bool]
-  [state : BuildPackageGraphState])
-  (:cold) : ResultBuildPackageGraphState
-  (if (>= index (load.compiler-pkg-dep-list-count resolved-deps))
-    (Ok state)
-    (let
-      [declared : load.CompilerPkgDep
-        (load.compiler-pkg-dep-list-at declared-deps index)]
-      [next-state
-        (if (= production-pass declared.activation.test-only)
-          state
-          (try
-            (build-package-graph-add-node
-              (try
-                (build-package-load-dep-node
-                  paths
-                  (& manifest-dir)
-                  declared
-                  (load.compiler-pkg-dep-list-at resolved-deps index)))
-              state)))]
-      (build-package-graph-add-deps
-        paths
-        manifest-dir
-        declared-deps
-        resolved-deps
-        (+ index 1)
-        production-pass
-        next-state))))
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [target : (& target_cfg.CompilerTargetCfg)]
+  [lock-in : (& package_lock_entry_vec.Vec)]
+  [pprov : (& BuildPackageSourceProvenance)]
+  [mdir : (& str)]
+  [decls : (& load.CompilerPkgDepList)]
+  [resls : (& load.CompilerPkgDepList)]
+  [prod-pass : bool]
+  [pprod : bool]
+  [state : (&mut BuildPackageGraphState)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [rdir (load.compiler-load-dirname (& (cli_svec.get (& state.stack) 0 "")))]
+    [pol (pkg_policy.clone-package-policy (& paths.package-policy))]
+    (for [i (iterator.range 0 (load.compiler-pkg-dep-list-count resls))]
+      (let
+        [decl (load.compiler-pkg-dep-list-at decls i)]
+        [res (load.compiler-pkg-dep-list-at resls i)]
+        (when
+          (and
+            (= prod-pass (not decl.activation.test-only))
+            (build-package-dep-active?
+              (& decl)
+              (package_dep_core.PackageDepContext.TestContext)
+              (target_cfg.clone-compiler-target-cfg target)))
+          (let
+            [prod (and pprod prod-pass)]
+            [prov : BuildPackageSourceProvenance
+              (if decl.remote
+                (let
+                  [pkg-root (build-package-dep-root mdir (& res))]
+                  [co
+                    (build-package-checkout-root (& pkg-root) (& decl.subdir))]
+                  [rem (build-package-cache-remote (& decl.path) (& co))]
+                  (Fetched
+                    (string.copy (& decl.alias))
+                    co
+                    (string.copy (& decl.subdir))
+                    rem))
+                (match pprov
+                  [(Local) (Local)]
+                  [(Fetched palias co _psub rem)
+                    (try
+                      (build-package-confine-fetched-dep
+                        co
+                        palias
+                        mdir
+                        (& decl)
+                        (& res)))
+                    (let
+                      [co-norm
+                        (load.compiler-load-normalize-path (string.copy co))]
+                      [dep-root (build-package-dep-root mdir (& res))]
+                      [cn (string.string-length (& co-norm))]
+                      [dn (string.string-length (& dep-root))]
+                      [sub : String
+                        (if (and
+                          (> dn (+ cn 1))
+                          (source_overlay.compiler-source-path-under?
+                            (& co-norm)
+                            (& dep-root)))
+                          (string.substring
+                            (& dep-root)
+                            (+ cn 1)
+                            (- dn (+ cn 1)))
+                          "")]
+                      (Fetched
+                        (string.copy (& decl.alias))
+                        (string.copy co)
+                        sub
+                        (events.CacheRemote
+                          (string.copy (& rem.component))
+                          rem.public?)))]))]
+            [mpath (build-package-dep-manifest-path mdir (& res))]
+            [canon (load.compiler-load-canonical-path (& mpath))]
+            (match (build_string_i64_map.get
+              (& state.seen)
+              (string.copy (& canon)))
+              [(LookupFound 1)
+                (let
+                  [msg : String "build: cyclic package dependency: "]
+                  (for [k (iterator.range 0 (cli_svec.len (& state.stack)))]
+                    (let
+                      [s (cli_svec.get (& state.stack) k "")]
+                      (when
+                        (or
+                          (> (string.string-length (& msg)) 34)
+                          (string.eq (& s) (& canon)))
+                        (set! msg (str_cat.str-cat msg s " -> ")))))
+                  (return
+                    (Err
+                      (build-package-failure
+                        DependencyGraph
+                        mpath
+                        (str_cat.str-cat msg canon)))))]
+              [(LookupFound _) unit]
+              [(LookupMissing)
+                (let
+                  [node
+                    (try
+                      (build-package-load-dep-node
+                        paths
+                        mpath
+                        prov
+                        (& res.alias)
+                        prod))]
+                  [cdecl
+                    (load.clone-compiler-pkg-dep-list
+                      (& node.manifest.deps.ordered))]
+                  [cactive
+                    (build_run_core.source-tool-package-deps-view
+                      (& node.manifest.deps)
+                      (package_dep_core.PackageDepContext.TestContext)
+                      (target_cfg.clone-compiler-target-cfg target))]
+                  [cdir (load.compiler-load-dirname (& node.manifest-path))]
+                  [cdeps (load.compiler-pkg-dep-list-empty)]
+                  (try
+                    (build-package-graph-check-name!
+                      state
+                      (& node.manifest.name)
+                      (& canon)))
+                  (try
+                    (build-package-resolve-deps-with-lock
+                      (&mut paths.fetched-sources)
+                      (& rdir)
+                      lock-in
+                      (& pol)
+                      (& cdecl)
+                      (package_dep_core.PackageDepContext.NormalContext)
+                      (& node.manifest.name)
+                      node.production
+                      target
+                      (&mut cdeps)
+                      state))
+                  (set!
+                    node.manifest.deps
+                    (load.compiler-pkg-deps-from-list cdeps))
+                  (build_string_i64_map.insert-ref!
+                    (&mut state.seen)
+                    (string.copy (& canon))
+                    1)
+                  (cli_svec.push-ref!
+                    (&mut state.stack)
+                    (string.copy (& canon)))
+                  (try
+                    (build-package-graph-add-deps
+                      paths
+                      target
+                      lock-in
+                      (& node.provenance)
+                      (& cdir)
+                      (& cactive.ordered)
+                      (& node.manifest.deps.ordered)
+                      true
+                      node.production
+                      state))
+                  (cli_svec.pop-ref! (&mut state.stack))
+                  (build_string_i64_map.insert-ref! (&mut state.seen) canon 2)
+                  (set!
+                    state.order
+                    (build-package-graph-node-vec-push
+                      (replace!
+                        state.order
+                        (build-package-graph-node-vec-with-capacity 1))
+                      node)))]))))))
+  (Ok ""))
 
-;; An empty graph whose root manifest already counts as seen.
 (define (build-package-graph-initial-state [root-path : String])
   (:cold) : BuildPackageGraphState
-  (BuildPackageGraphState
-    (build-string-index-map-put
-      (build_string_i64_map.with-capacity 32)
-      root-path
-      1)
-    (build-package-graph-node-vec-with-capacity 4)))
-
-(define (build-package-dependency-graph
-  [paths : (& cli_option.CompilerInvocationPaths)]
-  [manifest-path : String]
-  [declared-deps : (& load.CompilerPkgDeps)]
-  [resolved-deps : (& load.CompilerPkgDeps)])
-  (:cold) : ResultBuildPackageGraph
   (let
-    [root-path : String (build-package-normalize-manifest-path manifest-path)]
-    [root-dir : String (load.compiler-load-dirname root-path)]
-    [initial : BuildPackageGraphState
-      (build-package-graph-initial-state root-path)]
-    ;; Normal aliases enter first, so a package that a normal and a test-only
-    ;; alias both request is one production node built once.
-    [production
+    [canon (load.compiler-load-canonical-path (& root-path))]
+    [stack (cli_svec.new)]
+    (cli_svec.push-ref! (&mut stack) (string.copy (& canon)))
+    (BuildPackageGraphState
+      (build-string-index-map-put
+        (build_string_i64_map.with-capacity 32)
+        canon
+        1)
+      (build_string_i64_map.with-capacity 16)
+      (cli_svec.new)
+      stack
+      (package_lock_entry_vec.new)
+      false
+      true
+      (build-package-graph-node-vec-with-capacity 4))))
+
+(define (build-package-resolve-graph
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [manifest-path : String]
+  [manifest : (& load.CompilerPkgManifest)]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg]
+  [check-names : bool])
+  (:cold) : ResultBuildPackageResolvedGraph
+  (let
+    [rpath (build-package-normalize-manifest-path manifest-path)]
+    [rdir (load.compiler-load-dirname (& rpath))]
+    [pol (pkg_policy.clone-package-policy (& paths.package-policy))]
+    [ls
       (try
-        (build-package-graph-add-deps
-          paths
-          (string.copy (& root-dir))
-          (& declared-deps.ordered)
-          (& resolved-deps.ordered)
-          0
-          true
-          initial))]
-    [state
+        (build-load-package-lock
+          (& paths.lock-controls)
+          (& rpath)
+          (& manifest.source-text)
+          (& manifest.lock-input)
+          (pkg_policy.package-policy-update? (& pol))))]
+    [_
+      (if (pkg_policy.package-policy-locked? (& pol))
+        (try
+          (build-package-locked-preflight
+            (& rdir)
+            (& ls)
+            (& manifest.deps.ordered)))
+        "")]
+    [active
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.clone-package-dep-context (& context))
+        (target_cfg.clone-compiler-target-cfg (& target)))]
+    [st (build-package-graph-initial-state (string.copy (& rpath)))]
+    [rdeps (load.compiler-pkg-dep-list-empty)]
+    (try
+      (build-package-resolve-deps-with-lock
+        (&mut paths.fetched-sources)
+        (& rdir)
+        (& ls.entries)
+        (& pol)
+        (& manifest.deps.ordered)
+        context
+        ""
+        true
+        (& target)
+        (&mut rdeps)
+        (&mut st)))
+    (let
+      [rman
+        (build-package-manifest-with-deps
+          (load.clone-compiler-pkg-manifest manifest)
+          (load.compiler-pkg-deps-from-list rdeps))]
+      (set! st.check-names check-names)
+      (when
+        (build-package-kind-lib?
+          (load.clone-compiler-pkg-kind (& manifest.kind)))
+        (let
+          [_
+            (try
+              (build-package-graph-check-name!
+                (&mut st)
+                (& manifest.name)
+                (& (load.compiler-load-canonical-path (& rpath)))))]
+          unit))
+      (for [pass (iterator.range 0 2)]
+        (let
+          [_
+            (try
+              (build-package-graph-add-deps
+                paths
+                (& target)
+                (& ls.entries)
+                (& (BuildPackageSourceProvenance.Local))
+                (& rdir)
+                (& active.ordered)
+                (& rman.deps.ordered)
+                (= pass 0)
+                true
+                (&mut st)))]
+          unit))
+      (when
+        (and
+          (pkg_policy.package-policy-locked? (& pol))
+          (!=
+            (package_lock_entry_vec.len (& st.lock-entries))
+            (package_lock_entry_vec.len (& ls.entries))))
+        (return
+          (Err
+            (build-package-failure
+              LockMismatch
+              (string.copy (& ls.path))
+              "build: package lock is stale; run with --update-lock to refresh typelisp.lock"))))
       (try
-        (build-package-graph-add-deps
-          paths
-          root-dir
-          (& declared-deps.ordered)
-          (& resolved-deps.ordered)
-          0
-          false
-          production))]
-    (Ok (BuildPackageGraph state.order))))
+        (build-package-maybe-write-lock
+          (& paths.lock-controls)
+          (& pol)
+          ls
+          st.has-remote
+          st.lock-entries))
+      (Ok rman (BuildPackageGraph st.order)))))
 
 (define (build-mkdir-ok? [path : (& path str)])
   (:cold) : bool
@@ -4883,15 +5601,34 @@
   (Ok build_run_core.SourceToolNativeLink)
   (Err BuildPackageFailure))
 
+(defenum BuildPackageGraphLinks
+  (:lifetimes a)
+  (Report)
+  (Tests)
+  (Selected (& a pa.Selections)))
+
 (define (build-package-graph-link-inputs
   [force-source? : bool]
-  [production-only? : bool]
+  [links : (& (BuildPackageGraphLinks a))]
   [nodes : (& BuildPackageGraphNodeVec)]
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
   (:cold) : ResultBuildPackageLinkInputs
   (let
     [index : i64 (- (build-package-graph-node-vec-len nodes) 1)]
+    [archives (pa.empty)]
+    [_
+      (match links
+        [(Selected selected)
+          (unless
+            (string.eq (& selected.conflict) "")
+            (return
+              (Err
+                (OperationalFailure
+                  (str_cat.str-cat
+                    "build: superseded library generation "
+                    (string.copy (& selected.conflict)))))))]
+        [_ unit])]
     [out : build_run_core.SourceToolNativeLink
       (build_run_core.source-tool-link-inputs-empty)]
     (while (>= index 0)
@@ -4902,15 +5639,52 @@
             (& (build-package-graph-node-artifact-paths node profile target)))]
         ;; Validation-only nodes never reach the production link.
         (when
-          (or node.production (not production-only?))
+          (or
+            node.production
+            (match links
+              [(Tests) true]
+              [_ false]))
           (match (& node.provenance)
             [(Local) unit]
-            [(Fetched _ checkout-root _)
+            [(Fetched _ checkout-root subdir _)
               (match (build-package-validate-fetched-native-link
                 checkout-root
+                subdir
                 (& node.manifest))
                 [(Err failure) (return (Err failure))]
-                [(Ok _) unit])])
+                [(Ok _) unit])
+              (when
+                (io.file-exists?
+                  (fs.path-join
+                    checkout-root
+                    (& cache_inventory.package-cache-inventory-name)))
+                (match (package_cache_core.package-cache-read-proof-file
+                  checkout-root
+                  (& cache_inventory.package-cache-inventory-name))
+                  [(Ok encoded)
+                    (match (inventory_codec.git-inventory-decode (& encoded))
+                      [(Ok records)
+                        (match (build-package-validate-fetched-native-link-inventory
+                          checkout-root
+                          subdir
+                          (& node.manifest)
+                          (& records))
+                          [(Err failure) (return (Err failure))]
+                          [(Ok _) unit])]
+                      [(Err _)
+                        (return
+                          (Err
+                            (build-package-failure
+                              CacheIntegrity
+                              (string.copy checkout-root)
+                              "build: cannot verify fetched checkout inventory")))])]
+                  [(Err _)
+                    (return
+                      (Err
+                        (build-package-failure
+                          CacheIntegrity
+                          (string.copy checkout-root)
+                          "build: cannot verify fetched checkout inventory")))]))])
           (when
             (and
               (be_facts.compiler-backend-target-windows? target)
@@ -4925,6 +5699,54 @@
                     "build: dependency package `"
                     (string.copy (& node.manifest.name))
                     "` declares a non-default `windows-manifest`; only the root package may own the application manifest")))))
+          (match links
+            [(Report) unit]
+            [(Selected selected)
+              (let
+                [i (pa.find selected (& archive))]
+                (when
+                  (< i 0)
+                  (return
+                    (Err
+                      (OperationalFailure
+                        (str_cat.str-cat
+                          "build: missing selected archive "
+                          (string.copy (& archive)))))))
+                (pa.add!
+                  (&mut archives)
+                  (pa.clone-archive (& (array-ref selected.items.slots i)))))]
+            [(Tests)
+              ;; Cross-target dependency workers emit interfaces only; host runs link archives.
+              (when
+                (and (not force-source?) (build-package-target-is-host? target))
+                (let
+                  [prefix
+                    (pg.coordinate
+                      (& node.manifest.name)
+                      (& node.manifest.version)
+                      (pkg_profile.package-profile-name profile)
+                      (tli_cli.tli-sysroot-target-triple
+                        (build_run_core.source-tool-backend-target-cfg target))
+                      true
+                      (& (producer.compiler-build-producer-identity)))]
+                  [lib (pg.open-library (& archive) (& prefix))]
+                  (unless
+                    (pg.has-runtime? (& lib))
+                    (return
+                      (Err
+                        (OperationalFailure
+                          (str_cat.str-cat
+                            "build: missing or invalid library generation "
+                            (string.copy (& archive)))))))
+                  (pa.add!
+                    (&mut archives)
+                    (pg.selected-archive
+                      (& archive)
+                      (&
+                        (load.compiler-load-canonical-path
+                          (&
+                            (load.compiler-load-dirname (& node.manifest-path)))))
+                      (& lib)))))])
           (set!
             out
             (let
@@ -4955,6 +5777,7 @@
                     (& node-inputs)
                     (& node.manifest-path)))))))
         (-= index 1)))
+    (set! out.facts.archives archives)
     (Ok out)))
 
 ;; A binary's whole native link plan: the root manifest's `(link ...)` inputs,
@@ -5041,6 +5864,8 @@
               (load.CompilerPkgDep
                 node.manifest.name
                 root
+                ""
+                false
                 (package_dep_core.package-dep-activation-default)))))))
     deps))
 
@@ -5220,7 +6045,7 @@
         (ci.intern-generated-canonical-name logical-symbol)]
       [item : tlci.TlciSpmdSpecialization
         (tlci.tlci-make-spmd-specialization
-          "spmd-call-v1"
+          "spmd-call-v2"
           (lower.lower-spmd-package-backend-name spmd-backend)
           lanes
           args
@@ -5433,7 +6258,9 @@
             eff-mod
             (ci.intern-compat-state-str context.intern-state name))]
         (when
-          (build-package-tlci-push-macro-name! out (& identity))
+          (and
+            (build-package-tlci-push-macro-name! out (& identity))
+            (not (tc_core.macro-expr-fetched? (& context.pools) body true)))
           (compiler_tlci_native_producer.tlci-native-macro-captures-push!
             captures
             (compiler_tlci_native_producer.TlciNativeMacroCapture
@@ -5772,6 +6599,25 @@
             (& macro-collector.captures)))]
       (Ok metadata names source has-spmd))))
 
+(define (build-package-host-capture
+  [exports : (& ResultBuildPackageTlciExports)]
+  [source : i64]) : String
+  (match exports
+    [(Err _) ""]
+    [(Ok metadata names native-source spmd)
+      (when (and (= (array-length names) 0) (not spmd)) (return ""))
+      (let
+        [out
+          (text_buf.append
+            (text_buf.empty)
+            (str_cat.str-cat
+              (pg.field "source-binding" (string.int->string source))
+              (pg.field "metadata" (pg.digest metadata))
+              (pg.field "transformer" (pg.digest native-source))))]
+        (for [name names]
+          (set! out (text_buf.append out (pg.field "macro" (string.copy name)))))
+        (text_buf.render out))]))
+
 (defenum BuildPackageTlciEmitted
   (NoTlci)
   (SomeTlci String (Array u8 32))
@@ -5801,8 +6647,16 @@
   (define (build-package-tlci-emit-optional
     [exports : ResultBuildPackageTlciExports]
     [producer-identity : String]
-    [source-digest : i64])
+    [source-digest : i64]
+    [capture : (& str)]
+    [prior : (& pg.Library)])
     (:cold) : BuildPackageTlciEmitted
+    (when
+      (and (pg.has-host? prior) (string.eq capture (& prior.host)))
+      (return
+        (BuildPackageTlciEmitted.SomeTlci
+          ""
+          (build-package-bytes-sha256 (& prior.image)))))
     (match exports
       [(Err message) (BuildPackageTlciEmitted.Err message)]
       [(Ok metadata-text names native-source has-spmd)
@@ -5813,7 +6667,9 @@
               (__tl_make-array
                 (tlci.tlci-package-source-binding-section source-digest))]
             (match (tlci.tlci-aux-pack-rodata
-              (& (tlci.tlci-empty-bytes))
+              (&
+                (tlci.tlci-string->bytes
+                  (& (pg.host-proof (& producer-identity) capture))))
               sections)
               [(Err message)
                 (BuildPackageTlciEmitted.Err
@@ -5880,144 +6736,44 @@
   (:cold) : String
   (str_cat.str-cat-scoped artifact-path ".lint"))
 
-;: The stamp text after the lint identity for `report`: none for a clean
-;: check, which replays the same in either output mode; otherwise the
-;: rendered warnings, or a marker that no fresh build can replay events.
 (define (build-package-lint-stamp-findings
-  [report : (& check_cli_core.SelfhostCheckLintReport)])
-  (:cold) : String
-  (cond
-    [(= report.findings 0) ""]
-    ;; Machine output emitted its findings as events and stores none.
-    [(events.machine?) "\nevents\n"]
-    [else (str_cat.str-cat "\nwarnings\n" (string.copy (& report.rendered)))]))
+  [report : (& check_cli_core.SelfhostCheckLintReport)]) : String
+  (str_cat.str-cat
+    (pg.field
+      "outcome"
+      (cond
+        [(= report.findings 0) "clean"]
+        [(events.machine?) "events"]
+        [else "warnings"]))
+    (pg.field "findings-sha256" (pg.digest (& report.finding-hashes)))
+    (pg.field "rendered" (string.copy (& report.rendered)))))
 
-;: Whether every `resolved-source-sha256:` field of `transcript` after
-;: `start` names a file whose bytes still have that digest.
-(define (build-package-transcript-sources-unchanged?
-  [transcript : (& str)]
-  [start : i64])
-  (:cold) : bool
-  (let
-    [prefix : String "resolved-source-sha256:"]
-    [prefix-size : i64 (string.string-length (& prefix))]
-    [total : i64 (string.string-length transcript)]
-    [at : i64 start]
-    ;; Each field is `name length:value` and a newline; a malformed one is
-    ;; not fresh.
-    (while (< at total)
-      (let
-        [space : i64 (string.index-of-byte transcript at (cast 32 : u8))]
-        [colon : i64
-          (string.index-of-byte transcript (+ space 1) (cast 58 : u8))]
-        (when (or (< space 0) (< colon 0)) (return false))
-        (let
-          [name : String (string.substring transcript at (- space at))]
-          [size : i64
-            (match (string.parse-i64
-              (string.substring-view
-                transcript
-                (+ space 1)
-                (- (- colon space) 1)))
-              [(OkParseI64 value) value]
-              [(ErrParseI64 _) -1])]
-          [value-start : i64 (+ colon 1)]
-          (when (or (< size 0) (> (+ value-start size 1) total)) (return false))
-          (when
-            (and
-              (> (string.string-length (& name)) prefix-size)
-              (string.eq
-                (string.substring-view (& name) 0 prefix-size)
-                (& prefix)))
-            (match (load.compiler-load-try-read-file-text
-              (&
-                (string.substring
-                  (& name)
-                  prefix-size
-                  (- (string.string-length (& name)) prefix-size))))
-              [(ErrIoString _) (return false)]
-              [(OkIoString text)
-                (match (source_overlay.compiler-source-content-identity
-                  (& name)
-                  (& text))
-                  [(Ok content)
-                    (unless
-                      (string.eq
-                        (& content.sha256)
-                        (string.substring-view transcript value-start size))
-                      (return false))]
-                  [(Err _) (return false)])]))
-          (set! at (+ value-start size 1)))))
-    true))
-
-;; What the lint stamp beside a library archive holds for the lint header
-;; a build publishes: nothing it can replay, no findings, or warnings to
-;; replay (never as machine events).
 (defenum BuildPackageLintStamp
   (Unreplayable)
   (Clean)
   (Warnings String))
 
-(define (build-package-lint-stamp [artifact-path : (& str)] [header : (& str)])
+(define (build-package-lint-stamp [text : (& str)] [header : (& str)])
   (:cold) : BuildPackageLintStamp
+  (when (string.eq header "") (return Clean))
+  (unless (string.is-string-prefix-at text header 0) (return Unreplayable))
   (let
-    [size : i64 (string.string-length header)]
-    [marker : i64 (string.string-length "\nwarnings\n")]
-    (when (= size 0) (return Clean))
-    (match (load.compiler-load-try-read-file-text
-      (& (build-package-lint-stamp-path artifact-path)))
-      [(ErrIoString _) Unreplayable]
-      [(OkIoString text)
-        (let
-          [total : i64 (string.string-length (& text))]
-          (cond
-            [(not
-                (and
-                  (>= total size)
-                  (string.eq (string.substring-view (& text) 0 size) header)))
-              Unreplayable]
-            [(= total size) Clean]
-            [(and
-                (not (events.machine?))
-                (>= total (+ size marker))
-                (string.eq
-                  (string.substring-view (& text) size marker)
-                  "\nwarnings\n"))
-              (Warnings
-                (string.substring
-                  (& text)
-                  (+ size marker)
-                  (- total (+ size marker))))]
-            [else Unreplayable]))])))
-
-;: Whether a fresh library archive's stamp holds `header`, the lint its
-;: build publishes under, with findings this output mode can replay; its
-;: stored warnings then print as the check would. An empty header is a
-;: build that publishes no lint and reads no stamp.
-(define (build-package-lint-stamp-replayed!
-  [artifact-path : (& str)]
-  [header : (& str)])
-  (:cold) : bool
-  (match (build-package-lint-stamp artifact-path header)
-    [(Unreplayable) false]
-    [(Clean) true]
-    [(Warnings rendered)
-      (check_cli_core.selfhost-check-print-lint rendered)
-      true]))
+    [lines (pg.Lines (string.copy text) (string.string-length header) "")]
+    [kind (pg.take! (&mut lines) "outcome")]
+    [_ (pg.take! (&mut lines) "findings-sha256")]
+    [rendered (pg.take! (&mut lines) "rendered")]
+    (cond
+      [(string.eq (& kind) "clean") Clean]
+      [(and (not (events.machine?)) (string.eq (& kind) "warnings"))
+        (Warnings rendered)]
+      [else Unreplayable])))
 
 (define (build-package-file-regular? [path : (& str)])
   (:cold) : bool
-  (match (build-package-artifact-file-state path)
-    [(Clean) true]
-    [_ false]))
-
-(define (build-package-file-text-eq? [path : (& str)] [expected : (& str)])
-  (:cold) : bool
-  (if (not (build-package-file-regular? path))
-    false
-    (match (io.try-read-file path)
-      [(OkIoBytes contents) (string.eq (byte_buf.to-string contents) expected)]
-      [(ErrIoBytes _) false])))
+  (match (fs.try-file-metadata path)
+    [(OkFsMetadata metadata)
+      (fs.file-kind-regular? (fs.metadata-kind metadata))]
+    [(ErrFsMetadata _) false]))
 
 (define (build-package-content-digest [bytes : (& bytes)])
   (:cold) : String
@@ -6132,15 +6888,8 @@
                 (Ok (build-package-sampled-file-digest-text size first last))
                 (Err (str_cat.str-cat context ": " error-message))))]))]))
 
-(define (build-package-transcript-field [name : String] [value : String])
-  (:cold) : String
-  (str_cat.str-cat
-    name
-    " "
-    (string.int->string (string.string-length value))
-    ":"
-    value
-    "\n"))
+(define (build-package-transcript-field [name : String] [value : String]) : String
+  (pg.field name value))
 
 (define (build-package-command-args-transcript
   [args : process.ProcessStringList])
@@ -6360,14 +7109,17 @@
               (if (< i direct)
                 (& (array-ref request.inputs.slots i))
                 (& (array-ref request.profile-files.slots (- i direct))))]
+            [known (cli_svec.get (& plan.archive-digests) i "")]
             [digest
-              (match (& file.data)
-                [(or (Binary bytes _) (Script bytes _ _))
-                  (match (sha256.digest (byte_buf.as-bytes bytes))
-                    [(Sha256FinalizeOk hash) (sha256.to-hex (& hash))]
-                    [(Sha256FinalizeErr _)
-                      (return (Err "build: cannot hash native link input"))])]
-                [(Err why) (return (Err (string.copy why)))])]
+              (if (not (string.eq (& known) ""))
+                known
+                (match (& file.data)
+                  [(or (Binary bytes _) (Script bytes _ _))
+                    (match (sha256.digest (byte_buf.as-bytes bytes))
+                      [(Sha256FinalizeOk hash) (sha256.to-hex (& hash))]
+                      [(Sha256FinalizeErr _)
+                        (return (Err "build: cannot hash native link input"))])]
+                  [(Err why) (return (Err (string.copy why)))]))]
             (set!
               out
               (text_buf.append
@@ -6413,8 +7165,17 @@
             [file
               (try
                 (match (& row.kind)
-                  [(or (RawArg) (Archive))
-                    (build-package-link-path-transcript value)]
+                  [(RawArg) (build-package-link-path-transcript value)]
+                  [(Archive)
+                    (let
+                      [i (pa.find (& rows.archives) (& value))]
+                      (if (< i 0)
+                        (build-package-link-path-transcript value)
+                        (ResultBuildString.Ok
+                          (build-package-link-path-fields
+                            value
+                            (string.copy
+                              (& (array-ref rows.archives.items.slots i).digest))))))]
                   [(Library)
                     (build-package-link-windows-library-transcript
                       (& dirs)
@@ -6511,6 +7272,7 @@
               (let
                 [command-inputs
                   (build_run_core.clone-source-tool-link-inputs link-inputs)]
+                [_ (set! command-inputs.facts.archives (pa.empty))]
                 [command
                   (match target
                     [(Linux)
@@ -6569,16 +7331,22 @@
         [bytes : (__tl_dyn-array u8) (byte_buf.to-array contents)]
         (Ok (build-package-bytes-sha256-hex (& bytes))))]))
 
-(define (build-package-collect-dep-tli-fields!
+(define (build-package-collect-dep-interfaces!
   [manifest-dir : (& str)]
   [deps : (& load.CompilerPkgDeps)]
   [profile : pkg_profile.PackageProfile]
+  [target : be_state.CompilerBackendTarget]
+  [archives : (& pa.Selections)]
   [visited : (&mut build_string_i64_map.Map)]
   [out : text_buf.TextBuf])
   (:cold) : text_buf.TextBuf
   (let
-    [ordered : load.CompilerPkgDepList
-      (load.compiler-pkg-deps-list (load.clone-compiler-pkg-deps deps))]
+    [active : load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        deps
+        (package_dep_core.PackageDepContext.NormalContext)
+        (build_run_core.source-tool-backend-target-cfg target))]
+    [ordered : load.CompilerPkgDepList (load.compiler-pkg-deps-list active)]
     [count : i64 (load.compiler-pkg-dep-list-count (& ordered))]
     [buf : text_buf.TextBuf out]
     (for [index (iterator.range 0 count)]
@@ -6588,8 +7356,8 @@
         [dep-dir : String
           (load.compiler-load-canonical-path
             (&
-              (load.compiler-load-join-root-path
-                (string.copy manifest-dir)
+              (load.compiler-load-dependency-root
+                manifest-dir
                 (string.copy (& dep.path)))))]
         (match (build_string_i64_map.get visited (string.copy (& dep-dir)))
           [(LookupFound _) unit]
@@ -6601,38 +7369,50 @@
             (let
               [dep-manifest-path : String
                 (fs.path-join (& dep-dir) "typelisp.pkg")]
-              (match (build-admit-manifest
-                (string.copy (& dep-manifest-path))
-                false)
+              (match (load.compiler-load-read-manifest (& dep-manifest-path))
                 [(Err _) unit]
                 [(Ok dep-manifest)
                   (set!
                     buf
-                    (build-package-collect-dep-tli-fields!
+                    (build-package-collect-dep-interfaces!
                       (& dep-dir)
-                      (& (load.compiler-pkg-deps-normal (& dep-manifest.deps)))
+                      (& dep-manifest.deps)
                       profile
+                      target
+                      archives
                       visited
                       buf))
                   (let
-                    [tli-path : String
-                      (build-package-tli-path-profile
-                        (& dep-dir)
-                        (& dep-manifest.name)
-                        profile)]
-                    [digest : String
-                      (match (build-package-file-sha256-hex (& tli-path))
-                        [(Ok hex) hex]
-                        [(Err _) "missing"])]
-                    (set!
-                      buf
-                      (text_buf.append
-                        buf
-                        (build-package-transcript-field
+                    [archive : String
+                      (tli_cli.tli-package-dependency-path
+                        (&
+                          (build-package-runtime-artifact-path
+                            (&
+                              (build-package-artifact-paths
+                                (& dep-dir)
+                                (& dep-manifest.name)
+                                dep-manifest.kind
+                                profile
+                                target)))))]
+                    [slot : i64 (pa.find archives (& archive))]
+                    [entry : String
+                      (if (>= slot 0)
+                        (string.copy
+                          (& (array-ref archives.items.slots slot).interface))
+                        (let
+                          [lib
+                            (pg.library-metadata
+                              (& (gen.host-dirname (& archive)))
+                              (& (pg.record-path (& archive))))]
                           (str_cat.str-cat
-                            "dep-tli-sha256:"
-                            (string.copy (& dep-dir)))
-                          digest))))]))])))
+                            (pg.field "dependency" (string.copy (& dep-dir)))
+                            (pg.field
+                              "dep-tli-sha256"
+                              (if (= (array-length lib.metadata) 2)
+                                (string.copy
+                                  (& (array-ref lib.metadata 0).digest))
+                                "missing")))))]
+                    (set! buf (text_buf.append buf entry)))]))])))
     buf))
 
 (define (build-package-runtime-cfg-digest [cfgs : sym_i64_env.SymI64Env]) : String
@@ -6664,6 +7444,8 @@
   [manifest-dir : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
   [profile : pkg_profile.PackageProfile]
+  [target : be_state.CompilerBackendTarget]
+  [archives : (& pa.Selections)]
   [cfg-digest : String]
   [stdlib-roots : (& cli_svec.Vec)]
   [sources : (& cli_svec.Vec)])
@@ -6671,64 +7453,56 @@
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
     [manifest-digest : String (string.copy (& manifest.source-digest))]
-    (set!
+    [visited : build_string_i64_map.Map (build_string_i64_map.new)]
+    (text_buf.append!
       out
-      (text_buf.append
-        out
-        (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest)))
+      (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest))
     (unless
-      (string.eq paths.embedded-stdlib-source-manifest "")
-      (set!
-        out
-        (text_buf.append
-          out
-          (build-package-transcript-field
-            "embedded-stdlib-source-manifest"
-            (string.copy (& paths.embedded-stdlib-source-manifest))))))
-    (set!
-      out
-      (text_buf.append
+      (string.eq paths.debug-path-remap "")
+      (text_buf.append!
         out
         (build-package-transcript-field
-          "force-source"
-          (if paths.force-dependency-source
-            "true"
-            "false"))))
-    (set!
+          "debug-path-remap"
+          (string.copy (& paths.debug-path-remap)))))
+    (unless
+      (string.eq paths.embedded-stdlib-source-manifest "")
+      (text_buf.append!
+        out
+        (build-package-transcript-field
+          "embedded-stdlib-source-manifest"
+          (string.copy (& paths.embedded-stdlib-source-manifest)))))
+    (text_buf.append!
       out
-      (text_buf.append
-        out
-        (build-package-transcript-field "manifest-sha256" manifest-digest)))
+      (build-package-transcript-field
+        "force-source"
+        (if paths.force-dependency-source
+          "true"
+          "false")))
+    (text_buf.append!
+      out
+      (build-package-transcript-field "manifest-sha256" manifest-digest))
     (for [i (iterator.range 0 (cli_svec.len stdlib-roots))]
-      (set!
+      (text_buf.append!
         out
-        (text_buf.append
-          out
-          (build-package-transcript-field
-            "stdlib-root"
-            (cli_svec.get stdlib-roots i "")))))
+        (build-package-transcript-field
+          "stdlib-root"
+          (cli_svec.get stdlib-roots i ""))))
     (for [i (iterator.range 0 (cli_svec.len sources))]
       (let
         [src : String (cli_svec.get sources i "")]
         [src-digest : String (try (build-package-file-sha256-hex (& src)))]
-        (set!
-          out
-          (text_buf.append
-            out
-            (build-package-transcript-field
-              (str_cat.str-cat "source-sha256:" src)
-              src-digest)))))
-    (let
-      [visited : build_string_i64_map.Map
-        (build_string_i64_map.with-capacity 16)]
-      (set!
-        out
-        (build-package-collect-dep-tli-fields!
-          manifest-dir
-          (& manifest.deps)
-          profile
-          (&mut visited)
-          out)))
+        (text_buf.append! out (pg.field "source" src))
+        (text_buf.append! out (pg.field "source-sha256" src-digest))))
+    (set!
+      out
+      (build-package-collect-dep-interfaces!
+        manifest-dir
+        (& manifest.deps)
+        profile
+        target
+        archives
+        (&mut visited)
+        out))
     (Ok (text_buf.render out))))
 
 (define (build-package-runtime-compilation-transcript
@@ -6769,191 +7543,73 @@
         "typelisp-"
         (build_run_core.source-tool-target-name target)))))
 
-(define (build-package-runtime-input-transcript
-  [debug : bool]
-  [tools : (& native_tools.SourceToolBindings)]
-  [kind : load.CompilerPkgKind]
-  [target : be_state.CompilerBackendTarget]
-  [profile : pkg_profile.PackageProfile]
-  [mode : be_state.CompilerBackendMode]
-  [opt-level : i64]
-  [producer-identity : String]
-  [_asm-path : (& str)]
-  [obj-path : (& str)]
-  [artifact-path : (& str)]
-  [link-inputs : (& build_run_core.SourceToolNativeLink)]
-  [extra-v3 : String])
-  (:cold) : ResultBuildString
-  (build-package-runtime-input-transcript-after-assembler
-    tools
-    (build-package-runtime-compilation-transcript
-      kind
-      target
-      profile
-      mode
-      opt-level
-      debug
-      producer-identity
-      extra-v3)
-    kind
-    target
-    obj-path
-    artifact-path
-    link-inputs
-    debug
-    (& (build_run_core.SourceToolDynamicLink.Other))))
-
-(defenum ResultBuildPackageLibFingerprint
-  (:must-use)
-  (Ok String String)
-  (Err String))
-
-(define (build-package-lib-output-fingerprint
-  [input-transcript : String]
-  [tli-path : (& str)]
-  [asm-path : (& str)]
-  [artifact-digest : String]
-  [tlci-path : (& str)])
-  (:cold) : ResultBuildPackageLibFingerprint
-  (let
-    [tli-digest
-      (try
-        (build-package-file-digest
-          tli-path
-          "build: cannot fingerprint package tli"))]
-    [asm-digest
-      (try
-        (build-package-file-digest
-          asm-path
-          "build: cannot fingerprint package assembly"))]
-    [tlci-digest : String
-      (if (string.eq tlci-path "")
-        "none"
-        (match (build-package-publication-file-state tlci-path)
-          [(Clean)
-            (try
-              (build-package-file-digest
-                tlci-path
-                "build: cannot fingerprint package tlci"))]
-          [(Missing) "none"]
-          [(Stale reason)
-            (return
-              (Err
-                (str_cat.str-cat
-                  "build: cannot fingerprint package tlci: "
-                  reason)))]))]
-    (Ok
-      (str_cat.str-cat
-        input-transcript
-        (build-package-transcript-field "tli-output" tli-digest)
-        (build-package-transcript-field "assembly-output" asm-digest)
-        (build-package-transcript-field
-          "runtime-output"
-          (string.copy (& artifact-digest)))
-        (build-package-transcript-field "tlci-output" tlci-digest))
-      artifact-digest)))
-
-;; Re-resolve imports through the normal loader before accepting an archive.
 ;; The ledger records the bytes actually parsed, including external roots;
 ;; paths from an old fingerprint cannot reveal new, higher-priority matches.
 (define (build-package-lib-source-transcript
   [base : (& str)]
-  [ledger : (& source_overlay.CompilerSourceLedger)]) : String
+  [ledger : (& source_overlay.CompilerSourceLedger)]
+  [load-state : (& load.CompilerLoadSessionState)]
+  [cwd : (& str)]
+  [stdlib-roots : (& cli_svec.Vec)]
+  [std-ids : (&mut cli_svec.Vec)]) : String
   (if (source_overlay.compiler-source-ledger-failed? ledger)
     ""
     (let
       [buf : text_buf.TextBuf
         (text_buf.append (text_buf.empty) (string.copy base))]
+      [seen-std : cli_svec.Vec (cli_svec.new)]
       (for [i
         (iterator.range 0 (source_overlay.compiler-source-ledger-count ledger))]
         (let
           [entry : source_overlay.CompilerSourceLedgerEntry
             (source_overlay.compiler-source-ledger-get ledger i)]
-          (match entry.class
-            [(Disk)
-              (set!
-                buf
-                (text_buf.append
-                  buf
-                  (build-package-transcript-field
-                    (str_cat.str-cat "resolved-source-sha256:" entry.path)
-                    entry.content.sha256)))]
-            [_ unit])))
-      (text_buf.render buf))))
-
-(define (build-package-lib-member-transcript [members : (& cli_svec.Vec)])
-  (:cold) : String
-  (let
-    [out : text_buf.TextBuf (text_buf.empty)]
-    [count : i64 (cli_svec.len members)]
-    (for [i (iterator.range 0 count)]
-      (set!
-        out
-        (text_buf.append
-          out
-          (build-package-transcript-field
-            "archive-member"
-            (cli_svec.get members i "")))))
-    (text_buf.render
-      (text_buf.append
-        out
-        (build-package-transcript-field
-          "archive-member-count"
-          (string.int->string count))))))
-
-(defenum BuildPackageArchiveFreshness
-  (Fresh String cli_svec.Vec)
-  (Stale))
-
-(define (build-package-lib-fresh-archive
-  [input-transcript : String]
-  [tli-path : (& str)]
-  [asm-path : (& str)]
-  [artifact-path : (& str)]
-  [tlci-path : (& str)]
-  [fingerprint-path : (& str)]
-  [windows? : bool])
-  (:cold) : BuildPackageArchiveFreshness
-  (unless
-    (and
-      (build-package-file-regular? tli-path)
-      (build-package-file-regular? asm-path)
-      (build-package-file-regular? artifact-path)
-      (build-package-file-regular? fingerprint-path)
-      (<= (fs.file-size artifact-path) archive.max-archive-bytes))
-    (return (Stale)))
-  (match (io.try-read-file artifact-path)
-    [(ErrIoBytes _) (Stale)]
-    [(OkIoBytes contents)
-      (let
-        [archive-bytes (byte_buf.as-bytes (& contents))]
-        [digest (build-package-content-digest archive-bytes)]
-        [old : String
-          (match (load.compiler-load-try-read-file-text fingerprint-path)
-            [(OkIoString text) text]
-            [(ErrIoString _) (return (Stale))])]
-        (match (build-package-lib-output-fingerprint
-          ;; Its emission recorded the providers it leaves to its consumer.
-          (str_cat.str-cat
-            input-transcript
-            (load.compiler-load-provider-fields (& old)))
-          tli-path
-          asm-path
-          digest
-          tlci-path)
-          [(Err _) (Stale)]
-          [(Ok prefix digest)
+          [owned : String
+            (match entry.class
+              [(Disk)
+                (let
+                  [sid : i64
+                    (load.compiler-load-session-state-stdlib-suffix-id
+                      load-state
+                      (& entry.path))]
+                  (cond
+                    [(>= sid 0) (str_cat.str-cat "stdlib/" (ci.intern-str sid))]
+                    [else
+                      (load.compiler-load-stdlib-owned-path-at
+                        load-state
+                        cwd
+                        (string.copy (& entry.path))
+                        stdlib-roots)]))]
+              [_ (string.copy (& entry.logical-path))])]
+          [norm : String (load.compiler-load-normalize-path (& owned))]
+          (set!
+            buf
+            (text_buf.append
+              buf
+              (str_cat.str-cat
+                (pg.field
+                  "origin"
+                  (match entry.class
+                    [(Disk) "disk"]
+                    [(Embedded) "embedded"]
+                    [(Overlay) "overlay"]))
+                (pg.field "path" (string.copy (& entry.path)))
+                (pg.field "logical" (string.copy (& entry.logical-path)))
+                (pg.field
+                  "resolved-source-sha256:"
+                  (string.copy (& entry.content.sha256))))))
+          (when
+            (load.compiler-load-stdlib-import? (& norm))
             (let
-              [members (archive.inventory archive-bytes windows?)]
-              [expected
-                (str_cat.str-cat
-                  prefix
-                  (build-package-lib-member-transcript (& members)))]
-              (if (and
-                (> (cli_svec.len (& members)) 0)
-                (string.eq (& old) (& expected)))
-                (Fresh digest members)
-                (Stale)))]))]))
+              [rel : String (load.compiler-load-stdlib-suffix (& norm))]
+              (unless
+                (cli_svec.contains? (& seen-std) (& rel))
+                (cli_svec.push-ref! (&mut seen-std) (string.copy (& rel)))
+                (cli_svec.push-ref!
+                  std-ids
+                  (build_run_core.source-tool-identity-entry
+                    (& rel)
+                    (& entry.content.sha256))))))))
+      (text_buf.render buf))))
 
 (define (build-package-runtime-external-fresh?
   [tools : (& native_tools.SourceToolBindings)]
@@ -7006,26 +7662,6 @@
           (pg.runtime-fresh? output-dir record inputs-digest asm (& views))))]
     [_ false]))
 
-(define (build-package-stage-dir-attempt [output-dir : String] [attempt : i64])
-  (:cold) : ResultBuildString
-  (if (> attempt 64)
-    (Err "build: package artifact staging has no free path")
-    (let
-      [candidate : String
-        (load.compiler-load-join-root-path
-          (& output-dir)
-          (str_cat.str-cat ".t" (string.int->string attempt)))]
-      [status : i64 (fs.mkdir-status (& candidate))]
-      (cond
-        [(= status build-status-ok) (Ok candidate)]
-        [(= status build-status-already-exists)
-          (build-package-stage-dir-attempt output-dir (+ attempt 1))]
-        [else
-          (Err
-            (str_cat.str-cat
-              "build: failed to create package artifact staging directory "
-              candidate))]))))
-
 (define (build-package-stage-file
   [dir : (& str)]
   [stem : String]
@@ -7039,36 +7675,15 @@
         stem
         (str_cat.str-cat stem "." extension)))))
 
-(define (build-package-stage-paths-with-tli
-  [output-dir : String]
-  [asm-path : (& asm-path str)]
-  [obj-path : (& obj-path str)]
-  [artifact-path : (& artifact-path str)]
-  [fingerprint-path : (& fingerprint-path str)]
-  [tli-path : (& tli-path str)]
-  [tlci-path : (& tlci-path str)])
-  (:cold) : ResultBuildPackageStagePaths
-  (let
-    [dir (try (build-package-stage-dir-attempt output-dir 1))]
-    (Ok
-      (build-package-stage-paths-at
-        dir
-        asm-path
-        obj-path
-        artifact-path
-        fingerprint-path
-        tli-path
-        tlci-path))))
-
-;; A runtime build's scratch directory beneath its generations directory
-;; (`pg.begin-scratch!`), under the package profile lock.
 (define (build-package-generation-scratch
   [txn : (&mut gen.Txn)]
   [output-dir : (& str)]
   [asm-path : (& asm-path str)]
   [obj-path : (& obj-path str)]
   [artifact-path : (& artifact-path str)]
-  [fingerprint-path : (& fingerprint-path str)])
+  [fingerprint-path : (& fingerprint-path str)]
+  [tli-path : (& str)]
+  [tlci-path : (& str)])
   (:cold) : ResultBuildPackageStagePaths
   (match (pg.begin-scratch! txn output-dir)
     [(StageFailed why)
@@ -7084,8 +7699,8 @@
           obj-path
           artifact-path
           fingerprint-path
-          ""
-          ""))]))
+          tli-path
+          tlci-path))]))
 
 (define (build-package-stage-paths-at
   [dir : String]
@@ -7113,379 +7728,31 @@
         (& dir)
         "l"
         (& (build-package-lint-stamp-path artifact-path)))
-      "")))
-
-(define (build-package-report-stage-cleanup [result : io.ResultIoUnit])
-  (:cold) : i64
-  (match result
-    [(OkIoUnit) 0]
-    [(ErrIoUnit error)
-      (events.report-error
-        (str_cat.str-cat
-          "build: failed to clean package stage: "
-          (io.error-message error)))
-      1]))
-
-(define (build-package-remove-staged-file
-  [path : (& path str)]
-  [preserve-backup : bool])
-  (:cold) : i64
-  (if (string.eq path "")
-    0
-    (let
-      [status : i64
-        (build-package-report-stage-cleanup (fs.try-remove-file-if-exists path))]
-      (if preserve-backup
-        status
-        (let
-          [backup : String (str_cat.str-cat path ".previous")]
-          [result : io.ResultIoUnit (fs.try-remove-file-if-exists (& backup))]
-          (+
-            status
-            (build-package-report-stage-cleanup
-              (cfg
-                windows
-                (match result
-                  [(ErrIoUnit (IoPermissionDenied _))
-                    (fs.try-remove-read-only-file (& backup))]
-                  [_ result])
-                result))))))))
-
-(define (build-package-staged-pdb-path [artifact : (& str)])
-  (:cold) : String
-  (let
-    [extension : String (fs.extension artifact)]
-    (if (string.eq (& extension) "exe")
-      (build-package-pdb-path artifact)
+      "")
+    (if (> (string.string-length tli-path) 0)
+      (load.compiler-load-join-root-path (string.copy (& dir)) "h.h")
+      "")
+    (if (> (string.string-length tli-path) 0)
+      (load.compiler-load-join-root-path
+        (string.copy (& dir))
+        "m.c-abi-manifest")
       "")))
 
 (define (build-package-clean-stage-checked [paths : (& BuildPackageStagePaths)])
   (:cold) : i64
-  (let
-    [status : i64
-      (+
-        (build-package-remove-staged-file
-          (build-package-staged-pdb-path (& paths.artifact))
-          false)
-        (build-package-remove-staged-file paths.asm false)
-        (build-package-remove-staged-file paths.obj false)
-        (build-package-remove-staged-file paths.artifact false)
-        (build-package-remove-staged-file paths.fingerprint false)
-        (build-package-remove-staged-file paths.tli false)
-        (build-package-remove-staged-file paths.tlci false)
-        (build-package-remove-staged-file paths.lint false))]
-    (if (= status 0)
-      (build-package-report-stage-cleanup
-        (fs.try-remove-dir-if-exists (& paths.dir)))
+  (if (pg.remove-scratch! (& paths.dir))
+    0
+    (begin
+      (events.report-error
+        (str_cat.str-cat
+          "build: failed to clean package stage: "
+          (string.copy (& paths.dir))))
       1)))
 
 (define (build-package-clean-stage [paths : (& BuildPackageStagePaths)])
   (:cold) : unit
   (build-package-clean-stage-checked paths)
   unit)
-
-(define (build-package-rollback-preserves-backup?
-  [rollback : (& rollback BuildPackageRollbackDisposition)]
-  [backup-path : (& backup-path str)])
-  (:cold) : bool
-  (let
-    [index : i64 0]
-    [preserve : bool false]
-    (while (and (not preserve) (< index rollback.len))
-      (match (owned_view.compiler-owned-element-view rollback.backups index)
-        [(Retained backup _ _) (set! preserve (string.eq backup backup-path))]
-        [_ unit])
-      (+= index 1))
-    preserve))
-
-(define (build-package-remove-staged-file-after-rollback
-  [path : (& path str)]
-  [rollback : (& rollback BuildPackageRollbackDisposition)])
-  (:cold) : unit
-  (let
-    [backup : String (str_cat.str-cat path ".previous")]
-    (build-package-remove-staged-file
-      path
-      (build-package-rollback-preserves-backup? rollback (& backup))))
-  unit)
-
-(define (build-package-clean-stage-after-rollback
-  [paths : (& paths BuildPackageStagePaths)]
-  [rollback : (& BuildPackageRollbackDisposition)])
-  (:cold) : unit
-  ;; Always discard new staged data. A retained backup keeps the stage
-  ;; directory recoverable.
-  (build-package-remove-staged-file-after-rollback
-    (build-package-staged-pdb-path (& paths.artifact))
-    rollback)
-  (build-package-remove-staged-file-after-rollback paths.asm rollback)
-  (build-package-remove-staged-file-after-rollback paths.obj rollback)
-  (build-package-remove-staged-file-after-rollback paths.artifact rollback)
-  (build-package-remove-staged-file-after-rollback paths.fingerprint rollback)
-  (build-package-remove-staged-file-after-rollback paths.tli rollback)
-  (build-package-remove-staged-file-after-rollback paths.tlci rollback)
-  (build-package-remove-staged-file-after-rollback paths.lint rollback)
-  (unless
-    (build-package-rollback-recovery-required? rollback)
-    (let
-      [_ : i64
-        (build-package-report-stage-cleanup
-          (fs.try-remove-dir-if-exists (& paths.dir)))]
-      unit))
-  unit)
-
-(define (build-package-commit-plan-new)
-  (:cold) : BuildPackageCommitPlan
-  (BuildPackageCommitPlan
-    (__tl_make-array BuildPackageCommitFile build-package-commit-file-capacity)
-    0))
-
-(define (build-package-commit-plan-add
-  [plan : BuildPackageCommitPlan]
-  [final-path : (& str)]
-  [staged-path : (& str)])
-  (:cold) : BuildPackageCommitPlan
-  (build-package-commit-plan-add-file
-    plan
-    final-path
-    (string.copy staged-path)
-    staged-path))
-
-;; An empty staged path retires a file, keeping its backup available for rollback.
-(define (build-package-commit-plan-add-file
-  [plan : BuildPackageCommitPlan]
-  [final-path : (& str)]
-  [staged-path : String]
-  [backup-stem : (& str)])
-  (:cold) : BuildPackageCommitPlan
-  (let
-    [files : (__tl_dyn-array BuildPackageCommitFile) plan.files]
-    [index : i64 plan.len]
-    (set!
-      (array-ref files index)
-      (BuildPackageCommitFile
-        (string.copy final-path)
-        staged-path
-        (str_cat.str-cat-scoped backup-stem ".previous")
-        false))
-    (BuildPackageCommitPlan files (+ index 1))))
-
-(define (build-package-commit-plan-add-tlci
-  [plan : BuildPackageCommitPlan]
-  [final-path : (& str)]
-  [staged-path : (& str)]
-  [has-tlci : bool]
-  [tlci-dirty : bool])
-  (:cold) : BuildPackageCommitPlan
-  (cond
-    [tlci-dirty (build-package-commit-plan-add plan final-path staged-path)]
-    [(not has-tlci)
-      (build-package-commit-plan-add-file
-        plan
-        (& (string.copy final-path))
-        ""
-        (& (string.copy staged-path)))]
-    [else plan]))
-
-(define (build-package-commit-plan-set-had-old!
-  [plan : (&mut BuildPackageCommitPlan)]
-  [index : i64])
-  (:cold) : unit
-  (let
-    [item : BuildPackageCommitFile
-      (owned_view.compiler-owned-element-view (& plan.files) index)]
-    (set!
-      (array-ref plan.files index)
-      (BuildPackageCommitFile
-        item.final-path
-        item.staged-path
-        item.backup-path
-        true))))
-
-(define (build-package-rollback-disposition-new)
-  (:cold) : BuildPackageRollbackDisposition
-  (BuildPackageRollbackDisposition
-    (__tl_make-array
-      BuildPackageBackupRollback
-      build-package-commit-file-capacity)
-    0
-    ""))
-
-(define (build-package-rollback-disposition-add-backup
-  [rollback : BuildPackageRollbackDisposition]
-  [backup : BuildPackageBackupRollback])
-  (:cold) : BuildPackageRollbackDisposition
-  (let
-    [backups : (__tl_dyn-array BuildPackageBackupRollback) rollback.backups]
-    [index : i64 rollback.len]
-    (set! (array-ref backups index) backup)
-    (BuildPackageRollbackDisposition backups (+ index 1) rollback.errors)))
-
-(define (build-package-rollback-disposition-add-error
-  [rollback : BuildPackageRollbackDisposition]
-  [message : String])
-  (:cold) : BuildPackageRollbackDisposition
-  (set!
-    rollback.errors
-    (if (= (string.string-length rollback.errors) 0)
-      message
-      (str_cat.str-cat rollback.errors "\n" message)))
-  rollback)
-
-(define (build-package-rollback-recovery-required?
-  [rollback : (& BuildPackageRollbackDisposition)])
-  (:cold) : bool
-  (let
-    [index : i64 0]
-    [required : bool false]
-    (while (and (not required) (< index rollback.len))
-      (match (owned_view.compiler-owned-element-view rollback.backups index)
-        [(Retained _ _ _) (set! required true)]
-        [_ unit])
-      (+= index 1))
-    required))
-
-(define (build-package-commit-error-message
-  [primary : String]
-  [rollback : (& BuildPackageRollbackDisposition)]
-  [stage-dir : (& str)])
-  (:cold) : String
-  (let
-    [with-secondary : String
-      (if (= (string.string-length rollback.errors) 0)
-        primary
-        (string.concat3-borrowed (& primary) "\n" (& rollback.errors)))]
-    (if (build-package-rollback-recovery-required? rollback)
-      (str_cat.str-cat-scoped
-        with-secondary
-        "\nbuild: retained package artifact recovery stage: "
-        stage-dir
-        "; restore the reported .previous files before removing it")
-      with-secondary)))
-
-;; Only an explicit absence permits installing without a backup.
-(define (build-package-publication-file-state [path : (& str)])
-  (:cold) : BuildPackageArtifactState
-  (match (fs.try-file-kind-no-follow path)
-    [(OkFsFileKind kind)
-      (if (fs.file-kind-regular? kind)
-        (Clean)
-        (Stale "not a regular file"))]
-    [(ErrFsFileKind error)
-      (match error
-        [(IoNotFound _) (Missing)]
-        [_ (Stale (io.error-message error))])]))
-
-(define (build-package-commit-plan-preflight
-  [plan : (& plan BuildPackageCommitPlan)])
-  (:cold) : ResultBuildString
-  (let
-    [index : i64 0]
-    [count : i64 plan.len]
-    [ok : bool true]
-    [error : String ""]
-    (while (and ok (< index count))
-      (let
-        [item : BuildPackageCommitFile
-          (owned_view.compiler-owned-element-view plan.files index)]
-        [final-state : BuildPackageArtifactState
-          (build-package-publication-file-state (& item.final-path))]
-        (if (and
-          (not (string.eq (& item.staged-path) ""))
-          (not (build-package-file-regular? (& item.staged-path))))
-          (begin
-            (set! ok false)
-            (set!
-              error
-              (str_cat.str-cat
-                "build: staged package artifact is missing or non-regular: "
-                item.staged-path)))
-          (match final-state
-            [(Stale reason)
-              (set! ok false)
-              (set!
-                error
-                (str_cat.str-cat
-                  "build: cannot replace package artifact "
-                  item.final-path
-                  ": "
-                  reason))]
-            [_ unit]))
-        (+= index 1)))
-    (if ok
-      (Ok "")
-      (Err error))))
-
-(define (build-package-commit-plan-rollback
-  [plan : BuildPackageCommitPlan]
-  [installed : i64]
-  [backed-up : i64])
-  (:cold) : BuildPackageRollbackDisposition
-  (let
-    [index : i64 (- installed 1)]
-    [rollback : BuildPackageRollbackDisposition
-      (build-package-rollback-disposition-new)]
-    (while (>= index 0)
-      (let
-        [item : BuildPackageCommitFile
-          (owned_view.compiler-owned-element-view plan.files index)]
-        (unless
-          (string.eq (& item.staged-path) "")
-          (let
-            [path : String item.final-path]
-            (match (fs.try-remove-file-if-exists (& path))
-              [(OkIoUnit) unit]
-              [(ErrIoUnit io-error)
-                (set!
-                  rollback
-                  (build-package-rollback-disposition-add-error
-                    rollback
-                    (str_cat.str-cat
-                      "build: rollback failed to remove installed package artifact "
-                      path
-                      ": "
-                      (io.error-message io-error))))])))
-        (-= index 1)))
-    (set! index (- backed-up 1))
-    (while (>= index 0)
-      (let
-        [item : BuildPackageCommitFile
-          (owned_view.compiler-owned-element-view plan.files index)]
-        (if item.had-old
-          (let
-            [backup : String item.backup-path]
-            [final-path : String item.final-path]
-            (match (fs.try-rename (& backup) (& final-path))
-              [(OkIoUnit)
-                (set!
-                  rollback
-                  (build-package-rollback-disposition-add-backup
-                    rollback
-                    (Restored backup final-path)))]
-              [(ErrIoUnit io-error)
-                (let
-                  [io-message : String (io.error-message io-error)]
-                  [failure : String
-                    (str_cat.str-cat
-                      "build: rollback failed to restore previous package artifact "
-                      (& backup)
-                      " -> "
-                      (& final-path)
-                      ": "
-                      (& io-message))]
-                  (set!
-                    rollback
-                    (build-package-rollback-disposition-add-error
-                      rollback
-                      failure))
-                  (set!
-                    rollback
-                    (build-package-rollback-disposition-add-backup
-                      rollback
-                      (Retained backup final-path io-message))))]))
-          unit)
-        (-= index 1)))
-    rollback))
 
 ;; Archive publication, ref resolution and checkout run on the CLI thread.
 ;; Deferring SIGINT/SIGTERM on Linux preserves normal signal delivery after
@@ -7663,92 +7930,6 @@
           ;; still installed after a removal failure now passes events on.
           (when (!= previous registered) (atomic-store! state idle))
           (cond [(= removed 0) 1] [(= previous (+ registered 1)) 130] [else 0]))))))
-
-(define (build-package-commit-plan-run-checked
-  [plan : BuildPackageCommitPlan]
-  [rename : (-> (& str) (& str) io.ResultIoUnit)]
-  [cancel-mask : i64])
-  (:cold) : ResultBuildPackageCommit
-  (match (build-package-commit-plan-preflight plan)
-    [(Err message) (Err message (build-package-rollback-disposition-new))]
-    [(Ok _)
-      (let
-        [index : i64 0]
-        [count : i64 plan.len]
-        [backed-up : i64 0]
-        [installed : i64 0]
-        [ok : bool true]
-        [error : String ""]
-        (while (and ok (< index count))
-          (let
-            [item : BuildPackageCommitFile
-              (owned_view.compiler-owned-element-view plan.files index)]
-            [state : BuildPackageArtifactState
-              (build-package-publication-file-state (& item.final-path))]
-            (match state
-              [(Clean)
-                (let
-                  [from : String item.final-path]
-                  [to : String item.backup-path]
-                  (match (rename (& from) (& to))
-                    [(OkIoUnit)
-                      (build-package-commit-plan-set-had-old! (&mut plan) index)]
-                    [(ErrIoUnit io-error)
-                      (set! ok false)
-                      (set!
-                        error
-                        (str_cat.str-cat
-                          "build: failed to stage previous package artifact: "
-                          (io.error-message io-error)))]))]
-              [(Missing) unit]
-              [(Stale reason)
-                (set! ok false)
-                (set! error reason)])
-            (if ok
-              (+= backed-up 1)
-              unit)
-            (+= index 1)))
-        (set! index 0)
-        (while (and ok (< index count))
-          (let
-            [item : BuildPackageCommitFile
-              (owned_view.compiler-owned-element-view plan.files index)]
-            [from : String item.staged-path]
-            [to : String item.final-path]
-            (unless
-              (string.eq (& from) "")
-              (match (rename (& from) (& to))
-                [(OkIoUnit) unit]
-                [(ErrIoUnit io-error)
-                  (set! ok false)
-                  (set!
-                    error
-                    (str_cat.str-cat
-                      "build: failed to commit package artifact: "
-                      (io.error-message io-error)))]))
-            (when ok (+= installed 1))
-            (+= index 1)))
-        ;; The final cancellation check is the commit boundary. Keep all
-        ;; backups until then, including those for retired files.
-        (when
-          (and
-            ok
-            (!= cancel-mask -1)
-            (build-package-publication-cancelled? cancel-mask))
-          (set! ok false)
-          (set! error "build: package archive publication cancelled"))
-        (if ok
-          (Ok)
-          (Err
-            error
-            (build-package-commit-plan-rollback plan installed backed-up))))]))
-
-(define (build-package-write-tlci [path : (& path str)] [text : String])
-  (:cold) : build_run_core.SourceToolCommandStatus
-  (build_run_core.source-tool-write-file
-    path
-    text
-    "build: failed to write package tlci"))
 
 (define (build-package-write-assembly
   [path : (& path str)]
@@ -8012,6 +8193,11 @@
     [dynamic : build_run_core.SourceToolDynamicLink (Other)]
     (when
       (build-package-kind-entry? kind)
+      (match (build_run_core.source-tool-check-archives (& link-inputs))
+        [(Err message)
+          (events.report-error message)
+          (return 1)]
+        [(Ok) unit])
       (match (build_run_core.source-tool-check-link-inputs
         target
         (& link-inputs))
@@ -8145,7 +8331,9 @@
               (& asm-path)
               (& obj-path)
               (& artifact-path)
-              (& fingerprint-path))
+              (& fingerprint-path)
+              ""
+              "")
               [(Err message)
                 (events.report-error message)
                 1]
@@ -8284,19 +8472,23 @@
     [producer-identity : String]
     [entry-path : String]
     [emit-entry : bool]
-    [crt-entry : bool]
     [decls : ast.AstDeclList]
     [owned-paths : ast.AstDeclPathList]
     [output-dir : String]
     [asm-path : String]
     [obj-path : String]
     [artifact-path : String]
-    [link-inputs : build_run_core.SourceToolNativeLink]
+    [manifest-link-inputs : (& build_run_core.SourceToolNativeLink)]
+    [dep-link-inputs : (& build_run_core.SourceToolNativeLink)]
     [announce : bool]
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
     [session : (&mut BuildPackageLintSession)]
-    [lint : (& check_cli_core.SelfhostCheckLint)])
+    [lint : (& check_cli_core.SelfhostCheckLint)]
+    [check-expanded : bool]
+    [reachable-files : (& cli_svec.Vec)]
+    [already-preflighted : (& cli_svec.Vec)]
+    [expanded-preflight-out : (&mut cli_svec.Vec)])
     (:cold) : i64
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
@@ -8309,6 +8501,16 @@
           (string.copy (& entry-path))
           (& decls)
           (& owned-paths))]
+      [observed
+        (in-arena
+          scope.home
+          (__tl_make-array
+            (BuildPackageObservedLinks
+              scope.home
+              paths
+              (build_run_core.source-tool-link-inputs-empty)
+              (Ok "")
+              (cli_svec.new))))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -8320,25 +8522,90 @@
             mode
             decls
             owned-paths
+            (cli_svec.clone-vec stdlib-roots)
             ;; The check's parse state follows its macro origins; digests
             ;; above and below see the plain cfgs.
             (compiler_check_core.compiler-check-observer-cfgs
               (& session.state)
               cfgs)
             opt-level
-            (load.compiler-load-dirname (& entry-path))))]
-      ;; A denied lint result of the checked program stops the build before
-      ;; any assembly, object, or fingerprint is written.
-      [_lint : unit
+            (load.compiler-load-dirname (& entry-path))
+            (lower.LowerPostExpand.Inspect
+              (unsafe
+                (cast (ptr->int (__tl_array-data observed)) : i64))
+              build-package-observe-links)))]
+      [admitted : bool
+        (match (replace! (array-ref observed 0).admitted (Ok ""))
+          [(Ok _) true]
+          [(Err failure)
+            (build-package-print-failure failure)
+            false])]
+      ;; A refused link row, an unpreflighted expanded test, or a denied lint
+      ;; result stops the build before any assembly, object, or fingerprint is
+      ;; written. Check expanded tests before publishing lint so a preflight
+      ;; retry does not print non-denied warnings twice.
+      [_gate : unit
         (match (& lowered)
           [(Ok _ _ _ _ _ _ lower-state)
+            (unless
+              admitted
+              (build-package-lint-abandon! session)
+              (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+                lower-state)
+              (build-package-runtime-scope-release! scope)
+              (return 1))
+            (when
+              check-expanded
+              (let
+                [observed-test-paths : cli_svec.Vec
+                  (replace!
+                    (array-ref observed 0).expanded-test-paths
+                    (cli_svec.new))]
+                [expanded-tests : cli_svec.Vec
+                  (build-package-filter-unpreflighted-sources
+                    (test_cli_core.tltest-match-expanded-test-package-sources
+                      (& observed-test-paths)
+                      reachable-files
+                      manifest-dir
+                      (& name)
+                      stdlib-roots)
+                    already-preflighted)]
+                (when
+                  (> (cli_svec.len (& expanded-tests)) 0)
+                  (set! (deref expanded-preflight-out) expanded-tests)
+                  (build-package-lint-abandon! session)
+                  (ast.ast-node-pool-reader-clear!)
+                  (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+                    lower-state)
+                  (build-package-runtime-scope-release! scope)
+                  (return 0))))
             (when
               (build-package-lint-gate! session lint (& entry-path))
               (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
                 lower-state)
               (build-package-runtime-scope-release! scope)
               (return 1))]
-          [_ unit])]
+          [_
+            (unless
+              admitted
+              (build-package-lint-abandon! session)
+              (build-package-runtime-scope-release! scope)
+              (return 1))])]
+      [observed-inputs : build_run_core.SourceToolNativeLink
+        (replace!
+          (array-ref observed 0).inputs
+          (build_run_core.source-tool-link-inputs-empty))]
+      [link-inputs : build_run_core.SourceToolNativeLink
+        (build-package-effective-link-inputs
+          (& name)
+          manifest-path
+          manifest-link-inputs
+          (& observed-inputs)
+          dep-link-inputs)]
+      [_
+        (when
+          paths.force-dependency-source
+          (set! link-inputs.facts.archives (pa.empty)))]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -8359,7 +8626,9 @@
           mode
           opt-level
           emit-entry
-          crt-entry
+          (and
+            emit-entry
+            (build_run_core.source-tool-linux-crt-entry? target (& link-inputs)))
           false)
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
@@ -8403,6 +8672,8 @@
               manifest-dir
               manifest
               profile
+              target
+              (& dep-link-inputs.facts.archives)
               cfg-digest
               stdlib-roots
               (& sources))
@@ -8630,21 +8901,6 @@
             (array-ref (array-ref bundle.modules m).macros k).tlci-catalog-sha256
             tlci-sha256))))))
 
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-lib-clean-mods-dir! [mods-dir : (& str)])
-    (:cold) : unit
-    (match (fs.try-read-dir mods-dir)
-      [(ErrIoStringVector _) unit]
-      [(OkIoStringVector entries)
-        (for [i (iterator.range 0 (fs.string-vector-len (& entries)))]
-          (let
-            [entry : String (fs.string-vector-get (& entries) i "")]
-            [full : String (fs.path-join mods-dir (& entry))]
-            (fs.try-remove-file-if-exists (& full))))])
-    (fs.try-remove-dir-if-exists mods-dir)
-    unit))
-
 (define (build-package-target-is-host?
   [target : be_state.CompilerBackendTarget])
   (:cold) : bool
@@ -8864,6 +9120,39 @@
                 cbi.compiler-builtin-id-fix-empty))))
         out))))
 
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-c-abi-owned-paths
+    [checked-raw-paths : (& ast.AstDeclPathList)]
+    [sources : (& cli_svec.Vec)])
+    (:cold) : ast.AstDeclPathList
+    (let
+      [owned-sources : build_string_i64_map.Map
+        (build-package-tlci-source-map sources)]
+      [count : i64 (ast.ast-decl-path-list-len checked-raw-paths)]
+      [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity count)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [raw : String (ast.ast-decl-path-list-get checked-raw-paths index "")]
+          [kept : String
+            (if (and
+              (> (string.string-length (& raw)) 0)
+              (build-package-tlci-source-owned? (& owned-sources) (& raw)))
+              raw
+              "")]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut out)
+            kept
+            (ast.ast-decl-path-list-owner-id
+              checked-raw-paths
+              index
+              cbi.compiler-builtin-id-fix-empty)
+            (ast.ast-decl-path-list-provenance-id
+              checked-raw-paths
+              index
+              cbi.compiler-builtin-id-fix-empty))))
+      out)))
+
 ;; Lower the checked library and emit its module objects. Lowering arenas are
 ;; released here on every path; a failure is rendered while the package
 ;; frontend is still live.
@@ -8880,7 +9169,8 @@
     [target : be_state.CompilerBackendTarget]
     [mode : be_state.CompilerBackendMode]
     [request : (& BuildPackageEmitRequest)]
-    [load-session : (& load.CompilerLoadSessionState)])
+    [load-session : (& load.CompilerLoadSessionState)]
+    [c-abi-table : (& ffi_abi.FfiAbiTable)])
     (:cold) : BuildPackageLibCode
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
@@ -8888,10 +9178,23 @@
       [lower-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
       [lower-mode : lower.CompilerLowerMode
         (compiler_driver_core.compiler-driver-lower-mode-for-target target mode)]
+      [need-proof? : bool
+        (and
+          (> c-abi-table.exports.len 0)
+          (ffi_prov.ffi-abi-table-has-pointer-result? c-abi-table))]
+      [proof-input : pointer_proof.PointerProofInput
+        (if need-proof?
+          (pointer_proof.pointer-proof-input-new)
+          (pointer_proof.PointerProofInput (cast 0 : u64)))]
       (lower.compiler-lower-state-enable-module-ownership! lower-state true)
       (lower.compiler-lower-state-set-spmd-package!
         lower-state
         (string.copy (& request.manifest.name)))
+      (when
+        need-proof?
+        (lower.compiler-lower-state-set-pointer-proof-request!
+          lower-state
+          (pointer_proof.PointerProofRequest.Requested proof-input)))
       (unsafe
         (ast.ast-node-pool-context-install! pools))
       (let
@@ -8917,12 +9220,50 @@
             lower-names
             lower-mode))
           [(Err diag-box)
+            (when
+              need-proof?
+              (pointer_proof.pointer-proof-input-release! proof-input))
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (lower.compiler-lower-state-release-arenas! lower-state)
             (BuildPackageLibCode.Failed
               (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag-box)))]
           [(Ok whole-program whole-spans lower-owner)
+            (when
+              need-proof?
+              (let
+                [proof-err : String
+                  (pointer_proof.pointer-proof-input-error
+                    proof-input
+                    (& whole-program)
+                    (& whole-spans))]
+                [diags : compiler_diagnostic.CompilerDiagnosticList
+                  (if (> (string.string-length (& proof-err)) 0)
+                    (ffi_prov.ffi-abi-table-unproven-return-provenance
+                      c-abi-table
+                      proof-err)
+                    (ffi_prov.ffi-abi-table-check-return-provenance
+                      c-abi-table
+                      (& whole-program)
+                      proof-input))]
+                (pointer_proof.pointer-proof-input-release! proof-input)
+                (when
+                  (>
+                    (compiler_diagnostic.compiler-diagnostic-list-count diags)
+                    0)
+                  (let
+                    [message : String
+                      (if (events.machine?)
+                        (begin
+                          (compiler_driver_core.compiler-driver-emit-diagnostics!
+                            (& diags))
+                          "")
+                        (compiler_driver_core.compiler-driver-render-source-diagnostic
+                          (compiler_diagnostic.compiler-diagnostic-list-first
+                            (& diags))))]
+                    (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                    (lower.compiler-lower-state-release-arenas! lower-owner)
+                    (return (BuildPackageLibCode.Failed message))))))
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (let
               ;; Policy 1 keeps the program and only plans which prebuilt
@@ -8969,212 +9310,145 @@
                 [(Err message) (BuildPackageLibCode.Failed message)]
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))
 
-(defenum ResultBuildPackageLibraryPlan
-  (:must-use)
-  (Ok BuildPackageCommitPlan String bool)
-  (Err String))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-lib-prepare-publication
-    [request : (& BuildPackageEmitRequest)]
-    [stage : (& BuildPackageStagePaths)]
-    [input-transcript : String]
-    [fingerprint-path : (& str)]
-    [members : (& cli_svec.Vec)]
-    [tlci-text : String]
-    [has-tlci : bool])
-    (:cold) : ResultBuildPackageLibraryPlan
-    (let
-      [tlci-dirty : bool
-        (and
-          has-tlci
-          (not
-            (build-package-file-text-eq? (& request.tlci-path) (& tlci-text))))]
-      (when
-        tlci-dirty
-        (match (build-package-write-tlci (& stage.tlci) tlci-text)
-          [(Err message) (return (Err message))]
-          [(Ok) unit]))
-      (let
-        [interface-plan : BuildPackageCommitPlan
-          (build-package-commit-plan-add
-            (build-package-commit-plan-new)
-            (& request.tli-path)
-            (& stage.tli))]
-        [plan : BuildPackageCommitPlan
-          (build-package-commit-plan-add-tlci
-            (if request.interface-only
-              interface-plan
-              (build-package-commit-plan-add
-                (build-package-commit-plan-add
-                  interface-plan
-                  (& request.asm-path)
-                  (& stage.asm))
-                (& request.artifact-path)
-                (& stage.artifact)))
-            (& request.tlci-path)
-            (& stage.tlci)
-            has-tlci
-            tlci-dirty)]
-        (when request.interface-only (return (Ok plan "" tlci-dirty)))
-        ;; A build that publishes no lint retires the stamp: the warnings it
-        ;; held belong to the replaced archive.
-        (set!
-          plan
-          (build-package-commit-plan-add-file
-            plan
-            (& (build-package-lint-stamp-path (& request.artifact-path)))
-            (if (string.eq (& request.lint-stamp) "")
-              ""
-              (string.copy (& stage.lint)))
-            (& stage.lint)))
-        (match (build-package-lib-output-fingerprint
-          input-transcript
-          (& stage.tli)
-          (& stage.asm)
-          (try
-            (build-package-file-digest
-              (& stage.artifact)
-              "build: cannot fingerprint package runtime artifact"))
-          (&
-            (cond
-              [tlci-dirty (string.copy (& stage.tlci))]
-              [has-tlci (string.copy (& request.tlci-path))]
-              [else ""])))
-          [(Err message) (Err message)]
-          [(Ok text digest)
-            (match (build_run_core.source-tool-write-file
-              (& stage.fingerprint)
-              (&
-                (str_cat.str-cat
-                  text
-                  (build-package-lib-member-transcript members)))
-              "build: failed to stage package runtime fingerprint")
-              [(Err message) (Err message)]
-              [(Ok)
-                (Ok
-                  (build-package-commit-plan-add
-                    plan
-                    fingerprint-path
-                    (& stage.fingerprint))
-                  digest
-                  tlci-dirty)])])))))
-
-(defenum ResultBuildPackageLibraryPublication
-  (:must-use)
-  (Ok String bool)
-  (Err String))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-lib-commit-under-lock
-    [request : (& BuildPackageEmitRequest)]
-    [stage : BuildPackageStagePaths]
-    [input-transcript : String]
-    [fingerprint-path : (& str)]
-    [members : (& cli_svec.Vec)]
-    [tlci-text : String]
-    [has-tlci : bool]
-    [cancel-mask : i64])
-    (:cold) : ResultBuildPackageLibraryPublication
-    (match (build-package-lib-prepare-publication
-      request
-      (& stage)
-      input-transcript
-      fingerprint-path
-      members
-      tlci-text
-      has-tlci)
-      [(Err message)
-        (build-package-clean-stage (& stage))
-        (Err message)]
-      [(Ok plan digest tlci-dirty)
-        (compiler_driver_core.compiler-driver-reset-file-state!)
-        (match (build-package-commit-plan-run-checked
-          plan
-          fs.try-rename
-          cancel-mask)
-          [(Err message rollback)
-            (build-package-clean-stage-after-rollback (& stage) (& rollback))
-            (Err
-              (build-package-commit-error-message
-                message
-                (& rollback)
-                (& stage.dir)))]
-          [(Ok)
-            (if (= (build-package-clean-stage-checked (& stage)) 0)
-              (Ok digest tlci-dirty)
-              (Err
-                "build: package archive committed with incomplete stage cleanup"))])])))
-
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-lib-publish-staged!
     [request : (& BuildPackageEmitRequest)]
+    [session : (&mut BuildPackageLintSession)]
     [stage : BuildPackageStagePaths]
-    [input-transcript : String]
-    [fingerprint-path : (& str)]
-    [members : (& cli_svec.Vec)]
+    [resolved : String]
+    [native : String]
+    [host : String]
     [tlci-text : String]
-    [has-tlci : bool])
+    [has-c-abi : bool])
     (:cold) : i64
-    ;; The emit attempt holds the profile lock across freshness, staging
-    ;; and publication, for both native targets and interface-only builds.
     (let
-      [archive? : bool (not request.interface-only)]
-      [cancel-mask : i64
-        (if archive?
-          (build-package-publication-cancel-enter)
-          -1)]
-      [result : ResultBuildPackageLibraryPublication
-        (if (and archive? (= cancel-mask -1))
-          (begin
+      [txn (gen.txn (gen.no-faults))]
+      [lint
+        (if (string.eq (& request.lint-stamp) "")
+          ""
+          (str_cat.str-cat-scoped request.lint-stamp session.rendered))]
+      [pub
+        (pg.LibraryPublication
+          (build-package-generation-component
+            "assembly"
+            (& stage.asm)
+            (& request.asm-path))
+          (build-package-generation-component
+            "archive"
+            (& stage.artifact)
+            (& request.artifact-path))
+          (build-package-generation-component
+            "c-header"
+            (& stage.c-header)
+            (& request.c-header-path))
+          (build-package-generation-component
+            "c-abi-manifest"
+            (& stage.c-manifest)
+            (& request.c-manifest-path))
+          (build-package-generation-component
+            "interface"
+            (& stage.tli)
+            (& request.tli-path))
+          (build-package-generation-component
+            "transcript"
+            (& stage.fingerprint)
+            (&
+              (build-package-runtime-fingerprint-path (& request.artifact-path))))
+          (build-package-generation-component
+            "tlci"
+            (& stage.tlci)
+            (& request.tlci-path))
+          (build-package-generation-component
+            "lint"
+            (& stage.lint)
+            (& (build-package-lint-stamp-path (& request.artifact-path))))
+          has-c-abi
+          (and
+            (not request.interface-only)
+            (not (string.eq (& session.prior.native) (& native))))
+          (not (string.eq (& session.prior.host) (& host)))
+          false
+          (not (string.eq (& session.prior.lint) (& lint))))]
+      (unless
+        (string.eq (& tlci-text) "")
+        (match (build_run_core.source-tool-write-file
+          (& stage.tlci)
+          (& tlci-text)
+          "build: failed to write package tlci")
+          [(Err message)
             (build-package-clean-stage (& stage))
-            (Err
-              "build: failed to defer cancellation during archive publication"))
-          (build-package-lib-commit-under-lock
-            request
-            stage
-            input-transcript
-            fingerprint-path
-            members
-            tlci-text
-            has-tlci
-            cancel-mask))]
-      (match (& result)
-        [(Err message) (events.report-error (string.copy message))]
-        [_ unit])
+            (events.report-error message)
+            (return 1)]
+          [(Ok) unit]))
+      (set!
+        session.prior.request
+        (string.copy (& request.lib-input-transcript)))
+      (set! session.prior.resolved resolved)
+      (set! session.prior.host host)
+      (set! session.prior.native native)
+      (set! session.prior.lint lint)
+      (when request.interface-only (set! session.prior.members (cli_svec.new)))
+      (compiler_driver_core.compiler-driver-reset-file-state!)
       (let
-        [status : i64
-          (if (= cancel-mask -1)
+        [mask (build-package-publication-cancel-enter)]
+        [result
+          (if (= mask -1)
+            (pg.Committed.CommitFailed "failed to defer cancellation")
+            (pg.commit-library!
+              (&mut txn)
+              (&mut session.prior)
+              (&mut pub)
+              (& request.lib-coordinate)
+              mask
+              build-package-publication-cancelled?))]
+        [failed
+          (match result
+            [(CommitFailed why)
+              (pg.collect! (& (fs.dirname (& request.artifact-path))))
+              (events.report-error
+                (str_cat.str-cat "build: cannot publish library: " why))
+              true]
+            [(ViewsFailed why)
+              (events.report-error
+                (str_cat.str-cat
+                  "build: library committed but cannot update view: "
+                  why))
+              true]
+            [(Committed) false])]
+        [cleanup (build-package-clean-stage-checked (& stage))]
+        [status
+          (if (= mask -1)
             0
-            (build-package-publication-cancel-leave cancel-mask))]
+            (build-package-publication-cancel-leave mask))]
         (when
-          (= status 1)
-          (events.report-error "build: failed to restore cancellation delivery"))
-        (when (!= status 0) (return status))
-        (match result
-          [(Err _) 1]
-          [(Ok digest tlci-dirty)
-            (build-package-library-artifacts!
-              request
-              (& digest)
-              members
-              archive?
-              true
-              has-tlci
-              tlci-dirty)
-            (if archive?
-              (build-package-announce-freshness
-                (string.copy (& request.artifact-path))
-                (if has-tlci
-                  (string.copy (& request.tlci-path))
-                  "")
-                true
-                tlci-dirty
-                request.announce)
-              0)])))))
+          (!= status 0)
+          (when
+            (= status 1)
+            (events.report-error
+              "build: failed to restore cancellation delivery"))
+          (return status))
+        (when (or failed (!= cleanup 0)) (return 1))
+        (build-package-library-artifacts!
+          request
+          (& (pg.archive-digest (& session.prior)))
+          (& session.prior.members)
+          pub.native-dirty
+          true
+          pub.interface-dirty
+          (pg.has-host? (& session.prior))
+          pub.host-dirty
+          (pg.has-c-abi? (& session.prior)))
+        (if request.interface-only
+          0
+          (build-package-announce-freshness
+            (string.copy (& request.artifact-path))
+            (if (pg.has-host? (& session.prior))
+              (string.copy (& request.tlci-path))
+              "")
+            true
+            pub.host-dirty
+            request.announce))))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9182,14 +9456,18 @@
     [request : (& BuildPackageEmitRequest)]
     [input-transcript : String]
     [stage : BuildPackageStagePaths]
-    [mods-dir : String]
     [emitted : tli_extract.TliPartitionedEmitResult]
+    [identity-entries : cli_svec.Vec]
     [target : be_state.CompilerBackendTarget]
-    [fingerprint-path : String]
+    [session : (&mut BuildPackageLintSession)]
     [tlci-text : String]
-    [has-tlci : bool])
+    [host : String]
+    [c-abi-digest : String]
+    [c-header-text : String]
+    [c-abi-canonical : String])
     (:cold) : i64
     (let
+      [partitions (text_buf.empty)]
       [combined-asm : text_buf.TextBuf (text_buf.empty)]
       (if (= (array-length emitted.asm-files) 0)
         (set!
@@ -9198,14 +9476,26 @@
         (for [ai (iterator.range 0 (array-length emitted.asm-files))]
           (let
             [mod-asm-path : String
-              (fs.path-join (& mods-dir) (& (array-ref emitted.asm-files ai)))]
+              (fs.path-join (& stage.dir) (& (array-ref emitted.asm-files ai)))]
             (match (io.try-read-file (& mod-asm-path))
               [(io.OkIoBytes chunk)
                 (let
                   [chunk-text : String (byte_buf.to-string chunk)]
+                  (set!
+                    partitions
+                    (text_buf.append
+                      partitions
+                      (str_cat.str-cat
+                        (pg.field
+                          "partition"
+                          (string.copy (& (array-ref emitted.asm-files ai))))
+                        (pg.field
+                          "size"
+                          (string.int->string
+                            (string.string-length (& chunk-text))))
+                        (pg.field "sha256" (pg.digest (& chunk-text))))))
                   (set! combined-asm (text_buf.append combined-asm chunk-text)))]
               [(io.ErrIoBytes error)
-                (build-package-lib-clean-mods-dir! (& mods-dir))
                 (build-package-clean-stage (& stage))
                 (events.report-error
                   (str_cat.str-cat
@@ -9214,43 +9504,155 @@
                 (return 1)]))))
       (let
         [asm-text : String (text_buf.render combined-asm)]
+        [providers? : bool emitted.embedded-providers]
+        [hash-buf : text_buf.TextBuf
+          (text_buf.append
+            (text_buf.empty)
+            (str_cat.str-cat (& request.manifest.name) "\n"))]
+        [len : i64 (string.string-length (& asm-text))]
+        [pos : i64 0]
         (match (build_run_core.source-tool-write-file
           (& stage.asm)
           (& asm-text)
           "build: failed to stage package library assembly")
           [(Ok) unit]
           [(Err message)
-            (build-package-lib-clean-mods-dir! (& mods-dir))
             (build-package-clean-stage (& stage))
             (events.report-error message)
-            (return 1)])))
-    (match (build_run_core.source-tool-assemble-module-archive
-      target
-      (& mods-dir)
-      (& emitted.asm-files)
-      (str_cat.str-cat
-        "000_"
-        (tli_extract.tli-partition-sanitize-module-filename
-          (& request.manifest.name))
-        ".s")
-      (& stage.artifact))
-      [(Err message)
-        (build-package-lib-clean-mods-dir! (& mods-dir))
-        (build-package-clean-stage (& stage))
-        (events.report-error message)
-        1]
-      [(Ok members)
-        (build-package-lib-clean-mods-dir! (& mods-dir))
+            (return 1)])
+        (unless providers? (set! identity-entries (cli_svec.new)))
+        (while (< pos len)
+          (let
+            [nl : i64 (string.index-of-byte (& asm-text) pos (cast 10 : u8))]
+            [end : i64 (cond [(< nl 0) len] [else (+ nl 1)])]
+            [line (string.substring-view (& asm-text) pos (- end pos))]
+            [trim (string.trim-view line)]
+            (unless
+              (or
+                (string.is-string-prefix-at trim ".file " 0)
+                (string.is-string-prefix-at trim ".cv_file " 0))
+              (set! hash-buf (text_buf.append hash-buf (string.copy line))))
+            (set! pos end)))
+        (let
+          [hash-input : String (text_buf.render hash-buf)]
+          (match (sha256.digest (byte_buf.str-as-bytes (& hash-input)))
+            [(Sha256FinalizeOk digest)
+              (cli_svec.push-ref!
+                (&mut identity-entries)
+                (build_run_core.source-tool-identity-entry
+                  (& request.manifest.name)
+                  (& (sha256.to-hex (& digest)))))]
+            [_ unit])))
+      (let
+        [empty-name
+          (str_cat.str-cat
+            "000_"
+            (tli_extract.tli-partition-sanitize-module-filename
+              (& request.manifest.name))
+            ".s")]
+        [native
+          (str_cat.str-cat
+            (pg.field
+              "archive-route"
+              (string.copy (& build_run_core.source-tool-archive-route)))
+            (pg.field
+              "archive-profile"
+              (build_run_core.source-tool-archive-profile target))
+            (pg.field "empty" (string.copy (& empty-name)))
+            (pg.field "partitions" (text_buf.render partitions))
+            (pg.field
+              "identities"
+              (if (= (array-length emitted.asm-files) 0)
+                ""
+                (pg.rows "identity" (& identity-entries))))
+            (pg.field
+              "providers"
+              (pg.rows "source-provider" (& emitted.providers)))
+            (pg.field "c-abi" (string.copy (& c-abi-digest))))]
+        [has-c-abi : bool (not (string.eq (& c-abi-digest) ""))]
+        (unless
+          (string.eq (& native) (& session.prior.native))
+          (match (build_run_core.source-tool-assemble-module-archive
+            target
+            (& stage.dir)
+            (& emitted.asm-files)
+            empty-name
+            (& stage.artifact)
+            (& identity-entries))
+            [(Err message)
+              (build-package-clean-stage (& stage))
+              (events.report-error message)
+              (return 1)]
+            [(Ok members) (set! session.prior.members members)])
+          (when
+            has-c-abi
+            (match (io.try-read-file (& stage.artifact))
+              [(io.ErrIoBytes err)
+                (build-package-clean-stage (& stage))
+                (events.report-error
+                  (str_cat.str-cat
+                    "build: cannot read staged archive for C ABI manifest: "
+                    (io.error-message err)))
+                (return 1)]
+              [(io.OkIoBytes archive-buf)
+                (let
+                  [archive-art
+                    (ffi_header.FfiCAbiArtifact
+                      (gen.host-basename (& request.artifact-path))
+                      (byte_buf.len (& archive-buf))
+                      (gen.bytes-digest (byte_buf.as-bytes (& archive-buf))))]
+                  [header-art
+                    (ffi_header.FfiCAbiArtifact
+                      (gen.host-basename (& request.c-header-path))
+                      (string.string-length (& c-header-text))
+                      (pg.digest (& c-header-text)))]
+                  [target-name : String
+                    (if (be_facts.compiler-backend-target-windows? target)
+                      "windows-x86_64"
+                      "linux-x86_64")]
+                  [profile-name : String
+                    (pkg_profile.package-profile-name
+                      (pkg_profile.clone-package-profile
+                        (& request.resolved.values.profile)))]
+                  [manifest-text : String
+                    (ffi_header.ffi-c-abi-manifest-encode-canonical
+                      ffi_header.ffi-c-abi-manifest-schema-version
+                      (& request.producer-identity)
+                      (& request.manifest.name)
+                      (& request.manifest.version)
+                      (& target-name)
+                      (& profile-name)
+                      (& c-abi-digest)
+                      (& archive-art)
+                      (& header-art)
+                      (& c-abi-canonical))]
+                  (match (build_run_core.source-tool-write-file
+                    (& stage.c-header)
+                    (& c-header-text)
+                    "build: failed to stage package C header")
+                    [(Err message)
+                      (build-package-clean-stage (& stage))
+                      (events.report-error message)
+                      (return 1)]
+                    [(Ok) unit])
+                  (match (build_run_core.source-tool-write-file
+                    (& stage.c-manifest)
+                    (& manifest-text)
+                    "build: failed to stage package C ABI manifest")
+                    [(Err message)
+                      (build-package-clean-stage (& stage))
+                      (events.report-error message)
+                      (return 1)]
+                    [(Ok) unit]))])))
         (build-package-lib-publish-staged!
           request
+          session
           stage
-          (str_cat.str-cat
-            input-transcript
-            (string.copy (& emitted.provider-records)))
-          (& fingerprint-path)
-          (& members)
+          input-transcript
+          native
+          host
           tlci-text
-          has-tlci)])))
+          has-c-abi)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9259,24 +9661,22 @@
     [request : (& BuildPackageEmitRequest)]
     [session : (&mut BuildPackageLintSession)]
     [input-transcript : String]
+    [stdlib-ids : cli_svec.Vec]
     [decls : ast.AstDeclList]
     [raw-paths : ast.AstDeclPathList]
     [owned-paths : ast.AstDeclPathList]
-    [cfgs : sym_i64_env.SymI64Env])
+    [cfgs : sym_i64_env.SymI64Env]
+    [check-expanded : bool]
+    [reachable-files : (& cli_svec.Vec)]
+    [already-preflighted : (& cli_svec.Vec)]
+    [expanded-preflight-out : (&mut cli_svec.Vec)])
     (:cold) : i64
     (let
-      [output-dir : String
-        (build-package-output-dir-profile
-          (string.copy (& request.manifest-dir))
-          (string.copy (& request.manifest.name))
-          (pkg_profile.clone-package-profile
-            (& request.resolved.values.profile)))]
+      [output-dir (fs.dirname (& request.artifact-path))]
       [target : be_state.CompilerBackendTarget
         (be_state.clone-compiler-backend-target (& request.target))]
       [mode : be_state.CompilerBackendMode
         (be_state.clone-compiler-backend-mode (& request.mode))]
-      [profile : pkg_profile.PackageProfile
-        (pkg_profile.clone-package-profile (& request.resolved.values.profile))]
       [fingerprint-path : String
         (build-package-runtime-fingerprint-path (& request.artifact-path))]
       [source-digest : i64
@@ -9325,30 +9725,21 @@
           (tli_cli.tli-sysroot-target-triple
             (build_run_core.source-tool-backend-target-cfg target))]
         [stage : BuildPackageStagePaths
-          (match (build-package-stage-paths-with-tli
-            (string.copy (& output-dir))
-            (string.copy (& request.asm-path))
-            (string.copy (& request.obj-path))
-            (string.copy (& request.artifact-path))
-            (string.copy (& fingerprint-path))
-            (string.copy (& request.tli-path))
-            (string.copy (& request.tlci-path)))
+          (match (build-package-generation-scratch
+            (&mut (gen.txn (gen.no-faults)))
+            (& output-dir)
+            (& request.asm-path)
+            (& request.obj-path)
+            (& request.artifact-path)
+            (& fingerprint-path)
+            (& request.tli-path)
+            (& request.tlci-path))
             [(Err message)
               (build-package-runtime-scope-release! scope)
               (events.report-error message)
               (return 1)]
             [(Ok s) s])]
-        [mods-dir : String (fs.path-join (& stage.dir) "mods")]
         [templates : tli_extract.TliPackageTemplates (None)]
-        (unless
-          (build-mkdir-ok? (& mods-dir))
-          (build-package-runtime-scope-release! scope)
-          (build-package-clean-stage (& stage))
-          (events.report-error
-            (str_cat.str-cat
-              "build: failed to create module stage dir "
-              mods-dir))
-          (return 1))
         (tc_core.tc-checked-let-binding-facts-begin! let-facts false)
         (match (events.compiler-phase
           "typecheck"
@@ -9388,11 +9779,33 @@
               (tc_core.tc-global-call-effects-finish! job)
               (tc_core.tc-checked-let-binding-facts-finish! let-facts)
               (build-package-runtime-scope-release! scope)
-              (build-package-lib-clean-mods-dir! (& mods-dir))
               (build-package-clean-stage (& stage))
               (events.report-error message)
               1)]
           [(Ok _ ctx env checked-paths)
+            ;; Check expanded tests before publishing lint so a preflight retry
+            ;; does not print non-denied warnings twice.
+            (when
+              check-expanded
+              (let
+                [expanded-tests : cli_svec.Vec
+                  (build-package-filter-unpreflighted-sources
+                    (test_cli_core.tltest-job-expanded-test-package-sources
+                      job
+                      reachable-files
+                      (& request.manifest-dir)
+                      (& request.manifest.name)
+                      (& request.resolved.stdlib-bindings))
+                    already-preflighted)]
+                (when
+                  (> (cli_svec.len (& expanded-tests)) 0)
+                  (set! (deref expanded-preflight-out) expanded-tests)
+                  (build-package-lint-abandon! session)
+                  (tc_core.tc-global-call-effects-finish! job)
+                  (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                  (build-package-runtime-scope-release! scope)
+                  (build-package-clean-stage (& stage))
+                  (return 0))))
             ;; A denied lint result stops the library before extraction,
             ;; lowering, or any staged artifact is committed.
             (when
@@ -9403,7 +9816,6 @@
               (tc_core.tc-global-call-effects-finish! job)
               (tc_core.tc-checked-let-binding-facts-finish! let-facts)
               (build-package-runtime-scope-release! scope)
-              (build-package-lib-clean-mods-dir! (& mods-dir))
               (build-package-clean-stage (& stage))
               (return 1))
             ;; The archive commits with the warnings it published, so a
@@ -9421,7 +9833,6 @@
                   (tc_core.tc-global-call-effects-finish! job)
                   (tc_core.tc-checked-let-binding-facts-finish! let-facts)
                   (build-package-runtime-scope-release! scope)
-                  (build-package-lib-clean-mods-dir! (& mods-dir))
                   (build-package-clean-stage (& stage))
                   (events.report-error message)
                   (return 1)]))
@@ -9433,6 +9844,43 @@
               [checked-decls : ast.AstDeclList
                 (match (tc_core.tc-context-program ctx)
                   [(ast.AstProgram.Program decls-box) (deref decls-box)])]
+              [checked-raw-paths : ast.AstDeclPathList
+                (build-package-lib-checked-raw-paths
+                  (& checked-paths)
+                  (& raw-paths)
+                  (& raw-by-owned))]
+              [c-abi-owned-paths : ast.AstDeclPathList
+                (build-package-lib-c-abi-owned-paths
+                  (& checked-raw-paths)
+                  (& request.lib-sources))]
+              [c-abi-target : compiler_abi.CompilerRegTargetAbi
+                (if (be_facts.compiler-backend-target-windows? target)
+                  compiler_abi.CompilerRegTargetAbi.Windows
+                  compiler_abi.CompilerRegTargetAbi.Linux)]
+              [c-abi-table : ffi_abi.FfiAbiTable
+                (match (ffi_abi.ffi-abi-table-from-checked-owned
+                  ctx
+                  (& c-abi-owned-paths)
+                  (string.copy (& request.manifest.name))
+                  c-abi-target)
+                  [(Ok table) table]
+                  [(Err diagnostics)
+                    (let
+                      [message : String
+                        (if (events.machine?)
+                          (begin
+                            (compiler_driver_core.compiler-driver-emit-diagnostics!
+                              (& diagnostics))
+                            "")
+                          (compiler_driver_core.compiler-driver-render-source-diagnostic
+                            (compiler_diagnostic.compiler-diagnostic-list-first
+                              (& diagnostics))))]
+                      (tc_core.tc-global-call-effects-finish! job)
+                      (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                      (build-package-runtime-scope-release! scope)
+                      (build-package-clean-stage (& stage))
+                      (events.report-error message)
+                      (return 1))])]
               [exports : ResultBuildPackageTlciExports
                 (build-package-tlci-capture-exports
                   (&
@@ -9443,10 +9891,7 @@
                   (& request.resolved.stdlib-bindings)
                   mode
                   (& checked-decls)
-                  (build-package-lib-checked-raw-paths
-                    (& checked-paths)
-                    (& raw-paths)
-                    (& raw-by-owned))
+                  checked-raw-paths
                   (& request.manifest-dir)
                   (& request.lib-sources))]
               [macro-names : (__tl_dyn-array String)
@@ -9464,7 +9909,6 @@
                     (tc_core.tc-global-call-effects-finish! job)
                     (tc_core.tc-checked-let-binding-facts-finish! let-facts)
                     (build-package-runtime-scope-release! scope)
-                    (build-package-lib-clean-mods-dir! (& mods-dir))
                     (build-package-clean-stage (& stage))
                     (events.report-error message)
                     (return 1)])]
@@ -9480,7 +9924,8 @@
                   (tli_extract.tli-extract-add-generated-sources
                     ctx
                     (& checked-paths)
-                    (& pre-sources)))]
+                    (& pre-sources)
+                    false))]
               [all-records : (__tl_dyn-array tli_extract.TliExtractModule)
                 (tli_extract.tli-extract-extend-records records (& all-sources))]
               [companion : tli_extract.TliPackageCompanionBinding
@@ -9514,7 +9959,6 @@
                   (tc_core.tc-global-call-effects-finish! job)
                   (tc_core.tc-checked-let-binding-facts-finish! let-facts)
                   (build-package-runtime-scope-release! scope)
-                  (build-package-lib-clean-mods-dir! (& mods-dir))
                   (build-package-clean-stage (& stage))
                   (io.print-error message)
                   (return 1)])
@@ -9536,11 +9980,12 @@
                       job
                       let-facts
                       (&mut bundle)
-                      (& mods-dir)
+                      (& stage.dir)
                       target
                       mode
                       request
-                      (& scope.state.load-session)))]
+                      (& scope.state.load-session)
+                      (& c-abi-table)))]
                 ;; Lowering above emits the full bundle's generated objects into
                 ;; the archive; the published interface omits modules an attached
                 ;; upstream bundle owns and pins their imports to its digests.
@@ -9556,12 +10001,25 @@
                       (& scope.state.load-session)))]
                 ;; The extracted bundle still names package-runtime strings: encode it
                 ;; while the runtime is live, so finishing reads only owned bytes.
+                [host (build-package-host-capture (& exports) source-digest)]
+                [c-abi-canonical : String
+                  (if (> c-abi-table.exports.len 0)
+                    (ffi_abi.ffi-abi-table-canonical-serialize (& c-abi-table))
+                    "")]
+                [c-abi-digest : String
+                  (if (> c-abi-table.exports.len 0)
+                    (ffi_abi.ffi-abi-canonical-semantic-digest
+                      (& c-abi-canonical))
+                    "")]
+                [c-header-text : String
+                  (if (> c-abi-table.exports.len 0)
+                    (ffi_header.ffi-header-render (& c-abi-table))
+                    "")]
                 [interface : ResultBuildPackageLibInterface
                   (build-package-lib-encode-interface (&mut bundle))]
                 (match (& code)
                   [(Failed message)
                     (build-package-runtime-scope-release! scope)
-                    (build-package-lib-clean-mods-dir! (& mods-dir))
                     (build-package-clean-stage (& stage))
                     (events.report-error (string.copy message))
                     (return 1)]
@@ -9569,7 +10027,6 @@
                 (match (& interface)
                   [(Err message)
                     (build-package-runtime-scope-release! scope)
-                    (build-package-lib-clean-mods-dir! (& mods-dir))
                     (build-package-clean-stage (& stage))
                     (events.report-error (string.copy message))
                     (return 1)]
@@ -9582,19 +10039,16 @@
                     (build-package-tlci-emit-optional
                       exports
                       (string.copy (& request.producer-identity))
-                      source-digest)]
+                      source-digest
+                      (& host)
+                      (& session.prior))]
                   (match tlci-emitted
                     [(Err message)
-                      (build-package-lib-clean-mods-dir! (& mods-dir))
                       (build-package-clean-stage (& stage))
                       (events.report-error message)
                       1]
                     [_
                       (let
-                        [has-tlci : bool
-                          (match (& tlci-emitted)
-                            [(SomeTlci _ _) true]
-                            [_ false])]
                         [stamped : ResultBuildPackageLibInterface
                           (match (& tlci-emitted)
                             [(SomeTlci _ digest)
@@ -9613,7 +10067,6 @@
                             [_ ""])]
                         (match stamped
                           [(Err message)
-                            (build-package-lib-clean-mods-dir! (& mods-dir))
                             (build-package-clean-stage (& stage))
                             (events.report-error message)
                             (return 1)]
@@ -9626,8 +10079,6 @@
                                 (byte_buf.as-bytes (& encoded-buf)))
                                 [(OkIoUnit) unit]
                                 [(ErrIoUnit err)
-                                  (build-package-lib-clean-mods-dir!
-                                    (& mods-dir))
                                   (build-package-clean-stage (& stage))
                                   (events.report-error
                                     (str_cat.str-cat
@@ -9640,22 +10091,25 @@
                               request
                               input-transcript
                               stage
-                              mods-dir
                               emitted
+                              stdlib-ids
                               target
-                              fingerprint-path
+                              session
                               tlci-text
-                              has-tlci)]
+                              host
+                              c-abi-digest
+                              c-header-text
+                              c-abi-canonical)]
                           [_
-                            (build-package-lib-clean-mods-dir! (& mods-dir))
                             (build-package-lib-publish-staged!
                               request
+                              session
                               stage
+                              input-transcript
                               ""
-                              ""
-                              (& (cli_svec.new))
+                              host
                               tlci-text
-                              has-tlci)]))]))))])))))
+                              false)]))]))))])))))
 
 (define (build-package-doctest-paths
   [owner : (& str)]
@@ -9756,6 +10210,10 @@
     (artifact-path String)
     (tli-path String)
     (tlci-path String)
+    (c-header-path String)
+    (c-manifest-path String)
+    (admission bool)
+    (lib-coordinate String)
     (lib-input-transcript String)
     (lib-sources cli_svec.Vec)
     (manifest-link-inputs build_run_core.SourceToolNativeLink)
@@ -9786,9 +10244,11 @@
     [archive-digest : (& str)]
     [members : (& cli_svec.Vec)]
     [runtime-dirty : bool]
+    [inputs-dirty : bool]
     [tli-dirty : bool]
     [has-tlci : bool]
-    [tlci-dirty : bool]) : unit
+    [tlci-dirty : bool]
+    [has-c-abi : bool]) : unit
     (when
       (events.enabled?)
       (let
@@ -9822,7 +10282,19 @@
             "runtime-inputs"
             (&
               (build-package-runtime-fingerprint-path (& request.artifact-path)))
-            runtime-dirty))
+            inputs-dirty)
+          (when
+            has-c-abi
+            (build-artifact!
+              (& identity)
+              "c-header"
+              (& request.c-header-path)
+              runtime-dirty)
+            (build-artifact!
+              (& identity)
+              "c-abi-manifest"
+              (& request.c-manifest-path)
+              runtime-dirty)))
         (build-artifact! (& identity) "tli" (& request.tli-path) tli-dirty)
         (when
           has-tlci
@@ -9832,7 +10304,8 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defenum ResultBuildPackageEmit
     (Finished i64)
-    (Preflight cli_svec.Vec bool)
+    (StaticPreflight cli_svec.Vec bool)
+    (ExpandedPreflight cli_svec.Vec)
     ;; The archive predicted fresh was stale: retry with the lint scanned.
     (Rescan)))
 
@@ -9853,15 +10326,52 @@
     (:cold) : ResultBuildPackageEmit
     (match value
       [(Finished status) (Finished status)]
-      [(Preflight inline-sources doctests)
-        (Preflight (cli_svec.clone-vec inline-sources) doctests)]
+      [(StaticPreflight inline-sources doctests)
+        (StaticPreflight (cli_svec.clone-vec inline-sources) doctests)]
+      [(ExpandedPreflight inline-sources)
+        (ExpandedPreflight (cli_svec.clone-vec inline-sources))]
       [(Rescan) (Rescan)])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-filter-unpreflighted-sources
+    [candidates : cli_svec.Vec]
+    [already-preflighted : (& cli_svec.Vec)])
+    (:cold) : cli_svec.Vec
+    (let
+      [already-count : i64 (cli_svec.len already-preflighted)]
+      (when (<= already-count 0) (return candidates))
+      (let
+        [out : cli_svec.Vec (cli_svec.new)]
+        (for [index (iterator.range 0 (cli_svec.len (& candidates)))]
+          (let
+            [candidate : String (cli_svec.get (& candidates) index "")]
+            [candidate-norm : String
+              (load.compiler-load-normalize-path (& candidate))]
+            [seen? : bool false]
+            (for [j (iterator.range 0 already-count)]
+              (unless
+                seen?
+                (let
+                  [prior : String (cli_svec.get already-preflighted j "")]
+                  (when
+                    (or
+                      (string.eq (& candidate) (& prior))
+                      (string.eq
+                        (& candidate-norm)
+                        (& (load.compiler-load-normalize-path (& prior)))))
+                    (set! seen? true)))))
+            (unless seen? (cli_svec.push-ref! (&mut out) candidate))))
+        out))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt-unlocked
+    [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
     [predict : bool])
     (:cold) : ResultBuildPackageEmit
     (let
@@ -9880,9 +10390,12 @@
               (unsafe
                 ;; unsafe: the runtime scope owns the loaded frontend and TLI catalogs
                 (build-package-emit-one-in-runtime-scope
+                  selections
                   scope
                   request
-                  check-closure
+                  check-static
+                  check-expanded
+                  preflighted-sources
                   predict)))]
           result)))))
 
@@ -9897,8 +10410,12 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt
+    [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool])
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
+    [predict : bool])
     (:cold) : ResultBuildPackageEmit
     (let
       ;; A dependency's archive has its own directory but shares the interface,
@@ -9909,6 +10426,10 @@
           (string.copy (& archive-dir))
           (fs.dirname (& request.tli-path)))]
       [guard : String (build-package-profile-lock-path (& output-dir))]
+      [_
+        (when
+          (and request.admission (not (build-package-file-regular? (& guard))))
+          (return (Finished 1)))]
       [lock : fs.FsFileLock
         (match (fs.file-lock-acquire (& guard))
           [(OkFsFileLock value) value]
@@ -9919,18 +10440,31 @@
                 (io.error-message error)))
             (return (Finished 1))])]
       [result : ResultBuildPackageEmit
-        (if (and
-          (build-mkdir-ok? (& output-dir))
-          (build-mkdir-ok? (& archive-dir)))
+        (if (or
+          request.admission
+          (and
+            (build-mkdir-ok? (& output-dir))
+            (build-mkdir-ok? (& archive-dir))))
           (match (build-package-emit-attempt-unlocked
+            selections
             request
-            check-closure
-            true)
+            check-static
+            check-expanded
+            preflighted-sources
+            predict)
             [(Rescan)
-              (build-package-emit-attempt-unlocked request check-closure false)]
+              (build-package-emit-attempt-unlocked
+                selections
+                request
+                check-static
+                check-expanded
+                preflighted-sources
+                false)]
             [(Finished status) (Finished status)]
-            [(Preflight inline-sources doctests)
-              (Preflight inline-sources doctests)])
+            [(StaticPreflight inline-sources doctests)
+              (StaticPreflight inline-sources doctests)]
+            [(ExpandedPreflight inline-sources)
+              (ExpandedPreflight inline-sources)])
           (begin
             (events.report-error
               (str_cat.str-cat
@@ -9967,54 +10501,122 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-run-inline-preflight
+    [request : (& BuildPackageEmitRequest)]
+    [inline-sources : cli_svec.Vec])
+    (:cold) : i64
+    (let
+      [status : i64
+        (test_cli_core.tltest-inline-typecheck-package-sources-forced-with-cfg
+          inline-sources
+          (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
+          (string.copy (& request.manifest-dir))
+          (string.copy (& request.manifest.name))
+          (load.clone-compiler-pkg-deps (& request.validation-deps))
+          (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
+          (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
+          (& request.graph-roots)
+          "typecheck-prefix-inline-build-package"
+          test_cli_core.TlTestInlineObserve.Unobserved
+          true
+          (& (cli_svec.new)))]
+      (when (not (= status 0)) (return status))
+      (compiler_driver_core.compiler-driver-reset-file-state!)
+      (ci.intern-persistent-arena-reset!)
+      0)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-with-surface
+    [selections : (&mut pa.Selections)]
     [request : (& BuildPackageEmitRequest)])
     (:cold) : i64
-    (match (build-package-emit-attempt request request.validate-tests)
-      [(Finished status) status]
-      [(Preflight inline-sources doctests)
-        (let
-          [inline-status : i64
-            (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
-              inline-sources
-              (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
-              (string.copy (& request.manifest-dir))
-              (string.copy (& request.manifest.name))
-              (load.clone-compiler-pkg-deps (& request.validation-deps))
-              (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
-              (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
-              (& request.graph-roots)
-              "typecheck-prefix-inline-build-package"
-              test_cli_core.TlTestInlineObserve.Unobserved)]
-          (when (not (= inline-status 0)) (return inline-status))
-          (compiler_driver_core.compiler-driver-reset-file-state!)
-          (ci.intern-persistent-arena-reset!)
-          (when
-            doctests
-            (let
-              [status : i64
-                (build-package-run-doctest-worker
-                  (& request.resolved)
-                  (string.copy (& request.manifest-path))
-                  ;; The worker receives the exact validation view.
-                  (&
-                    (build-package-manifest-with-deps
-                      (load.clone-compiler-pkg-manifest (& request.manifest))
-                      (load.clone-compiler-pkg-deps (& request.validation-deps))))
-                  (& request.graph-cfgs)
-                  (& request.graph-roots)
-                  (& request.invocation))]
-              (when (not (= status 0)) (return status))
-              (compiler_driver_core.compiler-driver-reset-file-state!)
-              (ci.intern-persistent-arena-reset!)))
-          (match (build-package-emit-attempt request false)
-            [(Finished status) status]
-            [(or (Preflight _ _) (Rescan))
-              (events.report-error "build: package preflight did not complete")
-              1]))]
-      [(Rescan)
-        (events.report-error "build: package lint rescan did not complete")
-        1])))
+    (let
+      [empty-preflighted : cli_svec.Vec (cli_svec.new)]
+      (match (build-package-emit-attempt
+        selections
+        request
+        request.validate-tests
+        request.validate-tests
+        (& empty-preflighted)
+        true)
+        [(Finished status) status]
+        [(StaticPreflight inline-sources doctests)
+          (let
+            [preflighted : cli_svec.Vec (cli_svec.clone-vec (& inline-sources))]
+            [inline-status : i64
+              (build-package-run-inline-preflight request inline-sources)]
+            (when (not (= inline-status 0)) (return inline-status))
+            (when
+              doctests
+              (let
+                [status : i64
+                  (build-package-run-doctest-worker
+                    (& request.resolved)
+                    (string.copy (& request.manifest-path))
+                    ;; The worker receives the exact validation view.
+                    (&
+                      (build-package-manifest-with-deps
+                        (load.clone-compiler-pkg-manifest (& request.manifest))
+                        (load.clone-compiler-pkg-deps
+                          (& request.validation-deps))))
+                    (& request.graph-cfgs)
+                    (& request.graph-roots)
+                    (& request.invocation))]
+                (when (not (= status 0)) (return status))
+                (compiler_driver_core.compiler-driver-reset-file-state!)
+                (ci.intern-persistent-arena-reset!)))
+            (match (build-package-emit-attempt
+              selections
+              request
+              false
+              true
+              (& preflighted)
+              false)
+              [(Finished status) status]
+              [(ExpandedPreflight expanded-sources)
+                (let
+                  [expanded-status : i64
+                    (build-package-run-inline-preflight
+                      request
+                      expanded-sources)]
+                  (when (not (= expanded-status 0)) (return expanded-status))
+                  (match (build-package-emit-attempt
+                    selections
+                    request
+                    false
+                    false
+                    (& empty-preflighted)
+                    false)
+                    [(Finished status) status]
+                    [(or (StaticPreflight _ _) (ExpandedPreflight _) (Rescan))
+                      (events.report-error
+                        "build: package preflight did not complete")
+                      1]))]
+              [(or (StaticPreflight _ _) (Rescan))
+                (events.report-error
+                  "build: package preflight did not complete")
+                1]))]
+        [(ExpandedPreflight expanded-sources)
+          (let
+            [expanded-status : i64
+              (build-package-run-inline-preflight request expanded-sources)]
+            (when (not (= expanded-status 0)) (return expanded-status))
+            (match (build-package-emit-attempt
+              selections
+              request
+              false
+              false
+              (& empty-preflighted)
+              false)
+              [(Finished status) status]
+              [(or (StaticPreflight _ _) (ExpandedPreflight _) (Rescan))
+                (events.report-error
+                  "build: package preflight did not complete")
+                1]))]
+        [(Rescan)
+          (events.report-error "build: package lint rescan did not complete")
+          1]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10028,7 +10630,22 @@
     (rendered String)
     ;; Whether a configured lint skipped its scan for an archive predicted
     ;; fresh.
-    (pending bool)))
+    (pending bool)
+    (prior pg.Library)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Abandon the artifact's observed check without publishing findings.
+  (define (build-package-lint-abandon!
+    [session : (&mut BuildPackageLintSession)])
+    (:cold) : unit
+    (compiler_check_core.compiler-check-observer-abandon!
+      (replace!
+        session.state
+        compiler_check_core.CompilerCheckObserverState.Idle))
+    (lint_driver_core.selfhost-lint-collector-finish-unsafe!
+      (&mut session.collector)
+      false)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10062,9 +10679,12 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-in-runtime-scope
+    [selections : (&mut pa.Selections)]
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
     [predict : bool])
     (:cold) : ResultBuildPackageEmit
     (let
@@ -10072,11 +10692,23 @@
       ;; package source the one check reaches. When the library archive
       ;; already answers the build, its scan is skipped; a load that proves
       ;; it stale after all asks for a rescan.
+      [prior
+        (if (string.eq (& request.lib-coordinate) "")
+          (pg.empty-library)
+          (pg.open-library (& request.artifact-path) (& request.lib-coordinate)))]
       [pending : bool
-        (and
-          predict
-          (check_cli_core.selfhost-check-lint-configured? (& request.lint))
-          (build-package-lib-predicted-fresh? request))]
+        (or
+          request.admission
+          (and
+            predict
+            (check_cli_core.selfhost-check-lint-configured? (& request.lint))
+            (not (string.eq (& prior.request) ""))
+            (string.eq (& prior.request) (& request.lib-input-transcript))
+            (match (build-package-lint-stamp
+              (& prior.lint)
+              (& request.lint-stamp))
+              [(Unreplayable) false]
+              [_ true])))]
       [collector : lint_driver_core.SelfhostLintMustUseCollector
         (if pending
           (lint_driver_core.selfhost-lint-must-use-collector
@@ -10097,7 +10729,7 @@
               (& collector)
               (arena.raw-handle facts-arena))))]
       [session : BuildPackageLintSession
-        (BuildPackageLintSession state collector "" pending)]
+        (BuildPackageLintSession state collector "" pending prior)]
       [released : i64
         (unsafe
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
@@ -10105,7 +10737,9 @@
         (build-package-emit-one-observed
           scope
           request
-          check-closure
+          check-static
+          check-expanded
+          preflighted-sources
           (&mut session))]
       ;; A check that ended before the gate delivers nothing. A failure path
       ;; that released the runtime scope released its job with it; the flag
@@ -10119,56 +10753,31 @@
             (&mut session.collector)
             false)))
       (arena.destroy-safe! facts-arena)
+      (when
+        (and
+          (pg.has-runtime? (& session.prior))
+          (match (& outcome)
+            [(or (ObservedReleased (Finished status))
+                 (ObservedLive (Finished status) _))
+              (= status 0)]
+            [_ false]))
+        (pa.add!
+          selections
+          (pg.selected-archive
+            (& request.artifact-path)
+            (& (load.compiler-load-canonical-path (& request.manifest-dir)))
+            (& session.prior))))
       (match outcome
         [(ObservedReleased result) result]
         [(ObservedLive result live-scope)
           (unsafe
             ;; unsafe: restores the enclosing load session before the scratch arena ends
             (match (& result)
-              [(Preflight _ _)
+              [(or (StaticPreflight _ _) (ExpandedPreflight _))
                 (compiler_driver_core.compiler-driver-package-runtime-scope-release!
                   (&mut live-scope))]
               [_ (build-package-runtime-scope-release! live-scope)]))
           result]))))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  ;: Whether the library archive `request` publishes is fresh before its load:
-  ;: its outputs exist, its stored fingerprint opens with `request`'s inputs,
-  ;: every source its build read has the bytes it read, and its lint stamp
-  ;: holds `request`'s lint. The load's own freshness check stays the
-  ;: authority; this only lets a configured lint skip its scan.
-  (define (build-package-lib-predicted-fresh?
-    [request : (& BuildPackageEmitRequest)])
-    (:cold) : bool
-    (let
-      [fingerprint-path : String
-        (build-package-runtime-fingerprint-path (& request.artifact-path))]
-      (unless
-        (and
-          (build-package-kind-lib?
-            (load.clone-compiler-pkg-kind (& request.kind)))
-          (not request.interface-only)
-          (build-package-file-regular? (& request.tli-path))
-          (build-package-file-regular? (& request.asm-path))
-          (build-package-file-regular? (& request.artifact-path))
-          (match (build-package-lint-stamp
-            (& request.artifact-path)
-            (& request.lint-stamp))
-            [(Unreplayable) false]
-            [(or (Clean) (Warnings _)) true]))
-        (return false))
-      (match (load.compiler-load-try-read-file-text (& fingerprint-path))
-        [(ErrIoString _) false]
-        [(OkIoString text)
-          (let
-            [base : i64 (string.string-length (& request.lib-input-transcript))]
-            (and
-              (>= (string.string-length (& text)) base)
-              (string.eq
-                (string.substring-view (& text) 0 base)
-                (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)))]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10194,17 +10803,26 @@
   (define (build-package-emit-one-observed
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
+    [check-static : bool]
+    [check-expanded : bool]
+    [preflighted-sources : (& cli_svec.Vec)]
     [session : (&mut BuildPackageLintSession)])
     (:cold) : BuildPackageObservedEmit
     (let
       [cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))]
+      [stdlib-cfgs : sym_i64_env.SymI64Env
+        (if request.root-debug
+          (cfg_core.compiler-cfg-enable cfgs "compiler-backtrace")
+          (cfg_core.compiler-cfg-remove-id
+            cfgs
+            (ci.intern "compiler-backtrace")))]
       [is-lib : bool
         (build-package-kind-lib?
           (load.clone-compiler-pkg-kind (& request.kind)))]
       [req-target : be_state.CompilerBackendTarget
         (be_state.clone-compiler-backend-target (& request.target))]
+      (set! scope.state.debug-stdlib request.root-debug)
       (match (compiler_driver_core.compiler-driver-package-runtime-open-tli!
         (& scope)
         (& request.entry-path)
@@ -10212,6 +10830,7 @@
         (& request.manifest.deps)
         req-target
         (& request.resolved.stdlib-bindings)
+        stdlib-cfgs
         cfgs
         (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
         (& request.graph-roots)
@@ -10222,7 +10841,7 @@
           (return (ObservedLive (Finished 1) scope))]
         [(Ok) unit])
       (let
-        [capture-inputs : bool (and is-lib (not request.interface-only))]
+        [capture-inputs : bool is-lib]
         [_install : unit
           (when
             capture-inputs
@@ -10245,11 +10864,10 @@
             request.emit-entry
             load-cfgs
             ;; Its stdlib providers read the graph root's debug (#11970).
-            (if request.root-debug
-              (cfg_core.compiler-cfg-enable load-cfgs "compiler-backtrace")
-              (cfg_core.compiler-cfg-remove-id
-                load-cfgs
-                (ci.intern "compiler-backtrace"))))]
+            (compiler_check_core.compiler-check-observer-cfgs
+              (& session.state)
+              stdlib-cfgs))]
+        [stdlib-ids : cli_svec.Vec (cli_svec.new)]
         [input-transcript : String
           (if capture-inputs
             (let
@@ -10258,11 +10876,12 @@
                   (&mut scope.state.load-session))]
               (build-package-lib-source-transcript
                 (&
-                  (str_cat.str-cat
-                    (string.copy (& request.lib-input-transcript))
-                    (build-package-stdlib-transcript
-                      (& scope.state.load-session))))
-                (& ledger)))
+                  (build-package-stdlib-transcript (& scope.state.load-session)))
+                (& ledger)
+                (& scope.state.load-session)
+                (& request.invocation.cwd)
+                (& request.resolved.stdlib-bindings)
+                (&mut stdlib-ids)))
             "")]
         [verify-lib-deps? : bool
           (cfg
@@ -10286,74 +10905,76 @@
               (& request.entry-path)
               (load.compiler-load-session-state-tli-stdlib-hydrated?
                 (& scope.state.load-session)))
-            (let
-              [archive : BuildPackageArchiveFreshness
-                (if (and
-                  capture-inputs
-                  (not verify-lib-deps?)
-                  (> (string.string-length (& input-transcript)) 0))
-                  (let
-                    ;; A fresh archive also needs the stamp of the lint this
-                    ;; build publishes; another lint rebuilds and gates it.
-                    [freshness : BuildPackageArchiveFreshness
-                      (match (build-package-lib-fresh-archive
-                        (string.copy (& input-transcript))
-                        (& request.tli-path)
-                        (& request.asm-path)
-                        (& request.artifact-path)
-                        (& request.tlci-path)
-                        (&
-                          (build-package-runtime-fingerprint-path
-                            (& request.artifact-path)))
-                        (match (& request.target)
-                          [(Windows) true]
-                          [(Linux) false]))
-                        [(Fresh digest members)
-                          (if (build-package-lint-stamp-replayed!
-                            (& request.artifact-path)
-                            (& request.lint-stamp))
-                            (Fresh digest members)
-                            (Stale))]
-                        [(Stale) (Stale)])]
-                    (events.compiler-cache-lookup!
-                      "package-library"
-                      (& request.artifact-path)
-                      (match (& freshness)
-                        [(Fresh _ _) true]
-                        [(Stale) false]))
-                    freshness)
-                  (Stale))]
-              (match archive
-                [(Fresh digest members)
-                  (build-package-library-artifacts!
-                    request
-                    (& digest)
-                    (& members)
-                    false
-                    false
-                    (build-package-file-regular? (& request.tlci-path))
-                    false)
+            (when
+              is-lib
+              (when
+                (string.eq (& input-transcript) "")
+                (events.report-error
+                  "build: failed to capture resolved library inputs")
+                (return (ObservedLive (Finished 1) scope)))
+              (let
+                [same
+                  (build-package-selected?
+                    (& session.prior)
+                    (& request.lib-input-transcript)
+                    (& input-transcript)
+                    request.interface-only
+                    (& request.lint-stamp))]
+                (when
+                  request.admission
                   (return
                     (ObservedLive
                       (Finished
-                        (build-package-announce-freshness
-                          (string.copy (& request.artifact-path))
-                          (if (build-package-file-regular?
-                            (& request.tlci-path))
-                            (string.copy (& request.tlci-path))
-                            "")
-                          false
-                          false
-                          request.announce))
-                      scope))]
-                [(Stale) unit]))
-            ;; A stale archive needs the lint the skipped scan would have
-            ;; collected.
-            (when session.pending (return (ObservedLive (Rescan) scope)))
-            (when
-              check-closure
-              (let
-                [files : cli_svec.Vec
+                        (if same
+                          0
+                          1))
+                      scope)))
+                (let
+                  [fresh
+                    (and
+                      same
+                      (not verify-lib-deps?)
+                      (match (build-package-lint-stamp
+                        (& session.prior.lint)
+                        (& request.lint-stamp))
+                        [(Unreplayable) false]
+                        [(Clean) true]
+                        [(Warnings rendered)
+                          (check_cli_core.selfhost-check-print-lint rendered)
+                          true]))]
+                  (events.compiler-cache-lookup!
+                    "package-library"
+                    (& request.artifact-path)
+                    fresh)
+                  (when
+                    fresh
+                    (build-package-library-artifacts!
+                      request
+                      (& (pg.archive-digest (& session.prior)))
+                      (& session.prior.members)
+                      false
+                      false
+                      false
+                      (pg.has-host? (& session.prior))
+                      false
+                      (pg.has-c-abi? (& session.prior)))
+                    (return
+                      (ObservedLive
+                        (Finished
+                          (if request.interface-only
+                            0
+                            (build-package-announce-freshness
+                              (string.copy (& request.artifact-path))
+                              (if (pg.has-host? (& session.prior))
+                                (string.copy (& request.tlci-path))
+                                "")
+                              false
+                              false
+                              request.announce)))
+                        scope))))))
+            (let
+              [files : cli_svec.Vec
+                (if (or check-static check-expanded)
                   (package_source_core.package-source-reachable-owned-files
                     (&
                       (load.compiler-load-package-reachable-paths
@@ -10362,133 +10983,127 @@
                         seen))
                     (& request.manifest-dir)
                     (& request.resolved.stdlib-bindings)
-                    (& request.invocation))]
-                [inline-sources : cli_svec.Vec (cli_svec.new)]
-                [doctests : bool false]
-                (for [index (iterator.range 0 (cli_svec.len (& files)))]
-                  (let
-                    [path : String (cli_svec.get (& files) index "")]
-                    (match (test_cli_core.tltest-discover-inline-tests (& path))
-                      [(Readable found)
-                        (when
-                          found
-                          (cli_svec.push-ref!
-                            (&mut inline-sources)
-                            (string.copy (& path))))]
-                      [(Unreadable)
-                        (events.report-error
-                          (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                            (deref
-                              (load.compiler-load-source-read-diagnostic
-                                (& path)))))
-                        (return (ObservedLive (Finished 1) scope))])
-                    (unless
-                      doctests
-                      (match (doc_test.doc-test-discover-package-file (& path))
-                        [(Readable has-examples) (set! doctests has-examples)]
+                    (& request.invocation))
+                  (cli_svec.new))]
+              (when
+                check-static
+                (let
+                  [inline-sources : cli_svec.Vec (cli_svec.new)]
+                  [doctests : bool false]
+                  (for [index (iterator.range 0 (cli_svec.len (& files)))]
+                    (let
+                      [path : String (cli_svec.get (& files) index "")]
+                      (match (test_cli_core.tltest-discover-inline-tests
+                        (& path))
+                        [(Readable found)
+                          (when
+                            found
+                            (cli_svec.push-ref!
+                              (&mut inline-sources)
+                              (string.copy (& path))))]
                         [(Unreadable)
                           (events.report-error
                             (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                               (deref
                                 (load.compiler-load-source-read-diagnostic
                                   (& path)))))
-                          (return (ObservedLive (Finished 1) scope))]))))
-                (when
-                  (or doctests (> (cli_svec.len (& inline-sources)) 0))
-                  (return
-                    (ObservedLive (Preflight inline-sources doctests) scope)))))
-            (let
-              [owned-paths : ast.AstDeclPathList
-                (load.compiler-load-package-owned-paths-for-decls
-                  (& request.manifest.name)
-                  (& request.manifest-dir)
-                  (& request.resolved.stdlib-bindings)
-                  (& request.entry-path)
-                  request.emit-entry
-                  (& decls)
-                  (& paths))]
-              (if is-lib
-                (ObservedReleased
-                  (Finished
+                          (return (ObservedLive (Finished 1) scope))])
+                      (unless
+                        doctests
+                        (match (doc_test.doc-test-discover-package-file
+                          (& path))
+                          [(Readable has-examples) (set! doctests has-examples)]
+                          [(Unreadable)
+                            (events.report-error
+                              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
+                                (deref
+                                  (load.compiler-load-source-read-diagnostic
+                                    (& path)))))
+                            (return (ObservedLive (Finished 1) scope))]))))
+                  (when
+                    (or doctests (> (cli_svec.len (& inline-sources)) 0))
+                    (return
+                      (ObservedLive
+                        (StaticPreflight inline-sources doctests)
+                        scope)))))
+              (when session.pending (return (ObservedLive (Rescan) scope)))
+              (let
+                [owned-paths : ast.AstDeclPathList
+                  (load.compiler-load-package-owned-paths-for-decls
+                    (& request.manifest.name)
+                    (& request.manifest-dir)
+                    (& request.resolved.stdlib-bindings)
+                    (& request.entry-path)
+                    request.emit-entry
+                    (& decls)
+                    (& paths))]
+                [expanded-preflight : cli_svec.Vec (cli_svec.new)]
+                [status : i64
+                  (if is-lib
                     (build-package-emit-lib-tli!
                       scope
                       request
                       session
                       input-transcript
+                      stdlib-ids
                       decls
                       paths
                       owned-paths
-                      cfgs)))
-                (let
-                  [_
-                    (match (build-package-validate-fetched-extern-links
+                      cfgs
+                      check-expanded
+                      (& files)
+                      preflighted-sources
+                      (&mut expanded-preflight))
+                    (build-package-finish-bin-artifacts
+                      request.resolved.values.debug
                       (& request.invocation)
-                      (& decls)
-                      (& paths))
-                      [(Err failure)
-                        (build-package-print-failure failure)
-                        (return (ObservedLive (Finished 1) scope))]
-                      [(Ok _) unit])]
-                  [metadata-link-inputs : build_run_core.SourceToolNativeLink
-                    (build_run_core.source-tool-link-inputs-from-decls
-                      (& decls)
-                      (& paths))]
-                  [effective-link-inputs : build_run_core.SourceToolNativeLink
-                    (build-package-effective-link-inputs
-                      (& request.manifest.name)
+                      (& request.tools)
+                      scope
                       (& request.manifest-path)
-                      (& request.manifest-link-inputs)
-                      (& metadata-link-inputs)
-                      (& request.dep-link-inputs))]
-                  [crt-entry : bool
-                    (and
+                      (& request.manifest-dir)
+                      (& request.manifest)
+                      (string.copy (& request.manifest.name))
+                      (load.clone-compiler-pkg-kind (& request.kind))
+                      (be_state.clone-compiler-backend-target
+                        (& request.target))
+                      request.resolved.values.opt-level
+                      (pkg_profile.clone-package-profile
+                        (& request.resolved.values.profile))
+                      (be_state.clone-compiler-backend-mode (& request.mode))
+                      (string.copy (& request.producer-identity))
+                      (string.copy (& request.entry-path))
                       request.emit-entry
-                      (build_run_core.source-tool-linux-crt-entry?
-                        (be_state.clone-compiler-backend-target
-                          (& request.target))
-                        effective-link-inputs))]
-                  (ObservedReleased
-                    (Finished
-                      (build-package-finish-bin-artifacts
-                        request.resolved.values.debug
-                        (& request.invocation)
-                        (& request.tools)
-                        scope
-                        (& request.manifest-path)
-                        (& request.manifest-dir)
-                        (& request.manifest)
+                      decls
+                      owned-paths
+                      (build-package-output-dir-profile
+                        (string.copy (& request.manifest-dir))
                         (string.copy (& request.manifest.name))
-                        (load.clone-compiler-pkg-kind (& request.kind))
-                        (be_state.clone-compiler-backend-target
-                          (& request.target))
-                        request.resolved.values.opt-level
                         (pkg_profile.clone-package-profile
-                          (& request.resolved.values.profile))
-                        (be_state.clone-compiler-backend-mode (& request.mode))
-                        (string.copy (& request.producer-identity))
-                        (string.copy (& request.entry-path))
-                        request.emit-entry
-                        crt-entry
-                        decls
-                        owned-paths
-                        (build-package-output-dir-profile
-                          (string.copy (& request.manifest-dir))
-                          (string.copy (& request.manifest.name))
-                          (pkg_profile.clone-package-profile
-                            (& request.resolved.values.profile)))
-                        (string.copy (& request.asm-path))
-                        (string.copy (& request.obj-path))
-                        (string.copy (& request.artifact-path))
-                        effective-link-inputs
-                        request.announce
-                        cfgs
-                        (& request.resolved.stdlib-bindings)
-                        session
-                        (& request.lint)))))))])))))
+                          (& request.resolved.values.profile)))
+                      (string.copy (& request.asm-path))
+                      (string.copy (& request.obj-path))
+                      (string.copy (& request.artifact-path))
+                      (& request.manifest-link-inputs)
+                      (& request.dep-link-inputs)
+                      request.announce
+                      cfgs
+                      (& request.resolved.stdlib-bindings)
+                      session
+                      (& request.lint)
+                      check-expanded
+                      (& files)
+                      preflighted-sources
+                      (&mut expanded-preflight)))]
+                (if (and
+                  (= status 0)
+                  (> (cli_svec.len (& expanded-preflight)) 0))
+                  (ObservedReleased (ExpandedPreflight expanded-preflight))
+                  (ObservedReleased (Finished status)))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-mode
+    [selections : (&mut pa.Selections)]
     [tools : (& native_tools.SourceToolBindings)]
     [manifest-path : String]
     [manifest : load.CompilerPkgManifest]
@@ -10515,6 +11130,7 @@
             (pkg_profile.clone-package-profile (& compiler.values.profile)))]
         [status : i64
           (build-package-emit-one-job
+            selections
             tools
             manifest-path
             manifest
@@ -10533,6 +11149,7 @@
           (& profile)
           status))
       (build-package-emit-one-job
+        selections
         tools
         manifest-path
         manifest
@@ -10548,6 +11165,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-job
+    [selections : (&mut pa.Selections)]
     [tools : (& native_tools.SourceToolBindings)]
     [manifest-path : String]
     [manifest : load.CompilerPkgManifest]
@@ -10561,9 +11179,6 @@
     [validation : BuildPackageValidation])
     (:cold) : i64
     (let
-      ;; The artifact's configured lint: its baseline starts here, and its
-      ;; inputs head the library's lint stamp, never its fingerprint.
-      [lint-identity : String (build-package-lint-identity (& node))]
       [lint-storage (__tl_make-array lint_baseline.Run 1)]
       [run : i64
         (match (& node)
@@ -10576,6 +11191,52 @@
               (&mut lint-storage))
               [(Ready value) value]
               [(Failed status) (return status)])])]
+      (match (build-package-prepare-request
+        selections
+        tools
+        manifest-path
+        manifest
+        node
+        graph-options
+        dep-link-inputs
+        catalog-deps
+        producer-identity
+        announce
+        interface-only
+        validation
+        run
+        false)
+        [(Err status) status]
+        [(Ok request)
+          (build-package-emit-one-with-surface selections (& request))]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (defenum ResultBuildPackageRequest
+    (:must-use)
+    (Ok BuildPackageEmitRequest)
+    (Err i64)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-prepare-request
+    [selections : (& pa.Selections)]
+    [tools : (& native_tools.SourceToolBindings)]
+    [manifest-path : String]
+    [manifest : load.CompilerPkgManifest]
+    [node : BuildPackageNodeConfig]
+    [graph-options : (& cli_option.CliCompileOptions)]
+    [dep-link-inputs : build_run_core.SourceToolNativeLink]
+    [catalog-deps : load.CompilerPkgDepList]
+    [producer-identity : String]
+    [announce : bool]
+    [interface-only : bool]
+    [validation : BuildPackageValidation]
+    [run : i64]
+    [admission : bool])
+    (:cold) : ResultBuildPackageRequest
+    (let
+      [lint-identity : String (build-package-lint-identity (& node))]
       [parts : BuildPackageNodeParts (build-package-node-parts node run)]
       [resolved : load.ResolvedCompilerConfig parts.resolved]
       [check-lint : check_cli_core.SelfhostCheckLint parts.lint]
@@ -10631,7 +11292,11 @@
           unit)]
       [manifest-dir : String (load.compiler-load-dirname manifest-path)]
       [compile-context : BuildPackageCompileContext
-        (build-package-compile-context (& manifest-dir) manifest)]
+        (if admission
+          (BuildPackageCompileContext
+            (build-package-root-compiler? (& manifest-dir) manifest)
+            "")
+          (build-package-compile-context (& manifest-dir) manifest))]
       [entry-path : String
         (load.compiler-load-join-root-path
           (& manifest-dir)
@@ -10667,6 +11332,30 @@
       [tli-path : String (string.copy (& artifact-paths.tli))]
       [tlci-path : String
         (build-package-host-tlci-artifact-path artifact-paths)]
+      [c-header-path : String
+        (if (build-package-kind-lib? kind)
+          (let
+            [base
+              (build-package-c-header-path-profile
+                (& manifest-dir)
+                (& name)
+                profile)]
+            (if dependency?
+              (tli_cli.tli-package-dependency-path (& base))
+              base))
+          "")]
+      [c-manifest-path : String
+        (if (build-package-kind-lib? kind)
+          (let
+            [base
+              (build-package-c-manifest-path-profile
+                (& manifest-dir)
+                (& name)
+                profile)]
+            (if dependency?
+              (tli_cli.tli-package-dependency-path (& base))
+              base))
+          "")]
       [_reset-file-state : unit
         (compiler_driver_core.compiler-driver-reset-file-state!)]
       [_package-artifact-profile : unit
@@ -10681,11 +11370,13 @@
       (if (or
         (> (string.string-length compile-context.error) 0)
         (not
-          (build-mkdir-ok?
-            (&
-              (load.compiler-load-join-root-path
-                (string.copy (& manifest-dir))
-                "target")))))
+          (or
+            admission
+            (build-mkdir-ok?
+              (&
+                (load.compiler-load-join-root-path
+                  (string.copy (& manifest-dir))
+                  "target"))))))
         (let
           [message : String
             (if (> (string.string-length compile-context.error) 0)
@@ -10694,7 +11385,7 @@
                 "build: failed to create package output directory "
                 (build-package-output-dir-profile manifest-dir name profile)))]
           (events.report-error message)
-          1)
+          (Err 1))
         (let
           [compile-cfgs : sym_i64_env.SymI64Env
             (build-package-compile-cfgs
@@ -10711,16 +11402,29 @@
                 (& manifest.entry))
                 [(Err message)
                   (events.report-error message)
-                  (return 1)]
+                  (return (Err 1))]
                 [(Ok sources) sources])
               (cli_svec.new))]
+          [lib-coordinate
+            (if (build-package-kind-lib? kind)
+              (pg.coordinate
+                (& name)
+                (& manifest.version)
+                (pkg_profile.package-profile-name profile)
+                (tli_cli.tli-sysroot-target-triple
+                  (build_run_core.source-tool-backend-target-cfg target))
+                dependency?
+                (& producer-identity))
+              "")]
           [lib-input-transcript : String
-            (if (and (build-package-kind-lib? kind) (not interface-only))
+            (if (build-package-kind-lib? kind)
               (match (build-package-v3-extra-inputs
                 (& graph-options.paths)
                 (& manifest-dir)
                 (& manifest)
                 profile
+                target
+                selections
                 (str_cat.str-cat
                   (build-package-runtime-cfg-digest compile-cfgs)
                   (if graph-options.debug
@@ -10730,28 +11434,26 @@
                 (& lib-sources))
                 [(Err message)
                   (events.report-error message)
-                  (return 1)]
+                  (return (Err 1))]
                 [(Ok extra-v3)
-                  (match (build-package-runtime-input-transcript
-                    resolved.values.debug
-                    tools
-                    (load.CompilerPkgKind.CompilerPkgKindLib)
-                    target
-                    profile
-                    mode
-                    opt-level
-                    (string.copy (& producer-identity))
-                    (& asm-path)
-                    (& obj-path)
-                    (& artifact-path)
-                    (& (build_run_core.source-tool-link-inputs-empty))
-                    (str_cat.str-cat
-                      (build-package-transcript-field "partitioned-tli" "true")
-                      extra-v3))
-                    [(Err message)
-                      (events.report-error message)
-                      (return 1)]
-                    [(Ok transcript) transcript])])
+                  (str_cat.str-cat
+                    (string.copy (& lib-coordinate))
+                    (pg.field
+                      "mode"
+                      (if interface-only
+                        "interface"
+                        "archive"))
+                    (pg.field
+                      "settings"
+                      (build-package-runtime-compilation-transcript
+                        kind
+                        target
+                        profile
+                        mode
+                        opt-level
+                        resolved.values.debug
+                        (string.copy (& producer-identity))
+                        extra-v3)))])
               "")]
           (let
             [manifest-link-inputs : build_run_core.SourceToolNativeLink
@@ -10766,52 +11468,56 @@
               (cli_option.compiler-invocation-paths-with-debug
                 (& graph-options.paths)
                 resolved.values.debug)]
-            (build-package-emit-one-with-surface
-              (&
-                (BuildPackageEmitRequest
-                  (native_tools.clone-source-tool-bindings tools)
-                  manifest-path
-                  manifest
-                  resolved
-                  target
-                  mode
-                  producer-identity
-                  entry-path
-                  manifest-dir
-                  kind
-                  asm-path
-                  obj-path
-                  artifact-path
-                  tli-path
-                  tlci-path
-                  lib-input-transcript
-                  lib-sources
-                  manifest-link-inputs
-                  dep-link-inputs
-                  emit-entry
-                  (cfg_core.compiler-cfg-snapshot-from-env compile-cfgs)
-                  announce
-                  (cfg_core.compiler-cfg-snapshot-from-env
-                    (load.compiler-pkg-graph-cfgs
-                      (build_run_core.source-tool-backend-target-cfg target)
-                      (& graph-options.cfgs)
-                      (and graph-options.has-debug graph-options.debug)))
-                  (cli_svec.clone-vec (& graph-options.stdlib-roots))
-                  graph-options.debug
-                  embed-providers
-                  invocation
-                  interface-only
-                  validation-deps
-                  validate-tests
-                  check-lint
-                  (if (string.eq (& lint-identity) "")
-                    ""
-                    (build-package-transcript-field "lint" lint-identity)))))))))))
+            (Ok
+              (BuildPackageEmitRequest
+                (native_tools.clone-source-tool-bindings tools)
+                manifest-path
+                manifest
+                resolved
+                target
+                mode
+                producer-identity
+                entry-path
+                manifest-dir
+                kind
+                asm-path
+                obj-path
+                artifact-path
+                tli-path
+                tlci-path
+                c-header-path
+                c-manifest-path
+                admission
+                lib-coordinate
+                lib-input-transcript
+                lib-sources
+                manifest-link-inputs
+                dep-link-inputs
+                emit-entry
+                (cfg_core.compiler-cfg-snapshot-from-env compile-cfgs)
+                announce
+                (cfg_core.compiler-cfg-snapshot-from-env
+                  (load.compiler-pkg-graph-cfgs
+                    (build_run_core.source-tool-backend-target-cfg target)
+                    (& graph-options.cfgs)
+                    (and graph-options.has-debug graph-options.debug)))
+                (cli_svec.clone-vec (& graph-options.stdlib-roots))
+                graph-options.debug
+                embed-providers
+                invocation
+                interface-only
+                validation-deps
+                validate-tests
+                check-lint
+                (if (string.eq (& lint-identity) "")
+                  ""
+                  (build-package-transcript-field "lint" lint-identity))))))))))
 
 (cfg
   (not
     (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci))
   (define (build-package-emit-one-mode
+    [_selections : (&mut pa.Selections)]
     [_tools : (& native_tools.SourceToolBindings)]
     [_manifest-path : String]
     [_manifest : load.CompilerPkgManifest]
@@ -10828,13 +11534,11 @@
       "build: package emission requires checked frontend surface support")
     1))
 
-(define (build-package-dependency-catalog-finish [status : i64])
+(define (build-package-dependency-catalog-release [status : i64])
   (:cold) : i64
   (let
     [state : load.CompilerLoadSessionState
       (load.compiler-load-serial-test-session-state)]
-    (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
-      (& state))
     (match (load.compiler-load-session-state-dependency-catalog-release!
       (&mut state))
       [(Ok) status]
@@ -10846,6 +11550,12 @@
         (if (= status 0)
           1
           status)])))
+
+(define (build-package-dependency-catalog-finish [status : i64])
+  (:cold) : i64
+  (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
+    (& (load.compiler-load-serial-test-session-state)))
+  (build-package-dependency-catalog-release status))
 
 (define (build-package-worker-args-with-flag
   [paths : (& cli_option.CompilerInvocationPaths)]
@@ -10923,8 +11633,7 @@
 
 ;; A fetched library has no package dependencies. For a leaf that reads
 ;; only its checkout and embedded or admitted stdlib roots, pass the proof
-;; for each of those checkouts once. Local sources can name arbitrary disk
-;; paths, so keep the enclosing proofs if a local stdlib is in scope.
+;; for each of those checkouts once.
 (define (build-package-worker-source-scopes
   [paths : (& paths cli_option.CompilerInvocationPaths)]
   [checkout-root : (& str)]
@@ -10933,13 +11642,8 @@
   (:cold) : fs.FsStringVector
   (let
     [scopes : fs.FsStringVector (fs.string-vector-new)]
-    [implicit
-      (source_overlay.compiler-source-canonical-path (& paths.cwd) "stdlib")]
     [count (cli_svec.len roots)]
     (fs.string-vector-push! (&mut scopes) (string.copy checkout-root))
-    (unless
-      (load.compiler-load-source-absent? (& implicit))
-      (fs.string-vector-push! (&mut scopes) implicit))
     (for [i (iterator.range 0 (+ count (cli_svec.len graph-roots)))]
       (let
         [root
@@ -11029,7 +11733,7 @@
         (process.args-empty)
         (& graph-options.paths)
         manifest-path
-        true
+        (= (load.compiler-pkg-deps-count (& manifest.deps)) 0)
         (& config.stdlib-bindings)
         (& graph-options.stdlib-roots))]
     [args : process.ProcessStringList
@@ -11045,7 +11749,7 @@
         (build_run_core.source-tool-worker-append-tools args tools)
         proofs))
     (match provenance
-      [(Fetched _ _ remote)
+      [(Fetched _ _ _ remote)
         (set! args (build-package-worker-append-cache-remote args remote))]
       [(Local) unit])
     (set! args (build-package-worker-append-lint args artifact))
@@ -11164,9 +11868,14 @@
     [(Ok config)
       (if (build-package-kind-lib? config.manifest.kind)
         (let
-          [catalog-deps : load.CompilerPkgDepList
+          [inputs
+            (load.compiler-package-manifest-input-array
+              (& config.inputs)
+              (& config.manifest-path)
+              (& config.manifest))]
+          [catalog-deps
             (load.clone-compiler-pkg-dep-list (& config.manifest.deps.ordered))]
-          [node : BuildPackageNodeConfig
+          [node
             (match (build-package-worker-node
               config.resolved
               (& config.lint-fields)
@@ -11178,12 +11887,10 @@
           (load.compiler-command-session-finish
             (load.compiler-command-session-enter-with-manifests
               (& config.graph-options.paths)
-              (__tl_make-array
-                (load.compiler-package-manifest-input
-                  (& config.manifest-path)
-                  (& config.manifest))))
+              inputs)
             (build-package-dependency-catalog-finish
               (build-package-emit-one-mode
+                (&mut (pa.empty))
                 (& config.tools)
                 config.manifest-path
                 config.manifest
@@ -11244,9 +11951,10 @@
 
 (define (build-package-node-ready?
   [node : (& BuildPackageGraphNode)]
-  [built : (& build_string_i64_map.Map)])
+  [built : (& build_string_i64_map.Map)]
+  [target : (& target_cfg.CompilerTargetCfg)])
   (:cold) : bool
-  ;; Only production dependencies participate in the consumer's graph.
+  ;; Only active normal dependencies participate in the consumer's graph.
   (let
     [manifest-dir : String (load.compiler-load-dirname (& node.manifest-path))]
     [deps (& node.manifest.deps.ordered)]
@@ -11255,10 +11963,15 @@
         [dep (& (array-ref deps.slots index))]
         (unless
           (or
-            dep.activation.test-only
+            (not
+              (build-package-dep-active?
+                dep
+                (package_dep_core.PackageDepContext.NormalContext)
+                (target_cfg.clone-compiler-target-cfg target)))
             (build_string_i64_map.contains?
               built
-              (build-package-dep-manifest-path (& manifest-dir) dep)))
+              (load.compiler-load-canonical-path
+                (& (build-package-dep-manifest-path (& manifest-dir) dep)))))
           (return false))))
     true))
 
@@ -11286,33 +11999,111 @@
         (deref tail)
         (More worker (box out)))]))
 
+(define (build-package-selected?
+  [lib : (& pg.Library)]
+  [request : (& str)]
+  [resolved : (& str)]
+  [interface-only : bool]
+  [lint : (& str)]) : bool
+  (and
+    (not (string.eq request ""))
+    (string.eq (& lib.request) request)
+    (not (string.eq resolved ""))
+    (string.eq (& lib.resolved) resolved)
+    (= (pg.has-runtime? lib) (not interface-only))
+    (or (string.eq lint "") (string.is-string-prefix-at (& lib.lint) lint 0))))
+
+(define (build-package-worker-request [input : (& str)] [policy : (& str)]) : String
+  (str_cat.str-cat
+    (pg.field "request" (string.copy input))
+    (string.copy policy)))
+
+(define (build-package-worker-witness
+  [_selections : (&mut pa.Selections)]
+  [_node : (& BuildPackageGraphNode)]
+  [_options : (& cli_option.CliCompileOptions)]
+  [_artifact : BuildPackageNodeConfig]
+  [expected : (& str)]) : ResultBuildPackageString
+  (cfg
+    (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+    (let
+      [failure : BuildPackageFailure
+        (OperationalFailure
+          (str_cat.str-cat
+            "build: package dependency `"
+            (string.copy (& _node.manifest.name))
+            "` has a missing, invalid or superseded library generation"))]
+      (match (build-package-prepare-request
+        _selections
+        (& (native_tools.empty-bindings))
+        (string.copy (& _node.manifest-path))
+        (load.clone-compiler-pkg-manifest (& _node.manifest))
+        _artifact
+        _options
+        (build_run_core.source-tool-link-inputs-empty)
+        (load.clone-compiler-pkg-dep-list (& _node.manifest.deps.ordered))
+        (producer.compiler-build-producer-identity)
+        false
+        false
+        (ValidateAcquired)
+        0
+        true)
+        [(Err _) (Err failure)]
+        [(Ok request)
+          (let
+            [current
+              (build-package-worker-request
+                (& request.lib-input-transcript)
+                (& request.lint-stamp))]
+            (when (string.eq expected "") (return (Ok current)))
+            (unless (string.eq expected (& current)) (return (Err failure)))
+            (let
+              [previous (events.set-compiler-telemetry! false)]
+              [result
+                (build-package-emit-attempt
+                  _selections
+                  (& request)
+                  false
+                  false
+                  (& (cli_svec.new))
+                  false)]
+              (events.set-compiler-telemetry! previous)
+              (match result
+                [(Finished status)
+                  (if (= status 0)
+                    (Ok current)
+                    (Err failure))]
+                [_ (Err failure)])))]))
+    (if (string.eq expected "")
+      (Ok "unsupported")
+      (Err
+        (OperationalFailure
+          "build: worker verification requires frontend surface support")))))
+
+(define (build-package-worker-dependency
+  [node : (& BuildPackageGraphNode)]
+  [options : (& cli_option.CliCompileOptions)]
+  [artifact-lint : bool]) : BuildPackageNodeConfig
+  (build-package-dependency-node
+    artifact-lint
+    (& node.manifest)
+    (& node.manifest-path)
+    (load.compiler-pkg-resolve-dependency-config
+      (& node.manifest.settings)
+      (& (load.compiler-load-dirname (& node.manifest-path)))
+      options)
+    options
+    (& node.provenance)))
+
 (define (build-package-start-worker
+  [selections : (&mut pa.Selections)]
   [tools : (& native_tools.SourceToolBindings)]
   [node : BuildPackageGraphNode]
   [options : (& cli_option.CliCompileOptions)]
   [artifact-lint : bool])
   (:cold) : ResultBuildPackageGraphWorker
   (let
-    [resolved : load.ResolvedCompilerConfig
-      (load.compiler-pkg-resolve-dependency-config
-        (& node.manifest.settings)
-        (& (load.compiler-load-dirname (& node.manifest-path)))
-        options)]
-    [target : be_state.CompilerBackendTarget
-      (build_run_core.source-tool-backend-target resolved.values.target)]
-    [artifacts : BuildPackageArtifactPaths
-      (build-package-graph-node-artifact-paths
-        (& node)
-        resolved.values.profile
-        target)]
-    [artifact : BuildPackageNodeConfig
-      (build-package-dependency-node
-        artifact-lint
-        (& node.manifest)
-        (& node.manifest-path)
-        resolved
-        options
-        (& node.provenance))]
+    [artifact (build-package-worker-dependency (& node) options artifact-lint)]
     [command : process.ProcessCommand
       (build-package-worker-command
         tools
@@ -11323,13 +12114,30 @@
         (& node.provenance)
         (& artifact))]
     [_ (try (build-package-validate-graph-node-checkout (& node)))]
-    (match (process.start
-      (build_run_core.source-tool-frame-worker-command
+    [expected
+      (try
+        (build-package-worker-witness selections (& node) options artifact ""))]
+    [framed
+      (match (build_run_core.source-tool-command-with-manifest-inputs
         command
+        (& (load.compiler-load-serial-test-session-state))
+        1
         (byte_buf.new)
-        (events.machine?)))
+        (events.machine?)
+        (& node.manifest.deps))
+        [(Ok cmd) cmd]
+        [(Err f)
+          (build_run_core.source-tool-report-worker-manifest-failure f)
+          (return (Err (OperationalFailure "build: failed to frame worker")))])]
+    (match (process.start framed)
       [(OkProcessChild child)
-        (Ok (BuildPackageGraphWorker node artifacts child))]
+        (Ok
+          (BuildPackageGraphWorker
+            node
+            (cli_option.clone-cli-compile-options options)
+            artifact-lint
+            expected
+            child))]
       [(ErrProcessChild error)
         (Err
           (OperationalFailure
@@ -11340,6 +12148,7 @@
               (process.error-message error))))])))
 
 (define (build-package-schedule-pass-with
+  [selections : (&mut pa.Selections)]
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : (& BuildPackageGraphNodeVec)]
   [scheduled : build_string_i64_map.Map]
@@ -11360,8 +12169,9 @@
       [node (& (array-ref nodes.slots index))]
       (if (or
         (build-package-node-scheduled? scheduled (& node.manifest-path))
-        (not (build-package-node-ready? node built)))
+        (not (build-package-node-ready? node built (& options.target))))
         (build-package-schedule-pass-with
+          selections
           tools
           nodes
           scheduled
@@ -11373,6 +12183,7 @@
           remaining
           artifact-lint)
         (match (build-package-start-worker
+          selections
           tools
           (build-package-graph-node-vec-at nodes index)
           options
@@ -11387,6 +12198,7 @@
               (string.copy (& node.manifest-path))
               1)
             (build-package-schedule-pass-with
+              selections
               tools
               nodes
               scheduled
@@ -11399,6 +12211,7 @@
               artifact-lint)])))))
 
 (define (build-package-schedule-pass
+  [selections : (&mut pa.Selections)]
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : (& BuildPackageGraphNodeVec)]
   [scheduled : build_string_i64_map.Map]
@@ -11409,6 +12222,7 @@
   (let
     [count : i64 (build-package-graph-node-vec-len nodes)]
     (build-package-schedule-pass-with
+      selections
       tools
       nodes
       scheduled
@@ -11427,9 +12241,10 @@
   [built : (& built build_string_i64_map.Map)])
   (:cold) : bool
   (all? [index (iterator.range 0 (build-package-graph-node-vec-len nodes))]
-    (build_string_i64_map.contains-borrowed?
+    (build_string_i64_map.contains?
       built
-      (& (array-ref nodes.slots index).manifest-path))))
+      (load.compiler-load-canonical-path
+        (& (array-ref nodes.slots index).manifest-path)))))
 
 (define (build-package-failure-status [failed-status : i64] [status : i64])
   (:cold) : i64
@@ -11438,6 +12253,7 @@
     failed-status))
 
 (define (build-package-wait-worker
+  [selections : (&mut pa.Selections)]
   [worker : (&mut worker BuildPackageGraphWorker)]
   [built : (&mut built build_string_i64_map.Map)]
   [announce : bool]
@@ -11446,8 +12262,6 @@
   (let
     [manifest-path : String (string.copy (& worker.node.manifest-path))]
     [name : String (string.copy (& worker.node.manifest.name))]
-    [runtime-path : String (string.copy (& worker.artifacts.runtime))]
-    [tli-path : String (string.copy (& worker.artifacts.tli))]
     [result : process.ResultProcessOutput (process.wait (&mut worker.child))]
     (match result
       [(OkProcessOutput output)
@@ -11462,35 +12276,25 @@
             (or announce (not (process.success? output)))
             (build_run_core.source-tool-forward-output output)))
         (if (process.success? output)
-          (let
-            [runtime-state : BuildPackageArtifactState
-              (build-package-artifact-file-state (& runtime-path))]
-            (if (build-package-artifact-state-dirty? (& runtime-state))
-              (begin
-                (build-package-print-failure
-                  (build-package-artifact-status-failure
-                    name
-                    "target runtime"
-                    runtime-path
-                    runtime-state))
-                (set!
-                  (deref failed-status)
-                  (build-package-failure-status (deref failed-status) 1)))
-              (let
-                [tli-state : BuildPackageArtifactState
-                  (build-package-artifact-file-state (& tli-path))]
-                (if (build-package-artifact-state-dirty? (& tli-state))
-                  (begin
-                    (build-package-print-failure
-                      (build-package-artifact-status-failure
-                        name
-                        "library interface (.tli)"
-                        tli-path
-                        tli-state))
-                    (set!
-                      (deref failed-status)
-                      (build-package-failure-status (deref failed-status) 1)))
-                  (build-string-index-map-put! built manifest-path 1)))))
+          (match (build-package-worker-witness
+            selections
+            (& worker.node)
+            (& worker.options)
+            (build-package-worker-dependency
+              (& worker.node)
+              (& worker.options)
+              worker.artifact-lint)
+            (& worker.expected))
+            [(Ok _)
+              (build-string-index-map-put!
+                built
+                (load.compiler-load-canonical-path (& manifest-path))
+                1)]
+            [(Err failure)
+              (build-package-print-failure failure)
+              (set!
+                (deref failed-status)
+                (build-package-failure-status (deref failed-status) 1))])
           (let
             [status : i64 (process.output-status output)]
             (events.report-error
@@ -11514,6 +12318,7 @@
           (build-package-failure-status (deref failed-status) 1))])))
 
 (define (build-package-wait-workers-with
+  [selections : (&mut pa.Selections)]
   [workers : BuildPackageGraphWorkerList]
   [built : build_string_i64_map.Map]
   [announce : bool]
@@ -11529,18 +12334,21 @@
         [next-built : build_string_i64_map.Map built]
         [next-failed-status : i64 failed-status]
         (build-package-wait-worker
+          selections
           (&mut worker)
           (&mut next-built)
           announce
           (&mut next-failed-status))
         (cleanup-build-package-graph-worker worker)
         (build-package-wait-workers-with
+          selections
           (deref tail)
           next-built
           announce
           next-failed-status))]))
 
 (define (build-package-emit-graph-nodes-parallel-loop
+  [selections : (&mut pa.Selections)]
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : (& BuildPackageGraphNodeVec)]
   [options : (& cli_option.CliCompileOptions)]
@@ -11552,6 +12360,7 @@
   (if (build-package-all-built? nodes built)
     0
     (match (build-package-schedule-pass
+      selections
       tools
       nodes
       scheduled
@@ -11571,10 +12380,16 @@
                 "."
                 "build: package dependency scheduler made no progress"))
             1)
-          (match (build-package-wait-workers-with pass.workers built announce 0)
+          (match (build-package-wait-workers-with
+            selections
+            pass.workers
+            built
+            announce
+            0)
             [(Err status) status]
             [(Ok next-built)
               (build-package-emit-graph-nodes-parallel-loop
+                selections
                 tools
                 nodes
                 options
@@ -11584,6 +12399,7 @@
                 next-built)]))])))
 
 (define (build-package-emit-graph-nodes-serial-mode
+  [selections : (&mut pa.Selections)]
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : (& BuildPackageGraphNodeVec)]
   [options : (& cli_option.CliCompileOptions)]
@@ -11618,7 +12434,7 @@
                     (& (load.compiler-load-dirname (& manifest-path)))
                     options)]
                 (match (& node.provenance)
-                  [(Fetched _ _ remote)
+                  [(Fetched _ _ _ remote)
                     (events.set-cache-remote!
                       (events.CacheRemote
                         (string.copy (& remote.component))
@@ -11636,18 +12452,20 @@
                   [catalog-deps : load.CompilerPkgDepList
                     (load.clone-compiler-pkg-dep-list (& manifest.deps.ordered))]
                   [result : i64
-                    (build-package-emit-one-mode
-                      tools
-                      manifest-path
-                      manifest
-                      artifact
-                      options
-                      (build_run_core.source-tool-link-inputs-empty)
-                      catalog-deps
-                      (string.copy (& producer-identity))
-                      announce
-                      interface-only
-                      (ValidateAcquired))]
+                    (build-package-dependency-catalog-release
+                      (build-package-emit-one-mode
+                        selections
+                        tools
+                        manifest-path
+                        manifest
+                        artifact
+                        options
+                        (build_run_core.source-tool-link-inputs-empty)
+                        catalog-deps
+                        (string.copy (& producer-identity))
+                        announce
+                        interface-only
+                        (ValidateAcquired)))]
                   (events.set-cache-remote! (events.CacheRemote "" false))
                   result))])]
         (if (= node-status 0)
@@ -11679,6 +12497,7 @@
     [(ErrProcessChild _) false]))
 
 (define (build-package-emit-graph-nodes
+  [selections : (&mut pa.Selections)]
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : (& BuildPackageGraphNodeVec)]
   [options : (& cli_option.CliCompileOptions)]
@@ -11690,6 +12509,7 @@
     (!= (user_config.user-config-jobs) 1)
     (build-package-async-worker-supported? (& options.paths.executable)))
     (build-package-emit-graph-nodes-parallel-loop
+      selections
       tools
       nodes
       options
@@ -11698,6 +12518,7 @@
       (build_string_i64_map.with-capacity 32)
       (build_string_i64_map.with-capacity 32))
     (build-package-emit-graph-nodes-serial-mode
+      selections
       tools
       nodes
       options
@@ -11711,25 +12532,37 @@
   (lint check_cli_core.SelfhostCheckLint)
   (collector lint_driver_core.SelfhostLintMustUseCollector)
   (path String)
-  (source String))
+  (source String)
+  (inline-checked bool)
+  (needs-inline-preflight bool))
 
 ;: The rendered lint result of the source build whose `BuildSourceLint` is at
 ;: `address`, as `Err` when the configured policy denies it.
-(define (build-source-lint-report [address : i64])
+(define (build-source-lint-report
+  [address : i64]
+  [expanded-source-tests : bool])
   (:cold) : build_run_core.ResultSourceToolString
   (let
+    [ptr : (MutPtr BuildSourceLint)
+      (unsafe
+        (int->ptr (cast address : u64) : (MutPtr BuildSourceLint)))]
     [state : BuildSourceLint
       (unsafe
-        (ptr-read (int->ptr (cast address : u64) : (Ptr BuildSourceLint))))]
+        (ptr-read (ptr-cast ptr : (Ptr BuildSourceLint))))]
     [report : check_cli_core.SelfhostCheckLintReport
       (check_cli_core.selfhost-check-lint-report
         (& state.lint)
         state.collector
         (& state.path)
         (& state.source))]
-    (if report.denied
-      (build_run_core.ResultSourceToolString.Err report.rendered)
-      (build_run_core.ResultSourceToolString.Ok report.rendered))))
+    (cond
+      [report.denied
+        (build_run_core.ResultSourceToolString.Err report.rendered)]
+      [(and (not state.inline-checked) expanded-source-tests)
+        (unsafe
+          (set! (deref ptr).needs-inline-preflight true))
+        (build_run_core.ResultSourceToolString.Err "")]
+      [else (build_run_core.ResultSourceToolString.Ok report.rendered)])))
 
 (define (build-doctest-build-source
   [source : String]
@@ -11778,12 +12611,13 @@
 
 ;: Build or run `source`, publishing the lint `typelisp lint` and `typelisp
 ;: check` resolve for it from the build's own production check.
-(define (build-source-linted
+(define (build-source-linted-attempt
   [source : String]
   [resolved : load.ResolvedCompilerConfig]
   [paths : (& cli_option.CompilerInvocationPaths)]
   [link-inputs : build_run_core.SourceToolNativeLink]
-  [action : BuildSourceAction])
+  [action : BuildSourceAction]
+  [inline-checked : bool])
   (:cold) : i64
   (let
     [config : lint_config.ResolvedLintConfig
@@ -11809,11 +12643,11 @@
     [lint : check_cli_core.SelfhostCheckLint
       (check_cli_core.SelfhostCheckLint.Enabled config.policy run)]
     [compiler : load.ResolvedCompilerConfig config.compiler]
-    [values : load.ResolvedCompilerValues compiler.values]
     [target : be_state.CompilerBackendTarget
-      (build_run_core.source-tool-backend-target values.target)]
+      (build_run_core.source-tool-backend-target
+        (target_cfg.clone-compiler-target-cfg (& compiler.values.target)))]
     [mode : be_state.CompilerBackendMode
-      (build_run_core.source-tool-backend-mode values.backend-mode)]
+      (build_run_core.source-tool-backend-mode compiler.values.backend-mode)]
     [text : String
       (match (load.compiler-load-try-read-file-text (& source))
         [(OkIoString text) text]
@@ -11833,7 +12667,13 @@
         (arena.raw-handle facts-arena))]
     [state : (__tl_dyn-array BuildSourceLint)
       (__tl_make-array
-        (BuildSourceLint lint collector (string.copy (& source)) text))]
+        (BuildSourceLint
+          lint
+          collector
+          (string.copy (& source))
+          text
+          inline-checked
+          false))]
     [observed : build_run_core.SourceToolLint
       (build_run_core.SourceToolLint.Observed
         observer
@@ -11841,33 +12681,75 @@
           (cast (ptr->int (__tl_array-data state)) : i64))
         build-source-lint-report)]
     [status : i64
-      (match action
+      (match (& action)
         [(Build output has-output)
           (build_run_core.source-tool-build-source
-            source
-            output
+            (string.copy (& source))
+            (string.copy output)
             has-output
-            target
-            compiler.stdlib-bindings
-            values.cfgs
-            values.opt-level
+            (be_state.clone-compiler-backend-target (& target))
+            (cli_svec.clone-vec (& compiler.stdlib-bindings))
+            (cli_svec.clone-vec (& compiler.values.cfgs))
+            compiler.values.opt-level
             mode
-            link-inputs
+            (build_run_core.clone-source-tool-link-inputs (& link-inputs))
             observed)]
         [(Run runtime-args)
           (build_run_core.source-tool-run-source-linted
-            source
-            target
-            compiler.stdlib-bindings
-            values.cfgs
-            runtime-args
-            values.opt-level
+            (string.copy (& source))
+            (be_state.clone-compiler-backend-target (& target))
+            (cli_svec.clone-vec (& compiler.stdlib-bindings))
+            (cli_svec.clone-vec (& compiler.values.cfgs))
+            (process.clone-process-string-list runtime-args)
+            compiler.values.opt-level
             mode
-            link-inputs
+            (build_run_core.clone-source-tool-link-inputs (& link-inputs))
             true
             observed)])]
+    [needs-inline-preflight : bool (array-ref state 0).needs-inline-preflight]
     (arena.destroy-safe! facts-arena)
-    status))
+    (if needs-inline-preflight
+      (let
+        [inline-status : i64
+          (test_cli_core.tltest-inline-typecheck-file-with-cfg-forced
+            (& source)
+            (& compiler.stdlib-bindings)
+            target
+            (& compiler.values.cfgs)
+            (match (& action)
+              [(Build _ _) "typecheck-prefix-inline-build"]
+              [(Run _) "typecheck-prefix-inline-run"])
+            true)]
+        (if (= inline-status 0)
+          (begin
+            (compiler_driver_core.compiler-driver-reset-file-state!)
+            (build-source-linted-attempt
+              source
+              compiler
+              paths
+              link-inputs
+              action
+              true))
+          inline-status))
+      status)))
+
+(define (build-source-linted
+  [source : String]
+  [resolved : load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [link-inputs : build_run_core.SourceToolNativeLink]
+  [action : BuildSourceAction])
+  (:cold) : i64
+  (let
+    [inline-checked : bool
+      (test_cli_core.tltest-readable-source-has-inline-tests? (& source))]
+    (build-source-linted-attempt
+      source
+      resolved
+      paths
+      link-inputs
+      action
+      inline-checked)))
 
 (define (build-package-graph-options
   [manifest : (& load.CompilerPkgManifest)]
@@ -12130,45 +13012,33 @@
         (& resolved.values)))
     ;; The graph holds the root's test-validation view. Production emission,
     ;; catalogs, and link inputs later narrow it to the normal view.
-    (match (build-package-resolve-manifest-deps
+    (match (build-package-resolve-graph
       (&mut graph-options.paths)
       (string.copy (& normalized-path))
       (& manifest)
       (package_dep_core.PackageDepContext.TestContext)
-      (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))
+      (target_cfg.clone-compiler-target-cfg (& resolved.values.target))
+      true)
       [(Err failure)
         (build-package-print-failure failure)
         1]
-      [(Ok resolved-manifest)
-        (match (build-package-dependency-graph
-          (& graph-options.paths)
-          (string.copy (& normalized-path))
-          (&
-            (build_run_core.source-tool-package-deps-view
-              (& manifest.deps)
-              (package_dep_core.PackageDepContext.TestContext)
-              (target_cfg.clone-compiler-target-cfg (& resolved.values.target))))
-          (& resolved-manifest.deps))
-          [(Err failure)
-            (build-package-print-failure failure)
-            1]
-          [(Ok graph)
-            (load.compiler-command-session-finish
-              (build-package-graph-session
-                (&mut graph-options)
-                (& normalized-path)
-                (& resolved-manifest)
-                (& graph.order))
-              (build-package-emit-resolved-graph
-                (& tools)
-                normalized-path
-                resolved-manifest
-                graph.order
-                (& graph-options)
-                resolved
-                target
-                producer-identity
-                announce))])])))
+      [(Ok rman graph)
+        (load.compiler-command-session-finish
+          (build-package-graph-session
+            (&mut graph-options)
+            (& normalized-path)
+            (& rman)
+            (& graph.order))
+          (build-package-emit-resolved-graph
+            (& tools)
+            normalized-path
+            rman
+            graph.order
+            (& graph-options)
+            resolved
+            target
+            producer-identity
+            announce))])))
 
 (define (build-package-emit-resolved-graph
   [tools : (& native_tools.SourceToolBindings)]
@@ -12223,8 +13093,10 @@
   [producer-identity : String]
   [announce : bool]) : i64
   (let
+    [selected (pa.empty)]
     [dep-status : i64
       (build-package-emit-graph-nodes
+        (&mut selected)
         tools
         (& nodes)
         graph-options
@@ -12239,7 +13111,7 @@
       [(Ok _)
         (match (build-package-graph-link-inputs
           graph-options.paths.force-dependency-source
-          true
+          (& (Selected (& selected)))
           (& nodes)
           (pkg_profile.clone-package-profile (& resolved.values.profile))
           target)
@@ -12269,6 +13141,7 @@
                 (ValidateRoot
                   (load.clone-compiler-pkg-deps (& resolved-manifest.deps)))]
               (build-package-emit-one-mode
+                (&mut selected)
                 tools
                 normalized-path
                 resolved-manifest
@@ -12369,7 +13242,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --comptime-fuel <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace -o <exe> --backend-mode <mode>
            --manifest-path <file> --profile --release --locked --update-lock "
           (tli_cli.tli-sysroot-cli-options)
@@ -12426,6 +13299,8 @@
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [has-source
@@ -12542,41 +13417,29 @@
     (let
       [why : String (native_tools.selection-problem tools)]
       (unless (string.eq (& why) "") (events.report-error why) (return 1)))
-    (match (build-package-resolve-manifest-deps
+    (match (build-package-resolve-graph
       (&mut graph-options.paths)
       (string.copy (& normalized-path))
       (& manifest)
-      (package_dep_core.clone-package-dep-context (& context))
-      (target_cfg.clone-compiler-target-cfg (& graph-options.target)))
+      context
+      (target_cfg.clone-compiler-target-cfg (& graph-options.target))
+      true)
       [(Err failure)
         (build-package-print-failure failure)
         1]
-      [(Ok resolved-manifest)
-        (match (build-package-dependency-graph
-          (& graph-options.paths)
-          (string.copy (& normalized-path))
-          (&
-            (build_run_core.source-tool-package-deps-view
-              (& manifest.deps)
-              context
-              (target_cfg.clone-compiler-target-cfg (& graph-options.target))))
-          (& resolved-manifest.deps))
-          [(Err failure)
-            (build-package-print-failure failure)
-            1]
-          [(Ok graph)
-            (load.compiler-command-session-finish
-              (build-package-graph-session
-                (&mut graph-options)
-                (& normalized-path)
-                (& resolved-manifest)
-                (& graph.order))
-              (build-package-deps-only-emit-guarded
-                tools
-                graph.order
-                graph-options
-                target
-                producer-identity))])])))
+      [(Ok rman graph)
+        (load.compiler-command-session-finish
+          (build-package-graph-session
+            (&mut graph-options)
+            (& normalized-path)
+            (& rman)
+            (& graph.order))
+          (build-package-deps-only-emit-guarded
+            tools
+            graph.order
+            graph-options
+            target
+            producer-identity))])))
 
 (define (build-package-deps-only-emit-guarded
   [tools : (& native_tools.SourceToolBindings)]
@@ -12605,6 +13468,7 @@
             ;; Dependency builds for `lint`, `check`, `test` and `run`
             ;; publish no artifact lint.
             (build-package-emit-graph-nodes
+              (&mut (pa.empty))
               tools
               (& nodes)
               graph-options
@@ -12612,6 +13476,7 @@
               false
               false)
             (build-package-emit-graph-nodes-serial-mode
+              (&mut (pa.empty))
               tools
               (& nodes)
               graph-options

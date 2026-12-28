@@ -1,0 +1,25 @@
+# No two objects or spilled values that are alive together share bytes of the
+# frame (past issues #6214, #7820, #7975, #8934, #10303, #11719, #11731, #11736).
+# tests/spmd/simd.d/c442-vector-spills-beside-objects.cases does the same for
+# spilled vectors and lane masks.
+target -
+opt 0 1 2 s
+do build-run
+
+case frame-bytes-ranges
+source tests/codegen/frame_bytes/ranges.tl
+exit 42
+
+case frame-bytes-objects
+source tests/codegen/frame_bytes/objects.tl
+exit 42
+
+case frame-bytes-values
+source tests/codegen/frame_bytes/values.tl
+exit 42
+
+# The other programs pass their objects to calls, which gives an object slots of
+# its own. These stay inside their function, so at -O2 and -Os they share slots.
+case frame-bytes-shared
+source tests/codegen/frame_bytes/shared.tl
+exit 42

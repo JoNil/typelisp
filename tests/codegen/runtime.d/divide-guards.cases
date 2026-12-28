@@ -1,0 +1,121 @@
+# Divides by 0, and of the smallest value by -1, at every integer width: behind a
+# guard, in a loop, in an inlined callee, by a literal that is 0 or -1 only at a
+# narrow width, and by the row stride of a rank-2 `foreach`. The expected values
+# follow from SPEC 5.4 and hold at every level on both hosts.
+target -
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib
+
+# A guard keeps each divide from trapping. No divisor changes in its loop.
+case divide-guards-values
+source tests/codegen/divide_guards/values.tl
+do build-run
+exit 0
+stdout is 82 checks, 0 failures
+
+# The same divides without the guard, one run for each trap. The trips print
+# their number, so the output shows what ran before the trap.
+case divide-guards-traps
+do none
+run build "{{root}}/tests/codegen/divide_guards/traps.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/traps{{exe}}"
+exit 0
+step i8-zero
+exec "{{dir}}/traps{{exe}}" i8 -100 0 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:13:[0-9]+: integer division or remainder error: dividend=-100 divisor=0$
+step i8-overflow
+exec "{{dir}}/traps{{exe}}" i8 -128 -1 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:13:[0-9]+: integer division or remainder error: dividend=-128 divisor=-1$
+step i16-zero
+exec "{{dir}}/traps{{exe}}" i16 -32768 0 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:16:[0-9]+: integer division or remainder error: dividend=-32768 divisor=0$
+step i16-overflow
+exec "{{dir}}/traps{{exe}}" i16 -32768 -1 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:16:[0-9]+: integer division or remainder error: dividend=-32768 divisor=-1$
+step i32-zero
+exec "{{dir}}/traps{{exe}}" i32 5 0 0
+exit 135
+stdout match ^0$
+stderr match ^tl: (.*[/\\])?divides[.]tl:19:[0-9]+: integer division or remainder error: dividend=5 divisor=0$
+step i32-overflow
+exec "{{dir}}/traps{{exe}}" i32 -2147483648 -1 3
+exit 135
+stdout match ^0123$
+stderr match ^tl: (.*[/\\])?divides[.]tl:19:[0-9]+: integer division or remainder error: dividend=-2147483648 divisor=-1$
+step i64-zero
+exec "{{dir}}/traps{{exe}}" i64 77 0 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:22:[0-9]+: integer division or remainder error: dividend=77 divisor=0$
+step i64-overflow
+exec "{{dir}}/traps{{exe}}" i64 -9223372036854775808 -1 1
+exit 135
+stdout match ^01$
+stderr match ^tl: (.*[/\\])?divides[.]tl:22:[0-9]+: integer division or remainder error: dividend=-9223372036854775808 divisor=-1$
+step u8-zero
+exec "{{dir}}/traps{{exe}}" u8 200 0 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:25:[0-9]+: integer division or remainder error: dividend=200 divisor=0$
+step u16-zero
+exec "{{dir}}/traps{{exe}}" u16 60000 0 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:28:[0-9]+: integer division or remainder error: dividend=60000 divisor=0$
+step u32-zero
+exec "{{dir}}/traps{{exe}}" u32 4000000000 0 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:31:[0-9]+: integer division or remainder error: dividend=4000000000 divisor=0$
+step u64-zero
+exec "{{dir}}/traps{{exe}}" u64 5 0 2
+exit 135
+stdout match ^012$
+stderr match ^tl: (.*[/\\])?divides[.]tl:34:[0-9]+: integer division or remainder error: dividend=5 divisor=0$
+step i64-never
+exec "{{dir}}/traps{{exe}}" i64 77 0 4
+exit 0
+stdout is 0123 0
+stderr empty
+step i64-never-2
+exec "{{dir}}/traps{{exe}}" i64 -9223372036854775808 -1 4
+exit 0
+stdout is 0123 0
+stderr empty
+step 256-width-u8-literal
+exec "{{dir}}/traps{{exe}}" 256:u8 9 1 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?divides[.]tl:91:[0-9]+: integer division or remainder error: dividend=9 divisor=0$
+step 255-width-i8-literal
+exec "{{dir}}/traps{{exe}}" 255:i8 -128 1 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?divides[.]tl:99:[0-9]+: integer division or remainder error: dividend=-128 divisor=-1$
+step 65535-width-i16-literal
+exec "{{dir}}/traps{{exe}}" 65535:i16 -32768 1 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?divides[.]tl:107:[0-9]+: integer division or remainder error: dividend=-32768 divisor=-1$
+step rect-outside
+exec "{{dir}}/traps{{exe}}" rect 100 2 8
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?divides[.]tl:123:[0-9]+: array index out of bounds: index=100 length=64$
+step rect-outside-2
+exec "{{dir}}/traps{{exe}}" rect 9223372036854775807 2 8
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?divides[.]tl:123:[0-9]+: array index out of bounds: index=9223372036854775807 length=64$
+step rect-outside-3
+exec "{{dir}}/traps{{exe}}" rect -1 2 8
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?divides[.]tl:123:[0-9]+: array index out of bounds: index=-1 length=64$

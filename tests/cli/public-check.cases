@@ -3143,6 +3143,7 @@ contains main:
 case check-type-errors-memory
 hosts linux
 sh mkdir -p "{{dir}}/tree" && cp -R src "{{dir}}/tree/src"
+sh ln -s "{{root}}/stdlib" "{{dir}}/tree/stdlib"
 sh sed -E 's/^  \(& \(array-ref params\.slots index\)\)\)$/  (let [param : CompilerIrParam (array-ref params.slots index)] (\& (array-ref params.slots index))))/' src/compiler_ir_types.tl > "{{dir}}/tree/src/compiler_ir_types.tl"
 sh grep -q '^  (let \[param : CompilerIrParam ' "{{dir}}/tree/src/compiler_ir_types.tl"
 cwd {{dir}}/tree
@@ -3650,7 +3651,7 @@ end-file
 run run "{{root}}/stdlib/tests/byte_buf_live_extent.tl" --target {{host-target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" < "{{dir}}/extent.in"
 exit 134
 stdout empty
-stderr contains tl: array index out of bounds
+stderr match ^tl: (.*byte_buf[.]tl:[0-9]+:[0-9]+: )?array index out of bounds
 
 
 case run-bytebuf-append-maximum-overflow
@@ -3720,7 +3721,7 @@ end-file
 run run "{{root}}/stdlib/tests/wire_byte_buf_live_extent.tl" --target {{host-target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" < "{{dir}}/extent.in"
 exit 134
 stdout empty
-stderr contains tl: array index out of bounds
+stderr match ^tl: (.*byte_buf[.]tl:[0-9]+:[0-9]+: )?array index out of bounds
 
 
 case compile-branded-arena-operands

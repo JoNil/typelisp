@@ -563,6 +563,15 @@
       (json.JsonString "https://github.com:443")
       (not (string.eq (& user.github-refs-origin) ""))
       verbose)
+    (when
+      user.git-loopback-http
+      (config-emit-user
+        output
+        "git-loopback-http"
+        (json.JsonBool true)
+        (json.JsonBool false)
+        true
+        verbose))
     (let
       [explicit? : bool (not (string.eq (& sysroot.explicit-root) ""))]
       [environment? : bool (not (string.eq (& sysroot.environment-root) ""))]

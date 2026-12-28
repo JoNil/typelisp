@@ -36,8 +36,8 @@ Existing unrelated files and a regular `.gitignore` are preserved.
 | `--lint-policy` | Add `(lint (rule redundant-begin deny))` to the manifest. Inspect its project origin with `typelisp config show --lint`. |
 | `--no-tests` | Omit the sample inline test. |
 | `--readme` | Write a README with the entry path and local project commands. |
-| `--license 0BSD` | Add the Zero-Clause BSD license. Omit the option to leave licensing to the author. |
-| `--ci github` | Add a GitHub Actions workflow for Linux and Windows. Each job builds the CLI from the toolchain checkout using the published seed, then runs check, test, fmt --check, lint --check and build. |
+| `--license <id>` | Write a `LICENSE` file for an SPDX license identifier (full text for `0BSD`, `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, and `Unlicense`, or an `SPDX-License-Identifier` header for any other valid SPDX identifier). Omit the option to leave licensing to the author. |
+| `--ci github` | Add a GitHub Actions workflow for Linux and Windows that runs `typelisp` from `PATH` (`check`, `test`, `fmt --check`, `lint --check`, and `build`). |
 | `--dry-run` | Check for conflicts and list each file that would be written, in publication order. |
 | `--message-format json` | Emit one NDJSON record per planned or published file and a final command status. |
 
@@ -97,7 +97,8 @@ Local packages are described by a std-only S-expression manifest named
   (kind bin)
   (dependencies
     (math "../math")
-    (lint (github "JoNil-Botta/typelisp-lint" (rev "0123456789abcdef0123456789abcdef01234567"))))
+    (lint (github "JoNil-Botta/typelisp-lint" (rev "0123456789abcdef0123456789abcdef01234567")))
+    (util (git "https://git.example.com/team/mono.git" (tag "v1.0.0") (subdir "packages/util"))))
   (link
     (libraries "raylib")
     (search-paths "vendor/raylib/lib")
@@ -144,16 +145,21 @@ and C++ constructors. Nothing needs to be called. On Windows the program must
 link the C runtime, which runs that constructor. On Linux a library with globals
 to initialize needs a program linked with glibc and its normal startup code;
 with musl, `-nostartfiles` or `-nostdlib` the link fails. A shared library
-linked that way fails when it is loaded instead. Reading the program arguments
-(`stdlib.args`, `io.arg-count`) needs the constructor, so a library with no
-global to initialize fails to link on `__tl_argc`. With the prebuilt stdlib that
-holds for any use of `stdlib.io`, even `io.println`. A `bin` that links the
-library still initializes each global once.
+linked that way fails when it is loaded instead. On Linux, reading the program
+arguments (`stdlib.args`, `io.arg-count`) needs the constructor, so a library
+with no global to initialize fails to link on `__tl_argc`. With the prebuilt
+stdlib that holds for any use of `stdlib.io`, even `io.println`. On Windows
+the sysroot runtime reads the C runtime's arguments before library initializers
+run, even if the library has no globals. When a host such as `wmain` supplies
+only wide arguments, the library receives a UTF-8 copy of each argument.
+The host keeps its original arguments. Allocation or conversion failure exits
+with code 134. A `bin` that links the library still initializes each global once.
 
-On Linux an exported function may allocate on any thread, including one that C
-created, and needs no setup call. Wrap the body of such a function in
-`with-scratch` or `with-arena`, and return a scalar or copy the result into the
-caller's memory:
+On Linux and Windows an exported function may allocate on any thread,
+including one that C created, and needs no setup call. **On short-lived C
+threads, wrap temporary allocations in `with-scratch` or `with-arena`.** The
+default arena survives thread exit on both platforms. Return a scalar or
+copy the result into the caller's memory before leaving the scope.
 
 ```lisp
 (import stdlib.str_cat as sc)
@@ -168,36 +174,35 @@ caller's memory:
 Everything the call allocated is then freed when it returns. The limits:
 
 - Memory that an export allocates without such a scope belongs to the calling
-  thread's own arena and is never freed. A million calls that each build two
-  short strings grew a program by 23 MiB, and by less than 0.1 MiB with
-  `with-scratch`.
-- A thread's arena is not freed when the thread exits
-  ([#12600](https://github.com/JoNil/typelisp/issues/12600)). Each exited
-  thread that allocated without a scope leaves about 4 KiB of memory and 64
-  MiB of reserved address space. Threads that allocated only inside a scope
-  leave nothing that adds up.
-- A thread that the library itself starts has no C thread-local data. A C
+  thread's default arena and normally lasts for the life of the program
+  ([#12600](https://github.com/JoNil/typelisp/issues/12600)). On Linux a million
+  calls that each built two short strings grew a program by 23 MiB, and by
+  less than 0.1 MiB with `with-scratch`. On Linux each exited thread that
+  allocated without a scope left about 4 KiB of memory and 64 MiB of reserved
+  address space. Threads that allocated only inside a scope left no measurable
+  growth.
+- On Linux a thread that the library itself starts has no C thread-local data. A C
   function called on such a thread must not use `errno` or a `__thread`
   variable; many functions of the C library set `errno`.
 - A library that allocates needs `libstdlib.a` (`libstdlib-s.a` for `-Os`) after
   it on both stdlib routes, because that holds the allocator. Without it the link fails on an undefined
   `tl_` symbol.
-- Two libraries built with `--no-prebuilt-stdlib` can fail to link into one
-  program, with `multiple definition` of a stdlib function, depending on their
-  order ([#12598](https://github.com/JoNil/typelisp/issues/12598)). Build both
-  with the prebuilt stdlib instead, and link the stdlib archive once, after them.
 - A C shared library (`.so`) that contains a library that allocates does not
   link. One that does not allocate links with `-Wl,-Bsymbolic` or
   `-Wl,--exclude-libs,ALL`, and then works when a program links it or opens it
   with `dlopen`.
-- On Windows a library that needs TypeLisp's own runtime, for example to
-  allocate, does not link into a C program yet
-  ([#12599](https://github.com/JoNil/typelisp/issues/12599)): the link fails
-  on an undefined `tl_` or `__tl_` symbol. One that needs none of it links and
-  works.
-- Libraries linked into one C program need distinct package names: symbols are
-  named by package and module, so two packages with one name can silently
-  share code and initializers.
+- On Windows link the same sysroot archive for program arguments. For example,
+  `clang main.c example.lib libstdlib.a -o example.exe` uses the normal C
+  startup code. The library stores the current arena in Windows fiber-local
+  storage and leaves the host's arbitrary-user pointer alone.
+- Libraries linked into one C program need distinct package names: each static
+  archive embeds a package identity guard symbol (`__tl_pkg_id_<package>`, and
+  `__tl_stdlib_id_<module>` for `--no-prebuilt-stdlib` providers), so linking
+  two different builds of the same package name fails with a duplicate
+  `__tl_pkg_id_<package>` definition instead of silently sharing code and
+  initializers. To link both into one C program, rename one package in its
+  `typelisp.pkg` and rebuild (or keep both libraries on the same package build
+  or prebuilt stdlib).
 
 ### Build settings
 
@@ -248,20 +253,43 @@ overrides a bundled module, the whole graph builds as under
 `--no-prebuilt-stdlib`. A dependency whose manifest sets `stdlib-root`, for any
 target, is an error (E0404). A library may set it to build, check and test
 itself as the root, but no application can then depend on that library.
+`typelisp tree`, `typelisp config show` and `typelisp test --list` do not check
+this rule. `typelisp expand --dependency-macros-from-source` applies it only to
+a dependency that a loaded source imports.
 
 A `stdlib.<name>` import resolves to one source for the whole load, whatever
-the importer and the import order. The order is the local stdlib tree, then
-the configured roots, then `TYPELISP_STDLIB_ROOT`, then the embedded stdlib.
-The local tree is `<root>/stdlib/`, where `<root>` is the entry file's
-directory, or the directory holding the `stdlib/` tree the entry lies in. A
-package build uses the invocation directory. A `stdlib/` directory in an
-unrelated working directory is a last resort, used only for a module that
-nothing else supplies. A module resolved to the embedded stdlib is read from
-the embedded copy even when the working directory holds a file with the same
-`stdlib/<name>.tl` spelling. The implicit prelude modules (`runtime`,
-`core_macros`, `clone`, `comptime`) come only from a configured root or the
-embedded stdlib. A local tree does not shadow them, except that checking one
-of these files by name reads that file.
+the importer and the import order. The order is `--stdlib-root`, then the root
+package's `stdlib-root`, then `TYPELISP_STDLIB_ROOT`, then the embedded stdlib.
+This holds for package and single-file commands alike.
+
+A `stdlib/` directory that nothing names is ignored, whether it lies in the
+working directory, beside the entry file or in the package. That includes an
+edited copy of a bundled module such as `stdlib/string.tl`: the build uses the
+bundled one without a message. A module that only such a directory holds fails
+with E0301. To use the directory, name it with one of the three settings above.
+A root that is not a readable directory is an error too. Naming a directory as a
+root gives all its files the rights of stdlib source, so name only a directory
+you trust as your stdlib. A dependency below the root gets no such rights and
+supplies no stdlib module, unless you name its own directory as a root.
+
+The language server takes the root from the same three settings. It reads a
+manifest only in the opened folder or below it. To see your edits to the stdlib
+in a TypeLisp checkout, name the checkout's `stdlib`: otherwise the editor shows
+the bundled one.
+
+A root may lie inside the package under any name. A bundled module that the
+build reads from there is a stdlib module for `check`, `build`, `run` and
+`test`. Another module in the root is importable as `stdlib.<name>`, but counts
+as package source: `typelisp test` runs its tests as a file of the package, and
+a command that names the file cannot refer to it as `stdlib.<name>` inside it.
+A root that holds `core_macros.tl` is a whole stdlib, and all its modules are
+stdlib modules.
+Checking a stdlib file by name reads that file. When no root supplies the module,
+the file `stdlib/<name>.tl` is then also the `stdlib.<name>` its importers get,
+and an error when a root supplies another file as that module.
+`typelisp test` on one of the files that every program loads (`runtime.tl`,
+`core_macros.tl`, `comptime.tl` or `clone.tl` in `stdlib/`) reads the rest of the
+stdlib from that directory too.
 
 A static library archives code from its package source set. When one of its
 runtime references uses a custom module outside that source set, the consuming
@@ -298,13 +326,44 @@ array value when no entries are configured. With `--verbose` the document
 also includes a `shadowed` array in the same record format. Stdlib roots are
 shown as the paths the loader uses on this machine. Native tool rows identify
 the selected target default, toolchain discovery, environment override or
-[selected toolchain profile](native-link-v1.md#select-a-profile-for-builds)
+selected toolchain profile
 (`cli` for `--toolchain-profile`, `user` for `toolchain select`).
 The in-process assemblers and archive producers have a `builtin` origin.
 Both formats replace executable selections, configuration values taken from
 the environment, credential-bearing URLs and raw linker arguments with
 `<redacted>`. Unrelated environment variables are outside the configuration
 input set.
+
+### Toolchain profiles
+
+`typelisp toolchain` discovers or imports native C/SDK toolchains into sealed
+profiles stored under `toolchain-profiles` beside the
+[machine-local preferences](#machine-local-preferences). Run
+`typelisp toolchain --help` for the complete option list.
+
+- `discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>] [--store] [--select <mode>]`: probes one GCC or Clang driver in a clean environment inside `--scratch` without running driver link commands; `--runtime-floor` declares the target libc floor (`MAJOR.MINOR[.PATCH]`).
+- `import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]`: pins explicit x64 VC/UCRT/UM library roots and regular tool files (`--compiler`, `--assembler`, `--family <msvc|llvm>`, `--crt-modes <md,mdd,mt,mtd>`, `--profile-id <id>`, `--store`, `--select <mode>`) without executing tools.
+- `discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]`: derives Windows library roots and tools from one Visual Studio installation and SDK root (supporting `--instance <id|path>`, `--prerelease`, `--arch <x64>`, `--probe-crt`, `--family`, `--toolset-version`, `--sdk-version`, `--crt-modes`, `--profile-id`, `--store`, `--select <mode>`).
+- `show [--machine] [--local]`: lists stored profiles in byte order (`--machine` emits version-1 JSON; local root bindings stay redacted unless `--local`).
+- `select (<id> | --clear <linux|windows>)`: selects a stored profile (`<profile-id>.<mode>`) for builds of its target, or clears that target's selection.
+
+Saving (`--store`) does not select a profile for builds; pass `--select <mode>`
+with `--store`, run `typelisp toolchain select <id>`, or override one command
+with `build`/`run`/`test --toolchain-profile <id>`. Under a selected profile,
+sealed files are revalidated before first tool use and `CC`,
+`TYPELISP_LINUX_CC`, `TYPELISP_WINDOWS_LINK`, `PATH`, `LIB`/`LIBRARY_PATH`,
+and MSVC discovery are ignored; reimport and reselect after moving or updating
+a toolchain.
+
+```sh
+mkdir -p "$PWD/probes"
+typelisp toolchain discover-linux --driver /usr/bin/gcc --dialect gcc \
+  --scratch "$PWD/probes" --runtime-floor 2.17 --profile-id workstation \
+  --store --select dyn-nonpie
+typelisp toolchain show
+typelisp build app.tl --link-lib m
+typelisp toolchain select --clear linux
+```
 
 ### Explain lint configuration
 
@@ -333,12 +392,11 @@ Use `(baseline disabled)` or `(baseline MODE "path")`, with mode `check`,
 `ratchet`, or `generate`. Check reports stale entries and ratchet fails on
 them. Both require an existing baseline. Generate selects canonical baseline
 output. Relative paths bind to the directory of the declaring manifest.
-`config show` leaves the baseline file untouched.
+`config show` leaves the baseline file untouched. See
+[SPEC.md §10](../SPEC.md) for the `typelisp lint` baseline flags and exit
+status.
 
 ### Machine-local preferences
-
-For the adjacent `toolchain-profiles` directory, see
-[Save and inspect imported profiles](native-link-v1.md#save-and-inspect-imported-profiles).
 
 On Linux, use `$XDG_CONFIG_HOME/typelisp/config.json`. When
 `XDG_CONFIG_HOME` is unset, empty or relative, use
@@ -363,27 +421,65 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
 | `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
 | `github-refs-origin` | Trusted mirror for GitHub ref lookups and checkouts. The default is `https://github.com`. Use an HTTPS origin with an optional port and no credentials, path, query or fragment. Plain HTTP is accepted only for `127.0.0.1` or `[::1]`. |
+| `git-loopback-http` | Boolean (default `false`). Machine-local opt-in for plain `http://` `(git ...)` remotes pointing strictly to literal loopback IPs `127.0.0.1` or `[::1]` (intended for local test fixtures; `http://localhost` is always rejected). |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
 version field. Explicit build flags retain precedence over project defaults.
 
-GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
-SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
-use the same format. An active checkout is fetched natively over smart HTTPS,
-with platform trust, no redirects and no credentials. TypeLisp runs no host
-Git and reads no Git configuration. It requests the exact pinned or listed
-object and requests depth one when supported. A server may refuse an unadvertised commit:
-TypeLisp then fails without retrying, weakening the request or falling back.
-The pack is verified as that commit before its tree is written.
+Git `rev` pins (in both `(git ...)` and `(github ...)`) must be full lowercase
+hexadecimal object IDs (40 digits for SHA-1, or 64 for SHA-256). Use `tag` or
+`branch` for a named ref. Lock commits use the same format. General Git remotes
+use `(git "URL" (rev|tag|branch "V") [(subdir "P")])`, and `(github "owner/repo"
+(rev|tag|branch "V") [(subdir "P")])` stays shorthand for GitHub repositories.
+Remote URLs require `https://` (plain `http://` is accepted only for literal
+loopback IPs `127.0.0.1` or `[::1]` when the machine-local `config.json`
+explicitly sets `"git-loopback-http": true`; `http://localhost` is always
+rejected), must not contain credentials (`userinfo@`), query strings, or
+fragments, and are normalized deterministically: lowercase scheme and host,
+`:443` stripped for `https` (non-default ports preserved), dot segments
+(`.`/`..`), empty segments, `.git` segments, backslashes, and control
+characters rejected, and a canonical `.git` suffix ensured. An active checkout is
+fetched natively over smart HTTP(S), with platform trust, no redirects and no
+credentials. TypeLisp runs no host
+Git and reads no Git configuration. It prefers smart HTTP protocol v2 with
+`ls-refs` and accepts v0/v1 with the `# service=git-upload-pack` preamble when
+v2 is unavailable; other protocol versions are rejected. It requests the exact
+pinned or listed object and requests depth one when supported. On v0/v1, an
+unadvertised exact `rev` requires `allow-tip-sha1-in-want` or
+`allow-reachable-sha1-in-want` (`allow-any-sha1-in-want` alone is rejected).
+A server may refuse an unadvertised commit: TypeLisp then fails without
+retrying, weakening the request or falling back. The fetched pack must be
+self-contained (thin packs with external `REF_DELTA` bases are rejected; no
+alternates, local object reuse or incremental fetches are used) and is verified
+as that commit before its tree is written.
 
-Discovery, acquisition, the lock and cache metadata use the same
-`https://github.com/owner/repo.git` identity. String sources can omit the
-`.git` suffix. Both clean spellings expose the same artifact paths on a cache
-hit. A query before the pin triggers path redaction in events and is discarded
-before acquisition. Owner and repository are single ASCII components
-containing letters, digits, dots, hyphens or underscores. Empty components,
-`.` and `..` are rejected. A configured mirror changes only the transport origin.
+Optional `(subdir "P")` selects a package located at `<checkout>/<P>/typelisp.pkg`
+inside the repository while keeping full checkout verification, committed
+inventory verification of native link search paths and Windows resources, and
+confinement over `<checkout>/<P>` (forbidding `..` escapes out of `P` and any
+derived `target/` directory). `P` must be a clean relative POSIX path with no
+leading or trailing `/`, no empty segments, no `.` or `..`, no `\`, no `:`, no
+`.git` segment, and no control characters. `typelisp.lock` (version 2) stores an
+optional `(subdir "P")` field when present and omits it otherwise.
+
+Only directory (`040000`), regular file (`100644`) and executable file
+(`100755`) tree entries are supported. Submodules/gitlinks (`160000`), symlinks
+(`120000`), and other special tree modes are rejected. Git LFS, smudge/clean
+filters, `.gitattributes` line-ending conversions, authentication/private
+repositories and SSH remotes are unsupported; committed bytes are checked out
+verbatim.
+
+Discovery, acquisition, the lock and cache metadata use the same normalized
+remote URL identity (for GitHub, `https://github.com/owner/repo.git`). String
+sources can omit the `.git` suffix. Both clean spellings expose the same
+artifact paths on a cache hit. A query before the pin triggers path redaction
+in events and is discarded before acquisition. For `(github ...)`, owner and
+repository are single ASCII components containing letters, digits, dots,
+hyphens or underscores; empty components, `.` and `..` are rejected. A
+configured `github-refs-origin` mirror changes only the transport origin for
+GitHub remotes; non-GitHub `(git ...)` remotes connect directly to their own
+normalized origin.
 
 An active checkout can take longer than ten minutes. It times out after
 600 seconds without progress across connection setup, transfer, verification
@@ -425,11 +521,13 @@ fetched source for positions. Synthetic cache errors have no source offsets
 and never read a file named by a display label.
 
 After publication, additional
-files under the root `target/` directory are allowed as derived outputs.
+files under a committed package root's `target/` directory (at the checkout
+root or a subdirectory containing a tracked `typelisp.pkg`) are allowed as
+derived outputs.
 Tracked files there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched
 checkout, including transitive imports. Only exact tracked file names qualify.
-A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
+A `target/` directory elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
 fetched and verified. If the remote is unavailable, verification failure stops
 the build and reports the corruption.
 
@@ -529,12 +627,18 @@ remote.
 To enable Bash completion for these commands, run
 `source scripts/typelisp-cache-completion.sh` from the repository checkout.
 
-Normal TypeLisp package dependencies belong to executable roots. A `staticlib`
-must be free of normal dependencies: if it declares one, validation stops at
-the first such alias before resolving a local path or fetching a Git source.
-Move that dependency into the consuming `bin` manifest, combine the libraries,
-or use `(link ...)` when the input is a native library rather than a TypeLisp
-package. The compiler-owned standard library is not a package dependency.
+Both executables and `staticlib` packages may declare normal TypeLisp package
+dependencies, forming an acyclic DAG of `staticlib` dependencies. Each package
+may directly import only the dependency aliases declared in its own manifest;
+transitive `.tli` interfaces are loaded so public API types remain usable and
+identical across diamond paths, while direct imports of undeclared transitive
+dependencies are rejected. A dependency package's own `test-only` dependencies
+and private `typelisp.lock` are ignored when it is acquired: the root package's
+`typelisp.lock` owns pinned commits for the entire transitive graph. Every
+package name in the graph must resolve to a single source path/commit, and path
+dependencies inside a fetched package remain confined to that fetched checkout
+root and subject to fetched link rules at every depth. The compiler-owned
+standard library is not a package dependency.
 
 ### Test-only and target-specific dependencies
 
@@ -577,7 +681,7 @@ its inline tests are validated only when the library is itself the root.
 revision before cache lookup. A matching tag or branch pin can replay its
 recorded commit even after the ref moves. An inactive dependency is never
 fetched or checked out. It uses the manifest revision, a matching named pin's
-recorded commit, or native [smart HTTPS ref discovery](git-http-transport.md)
+recorded commit, or native smart HTTPS ref discovery
 for a missing or refreshed branch or tag. The client uses platform trust
 and the server's hostname, with a separate 60-second deadline per inactive
 pin. It follows no redirects and sends no credentials. Active checkouts use the same
@@ -717,8 +821,10 @@ jq -e '.schema_version == 1
 jq -r '.native_link.entries[] | "\(.kind) \(.value)"' meta.json
 ```
 
-Macro-free packages use a metadata-only image. Macro-defining packages include
-one deterministic registration-table record per package-owned macro. Supported
+A library that needs no host catalog omits the image. Removing the last
+macro retires the previous catalog unless other compile-time metadata still
+requires it. A macro-defining package includes one deterministic
+registration-table record per package-owned macro. Supported
 expression/value transformer bodies compile into native template (nested calls,
 literals, plain symbols, unquoted operands, and unquote-splicing), literal,
 computed-if, and fold entries; supported let-rooted bodies evaluate computed
@@ -735,15 +841,13 @@ typelisp inspect target/dev/my-app.tlci
 The command validates and renders the image header, sections, package metadata,
 source binding, and frontend-surface inventory. It does not execute image code.
 
-Package builds discover dependency images from the executable root's direct
-dependency set and retain their admission state in a job-owned registry.
-Container integrity, package name/version, and the exact package-owned source
-set are checked before native use. A code-bearing image must also match the
-compiler's build-host platform and callback ABI, and every named host import
-must resolve before the loader maps it. The producer-compiler identity participates in the stable image
-key; exact identity with the running compiler is additionally required before
-hydrating compiler-internal frontend payloads. Native callback catalogs remain
-governed by their format, source, host, and callback-schema checks.
+Package builds open the selected images while walking the dependency graph
+and retain their admission state in a job-owned registry. The selected
+interface and image must match the package name and version and the running
+compiler's producer identity. The loader checks container integrity and the
+exact package-owned source set before native use. A code-bearing image must
+also match the compiler's build-host platform and callback ABI, and every
+named host import must resolve before the loader maps it.
 
 Ordinary source resolution still decides which macro declaration is visible,
 including aliases and shadowing, before a catalog can affect execution. The
@@ -794,10 +898,39 @@ identity change builds the affected runtime side while preserving byte-identical
 host `.tlci` output. Backend settings also affect `.tlci` when they change its
 compile-time metadata or code.
 
-The adjacent `<runtime-artifact>.runtime-inputs` file binds retained runtime
-outputs to all material codegen, assembler, archive producer, linker,
-compiler, tool, and dependency inputs and is managed as package build state. Linux assembly
-records the in-process assembler route and compiler producer identity.
+A library (`lib`) publishes a target-specific record beside its archive,
+for example `target/dev/libmath.a.generation` on Linux. A dependency build
+uses `target/dev/deps/libmath.a.generation`. The Windows target uses
+`math.lib.generation`. Records for both targets can coexist. Each record
+selects immutable metadata under the adjacent `.generations` directory.
+The metadata contains the interface and one length-framed transcript of
+the request, resolved sources and providers, compiler settings, selected
+outputs and any lint results. It selects the assembly and archive together
+(along with `<package>.h` and `<package>.c-abi-manifest` when the package
+declares package-owned `(:c-export ...)` functions) and the host image when
+present. When a `staticlib` package has zero package-owned `(:c-export ...)`
+declarations, `<package>.h` and `<package>.c-abi-manifest` are omitted and
+any stale copies are retired on commit; `typelisp clean` removes them as well.
+An interface-only check can publish a selection without an archive.
+
+The compiler checks the selected files against their recorded sizes and
+SHA-256 digests before reusing either side. It also checks the interface,
+host catalog, archive inventory, and (when present) the C ABI manifest schema,
+build coordinates, semantic `abi-digest`, archive/header bindings, and
+conventional `<package>.h`/`<package>.c-abi-manifest` copies. A missing,
+damaged or inconsistent selection triggers a rebuild. A matching request still requires a load
+to check which imports actually resolved. Required lint work can report
+`Built` even when the per-artifact events show a retained archive.
+
+The compiler replaces the record atomically after checking the new selection.
+It then updates conventional files for changed outputs, including the
+`.runtime-inputs` and `.lint` copies. Package links take the archive from
+the same selection as the interface and host macros. The executable's
+freshness check uses the selected archive's digest. Metadata and build
+events still show the conventional path. Changing or removing a copy
+alone does not trigger a rebuild or repair on a cache hit. If an external
+consumer needs the conventional files, run `typelisp clean` and rebuild
+to recreate them.
 
 An executable (`bin`) package publishes those runtime outputs through one
 generation record, `<runtime-artifact>.generation`. The record names an
@@ -817,18 +950,6 @@ record and outputs in charge; a failure updating a copy afterwards fails the bui
 next build repairs it. Writers hold the profile lock, remove stages a killed
 writer left, and remove generations that no readable record names.
 `typelisp clean` removes the record and the generations directory.
-
-Library (`lib`) packages still use the sequential commit below.
-The two freshness decisions are independent, but every changed side is staged and committed in
-one transaction. A failure before commit leaves the previous pair untouched;
-a commit failure attempts to restore every previous component in reverse
-order. If a filesystem error prevents a restore, the build still exits nonzero
-with the original commit error first, then reports the rollback error and the
-retained private `.tN` staging directory. Its affected `.previous` files are
-the recovery copies: inspect and restore them to the reported final paths
-before removing that directory. General failure cleanup does not delete those
-copies, including when cleanup is repeated. `typelisp clean` removes the
-runtime sidecar with the runtime artifact.
 
 Self-host bootstrap builds the compiler's exact embedded stdlib source set into
 a source-bound `stdlib.tlci`, embeds it in the next compiler stage, and validates
@@ -875,28 +996,21 @@ while removing the profile outputs. Contenders wait with normal cancellation
 delivery. The host releases the advisory lock when its owner exits, and the
 lock file stays in place for subsequent operations.
 
-The archive publisher keeps backups of the previous archive, assembly,
-interface, macro sidecar and fingerprint until the final cancellation check.
-During the transaction, Linux defers SIGINT and SIGTERM with default
+During library publication Linux defers SIGINT and SIGTERM with default
 dispositions when the CLI thread did not already block them. Windows defers
 Ctrl+C and Ctrl+Break on attached consoles. Cancellation stays deferred
-through stage cleanup. Handled Windows console cancellation exits
-with status 130. A cancellation observed at the final check triggers
-rollback and stage cleanup. If restoration fails, the diagnostic identifies
-the retained backups. An interruption before the transaction can leave staged
-files while preserving the previous generation. A cancellation that arrives
-after the check can end the command with the new generation already installed.
-If stage cleanup fails after commit, the build reports the failed path and
-leaves the new generation installed.
+through stage cleanup. Handled Windows console cancellation exits with
+status 130. Cancellation observed at the final check before replacing the
+record leaves the preceding selection in charge. A later interruption or
+copy failure can leave the new selection installed with incomplete copies.
 Dependency workers use the same publication path. Stopping only the scheduler
 does not signal its workers.
 
-Forced termination (such as SIGKILL or Windows `TerminateProcess`) and power
-loss bypass graceful cancellation. They can leave a partial output set and a
-private `.tN` stage containing `.previous` backups. A subsequent build checks
-the public files for freshness. Abandoned stages remain available for manual
-recovery. The dependency lockfile and sysroot publication contracts are
-described separately below.
+Forced termination can leave incomplete stages or unselected generations.
+A subsequent writer removes abandoned stages and collects generations
+unreachable from readable records. `typelisp clean` takes the profile lock
+and cleans package and dependency outputs, including their generation
+records. It preserves generations that another record still selects.
 
 Owned archives require no external archiver. The archive producer uses the
 in-process assemblers on both hosts. `config show` reports the package
@@ -933,8 +1047,9 @@ S-expression lockfile recording alias, normalized URL, pin, activation, and exac
 and a content-keyed package cache under `target/typelisp/cache/`. `--locked`
 requires matching lock entries and never rewrites the lockfile; `--update-lock`
 intentionally refreshes remote pins and commits only changed canonical bytes.
-The executable root owns every lock entry;
-a fetched or local library's own lockfile is never consulted.
+The root package owns every lock entry for the full transitive graph (using
+`<package>/<alias>` for transitive remote dependencies); a fetched or local
+library's own `typelisp.lock` is never consulted.
 
 Fetched packages are confined to their locked cache checkout. TypeLisp carries
 the remote provenance after resolution rewrites a dependency to a local cache
@@ -977,13 +1092,16 @@ An external edit that races the final comparison and OS replacement requires
 coordination by the editor. The filesystem flushes staged files. Directory entries have no
 sudden-power-loss durability guarantee.
 
-Every dependency package must be a static library without normal
-dependencies. The graph is therefore exactly one level deep, with every
-normal edge and remote pin visible in the executable root manifest. Direct libraries may build
-concurrently where the host supports it. A package build holds its libraries' profile artifacts
-through catalog admission and linking. Inside a package build, an import
-whose leading segment is a dependency alias, such as `(import math.src.lib)`,
-resolves from that dependency root.
+Every dependency package must be a static library, and dependencies form an
+acyclic DAG built in topological post-order. Each package may import only the
+aliases declared in its own manifest; transitive interfaces load for public
+types and share one identity across diamond paths. Each package name in the
+graph must resolve to one source, and anything brought in by a fetched package
+remains confined to its checkout root and obeys fetched link rules at every
+depth. Ready libraries may build concurrently where the host supports it, and
+the root links deduplicated transitive archives and native link rows. Inside a
+package build, an import whose leading segment is a dependency alias, such as
+`(import math.src.lib)`, resolves from that dependency root.
 
 The optional `(link ...)` section declares native link inputs per target and is
 not a TypeLisp package edge, so it is valid in a `staticlib` manifest. A
@@ -1089,23 +1207,20 @@ The resolver records debug mode per invocation. The compiler job carries it
 into lowering, optimizer span handling, backend emission, and native linking.
 Pass dumps, tracing, and IR verification use the active compilation's
 diagnostic settings and restore the enclosing settings when the job ends.
-A lock transaction receives the test controls captured by its submitting
-command. The relative release-file path is bound to the invocation directory.
 
 | Environment input | Use |
 | --- | --- |
-| `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots. The entry's local `stdlib/` tree still comes first, and the embedded stdlib after it. |
+| `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots and before the embedded stdlib. |
 | `TYPELISP_SYSROOT` | Automatic prebuilt stdlib location. A missing foreign target uses source. `none` disables discovery unless the invocation explicitly selects a sysroot. |
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
 | `TYPELISP_BACKEND_CODE_MODEL` | Code model for emitted native artifacts. |
-| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A [selected toolchain profile](native-link-v1.md#select-a-profile-for-builds) ignores all of these. |
+| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A selected toolchain profile ignores all of these. |
 | `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
 | `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |
 | `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Machine-local preference file discovery on the host. |
 | `TMPDIR`, `TEMP`, `TMP` | Machine-local temporary directories. |
 | `TYPELISP_DEPENDENCY_TLCI_VERIFY`, `TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE` | Dependency verification controls in builds that enable that instrumentation. |
-| `TYPELISP_PACKAGE_LOCK_TEST_FAULT`, `TYPELISP_PACKAGE_LOCK_TEST_PAUSE`, `TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE` | Package-lock test controls. |
 
 Environment inputs cannot replace the selected target, profile, backend,
 optimization level, debug mode, cfgs, or declared roots. A stdlib fallback is

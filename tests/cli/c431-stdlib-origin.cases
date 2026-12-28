@@ -1,6 +1,7 @@
 # The compiler knows a stdlib module by where it was loaded from, not by its
-# name (#12654). A file found as `stdlib/arena.tl` beside the program is not the
-# stdlib, and the error names `--stdlib-root`. The embedded and the prebuilt
+# name (#12654). A file that calls itself `stdlib.arena` is not the stdlib, and
+# the error names `--stdlib-root`. A `stdlib/` directory beside the program is
+# not read at all until it is named (#12744). The embedded and the prebuilt
 # stdlib, a `--stdlib-root` and a package's `(stdlib-root ...)` are.
 do none
 target -
@@ -43,11 +44,29 @@ file main.tl
     (deref b)))
 (define (main) : i64 (work 42))
 end-file
+file own-arena.tl
+(module stdlib.arena)
+(defstruct Arena (handle i64))
+(define (make) : Arena (Arena 12345678))
+end-file
+file own.tl
+(import own-arena as arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
 step source
-run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step own-name
+run check "{{dir}}/own.tl" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
-stderr contains main.tl:3:3
+stderr contains own.tl:3:3
 stderr contains name it with --stdlib-root
 step prebuilt
 run run "{{dir}}/main.tl" --opt-level {{opt}}
@@ -65,18 +84,14 @@ file main.tl
     (deref b)))
 (define (main) : i64 (work 42))
 end-file
-file bits.tl
-(import stdlib.math)
-(define (main) : i64 (math.f64-to-bits 1.0))
-end-file
 sh cp -R "{{root}}/stdlib" "{{dir}}/stdlib" && echo ";; edited" >> "{{dir}}/stdlib/arena.tl" && echo ";; edited" >> "{{dir}}/stdlib/math.tl"
 step unnamed
-run check "{{dir}}/main.tl" --no-prebuilt-stdlib
-exit 1
-stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
-stderr contains name it with --stdlib-root
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+cwd {{dir}}
 step unnamed-private-name
-run check "{{dir}}/bits.tl" --no-prebuilt-stdlib
+run check stdlib/math.tl --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0201]: typecheck: unbound name __tl_float_to_bits
 stderr contains name it with --stdlib-root
@@ -506,10 +521,8 @@ stderr contains argument 1 type mismatch
 stderr contains src/main.tl:2:
 step headerless-source
 run check "{{dir}}/hs2/main.tl" --no-prebuilt-stdlib
-exit 1
-stderr contains error[E0206]: typecheck: call `
-stderr contains argument 1 type mismatch
-stderr contains main.tl:2:
+exit 0
+stderr empty
 
 # The bare string helpers of a program that uses nothing else of the real
 # stdlib.string. A prebuilt interface loads only the rows a program uses, so its

@@ -1,7 +1,7 @@
 ;; Sequential verification over a replayable, immutable ELF acquisition.
+(import linker_build_id as id_hash)
 (import linker_elf_static_build_id as build_id)
 (import stdlib.byte_le as le)
-(import stdlib.crypto_sha256 as sha)
 (import stdlib.iterator)
 (import stdlib.math)
 (import stdlib.sort)
@@ -178,7 +178,7 @@
 ;; The only whole-image pass reads through EOF, comparing the original
 ;; descriptor as it zeroes that range in the reusable hash buffer.
 (define (hash-replay!
-  [state : (&mut sha.Sha256State)]
+  [state : (&mut id_hash.State)]
   [source : (& ReplayStream)]
   [cursor : (&mut build_id.Cursor)]
   [descriptor : (& build_id.Descriptor)]
@@ -205,16 +205,7 @@
                 (build_id.SourceFailure
                   "build ID source changed across replays"))))
           (set! (array-ref cursor.chunk (- i start)) (cast 0 : u8)))
-        (match (unsafe
-          (sha.update-from-pointer!
-            state
-            (ptr-cast (__tl_array-data cursor.chunk) : (Ptr u8))
-            count))
-          [(Sha256UpdateErr _)
-            (return
-              (Err
-                (build_id.ImageFailure "cannot hash ELF build ID transcript")))]
-          [(Sha256UpdateOk) unit])))
+        (id_hash.update! state (__tl_bytes-view cursor.chunk 0 count))))
     (unless
       (=
         (try (read-some! source (&mut cursor.offset) (&mut cursor.chunk) 0 1))
@@ -231,7 +222,7 @@
   (let
     [elf-type : i64 (try (build_id.required-type policy))]
     [n : i64 source.size]
-    [state : sha.Sha256State (sha.new)]
+    [state : id_hash.State (id_hash.new)]
     (when
       (< n 64)
       (return (Err (build_id.ImageFailure "invalid build ID image size"))))

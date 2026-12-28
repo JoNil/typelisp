@@ -8,7 +8,6 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_load as load)
-(import compiler_typecheck_api as tc_api)
 (import compiler_typecheck_core as tc_core)
 (import sym_i64_env)
 (import stdlib.byte_buf)
@@ -910,7 +909,8 @@
                     (& stdlib-roots)
                     (ast.AstMaybeModuleName.Some
                       (ci.intern "cleanup_app.src.main"))
-                    (sym_i64_env.sym-i64-empty))
+                    (sym_i64_env.sym-i64-empty)
+                    false)
                     [(Err _) false]
                     [(Ok entry-decls entry-paths entry-modules _)
                       (let
@@ -946,7 +946,7 @@
                               stdlib-roots
                               (sym_i64_env.sym-i64-empty)
                               "pkg-cleanup-10831"
-                              tc_api.typecheck-post-expand-keep))]
+                              lower.LowerPostExpand.Keep))]
                         (match result
                           [(Ok program _ lower-owner)
                             (let

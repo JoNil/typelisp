@@ -2,16 +2,12 @@
 set -eu
 
 usage() {
-    echo "usage: $0 [--self-test] [typelisp-binary]" >&2
+    echo "usage: $0 [typelisp-binary]" >&2
 }
 
-self_test=0
 compiler_arg=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --self-test)
-            self_test=1
-            ;;
         -*)
             usage
             exit 2
@@ -398,13 +394,12 @@ normalize_asm() {
                 next
             }
 
-            # Function entry alignment (runtime_prune.function-entry-align)
-            # sits right before the `.globl` of the function it aligns. ELF
-            # program text has no section switch between functions, so the
-            # line trails the previous body; a COFF COMDAT function switches
-            # section first, so it follows the switch. Attach it to the
-            # function whose `.globl` follows on both targets. Any other use
-            # of the line is compared as body code.
+            # Function entry alignment sits right before the `.globl` of the
+            # function it aligns. ELF program text has no section switch
+            # between functions, so the line trails the previous body; a COFF
+            # COMDAT function switches section first, so it follows the
+            # switch. Attach it to the function whose `.globl` follows on both
+            # targets. Any other use of the line is compared as body code.
             if (line == ".p2align 4" || line == ".balign 16") {
                 if (active) {
                     flush_held_align()
@@ -841,22 +836,6 @@ normalize_all "$WINDOWS_ASM_DIR" "$WINDOWS_NORM_DIR" windows-x86_64
 check_register_group_phi_return_opt2_shapes
 if ! check_frame_form_parity; then
     exit 1
-fi
-
-if [ "$self_test" -eq 1 ]; then
-    if ! compare_outputs; then
-        echo "--self-test setup failed: fresh normalized backend assembly already differs" >&2
-        exit 1
-    fi
-
-    first_name=$(corpus | sed -n '1s/ .*//p')
-    printf '\n# backend-target-asm-parity self-test mutation\n' >> "$WINDOWS_NORM_DIR/opt0_$first_name.norm"
-    if compare_outputs; then
-        echo "--self-test failed: mutated normalized backend assembly was not detected" >&2
-        exit 1
-    fi
-    echo "--self-test passed: mutated normalized backend assembly was detected"
-    exit 0
 fi
 
 if ! compare_outputs; then

@@ -25,7 +25,8 @@ count-fixed = 1 _tl_licm_memclean_global_promote_gcell_a(%rip)
 # (directly or via its shared argument-copy entry).
 match ^[[:space:]]+call (_tl_licm_memclean_global_promote_mix|{{entry}})$
 in fn _tl_licm_memclean_global_promote_pressured_scan
-count-fixed = 2 _tl_licm_memclean_global_promote_gcell_b(%rip)
+# One load in the loop serves both reads of the trip.
+count-fixed = 1 _tl_licm_memclean_global_promote_gcell_b(%rip)
 contains call _tl_licm_memclean_global_promote_mix
 in fn _tl_licm_memclean_global_promote_writer_scan
 count-fixed = 2 _tl_licm_memclean_global_promote_gcell_c(%rip)

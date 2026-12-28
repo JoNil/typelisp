@@ -117,14 +117,15 @@ compiler=$1
 command=$2
 target=$3
 cd "$4"
+mkdir unused
 parent=lib/private
 mode=$(stat -c '%a' "$parent")
 embedded_mode=$(stat -c '%a' lib/compress)
 trap 'chmod "$mode" "$parent"; chmod "$embedded_mode" lib/compress' EXIT
 ulimit -c 0
 "$compiler" "$command" main.tl --target "$target" --stdlib-root lib > readable.out
-"$compiler" "$command" main.tl --target "$target" --stdlib-root missing --stdlib-root fallback >> readable.out
-"$compiler" "$command" embedded.tl --target "$target" --stdlib-root missing >> readable.out
+"$compiler" "$command" main.tl --target "$target" --stdlib-root unused --stdlib-root fallback >> readable.out
+"$compiler" "$command" embedded.tl --target "$target" --stdlib-root unused >> readable.out
 chmod a-x "$parent" lib/compress
 if ( : < "$parent/note.txt" ) 2>/dev/null; then
     echo "Skipping denied root check because this process can traverse $parent"

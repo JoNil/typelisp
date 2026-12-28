@@ -18,9 +18,8 @@
 (import package_source_core)
 (import compiler_load as load)
 (import compiler_target_cfg_core as target_cfg)
-(import rewrite_tx_core as rewrite_tx)
-(import rewrite_tx_publish)
-(import (vector.vector rewrite_tx.Candidate core) as fmt_cvec)
+(import atomic_write)
+(import (vector.vector atomic_write.Candidate core) as fmt_cvec)
 
 (defenum FmtConfig
   (File bool fmt_svec.Vec)
@@ -159,28 +158,19 @@
         (str_cat.str-cat line "\n"))
       (str_cat.str-cat line "\n"))))
 
-;; Publish every changed file through one rewrite transaction: a crash or
-;; failure leaves either all old or all new contents, and a file edited since
-;; it was read is reported as stale with nothing written.
+;; Publish every changed file via crash-safe per-file atomic replacement: a
+;; file edited since it was read is reported as stale without overwriting it.
 (define (fmt-publish
-  [changes : (&mut changes-l fmt_cvec.Vec)]
-  [fault : (-> i64 i64 rewrite_tx.Fault)])
+  [changes : (& fmt_cvec.Vec)]
+  [fault : (-> atomic_write.FaultStep i64 atomic_write.Fault)])
   (:cold) : i64
-  (match (rewrite_tx_publish.publish "fmt" changes fault fmt-report)
+  (match (atomic_write.publish "fmt" changes fault fmt-report)
     [(Committed) 0]
     [(Unchanged) 0]
     [_ 1]))
 
 (define (fmt-files [check : bool] [paths : fmt_svec.Vec] [status : i64])
   (:cold) : i64
-  ;; Finish a rewrite an earlier fmt left interrupted before reading anything,
-  ;; whichever of its files still need formatting now.
-  (unless
-    check
-    (match (rewrite_tx_publish.recover-inputs "fmt" (& paths) fmt-report)
-      [(Unchanged) unit]
-      [(Recovered) unit]
-      [_ (return 1)]))
   (let
     [changes : fmt_cvec.Vec (fmt_cvec.new)]
     (for [index (iterator.range 0 (fmt_svec.len (& paths)))]
@@ -193,7 +183,7 @@
             [else
               (fmt_cvec.push-ref!
                 (&mut changes)
-                (rewrite_tx.Candidate path file.source file.formatted))
+                (atomic_write.Candidate path file.source file.formatted))
               0])]
         (set!
           status
@@ -201,7 +191,7 @@
             file-status
             status))))
     (let
-      [published : i64 (fmt-publish (&mut changes) rewrite_tx.no-faults)]
+      [published : i64 (fmt-publish (& changes) atomic_write.no-faults)]
       (if (= status 0)
         published
         status))))

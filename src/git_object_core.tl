@@ -87,41 +87,58 @@
     [width : i64 (git-object-id-bytes format)]
     [out : byte_buf.ByteBufBuilder
       (byte_buf.byte-buf-builder-with-capacity width)]
-    [index : i64 0]
+    [nonzero : bool false]
     (when
       (!= (string.string-length hex) (* width 2))
       (return (Err "git object: invalid hexadecimal object ID width")))
-    (while (< index (* width 2))
+    (for [index (iterator.range 0 width)]
       (let
-        [high : i64 (git-object-hex-digit (git-object-byte hex index))]
-        [low : i64 (git-object-hex-digit (git-object-byte hex (+ index 1)))]
+        [high : i64 (git-object-hex-digit (git-object-byte hex (* index 2)))]
+        [low : i64
+          (git-object-hex-digit (git-object-byte hex (+ (* index 2) 1)))]
+        [octet : i64 (+ (* high 16) low)]
         (when
           (or (< high 0) (< low 0))
           (return (Err "git object: noncanonical hexadecimal object ID")))
-        (byte_buf.byte-buf-builder-push
-          (&mut out)
-          (cast (+ (* high 16) low) : u8))
-        (+= index 2)))
-    (git-object-id-from-binary
-      format
-      (byte_buf.byte-buf-builder-finish-string (& out)))))
+        (when (!= octet 0) (set! nonzero true))
+        (set! (array-ref out.slots index) (cast octet : u8))))
+    (set! out.len width)
+    (if nonzero
+      (Ok
+        (GitObjectId
+          format
+          (byte_buf.byte-buf-builder-finish-string (& out))
+          (string.substring hex 0 (* width 2))))
+      (Err "git object: zero object ID is reserved"))))
 
 (define (git-object-id-valid?
   [format : GitObjectFormat]
   [id : (& id GitObjectId)]) : bool
-  (and
-    (match (& id.format)
-      [(Sha1)
-        (match format
-          [(Sha1) true]
-          [_ false])]
-      [(Sha256)
-        (match format
-          [(Sha256) true]
-          [_ false])])
-    (match (git-object-id-from-hex format (& id.hex))
-      [(Err _) false]
-      [(Ok checked) (string.eq checked.binary (& id.binary))])))
+  (let
+    [width : i64 (git-object-id-bytes format)]
+    [id-width : i64
+      (match (& id.format)
+        [(Sha1) 20]
+        [(Sha256) 32])]
+    [nonzero : bool false]
+    (when
+      (or
+        (!= id-width width)
+        (!= (string.string-length (& id.binary)) width)
+        (!= (string.string-length (& id.hex)) (* width 2)))
+      (return false))
+    (for [index (iterator.range 0 width)]
+      (let
+        [octet : i64 (git-object-byte (& id.binary) index)]
+        [high : i64
+          (git-object-hex-digit (git-object-byte (& id.hex) (* index 2)))]
+        [low : i64
+          (git-object-hex-digit (git-object-byte (& id.hex) (+ (* index 2) 1)))]
+        (when
+          (or (< high 0) (< low 0) (!= (+ (* high 16) low) octet))
+          (return false))
+        (when (!= octet 0) (set! nonzero true))))
+    nonzero))
 
 (define (git-object-kind-name [kind : GitObjectKind]) : String
   (match kind

@@ -24,6 +24,7 @@
 (import compiler_intern_state as cis)
 (import compiler_ir_types as ir)
 (import compiler_load)
+(import package_source_core)
 (import compiler_lower as lower)
 (import compiler_profile_state as profile_state)
 (import compiler_typecheck_api)
@@ -1523,47 +1524,71 @@
   (let
     [roots : cli_svec.Vec (cli_svec.new)]
     (cli_svec.push-ref! (&mut roots) root)
-    (compiler_load.compiler-load-stdlib-owned-path-at cwd path (& roots))))
+    (compiler_load.compiler-load-stdlib-owned-path-at
+      (& compiler_load.compiler-load-active-session-state)
+      cwd
+      path
+      (& roots))))
 
-;: Every spelling of one entry under one root names the same module (#9233).
+;: Every spelling of one entry under one root names the same file below it
+;: (#9233), whatever the root's directory is called (#12559). Which of those files
+;: are stdlib modules is up to the embedded stdlib, which this build lacks.
 (define (tltest-entry-identity-self-test?) : bool
   (and
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w"
         "/w/lib/stdlib/qmac.tl"
         "lib/stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w"
         "lib/./stdlib/qmac.tl"
         "/w/lib/stdlib/")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w/lib/stdlib"
         "qmac.tl"
         "/w/lib/stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w/other"
         "../lib/stdlib/nested/qmac.tl"
         "../lib/stdlib")
-      "stdlib/nested/qmac.tl")
+      "nested/qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "C:\\w"
         "C:\\w\\lib\\stdlib\\qmac.tl"
         "lib\\stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "C:/w"
         "lib\\stdlib\\qmac.tl"
         "C:\\w\\lib\\stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
+    (string.eq
+      (compiler_load.compiler-load-path-below-root-at
+        "C:/w"
+        "lib/stdlib/qmac.tl"
+        "C:\\w\\lib\\stdlib\\")
+      "qmac.tl")
+    (string.eq
+      (compiler_load.compiler-load-path-below-root-at
+        "/w"
+        "/w/lib/mystd/qmac.tl"
+        "lib/mystd")
+      "qmac.tl")
+    (string.eq
+      (compiler_load.compiler-load-path-below-root-at
+        "/w"
+        "/w/lib/stdlibx/qmac.tl"
+        "/w/lib/stdlib")
+      "")
     (string.eq
       (tltest-entry-identity-owned-path "" "stdlib/math.tl" "stdlib")
       "stdlib/math.tl")
@@ -1571,21 +1596,8 @@
       (tltest-entry-identity-owned-path "/w/stdlib" "stdlib/x.tl" ".")
       "stdlib/x.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
-        "/w"
-        "/w/lib/stdlibx/qmac.tl"
-        "/w/lib/stdlib")
-      "/w/lib/stdlibx/qmac.tl")
-    (string.eq
-      (tltest-entry-identity-owned-path "/w" "/w/lib/mystd/qmac.tl" "lib/mystd")
-      "/w/lib/mystd/qmac.tl")
-    (string.eq
       (compiler_load.compiler-load-canonical-module-id-from-path
-        (&
-          (tltest-entry-identity-owned-path
-            "/w/other"
-            "/w/lib/stdlib/qmac.tl"
-            "../lib/stdlib")))
+        "stdlib/qmac.tl")
       "stdlib.qmac")))
 
 (test
@@ -1595,74 +1607,100 @@
     (io.panic "test CLI entry module identity depends on the entry spelling")))
 
 (define (tltest-package-integration-filter-self-test?) : bool
-  (let
-    [tests-prefix : String (tltest.tltest-package-tests-prefix "repo")]
-    [integration-source : String
-      (compiler_load.compiler-load-normalize-path
-        "repo/tests/integration/hello.tl")]
-    (and
-      (tltest.tltest-package-reserved-fixture-source?
-        (string.copy (& integration-source))
-        (& tests-prefix)
-        true)
-      (not
-        (tltest.tltest-package-reserved-fixture-source?
-          integration-source
-          (& tests-prefix)
-          false))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/format_golden/char_literal.tl"
-          (& tests-prefix)))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/golden/tl_emit_program.tl"
-          (& tests-prefix)))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/inline/auto_discovery.tl"
-          (& tests-prefix)))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/no-libc/probe.tl"
-          (& tests-prefix)))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/public-tools/fixture.tl"
-          (& tests-prefix)))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/safety/array_bounds_trap.tl"
-          (& tests-prefix)))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/spmd/masked_if_i64.tl"
-          (& tests-prefix)))
-      (not
-        (tltest.tltest-package-integration-source?
-          "repo/tests/tlci/corpus_emit.tl"
-          (& tests-prefix)))
-      (tltest.tltest-package-integration-source?
-        "repo/tests/integration/hello.tl"
-        (& tests-prefix))
-      (tltest.tltest-package-integration-source?
-        "repo/tests/basic.tl"
-        (& tests-prefix))
-      (tltest.tltest-package-integration-source?
-        "repo/tests/nested/more.tl"
-        (& tests-prefix))
-      (tltest.tltest-package-integration-source?
-        "repo/tests/safety_extra/example.tl"
-        (& tests-prefix))
-      (tltest.tltest-package-integration-source?
-        "repo/tests/tlci_extra/example.tl"
-        tests-prefix))))
+  (match (fs.try-create-temp-dir "typelisp test integration discovery")
+    [(ErrIoString _) false]
+    [(OkIoString root)
+      (let
+        [tests-dir : String (fs.path-join (& root) "tests")]
+        [integration-dir : String (fs.path-join (& tests-dir) "integration")]
+        [safety-dir : String (fs.path-join (& tests-dir) "safety")]
+        [fixtures-dir : String (fs.path-join (& tests-dir) "fixtures")]
+        [marked-dir : String (fs.path-join (& tests-dir) "marked")]
+        [app-test : String (fs.path-join (& integration-dir) "app_test.tl")]
+        [safety-test : String (fs.path-join (& safety-dir) "check_test.tl")]
+        [fixture-test : String (fs.path-join (& fixtures-dir) "case_test.tl")]
+        [marker : String (fs.path-join (& marked-dir) ".typelisp-test-fixture")]
+        [marked-test : String (fs.path-join (& marked-dir) "skip.tl")]
+        [ok : bool false]
+        (when
+          (and
+            (match (fs.try-mkdir-if-missing (& tests-dir))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (fs.try-mkdir-if-missing (& integration-dir))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (fs.try-mkdir-if-missing (& safety-dir))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (fs.try-mkdir-if-missing (& fixtures-dir))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (fs.try-mkdir-if-missing (& marked-dir))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (io.try-write-file
+              (& app-test)
+              (byte_buf.str-as-bytes "(define (main) : i64 0)\n"))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (io.try-write-file
+              (& safety-test)
+              (byte_buf.str-as-bytes "(define (main) : i64 0)\n"))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (io.try-write-file
+              (& fixture-test)
+              (byte_buf.str-as-bytes "(define (main) : i64 0)\n"))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (io.try-write-file (& marker) (byte_buf.str-as-bytes ""))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (io.try-write-file
+              (& marked-test)
+              (byte_buf.str-as-bytes "(define (main) : i64 1)\n"))
+              [(OkIoUnit) true]
+              [_ false]))
+          (match (package_source_core.package-source-scan-optional-dir
+            "test"
+            (string.copy (& root))
+            "tests"
+            (cli_svec.new))
+            [(Ok items)
+              (let
+                [expected-fixture : String
+                  (compiler_load.compiler-load-normalize-path (& fixture-test))]
+                [expected-app : String
+                  (compiler_load.compiler-load-normalize-path (& app-test))]
+                [expected-safety : String
+                  (compiler_load.compiler-load-normalize-path (& safety-test))]
+                (set!
+                  ok
+                  (and
+                    (= (cli_svec.len (& items)) 3)
+                    (string.eq (cli_svec.get (& items) 0 "") expected-fixture)
+                    (string.eq (cli_svec.get (& items) 1 "") expected-app)
+                    (string.eq (cli_svec.get (& items) 2 "") expected-safety))))]
+            [(Err _) unit]))
+        (fs.try-remove-file (& marked-test))
+        (fs.try-remove-file (& marker))
+        (fs.try-remove-file (& fixture-test))
+        (fs.try-remove-file (& safety-test))
+        (fs.try-remove-file (& app-test))
+        (fs.try-remove-dir-if-exists (& marked-dir))
+        (fs.try-remove-dir-if-exists (& fixtures-dir))
+        (fs.try-remove-dir-if-exists (& safety-dir))
+        (fs.try-remove-dir-if-exists (& integration-dir))
+        (fs.try-remove-dir-if-exists (& tests-dir))
+        (fs.try-remove-dir-if-exists (& root))
+        ok)]))
 
 (test
-  test-cli-package-integration-skips-reserved-fixtures
+  test-cli-package-integration-discovers-user-dirs-and-skips-fixture-markers
   (if (tltest-package-integration-filter-self-test?)
     unit
-    (io.panic "test CLI package integration filter mismatch")))
+    (io.panic "test CLI package integration discovery mismatch")))
 
 (define (tltest-maybe-string-some? [value : tltest.TestMaybeString]) : bool
   (match value
@@ -1741,6 +1779,12 @@
 (test
   test-cli-prelude-source-roots-name-the-source-root
   (let
+    ;; No TYPELISP_STDLIB_ROOT: the unit gate's would resolve the module (#12744).
+    [paths (compiler_load.compiler-load-active-invocation-paths)]
+    [saved : compiler_load.CompilerCommandSession
+      (begin
+        (set! paths.stdlib-fallback "")
+        (compiler_load.compiler-command-session-enter (& paths)))]
     [configured-in : cli_svec.Vec (cli_svec.new)]
     [_ : unit (cli_svec.push-ref! (&mut configured-in) "stdlib")]
     [own : cli_svec.Vec
@@ -1751,6 +1795,7 @@
       (tltest.tltest-source-roots "stdlib/core_macros.tl" configured-in)]
     [ordinary : cli_svec.Vec
       (tltest.tltest-source-roots "stdlib/math.tl" (cli_svec.new))]
+    (compiler_load.compiler-command-session-finish saved 0)
     (unless
       (and
         (= (cli_svec.len (& own)) 1)
@@ -2647,23 +2692,35 @@
 
 (test
   test-cli-jobs-values-and-effective-bound
-  (unless
-    (and
-      (= (tltest.tltest-parse-jobs "auto") -1)
-      (= (tltest.tltest-parse-jobs "64") 64)
-      (= (tltest.tltest-parse-jobs "65") 0)
-      (= (tltest.tltest-parse-jobs "0") 0)
-      (= (tltest.tltest-parse-jobs "+2") 0)
-      (= (tltest.tltest-parse-jobs "-2") 0)
-      (= (tltest.tltest-parse-jobs "1.5") 0)
-      (= (tltest.tltest-parse-jobs "18446744073709551618") 0)
-      (= (tltest.tltest-effective-jobs 0 42 32 4) 1)
-      (= (tltest.tltest-effective-jobs 64 1 32 4) 1)
-      (= (tltest.tltest-effective-jobs -1 42 32 4) 4)
-      (= (tltest.tltest-effective-jobs -1 42 2 4) 2)
-      (= (tltest.tltest-effective-jobs -1 1 32 4) 1)
-      (= (tltest.tltest-effective-jobs -1 0 32 4) 0))
-    (io.panic "test CLI jobs bound or parsing mismatch")))
+  (let
+    [linux-limits : tltest.TlTestStageLimits
+      (tltest.tltest-stage-limits-v1 (Linux))]
+    [windows-limits : tltest.TlTestStageLimits
+      (tltest.tltest-stage-limits-v1 (Windows))]
+    (unless
+      (and
+        (= (tltest.tltest-parse-jobs "auto") -1)
+        (= (tltest.tltest-parse-jobs "64") 64)
+        (= (tltest.tltest-parse-jobs "65") 0)
+        (= (tltest.tltest-parse-jobs "0") 0)
+        (= (tltest.tltest-parse-jobs "+2") 0)
+        (= (tltest.tltest-parse-jobs "-2") 0)
+        (= (tltest.tltest-parse-jobs "1.5") 0)
+        (= (tltest.tltest-parse-jobs "18446744073709551618") 0)
+        (= linux-limits.auto-jobs 4)
+        (= windows-limits.auto-jobs linux-limits.auto-jobs)
+        (> windows-limits.auto-jobs 1)
+        (= (tltest.tltest-effective-jobs 0 42 32 4) 1)
+        (= (tltest.tltest-effective-jobs 64 1 32 4) 1)
+        (= (tltest.tltest-effective-jobs -1 42 32 4) 4)
+        (= (tltest.tltest-effective-jobs -1 42 2 4) 2)
+        (= (tltest.tltest-effective-jobs -1 1 32 4) 1)
+        (= (tltest.tltest-effective-jobs -1 0 32 4) 0)
+        (> (tltest.tltest-effective-jobs -1 42 8 windows-limits.auto-jobs) 1)
+        (=
+          (tltest.tltest-effective-jobs -1 42 8 windows-limits.auto-jobs)
+          (tltest.tltest-effective-jobs -1 42 8 linux-limits.auto-jobs)))
+      (io.panic "test CLI jobs bound or parsing mismatch"))))
 
 (test
   test-cli-staging-count-and-byte-boundaries
