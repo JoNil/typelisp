@@ -61,14 +61,13 @@
   [o : cor.CoffObject]) : graph.Status
   (let
     [first g.sections.len]
-    (explain.open-input!
-      (&mut g.explain)
-      (if (< origin.member.ordinal 0)
-        -1
-        (cast origin.member.archive.input : i64))
-      origin.member.ordinal
-      ""
-      first)
+    [file
+      (cond
+        [(= origin.member.ordinal input.runtime-ordinal)
+          (explain.file! (&mut g.explain) (& (input.object-label (& origin) 0)))]
+        [(< origin.member.ordinal 0) -1]
+        [else (cast origin.member.archive.input : i64)])]
+    (explain.open-input! (&mut g.explain) file origin.member.ordinal "" first)
     (try (input.object! g policy (& raw) (& o) (& origin) inspect.enabled))
     (explain.close-input! (&mut g.explain) g.sections.len)
     (when

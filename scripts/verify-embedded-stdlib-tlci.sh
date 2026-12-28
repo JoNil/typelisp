@@ -138,6 +138,7 @@ if [ -z "${TYPELISP_EMBEDDED_STDLIB_SOURCE_ROOT:-}" ] &&
     [ -s "$BOOTSTRAP_IMAGE_DIR/coverage.txt" ] &&
     [ -s "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci" ] &&
     [ -s "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.tlch" ] &&
+    [ -s "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.obj" ] &&
     IFS='|' read -r _receipt_host _receipt_compiler _receipt_hash _receipt_builder < "$BOOTSTRAP_IMAGE_DIR/receipt" &&
     [ "$_receipt_host" = "$HOST_TARGET" ] && [ -n "$_receipt_builder" ]; then
     _compiler_sha256=$(sha256sum -b < "$COMPILER")
@@ -319,6 +320,7 @@ if [ "$_rc_build_b" -eq 0 ] && [ -n "$_receipt_source" ]; then
         [ "$_receipt_builder" = "$(cat "$BUILD_B_DIR/builder-key.txt")" ]; then
         cp "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci" "$IMAGE_A"
         cp "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.tlch" "$ENVELOPE_A"
+        cp "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.obj" "$IMAGE_A.obj"
         cp "$BOOTSTRAP_IMAGE_DIR/coverage.txt" "$COVERAGE_LOG"
         _reused_a=1
         echo "[embedded-stdlib-tlci] determinism A reused bootstrap's stage2 image"
@@ -338,8 +340,10 @@ if [ "$_reused_a" -eq 0 ]; then
     echo "[embedded-stdlib-tlci] determinism A built from source"
     cp "$EMBEDDED_IMAGE" "$IMAGE_A"
     cp "$EMBEDDED_IMAGE.tlch" "$ENVELOPE_A"
+    cp "$EMBEDDED_IMAGE.obj" "$IMAGE_A.obj"
 fi
 
+cmp "$IMAGE_A.obj" "$IMAGE_B.obj"
 if ! cmp -s "$IMAGE_A" "$IMAGE_B"; then
     echo "embedded stdlib tlci build is not deterministic" >&2
     exit 1
@@ -355,6 +359,7 @@ if [ "$_reused_a" -eq 1 ]; then
         "$BUILD_B_DIR/prelude-surface-$HOST_TARGET.rodata" "${EMBEDDED_IMAGE%/*}/"
     cp "$IMAGE_B" "$EMBEDDED_IMAGE"
     cp "$ENVELOPE_B" "$EMBEDDED_IMAGE.tlch"
+    cp "$IMAGE_B.obj" "$EMBEDDED_IMAGE.obj"
 fi
 # The frontend surface names prelude sources root-relatively (`stdlib/...`), so
 # the image must not depend on, or show users, this checkout's location (#9667).
