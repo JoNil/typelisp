@@ -323,7 +323,7 @@
     [final
       (peephole.compiler-backend-win64-lower-unwind
         (backend.compiler-backend-stream-state-new)
-        (peephole.compiler-backend-expand-stack-probes text false)
+        text
         (arena.current))]
     (match (coff.assemble-windows-x64-object (& final) false)
       [(Ok object) object.bytes]
