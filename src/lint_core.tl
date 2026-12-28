@@ -2755,7 +2755,7 @@
         [with-receiver : LintNames (lint-expr-names receiver names)]
         (lint-expr-names
           value
-          (if dead-code?
+          (if (and dead-code? (not (ast.ast-tuple-set-field-id? field)))
             (lint-names-add with-receiver field)
             with-receiver)))]
     [_ (lint-expr-children-names (ast.ast-node-get expr-id) names)]))
