@@ -6,7 +6,7 @@ opt -
 
 # ------------------------------------------------------ SIMD staging region
 
-# Byte and word shifts need none (C449).
+# Byte and word shifts need none.
 #
 # #7497: the staged SIMD sequences address one per-function frame region
 # instead of moving %rsp: AVX2 predicated and tail-mask lane staging. The only
@@ -30,7 +30,7 @@ in fn _tl_word_shift_value_types_run_direct_i16
 count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
 not-match ^[[:space:]]+vpmov[sz]xwd [0-9]+\(%rsp\)
 
-# A shuffle stages nothing (C449), and its selector abort calls out from the
+# A shuffle stages nothing, and its selector abort calls out from the
 # ordinary frame: no stack motion at the call site.
 case simd-shuffle-abort-frame
 source tests/integration/spmd_shuffle_abort_nested.tl

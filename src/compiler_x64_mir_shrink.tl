@@ -1,6 +1,6 @@
 ;; compiler_x64_mir_shrink.tl - Closed-image size passes over the committed
-;; typed MIR functions of a data sink. They are encoded after the legacy text
-;; closed-image passes ran, so they plan their own:
+;; typed MIR functions of a data sink. They are planned here and carried out
+;; when the functions are encoded:
 ;; - identical code folding: functions whose MirInstr streams, blocks, SEH
 ;;   shape and abort rows match (up to their own symbol and function-local
 ;;   label numbering) keep the first body, and the other symbol becomes an

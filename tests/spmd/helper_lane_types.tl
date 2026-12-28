@@ -1,4 +1,4 @@
-;; C449: calls of out-of-line foreach helpers with lanes of every integer width,
+;; Calls of out-of-line foreach helpers with lanes of every integer width,
 ;; `f32` and `bool` as arguments and results. More values and lane masks live
 ;; across the calls than there are vector registers, and shifts of narrow lanes,
 ;; which use the registers that reload a spilled argument, stand between them: by

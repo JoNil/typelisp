@@ -1,10 +1,10 @@
-# C449: calls of out-of-line foreach helpers on typed MIR.
+# Calls of out-of-line foreach helpers on typed MIR.
 target -
 
 # Helper calls in tail position, as arguments of each other, and with uniforms
 # in registers and on the stack.
-case c449-helper-calls-run
-source tests/spmd/c449_helper_calls.tl
+case helper-calls-run
+source tests/spmd/helper_calls.tl
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -12,8 +12,8 @@ exit 42
 
 # Varying values and lane masks live across helper calls, more than there are
 # registers, in the foreach body and in a helper.
-case c449-helper-live-values-run
-source tests/spmd/c449_helper_live_values.tl
+case helper-live-values-run
+source tests/spmd/helper_live_values.tl
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -21,8 +21,8 @@ exit 42
 
 # The same with f32 and f64 lanes and lane masks as arguments and results. An
 # argument in a scratch register must outlive the reload of the other ones.
-case c449-helper-float-lanes-run
-source tests/spmd/c449_helper_float_lanes.tl
+case helper-float-lanes-run
+source tests/spmd/helper_float_lanes.tl
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
@@ -30,64 +30,64 @@ exit 42
 
 # More varying values and bools than AVX-512 has argument registers for: it once
 # took at most eight values and five bools.
-case c449-helper-many-args-run
-source tests/spmd/c449_helper_many_args.tl
+case helper-many-args-run
+source tests/spmd/helper_many_args.tl
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
 # A mask result and its caller: 4 f32 lanes are one SSE2 register.
-case c449-helper-float-lanes-typed
-source tests/spmd/c449_helper_float_lanes.tl
+case helper-float-lanes-typed
+source tests/spmd/helper_float_lanes.tl
 opt 0 2
 mode sse2 avx2 avx512
 args --debug
-in fn _tl___tl_spmd_ret_varying___tl_lambda_c449_helper_float_lanes_fill_f32_0
+in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_float_lanes_fill_f32_0
 contains call _tl___tl_spmd_ret_mask_
 contains .Lmir_fn_end
-in fn _tl___tl_spmd_ret_mask___tl_lambda___tl_spmd_ret_varying___tl_lambda_c449_helper_float_lanes_fill_f32_0_1
+in fn _tl___tl_spmd_ret_mask___tl_lambda___tl_spmd_ret_varying___tl_lambda_helper_float_lanes_fill_f32_0_1
 contains .Lmir_fn_end
 
 # A vector helper is typed MIR. It reads its arguments from the block at %r10
 # and leaves the upper half of a varying result to its caller.
-case c449-vector-helper-typed
-source tests/spmd/c449_helper_calls.tl
+case vector-helper-typed
+source tests/spmd/helper_calls.tl
 opt 0 1 2 s
 mode sse2 avx2 avx512
 args --debug
-in fn _tl___tl_spmd_ret_varying___tl_lambda_c449_helper_calls_fill_0
+in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_calls_fill_0
 match (movdqu|movups|vmovdqu|vmovups) 16\(%r10\), %xmm|vmovdqu 32\(%r10\), %ymm|vmovdqu64 64\(%r10\), %zmm
 not-contains vzeroupper
 contains .Lmir_fn_end
 
 # So is the caller. The block's address is the last thing it sets up.
-case c449-vector-helper-call-typed
-source tests/spmd/c449_helper_live_values.tl
+case vector-helper-call-typed
+source tests/spmd/helper_live_values.tl
 opt 0 1 2 s
 mode sse2 avx2 avx512
 args --debug
-in fn _tl_c449_helper_live_values_step
+in fn _tl_helper_live_values_step
 match leaq [0-9]*\(%rsp\), %r10
 contains call _tl___tl_spmd_ret_varying_
 contains .Lmir_fn_end
 
 # The scalar backend's helpers and their callers are typed MIR: `.Lmir_fn_end`
 # is only there.
-case c449-scalar-helper-typed
-source tests/spmd/c449_helper_calls.tl
+case scalar-helper-typed
+source tests/spmd/helper_calls.tl
 opt 0 1 2 s
 mode scalar
 args --debug
-in fn _tl_c449_helper_calls_fill
-contains call _tl___tl_lambda_c449_helper_calls_fill_
+in fn _tl_helper_calls_fill
+contains call _tl___tl_lambda_helper_calls_fill_
 contains .Lmir_fn_end
-in fn _tl___tl_lambda_c449_helper_calls_fill_0
+in fn _tl___tl_lambda_helper_calls_fill_0
 contains .Lmir_fn_end
 
 # A dispatch variant with vector code is typed MIR in its own width, whatever
 # the mode of the build.
-case c449-dispatch-variant-typed
+case dispatch-variant-typed
 source tests/spmd/dispatch_shared_only.tl
 opt 0 1 2 s
 mode scalar avx2 avx512
@@ -100,7 +100,7 @@ contains %zmm
 contains .Lmir_fn_end
 
 # Nine varying values and six varying bools to another package's helper.
-case c449-package-many-args
+case package-many-args
 opt 0 2
 mode scalar sse2 avx512
 
@@ -153,27 +153,27 @@ sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
 
 # Helpers with lanes of every integer width, f32 and bool, on typed MIR on both
 # sides of the call.
-case c449-helper-lane-types-run
-source tests/spmd/c449_helper_lane_types.tl
+case helper-lane-types-run
+source tests/spmd/helper_lane_types.tl
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
-case c449-helper-lane-types-typed
-source tests/spmd/c449_helper_lane_types.tl
+case helper-lane-types-typed
+source tests/spmd/helper_lane_types.tl
 opt 0 2
 mode avx2 avx512
 args --debug
-in fn _tl_c449_helper_lane_types_kernel_i8
+in fn _tl_helper_lane_types_kernel_i8
 contains call _tl___tl_spmd_ret_varying_
 contains call _tl___tl_spmd_ret_mask_
 contains .Lmir_fn_end
-in fn _tl_c449_helper_lane_types_kernel_u16
+in fn _tl_helper_lane_types_kernel_u16
 contains call _tl___tl_spmd_ret_varying_
 contains call _tl___tl_spmd_ret_mask_
 contains .Lmir_fn_end
-in fn _tl_c449_helper_lane_types_kernel_i32
+in fn _tl_helper_lane_types_kernel_i32
 contains .Lmir_fn_end
-in fn _tl_c449_helper_lane_types_kernel_u64
+in fn _tl_helper_lane_types_kernel_u64
 contains .Lmir_fn_end

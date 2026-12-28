@@ -1,4 +1,4 @@
-;; C449: `match` on enum lanes, whose payloads are gathered by lane numbers of the
+;; `match` on enum lanes, whose payloads are gathered by lane numbers of the
 ;; payload's width: each integer type, `f32` and `bool`. The kernels run at every
 ;; length up to 131, so the enums pass through full gangs and tails, and every
 ;; result is that of a scalar loop. Exits 42.

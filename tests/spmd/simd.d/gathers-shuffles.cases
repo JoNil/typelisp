@@ -9,7 +9,7 @@ opt -
 case gather-read-opcodes
 source tests/integration/spmd_gather_read.tl
 mode avx2 avx512
-# One load for each lane, blended into the result (C449).
+# One load for each lane, blended into the result.
 match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
 contains vpblendd

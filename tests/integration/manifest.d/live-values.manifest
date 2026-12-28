@@ -1,0 +1,12 @@
+# Operations between live values, float compares and compares with a
+# loaded operand, each against a reference in registers. Copies on loop edges
+# against a reference in memory.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+live_values|all|0,1,2|tests/integration/live_values.tl|0|0 differ\n|-|-|-
+live_floats|all|0,1,2|tests/integration/live_floats.tl|0|0 differ\n|-|-|-
+memory_compares|all|0,1,2|tests/integration/memory_compares.tl|0|0 differ\n|-|-|-
+entry_params|all|0,1,2|tests/integration/entry_params.tl|42|-|-|-|-
+memory_params|all|0,1,2|tests/integration/memory_params.tl|42|-|-|-|-
+param_home_r8|all|0,1,2|tests/integration/param_home_r8.tl|42|-|-|-|-
+edge_moves|all|0,1,2|tests/integration/edge_moves.tl|0|0 differ\n|-|-|-
