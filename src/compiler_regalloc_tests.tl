@@ -7055,13 +7055,16 @@
           ;; All seven parameters live across an Internal call. Its volatile
           ;; RSI/RDI cannot hold any of them; only five nonvolatile homes remain.
           (not
-            (reg.compiler-reg-assignments-use-register?
-              assignments
-              cabi.compiler-reg-id-rsi))
-          (not
-            (reg.compiler-reg-assignments-use-register?
-              assignments
-              cabi.compiler-reg-id-rdi))
+            (any? [v (iterator.range 0 8)]
+              (or
+                (reg.compiler-reg-assignment-table-var-uses-register?
+                  assignments
+                  v
+                  cabi.compiler-reg-id-rsi)
+                (reg.compiler-reg-assignment-table-var-uses-register?
+                  assignments
+                  v
+                  cabi.compiler-reg-id-rdi))))
           (= (compiler-reg-spill-count assignments) 2))])))
 
 (cfg
@@ -8609,9 +8612,8 @@
         index)
         [(State _ out)
           (match (reg.compiler-reg-assignment-table-lookup out 1)
-            [(Some location)
-              (reg.compiler-reg-location-primary-register (& location))]
-            [(No) cabi.compiler-reg-id-invalid])]))))
+            [(Some (Register found)) found]
+            [_ cabi.compiler-reg-id-invalid])]))))
 
 (cfg
   test
@@ -8745,15 +8747,15 @@
             (cabi.compiler-abi-xmm-register-id 6)
             (cabi.compiler-abi-mask-register-id 6)))
         (=
-          (reg.compiler-reg-xmm-family-index
+          (cabi.compiler-abi-register-vector-family-index
             (cabi.compiler-abi-xmm-register-id 13))
           13)
         (=
-          (reg.compiler-reg-xmm-family-index
+          (cabi.compiler-abi-register-vector-family-index
             (cabi.compiler-abi-vector-register-id 13))
           13)
         (=
-          (reg.compiler-reg-xmm-family-index
+          (cabi.compiler-abi-register-vector-family-index
             (cabi.compiler-abi-mask-register-id 6))
           -1)
         ;; Deliberate f32/f64-vs-vector collisions reject physical index 6 at
@@ -12507,18 +12509,10 @@
           assignment-index
           4
           cabi.compiler-reg-id-r14)
-        (=
-          (reg.compiler-reg-assignment-table-primary-register-home
-            assignment-index
-            4)
+        (reg.compiler-reg-assignment-table-var-uses-register?
+          assignment-index
+          4
           cabi.compiler-reg-id-r13)
-        (reg.compiler-reg-assignments-use-register?
-          assignments
-          cabi.compiler-reg-id-r14)
-        (not
-          (reg.compiler-reg-assignments-use-register?
-            assignments
-            cabi.compiler-reg-id-r15))
         (reg.compiler-reg-var-live-over-range? starts ends 1 5 7)
         (not (reg.compiler-reg-var-live-over-range? starts ends 1 6 7))
         (not
