@@ -10691,7 +10691,7 @@ good:
     (for [key (array 4 4 8)]
       (earlier_checks.push-ref!
         (&mut earlier)
-        (mir_leaf.EarlierCheck (cast key : i64) -1 -1)))
+        (mir_leaf.EarlierCheck (cast key : i64) -1 -1 0)))
     (for [row (array 402 801 600)]
       (let
         [key : i64 (/ (cast row : i64) 100)]
