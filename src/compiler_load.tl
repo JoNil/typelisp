@@ -8262,7 +8262,7 @@
 ;; Settle the `stdlib/...` import on PATH, read from the embedded stdlib
 ;; (EMBEDDED?) or from disk.
 (define (compiler-load-settle-stdlib-source-with-state
-  [state : (&mut CompilerLoadSessionState)]
+  [state : (& state CompilerLoadSessionState)]
   [path : String]
   [embedded? : bool]) : ResultPkgResolve
   (if (compiler-load-session-state-note-resolved-source!
@@ -8343,7 +8343,8 @@
   [stdlib-roots : (& svec.Vec)]
   [fallback : String]) : ResultPkgResolve
   (match candidate
-    [(RootFound path) (Ok path)]
+    [(RootFound path)
+      (compiler-load-settle-stdlib-source-with-state state path false)]
     [(RootProbeFailed path)
       (ManifestError (compiler-load-source-read-diagnostic (& path)))]
     [(RootAbsent)
@@ -18792,19 +18793,21 @@
           [_ false])))))
 
 ;; SOURCE-ID, or the embedded copy's id if it is the compiler's own source of the
-;; stdlib module at MODULE-PATH. That one can go by the module's path, or by 1 in
-;; a cached prelude surface. An ENTRY? is a disk file, whatever its path.
+;; stdlib module at MODULE-PATH: 1 in a cached prelude surface, or an unstamped
+;; non-entry load whose spelling the resolver settled on the embedded stdlib.
 (define (compiler-load-stdlib-source-id
   [state : (& CompilerLoadSessionState)]
   [source-id : i64]
   [module-path : (& str)]
-  [entry? : bool]) : i64
+  [allow-embedded? : bool]) : i64
   (if (or
     (= source-id 1)
     (and
-      (not entry?)
+      allow-embedded?
       (= source-id (compiler-load-source-path-id module-path))
-      (not (compiler-load-source-settled? state source-id module-path))))
+      (match (compiler-load-session-state-resolved-source state module-path)
+        [(ResolvedEmbedded) true]
+        [_ false])))
     (compiler-load-source-path-id
       (& (compiler-load-embedded-stdlib-provenance-path module-path)))
     source-id))
@@ -18867,7 +18870,7 @@
         holder
         (cond
           [(not stdlib?) entry]
-          [(= module-id (ci.intern "stdlib.runtime")) 1]
+          [(and (= module-id (ci.intern "stdlib.runtime")) (>= seen.head 0)) 1]
           [else holder])))
     (when
       (or
@@ -18885,17 +18888,16 @@
         path
         (compiler-load-dotted-module-path-uncached
           (& (ci.intern-str module-id))))
-      ;; With one spelling for both, the source is the entry, not the holder.
-      (set!
-        holder
-        (compiler-load-stdlib-source-id
-          state
-          holder
-          (& path)
-          (and (= holder entry) (!= holder source))))
+      ;; `holder` from `seen` is already stamped (except 1); only an unstamped
+      ;; embedded `source` still goes by the plain `stdlib/...` spelling.
+      (set! holder (compiler-load-stdlib-source-id state holder (& path) false))
       (set!
         source
-        (compiler-load-stdlib-source-id state source (& path) (= source entry))))
+        (compiler-load-stdlib-source-id
+          state
+          source
+          (& path)
+          (or (!= source entry) (= holder source)))))
     (if (or
       (compiler-load-same-source-path-id? holder source)
       ;; The provider registry decides between two stdlib sources.

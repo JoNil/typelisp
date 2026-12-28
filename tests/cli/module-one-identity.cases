@@ -432,6 +432,68 @@ run test stdlib/{{each}}.tl
 exit nonzero
 stderr contains edited-oops
 
+# A local disk file at `stdlib/<mod>.tl` imported as a sibling (without a root)
+# must not masquerade as the compiler's own embedded stdlib module.
+case module-one-identity-stdlib-sibling
+file stdlib/runtime.tl
+(module stdlib.runtime)
+(define (forged-rt) : i64 99)
+end-file
+file stdlib/comptime.tl
+(module stdlib.comptime)
+(define (forged-ct) : i64 99)
+end-file
+file stdlib/base64.tl
+(module stdlib.base64)
+(define (forged-b64) : i64 99)
+end-file
+file stdlib/user_rt.tl
+(import runtime as r)
+(define (main) : i64 (r.forged-rt))
+end-file
+file stdlib/user_ct.tl
+(import comptime as c)
+(define (main) : i64 (c.forged-ct))
+end-file
+file stdlib/user_b64.tl
+(import stdlib.base64 as real)
+(import base64 as fake)
+(define (main) : i64 (fake.forged-b64))
+end-file
+file stdlib/user_b64_rev.tl
+(import base64 as fake)
+(import stdlib.base64 as real)
+(define (main) : i64 (fake.forged-b64))
+end-file
+cwd {{dir}}
+step runtime
+exec sh "{{work}}/want.sh" stdlib.runtime:stdlib/runtime.tl:stdlib "{{compiler}}" check stdlib/user_rt.tl
+exec sh "{{work}}/want.sh" stdlib.runtime:stdlib/runtime.tl:stdlib "{{compiler}}" run stdlib/user_rt.tl
+step comptime-prebuilt
+run check stdlib/user_ct.tl
+exit 1
+stderr contains error[E0305]
+step comptime-source
+run check stdlib/user_ct.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0301]
+step base64-prebuilt
+run check stdlib/user_b64.tl
+exit 1
+stderr contains error[E0301]
+step base64-source
+run check stdlib/user_b64.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0301]
+step base64-rev-prebuilt
+run check stdlib/user_b64_rev.tl
+exit 1
+stderr contains error[E0301]
+step base64-rev-source
+run check stdlib/user_b64_rev.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0301]
+
 # Nothing loads these again (see c415-stdlib-entry-conflict for a file that its
 # imports do), so the edited file is the only one and the compiler checks it.
 case module-one-identity-stdlib-entry
