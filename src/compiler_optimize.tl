@@ -41741,74 +41741,122 @@
             (set! (array-ref batch.entry.edits test.dst) batch.replacements.len)
             (+= batch.frame 3))))]))
 
-;; The variable a descriptor word was read from (word 0 is the data pointer, 1
-;; the length), or -1. `headers` tells a descriptor from a struct whose fields
-;; sit at the same offsets.
-(define (opt-lftr-descriptor-of
+(define (opt-lftr-slot-owner
   [entry : (& (OptLoopEntry blocks index))]
-  [headers : (& headers OptLoadHeaderSet)]
-  [var : i64]
-  [word : i64]) : i64
-  (let
-    [value
-      (match (opt-loop-original-def entry (opt-loop-resolve entry var))
-        [(Some _ instr) instr]
-        [(No) (return -1)])]
-    [slot
-      (match value
-        [(Load _ (Var addr) ty)
-          (unless
-            (if (= word 0)
-              (opt-licm-data-pointer-type? ty)
-              (ir.ir-type-ref-int64? ty))
-            (return -1))
-          addr]
-        [_ (return -1)])]
-    [address
-      (match (opt-loop-original-def entry (opt-loop-resolve entry slot))
-        [(Some _ instr) instr]
-        [(No) (return -1)])]
-    (match address
-      [(Gep _ (Var owner) offset ty)
-        (if (and
-          (opt-load-header-var? headers owner)
-          (if (= word 0)
-            (opt-i64-zero? (& offset))
-            (opt-bounds-ir-length-slot? (& offset) ty)))
-          (opt-loop-resolve entry owner)
-          -1)]
-      [_ -1])))
+  [slot : i64]
+  [length? : bool]) : i64
+  (match (opt-loop-original-def entry (opt-loop-resolve entry slot))
+    [(No) -1]
+    [(Some _ instr)
+      (match instr
+        [(Gep _ (Var owner) offset ty)
+          (if (if length?
+            (opt-bounds-ir-length-slot? (& offset) ty)
+            (opt-i64-zero? (& offset)))
+            (opt-loop-resolve entry owner)
+            -1)]
+        [_ -1])]))
 
-;; Is `bound` the length of the very array that `data` points into?
-(define (opt-lftr-walked-length?
-  [batch : (&mut (OptLftrBatch blocks index params reps))]
-  [data : i64]
-  [bound : (& ir.CompilerIrValue)]) : bool
-  (when
-    (= (array-length batch.headers.dense) 0)
-    (set!
-      batch.headers
-      (opt-load-header-set-from-function-with-size
-        batch.type-segment-bases
-        batch.params
-        batch.blocks
-        batch.frame
-        batch.representations)))
+(define (opt-lftr-descriptor-type
+  [batch : (& (OptLftrBatch blocks index params reps))]
+  [owner : i64]) : ast.AstMaybeType
   (let
     [entry (& batch.entry)]
-    [headers (& batch.headers)]
-    [owner : i64
-      (opt-lftr-descriptor-of entry headers (opt-loop-call-value-var bound) 1)]
-    [base : i64 data]
-    (when (< owner 0) (return false))
-    (for [_ (iterator.range 0 16)]
+    [at (counted.loop-def-position (& entry.defs) owner).param]
+    (when
+      (>= at 0)
+      (match (ir.compiler-ir-param-seq-borrow batch.params at)
+        [(Param _ ty _) (return (Some ty))]))
+    (match (opt-loop-original-def entry owner)
+      [(No) (No)]
+      [(Some _ instr)
+        (match instr
+          [(AddrOf _ src _)
+            (match (opt-loop-original-def entry src)
+              [(Some _ alloc)
+                (match alloc
+                  [(Alloc _ ty) (Some ty)]
+                  [_ (No)])]
+              [(No) (No)])]
+          [_ (ir.compiler-ir-instr-dst-type-borrowed instr)])])))
+
+(define (opt-lftr-element-bytes
+  [batch : (& (OptLftrBatch blocks index params reps))]
+  [owner : i64]
+  [load : (& ast.AstType)]) : i64
+  (let
+    [bases batch.type-segment-bases]
+    [size
+      (match load
+        [(ElemPtr bytes) bytes]
+        [_ 0])]
+    [ty
+      (match (opt-lftr-descriptor-type batch owner)
+        [(Some ty) (opt-licm-addressed-type bases ty true)]
+        [(No) (return size)])]
+    [element
+      (match ty
+        [(or (DynArray id) (Slice id))
+          (ast.ast-type-segment-bases-get bases id)]
+        [_ (return size)])]
+    (match element
+      [(or (Unit) (Never) (Array _ 0)) 0]
+      [_
+        (match load
+          [(ElemPtr _) size]
+          [_ (opt-slot-fwd-scalar-width (& element))])])))
+
+(define (opt-lftr-walked-length?
+  [batch : (&mut (OptLftrBatch blocks index params reps))]
+  [pointer : (& OptLftrPointer)]
+  [bound : (& ir.CompilerIrValue)]) : bool
+  (let
+    [entry (& batch.entry)]
+    [length (opt-loop-resolve entry (opt-loop-call-value-var bound))]
+    [load
+      (match (opt-loop-original-def entry length)
+        [(Some _ instr) instr]
+        [(No) (return false)])]
+    [owner
+      (match load
+        [(Load _ (Var slot) ty)
+          (unless (ir.ir-type-ref-int64? ty) (return false))
+          (opt-lftr-slot-owner entry slot true)]
+        [_ (return false)])]
+    [base pointer.seed]
+    [stride-factor (bit-and pointer.stride (neg pointer.stride))]
+    (when
+      (or
+        (< (counted.loop-def-position (& entry.defs) owner).block 0)
+        (!= (opt-loop-edit entry owner) 0))
+      (return false))
+    (when
+      (= (array-length batch.headers.dense) 0)
+      (set!
+        batch.headers
+        (opt-load-header-set-from-function-with-size
+          batch.type-segment-bases
+          batch.params
+          batch.blocks
+          batch.frame
+          batch.representations)))
+    (unless (opt-load-header-var? (& batch.headers) owner) (return false))
+    (for [_ (iterator.range 0 17)]
       (match (opt-loop-original-def entry (opt-loop-resolve entry base))
+        [(No) (return false)]
         [(Some _ instr)
           (match instr
             [(Gep _ (Var next) _ _) (set! base next)]
-            [_ (break)])]
-        [(No) (break)]))
-    (= owner (opt-lftr-descriptor-of entry headers base 0))))
+            [(Load _ (Var slot) ty)
+              (return
+                (and
+                  (opt-licm-data-pointer-type? ty)
+                  (= owner (opt-lftr-slot-owner entry slot false))
+                  (<=
+                    (shr stride-factor 1)
+                    (opt-lftr-element-bytes batch owner (& ty)))))]
+            [_ (return false)])]))
+    false))
 
 ;; Can the partner reach the end value only after D = bound - seed steps, for
 ;; every value the pair may hold on entry? With S = 2^k * odd an earlier match
@@ -41816,10 +41864,6 @@
 ;;   * k = 0: never;
 ;;   * two literals, both small: never;
 ;;   * k = 1 and seed >= 0: D is below 2^63, so never;
-;;   * the bound is the length of the array the partner walks, and seed >= 0:
-;;     the allocation holds D elements of at least one byte each, so D is an
-;;     address-space size, far below 2^48. (Another array's length would not
-;;     do: its elements can be zero-sized and its length anything.)
 (define (opt-lftr-stride-exact?
   [batch : (&mut (OptLftrBatch blocks index params reps))]
   [seed : (& ir.CompilerIrValue)]
@@ -41836,9 +41880,7 @@
               (>= first 0)
               (or
                 (= (bit-and pointer.stride 3) 2)
-                (and
-                  (<= pointer.stride 65536)
-                  (opt-lftr-walked-length? batch pointer.seed bound))))])]
+                (opt-lftr-walked-length? batch pointer bound)))])]
       [_ false])))
 
 (define (opt-lftr-plan!

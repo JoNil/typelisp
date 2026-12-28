@@ -3863,13 +3863,20 @@
   (smoke-require-42 (ot.compiler-optimize-induction-add-inv-self-test)))
 
 (define (smoke-lftr [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (smoke-lftr-with-representations
+    func
+    (& (ir.compiler-ir-representation-index-empty))))
+
+(define (smoke-lftr-with-representations
+  [func : ir.CompilerIrFunction]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : ir.CompilerIrFunction
   (match (opt.opt-lftr-function-with-context-result
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
     false
     (&mut (opt.opt-use-cache-new))
     (& func)
-    (& (ir.compiler-ir-representation-index-empty)))
+    representations)
     [(Result out _) out]))
 
 (test
@@ -4224,6 +4231,153 @@
   (test.assert-false
     (smoke-lftr-descriptor? "mov %3 : u32" "mov %6 : i64")
     "a truncating copy is not transparent"))
+
+(test
+  lftr-zero-storage-early-exit
+  (let
+    [func
+      (irt.func
+        "function @early() -> i64 vars 14 {
+           entry:
+             %13 = alloc (__tl_dyn-array unit)
+             %0 = addr_of %13 storage 2
+             %2 = gep %0, 0 : i64
+             store_ptr %2, 0 : i64
+             %3 = load %2 : i64
+             %4 = gep %0, 1 : i64
+             store_ptr %4, 281474976710656 : i64
+             %5 = load %4 : i64
+             %6 = lt 0, %5 : i64
+             branch %6, pre, done
+           pre:
+             jump header
+           header:
+             %7 = phi [0, pre], [%9, latch] : i64
+             %8 = phi [%3, pre], [%10, latch] : i64
+             %11 = lt %7, %5 : i64
+             branch %11, body, done
+           body:
+             branch true, bailout, latch
+           latch:
+             %9 = add %7, 1 : i64
+             %10 = add %8, 65536 : i64
+             jump header
+           bailout:
+             return 1
+           done:
+             return 0
+         }")]
+    [_ (smoke-assert-verified (& func))]
+    [out (smoke-lftr func)]
+    (smoke-assert-verified (& out))
+    (test.assert-i64-eq
+      (ot.opt-count-exact-instr-blocks
+        (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
+        (& (irt.instr "%11 = lt %7, %5 : i64")))
+      1
+      "the end wraps to the initial pointer before the first early exit")))
+
+(define (smoke-lftr-storage? [owner : (& str)] [data : (& str)] [stride : i64]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @early(leave=%1:bool, xs=%0:"
+          owner
+          ") -> i64 vars 15 {
+           entry:
+             %2 = gep %0, 0 : i64
+             %3 = load %2 : "
+          data
+          "
+             %12 = mov %3 : u64
+             %4 = gep %0, 1 : i64
+             %5 = load %4 : i64
+             %13 = cast %5 : i64 to u64
+             %14 = cast %13 : u64 to i64
+             %6 = lt 0, %14 : i64
+             branch %6, pre, done
+           pre:
+             jump header
+           header:
+             %7 = phi [0, pre], [%9, latch] : i64
+             %8 = phi [%12, pre], [%10, latch] : i64
+             %11 = lt %7, %14 : i64
+             branch %11, body, done
+           body:
+             branch %1, bailout, latch
+           latch:
+             %9 = add %7, 1 : i64
+             %10 = add %8, "
+          (string.int->string stride)
+          " : i64
+             jump header
+           bailout:
+             return 1
+           done:
+             return 0
+         }"))]
+    [_ (smoke-assert-verified (& func))]
+    [out
+      (smoke-lftr-with-representations
+        func
+        (& (ot.opt-licm-element-representations)))]
+    (smoke-assert-verified (& out))
+    (= (opt.opt-function-frame (& out)) 18)))
+
+(test
+  lftr-descriptor-storage
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array unit)" "i64" 65536)
+    "unit needs no storage")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r (Slice unit))" "(ElemPtr 0)" 4)
+    "a zero-stride slice has no storage bound")
+  (test.assert-false
+    (smoke-lftr-storage? "(Region r (__tl_dyn-array (Array unit 3)))" "u64" 4)
+    "nested zero-sized elements have no storage bound")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array (Array i64 0))" "(ElemPtr 0)" 8)
+    "an array of zero elements occupies no bytes")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array Opaque)" "i64" 8)
+    "a nominal type alone does not establish a size")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r ElemSeq)" "u64" 8)
+    "a header mask does not establish an element size")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r ElemPlain)" "(ElemPtr 8)" 8)
+    "a data load alone does not establish a descriptor")
+  (test.assert-false
+    (smoke-lftr-storage? "(& r (& s (__tl_dyn-array i64)))" "u64" 8)
+    "a reference slot is not the descriptor")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array u8)" "i64" 4)
+    "a byte buffer does not exclude a full period")
+  (test.assert-false
+    (smoke-lftr-storage? "(__tl_dyn-array i64)" "(ElemPtr 8)" 32)
+    "the period must exceed every possible length")
+  (test.assert-true
+    (smoke-lftr-storage? "(& r (__tl_dyn-array i64))" "u64" 16)
+    "the signed byte limit excludes a full period")
+  (test.assert-true
+    (smoke-lftr-storage? "(&mut r (Slice i64))" "(ElemPtr 8)" 48)
+    "only the power of two in the stride shortens the period")
+  (test.assert-true
+    (smoke-lftr-storage? "(__tl_dyn-array Opaque)" "(ElemPtr 24)" 24)
+    "the data load can supply a nominal element's size")
+  (test.assert-true
+    (smoke-lftr-storage? "(& r ElemSeq)" "(ElemPtr 8)" 8)
+    "a sized data load from the inline descriptor supplies its element size")
+  (test.assert-true
+    (smoke-lftr-storage? "(Region r (__tl_dyn-array i64))" "i64" 8)
+    "a region preserves the underlying descriptor")
+  (test.assert-true
+    (smoke-lftr-storage? "(__tl_dyn-array unit)" "(ElemPtr 0)" 6)
+    "a nonnegative seed suffices for twice an odd stride")
+  (test.assert-true
+    (smoke-lftr-storage? "(__tl_dyn-array unit)" "i64" 3)
+    "an odd stride needs no storage proof"))
 
 (test
   lftr-seed-edges
