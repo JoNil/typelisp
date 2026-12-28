@@ -25,6 +25,27 @@ stdout empty
 stderr empty
 sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `item` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("for_direct.tl")) and $d[0].primary.start.line == 6 and $d[0].primary.start.column == 5 and $d[0].primary.end.line == 6 and $d[0].primary.end.column == 5 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("for_direct.tl")) and $d[0].secondary[0].span.start.line == 6 and $d[0].secondary[0].span.start.column == 5 and $d[0].secondary[0].span.end.line == 6 and $d[0].secondary[0].span.end.column == 65 and $d[0].secondary[0].label == "in expansion of macro `stdlib.core_macros/for` invoked here" and $d[0].secondary[0].macro_name == "stdlib.core_macros/for")' "{{dir}}/direct-source.json" >/dev/null
 
+case for-owned-item-span-zipped
+file for_zipped.tl
+(defstruct Token (:cleanup cleanup-token) (value i64))
+(define (main) : i64
+  (for [token (array (Token 5))] [i (array 1)] unit)
+  0)
+end-file
+cwd {{dir}}
+step zipped-prebuilt
+exec "{{compiler}}" check for_zipped.tl --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/zipped-prebuilt.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -es 'map(.kind) == ["diagnostic","command-status"] and (.[0] | {line:3,column:3,byte_offset:78} as $start | .code == "E0211" and .message == "typecheck: cleanup obligation of `token` is not discharged at the end of its let scope" and .primary == {path:"for_zipped.tl",start:$start,end:$start} and .secondary == [{span:{path:"for_zipped.tl",start:$start,end:{line:3,column:52,byte_offset:127}},label:"in expansion of macro `stdlib.core_macros/for` invoked here",macro_name:"stdlib.core_macros/for"}])' "{{dir}}/zipped-prebuilt.json" >/dev/null
+step zipped-source
+exec "{{compiler}}" check for_zipped.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/zipped-source.json"
+exit 1
+stdout empty
+stderr empty
+sh cmp "{{dir}}/zipped-prebuilt.json" "{{dir}}/zipped-source.json"
+
 case for-owned-item-span-user-macro
 file for_same_file_macro.tl
 (import stdlib.comptime)

@@ -6274,6 +6274,18 @@
     (when scoped? (tc-type-env-scoped-runtime-restore! saved))
     (tc-selected-scope-finish ,env binding-count result)))
 
+(defmacro (tc-source-with-start [source : Expr] [at : Expr]) : Expr
+  `(let
+    [__src ,source]
+    [__at : i64 ,at]
+    (ownership.OwnershipSource
+      (ownership.OwnershipPath
+        (__tl-project-field (__tl-project-field __src path) id)
+        (__tl-project-field (__tl-project-field __src path) bytes))
+      (tc-selected-start-line (__tl-project-field __src line) __at)
+      (tc-selected-start-column (__tl-project-field __src column) __at)
+      (__tl-project-field __src expansion))))
+
 (define (tc-infer-spanned-transparent
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -6298,7 +6310,7 @@
       (deref expected)
       (if (or ordinary (tc-selected-query? sink))
         (tc-ownership-source-copy source)
-        (tc-source-at-start
+        (tc-source-with-start
           source
           (tc-context-wrapper-start (& ctx) wrapper-id wrapper-expr)))
       allow-mut
@@ -6316,7 +6328,7 @@
         (deref expected)
         (if ordinary
           (tc-ownership-source-copy source)
-          (tc-source-at-start source (ast.ast-source-span-start-packed at)))
+          (tc-source-with-start source (ast.ast-source-span-start-packed at)))
         allow-mut
         ordinary
         sink))))
@@ -6565,7 +6577,7 @@
                           (= (array-length cap.bindings.receiver-tails) 0))
                           (let
                             [fast-src : ownership.OwnershipSource
-                              (tc-source-at-start source wrapper-start)]
+                              (tc-source-with-start source wrapper-start)]
                             (tc-infer-spanned-fast-body
                               ctx
                               env
@@ -6580,7 +6592,7 @@
                             (& syntax)
                             spanned-inner
                             (deref expected)
-                            (tc-source-at-start source wrapper-start)
+                            (tc-source-with-start source wrapper-start)
                             (TcSelectedSink.Capture cap))))]))]))]
         (if (tc-selected-result-ok? (& checked))
           checked
@@ -7861,46 +7873,6 @@
     (ast.ast-source-span-start-col span)
     column))
 
-(define (tc-source-own-span-expansion [expansion : i64]) : i64
-  (if (= expansion 0)
-    0
-    (let
-      [frame : ci.InternExpansionFrame
-        (ownership.ownership-expansion-at expansion)]
-      (if (<= frame.origin-path-id -2)
-        (ownership.ownership-expansion-frame
-          frame.previous
-          frame.invocation-path-id
-          frame.start-line
-          frame.start-column
-          frame.end-line
-          frame.end-column
-          (- -2 frame.origin-path-id)
-          frame.macro-name-id)
-        expansion))))
-
-(define (tc-source-at-start
-  [source : (& source ownership.OwnershipSource)]
-  [start : i64]) : ownership.OwnershipSource
-  (ownership.OwnershipSource
-    (ownership.ownership-path-copy (& source.path))
-    (tc-selected-start-line source.line start)
-    (tc-selected-start-column source.column start)
-    (if (> (shr start 32) 0)
-      (tc-source-own-span-expansion source.expansion)
-      source.expansion)))
-
-(define (tc-source-at-span
-  [source : (& source ownership.OwnershipSource)]
-  [span : ast.AstSourceSpan]) : ownership.OwnershipSource
-  (ownership.OwnershipSource
-    (ownership.ownership-path-copy (& source.path))
-    (tc-selected-span-line source.line span)
-    (tc-selected-span-column source.column span)
-    (if (> (ast.ast-source-span-start-line span) 0)
-      (tc-source-own-span-expansion source.expansion)
-      source.expansion)))
-
 ;; Provenance inside an expansion: the invocation span locates nodes without
 ;; their own span, and the expansion frame is prepended to the frame list, so
 ;; the list reads innermost first.
@@ -7909,30 +7881,19 @@
   [span : ast.AstSourceSpan]
   [provenance-id : i64]
   [macro-name-id : i64]) : ownership.OwnershipSource
-  (let
-    [path-id : i64 (macro-expansion-invocation-path-id provenance-id)]
-    [origin-path-id : i64 (macro-expansion-origin-path-id provenance-id)]
-    [fallback? : bool
-      (and
-        (>= macro-name-id 0)
-        (>= path-id 0)
-        (>= origin-path-id 0)
-        (> (ast.ast-source-span-start-line span) 0))]
-    (ownership.OwnershipSource
-      (ownership.ownership-path-copy (& source.path))
-      (tc-selected-span-line source.line span)
-      (tc-selected-span-column source.column span)
-      (ownership.ownership-expansion-frame
-        source.expansion
-        path-id
-        (cast (ast.ast-source-span-start-line span) : i64)
-        (cast (ast.ast-source-span-start-col span) : i64)
-        (cast (ast.ast-source-span-end-line span) : i64)
-        (cast (ast.ast-source-span-end-col span) : i64)
-        (if fallback?
-          (- -2 origin-path-id)
-          origin-path-id)
-        macro-name-id))))
+  (ownership.OwnershipSource
+    (ownership.ownership-path-copy (& source.path))
+    (tc-selected-span-line source.line span)
+    (tc-selected-span-column source.column span)
+    (ownership.ownership-expansion-frame
+      source.expansion
+      (macro-expansion-invocation-path-id provenance-id)
+      (cast (ast.ast-source-span-start-line span) : i64)
+      (cast (ast.ast-source-span-start-col span) : i64)
+      (cast (ast.ast-source-span-end-line span) : i64)
+      (cast (ast.ast-source-span-end-col span) : i64)
+      (macro-expansion-origin-path-id provenance-id)
+      macro-name-id)))
 
 ;; The next `|`/`;`-terminated field of a frame list and its end index.
 (define (tc-selected-frame-field-end [text : (& text str)] [start : i64]) : i64
@@ -9100,7 +9061,12 @@
   (let
     [located : ownership.OwnershipSource
       (match span
-        [(TcMaybeAstSourceSpan.Some at) (tc-source-at-span source at)]
+        [(TcMaybeAstSourceSpan.Some at)
+          (ownership.OwnershipSource
+            (ownership.ownership-path-copy (& source.path))
+            (ast.ast-source-span-start-line at)
+            (ast.ast-source-span-start-col at)
+            source.expansion)]
         [(TcMaybeAstSourceSpan.No) (tc-ownership-source-copy source)])]
     [syntax : typed.TypedSyntax
       (typed.TypedSyntax.Source
@@ -12008,7 +11974,12 @@
             (tc-selected-scrutinee-source
               ctx
               inner
-              (& (tc-source-at-span source at)))]))
+              (&
+                (ownership.OwnershipSource
+                  (ownership.ownership-path-copy (& source.path))
+                  (tc-selected-span-line source.line at)
+                  (tc-selected-span-column source.column at)
+                  source.expansion)))]))
       (match (tc-context-expr-get ctx id)
         [(ast.AstExpr.MacroExpansion expanded _ _)
           (tc-selected-scrutinee-source ctx expanded source)]
@@ -13610,7 +13581,14 @@
                                       (tc-context-pools-ref (& ctx))
                                       origin-id))
                                     [(Some span)
-                                      (tc-source-at-span (& source) span)]
+                                      (ownership.OwnershipSource
+                                        (ownership.ownership-path-copy
+                                          (& source.path))
+                                        (tc-selected-span-line source.line span)
+                                        (tc-selected-span-column
+                                          source.column
+                                          span)
+                                        source.expansion)]
                                     [(No) (tc-ownership-source-copy source)])))
                                 [(TcSelectedPatternResult.Ok id)
                                   (tc-selected-occurrences-push!
@@ -20138,7 +20116,12 @@
       (match (if located?
         (tc-expr-id-maybe-span-with-pools (tc-context-pools-ref (& ctx)) arg-id)
         TcMaybeAstSourceSpan.No)
-        [(TcMaybeAstSourceSpan.Some at) (tc-source-at-span (& outer) at)]
+        [(TcMaybeAstSourceSpan.Some at)
+          (ownership.OwnershipSource
+            (ownership.ownership-path-copy (& outer.path))
+            (ast.ast-source-span-start-line at)
+            (ast.ast-source-span-start-col at)
+            outer.expansion)]
         [(TcMaybeAstSourceSpan.No) (tc-ownership-source-copy outer)])]
     ;; 0 a place, 1 a temporary, 2 a place selected through control flow.
     [mode : i64
@@ -21933,7 +21916,12 @@
   (match (tc-expr-id-maybe-span-with-pools
     (tc-context-pools-ref (& ctx))
     arg-id)
-    [(TcMaybeAstSourceSpan.Some at) (tc-source-at-span (& outer) at)]
+    [(TcMaybeAstSourceSpan.Some at)
+      (ownership.OwnershipSource
+        (ownership.ownership-path-copy (& outer.path))
+        (ast.ast-source-span-start-line at)
+        (ast.ast-source-span-start-col at)
+        outer.expansion)]
     [(TcMaybeAstSourceSpan.No) outer]))
 
 (define (tc-infer-selected-operand
@@ -23023,7 +23011,11 @@
                   ty
                   true
                   (typed.TypedSyntax.Source inner-id)
-                  (tc-source-at-span (& source) span)
+                  (ownership.OwnershipSource
+                    (ownership.ownership-path-copy (& source.path))
+                    (tc-selected-span-line source.line span)
+                    (tc-selected-span-column source.column span)
+                    source.expansion)
                   sink))]
             [_ (tc-selected-unrepresented (ResultTcType.Ok ty) sink)])
           (match (tc-context-expr-get ctx arg-id)
@@ -27323,7 +27315,12 @@
             ctx
             env
             spanned-inner
-            (& (tc-source-at-start (& source) start))
+            (&
+              (ownership.OwnershipSource
+                (ownership.ownership-path-copy (& source.path))
+                (tc-selected-start-line source.line start)
+                (tc-selected-start-column source.column start)
+                source.expansion))
             sink)
             [(TcSelectedPlaceResult.Ok type place next)
               (TcSelectedPlaceResult.Ok type place next)]
@@ -32797,12 +32794,8 @@
       (string.>int (tc-located-error-field message prefix-len path-end))]
     [macro-name-id : i64
       (string.>int (tc-located-error-field message name-start name-end))]
-    [raw-origin-path-id : i64
-      (string.>int (tc-located-error-field message origin-start origin-end))]
     [origin-path-id : i64
-      (if (<= raw-origin-path-id -2)
-        path-id
-        raw-origin-path-id)]
+      (string.>int (tc-located-error-field message origin-start origin-end))]
     [claim-origin : bool
       (and (>= origin-path-id 0) (not inner-decoded.primary-origin-claimed))]
     [authored : bool
@@ -64206,7 +64199,12 @@
                           ctx
                           (& (tc-context-expr-get ctx spanned-inner))
                           (typed.TypedSyntax.Source spanned-inner)
-                          (& (tc-source-at-span (& source) span))
+                          (&
+                            (ownership.OwnershipSource
+                              (ownership.ownership-path-copy (& source.path))
+                              (tc-selected-span-line source.line span)
+                              (tc-selected-span-column source.column span)
+                              source.expansion))
                           (TcSelectedSink.Capture cap))]))]
                 ;; A literal an expansion produced carries the expansion's frame
                 ;; in its provenance, like any expanded node.
@@ -79981,7 +79979,11 @@
                   ty
                   false
                   (typed.TypedSyntax.Source inner-id)
-                  (tc-source-at-span (& source) span)
+                  (ownership.OwnershipSource
+                    (ownership.ownership-path-copy (& source.path))
+                    (tc-selected-span-line source.line span)
+                    (tc-selected-span-column source.column span)
+                    source.expansion)
                   sink)
                   [(TcSelectedResult.Ok ty occurrence next)
                     (TcSelectedResult.Ok ty occurrence next)]
@@ -81250,7 +81252,8 @@
   [second : TcSelectedOccurrence]
   [diverged? : bool]
   [syntax : typed.TypedSyntax]
-  [source : ownership.OwnershipSource]
+  [body-source : (& body-source ownership.OwnershipSource)]
+  [scope-source : (& scope-source ownership.OwnershipSource)]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
     lease
@@ -81261,7 +81264,7 @@
     env
     body-id
     ast.AstMaybeType.No
-    (& source)
+    body-source
     (and
       (tc-selected-represented? (& first))
       (tc-selected-represented? (& second)))
@@ -81281,7 +81284,7 @@
                 (tc-selected-publish-flow
                   (ResultTcType.Ok ast.AstType.Unit)
                   syntax
-                  (& source)
+                  scope-source
                   typed.TypedOperation.Sequence
                   (let
                     [first : typed.TypedOccurrenceId first-id]
@@ -81301,7 +81304,7 @@
                         (tc-selected-publish-flow
                           (ResultTcType.Ok ast.AstType.Unit)
                           syntax
-                          (& source)
+                          scope-source
                           typed.TypedOperation.Sequence
                           (let
                             [first : typed.TypedOccurrenceId first-id]
@@ -81425,7 +81428,8 @@
                         (tc-selected-occ-none)
                         diverged?
                         syntax
-                        source
+                        (& source)
+                        (& source)
                         after)
                       (match (tc-selected-publish-literal
                         ast.AstType.I64
@@ -81458,7 +81462,8 @@
                                 started
                                 false
                                 syntax
-                                source
+                                (& source)
+                                (& source)
                                 indexed)])])))]))]
           [_
             (TcSelectedResult.Err
@@ -81746,6 +81751,34 @@
                   (tc-selected-occ-none)
                   after))])]))))
 
+(define (tc-selected-for-owned-item-source [source : ownership.OwnershipSource]) : ownership.OwnershipSource
+  (let
+    [cursor : i64 source.expansion]
+    (while (ci.intern-expansion-live? cursor)
+      (let
+        [frame : ci.InternExpansionFrame
+          (ownership.ownership-expansion-at cursor)]
+        (when
+          (>= frame.macro-name-id 0)
+          (when
+            (and (>= frame.invocation-path-id 0) (> frame.start-line 0))
+            (set! source.line frame.start-line)
+            (set! source.column frame.start-column)
+            (set!
+              source.expansion
+              (ownership.ownership-expansion-frame
+                source.expansion
+                -1
+                frame.start-line
+                frame.start-column
+                frame.end-line
+                frame.end-column
+                frame.invocation-path-id
+                -1)))
+          (return source))
+        (set! cursor frame.previous)))
+    source))
+
 ;; A guarded step (`tc-for-owned-step-guarded?`): the index read, then the item
 ;; and body, in sequence.
 (define (tc-infer-selected-for-owned-item
@@ -81774,7 +81807,8 @@
           (tc-selected-occ-none)
           false
           typed.TypedSyntax.Generated
-          source
+          (& source)
+          (& source)
           sink)]
       [(TcSelectedPlace.Selected place-id indices)
         (match (let
@@ -81828,7 +81862,8 @@
                       step
                       false
                       typed.TypedSyntax.Generated
-                      source
+                      (& source)
+                      (& (tc-selected-for-owned-item-source source))
                       advanced)])])])])))
 
 ;; `(set! index (+ index 1))` for a generated loop index.
