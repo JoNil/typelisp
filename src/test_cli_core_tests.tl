@@ -32,6 +32,7 @@
 (import stdlib.string)
 (import stdlib.format)
 (import stdlib.time)
+(cfg windows (import stdlib.thread))
 (import sym_i64_env)
 (import test_cli_core as tltest)
 
@@ -2791,6 +2792,503 @@
   test-cli-staging-rejection-cleans-earlier-and-rejected-artifacts
   (tltest-check-stage-cleanup (tltest.TlTestStageLimits 2 7 1))
   (tltest-check-stage-cleanup (tltest.TlTestStageLimits 3 6 1)))
+
+(define (tltest-temp-dir [prefix : String]) : String
+  (match (build_run_core.source-tool-create-temp-dir prefix)
+    [(Err message) (io.panic message)]
+    [(Ok dir) dir]))
+
+(define (tltest-stage-files-fixture [prefix : String] [name : (& str)]) : build_run_core.SourceToolTempFiles
+  (build_run_core.source-tool-temp-files (tltest-temp-dir prefix) name (Linux)))
+
+(define (tltest-try-remove-file [path : (& str)]) : unit
+  (match (fs.try-remove-file-if-exists path)
+    [_ unit]))
+
+(define (tltest-try-remove-dir [path : (& str)]) : unit
+  (match (fs.try-remove-dir-if-exists path)
+    [_ unit]))
+
+(define (tltest-count-substring [text : (& str)] [needle : (& str)]) : i64
+  (let
+    [text-length : i64 (string.string-length text)]
+    [needle-length : i64 (string.string-length needle)]
+    [count : i64 0]
+    [index : i64 0]
+    (when
+      (> needle-length 0)
+      (while (<= (+ index needle-length) text-length)
+        (let
+          [matches? : bool true]
+          (for [offset (iterator.range 0 needle-length)]
+            (unless
+              (string.char-eq
+                (string.string-ref text (+ index offset))
+                (string.string-ref needle offset))
+              (set! matches? false)))
+          (if matches?
+            (begin
+              (+= count 1)
+              (+= index needle-length))
+            (+= index 1)))))
+    count))
+
+(cfg
+  (not windows)
+  (define (tltest-stderr-redirect-begin [path : (& str)]) : i64
+    (let
+      [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+      [target : i64
+        (unsafe
+          (syscall
+            257
+            -100
+            (io.linux-ptr-arg (io.array-const-ptr path-bytes))
+            577
+            384))]
+      (when (< target 0) (io.panic "test: stderr capture open failed"))
+      (let
+        [saved : i64
+          (unsafe
+            (syscall 32 2))]
+        (when (< saved 0) (io.panic "test: stderr capture dup failed"))
+        (let
+          [redirected : i64
+            (unsafe
+              (syscall 33 target 2))]
+          (when
+            (!= redirected 2)
+            (io.panic "test: stderr capture redirect failed"))
+          (let
+            [_closed : i64
+              (unsafe
+                (syscall 3 target))]
+            saved))))))
+
+(cfg
+  (not windows)
+  (define (tltest-stderr-redirect-end [saved : i64]) : unit
+    (let
+      [restored : i64
+        (unsafe
+          (syscall 33 saved 2))]
+      (when (!= restored 2) (io.panic "test: stderr restore failed"))
+      (let
+        [_closed : i64
+          (unsafe
+            (syscall 3 saved))]
+        unit))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (tltest-win-get-std-handle [stream : i32]) : i64 (:symbol "GetStdHandle"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (tltest-win-close-handle [handle : i64]) : i32 (:symbol "CloseHandle"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (tltest-win-load-library [name : (Ptr u8)]) : i64 (:symbol "LoadLibraryA"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (tltest-win-get-proc-address [module : i64] [name : (Ptr u8)]) : (CFunc
+      unsafe-nullable
+      (-> i32 i64 i32)) (:symbol "GetProcAddress"))))
+
+(cfg
+  windows
+  (define (tltest-win-set-std-handle [stream : i32] [handle : i64]) : bool
+    (let
+      [module-name : (__tl_dyn-array u8) (io.c-string "kernel32.dll")]
+      [entry-name : (__tl_dyn-array u8) (io.c-string "SetStdHandle")]
+      [module : i64
+        (unsafe
+          (tltest-win-load-library (io.array-const-ptr module-name)))]
+      (if (= module 0)
+        false
+        (let
+          [entry : (CFunc unsafe-nullable (-> i32 i64 i32))
+            (unsafe
+              (tltest-win-get-proc-address
+                module
+                (io.array-const-ptr entry-name)))]
+          (if (ptr-null? entry)
+            false
+            (let
+              [set-std-handle : (CFunc unsafe-non-null (-> i32 i64 i32))
+                (c-fn-check entry)]
+              (unsafe
+                (!= (set-std-handle stream handle) 0)))))))))
+
+(cfg
+  windows
+  (define (tltest-stderr-redirect-begin [path : (& str)]) : i64
+    (let
+      [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+      [handle : i64
+        (unsafe
+          (io.windows-create-file
+            (io.array-const-ptr path-bytes)
+            (cast 0x40000000 : i64)
+            (cast 3 : i64)
+            0
+            2
+            (cast 0x80 : i64)
+            0))]
+      (when (= handle -1) (io.panic "test: stderr capture create failed"))
+      (let
+        [saved : i64
+          (unsafe
+            (tltest-win-get-std-handle (cast -12 : i32)))]
+        (unless
+          (tltest-win-set-std-handle (cast -12 : i32) handle)
+          (io.panic "test: stderr capture redirect failed"))
+        saved))))
+
+(cfg
+  windows
+  (define (tltest-stderr-redirect-end [saved : i64]) : unit
+    (let
+      [handle : i64
+        (unsafe
+          (tltest-win-get-std-handle (cast -12 : i32)))]
+      (unless
+        (tltest-win-set-std-handle (cast -12 : i32) saved)
+        (io.panic "test: stderr restore failed"))
+      (when
+        (and (!= handle 0) (!= handle saved))
+        (let
+          [_closed : i32
+            (unsafe
+              (tltest-win-close-handle handle))]
+          unit)))))
+
+(define (tltest-read-captured-stderr [path : (& str)]) : String
+  (match (io.try-read-file path)
+    [(OkIoBytes bytes) (byte_buf.to-string bytes)]
+    [(ErrIoBytes _) (io.panic "test: cannot read captured stderr")]))
+
+(test
+  test-cli-stage-clean-files-reports-failed-path-once
+  (let
+    [files : build_run_core.SourceToolTempFiles
+      (tltest-stage-files-fixture "tltest-stage-dedup" "blocked")]
+    [child : String (fs.path-join (& files.bin) "child")]
+    (match (fs.try-mkdir-if-missing (& files.bin))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (tltest-write-text (& child) "blocked")
+    (let
+      [capture-dir : String (tltest-temp-dir "tltest-stage-dedup-stderr")]
+      [capture-file : String (fs.path-join (& capture-dir) "stderr.txt")]
+      [needle : String
+        (str_cat.str-cat "test: cleanup failed: " (string.copy (& files.bin)))]
+      (let
+        [saved : i64 (tltest-stderr-redirect-begin (& capture-file))]
+        [clean? : bool
+          (tltest.tltest-stage-clean-files-with-budget (& files) 0)]
+        [_restore : unit (tltest-stderr-redirect-end saved)]
+        [captured : String (tltest-read-captured-stderr (& capture-file))]
+        [reports : i64 (tltest-count-substring (& captured) (& needle))]
+        [invocation : tltest.TestInvocation (tltest.tltest-invocation)]
+        [missing-dir : String (fs.path-join (& files.dir) "missing")]
+        [_pushed : unit
+          (__tl_array-push!
+            invocation.staging.files
+            (build_run_core.SourceToolTempFiles
+              (string.copy (& missing-dir))
+              (string.copy (& files.asm))
+              (string.copy (& files.obj))
+              (string.copy (& files.bin))))]
+        [saved-two : i64 (tltest-stderr-redirect-begin (& capture-file))]
+        [stage-clean? : bool
+          (tltest.tltest-stage-clean! (& invocation.staging))]
+        [_restore-two : unit (tltest-stderr-redirect-end saved-two)]
+        [captured-two : String (tltest-read-captured-stderr (& capture-file))]
+        [reports-two : i64 (tltest-count-substring (& captured-two) (& needle))]
+        (tltest-try-remove-file (& child))
+        (tltest-try-remove-dir (& files.bin))
+        (tltest-try-remove-dir (& files.dir))
+        (tltest-try-remove-file (& capture-file))
+        (tltest-try-remove-dir (& capture-dir))
+        (unless
+          (and (not clean?) (= reports 1) (not stage-clean?) (= reports-two 1))
+          (io.panic
+            "test: staged cleanup reported a failed path more than once"))))))
+
+(cfg
+  windows
+  (define (tltest-dyn-i64-addr [items : (& items (__tl_dyn-array i64))]) : i64
+    (unsafe
+      (cast
+        (ptr->int (ptr-cast (__tl_array-data (deref items)) : (Ptr u8)))
+        : i64))))
+
+(cfg
+  windows
+  (define (tltest-dyn-u8-addr [items : (& items (__tl_dyn-array u8))]) : i64
+    (unsafe
+      (cast
+        (ptr->int (ptr-cast (__tl_array-data (deref items)) : (Ptr u8)))
+        : i64))))
+
+(cfg
+  windows
+  (define (tltest-i64-slot-load [addr : i64] [slot : i64]) : i64
+    (unsafe
+      (atomic-load
+        (ptr-cast
+          (ptr-offset (int->ptr (cast addr : u64) : (MutPtr i64)) slot)
+          : (Ptr i64))))))
+
+(cfg
+  windows
+  (define (tltest-i64-slot-store! [addr : i64] [slot : i64] [value : i64]) : unit
+    (unsafe
+      (atomic-store!
+        (ptr-cast
+          (ptr-offset (int->ptr (cast addr : u64) : (MutPtr i64)) slot)
+          : (MutPtr i64))
+        value))))
+
+(cfg
+  windows
+  (define (tltest-windows-hold-worker [context : i64]) : i64
+    (let
+      [path-addr : i64 (tltest-i64-slot-load context 0)]
+      [hold-ms : i64 (tltest-i64-slot-load context 1)]
+      [handle : i64
+        (unsafe
+          (io.windows-create-file
+            (int->ptr (cast path-addr : u64) : (Ptr u8))
+            (cast 0x80000000 : i64)
+            (cast 1 : i64)
+            0
+            3
+            (cast 0x80 : i64)
+            0))]
+      (if (= handle -1)
+        (begin
+          (tltest-i64-slot-store! context 2 -1)
+          1)
+        (begin
+          (tltest-i64-slot-store! context 2 1)
+          (let
+            [deadline : i64 (+ (time.ms-or (time.monotonic-ms) 0) hold-ms)]
+            (while (and
+              (= (tltest-i64-slot-load context 3) 0)
+              (< (time.ms-or (time.monotonic-ms) deadline) deadline))
+              (match (time.sleep-ms 10)
+                [_ unit])))
+          (let
+            [_closed : i32
+              (unsafe
+                (tltest-win-close-handle handle))]
+            (tltest-i64-slot-store! context 2 2)
+            0))))))
+
+(cfg
+  windows
+  (define (tltest-windows-hold-spawn
+    [context : (& context (__tl_dyn-array i64))]) : thread.Thread
+    (match (unsafe
+      (thread.spawn tltest-windows-hold-worker (tltest-dyn-i64-addr context)))
+      [(ThreadSpawnOk worker) worker]
+      [(ThreadSpawnErr message) (io.panic message)])))
+
+(cfg
+  windows
+  (define (tltest-windows-hold-wait-ready
+    [context-addr : i64]
+    [timeout-ms : i64]) : unit
+    (let
+      [deadline : i64 (+ (time.ms-or (time.monotonic-ms) 0) timeout-ms)]
+      [state : i64 0]
+      (while (and
+        (= state 0)
+        (< (time.ms-or (time.monotonic-ms) deadline) deadline))
+        (set! state (tltest-i64-slot-load context-addr 2))
+        (when
+          (= state 0)
+          (match (time.sleep-ms 5)
+            [_ unit])))
+      (set! state (tltest-i64-slot-load context-addr 2))
+      (cond
+        [(= state 1) unit]
+        [(= state -1)
+          (io.panic "test: Windows hold worker failed to open file")]
+        [else (io.panic "test: Windows hold worker did not become ready")]))))
+
+(cfg
+  windows
+  (define (tltest-windows-hold-release
+    [context : (& context (__tl_dyn-array i64))]) : unit
+    (tltest-i64-slot-store! (tltest-dyn-i64-addr context) 3 1)))
+
+(cfg
+  windows
+  (define (tltest-windows-hold-join [worker : thread.Thread]) : unit
+    (match (unsafe
+      (thread.join worker))
+      [(ThreadJoinOk status)
+        (unless (= status 0) (io.panic "test: Windows hold worker failed"))]
+      [(ThreadJoinErr message) (io.panic message)])))
+
+(test
+  test-cli-windows-cleanup-waits-past-stdlib-budget
+  (cfg
+    windows
+    (let
+      [files : build_run_core.SourceToolTempFiles
+        (tltest-stage-files-fixture "tltest-win-wait-clean" "held")]
+      (tltest-write-text (& files.bin) "held")
+      (let
+        [path-bytes : (__tl_dyn-array u8) (io.c-string (& files.bin))]
+        [context : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+        (set! (array-ref context 0) (tltest-dyn-u8-addr (& path-bytes)))
+        (set! (array-ref context 1) 3600)
+        (set! (array-ref context 2) 0)
+        (set! (array-ref context 3) 0)
+        (let
+          [worker : thread.Thread (tltest-windows-hold-spawn (& context))]
+          (tltest-windows-hold-wait-ready
+            (tltest-dyn-i64-addr (& context))
+            3000)
+          (let
+            [clean? : bool (tltest.tltest-stage-clean-files (& files))]
+            (tltest-windows-hold-release (& context))
+            (tltest-windows-hold-join worker)
+            (unless
+              (and clean? (not (> (fs.file-kind-status (& files.dir)) 0)))
+              (io.panic
+                "test: Windows cleanup did not wait out the stdlib lock retry"))))))))
+
+(test
+  test-cli-windows-cleanup-short-budget-fails-once
+  (cfg
+    windows
+    (let
+      [files : build_run_core.SourceToolTempFiles
+        (tltest-stage-files-fixture "tltest-win-short-budget" "locked")]
+      (tltest-write-text (& files.bin) "locked")
+      (let
+        [path-bytes : (__tl_dyn-array u8) (io.c-string (& files.bin))]
+        [context : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+        [capture-dir : String
+          (tltest-temp-dir "tltest-win-short-budget-stderr")]
+        [capture-file : String (fs.path-join (& capture-dir) "stderr.txt")]
+        [needle : String
+          (str_cat.str-cat "test: cleanup failed: " (string.copy (& files.bin)))]
+        (set! (array-ref context 0) (tltest-dyn-u8-addr (& path-bytes)))
+        (set! (array-ref context 1) 30000)
+        (set! (array-ref context 2) 0)
+        (set! (array-ref context 3) 0)
+        (let
+          [worker : thread.Thread (tltest-windows-hold-spawn (& context))]
+          (tltest-windows-hold-wait-ready
+            (tltest-dyn-i64-addr (& context))
+            3000)
+          (let
+            [saved : i64 (tltest-stderr-redirect-begin (& capture-file))]
+            [clean? : bool
+              (tltest.tltest-stage-clean-files-with-budget (& files) 100)]
+            [_restore : unit (tltest-stderr-redirect-end saved)]
+            [captured : String (tltest-read-captured-stderr (& capture-file))]
+            [reports : i64 (tltest-count-substring (& captured) (& needle))]
+            [bin-exists? : bool (> (fs.file-kind-status (& files.bin)) 0)]
+            (tltest-windows-hold-release (& context))
+            (tltest-windows-hold-join worker)
+            (let
+              [recleaned? : bool (tltest.tltest-stage-clean-files (& files))]
+              (tltest-try-remove-file (& capture-file))
+              (tltest-try-remove-dir (& capture-dir))
+              (unless
+                (and
+                  (not clean?)
+                  (= reports 1)
+                  bin-exists?
+                  recleaned?
+                  (not (> (fs.file-kind-status (& files.dir)) 0)))
+                (io.panic
+                  "test: Windows short cleanup budget did not fail once")))))))))
+
+(test
+  test-cli-windows-repeated-combined-harness-cleanup
+  (cfg
+    windows
+    (match (build_run_core.source-tool-create-temp-dir "tltest-repeat-cleanup")
+      [(Err message) (io.panic message)]
+      [(Ok root)
+        (let
+          [src : String
+            (build_run_core.source-tool-fs-path-join
+              (& root)
+              "repeat_cleanup.tl")]
+          [out-dir : String
+            (build_run_core.source-tool-fs-path-join (& root) "out")]
+          [paths : cli_svec.Vec (cli_svec.new)]
+          [roots : cli_svec.Vec (tltest-roots-for-self-test)]
+          [files : build_run_core.SourceToolTempFiles
+            (build_run_core.source-tool-temp-files
+              (string.copy (& out-dir))
+              "repeat_cleanup.tl"
+              (tltest-combined-host-target))]
+          [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          [_mk : i64 (fs.mkdir-status (& out-dir))]
+          (tltest-write-text
+            (& src)
+            "(import stdlib.test)\n(test repeat-cleanup-ok (test.assert-i64-eq 0 0 \"ok\"))\n(define (main) : i64 0)\n")
+          (cli_svec.push-ref! (&mut paths) (string.copy (& src)))
+          (driver.compiler-driver-reset-file-state!)
+          (let
+            [compile-status : i64
+              (tltest-combined-compile-fixture
+                (& paths)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
+            [invocation : tltest.TestInvocation (tltest.tltest-invocation)]
+            [ran-all? : bool
+              (let
+                [ok : bool
+                  (and (= compile-status 0) (= (array-ref file-counts 0) 1))]
+                (when
+                  ok
+                  (set!
+                    invocation.staging.limits
+                    (tltest.TlTestStageLimits 4 1073741824 1))
+                  (let
+                    [stage-index : i64
+                      (tltest.tltest-stage-executable
+                        (&mut invocation.staging)
+                        (& files)
+                        (tltest-combined-host-target))]
+                    (set! ok (= stage-index 0))))
+                (when
+                  ok
+                  (for [_ (iterator.range 0 24)]
+                    (when
+                      ok
+                      (unless
+                        (tltest-combined-run-index (& files.bin) 0 0 "")
+                        (set! ok false)))))
+                ok)]
+            [clean? : bool (tltest.tltest-stage-clean! (& invocation.staging))]
+            [dir-gone? : bool (not (> (fs.file-kind-status (& files.dir)) 0))]
+            (tltest-try-remove-file (& src))
+            (tltest-try-remove-dir (& out-dir))
+            (tltest-try-remove-dir (& root))
+            (driver.compiler-driver-reset-file-state!)
+            (unless
+              (and ran-all? clean? dir-gone?)
+              (io.panic
+                "test: repeated Windows combined harness cleanup failed"))))])))
 
 ;; A small XML 1.0 well-formedness check for the JUnit writer. The
 ;; repository has no independent XML parser, so this checks what the writer
