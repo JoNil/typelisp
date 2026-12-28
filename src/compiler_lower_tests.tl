@@ -54,13 +54,15 @@
         -1)
       (= (lower.lower-inline-storage-slot-count 268435456) 33554432)
       (=
-        (lower.lower-inline-storage-slot-count 9223372036854775792)
-        1152921504606846974)
-      (= (lower.lower-inline-storage-slot-count 9223372036854775793) -1)
+        (lower.lower-inline-storage-slot-count ir.compiler-ir-frame-limit)
+        268304384)
+      (=
+        (lower.lower-inline-storage-slot-count (+ ir.compiler-ir-frame-limit 1))
+        -1)
       (=
         (lower.lower-inline-storage-slot-count ast.ast-inline-layout-max-size)
         -1))
-    "inline storage must fit an aligned stack frame"))
+    "inline storage must fit the stack frame limit"))
 
 (test
   compiler-lower-unresolved-logical-id-is-not-a-root

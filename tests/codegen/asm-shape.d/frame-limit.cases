@@ -1,0 +1,86 @@
+# A function whose locals need 2 GiB of stack frame or more is an error at every
+# level: its slots are addressed through a signed 32-bit displacement. The limit
+# is 1 MiB lower, which leaves room for saved registers and stack arguments.
+
+# Compiling a large array takes little memory: the compiler used to need 280 to
+# 360 bytes for each `i64` and then ran out of stack (#13023, #12686).
+
+args --stdlib-root {{root}}/stdlib
+
+file one_below.tl
+(define (main) : i64
+  (let [xs (make-array u8 2146000000)] (array-length xs)))
+end-file
+
+file one_above.tl
+(define (main) : i64
+  (let [xs (make-array u8 2147483904)] (array-length xs)))
+end-file
+
+file two_below.tl
+(define (main) : i64
+  (let
+    [xs (make-array u8 1073000000)]
+    [ys (make-array u8 1073000000)]
+    (+ (array-length xs) (array-length ys))))
+end-file
+
+file two_above.tl
+(define (put [xs : (&mut (Array u8 1100000000))] [at : i64])
+  (:cold) : unit
+  (set! (array-ref xs at) 7))
+
+(define (main) : i64
+  (let
+    [xs : (Array u8 1100000000) (make-array u8 1100000000)]
+    [ys : (Array u8 1100000000) (make-array u8 1100000000)]
+    (put (&mut xs) 5)
+    (put (&mut ys) 6)
+    (cast (+ (array-ref xs 5) (array-ref ys 6)) : i64)))
+end-file
+
+file ten_million_i64.tl
+(define (last [i : i64])
+  (:cold) : i64
+  (let
+    [xs : (Array i64 10000000) (make-array i64 10000000)]
+    (set! (array-ref xs i) 42)
+    (array-ref xs (- i 1))))
+
+(define (main) : i64 (last 9999999))
+end-file
+
+target linux-x86_64 windows-x86_64
+opt 0 2
+
+case frame-limit-ten-million-i64
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/ten_million_i64.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+
+# The accepted programs keep their arrays at -O2, where a frame this large gets no
+# stack coloring.
+case frame-limit-one-below
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/one_below.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+
+case frame-limit-one-above
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/one_above.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+exit 1
+in stderr
+contains need more than 2146435072 bytes of stack frame
+contains one_above.tl:2:12
+not-contains compiler error
+
+case frame-limit-two-below
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/two_below.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+
+case frame-limit-two-above
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/two_above.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+exit 1
+in stderr
+contains need more than 2146435072 bytes of stack frame
+contains two_above.tl:6:3
+not-contains compiler error

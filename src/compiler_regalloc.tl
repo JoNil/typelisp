@@ -12599,19 +12599,16 @@
 ;; read and written through that pointer as a whole block, so its neighbours
 ;; travel with it and the frame order must keep them together. Only this walk
 ;; sees `storage-words`, and it is a separate function so that
-;; compiler-reg-ref-walk-instr! stays small enough to inline (P28 above). It
-;; also marks an object's reserved words, which no instruction names, so that
-;; each gets its place in the frame.
+;; compiler-reg-ref-walk-instr! stays small enough to inline (P28 above).
 (define (compiler-reg-ref-walk-span!
   [marks : (&mut marks (__tl_dyn-array bool))]
   [addressed : (&mut addressed (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match (& instr)
     [(AddrOf _ src storage-words)
-      (for [k (iterator.range 1 storage-words)]
-        (when
-          (and (>= (- src k) 0) (< (- src k) (array-length marks)))
-          (set! (array-ref marks (- src k)) true)))
+      (when
+        (and (>= src 0) (< src (array-length marks)))
+        (set! (array-ref marks src) true))
       (when
         (and (>= src 0) (< src (array-length addressed)))
         (if (> storage-words (array-ref addressed src))
@@ -33873,6 +33870,21 @@
     (compiler-reg-vector-stack-words-fixpoint! blocks words)
     unit))
 
+;; An object is one id that owns all its words.
+(define (compiler-reg-object-stack-words!
+  [blocks : (& ir.CompilerIrBlockList)]
+  [words : (&mut words (__tl_dyn-array i64))]) : unit
+  (for [block (ir.compiler-ir-block-list-view blocks)]
+    (match block
+      [(Block _ instrs)
+        (for [index (iterator.range 0 instrs.len)]
+          (match (ir.compiler-ir-instr-seq-borrow instrs index)
+            [(AddrOf _ src extent)
+              (when
+                (> extent (array-ref words src))
+                (set! (array-ref words src) extent))]
+            [_ unit]))])))
+
 (define (compiler-reg-vector-stack-extra-slots
   [words : (& words (__tl_dyn-array i64))]
   [acc : i64]) : i64
@@ -34361,16 +34373,6 @@
             (or (< prev-end 0) (> interval.end prev-end))
             (set! (array-ref ends var) interval.end)))))))
 
-(define (compiler-reg-color-mark-storage-vars
-  [range-of-var : (&mut range-of-var (__tl_dyn-array i64))]
-  [first : i64]
-  [count : i64]
-  [range-id : i64]) : unit
-  (for [i (iterator.range 0 count)]
-    (if (and (>= (+ first i) 0) (< (+ first i) (array-length range-of-var)))
-      (set! (array-ref range-of-var (+ first i)) range-id)
-      unit)))
-
 (define (compiler-reg-color-detect-storage-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [block-start-point : i64]
@@ -34395,11 +34397,7 @@
               (set!
                 (array-ref range-alloc-pos ranges)
                 (+ block-start-point (* 2 (- i 1))))
-              (compiler-reg-color-mark-storage-vars
-                range-of-var
-                (+ (- src words) 1)
-                words
-                ranges)
+              (set! (array-ref range-of-var src) ranges)
               (+= ranges 1)))]
         [_ unit]))
     ranges))
@@ -35042,14 +35040,12 @@
 ;; single-AddrOf rule so multiple AddrOfs of the same object can merge into
 ;; one live interval instead of dropping reuse.
 ;; Invalidates a range when:
-;;  - its base does not have exactly one definition, or another word has any;
-;;  - any word in the range is read directly as a non-AddrOf scalar value;
-;;  - another AddrOf declares a conflicting/out-of-range extent overlapping the
-;;    object.
+;;  - the object does not have exactly one definition;
+;;  - the object is read directly as a non-AddrOf scalar value;
+;;  - another AddrOf of the object declares more words.
 (define (compiler-reg-color-validate-storage-instr!
   [instr : (& ir.CompilerIrInstr)]
   [range-of-var : (& (__tl_dyn-array i64))]
-  [range-base : (& (__tl_dyn-array i64))]
   [range-size : (& (__tl_dyn-array i64))]
   [vars : i64]
   [uses : (&mut uses ir.CompilerIrUseList)]
@@ -35061,31 +35057,12 @@
         (and (>= src 0) (< src vars))
         (let
           [r : i64 (array-ref range-of-var src)]
-          (if (>= r 0)
-            (let
-              [base : i64 (array-ref range-base r)]
-              [size : i64 (array-ref range-size r)]
-              [first : i64 (+ (- base size) 1)]
-              (set!
-                (array-ref range-addr-of-count r)
-                (+ (array-ref range-addr-of-count r) 1))
-              (when
-                (and
-                  (> storage-words 0)
-                  (or (< (+ (- src storage-words) 1) first) (> src base)))
-                (set! (array-ref invalid r) true)))
+          (when
+            (>= r 0)
+            (+= (array-ref range-addr-of-count r) 1)
             (when
-              (> storage-words 0)
-              (let
-                [ext-first : i64 (+ (- src storage-words) 1)]
-                (for [k (iterator.range 0 storage-words)]
-                  (let
-                    [slot : i64 (+ ext-first k)]
-                    (when
-                      (and (>= slot 0) (< slot vars))
-                      (let
-                        [hit : i64 (array-ref range-of-var slot)]
-                        (when (>= hit 0) (set! (array-ref invalid hit) true)))))))))))]
+              (> storage-words (array-ref range-size r))
+              (set! (array-ref invalid r) true)))))]
     [_
       (let
         [short : ir.CompilerIrShortVarUses
@@ -35130,23 +35107,13 @@
     (for [r (iterator.range 0 range-count)]
       (let
         [base : i64 (array-ref range-base r)]
-        [size : i64 (array-ref range-size r)]
-        [first : i64 (+ (- base size) 1)]
-        (for [i (iterator.range 0 size)]
-          (let
-            [slot : i64 (+ first i)]
-            (when
-              (or
-                (< slot 0)
-                (>= slot vars)
-                (>= slot (array-length defs))
-                ;; Only the base has a definition.
-                (!=
-                  (array-ref defs slot)
-                  (if (= slot base)
-                    1
-                    0)))
-              (set! (array-ref invalid r) true))))))
+        (when
+          (or
+            (< base 0)
+            (>= base vars)
+            (>= base (array-length defs))
+            (!= (array-ref defs base) 1))
+          (set! (array-ref invalid r) true))))
     (match blocks
       [(Array seq)
         (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
@@ -35158,7 +35125,6 @@
                   (compiler-reg-color-validate-storage-instr!
                     (ir.compiler-ir-instr-seq-borrow instrs i)
                     range-of-var
-                    range-base
                     range-size
                     vars
                     (&mut uses)
@@ -35415,36 +35381,6 @@
       (set! (array-ref slot-ends (+ slot i)) end)
       unit)))
 
-(define (compiler-reg-color-remap-storage-range!
-  [remap : (&mut remap (__tl_dyn-array i64))]
-  [base : i64]
-  [size : i64]
-  [slot : i64]) : unit
-  (let
-    [first : i64 (+ (- base size) 1)]
-    (for [i (iterator.range 0 size)]
-      (if (and (>= (+ first i) 0) (< (+ first i) (array-length remap)))
-        (set! (array-ref remap (+ first i)) (+ slot i))
-        unit))))
-
-(define (compiler-reg-color-range-clear?
-  [remap : (& remap (__tl_dyn-array i64))]
-  [base : i64]
-  [size : i64]) : bool
-  (let
-    [first : i64 (+ (- base size) 1)]
-    [i : i64 0]
-    [ok : bool true]
-    (while (and ok (< i size))
-      (if (and
-        (>= (+ first i) 0)
-        (< (+ first i) (array-length remap))
-        (< (array-ref remap (+ first i)) 0))
-        unit
-        (set! ok false))
-      (+= i 1))
-    ok))
-
 (define (compiler-reg-color-storage-ranges
   [slot-ends : (&mut slot-ends (__tl_dyn-array i64))]
   [remap : (&mut remap (__tl_dyn-array i64))]
@@ -35486,12 +35422,12 @@
           (< start max-start)
           (>= end start)
           (> size 0)
-          (compiler-reg-color-range-clear? remap base size))
+          (< (array-ref remap base) 0))
           (let
             [slot : i64
               (compiler-reg-color-next-free-range slot-ends from size start)]
             (compiler-reg-color-set-range-ends! slot-ends slot size end)
-            (compiler-reg-color-remap-storage-range! remap base size slot)
+            (set! (array-ref remap base) (+ slot (- size 1)))
             (if (> (+ slot size) used)
               (set! used (+ slot size))
               unit))
@@ -36138,20 +36074,7 @@
   [var-uses : (&mut var-uses (__tl_dyn-array i64))]
   [uses : (&mut uses ir.CompilerIrUseList)]) : unit
   (match instr
-    [(AddrOf _ src storage-words)
-      (let
-        [words : i64
-          (if (> storage-words 0)
-            storage-words
-            1)]
-        [first : i64 (+ (- src words) 1)]
-        (for [k (iterator.range 0 words)]
-          (let
-            [slot : i64 (+ first k)]
-            (when
-              (and (>= slot 0) (< slot vars))
-              (set! (array-ref addr-taken slot) true)))))]
-    [(Lend _ (Var src) _)
+    [(or (AddrOf _ src _) (Lend _ (Var src) _))
       (when
         (and (>= src 0) (< src vars))
         (set! (array-ref addr-taken src) true))]
@@ -37816,7 +37739,8 @@
                 has-wide?
                 (compiler-reg-vector-stack-words-fixpoint!
                   blocks
-                  (&mut vector-stack-words)))))]
+                  (&mut vector-stack-words))))
+            (compiler-reg-object-stack-words! blocks (&mut vector-stack-words)))]
         [slots : i64
           (+
             (+

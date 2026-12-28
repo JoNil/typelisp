@@ -673,20 +673,20 @@
             "%5 = mov %3 : u64\n%4 = call make([sret arg 0] %5) : u64")
           1))
       20]
-    ;; Adjacent independent slots are not the words of one object.
+    ;; The ids below an object are vars like any other.
     [(not
         (case?
           1
           ""
           "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
-          -1))
+          1))
       21]
     [(not
         (case?
           1
           ""
           (private-body
-            "%5 = addr_of %1 storage 1\n%4 = call make([sret arg 0] %3) : u64")
+            "%5 = addr_of %2 storage 1\n%4 = call make([sret arg 0] %3) : u64")
           -1))
       22]
     [(not
@@ -694,15 +694,16 @@
           1
           ""
           (private-body
-            "%5 = mov %0 : u64\n%4 = call make([sret arg 0] %3) : u64")
+            "%5 = mov %2 : u64\n%4 = call make([sret arg 0] %3) : u64")
           -1))
       23]
+    ;; An object may be larger than the result.
     [(not
         (case?
           1
           ""
-          "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2 storage 4\n%4 = call make([sret arg 0] %3) : u64"
-          -1))
+          "%2 = alloc SretValue\n%3 = addr_of %2 storage 4\n%4 = call make([sret arg 0] %3) : u64"
+          1))
       24]
     [(not (authority-mutation-rejected? 0)) 25]
     [(not (authority-mutation-rejected? 1)) 26]

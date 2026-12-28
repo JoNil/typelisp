@@ -49,10 +49,10 @@
     "00"
     "the address of another var is no object")
   (test.assert-string-eq
-    (frame-object-extents "%1 = alloc i64
-       %2 = addr_of %1 storage 3")
-    "00"
-    "the words of an object are vars, none below 0")
+    (frame-object-extents "%0 = alloc i64
+       %1 = addr_of %0 storage 3")
+    "03"
+    "one id names the whole object, whatever its size")
   (test.assert-string-eq
     (frame-object-extents "%2 = addr_of %1 storage 1")
     "0"
@@ -88,54 +88,30 @@
          return %0
        }")
     "ok"
-    "a reserved word needs no definition")
-  (test.assert-true
-    (string.contains
-      (&
-        (frame-object-verdict
-          "function @reads(x=%0:i64) -> i64 vars 5 {
-           entry:
-             %2 = alloc (Array i64 2)
-             %4 = addr_of %2 storage 2
-             store_ptr %4, %0 : i64
-             return %1
-           }"))
-      "optimizer verify")
-    "a reserved word is no value")
+    "an object of two words is one id")
   (test.assert-string-eq
     (frame-object-verdict
-      "function @writes(x=%0:i64) -> i64 vars 5 {
+      "function @reads(x=%0:i64) -> i64 vars 5 {
+       entry:
+         %2 = alloc (Array i64 2)
+         %4 = addr_of %2 storage 2
+         store_ptr %4, %0 : i64
+         return %2
+       }")
+    "function @reads: block entry instruction 1: optimizer verify: invalid or overlapping inline storage extent"
+    "an object's id is no value")
+  (test.assert-string-eq
+    (frame-object-verdict
+      "function @below(x=%0:i64) -> i64 vars 5 {
        entry:
          %1 = mov 7 : i64
          %2 = alloc (Array i64 2)
          %4 = addr_of %2 storage 2
          store_ptr %4, %0 : i64
-         return %0
+         return %1
        }")
-    "function @writes: block entry instruction 2: optimizer verify: invalid or overlapping inline storage extent"
-    "nor is one defined"))
-
-;; `total_switch` gives a trap call the lowest id nothing defines or reads.
-(test
-  frame-object-reserved-words-are-not-free-ids
-  (let
-    [blocks : ir.CompilerIrBlockList
-      (irt.blocks
-        "entry:
-           %2 = alloc (Array i64 3)
-           %3 = addr_of %2 storage 3
-           return")]
-    [occupied : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-    [frame : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref occupied 3) 1)
-    (set! (array-ref frame 0) 4)
-    (opt.opt-late-total-switch-mark-objects!
-      (&mut occupied)
-      (ir.compiler-ir-block-list-view (& blocks)))
-    (test.assert-i64-eq
-      (opt.opt-late-total-switch-reserve-var! (&mut occupied) (&mut frame))
-      4
-      "a new id, not a word of the object")))
+    "ok"
+    "the id below an object is a var like any other"))
 
 ;; An object of 262144 words weighs as much as so many instructions: the scale
 ;; is 4 in each of the three scans that compute it.

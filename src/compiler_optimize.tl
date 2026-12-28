@@ -6325,17 +6325,16 @@
         (opt-split-ptr-set! (&mut plan.ptr) base idx 0))
       (unless
         heap?
-        (for [slot (iterator.range (+ (- storage words) 1) (+ storage 1))]
-          (cond
-            [(or (< slot 0) (>= slot (array-length plan.slot-owner)))
-              (opt-split-refuse! (&mut plan.cand) idx 11)]
-            [(> (array-ref plan.slot-owner slot) 0)
-              (opt-split-refuse!
-                (&mut plan.cand)
-                (- (array-ref plan.slot-owner slot) 1)
-                22)
-              (opt-split-refuse! (&mut plan.cand) idx 22)]
-            [else (set! (array-ref plan.slot-owner slot) (+ idx 1))]))))))
+        (cond
+          [(or (< storage 0) (>= storage (array-length plan.slot-owner)))
+            (opt-split-refuse! (&mut plan.cand) idx 11)]
+          [(> (array-ref plan.slot-owner storage) 0)
+            (opt-split-refuse!
+              (&mut plan.cand)
+              (- (array-ref plan.slot-owner storage) 1)
+              22)
+            (opt-split-refuse! (&mut plan.cand) idx 22)]
+          [else (set! (array-ref plan.slot-owner storage) (+ idx 1))])))))
 
 (define (opt-aggregate-split-gep-stride [ty : (& ast.AstType)]) : i64
   (match ty
@@ -7069,11 +7068,8 @@
                     (- (array-ref plan.slot-owner v) 1))]
                 (unless
                   (< c 0)
-                  ;; One definition, or none for an object's reserved word.
                   (when
-                    (if (>= pc 0)
-                      (!= (array-ref plan.def-count v) 1)
-                      (> (array-ref plan.def-count v) 1))
+                    (!= (array-ref plan.def-count v) 1)
                     (opt-split-refuse! (&mut plan.cand) c 23))
                   (when
                     (!=
@@ -52119,21 +52115,6 @@
     (set! (array-ref occupied index) 1)
     (opt-late-total-switch-mark-params! occupied (+ index 1) count)))
 
-;; The words of a frame object are taken, though nothing defines or reads them.
-(define (opt-late-total-switch-mark-objects!
-  [occupied : (&mut occupied (__tl_dyn-array i64))]
-  [blocks : (& (Slice ir.CompilerIrBlock))]) : unit
-  (for [block blocks]
-    (match block
-      [(Block _ instrs)
-        (for [at (iterator.range 0 instrs.len)]
-          (match (ir.compiler-ir-instr-seq-borrow instrs at)
-            [(AddrOf _ base _)
-              (for [word
-                (iterator.range 0 (ir.compiler-ir-object-words instrs at))]
-                (set! (array-ref occupied (- base word)) 1))]
-            [_ unit]))])))
-
 (define (opt-late-total-switch-reserve-var!
   [occupied : (&mut occupied (__tl_dyn-array i64))]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]) : i64
@@ -52253,10 +52234,6 @@
               (cast (array-ref used-counts vi) : i64)))]
         [_defs : unit
           (opt-successor-sink-fill-all-defs! frame blocks (&mut occupied))]
-        [_objects : unit
-          (opt-late-total-switch-mark-objects!
-            (&mut occupied)
-            (ir.compiler-ir-block-list-view blocks))]
         [_params : unit
           (opt-late-total-switch-mark-params!
             (&mut occupied)
@@ -91462,9 +91439,9 @@
                   (match (ir.compiler-ir-instr-seq-borrow
                     ins
                     (opt-i32-at (& sc.def-p) rv))
-                    [(AddrOf _ slot w)
-                      (for [k (iterator.range 0 w)]
-                        (opt-mark-push! (&mut sc.slot-ms) (- slot k)))]
+                    [(AddrOf _ slot _)
+                      (opt-mark-push! (&mut sc.slot-ms) slot)
+                      unit]
                     [_ unit])])))
           (set! sc.src-zero-off? zoff)
           (return 2))))
@@ -91595,11 +91572,8 @@
     (and
       (< k ins.len)
       (match (ir.compiler-ir-instr-seq-borrow ins k)
-        [(AddrOf r slot w)
-          (and
-            (<= dv slot)
-            (> dv (- slot w))
-            (opt-copy-fwd-var-confined-local? ctx sc r))]
+        [(AddrOf r slot _)
+          (and (= dv slot) (opt-copy-fwd-var-confined-local? ctx sc r))]
         [_ false]))))
 
 (define (opt-copy-fwd-range-clobbers?
@@ -105340,7 +105314,6 @@
   [base : i64]
   [label-prefix : (& str)]) : ir.CompilerIrInstr
   (match instr
-    ;; Affine rebasing preserves each contiguous Alloc run and its AddrOf.
     ;; Admission requires AddrOf to name a body-local (src >= np), so rebase
     ;; its operand directly instead of substituting a caller argument.
     [(AddrOf dst src storage-words)
@@ -118766,7 +118739,7 @@
   [nf : (&mut i64)]) : unit
   (let
     [vp : ir.CompilerIrValue (Var dst)]
-    [v : i64 (+ (deref nf) 2)]
+    [v : i64 (+ (deref nf) 1)]
     (opt-sv-p! eb (Alloc (- v 1) (String)))
     (opt-sv-p! eb (AddrOf dst (- v 1) 2))
     (opt-sv-p! b (Load v (array-ref vs 0) (U64)))
@@ -118778,7 +118751,7 @@
     (opt-sv-p! b (StorePtr vp (Var (+ v 3)) (U64)))
     (opt-sv-p! b (ir.ir-gep (+ v 4) vp (I64 8) (U8)))
     (opt-sv-p! b (StorePtr (Var (+ v 4)) (array-ref vs 2) (I64)))
-    (+= (deref nf) 7)))
+    (+= (deref nf) 6)))
 
 (define (opt-str-view-scalarize-function
   [clean : (& OptSymMap)]

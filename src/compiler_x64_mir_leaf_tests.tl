@@ -6722,8 +6722,8 @@ entry:
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
     [target (be_state.CompilerBackendTarget.Linux)]
     ;; %1 is never read. Each other alloc has one use: an address, a call
-    ;; argument, a stored value, a Phi input, a word of an addressed range,
-    ;; a returned value.
+    ;; argument, a stored value, a Phi input, the address of two words, a
+    ;; returned value.
     [prog
       (irt.program
         "function @take(x=%0:i64) -> i64 vars 1 cold {
@@ -6739,11 +6739,10 @@ entry:
   %5 = alloc i64
   %6 = alloc i64
   %7 = alloc i64
-  %8 = alloc i64
   %9 = addr_of %2 storage 1
   %10 = call take(%3) : i64
   store_ptr %9, %4 : i64
-  %11 = addr_of %7 storage 2
+  %11 = addr_of %6 storage 2
   store_ptr %11, %10 : i64
   %12 = gt %0, 0 : i64
   branch %12, left, join
@@ -6752,7 +6751,7 @@ left:
 join:
   %13 = phi [%5, entry], [%0, left] : i64
   store_ptr %9, %13 : i64
-  return %8
+  return %7
 }")]
     (be_state.compiler-backend-state-set-opt-level! st 1)
     (match (& prog)
@@ -6784,7 +6783,7 @@ join:
               (test.assert-true
                 (not (array-ref scan.var-refs 1))
                 "an alloc without a use is not referenced")
-              (for [v (iterator.range 2 9)]
+              (for [v (iterator.range 2 8)]
                 (test.assert-true
                   (and
                     (array-ref scan.var-refs v)
@@ -19898,7 +19897,7 @@ _tl_start:
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
-      "function @gep_addrof_src_single(base=%0:(Ptr i64), x=%1:i64, y=%2:i64) -> i64 vars 62 {
+      "function @gep_addrof_src(base=%0:(Ptr i64), x=%1:i64, y=%2:i64) -> i64 vars 62 {
 entry:
   jump outer
 outer:
@@ -19953,62 +19952,6 @@ latch:
 tail:
   return %51
 }
-function @gep_addrof_src_multi(base=%0:(Ptr i64), init=%1:i64, y=%2:i64) -> i64 vars 62 {
-entry:
-  jump outer
-outer:
-  jump inner
-inner:
-  %3 = mov %1 : i64
-  %4 = mov 99 : i64
-  %5 = addr_of %4 storage 2
-  %6 = gep %5, 1 : i64
-  %7 = add %2, 1 : i64
-  %8 = add %2, 2 : i64
-  %9 = add %2, 3 : i64
-  %10 = add %2, 4 : i64
-  %11 = add %2, 5 : i64
-  %12 = add %2, 6 : i64
-  %13 = add %2, 7 : i64
-  %14 = add %2, 8 : i64
-  %15 = add %2, 9 : i64
-  %16 = add %2, 10 : i64
-  %20 = add %2, 1 : i64
-  %32 = gep %0, %20 : f64
-  %33 = load %32 : f64
-  %40 = gep %0, %20 : f64
-  %42 = load %40 : f64
-  %41 = gep %0, %20 : f64
-  %43 = load %41 : f64
-  %44 = sub %33, %42 : f64
-  %45 = sub %43, %33 : f64
-  %46 = add %44, %45 : f64
-  %21 = add %7, %8 : i64
-  %22 = add %9, %10 : i64
-  %23 = add %11, %12 : i64
-  %24 = add %13, %14 : i64
-  %25 = add %15, %16 : i64
-  %27 = add %21, %22 : i64
-  %28 = add %23, %24 : i64
-  %30 = add %27, %28 : i64
-  %31 = add %30, %25 : i64
-  %19 = add %3, 1 : i64
-  store_ptr %6, 4 : i64
-  %34 = gep %0, %19 : i64
-  %35 = load %34 : i64
-  %47 = cast %46 : f64 to i64
-  %36 = add %35, %31 : i64
-  %37 = sub %36, %31 : i64
-  %38 = add %37, %47 : i64
-  %54 = add %38, %2 : i64
-  %60 = lt %2, 0 : i64
-  branch %60, inner, latch
-latch:
-  %61 = lt %2, 0 : i64
-  branch %61, outer, tail
-tail:
-  return %54
-}
 function @test_addrof_src() -> i64 vars 20 {
 entry:
   %5 = alloc i64
@@ -20025,15 +19968,13 @@ entry:
   store_ptr %10, 40 : i64
   store_ptr %11, 50 : i64
   store_ptr %12, 99 : i64
-  %13 = call gep_addrof_src_single(%6, 0, 0) : i64
-  %14 = call gep_addrof_src_multi(%6, 0, 0) : i64
-  %15 = add %13, %14 : i64
-  return %15
+  %13 = call gep_addrof_src(%6, 0, 0) : i64
+  return %13
 }"]
-    ;; Both must read buf[1] = 21 (sum = 42), not post-store buf[5] = 99.
+    ;; It must read buf[1] = 21, not post-store buf[5] = 99.
     ;; High GP pressure in a nested loop ensures `fold-gep-offsets` runs and is
-    ;; adopted for the legal sibling offset `%17`/`%20` while rejecting the
-    ;; `AddrOf`-mutated source `%1`/`%3`.
+    ;; adopted for the legal sibling offset `%17` while rejecting the
+    ;; `AddrOf`-mutated source `%1`.
     [stub
       ".text
 .globl _tl_start
@@ -20043,23 +19984,21 @@ _tl_start:
     movl $60, %eax
     syscall
 "]
-    [fns (__tl_make-array String 2)]
-    (set! (array-ref fns 0) "_tl_gep_addrof_src_single")
-    (set! (array-ref fns 1) "_tl_gep_addrof_src_multi")
-    (for [f (iterator.range 0 2)]
-      (test.assert-true
-        (o2-keeps-gep-folds? (& text) f 0)
-        "the folded plan is the one emitted"))
+    [fns (__tl_make-array String 1)]
+    (set! (array-ref fns 0) "_tl_gep_addrof_src")
+    (test.assert-true
+      (o2-keeps-gep-folds? (& text) 0 0)
+      "the folded plan is the one emitted")
     (let
       [got : i64 (run-ir-o2-linux "addrof_src" (& text) (& stub) (& fns))]
       (test.assert-i64-eq
         got
-        42
+        21
         "AddrOf source mutation before GEP is not miscompiled by fold-gep-offsets"))))
 
 ;; Regression (Bug 2b): `fold-gep-offsets` (and downstream `defer-scan` /
 ;; single-use fusions) must not delete `t = add x, c` when `AddrOf` aliases
-;; `t`'s stack slot (single-word or multi-word storage range).
+;; `t`'s stack slot.
 (test
   mir-fold-gep-offsets-addrof-temp-not-deleted
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -20105,7 +20044,7 @@ entry:
   %33 = call ext_sink(%16) : i64
   return %33
 }
-function @gep_addrof_tmp_single(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 62 {
+function @gep_addrof_tmp(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 62 {
 entry:
   jump outer
 outer:
@@ -20162,65 +20101,6 @@ latch:
 tail:
   return %38
 }
-function @gep_addrof_tmp_multi(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 62 {
-entry:
-  jump outer
-outer:
-  jump inner
-inner:
-  %10 = add %1, 2 : i64
-  %11 = add %1, 3 : i64
-  %12 = add %1, 4 : i64
-  %13 = add %1, 5 : i64
-  %14 = add %1, 6 : i64
-  %15 = add %1, 7 : i64
-  %16 = add %1, 8 : i64
-  %17 = add %1, 9 : i64
-  %18 = add %1, 10 : i64
-  %19 = add %1, 11 : i64
-  %48 = add %1, 12 : i64
-  %50 = add %1, 13 : i64
-  %22 = add %1, 1 : i64
-  %34 = gep %0, %22 : f64
-  %35 = load %34 : f64
-  %40 = gep %0, %22 : f64
-  %42 = load %40 : f64
-  %41 = gep %0, %22 : f64
-  %43 = load %41 : f64
-  %44 = sub %35, %42 : f64
-  %45 = sub %43, %35 : f64
-  %46 = add %44, %45 : f64
-  %23 = add %10, %11 : i64
-  %24 = add %12, %13 : i64
-  %25 = add %14, %15 : i64
-  %26 = add %16, %17 : i64
-  %27 = add %18, %19 : i64
-  %29 = add %23, %24 : i64
-  %30 = add %25, %26 : i64
-  %32 = add %29, %30 : i64
-  %49 = add %32, %27 : i64
-  %51 = add %49, %48 : i64
-  %33 = add %51, %50 : i64
-  %2 = add %1, 1 : i64
-  %3 = mov 9 : i64
-  %4 = addr_of %3 storage 2
-  %5 = gep %4, 1 : i64
-  %6 = gep %0, %2 : i64
-  %7 = load %6 : i64
-  %8 = load %5 : i64
-  %9 = add %7, %8 : i64
-  %47 = cast %46 : f64 to i64
-  %36 = add %9, %33 : i64
-  %37 = sub %36, %33 : i64
-  %38 = add %37, %47 : i64
-  %60 = lt %1, 0 : i64
-  branch %60, inner, latch
-latch:
-  %61 = lt %1, 0 : i64
-  branch %61, outer, tail
-tail:
-  return %38
-}
 function @test_addrof_tmp() -> i64 vars 16 {
 entry:
   %3 = alloc i64
@@ -20234,13 +20114,10 @@ entry:
   store_ptr %7, 19 : i64
   store_ptr %8, 25 : i64
   %9 = call dirty_stack() : i64
-  %10 = call gep_addrof_tmp_single(%4, 1) : i64
-  %11 = call dirty_stack() : i64
-  %12 = call gep_addrof_tmp_multi(%4, 1) : i64
-  %13 = add %10, %12 : i64
-  return %13
+  %10 = call gep_addrof_tmp(%4, 1) : i64
+  return %10
 }"]
-    ;; x = 1 -> %2 = 2 -> buf[2] = 19, *(&%2) = 2 -> each returns 21, sum = 42.
+    ;; x = 1 -> %2 = 2 -> buf[2] = 19, *(&%2) = 2 -> 21.
     ;; Sibling `%22` reduces spills so `fold-gep-offsets` is adopted for the
     ;; function while `%2` stays protected by `addr-taken` and `force-stack`.
     [stub
@@ -20256,18 +20133,16 @@ _tl_start:
     movl $60, %eax
     syscall
 "]
-    [fns (__tl_make-array String 2)]
-    (set! (array-ref fns 0) "_tl_gep_addrof_tmp_single")
-    (set! (array-ref fns 1) "_tl_gep_addrof_tmp_multi")
-    (for [f (iterator.range 1 3)]
-      (test.assert-true
-        (o2-keeps-gep-folds? (& text) f 0)
-        "the folded plan is the one emitted"))
+    [fns (__tl_make-array String 1)]
+    (set! (array-ref fns 0) "_tl_gep_addrof_tmp")
+    (test.assert-true
+      (o2-keeps-gep-folds? (& text) 1 0)
+      "the folded plan is the one emitted")
     (let
       [got : i64 (run-ir-o2-linux "addrof_tmp" (& text) (& stub) (& fns))]
       (test.assert-i64-eq
         got
-        42
+        21
         "AddrOf on folded BinOp temp preserves its stack slot definition"))))
 
 ;; What lies between the first `from` in `text` and the next `to`, or "".

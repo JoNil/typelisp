@@ -2175,8 +2175,7 @@
 ;;   slot   a raw var id that is neither a def nor a value use: AddrOf's
 ;;          storage var. No operand macro reads or rewrites a slot; a pass
 ;;          that treats one as a read (liveness) or renames it (var
-;;          renumbering) matches AddrOf first. The words of a frame object
-;;          below it are reserved ids (`compiler-ir-object-words`).
+;;          renumbering) matches AddrOf first.
 ;;   fixed  everything else is copied unchanged: ops, lane counts, sizes,
 ;;          symbols (callees, Store names), switch bases, the SPMD backend and
 ;;          origin descriptor.
@@ -6664,10 +6663,8 @@
 
 ;: The extent in 8-byte words of the frame object whose address `instrs[at]`
 ;: forms, or 0 when it forms none. An object of n words is one `alloc v` with its
-;: `addr_of p, v storage n` right behind it. Its words are the vars v - n + 1 to
-;: v, v at the lowest address. Only v is defined; no instruction names the rest,
-;: so a pass must not expect a definition of them. The extent is `addr_of`'s: the
-;: type says what the object holds, not how large it is.
+;: `addr_of p, v storage n` right behind it; v names the whole object. The extent
+;: is `addr_of`'s: the type says what the object holds, not how large it is.
 (define (compiler-ir-object-words [instrs : (& CompilerIrInstrSeq)] [at : i64]) : i64
   (match (& (array-ref instrs.slots at))
     [(AddrOf _ base extent)
@@ -6676,13 +6673,24 @@
         (if (and
           (> at 0)
           (> words 0)
-          (>= base (- words 1))
           (match (& (array-ref instrs.slots (- at 1)))
             [(Alloc var _) (= var base)]
             [_ false]))
           words
           0))]
     [_ 0]))
+
+;: The most bytes one function's frame can take. Its slots are addressed through a
+;: signed 32-bit displacement; the MiB below 2 GiB is for saved registers and
+;: incoming stack arguments.
+(define compiler-ir-frame-limit : i64
+  2146435072)
+
+(define (compiler-ir-frame-limit-message) : String
+  (str_cat.str-cat
+    "the locals of this function need more than "
+    (string.int->string compiler-ir-frame-limit)
+    " bytes of stack frame, the most its signed 32-bit offsets reach"))
 
 (defmacro (compiler-ir-instr-seq-count [instrs : Expr]) : Expr
   `(__tl-project-field-name ,instrs "len"))
@@ -6981,9 +6989,8 @@
               [instr (compiler-ir-instr-seq-borrow instrs i)]
               [dst : i64 (compiler-ir-frame-propagating-dst instr)]
               (match instr
-                [(CompilerIrInstr.AddrOf d src words)
-                  (for [k (iterator.range 0 words)]
-                    (compiler-ir-frame-derived-add! (&mut taken) (- src k)))
+                [(CompilerIrInstr.AddrOf d src _)
+                  (compiler-ir-frame-derived-add! (&mut taken) src)
                   (when
                     (compiler-ir-frame-derived? derived d)
                     (compiler-ir-frame-derived-add! (&mut wrote) d))]

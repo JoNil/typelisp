@@ -870,9 +870,10 @@
       (string.substring name 0 colon)
       "")))
 
-;; The error for `func`, which typed MIR refused: a bug of this compiler, whatever
-;; the program does. It names the function, the instruction when one is to blame,
-;; and the reason code, at the position of the function.
+;; The error for `func`, which typed MIR refused. Its frame is too big, or this
+;; compiler has a bug, whatever the program does: then the error names the
+;; function, the instruction when one is to blame, and the reason code. Both stand
+;; at the position of the function.
 (define (compiler-backend-mir-refusal-diagnostic
   [backend-state : be_state.CompilerBackendState]
   [spans : (& compiler_ir_types.CompilerSourceSpans)]
@@ -895,7 +896,7 @@
         "internal compiler error: no machine code for function `"
         (string.copy (& display))
         "` ("
-        refused.reason
+        (string.copy (& refused.reason))
         ")")]
     [at : compiler_diagnostic.CompilerDiagnostic
       (match (be_state.compiler-backend-source-span-index-lookup-location
@@ -912,6 +913,17 @@
             span
             "")]
         [(No) (compiler_diagnostic.compiler-diagnostic-at-start "" "")])]
+    [_too-big : unit
+      (when
+        (string.eq (& refused.reason) "lower:frame-limit")
+        (return
+          (box
+            (compiler_diagnostic.compiler-diagnostic-with-primary-span
+              (&
+                (compiler_diagnostic.compiler-diagnostic-at-start
+                  ""
+                  (compiler_ir_types.compiler-ir-frame-limit-message)))
+              (compiler_diagnostic.compiler-diagnostic-primary-span (& at))))))]
     [diag : compiler_diagnostic.CompilerDiagnostic
       (compiler_diagnostic.compiler-diagnostic-with-primary-span
         (& (compiler_diagnostic.compiler-diagnostic-internal-at-start message))
