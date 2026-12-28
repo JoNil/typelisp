@@ -24,9 +24,8 @@
 ;; `compiler-abi-register-ownership-id` folds both ranges onto the same XMM
 ;; family for physical interference.  Mask registers occupy a third range.
 ;;
-;; Strings are accepted only by `compiler-abi-register-id-from-spelling`, the
-;; ingress boundary for legacy, test and spelling-carrying emission helpers,
-;; and produced only by `compiler-abi-register-spelling`, the
+;; Strings are read only by `compiler-abi-gp-register-id-from-spelling`, for
+;; the assembler, and produced only by `compiler-abi-register-spelling`, the
 ;; emission/diagnostic boundary.
 (define compiler-reg-id-invalid : i64
   -1)
@@ -131,30 +130,6 @@
         (compiler-abi-vector-register-id family)
         (compiler-abi-xmm-register-id family)))))
 
-(define (compiler-abi-register-decimal-suffix
-  [text : (& str)]
-  [start : i64]
-  [max : i64]) : i64
-  (let
-    [n : i64 (string.string-length text)]
-    [i : i64 start]
-    [value : i64 0]
-    [valid : bool
-      (and
-        (< start n)
-        (not (and (> n (+ start 1)) (= (string.string-ref text start) '0'))))]
-    (while (and valid (< i n))
-      (let
-        [digit : i64 (cast (string.string-ref text i) : i64)]
-        (if (and (>= digit 48) (<= digit 57))
-          (begin
-            (set! value (+ (* value 10) (- digit 48)))
-            (+= i 1))
-          (set! valid false))))
-    (if (and valid (<= value max))
-      value
-      -1)))
-
 ;; The general-purpose register `spelling` names (`%rax`..`%r15`), read from
 ;; at most its first four characters; `compiler-reg-id-invalid` otherwise.
 (define (compiler-abi-gp-register-id-from-spelling
@@ -194,53 +169,6 @@
                 [(and (= c2 's') (= c3 'i')) compiler-reg-id-rsi]
                 [(and (= c2 'd') (= c3 'i')) compiler-reg-id-rdi]
                 [else compiler-reg-id-invalid]))])))))
-
-(define (compiler-abi-register-id-from-spelling [spelling : (& str)]) : i64
-  (let
-    [gp : i64 (compiler-abi-gp-register-id-from-spelling spelling)]
-    (cond
-      [(>= gp 0) gp]
-      [else
-        (let
-          [n : i64 (string.string-length spelling)]
-          [is-xmm : bool
-            (and
-              (> n 4)
-              (= (string.string-ref spelling 0) '%')
-              (= (string.string-ref spelling 1) 'x')
-              (= (string.string-ref spelling 2) 'm')
-              (= (string.string-ref spelling 3) 'm'))]
-          [is-vec : bool
-            (and
-              (> n 4)
-              (= (string.string-ref spelling 0) '%')
-              (or
-                (and
-                  (= (string.string-ref spelling 1) 'v')
-                  (= (string.string-ref spelling 2) 'e')
-                  (= (string.string-ref spelling 3) 'c'))
-                (and
-                  (or
-                    (= (string.string-ref spelling 1) 'y')
-                    (= (string.string-ref spelling 1) 'z'))
-                  (= (string.string-ref spelling 2) 'm')
-                  (= (string.string-ref spelling 3) 'm'))))]
-          [is-mask : bool
-            (and
-              (> n 2)
-              (= (string.string-ref spelling 0) '%')
-              (= (string.string-ref spelling 1) 'k'))]
-          (cond
-            [is-xmm
-              (compiler-abi-xmm-register-id
-                (compiler-abi-register-decimal-suffix spelling 4 31))]
-            [is-vec
-              (compiler-abi-vector-register-id
-                (compiler-abi-register-decimal-suffix spelling 4 31))]
-            [is-mask
-              (compiler-abi-mask-register-id
-                (compiler-abi-register-decimal-suffix spelling 2 7))]
-            [else compiler-reg-id-invalid]))])))
 
 (define (compiler-abi-register-spelling [reg-id : i64]) : String
   (cond
@@ -421,13 +349,6 @@
         [(= idx 5) compiler-reg-id-rdi]
         [else compiler-reg-id-invalid])]))
 
-(define (compiler-abi-gp-arg-register
-  [abi : CompilerRegTargetAbi]
-  [convention : CompilerCallConvention]
-  [idx : i64]) : String
-  (compiler-abi-register-spelling
-    (compiler-abi-gp-arg-register-id abi convention idx)))
-
 (define (compiler-abi-float-arg-register-id
   [abi : CompilerRegTargetAbi]
   [convention : CompilerCallConvention]
@@ -443,13 +364,6 @@
         (< idx (compiler-abi-float-arg-register-count abi convention)))
         (compiler-abi-xmm-register-id idx)
         compiler-reg-id-invalid)]))
-
-(define (compiler-abi-float-arg-register
-  [abi : CompilerRegTargetAbi]
-  [convention : CompilerCallConvention]
-  [idx : i64]) : String
-  (compiler-abi-register-spelling
-    (compiler-abi-float-arg-register-id abi convention idx)))
 
 (define (compiler-abi-outgoing-shadow-space
   [abi : CompilerRegTargetAbi]

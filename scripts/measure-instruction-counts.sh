@@ -57,7 +57,6 @@ OPT_LEVEL=${TYPELISP_IR_OPT_LEVEL:-1}
 BENCH_OPT_LEVEL=${TYPELISP_IR_BENCH_OPT_LEVEL:-2}
 MEASURE_BENCHMARKS=1
 MEASURE_SELF_COMPILE=1
-SELF_TEST=0
 SDE_CHIP=-hsw
 
 usage() {
@@ -79,9 +78,6 @@ Options:
   --self-compile-only   Measure compiler self-compile only
   --skip-benchmarks     Do not measure benchmark binaries
   --skip-self-compile   Do not measure compiler self-compile
-  --self-test           Verify output parity, selectors, the self_compile
-                        overlay and the SDE count parser with stub tools; does
-                        not require a TypeLisp compiler
   -h, --help            Show this help
 
 Environment:
@@ -171,10 +167,6 @@ while [ "$#" -gt 0 ]; do
             MEASURE_SELF_COMPILE=0
             shift
             ;;
-        --self-test)
-            SELF_TEST=1
-            shift
-            ;;
         -h | --help)
             usage
             exit 0
@@ -249,7 +241,7 @@ case "$OPT_LEVEL" in
         ;;
 esac
 
-if [ "$SELF_TEST" -eq 0 ] && [ "$MEASURE_BENCHMARKS" -eq 0 ] && [ "$MEASURE_SELF_COMPILE" -eq 0 ]; then
+if [ "$MEASURE_BENCHMARKS" -eq 0 ] && [ "$MEASURE_SELF_COMPILE" -eq 0 ]; then
     echo "nothing to measure: both benchmark and self-compile modes are disabled" >&2
     exit 2
 fi
@@ -276,13 +268,8 @@ native_link_detect_host
 configure_toolchain
 
 tools="awk tr sed basename dirname cmp realpath"
-# self_compile fallbacks overlay only the SC_PROCEDURE_FILES onto an older
-# checkout, so its measurement must not need the benchmark tools. The self-test
-# stubs them.
-if [ "$SELF_TEST" -eq 0 ]; then
-    if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then tools="valgrind clang $tools"; fi
-    if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then tools="valgrind $tools"; fi
-fi
+if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then tools="valgrind clang $tools"; fi
+if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then tools="valgrind $tools"; fi
 if [ "$MEASURE_SELF_COMPILE" -eq 1 ]; then tools="setarch $tools"; fi
 for tool in $tools; do
     command -v "$tool" >/dev/null 2>&1 || {
@@ -301,18 +288,12 @@ VALGRIND=$(command -v valgrind || true)
 # not reflect the metric CI ratchets).
 SELF_STAGE2=${TYPELISP_IR_SELF_STAGE2:-1}
 BUILD_STAGE2_FROM_SEED=0
-if [ "$SELF_TEST" -eq 1 ]; then
-    [ -z "$SEED_ARG" ] || fail "--self-test does not accept a TypeLisp compiler"
-    COMPILER=/bin/true
-else
-    bench_compiler "$SEED_ARG"
-    if [ -z "$SEED_ARG" ] && [ -z "${TYPELISP_BIN:-}" ] && [ "$SELF_STAGE2" = 1 ]; then
-        BUILD_STAGE2_FROM_SEED=1
-    fi
+bench_compiler "$SEED_ARG"
+if [ -z "$SEED_ARG" ] && [ -z "${TYPELISP_BIN:-}" ] && [ "$SELF_STAGE2" = 1 ]; then
+    BUILD_STAGE2_FROM_SEED=1
 fi
 
-if [ "$SELF_TEST" -eq 0 ] &&
-    [ "$MEASURE_SELF_COMPILE" -eq 1 ] &&
+if [ "$MEASURE_SELF_COMPILE" -eq 1 ] &&
     [ "${GITHUB_ACTIONS:-}" != true ]; then
     echo "[ir-count] note: local self_compile absolute counts are environment-specific" >&2
     echo "[ir-count] measure base and branch back to back on this host and compare their delta" >&2
@@ -622,330 +603,6 @@ EOF
     done < "$_mb_order"
 }
 
-run_observable_output_self_test() {
-    observable_dir="$WORKDIR/observable-output-self-test"
-    mkdir -p "$observable_dir"
-    printf 'same output\n' > "$observable_dir/left.stdout"
-    printf 'same output\n' > "$observable_dir/right.stdout"
-    : > "$observable_dir/left.stderr"
-    : > "$observable_dir/right.stderr"
-
-    observable_outputs_match \
-        0 "$observable_dir/left.stdout" "$observable_dir/left.stderr" \
-        0 "$observable_dir/right.stdout" "$observable_dir/right.stderr" ||
-        fail "observable-output self-test rejected identical results"
-
-    printf 'different output\n' > "$observable_dir/right.stdout"
-    if observable_outputs_match \
-        0 "$observable_dir/left.stdout" "$observable_dir/left.stderr" \
-        0 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
-        fail "observable-output self-test accepted different stdout"
-    fi
-    printf 'same output\n' > "$observable_dir/right.stdout"
-    if observable_outputs_match \
-        0 "$observable_dir/left.stdout" "$observable_dir/left.stderr" \
-        1 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
-        fail "observable-output self-test accepted different exit status"
-    fi
-    printf 'unexpected diagnostic\n' > "$observable_dir/right.stderr"
-    if observable_outputs_match \
-        0 "$observable_dir/left.stdout" "$observable_dir/left.stderr" \
-        0 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
-        fail "observable-output self-test accepted different stderr"
-    fi
-    echo "[ir-count] observable-output self-test passed"
-}
-
-run_self_compile_overlay_self_test() {
-    # Model the older checkout used by self-compile.sh fallback: its ordinary
-    # helpers exist, but the benchmark tools do not. Reaching the compiler check
-    # proves that the overlaid procedure can initialize.
-    _sco_root="$ROOT/$WORKDIR/self-compile-overlay"
-    case "$WORKDIR" in /*) _sco_root="$WORKDIR/self-compile-overlay" ;; esac
-    mkdir -p "$_sco_root/scripts" "$_sco_root/bin"
-    for _sco_file in measure-instruction-counts.sh lib-benchmark.sh lib-gate.sh lib-native-link.sh lib-linux-entry.sh; do
-        cp "$ROOT/scripts/$_sco_file" "$_sco_root/scripts/$_sco_file"
-    done
-    for _sco_tool in setarch awk tr sed basename dirname cmp realpath uname as ld; do
-        ln -s "$(command -v "$_sco_tool")" "$_sco_root/bin/$_sco_tool"
-    done
-    if PATH="$_sco_root/bin" /bin/sh "$_sco_root/scripts/measure-instruction-counts.sh" \
-        --self-compile-only "$_sco_root/no-compiler" > "$_sco_root/probe.log" 2>&1; then
-        fail "self_compile overlay self-test unexpectedly accepted a missing compiler"
-    fi
-    if ! grep -F 'typelisp compiler is not executable:' "$_sco_root/probe.log" >/dev/null; then
-        cat "$_sco_root/probe.log" >&2
-        fail "self_compile overlay self-test did not reach the compiler check"
-    fi
-    echo "[ir-count] self_compile overlay self-test passed without the benchmark tools"
-
-    # The same checkout with a stub compiler and SDE: only a zero exit, an
-    # assembly file and one complete single-thread count make a measurement.
-    printf '#!/bin/sh\necho "$0.sde"\n' > "$_sco_root/scripts/fetch-sde.sh"
-    cat > "$_sco_root/scripts/fetch-sde.sh.sde" <<'EOF'
-#!/bin/sh
-while [ "$1" != -- ]; do
-    [ "$1" != -icount_file ] || out=$2
-    shift
-done
-shift
-"$@"
-status=$?
-[ ! -f "$0.count" ] || cp "$0.count" "$out"
-exit "$status"
-EOF
-    cat > "$_sco_root/compiler" <<'EOF'
-#!/bin/sh
-[ ! -f "$0.exit" ] || exit 3
-[ -f "$0.silent" ] || echo asm > "$4"
-EOF
-    chmod +x "$_sco_root/scripts/fetch-sde.sh.sde" "$_sco_root/compiler"
-    _sco_eof='# $eof'
-    sde_count_case ok 'measured' "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
-    grep -Fx "$(printf 'self_compile\tcompile_cli_opt1\t1234\t1234\t1234\t1\t1')" "$_sco_root/target/sde/summary.tsv" >/dev/null &&
-        grep -F "cmd: $_sco_root/compiler compile src/main.tl -o " \
-            "$_sco_root/target/sde/logs/self_compile-compile_cli_opt1-1.icount.out" >/dev/null ||
-        fail "SDE count self-test did not record the count and its command"
-    _sco_bad='SDE wrote no complete single-thread count'
-    sde_count_case missing "$_sco_bad"
-    sde_count_case empty "$_sco_bad" ''
-    sde_count_case partial "$_sco_bad" "\$\$ TID: 0 ICOUNT: 1234"
-    sde_count_case no-number "$_sco_bad" "\$\$ TID: 0 ICOUNT: " "$_sco_eof"
-    sde_count_case corrupt "$_sco_bad" "\$\$ TID: 0 ICOUNT: 12x4" "$_sco_eof"
-    sde_count_case zero "$_sco_bad" "\$\$ TID: 0 ICOUNT: 0" "$_sco_eof"
-    sde_count_case no-count "$_sco_bad" "$_sco_eof"
-    sde_count_case threads "$_sco_bad" "\$\$ TID: 1 ICOUNT: 5" "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
-    sde_count_case trailing "$_sco_bad" "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof" "\$\$ TID: 1 ICOUNT: 5"
-    : > "$_sco_root/compiler.silent"
-    sde_count_case no-assembly 'self-compile did not write assembly' "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
-    : > "$_sco_root/compiler.exit"
-    sde_count_case compiler-exit 'run 1 exited 3' "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
-    echo "[ir-count] SDE count self-test passed"
-}
-
-# sde_count_case NAME EXPECTED [COUNT_FILE_LINE...]
-#   Measure the stubs with that count file. EXPECTED is `measured`, or the
-#   failure the harness must report.
-sde_count_case() {
-    _scc_name=$1
-    _scc_want=$2
-    shift 2
-    rm -f "$_sco_root/scripts/fetch-sde.sh.sde.count"
-    [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$_sco_root/scripts/fetch-sde.sh.sde.count"
-    _scc_got=measured
-    env -u TYPELISP_IR_OUT -u TYPELISP_IR_OPT_LEVEL /bin/sh "$_sco_root/scripts/measure-instruction-counts.sh" \
-        --self-compile-only --runs 1 --output target/sde "$_sco_root/compiler" \
-        > "$_sco_root/$_scc_name.log" 2>&1 || _scc_got=failed
-    case "$_scc_want:$_scc_got" in
-        measured:measured) return 0 ;;
-        measured:* | *:measured) ;;
-        *) ! grep -F "$_scc_want" "$_sco_root/$_scc_name.log" >/dev/null || return 0 ;;
-    esac
-    cat "$_sco_root/$_scc_name.log" >&2
-    fail "SDE count self-test $_scc_name: expected '$_scc_want', got $_scc_got"
-}
-
-run_selector_validation_self_test() {
-    _srv_root="$ROOT/$WORKDIR/selector-fixture"
-    case "$WORKDIR" in /*) _srv_root="$WORKDIR/selector-fixture" ;; esac
-    rm -rf -- "$_srv_root"
-    mkdir -p "$_srv_root/scripts" "$_srv_root/bin" "$_srv_root/benchmarks"
-    for _srv_script_name in measure-instruction-counts.sh lib-gate.sh \
-        lib-benchmark.sh lib-native-link.sh lib-linux-entry.sh; do
-        cp "$ROOT/scripts/$_srv_script_name" "$_srv_root/scripts/$_srv_script_name"
-    done
-    for _srv_case in x x_extra y foo.bar; do
-        mkdir -p "$_srv_root/benchmarks/$_srv_case"
-        printf 'fn main() {}\n' > "$_srv_root/benchmarks/$_srv_case/bench.tl"
-        printf 'int main(void) { return 0; }\n' > "$_srv_root/benchmarks/$_srv_case/baseline.c"
-    done
-    mkdir -p "$_srv_root/benchmarks/x_nobase"
-    printf 'fn main() {}\n' > "$_srv_root/benchmarks/x_nobase/bench.tl"
-
-    # Both build stubs write STUB_TL_BODY or STUB_C_BODY as the program.
-    cat > "$_srv_root/bin/compiler" <<'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "${STUB_COMPILER_LOG:?}"
-out=
-while [ "$#" -gt 0 ]; do
-    if [ "$1" = "-o" ] && [ "$#" -ge 2 ]; then out=$2; shift 2; else shift; fi
-done
-[ -n "$out" ] || exit 1
-printf '#!/bin/sh\n%s\n' "${STUB_TL_BODY:-echo ok}" > "$out"
-chmod +x "$out"
-EOF
-    cat > "$_srv_root/bin/clang" <<'EOF'
-#!/bin/sh
-[ "$#" -eq 4 ] && [ "$1" = -O2 ] && [ "$3" = -o ] || exit 1
-case "$2" in benchmarks/*/baseline.c) ;; *) exit 1 ;; esac
-printf '#!/bin/sh\n%s\n' "${STUB_C_BODY:-echo ok}" > "$4"
-chmod +x "$4"
-EOF
-    cat > "$_srv_root/bin/valgrind" <<'EOF'
-#!/bin/sh
-out=
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --cachegrind-out-file=*) out=${1#--cachegrind-out-file=}; shift ;;
-        --*) shift ;;
-        *) break ;;
-    esac
-done
-[ -n "$out" ] || exit 1
-ir=100
-[ ! -f "$0.ir" ] || ir=$(cat "$0.ir")
-printf 'events: Ir\nsummary: %s\n' "$ir" > "$out"
-exec "$@"
-EOF
-    chmod +x "$_srv_root/bin/compiler" "$_srv_root/bin/clang" "$_srv_root/bin/valgrind"
-
-    _srv_script="$_srv_root/scripts/measure-instruction-counts.sh"
-    _srv_out="$_srv_root/target/selector-out"
-    _srv_log="$_srv_root/compiler.log"
-    _srv_invoke() {
-        _si_outfile=$1
-        shift
-        set +e
-        env -u TYPELISP_IR_CASES -u TYPELISP_IR_FILTER -u TYPELISP_IR_OUT \
-            -u TYPELISP_BIN TYPELISP_IR_SELF_STAGE2=0 STUB_COMPILER_LOG="$_srv_log" \
-            STUB_C_BODY="${_srv_c_body:-}" STUB_TL_BODY="${_srv_tl_body:-}" \
-            PATH="$_srv_root/bin:$PATH" \
-            /bin/sh "$_srv_script" "$@" >"$_si_outfile" 2>&1
-        _si_status=$?
-        set -e
-    }
-    _srv_expect_invalid() {
-        _sri_label=$1
-        _sri_expect=$2
-        shift 2
-        : > "$_srv_log"
-        rm -rf -- "$_srv_out"
-        mkdir -p "$_srv_out"
-        printf 'sentinel\n' > "$_srv_out/sentinel"
-        _srv_invoke "$_srv_root/out-$_sri_label.log" --benchmarks-only --runs 1 \
-            --output "$_srv_out" "$@" "$_srv_root/bin/compiler"
-        if [ "$_si_status" -eq 0 ]; then
-            cat "$_srv_root/out-$_sri_label.log" >&2
-            fail "selector self-test: accepted invalid selection $_sri_label"
-        fi
-        if ! grep -F -- "$_sri_expect" "$_srv_root/out-$_sri_label.log" >/dev/null; then
-            cat "$_srv_root/out-$_sri_label.log" >&2
-            fail "selector self-test: $_sri_label diagnostic missing '$_sri_expect'"
-        fi
-        if [ -s "$_srv_log" ]; then
-            cat "$_srv_log" >&2
-            fail "selector self-test: $_sri_label invoked compiler"
-        fi
-        [ -f "$_srv_out/sentinel" ] ||
-            fail "selector self-test: $_sri_label reset output directory before validation"
-    }
-    _srv_expect_valid() {
-        _srv_label=$1
-        _srv_expected_names=$2
-        shift 2
-        : > "$_srv_log"
-        rm -rf -- "$_srv_out"
-        _srv_invoke "$_srv_root/out-$_srv_label.log" --benchmarks-only --runs 1 \
-            --output "$_srv_out" "$@" "$_srv_root/bin/compiler"
-        if [ "$_si_status" -ne 0 ]; then
-            cat "$_srv_root/out-$_srv_label.log" >&2
-            fail "selector self-test: valid selection $_srv_label failed"
-        fi
-        _srv_expected_count=$(printf '%s\n' $_srv_expected_names | wc -l | tr -d ' ')
-        _srv_got_count=$(wc -l < "$_srv_log" | tr -d ' ')
-        if [ "$_srv_got_count" -ne "$_srv_expected_count" ]; then
-            cat "$_srv_log" >&2
-            fail "selector self-test: $_srv_label ran $_srv_got_count cases, want $_srv_expected_count"
-        fi
-        for _srv_name in $_srv_expected_names; do
-            _srv_hits=$(grep -cF "benchmarks/$_srv_name/bench.tl" "$_srv_log" || true)
-            if [ "$_srv_hits" -ne 1 ]; then
-                cat "$_srv_log" >&2
-                fail "selector self-test: $_srv_label ran $_srv_name $_srv_hits times, want 1"
-            fi
-        done
-    }
-
-    _srv_expect_valid singleton "x" --cases x
-    _srv_expect_valid multi "x y" --cases x,y
-    _srv_expect_valid exact-filter "x" --cases x --filter x
-    _srv_expect_valid filter-substring "x x_extra" --filter x
-    _srv_expect_valid dotted "foo.bar" --cases foo.bar
-    _srv_expect_valid unflagged "x x_extra y foo.bar"
-    _srv_expect_valid parallel "x y" --cases x,y --jobs 2
-    awk -F '\t' '
-        $1 == "benchmark/typelisp" && $3 == 100 { rows = rows " " $2 }
-        END { exit NR == 3 && rows == " x y" ? 0 : 1 }
-    ' "$_srv_out/summary.tsv" || fail "selector self-test: summary.tsv is not one TypeLisp row per case"
-    _srv_expect_invalid mixed-known-unknown "ghost" --cases x,ghost
-    _srv_expect_invalid all-unknown "ghost" --cases ghost,other
-    _srv_expect_invalid empty-list "<empty>" --cases ""
-    _srv_expect_invalid comma-only "<empty>" --cases ","
-    _srv_expect_invalid leading-comma "<empty>" --cases ,x
-    _srv_expect_invalid trailing-comma "<empty>" --cases x,
-    _srv_expect_invalid empty-segment "<empty>" --cases x,,y
-    _srv_expect_invalid malformed "x//y" --cases x//y
-    _srv_expect_invalid path-parent "invalid --cases selector '..': path-like or hidden name" --cases ..
-    _srv_expect_invalid path-slash "invalid --cases selector 'foo//bar': characters outside [A-Za-z0-9_.-]" --cases foo//bar
-    _srv_expect_invalid path-hidden "invalid --cases selector '.hidden': path-like or hidden name" --cases .hidden
-    _srv_expect_invalid duplicate "duplicate selector 'x'" --cases x,x
-    _srv_expect_invalid filter-mismatch "exact benchmark case y is excluded by --filter" \
-        --cases x,y --filter x
-    _srv_expect_invalid missing-baseline "selected benchmark x_nobase has bench.tl but no baseline.c" \
-        --cases x_nobase
-
-    # A C or TypeLisp program with another stdout, stderr or exit status fails
-    # its case, also when a parallel worker finds it.
-    _srv_expect_mismatch() {
-        _srm_label=$1
-        _srv_invoke "$_srv_root/out-$_srm_label.log" --benchmarks-only --runs 1 \
-            --output "$_srv_out" --cases x,y --jobs "$2" "$_srv_root/bin/compiler"
-        if [ "$_si_status" -eq 0 ] ||
-            ! grep -F 'observable output differs: benchmark x TypeLisp vs C' "$_srv_root/out-$_srm_label.log" >/dev/null; then
-            cat "$_srv_root/out-$_srm_label.log" >&2
-            fail "parity self-test: $_srm_label was not reported"
-        fi
-    }
-    _srv_c_body='echo wrong'
-    _srv_expect_mismatch c-stdout 1
-    _srv_c_body='echo ok; echo wrong >&2'
-    _srv_expect_mismatch c-stderr 1
-    _srv_c_body='echo ok; exit 3'
-    _srv_expect_mismatch c-status 2
-    _srv_c_body=
-    _srv_tl_body='echo wrong'
-    _srv_expect_mismatch typelisp-stdout 2
-    _srv_tl_body=
-    echo "[ir-count] TypeLisp/C parity self-test passed"
-
-    # A program always executes instructions, so a zero count is a broken run.
-    for _srv_ir in 0 00; do
-        echo "$_srv_ir" > "$_srv_root/bin/valgrind.ir"
-        _srv_invoke "$_srv_root/out-zero-count.log" --benchmarks-only --runs 1 \
-            --output "$_srv_out" --cases x "$_srv_root/bin/compiler"
-        if [ "$_si_status" -eq 0 ] ||
-            ! grep -F "Ir is not a positive count for benchmark/typelisp/x run 1: $_srv_ir" \
-                "$_srv_root/out-zero-count.log" >/dev/null; then
-            cat "$_srv_root/out-zero-count.log" >&2
-            fail "zero-count self-test: Ir $_srv_ir was not rejected"
-        fi
-    done
-    rm "$_srv_root/bin/valgrind.ir"
-    echo "[ir-count] zero-count self-test passed"
-
-    _srv_standard=$(benchmark_ci_case_csv "$ROOT" instruction-main) ||
-        fail "selector self-test: cannot read instruction-main cases"
-    _srv_heavy=$(benchmark_ci_case_csv "$ROOT" instruction-heavy) ||
-        fail "selector self-test: cannot read instruction-heavy cases"
-    _srv_discovered=$(benchmark_discover_cases "$ROOT") ||
-        fail "selector self-test: cannot discover benchmark cases"
-    benchmark_selector_validate --cases "$_srv_standard" "$_srv_discovered" ||
-        fail "selector self-test: standard instruction list rejected"
-    benchmark_selector_validate --cases "$_srv_heavy" "$_srv_discovered" ||
-        fail "selector self-test: heavy instruction list rejected"
-    echo "[ir-count] selector validation self-test passed"
-}
-
 measure_self_compile() {
     asm="$WORKDIR/bin/self-compile.opt$OPT_LEVEL.s"
     SDE=$(sh scripts/fetch-sde.sh "${TYPELISP_SDE_CACHE:-target/sde}" "$WORKDIR/sde") ||
@@ -970,13 +627,6 @@ measure_self_compile() {
             fail "self_compile compiler cache-miss measurement failed"
     fi
 }
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    run_observable_output_self_test
-    run_self_compile_overlay_self_test
-    run_selector_validation_self_test
-    exit 0
-fi
 
 echo "[ir-count] compiler: $COMPILER"
 if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then

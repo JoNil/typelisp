@@ -2,4 +2,4 @@
 (import stdlib.runtime)
 
 (define (main) : i64
-  (runtime.oob-abort-at (ptr-null : (Ptr i64)) 0 0))
+  (runtime.oob-abort-at (ptr-null : (Ptr i64)) 0 0 0))

@@ -1,0 +1,16 @@
+# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
+# scripts/run-diff-fuzzer.sh --campaign vector --write-expected
+call_live_f32	scalar	linux,windows	0,2	no-vector-ir
+call_live_f64	scalar	linux,windows	0,2	no-vector-ir
+call_live_i16	scalar	linux,windows	0,2	no-vector-ir
+call_live_i32	scalar	linux,windows	0,2	no-vector-ir
+call_live_i64	scalar	linux,windows	0,2	no-vector-ir
+call_live_i8	scalar	linux,windows	0,2	no-vector-ir
+call_store_f32	avx2,avx512	linux,windows	-	E0711
+call_store_f32	scalar,sse2	linux,windows	0,2	no-vector-ir
+call_store_i16	avx2,avx512	linux,windows	-	E0711
+call_store_i16	scalar,sse2	linux,windows	0,2	no-vector-ir
+call_store_i32	avx2,avx512	linux,windows	-	E0711
+call_store_i32	scalar,sse2	linux,windows	0,2	no-vector-ir
+call_store_i8	avx2,avx512	linux,windows	-	E0711
+call_store_i8	scalar,sse2	linux,windows	0,2	no-vector-ir

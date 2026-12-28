@@ -1422,7 +1422,8 @@
   (ast.AstExternLinkInput
     (ast.AstExternLinkKind.Lib)
     text
-    (ast.ast-source-span line 2 line 9)))
+    (ast.ast-source-span line 2 line 9)
+    false))
 
 (define (compiler-ast-link-input-list [text : String] [line : i64]) : ast.AstExternLinkInputList
   (let

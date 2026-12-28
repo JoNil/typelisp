@@ -106,12 +106,18 @@ try {
                 $working = [int64]$process.WorkingSet64
                 $private = [int64]$process.PrivateMemorySize64
                 if ($working -le 0 -or $private -le 0) {
-                    Fail "child process did not expose working-set/private-memory counters"
+                    if ($process.HasExited) {
+                        $working = $lastWorking
+                        $private = $lastPrivate
+                    } else {
+                        Fail "child process did not expose working-set/private-memory counters"
+                    }
+                } else {
+                    $workingPeak = [Math]::Max($workingPeak, $working)
+                    $privatePeak = [Math]::Max($privatePeak, $private)
+                    $lastWorking = $working
+                    $lastPrivate = $private
                 }
-                $workingPeak = [Math]::Max($workingPeak, $working)
-                $privatePeak = [Math]::Max($privatePeak, $private)
-                $lastWorking = $working
-                $lastPrivate = $private
             } catch [System.InvalidOperationException] {
                 # The process may exit between HasExited and Refresh.
             }

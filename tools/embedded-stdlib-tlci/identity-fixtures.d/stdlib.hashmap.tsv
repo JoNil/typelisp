@@ -1,2 +1,3 @@
 # identity	declared-params	shape	result	fixture	native-status	fuel	comparison
 stdlib.hashmap/hashmap	2	fixed	module	tests/integration/hashmap_nominal_value_local_smoke.tl	ok	default	assembly
+stdlib.hashmap/table	2	fixed	decls	tests/integration/stdlib_owner_eq_hash.tl	ok	default	assembly

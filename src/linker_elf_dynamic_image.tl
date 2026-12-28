@@ -38,6 +38,8 @@
 (import compiler_object_layout as obj)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le as le)
+(import stdlib.crypto_sha1_git as sha1)
+(import stdlib.crypto_sha256 as sha256)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.vector)
@@ -54,50 +56,52 @@
 ;; Output sections in file order.
 (define interp : i64
   0)
-(define gnu-hash : i64
+(define build-id-note : i64
   1)
-(define dynsym : i64
+(define gnu-hash : i64
   2)
-(define dynstr : i64
+(define dynsym : i64
   3)
-(define versym : i64
+(define dynstr : i64
   4)
-(define verneed : i64
+(define versym : i64
   5)
-(define rela-dyn : i64
+(define verneed : i64
   6)
-(define rela-plt : i64
+(define rela-dyn : i64
   7)
-(define plt : i64
+(define rela-plt : i64
   8)
-(define text : i64
+(define plt : i64
   9)
-(define rodata : i64
+(define text : i64
   10)
-(define eh-frame-hdr : i64
+(define rodata : i64
   11)
-(define eh-frame : i64
+(define eh-frame-hdr : i64
   12)
-(define sframe-table : i64
+(define eh-frame : i64
   13)
-(define tdata : i64
+(define sframe-table : i64
   14)
-(define tbss : i64
+(define tdata : i64
   15)
-(define relro-data : i64
+(define tbss : i64
   16)
-(define dynamic-section : i64
+(define relro-data : i64
   17)
-(define got : i64
+(define dynamic-section : i64
   18)
-(define got-plt : i64
+(define got : i64
   19)
-(define data : i64
+(define got-plt : i64
   20)
-(define bss : i64
+(define data : i64
   21)
-(define section-kinds : i64
+(define bss : i64
   22)
+(define section-kinds : i64
+  23)
 
 ;; Relocation types.
 (define r-64 : i64
@@ -120,41 +124,43 @@
 (define (section-name [kind : i64]) : String
   (match kind
     [0 ".interp"]
-    [1 ".gnu.hash"]
-    [2 ".dynsym"]
-    [3 ".dynstr"]
-    [4 ".gnu.version"]
-    [5 ".gnu.version_r"]
-    [6 ".rela.dyn"]
-    [7 ".rela.plt"]
-    [8 ".plt"]
-    [9 ".text"]
-    [10 ".rodata"]
-    [11 ".eh_frame_hdr"]
-    [12 ".eh_frame"]
-    [13 ".sframe"]
-    [14 ".tdata"]
-    [15 ".tbss"]
-    [16 ".data.rel.ro"]
-    [17 ".dynamic"]
-    [18 ".got"]
-    [19 ".got.plt"]
-    [20 ".data"]
+    [1 ".note.gnu.build-id"]
+    [2 ".gnu.hash"]
+    [3 ".dynsym"]
+    [4 ".dynstr"]
+    [5 ".gnu.version"]
+    [6 ".gnu.version_r"]
+    [7 ".rela.dyn"]
+    [8 ".rela.plt"]
+    [9 ".plt"]
+    [10 ".text"]
+    [11 ".rodata"]
+    [12 ".eh_frame_hdr"]
+    [13 ".eh_frame"]
+    [14 ".sframe"]
+    [15 ".tdata"]
+    [16 ".tbss"]
+    [17 ".data.rel.ro"]
+    [18 ".dynamic"]
+    [19 ".got"]
+    [20 ".got.plt"]
+    [21 ".data"]
     [_ ".bss"]))
 
 (define (section-type [kind : i64]) : i64
   (match kind
-    [1 1879048182]
-    [2 11]
-    [3 3]
-    [4 1879048191]
-    [5 1879048190]
-    [6 4]
+    [1 7]
+    [2 1879048182]
+    [3 11]
+    [4 3]
+    [5 1879048191]
+    [6 1879048190]
     [7 4]
-    [13 1879048180]
-    [15 8]
-    [17 6]
-    [21 8]
+    [8 4]
+    [14 1879048180]
+    [16 8]
+    [18 6]
+    [22 8]
     [_ 1]))
 
 ;; SHF_WRITE 1, SHF_ALLOC 2, SHF_EXECINSTR 4, SHF_INFO_LINK 64, SHF_TLS 1024.
@@ -168,14 +174,14 @@
 
 (define (entry-size [kind : i64]) : i64
   (match kind
-    [2 24]
-    [4 2]
-    [6 24]
+    [3 24]
+    [5 2]
     [7 24]
-    [8 16]
-    [17 16]
-    [18 8]
+    [8 24]
+    [9 16]
+    [18 16]
     [19 8]
+    [20 8]
     [_ 0]))
 
 (defstruct ImageSection
@@ -721,7 +727,7 @@
 ;; are differences of two layout values, so `base` cancels out of them.
 (defstruct Layout
   (base i64)
-  (ranges (Array layout.Range 22))
+  (ranges (Array layout.Range 23))
   (headers i64)
   ;; The writable segment's first byte, where PT_GNU_RELRO starts.
   (writable-start i64)
@@ -789,7 +795,7 @@
 (define (place!
   [g : (&mut r graph.Graph)]
   [base : i64]
-  [sizes : (& (Array i64 22))]
+  [sizes : (& (Array i64 23))]
   [headers : i64]
   [relro : bool]
   [copy-size : i64]
@@ -798,7 +804,7 @@
     [l : Layout
       (Layout
         base
-        (make-array layout.Range 22)
+        (make-array layout.Range 23)
         headers
         0
         0
@@ -807,8 +813,8 @@
         (make-array layout.Range 3)
         (layout.Range 0 0 0)
         (make-array layout.Range 3))]
-    [aligns : (Array i64 22)
-      (array 1 8 8 1 2 8 8 8 16 1 1 4 8 8 1 1 8 8 8 8 1 1)]
+    [aligns : (Array i64 23)
+      (array 1 4 8 8 1 2 8 8 8 16 1 1 4 8 8 1 1 8 8 8 8 1 1)]
     [cursor : i64 (+ 64 (* 56 headers))]
     (for [kind (iterator.range 0 (+ rela-plt 1))]
       (set!
@@ -1493,8 +1499,11 @@
         page)]
     [_ (layout.Range l.writable-start (array-ref l.ranges bss).end page)]))
 
-;; Segment types the loader plan does not list: PT_TLS, PT_GNU_EH_FRAME and
-;; PT_GNU_SFRAME, present when the image has the matching tables.
+;; Segment types the loader plan does not list: PT_NOTE, PT_TLS,
+;; PT_GNU_EH_FRAME and PT_GNU_SFRAME, present when the image has the matching
+;; tables.
+(define pt-note : i64
+  4)
 (define pt-tls : i64
   7)
 (define pt-gnu-eh-frame : i64
@@ -1504,18 +1513,19 @@
 
 ;; The content segments in header order, as (kind, type, flags); a section
 ;; with no bytes has none.
-(define content-kinds : (Array i64 3)
-  (array tdata eh-frame-hdr sframe-table))
+(define content-kinds : (Array i64 4)
+  (array build-id-note tdata eh-frame-hdr sframe-table))
 
 (define (content-range [l : (& Layout)] [k : i64]) : layout.Range
-  (if (= k 0)
+  (if (= k 1)
     l.tls
     (array-ref l.ranges (array-ref content-kinds k))))
 
 (define (content-type [k : i64]) : i64
   (match k
-    [0 pt-tls]
-    [1 pt-gnu-eh-frame]
+    [0 pt-note]
+    [1 pt-tls]
+    [2 pt-gnu-eh-frame]
     [_ pt-gnu-sframe]))
 
 ;; A PT_LOAD with nothing in it (no read-only data, say) is left out, as
@@ -1536,7 +1546,7 @@
           (empty-load? (& (array-ref all i)))
           (set! (array-ref out at) (array-ref all i))
           (+= at 1)))
-      (for [k (iterator.range 0 3)]
+      (for [k (iterator.range 0 4)]
         (let
           [r : layout.Range (content-range l k)]
           [size : i64 (- r.end r.start)]
@@ -1548,7 +1558,7 @@
                 (bit-or (shl (content-type k) 3) loader.pf-r)
                 r.start
                 r.start
-                (if (= k 0)
+                (if (= k 1)
                   (range-size l tdata)
                   size)
                 size
@@ -1561,7 +1571,7 @@
 (define (content-count [l : (& Layout)]) : i64
   (let
     [n : i64 0]
-    (for [k (iterator.range 0 3)]
+    (for [k (iterator.range 0 4)]
       (let
         [r : layout.Range (content-range l k)]
         (when (> r.end r.start) (+= n 1))))
@@ -1784,6 +1794,91 @@
         (graph.root! g i (gc.RetainAll)))))
   (graph.mark! g))
 
+(define (root-symbol! [g : (&mut r graph.Graph)] [name : (& str)]) : unit
+  (let
+    [sym : i64 (graph.global g name)]
+    (when
+      (>= sym 0)
+      (let
+        [sec : i64 (array-ref g.symbols.slots sym).section]
+        (when (>= sec 0) (graph.root! g sec (gc.Retain)))))))
+
+;; Section GC (`--gc-sections`): root the entry symbol, `.init`/`.fini`
+;; fragments, constructor/destructor arrays, exported or DSO-referenced
+;; definitions, and `__start_`/`__stop_`-bounded sections, then mark.
+(define (select-gc!
+  [g : (&mut r graph.Graph)]
+  [policy : (& r bind.Policy)]
+  [providers : (& r (Slice bind.Provider))]
+  [entry-name : (& str)]) : graph.Status
+  (when
+    (> (string.string-length entry-name) 0)
+    (let
+      [entry : i64 (graph.global g entry-name)]
+      (when
+        (>= entry 0)
+        (let
+          [sec : i64 (array-ref g.symbols.slots entry).section]
+          (when (>= sec 0) (graph.root! g sec (gc.Entry)))))))
+  (for [i (iterator.range 0 g.sections.len)]
+    (let
+      [name : (& r str) (& (array-ref g.sections.slots i).name)]
+      (when
+        (or (string.eq name ".init") (string.eq name ".fini"))
+        (graph.root! g i (gc.Retain)))))
+  (for [k (iterator.range 0 g.init-arrays.len)]
+    (graph.root!
+      g
+      (graph.array-key-section (array-ref g.init-arrays.slots k))
+      (gc.Retain)))
+  (match (& policy.exports)
+    [(bind.ExportAll)
+      (for [i (iterator.range 0 g.symbols.len)]
+        (let
+          [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
+          [vis : i64 (bit-and sym.other 3)]
+          (when
+            (and
+              sym.global
+              (>= sym.section 0)
+              (= (graph.winner g i) i)
+              (!= vis 1)
+              (!= vis 2))
+            (graph.root! g sym.section (gc.Retain)))))]
+    [(bind.ExportNames list)
+      (for [i (iterator.range 0 (array-length list))]
+        (root-symbol! g (& (array-ref list i))))
+      (for [i (iterator.range 0 (array-length policy.runtime-exports))]
+        (root-symbol! g (& (array-ref policy.runtime-exports i))))]
+    [(bind.ExportExcept list)
+      (let
+        [excluded : names.Map (names.with-capacity 16)]
+        (for [i (iterator.range 0 (array-length list))]
+          (names.insert-ref!
+            (&mut excluded)
+            (string.copy (& (array-ref list i)))
+            1))
+        (for [i (iterator.range 0 g.symbols.len)]
+          (let
+            [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
+            [vis : i64 (bit-and sym.other 3)]
+            (when
+              (and
+                sym.global
+                (>= sym.section 0)
+                (= (graph.winner g i) i)
+                (!= vis 1)
+                (!= vis 2)
+                (not (names.contains-borrowed? (& excluded) (& sym.name))))
+              (graph.root! g sym.section (gc.Retain))))))]
+    [(bind.ExportReferenced) unit])
+  (for [i (iterator.range 0 (array-length providers))]
+    (let
+      [p : (& r bind.Provider) (& (array-ref providers i))]
+      (unless p.defined (root-symbol! g (& p.name)))))
+  (layout.retain-bounded! g)
+  (graph.mark! g))
+
 ;; Tables this writer does not write fail closed rather than being dropped:
 ;; an input .eh_frame_hdr, and the backtrace map outside an ET_EXEC, whose
 ;; rows hold absolute addresses at the static image base.
@@ -1866,7 +1961,9 @@
             [_ false])]
         [(bind.Dso) (not executable)])
       (return (fail "binding policy and loader plan disagree on the output")))
-    (match (select-all! g)
+    (match (if plan.gc-sections
+      (select-gc! g policy providers entry-name)
+      (select-all! g))
       [(Ok) unit]
       [(Err why) (return (Err why))])
     (match (reject-tables g (not (bind.position-independent? (& plan.output))))
@@ -1923,6 +2020,11 @@
                 " has no address in a dynamic image"))))))
     ;; The static writer's merged unwind and SFrame tables, sized before
     ;; layout and relocated once the code is placed.
+    (when
+      (unwind.needs-text-offsets? g)
+      (match (layout.place-text! g 0)
+        [(Ok _) unit]
+        [(Err why) (return (fail why))]))
     (let
       [frames : unwind.Prepared
         (match (unwind.prepare! g)
@@ -1970,7 +2072,9 @@
               needed
               (if (= (string.string-length (& plan.runpath)) 0)
                 (validate.NoRunpath)
-                (validate.ExactRunpath (string.copy (& plan.runpath))))
+                (if plan.use-rpath
+                  (validate.ExactRpath (string.copy (& plan.runpath)))
+                  (validate.ExactRunpath (string.copy (& plan.runpath)))))
               plan.relro
               (or
                 (!= (bit-and plan.flags dynamic.df-bind-now) (cast 0 : u64))
@@ -2240,9 +2344,13 @@
     [contents : i64
       (+
         (+
-          (if (tls-template? g)
-            1
-            0)
+          (+
+            (if (> plan.build-id 0)
+              1
+              0)
+            (if (tls-template? g)
+              1
+              0))
           (if (>= frames.header 0)
             1
             0))
@@ -2252,12 +2360,15 @@
     ;; DT_NEEDED rows, the loader's rows, the table tags, DT_INIT and DT_FINI
     ;; and the three constructor arrays with their sizes, then DT_NULL.
     [dynamic-rows : i64 (+ (+ needed (array-length loader-table.entries)) 26)]
-    [sizes : (Array i64 22) (make-array i64 22)]
+    [sizes : (Array i64 23) (make-array i64 23)]
     (set!
       (array-ref sizes interp)
       (if executable
         (+ (string.string-length (& plan.interpreter)) 1)
         0))
+    (set!
+      (array-ref sizes build-id-note)
+      (cond [(= plan.build-id 1) 36] [(= plan.build-id 2) 48] [else 0]))
     (set! (array-ref sizes gnu-hash) (array-length hash))
     (set! (array-ref sizes dynsym) (* count 24))
     (set! (array-ref sizes dynstr) (array-length table.bytes))
@@ -3008,6 +3119,14 @@
                 (& headers.slots)
                 0
                 headers.len)
+              (when
+                (> plan.build-id 0)
+                (match (write-build-id!
+                  (&mut out)
+                  (array-ref l.ranges build-id-note).start
+                  plan.build-id)
+                  [(Ok) unit]
+                  [(Err why) (return (fail why))]))
               (Ok
                 (DynamicImage
                   (output-of (& plan.output))
@@ -3021,6 +3140,38 @@
                   (rows-array (& relocations))
                   (rows-array (& plt-rows))
                   out)))))))))
+
+(define (write-build-id!
+  [out : (&mut (__tl_dyn-array u8))]
+  [note-start : i64]
+  [style : i64]) : graph.Status
+  (let
+    [desc-size : i64
+      (if (= style 1)
+        20
+        32)]
+    (le.set-u32! out note-start 4)
+    (le.set-u32! out (+ note-start 4) desc-size)
+    (le.set-u32! out (+ note-start 8) 3)
+    (le.set-u32! out (+ note-start 12) 5590599)
+    (if (= style 1)
+      (match (sha1.git-digest
+        (__tl_bytes-view (deref out) 0 (array-length out)))
+        [(sha1.GitSha1FinalizeOk digest)
+          (for [i (iterator.range 0 20)]
+            (set!
+              (array-ref out (+ (+ note-start 16) i))
+              (sha1.digest-byte (& digest) i)))
+          (Ok)]
+        [(sha1.GitSha1FinalizeErr _) (Err "cannot hash SHA-1 ELF build ID")])
+      (match (sha256.digest (__tl_bytes-view (deref out) 0 (array-length out)))
+        [(sha256.Sha256FinalizeOk digest)
+          (for [i (iterator.range 0 32)]
+            (set!
+              (array-ref out (+ (+ note-start 16) i))
+              (sha256.digest-byte (& digest) i)))
+          (Ok)]
+        [(sha256.Sha256FinalizeErr _) (Err "cannot hash SHA-256 ELF build ID")]))))
 
 (define (needed-names [selection : (& r select.DsoSelection)]) : (__tl_dyn-array
     String)

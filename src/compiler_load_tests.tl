@@ -1019,7 +1019,8 @@
           "test loader-summary value)
 (include-str text \"data.txt\")
 (include-bin blob \"data.bin\")"))
-      cfgs)
+      cfgs
+      false)
       [(Ok program)
         (match (compiler-load-surface-mark-generated-value! program)
           [(tuple marked? program)
@@ -3911,6 +3912,48 @@
         (__tl-project-field (load.compiler-pkg-dep-list-at ordered 2) alias)
         third-alias))))
 
+(define (compiler-load-manifest-dep-subdir-is?
+  [deps : (& load.CompilerPkgDeps)]
+  [alias : String]
+  [expected : String]) : bool
+  (for [i
+    (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+    (let
+      [dep : load.CompilerPkgDep
+        (load.compiler-pkg-dep-list-at (& deps.ordered) i)]
+      (when
+        (string.eq (& dep.alias) (& alias))
+        (return (string.eq (& dep.subdir) (& expected))))))
+  false)
+
+(define (compiler-load-manifest-git-and-subdir-deps-ok?) : bool
+  (match (compiler-load-parse-manifest
+    "(package (name \"git_demo\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (dependencies (ext (git \"https://Git.Example.Test:8443/Team/Lib/\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"packages/sublib\"))) (port443 (git \"HTTPS://Git.Example.Test:443/team/lib\" (branch \"main\"))) (gh_sub (github \"JoNil-Botta/mono\" (tag \"v2\") (subdir \"libs/core\")))))")
+    [(Ok m)
+      (let
+        [deps : load.CompilerPkgDeps m.deps]
+        (and
+          (= (load.compiler-pkg-deps-count deps) 3)
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "ext"
+            "https://git.example.test:8443/Team/Lib.git#rev=0123456789abcdef0123456789abcdef01234567")
+          (compiler-load-manifest-dep-subdir-is?
+            (& deps)
+            "ext"
+            "packages/sublib")
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "port443"
+            "https://git.example.test/team/lib.git#branch=main")
+          (compiler-load-manifest-dep-subdir-is? (& deps) "port443" "")
+          (compiler-load-manifest-dep-path-is?
+            (& deps)
+            "gh_sub"
+            "https://github.com/JoNil-Botta/mono.git#tag=v2")
+          (compiler-load-manifest-dep-subdir-is? (& deps) "gh_sub" "libs/core")))]
+    [(Err _) false]))
+
 (define (compiler-load-manifest-github-deps-ok?) : bool
   (match (compiler-load-parse-manifest
     "(package (name \"github_demo\") (version \"1\") (kind \"bin\") (entry \"src/main.tl\") (dependencies (math (github \"JoNil-Botta/math\" (rev \"0123456789abcdef0123456789abcdef01234567\"))) (util (github \"github.com/JoNil-Botta/util.repo\" (tag \"v1.0.0\"))) (core \"../core\")))")
@@ -4031,12 +4074,14 @@
       "expected `package` form, got `module`"
       1
       1)
-    (compiler-load-manifest-diagnostic-rejects?
+    (match (load.compiler-load-parse-manifest-diagnostic
       "pkg/typelisp.pkg"
-      "(package\n  (name \"wrapped\")\n  (version \"1\")\n  (kind \"staticlib\")\n  (dependencies\n    (runtime \"../runtime\")))"
-      "library package `wrapped` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries"
-      4
-      3)))
+      "(package\n  (name \"wrapped\")\n  (version \"1\")\n  (kind \"staticlib\")\n  (dependencies\n    (runtime \"../runtime\")))")
+      [(Ok manifest)
+        (and
+          (string.eq manifest.name "wrapped")
+          (= (load.compiler-pkg-deps-count (& manifest.deps)) 1))]
+      [(Err _) false])))
 
 (define (compiler-load-manifest-test-mkdir [path : String]) : bool
   (match (fs.try-mkdir-if-missing (& path))
@@ -4152,7 +4197,7 @@
         (CompilerPkgKindLib)
         "src/lib.tl"))))
 
-(define (compiler-load-manifest-infer-lib-dependency-rejects?) : bool
+(define (compiler-load-manifest-infer-lib-dependency-accepts?) : bool
   (let
     [root : String
       (compiler-load-manifest-test-root "compiler_load_pkg_lib_dependency")]
@@ -4164,9 +4209,10 @@
         "(package (name \"inferred_lib\") (version \"1\") (dependencies (runtime \"../runtime\")))"
         false
         true)
-      (compiler-load-manifest-path-rejects?
+      (compiler-load-manifest-path-kind-entry-is?
         manifest-path
-        "library package `inferred_lib` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries"))))
+        (CompilerPkgKindLib)
+        "src/lib.tl"))))
 
 (define (compiler-load-manifest-infer-ambiguous-ok?) : bool
   (let
@@ -4256,7 +4302,7 @@
   (and
     (compiler-load-manifest-infer-bin-only-ok?)
     (compiler-load-manifest-infer-lib-only-ok?)
-    (compiler-load-manifest-infer-lib-dependency-rejects?)
+    (compiler-load-manifest-infer-lib-dependency-accepts?)
     (compiler-load-manifest-infer-ambiguous-ok?)
     (compiler-load-manifest-infer-missing-ok?)
     (compiler-load-manifest-infer-explicit-ok?)
@@ -4271,11 +4317,44 @@
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo/extra\" (rev \"abc\")))))"
       "manifest dependency `math` github address must be `owner/repo` or `github.com/owner/repo`")
     (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"https://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `math` github address must be `owner/repo` or `github.com/owner/repo`")
+    (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (sha \"abc\")))))"
       "manifest dependency `math` github pin must be rev, tag, or branch")
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (rev \"\")))))"
-      "manifest dependency `math` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")))
+      "manifest dependency `math` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://user:pass@git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain credentials")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://127.0.0.1:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"http://localhost:8080/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must use https://")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git?token=secret\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a query string")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test:8443/team/lib.git#frag\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL must not contain a fragment")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/../lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\")))))"
+      "manifest dependency `ext` remote URL path must be non-empty and must not contain `.`, `..`, empty segments, or `.git`")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/lib.git\" (rev \"short\") (subdir \"packages/sub\")))))"
+      "manifest dependency `ext` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (ext (git \"https://git.example.test/team/lib.git\" (rev \"0123456789abcdef0123456789abcdef01234567\") (subdir \"../escape\")))))"
+      "manifest dependency `ext` subdir must be a clean relative POSIX path (no leading `/`, `.`, `..`, `\\`, `:`, `.git`, or control characters)")
+    (compiler-load-manifest-rejects?
+      "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math (github \"owner/repo\" (tag \"v1\") (subdir \"/abs\")))))"
+      "manifest dependency `math` subdir must be a clean relative POSIX path (no leading `/`, `.`, `..`, `\\`, `:`, `.git`, or control characters)")))
 
 (define (compiler-load-pkg-manifest-validation-ok?) : bool
   (and
@@ -4315,12 +4394,14 @@
     (compiler-load-manifest-rejects?
       "(package (name \"x\") (version \"1\") (kind \"bin\") (entry \"e.tl\") (dependencies (math \"\")))"
       "manifest dependency `math` path must not be empty")
-    (compiler-load-manifest-rejects?
-      "(package (name \"layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime \"../runtime\")))"
-      "library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")
+    (match (load.compiler-load-parse-manifest-diagnostic
+      "layer/typelisp.pkg"
+      "(package (name \"layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime \"../runtime\")))")
+      [(Ok m) (= (load.compiler-pkg-deps-count (& m.deps)) 1)]
+      [(Err _) false])
     (compiler-load-manifest-rejects?
       "(package (name \"remote_layer\") (version \"1\") (kind \"staticlib\") (dependencies (runtime (github \"owner/runtime\" (rev \"abc\")))))"
-      "library package `remote_layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")))
+      "manifest dependency `runtime` rev must be a full lowercase hexadecimal object ID (40 or 64 digits); use tag/branch or the full object ID")))
 
 ;: True when a package link string vector is empty.
 (define (compiler-load-link-vec-empty? [vec : (& vec fs.FsStringVector)]) : bool
@@ -4436,6 +4517,7 @@
       "expected `package` form, got `module`")
     (compiler-load-pkg-manifest-validation-ok?)
     (compiler-load-manifest-github-deps-ok?)
+    (compiler-load-manifest-git-and-subdir-deps-ok?)
     (compiler-load-pkg-manifest-github-validation-ok?)
     (compiler-load-pkg-manifest-diagnostic-ok?)
     (compiler-load-manifest-settings-diagnostics-ok?)))
@@ -4842,7 +4924,7 @@
   (let
     [specialization : tlci.TlciSpmdSpecialization
       (tlci.tlci-make-spmd-specialization
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx512"
         8
         "vu"
@@ -6596,15 +6678,15 @@
             TrustedMetadataOnly)]
         [outer-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             outer-entry)]
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             nested-entry)]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             metadata-entry)]
         [nested-provenance : i64
           (ci.intern
@@ -6621,7 +6703,7 @@
               "__dependency_catalog_test-other/src/lib.tl"))]
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             nested-entry-repeat)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -6735,7 +6817,7 @@
               (load.compiler-load-dependency-catalog-capability-current?
                 (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             replacement-entry)
           (set!
             (array-ref checks 0)
@@ -6832,7 +6914,7 @@
         (set!
           (array-ref slots 0)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/first.tlci"
@@ -6840,7 +6922,7 @@
         (set!
           (array-ref slots 1)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/second.tlci"
@@ -6848,7 +6930,7 @@
         (set!
           (array-ref slots 2)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (load.CompilerLoadDependencyCatalogEntry
               (load.CompilerLoadDependencyCatalogKey
                 (string.copy (& root))
@@ -8479,3 +8561,15 @@
     (unless
       rejections
       (io.panic "windows-resources/manifest rejections failed"))))
+
+(test
+  compiler-load-manifest-git-and-subdir-validation
+  (unless
+    (compiler-load-manifest-github-deps-ok?)
+    (io.panic "manifest github deps test failed"))
+  (unless
+    (compiler-load-manifest-git-and-subdir-deps-ok?)
+    (io.panic "manifest git and subdir deps test failed"))
+  (unless
+    (compiler-load-pkg-manifest-github-validation-ok?)
+    (io.panic "manifest git/github validation test failed")))

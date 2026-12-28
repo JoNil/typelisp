@@ -1,0 +1,118 @@
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+# #8568: Masked `(cast <int-lit> : f32)` shapes (binary op, compare, cond, store) plus f64 control.
+file bin_f32.tl
+(define (fill [a : (& a (__tl_dyn-array f32))] [out : (&mut out (__tl_dyn-array f32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> (array-ref a i) (array-ref out i))
+      (set! (array-ref out i) (+ (array-ref a i) (cast 3 : f32)))
+      unit)))
+
+(define (main) : i64
+  (let
+    [n : i64 19]
+    [a : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    (begin
+      (set! (array-ref a 0) 39.0)
+      (fill (& a) (&mut out) n)
+      (cast (array-ref out 0) : i64))))
+end-file
+
+file bin_f64.tl
+(define (fill [a : (& a (__tl_dyn-array f64))] [out : (&mut out (__tl_dyn-array f64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> (array-ref a i) (array-ref out i))
+      (set! (array-ref out i) (+ (array-ref a i) (cast 3 : f64)))
+      unit)))
+
+(define (main) : i64
+  (let
+    [n : i64 19]
+    [a : (__tl_dyn-array f64) (__tl_make-array f64 n)]
+    [out : (__tl_dyn-array f64) (__tl_make-array f64 n)]
+    (begin
+      (set! (array-ref a 0) 39.0)
+      (fill (& a) (&mut out) n)
+      (cast (array-ref out 0) : i64))))
+end-file
+
+file cmp_f32.tl
+(define (fill [a : (& a (__tl_dyn-array f32))] [out : (&mut out (__tl_dyn-array f32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> (array-ref a i) (array-ref out i))
+      (set! (array-ref out i) (if (< (array-ref a i) (cast 5 : f32)) (cast 42.0 : f32) (cast 1.0 : f32)))
+      unit)))
+
+(define (main) : i64
+  (let
+    [n : i64 19]
+    [a : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    (begin
+      (set! (array-ref a 0) 2.0)
+      (fill (& a) (&mut out) n)
+      (cast (array-ref out 0) : i64))))
+end-file
+
+file cond_f32.tl
+(define (fill [a : (& a (__tl_dyn-array f32))] [out : (&mut out (__tl_dyn-array f32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> (array-ref a i) (cast 0 : f32))
+      (set! (array-ref out i) (cast 42.0 : f32))
+      unit)))
+
+(define (main) : i64
+  (let
+    [n : i64 19]
+    [a : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    (begin
+      (set! (array-ref a 0) 1.0)
+      (fill (& a) (&mut out) n)
+      (cast (array-ref out 0) : i64))))
+end-file
+
+file store_f32.tl
+(define (fill [a : (& a (__tl_dyn-array f32))] [out : (&mut out (__tl_dyn-array f32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> (array-ref a i) (array-ref out i))
+      (set! (array-ref out i) (cast 3 : f32))
+      unit)))
+
+(define (main) : i64
+  (let
+    [n : i64 19]
+    [a : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 n)]
+    (begin
+      (set! (array-ref a 0) 1.0)
+      (fill (& a) (&mut out) n)
+      (cast (array-ref out 0) : i64))))
+end-file
+
+case c466-8568-f32-cast-lit-ir
+source {{work}}/{{each}}.tl
+each bin_f32 bin_f64 cmp_f32 cond_f32 store_f32
+args --verify-ir
+do compile
+exit 0
+in stderr
+empty
+
+case c466-8568-f32-cast-lit-42
+source {{work}}/{{each}}.tl
+each bin_f32 bin_f64 cmp_f32 cond_f32
+do link-run
+exit 42
+in stderr
+empty
+
+case c466-8568-f32-cast-lit-store
+source {{work}}/store_f32.tl
+do link-run
+exit 3
+in stderr
+empty

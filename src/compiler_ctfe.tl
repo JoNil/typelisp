@@ -252,13 +252,13 @@
       (ast.AstNodePoolContext 0 0 0))
     node))
 
-;; Every String a macro makes a name of passes here, on either route (#12591).
+;; Every String a macro makes a name of passes here (#12591), also a private step.
 (define (ctfe-note-made-name!
   [state : CompilerCtfeMacroState]
   [text : (& str)]
   [string-id : i64]) : i64
   (unless
-    (lex.symbol-text? text)
+    (and (lex.symbol-text? text) (not (lex.private-step? text)))
     (unsafe
       (set!
         (deref (compiler-ctfe-macro-state-ptr state)).unreadable-name
@@ -1350,7 +1350,7 @@
           false
           (ast.ast-source-span 0 0 0 0))])
     (match (ast.ast-node-pool-context-expr-get pools child)
-      [(Literal _) child]
+      [(Literal (or (Int _ _) (Float _) (Bool _) (Char _) (Unit))) child]
       [_
         (ctfe-expr-rewrap-macro-expansions-with-span
           pools
@@ -2497,17 +2497,22 @@
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
+(define (ctfe-env-private-intrinsic-provider [env : (& env CtfeEnv)]) : i64
+  (let
+    [view : CtfeEnv (deref env)]
+    (__tl-project-field
+      (__tl-project-field (ctfe-env-metadata-read view.metadata) representation)
+      private-intrinsic-provider)))
+
+;; Only a stdlib macro may build the steps of an owned `for` (#12640).
+(define (ctfe-for-owned-admitted? [env : (& env CtfeEnv)]) : bool
+  (= (ctfe-env-private-intrinsic-provider env) (ctfe-provider-stdlib)))
+
 (define (ctfe-private-intrinsic-admitted?
   [env : (& env CtfeEnv)]
   [head-id : i64]) : bool
   (let
-    [view : CtfeEnv (deref env)]
-    [provider : i64
-      (__tl-project-field
-        (__tl-project-field
-          (ctfe-env-metadata-read view.metadata)
-          representation)
-        private-intrinsic-provider)]
+    [provider : i64 (ctfe-env-private-intrinsic-provider env)]
     (or
       (= provider (ctfe-provider-admitted))
       (= provider (ctfe-provider-stdlib))
@@ -3401,7 +3406,7 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (define (ctfe-fuel-limit) : i64
-  100000)
+  cdiag.compiler-comptime-fuel-default)
 
 ;; Build a diagnostic anchored at the (possibly spanned) expression.
 (define (ctfe-diagnostic-at-span
@@ -5188,11 +5193,14 @@
       (ctfe-materialize-generated-name-id (string.copy text)))))
 
 (define (ctfe-value-string-literal-id
-  [session : cis.InternStructuralSessionHandle]
+  [_session : cis.InternStructuralSessionHandle]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
-    [(String _ string-id) (Some string-id)]
-    [(Name text name-id) (Some (ctfe-name-text-id session (& text) name-id))]
+    [(or (String text id) (Name text id))
+      (Some
+        (if (ci.intern-generated-id-active? id)
+          id
+          (ctfe-materialize-generated-name-id (string.copy text))))]
     [_ (None)]))
 
 ;; Binding-oriented syntax constructors preserve an inspected or explicitly
@@ -5851,6 +5859,7 @@
         "region_"
         (ctfe-type-key-name session region)
         (ctfe-type-key-child session pools infos inner))]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
@@ -5912,6 +5921,7 @@
     [(Ref _ _) "ref"]
     [(MutRef _ _) "mut-ref"]
     [(Region _ _) "region"]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate _ _) "invalidate"]
     [(or (Enum _) (EnumArgs _ _)) "enum"]
     [(or (Struct _) (StructArgs _ _)) "struct"]
@@ -6716,7 +6726,8 @@
   [memo : (&mut memo ctfe_key_map.Map)]
   [ty : (& ast.AstType)]) : CtfeTypeLayout
   (match ty
-    [(or (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _) (CFunc _ _))
+    [(or (ElemPtr _) (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _)
+         (CFunc _ _))
       (CtfeTypeLayout 8 8)]
     [(Tuple elems)
       (ctfe-tuple-layout
@@ -7170,7 +7181,7 @@
     [(None)
       (cond
         [(string.eq name "type-cleanup-owning?") (Ok (Bool false))]
-        ;; Only a `(:repr c)` struct can declare an alignment.
+        ;; Non-struct types cannot declare an alignment.
         [(string.eq name "type-declared-align") (Ok (I64 0))]
         [(string.eq name "type-cleanup-function")
           (ctfe-reflection-requires name "cleanup-owning type")]
@@ -8126,7 +8137,13 @@
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       (match (ctfe-eval-string-arg (& arg) expr env fuel "module-name")
         [(Ok module module-id next-fuel)
-          (Ok (String module module-id) next-fuel)]
+          (let
+            [text-id : i64
+              (ctfe-name-text-id
+                (ctfe-env-structural-session env)
+                (& module)
+                module-id)]
+            (Ok (String module text-id) next-fuel))]
         [(Err d) (Err d)]))
     (ctfe-eval-error
       expr
@@ -10926,6 +10943,15 @@
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
+  (unless
+    (ctfe-for-owned-admitted? (& env))
+    (return
+      (ctfe-eval-error
+        expr
+        (str_cat.str-cat
+          "typecheck: "
+          builder-name
+          " is private to the standard library"))))
   (let
     [expected-count : i64 (ctfe-expr-for-owned-arity mode)]
     (if (= args.len expected-count)
@@ -12509,29 +12535,38 @@
 ;; CTFE loops evaluate only compiler-owned values, share the normal evaluator
 ;; fuel counter, and return unit. A non-terminating loop therefore reaches the
 ;; existing deterministic fuel diagnostic instead of relying on host state.
+;; Iteration stays flat on the host stack so high `--comptime-fuel` budgets
+;; never overflow the compiler's call stack.
 (define (ctfe-eval-while
   [cond-id : i64]
   [body : (& ast.AstExprList)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval-id cond-id (& env) fuel)
-    [(Ok cond-value cond-fuel)
-      (match cond-value
-        [(Bool keep-going)
-          (if keep-going
-            (match (ctfe-eval-begin-at
-              body
-              0
-              env
-              cond-fuel
-              (& (ast.AstMaybeType.No)))
-              [(Ok _ body-fuel)
-                (ctfe-eval-while cond-id body origin env body-fuel)]
-              [(Err diag) (Err diag)])
-            (Ok (Unit) cond-fuel))]
-        [_ (ctfe-eval-error origin "comptime 'while' condition must be bool")])]
-    [(Err diag) (Err diag)]))
+  (let
+    [current-fuel : i64 fuel]
+    (while true
+      (match (compiler-ctfe-eval-id cond-id (& env) current-fuel)
+        [(Ok cond-value cond-fuel)
+          (match cond-value
+            [(Bool keep-going)
+              (if keep-going
+                (match (ctfe-eval-begin-at
+                  body
+                  0
+                  env
+                  cond-fuel
+                  (& (ast.AstMaybeType.No)))
+                  [(Ok _ body-fuel) (set! current-fuel body-fuel)]
+                  [(Err diag) (return (Err diag))])
+                (return (Ok (Unit) cond-fuel)))]
+            [_
+              (return
+                (ctfe-eval-error
+                  origin
+                  "comptime 'while' condition must be bool"))])]
+        [(Err diag) (return (Err diag))]))
+    (Ok (Unit) current-fuel)))
 
 ;; CTFE assignment is intentionally limited to the mutable cells created for
 ;; lexical `let` bindings above. The right-hand side has already been evaluated
@@ -13495,6 +13530,7 @@
       (ctfe-type-lifetime-syntax (ctfe-builtin "&mut") region elem env)]
     [(Region region elem)
       (ctfe-type-lifetime-syntax (ctfe-builtin "in") region elem env)]
+    [(ElemPtr _) (ctfe-type-syntax-name-id (ctfe-builtin "u64") env)]
     [(Invalidate lifetime elem)
       (ctfe-type-lifetime-syntax
         (cbi.compiler-builtin-ctfe ":invalidate")
@@ -15006,8 +15042,7 @@
     [(Unit)
       (match b
         [(Unit) true]
-        [_ false])]
-    [_ false]))
+        [_ false])]))
 
 (define (ctfe-maybe-type-eq-in-env
   [env : (& env CtfeEnv)]

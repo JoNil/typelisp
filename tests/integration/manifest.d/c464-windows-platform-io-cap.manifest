@@ -1,0 +1,2 @@
+# Verify Windows ReadFile/WriteFile count capping and multi-GiB chunk progression.
+windows_platform_io_cap|all|0,2|tests/integration/windows_platform_io_cap.tl|42|-|-|stdlib/io.tl|-

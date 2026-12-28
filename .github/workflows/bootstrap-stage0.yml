@@ -80,8 +80,10 @@ jobs:
           cp lib/x86_64-unknown-linux-gnu/stdlib.tli typelisp-stdlib-x86_64-unknown-linux-gnu.tli
           cp lib/x86_64-unknown-linux-gnu/libstdlib.a libstdlib-x86_64-unknown-linux-gnu.a
           cp lib/x86_64-unknown-linux-gnu/libstdlib-s.a libstdlib-s-x86_64-unknown-linux-gnu.a
+          cp lib/x86_64-unknown-linux-gnu/stdlib-d.tli typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli
+          cp lib/x86_64-unknown-linux-gnu/libstdlib-d.a libstdlib-d-x86_64-unknown-linux-gnu.a
           file typelisp-stage0-linux
-          ls -lh typelisp-stage0-linux typelisp-stdlib-x86_64-unknown-linux-gnu.tli libstdlib-x86_64-unknown-linux-gnu.a libstdlib-s-x86_64-unknown-linux-gnu.a
+          ls -lh typelisp-stage0-linux typelisp-stdlib-x86_64-unknown-linux-gnu.tli libstdlib-x86_64-unknown-linux-gnu.a libstdlib-s-x86_64-unknown-linux-gnu.a typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli libstdlib-d-x86_64-unknown-linux-gnu.a
 
       - name: Smoke-check the new stage0 binary
         run: |
@@ -108,6 +110,8 @@ jobs:
             typelisp-stdlib-x86_64-unknown-linux-gnu.tli
             libstdlib-x86_64-unknown-linux-gnu.a
             libstdlib-s-x86_64-unknown-linux-gnu.a
+            typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli
+            libstdlib-d-x86_64-unknown-linux-gnu.a
           if-no-files-found: error
 
   build-windows:
@@ -131,7 +135,9 @@ jobs:
           cp lib/x86_64-pc-windows-msvc/stdlib.tli typelisp-stdlib-x86_64-pc-windows-msvc.tli
           cp lib/x86_64-pc-windows-msvc/libstdlib.a libstdlib-x86_64-pc-windows-msvc.a
           cp lib/x86_64-pc-windows-msvc/libstdlib-s.a libstdlib-s-x86_64-pc-windows-msvc.a
-          ls -l typelisp-stage0-windows.exe typelisp-stdlib-x86_64-pc-windows-msvc.tli libstdlib-x86_64-pc-windows-msvc.a libstdlib-s-x86_64-pc-windows-msvc.a
+          cp lib/x86_64-pc-windows-msvc/stdlib-d.tli typelisp-stdlib-d-x86_64-pc-windows-msvc.tli
+          cp lib/x86_64-pc-windows-msvc/libstdlib-d.a libstdlib-d-x86_64-pc-windows-msvc.a
+          ls -l typelisp-stage0-windows.exe typelisp-stdlib-x86_64-pc-windows-msvc.tli libstdlib-x86_64-pc-windows-msvc.a libstdlib-s-x86_64-pc-windows-msvc.a typelisp-stdlib-d-x86_64-pc-windows-msvc.tli libstdlib-d-x86_64-pc-windows-msvc.a
 
       - name: Smoke-check the new stage0 binary
         shell: bash
@@ -145,17 +151,6 @@ jobs:
       - name: Fixpoint-verify the new stage0 self-reproduces
         shell: bash
         run: scripts/check-bootstrap-fixpoint.sh "$PWD/typelisp-stage0-windows.exe"
-
-      # Keep this narrow post-merge gate on the converged Windows compiler:
-      # verify-compile-profile owns every exact profile-counter pin, including
-      # the Windows-only selfhost pool boundaries. PR CI runs the same verifier,
-      # but this main-push run attributes a stale pin to the merge that moved it
-      # instead of to the next unrelated PR (#5773).
-      - name: Verify post-merge exact compile-profile counters
-        shell: bash
-        run: |
-          TYPELISP_BIN="$PWD/typelisp-stage0-windows.exe" \
-            scripts/verify-compile-profile.sh
 
       - name: Corpus-check the new stage0 (frontend only)
         shell: bash
@@ -173,6 +168,8 @@ jobs:
             typelisp-stdlib-x86_64-pc-windows-msvc.tli
             libstdlib-x86_64-pc-windows-msvc.a
             libstdlib-s-x86_64-pc-windows-msvc.a
+            typelisp-stdlib-d-x86_64-pc-windows-msvc.tli
+            libstdlib-d-x86_64-pc-windows-msvc.a
           if-no-files-found: error
 
   publish:
@@ -215,9 +212,13 @@ jobs:
           test -s stage0-artifacts/typelisp-stdlib-x86_64-unknown-linux-gnu.tli
           test -s stage0-artifacts/libstdlib-x86_64-unknown-linux-gnu.a
           test -s stage0-artifacts/libstdlib-s-x86_64-unknown-linux-gnu.a
+          test -s stage0-artifacts/typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli
+          test -s stage0-artifacts/libstdlib-d-x86_64-unknown-linux-gnu.a
           test -s stage0-artifacts/typelisp-stdlib-x86_64-pc-windows-msvc.tli
           test -s stage0-artifacts/libstdlib-x86_64-pc-windows-msvc.a
           test -s stage0-artifacts/libstdlib-s-x86_64-pc-windows-msvc.a
+          test -s stage0-artifacts/typelisp-stdlib-d-x86_64-pc-windows-msvc.tli
+          test -s stage0-artifacts/libstdlib-d-x86_64-pc-windows-msvc.a
           test -s stage0-artifacts/typelisp.vsix
           chmod +x stage0-artifacts/typelisp-stage0-linux
           (
@@ -228,9 +229,13 @@ jobs:
               typelisp-stdlib-x86_64-unknown-linux-gnu.tli \
               libstdlib-x86_64-unknown-linux-gnu.a \
               libstdlib-s-x86_64-unknown-linux-gnu.a \
+              typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli \
+              libstdlib-d-x86_64-unknown-linux-gnu.a \
               typelisp-stdlib-x86_64-pc-windows-msvc.tli \
               libstdlib-x86_64-pc-windows-msvc.a \
               libstdlib-s-x86_64-pc-windows-msvc.a \
+              typelisp-stdlib-d-x86_64-pc-windows-msvc.tli \
+              libstdlib-d-x86_64-pc-windows-msvc.a \
               typelisp.vsix > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
@@ -250,9 +255,13 @@ jobs:
           - typelisp-stdlib-x86_64-unknown-linux-gnu.tli
           - libstdlib-x86_64-unknown-linux-gnu.a
           - libstdlib-s-x86_64-unknown-linux-gnu.a
+          - typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli
+          - libstdlib-d-x86_64-unknown-linux-gnu.a
           - typelisp-stdlib-x86_64-pc-windows-msvc.tli
           - libstdlib-x86_64-pc-windows-msvc.a
           - libstdlib-s-x86_64-pc-windows-msvc.a
+          - typelisp-stdlib-d-x86_64-pc-windows-msvc.tli
+          - libstdlib-d-x86_64-pc-windows-msvc.a
           - typelisp.vsix (VS Code extension)
           - SHA256SUMS
           EOF
@@ -383,9 +392,13 @@ jobs:
               stage0-artifacts/typelisp-stdlib-x86_64-unknown-linux-gnu.tli \
               stage0-artifacts/libstdlib-x86_64-unknown-linux-gnu.a \
               stage0-artifacts/libstdlib-s-x86_64-unknown-linux-gnu.a \
+              stage0-artifacts/typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli \
+              stage0-artifacts/libstdlib-d-x86_64-unknown-linux-gnu.a \
               stage0-artifacts/typelisp-stdlib-x86_64-pc-windows-msvc.tli \
               stage0-artifacts/libstdlib-x86_64-pc-windows-msvc.a \
               stage0-artifacts/libstdlib-s-x86_64-pc-windows-msvc.a \
+              stage0-artifacts/typelisp-stdlib-d-x86_64-pc-windows-msvc.tli \
+              stage0-artifacts/libstdlib-d-x86_64-pc-windows-msvc.a \
               stage0-artifacts/typelisp.vsix \
               stage0-artifacts/SHA256SUMS 2>"$create_err"); then
               if [ -s "$create_err" ]; then
@@ -505,9 +518,13 @@ jobs:
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/typelisp-stdlib-x86_64-unknown-linux-gnu.tli
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/libstdlib-x86_64-unknown-linux-gnu.a
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/libstdlib-s-x86_64-unknown-linux-gnu.a
+          - https://github.com/${{ github.repository }}/releases/download/stage0-latest/typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli
+          - https://github.com/${{ github.repository }}/releases/download/stage0-latest/libstdlib-d-x86_64-unknown-linux-gnu.a
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/typelisp-stdlib-x86_64-pc-windows-msvc.tli
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/libstdlib-x86_64-pc-windows-msvc.a
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/libstdlib-s-x86_64-pc-windows-msvc.a
+          - https://github.com/${{ github.repository }}/releases/download/stage0-latest/typelisp-stdlib-d-x86_64-pc-windows-msvc.tli
+          - https://github.com/${{ github.repository }}/releases/download/stage0-latest/libstdlib-d-x86_64-pc-windows-msvc.a
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/typelisp.vsix
           - https://github.com/${{ github.repository }}/releases/download/stage0-latest/SHA256SUMS
           EOF
@@ -531,9 +548,13 @@ jobs:
             stage0-artifacts/typelisp-stdlib-x86_64-unknown-linux-gnu.tli \
             stage0-artifacts/libstdlib-x86_64-unknown-linux-gnu.a \
             stage0-artifacts/libstdlib-s-x86_64-unknown-linux-gnu.a \
+            stage0-artifacts/typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli \
+            stage0-artifacts/libstdlib-d-x86_64-unknown-linux-gnu.a \
             stage0-artifacts/typelisp-stdlib-x86_64-pc-windows-msvc.tli \
             stage0-artifacts/libstdlib-x86_64-pc-windows-msvc.a \
             stage0-artifacts/libstdlib-s-x86_64-pc-windows-msvc.a \
+            stage0-artifacts/typelisp-stdlib-d-x86_64-pc-windows-msvc.tli \
+            stage0-artifacts/libstdlib-d-x86_64-pc-windows-msvc.a \
             stage0-artifacts/typelisp.vsix \
             stage0-artifacts/SHA256SUMS
           publish_status=$?
@@ -555,8 +576,12 @@ jobs:
             typelisp-stdlib-x86_64-unknown-linux-gnu.tli \
             libstdlib-x86_64-unknown-linux-gnu.a \
             libstdlib-s-x86_64-unknown-linux-gnu.a \
+            typelisp-stdlib-d-x86_64-unknown-linux-gnu.tli \
+            libstdlib-d-x86_64-unknown-linux-gnu.a \
             typelisp-stdlib-x86_64-pc-windows-msvc.tli \
             libstdlib-x86_64-pc-windows-msvc.a \
             libstdlib-s-x86_64-pc-windows-msvc.a \
+            typelisp-stdlib-d-x86_64-pc-windows-msvc.tli \
+            libstdlib-d-x86_64-pc-windows-msvc.a \
             typelisp.vsix \
             SHA256SUMS

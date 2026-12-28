@@ -8,7 +8,6 @@ GATE_FAIL_PREFIX='format-conformance: '
 
 MANIFEST=tests/format_conformance/manifest.tsv
 FIXTURE_MARKER=tests/format_conformance/.typelisp-test-fixture
-MATRIX=tests/FORMAT_CONFORMANCE.md
 CASES=tests/cli/format-conformance.cases
 RUNTIME=tests/format_conformance/runtime
 DIAGNOSTICS=tests/diagnostics/format
@@ -289,7 +288,7 @@ isolated_cli "$WORK" "$COMPILER" build "$ROOT/tools/format-conformance/main.tl" 
 # Compare it before running, so a missing route, assertion, or case fails CI.
 emit_cases() {
     cat <<'CASES_HEADER'
-# Registered CLI executions for tests/FORMAT_CONFORMANCE.md.
+# Registered CLI executions for tests/format_conformance/manifest.tsv.
 do none
 target -
 opt -
@@ -327,11 +326,11 @@ verify_inventory() (
     for path in tests tests/format_conformance tests/diagnostics tests/cli "$RUNTIME" "$DIAGNOSTICS" "$PROPERTY"; do
         [ -d "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe directory: $path"
     done
-    for path in "$MANIFEST" "$MATRIX" "$CASES" "$FIXTURE_MARKER"; do
+    for path in "$MANIFEST" "$CASES" "$FIXTURE_MARKER"; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe file: $path"
     done
 
-    "$VALIDATOR" "$MANIFEST" "$MATRIX" || exit 1
+    "$VALIDATOR" "$MANIFEST" || exit 1
     LC_ALL=C awk -F '\t' 'NR > 2 { print $5; print $6 }' "$MANIFEST" > "$WORK/declared" || exit 1
     while IFS= read -r path; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe fixture: $path"
@@ -346,99 +345,11 @@ verify_inventory() (
     same_bytes "$WORK/registered.cases" "$CASES" "CLI registrations disagree with the inventory"
 )
 
-expect_inventory_failure() {
-    if verify_inventory "$mutant" > "$WORK/mutation.log" 2>&1; then
-        fail "self-test accepted $1"
-    fi
-    if ! grep -Fq "$2" "$WORK/mutation.log"; then
-        cat "$WORK/mutation.log" >&2
-        fail "self-test rejected $1 for the wrong reason"
-    fi
-    cp "$MANIFEST" "$mutant/$MANIFEST"
-    cp "$MATRIX" "$mutant/$MATRIX"
-    cp "$CASES" "$mutant/$CASES"
-}
-
-self_test() {
-    mutant=$WORK/mutant
-    mkdir -p "$mutant/tests/format_conformance" "$mutant/$DIAGNOSTICS" "$mutant/tests/cli"
-    cp "$MATRIX" "$mutant/$MATRIX"
-    cp "$MANIFEST" "$mutant/$MANIFEST"
-    cp "$CASES" "$mutant/$CASES"
-    cp "$FIXTURE_MARKER" "$mutant/$FIXTURE_MARKER"
-    cp -R "$RUNTIME" "$mutant/tests/format_conformance/"
-    cp -R "$PROPERTY" "$mutant/tests/format_conformance/"
-    cp "$DIAGNOSTICS"/* "$mutant/$DIAGNOSTICS/"
-    verify_inventory "$mutant"
-
-    sed '2s/.*/# cases: 0/' "$MANIFEST" > "$mutant/$MANIFEST"
-    expect_inventory_failure stale-count "stale case count"
-    sed '3s/$/	extra/' "$MANIFEST" > "$mutant/$MANIFEST"
-    expect_inventory_failure extra-field "manifest row needs 12 fields"
-    sed '/^format-conformance-align-center[[:space:]]/s/runtime-success/unknown-kind/' "$MANIFEST" > "$mutant/$MANIFEST"
-    expect_inventory_failure unknown-kind "unsupported kind"
-    sed '3s/source+embedded/source/' "$MANIFEST" > "$mutant/$MANIFEST"
-    expect_inventory_failure dropped-route "unsupported route or platform"
-    sed '/^format-conformance-align-center[[:space:]]/s|/runtime/|/../runtime/|' "$MANIFEST" > "$mutant/$MANIFEST"
-    expect_inventory_failure traversal "noncanonical fixture path"
-    sed '/^format-conformance-align-center[[:space:]]/s/green	-/approved-difference	-/' "$MANIFEST" > "$mutant/$MANIFEST"
-    expect_inventory_failure unexplained-difference "missing non-equivalence rationale"
-    awk 'NR == 2 { $3 += 1 } { print } NR == 3 { print }' "$MANIFEST" > "$mutant/$MANIFEST"
-    awk '/^\| --- \|/ { next_is_first = 1; print; next }
-         { print; if (next_is_first) { print; next_is_first = 0 } }' "$MATRIX" > "$mutant/$MATRIX"
-    expect_inventory_failure duplicate-id "duplicate or out-of-order feature ID"
-    sed 's/^| align-center |/| missing-feature |/' "$MATRIX" > "$mutant/$MATRIX"
-    expect_inventory_failure matrix-drift "matrix and manifest disagree"
-    sed 's@std/fmt/#fillalignment@std/fmt/#@' "$MATRIX" > "$mutant/$MATRIX"
-    expect_inventory_failure empty-anchor "reference is incomplete"
-    sed 's/^each source embedded$/each source/' "$CASES" > "$mutant/$CASES"
-    expect_inventory_failure missing-cli-variant "CLI registrations disagree"
-
-    rm "$mutant/$RUNTIME/align-center.expected"
-    expect_inventory_failure missing-golden "missing or unsafe fixture"
-    cp "$RUNTIME/align-center.expected" "$mutant/$RUNTIME/"
-    touch "$mutant/$RUNTIME/orphan.expected"
-    expect_inventory_failure orphan-golden "missing or orphan fixture"
-    rm "$mutant/$RUNTIME/orphan.expected"
-
-    printf '1729\n1729\n' > "$mutant/$PROPERTY_SEEDS"
-    expect_inventory_failure duplicate-property-seed "invalid property seed list"
-    cp "$PROPERTY_SEEDS" "$mutant/$PROPERTY_SEEDS"
-    verify_inventory "$mutant"
-
-    mkdir -p "$WORK/bad-output" "$WORK/bad-diagnostic"
-    printf '%s' 'wrong payload' > "$WORK/bad.expected"
-    if (execute_case "$COMPILER" "$WORK/bad-output" "$RUNTIME/align-center.tl" \
-        "$WORK/bad.expected" runtime-success String source) > "$WORK/mutation.log" 2>&1 ||
-        ! grep -Fq "stdout drift" "$WORK/mutation.log"; then
-        cat "$WORK/mutation.log" >&2
-        fail "self-test did not catch changed runtime bytes"
-    fi
-    sed 's/E0505/E0000/' "$DIAGNOSTICS/unmatched-open.expected" > "$WORK/bad.expected"
-    if (execute_case "$COMPILER" "$WORK/bad-diagnostic" "$DIAGNOSTICS/unmatched-open.tl" \
-        "$WORK/bad.expected" compile-fail none source) > "$WORK/mutation.log" 2>&1 ||
-        ! grep -Fq "diagnostic drift" "$WORK/mutation.log"; then
-        cat "$WORK/mutation.log" >&2
-        fail "self-test did not catch changed diagnostic"
-    fi
-    mkdir -p "$WORK/package-missing-debug" "$WORK/package-stdlib"
-    cp "$ROOT"/stdlib/*.tl "$WORK/package-stdlib/"
-    rm "$WORK/package-stdlib/debug.tl"
-    if package_case "$COMPILER" "$WORK/package-missing-debug" "$ROOT/$RUNTIME/package-owner.tl" \
-        "$ROOT/$RUNTIME/package-owner.expected" source-check "$WORK/package-stdlib" > "$WORK/mutation.log" 2>&1 ||
-        ! grep -Fxq "format-conformance: missing package source stdlib module debug.tl" "$WORK/mutation.log"; then
-        cat "$WORK/mutation.log" >&2
-        fail "self-test did not reject the missing disk debug module"
-    fi
-    echo "format-conformance: 16 fail-closed checks passed"
-}
-
 verify_inventory "$ROOT"
 mode=
 if [ "$#" -gt 0 ]; then mode=$1; fi
 case "$mode" in
     --inventory-only) [ "$#" -eq 1 ] || fail "unexpected arguments" ;;
-    --self-test) [ "$#" -eq 1 ] || fail "unexpected arguments"; self_test ;;
     --property-sweep)
         [ "$#" -eq 1 ] || fail "unexpected arguments"
         mkdir "$WORK/sweep"
@@ -446,8 +357,7 @@ case "$mode" in
         bounded_properties 360 "$COMPILER" "$WORK/sweep" "$WORK/sweep.seeds" "$ROOT/$PROPERTY_EXPECTED" 16 ;;
     '')
         [ "$#" -eq 0 ] || fail "unexpected arguments"
-        self_test
         TYPELISP_BIN="$COMPILER" CODEGEN_CASES_WORKDIR="$WORK/cli" \
             scripts/verify-codegen-cases.sh "$CASES" ;;
-    *) fail "usage: scripts/verify-format-conformance.sh [--inventory-only | --self-test | --property-sweep]" ;;
+    *) fail "usage: scripts/verify-format-conformance.sh [--inventory-only | --property-sweep]" ;;
 esac

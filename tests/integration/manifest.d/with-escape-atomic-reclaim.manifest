@@ -1,0 +1,6 @@
+# Native integration cases: `with-escape` on atomic arenas reclaims body
+# allocations on every normal and early exit while keeping pre-existing and
+# concurrent atomic-arena values intact.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+with_escape_atomic_reclaim|all|0,1,2|tests/integration/with_escape_atomic_reclaim.tl|42|-|-|stdlib/arena.tl stdlib/profile.tl stdlib/string.tl stdlib/sync.tl stdlib/thread.tl|-

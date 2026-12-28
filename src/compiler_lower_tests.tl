@@ -4,6 +4,8 @@
 (import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_allocation_profile as alloc_profile)
 (import compiler_optimize as optimize)
+(import compiler_opt_ipa_pack as opt_ipa_pack)
+(import compiler_backend_program_data as be_data)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_builtin_ids as cbi)
@@ -45,6 +47,11 @@
       (= (lower.lower-inline-storage-slot-count 0) 1)
       (= (lower.lower-inline-storage-slot-count 8) 1)
       (= (lower.lower-inline-storage-slot-count 9) 2)
+      (= (lower.lower-aligned-inline-storage-slot-count 1 1) 1)
+      (= (lower.lower-aligned-inline-storage-slot-count 128 64) 23)
+      (=
+        (lower.lower-aligned-inline-storage-slot-count 9223372036854775792 64)
+        -1)
       (= (lower.lower-inline-storage-slot-count 268435456) 33554432)
       (=
         (lower.lower-inline-storage-slot-count 9223372036854775792)
@@ -531,8 +538,7 @@
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      (optimize.opt-function-addr-taken-install! frame blocks)
+    [(Function _ _ _ _ blocks _ _)
       (match (optimize.opt-licm-function-with-context-result-and-direct-call-clean
         type-segment-bases
         (& (optimize.opt-cfg-context-build-borrowed blocks))
@@ -649,15 +655,22 @@
     [left : lower.LowerArrayVarSet
       (lower.lower-array-var-set-add
         (lower.lower-array-var-set-add
-          (lower.lower-array-var-set-add (lower.lower-array-var-set-empty) 10 1)
+          (lower.lower-array-var-set-add
+            (lower.lower-array-var-set-empty)
+            10
+            1
+            8)
           20
-          2)
+          2
+          1)
         10
-        4)]
+        4
+        8)]
     [right : lower.LowerArrayVarSet
       (lower.lower-array-var-set-add
-        (lower.lower-array-var-set-add (lower.lower-array-var-set-empty) 30 3)
+        (lower.lower-array-var-set-add (lower.lower-array-var-set-empty) 30 3 4)
         20
+        1
         1)]
     [merged : lower.LowerArrayVarSet
       (lower.lower-array-var-set-merge left right)]
@@ -671,6 +684,10 @@
       (= (array-ref merged.offsets 1) 2)
       (= (array-ref merged.vars 2) 30)
       (= (array-ref merged.offsets 2) 3)
+      (= (array-length merged.sizes) 3)
+      (= (array-ref merged.sizes 0) 8)
+      (= (array-ref merged.sizes 1) 1)
+      (= (array-ref merged.sizes 2) 4)
       (= (lower.lower-array-var-set-max-offset merged) 4))))
 
 (define (lower-skip-runtime-until-next-module [decls : ast.AstDeclList]) : ast.AstDeclList
@@ -1338,7 +1355,7 @@
   "(define (main) : i64 (comptime (if (< 1 2) (* 6 7) 0)))")
 
 (define (compiler-lower-comptime-let-source) : String
-  "(define (main) : i64 (comptime (let [x 40] (+ x 2))))")
+  "(define (main) : i64 (comptime (let [x : i64 40] (+ x 2))))")
 
 (define (compiler-lower-comptime-runtime-var-source) : String
   "(define (main [x : i64]) : i64 (comptime x))")
@@ -1611,11 +1628,11 @@
                           (let
                             [instr
                               (ir.compiler-ir-instr-seq-borrow instructions i)]
-                            (match (ir.compiler-source-spans-lookup-instr
+                            (match (ir.compiler-source-spans-lookup-instr-location
                               spans
                               (ir.compiler-ir-symbol-typed-id fname)
                               instr)
-                              [(Some span)
+                              [(Some (ir.CompilerSourceLocation _ span))
                                 (when
                                   (=
                                     (ast.ast-source-span-start-line span)
@@ -2682,6 +2699,43 @@
     (compiler-lower-operand-snapshot-shape-ok?)
     "snapshot only storage that later evaluation can write"))
 
+;; A local that starts as a global, and one that starts as that local, each has its own
+;; var with a definition of its own: the second takes nothing from the first.
+(define (lower-test-renamed-global-source) : String
+  "(define g : i64 5)
+(define (renamed [n : i64]) : i64 (let [x g] [y x] (+ (* x n) y)))
+(define (looped [n : i64]) : i64
+  (let [i g] [s i] [k : i64 0] (while (< i n) (set! i (+ i 1)) (set! k (+ k 1))) (+ s k)))
+(define (main) : i64 (+ (renamed 9) (looped 9)))")
+
+(test
+  compiler-lower-local-of-a-renamed-global-is-defined
+  (match (lower-test-functions
+    (lower.lower-compiler-source (lower-test-renamed-global-source)))
+    [(No) (test.assert-true false "the source lowers")]
+    [(Some functions)
+      (match (lower-test-function-seq-find (& functions) "renamed")
+        [(Some (Function _ _ _ _ blocks _ _))
+          (test.assert-string-eq
+            (irt.blocks-text (ir.clone-compiler-ir-block-list blocks))
+            "entry:
+  %1 = load &@g : i64
+  %2 = mov %1 : i64
+  %3 = mov %2 : i64
+  %4 = mul %2, %0 : i64
+  %5 = add %4, %3 : i64
+  return %5
+"
+            "both locals")]
+        [_ (test.assert-true false "the function is there")])
+      (for [name (array "renamed" "looped")]
+        (match (lower-test-function-seq-find (& functions) (string.copy name))
+          [(Some func)
+            (match (optimize.opt-verify-final-function func)
+              [(Ok) unit]
+              [(Err reason) (test.assert-true false reason)])]
+          [(No) (test.assert-true false "the function is there")]))]))
+
 ;; Each loop puts its binding before the loop and its effect/consumer in one
 ;; separate arm. The consumed var must be captured in that arm before the
 ;; effect, rather than merely being copied somewhere in the function.
@@ -3313,7 +3367,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 2)
+        (>= (lower-test-count functions "main" (ObjectWords)) 2)
         (>= (lower-test-count functions "main" (AddrOf)) 2)
         (>= (lower-test-count functions "main" (Load)) 2))]
     [_ false]))
@@ -4698,7 +4752,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 3)
+        (>= (lower-test-count functions "main" (ObjectWords)) 3)
         ;; The binding adopts the constructor's storage as its only home.
         (= (lower-test-count functions "main" (AddrOf)) 1)
         (= (lower-test-count functions "main" (LowerTestInstr.CopyBytes)) 0)
@@ -4712,7 +4766,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 3)
+        (>= (lower-test-count functions "main" (ObjectWords)) 3)
         ;; The binding adopts the constructor's storage as its only home.
         (= (lower-test-count functions "main" (AddrOf)) 1)
         (= (lower-test-count functions "main" (LowerTestInstr.CopyBytes)) 0)
@@ -4727,7 +4781,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 2)
-        (>= (lower-test-count functions "main" (Alloc)) 6)
+        (>= (lower-test-count functions "main" (ObjectWords)) 6)
         (>= (lower-test-count functions "main" (AddrOf)) 2)
         (>= (lower-test-count functions "main" (StorePtr)) 4))]
     [_ false]))
@@ -5427,12 +5481,13 @@
               (= (ir.compiler-ir-summary-externs summary) 1)
               (= (ir.compiler-ir-summary-blocks summary) 7)
               ;; No binary left operand is snapshotted: every right operand is a
-              ;; constant, which cannot write the left operand's storage.
-              (= (ir.compiler-ir-summary-instructions summary) 20)
-              (= (ir.compiler-ir-summary-vars summary) 13)
+              ;; constant, which cannot write the left operand's storage. The read
+              ;; of `answer` is a load.
+              (= (ir.compiler-ir-summary-instructions summary) 21)
+              (= (ir.compiler-ir-summary-vars summary) 14)
               (= (ir.compiler-ir-summary-empty-blocks summary) 0)
-              (= (ir.compiler-ir-summary-max-instructions-function summary) 17)
-              (= (ir.compiler-ir-summary-max-instructions-block summary) 6)
+              (= (ir.compiler-ir-summary-max-instructions-function summary) 18)
+              (= (ir.compiler-ir-summary-max-instructions-block summary) 7)
               (= (ir.compiler-ir-summary-call-arg-entries summary) 1)
               (= (ir.compiler-ir-summary-phi-input-entries summary) 0)))]
         (lower.compiler-lower-arena-state-release!
@@ -6030,6 +6085,8 @@
 ;; own lower-test-instr-K-count predicate.
 (defenum LowerTestInstr
   (AddrOf)
+  ;; The words of the frame objects, not the instructions.
+  (ObjectWords)
   (Alloc)
   (Binop)
   (Bitcast)
@@ -6071,6 +6128,10 @@
   [kind : LowerTestInstr]) : i64
   (match kind
     [(AddrOf) (lower-test-instr-addr-of-count instr)]
+    [(ObjectWords)
+      (match instr
+        [(AddrOf _ _ words) words]
+        [_ 0])]
     [(Alloc) (lower-test-instr-alloc-count instr)]
     [(Binop) (lower-test-instr-binop-count instr)]
     [(Bitcast) (lower-test-instr-bitcast-count instr)]
@@ -6994,7 +7055,7 @@
           (string.eq (ir.compiler-ir-symbol-text name) global-name)
           (return
             (match initial
-              [(Function found)
+              [(Const (Function found))
                 (string.eq (ir.compiler-ir-symbol-text found) function-name)]
               [_ false])))]))
   false)
@@ -7017,7 +7078,7 @@
             (match ty
               [(I64)
                 (match initial
-                  [(Unit) true]
+                  [(Const (Unit)) true]
                   [_ false])]
               [_ false])))]))
   false)
@@ -7783,7 +7844,7 @@
         ;; spilled into a frame temporary (two 8-byte slots and their
         ;; address), not an arena buffer, so nothing calls tl_alloc (#7885).
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 2)
+        (>= (lower-test-count functions "main" (ObjectWords)) 2)
         (>= (lower-test-count functions "main" (AddrOf)) 1))]
     [_ false]))
 
@@ -7868,7 +7929,7 @@
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
         (= (lower-test-function-call-count functions "main" "triple-make") 1)
         (= (lower-test-count functions "main" (IndirectCCall)) 1)
-        (>= (lower-test-count functions "main" (Alloc)) 9)
+        (>= (lower-test-count functions "main" (ObjectWords)) 9)
         (>= (lower-test-count functions "main" (AddrOf)) 4))]
     [_ false]))
 
@@ -9019,6 +9080,8 @@
     (lower.lower-compiler-source (compiler-lower-array-take-source)))
     [(Some functions)
       (and
+        (= (lower-test-functions-call-count functions "tl_alloc") 0)
+        (= (lower-test-functions-call-count functions "tl_alloc_aligned") 0)
         (>= (lower-test-count functions "take-item" (Bounds)) 2)
         (>= (lower-test-count functions "take-item" (Branch)) 2)
         (>= (lower-test-count functions "take-item" (StorePtr)) 3)
@@ -9055,7 +9118,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 3)
+        (>= (lower-test-count functions "main" (ObjectWords)) 3)
         ;; The literal's inline frame storage becomes the binding's home: no
         ;; second slot and no copy.
         (= (lower-test-count functions "main" (AddrOf)) 1)
@@ -9662,8 +9725,7 @@
         (match (ir.compiler-ir-block-seq-borrow seq 0)
           [(ir.CompilerIrBlock.Block _ instrs)
             (compiler-lower-c-callee-snapshot-instrs-ok? instrs)])
-        false)]
-    [_ false]))
+        false)]))
 
 (define (compiler-lower-c-callee-snapshot-ok?) : bool
   (match (lower-test-functions
@@ -9746,7 +9808,7 @@
           (string.eq (ir.compiler-ir-symbol-text name) global-name)
           (return
             (match initial
-              [(I64 _) "i64"]
+              [(Const (I64 _)) "i64"]
               [(StaticArray bytes)
                 (let
                   [bytes : String (ir.compiler-ir-payload-text bytes)]
@@ -9758,10 +9820,10 @@
                         0
                         (ir.compiler-ir-static-data-size (& bytes)))
                       0)))]
-              [(RuntimeGlobal _) "runtime"]
-              [(Function found)
+              [(Runtime _) "runtime"]
+              [(Const (Function found))
                 (str_cat.str-cat "function:" (ir.compiler-ir-symbol-text found))]
-              [(Global found)
+              [(Const (GlobalAddr found))
                 (str_cat.str-cat "global:" (ir.compiler-ir-symbol-text found))]
               [_ "other"])))]))
   "missing")
@@ -10142,10 +10204,7 @@
     [(Some functions)
       (and
         (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-        (> (lower-test-functions-call-count functions "tl_region_reset") 0)
-        (=
-          (lower-test-functions-call-count functions "tl_region_escape_reset")
-          0))]
+        (> (lower-test-functions-call-count functions "tl_region_reset") 0))]
     [_ false]))
 
 (define (compiler-lower-with-arena-source [src : String]) : String
@@ -10238,9 +10297,10 @@
   (and
     (>= (lower-test-functions-call-count functions "tl_arena_current") 3)
     (>= (lower-test-functions-call-count functions "tl_arena_set") 4)
+    (>= (lower-test-functions-call-count functions "tl_arena_make_small") 1)
+    (>= (lower-test-functions-call-count functions "tl_arena_destroy") 1)
     (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 1)
-    (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
+    (= (lower-test-functions-call-count functions "tl_region_reset") 1)))
 
 (define (compiler-lower-with-escape-arena-shape-ok? [src : String]) : bool
   (match (lower-test-functions (lower.lower-compiler-source src))
@@ -10411,7 +10471,6 @@
     (>= (lower-test-functions-call-count functions "tl_arena_make") 1)
     (>= (lower-test-functions-call-count functions "tl_arena_destroy") 1)
     (= (lower-test-functions-call-count functions "tl_region_mark") 0)
-    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 0)
     (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
 
 (define (compiler-lower-with-scratch-arena-shape-ok? [src : String]) : bool
@@ -12702,7 +12761,7 @@
     [signature-message-fragment : String "ordinary signature mismatch"]
     [specialization-message-fragment : String "has no requested specialization"]
     [abi-message-fragment : String
-      "uses unsupported private ABI `spmd-call-v2`"]
+      "uses unsupported private ABI `spmd-call-v1`"]
     [duplicate-message-fragment : String "has duplicate TLCI specializations"]
     [avx2-message-fragment : String "is not supported in AVX2 backend mode"]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
@@ -12710,7 +12769,7 @@
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     (let
       [spec-abi : ci.InternId
-        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v1")]
+        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v2")]
       [spec-isa : ci.InternId
         (lower-test-renderable-name-id-with-state (&mut interns) "scalar")]
       [spec-arg : ci.InternId
@@ -12779,7 +12838,7 @@
     (ast.ast-imported-spmd-specialization-list-push
       (&mut unsupported-specializations)
       (ast.AstImportedSpmdSpecialization
-        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v2")
+        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v1")
         (lower-test-renderable-name-id-with-state (&mut interns) "scalar")
         1
         (lower-test-renderable-name-id-with-state (&mut interns) "v")
@@ -13283,7 +13342,7 @@
       (compiler-lower-ok?
         "(define (main) : i64 (begin (foreach ([i : i64 0 0]) unit) 0))")
       (compiler-lower-ok?
-        "(define (main) : i64 (begin (foreach ([i : i64 0 3]) (foreach ([j : i64 0 2]) unit)) 0))")
+        "(define (main) : i64 (begin (foreach ([i : i64 0 3] [j : i64 0 2]) unit) 0))")
       (compiler-lower-foreach-shape-ok?
         "(define (main) : i64 (begin (foreach ([i : i64 0 3]) unit) 0))")
       (compiler-lower-avx2-foreach-map-shape-ok?)
@@ -17005,7 +17064,9 @@
         (= (lower.lower-type-align ctx ref) 8)
         (lower.lower-type-register-resident? ctx ref)
         (= (lower.lower-type-register-words-borrowed ctx (& ref)) 2)
-        (tc_core.tc-type-eq (lower.lower-register-word-type ctx ref 0) (U64))
+        (tc_core.tc-type-eq
+          (lower.lower-register-word-type ctx ref 0)
+          (ElemPtr 8))
         (tc_core.tc-type-eq (lower.lower-register-word-type ctx ref 1) (I64))
         (= (lower.lower-type-size ctx mut-ref) 16)
         (= (lower.lower-type-align ctx mut-ref) 8)
@@ -19026,8 +19087,8 @@
           "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f) : unit (twice (twice (foreach ([i : i64 0 0]) unit))))"
           "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:-1\n2:foreach:fallback:MapShape:1:-1\n3:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f) : unit (twice (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit))))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n2:foreach:fallback:MapShape:1:-1\n3:foreach:fallback:MapShape:1:2\n")
+          "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (twice (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref xs i) (program-index))))))"
+          "0:foreach:native:DirectMap:4:-1\n1:shuffle:native:DirectMap:4:0\n2:foreach:native:DirectMap:4:-1\n3:shuffle:native:DirectMap:4:2\n")
         (LowerSpmdDecisionCase
           "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (twice (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0)))))"
           "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:native:DirectMap:4:-1\n3:broadcast:native:DirectMap:4:2\n")
@@ -19086,20 +19147,20 @@
           "(define (f) : unit (begin (foreach ([i : i64 0 0]) unit) (return unit) (foreach ([j : i64 0 0]) unit)))"
           "0:foreach:fallback:MapShape:1:-1\n1:foreach:inactive:NotLowered:0:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f) : unit (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit)))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))))"
+          "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n")
         (LowerSpmdDecisionCase
-          "(define (f) : unit (begin (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit)) (foreach ([k : i64 0 1]) unit)))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n2:foreach:fallback:MapShape:1:-1\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 1]) unit)))"
+          "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit)) (foreach ([k : i64 0 n]) (set! (array-ref out k) (array-ref xs (+ k 1)))) (foreach ([m : i64 0 1]) unit)))"
-          "error\n0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n2:foreach:rejected:UnsupportedMap:1:-1\n3:foreach:inactive:NotLowered:0:-1\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 n]) (set! (array-ref out k) (array-ref xs (+ k 1)))) (foreach ([m : i64 0 1]) unit)))"
+          "error\n0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:rejected:UnsupportedMap:1:-1\n3:foreach:inactive:NotLowered:0:-1\n")
         (LowerSpmdDecisionCase
           "(define (f) : (-> unit) (lambda () : unit (foreach ([i : i64 0 0]) unit)))"
           "0:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1))))))"
-          "error\n0:foreach:rejected:UnsupportedSource:1:-1\n1:foreach:rejected:UnsupportedMap:1:0\n"))]
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-broadcast (array-ref xs (+ i 1)) 0))))"
+          "error\n0:foreach:rejected:ShuffleShape:1:-1\n1:broadcast:rejected:ShuffleShape:1:0\n"))]
     (for [index (iterator.range 0 (array-length cases))]
       (let
         [row : (& cases LowerSpmdDecisionCase) (& (array-ref cases index))]
@@ -19594,8 +19655,8 @@
           "(define (f) : unit (foreach ([i : i64 0 0]) unit))"
           "0:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f) : unit (foreach ([i : i64 0 1]) (foreach ([j : i64 0 1]) unit)))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (foreach ([i : i64 0 1]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))))"
+          "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n")
         (LowerSpmdDecisionCase
           "(define (f) : i64 (spmd-reduce sum ([i : i64 0 3]) 0 i))"
           "0:reduce:fallback:ReductionValueShape:1:-1\n")
@@ -20357,7 +20418,7 @@
   [name : String]) : String
   (for [index (iterator.range 0 globals.len)]
     (match (ir.compiler-ir-global-seq-borrow globals index)
-      [(Global global-name _ (RuntimeGlobal init) _)
+      [(Global global-name _ (Runtime init) _)
         (when
           (string.eq (ir.compiler-ir-symbol-text global-name) name)
           (return (ir.compiler-ir-symbol-text init)))]
@@ -20989,7 +21050,8 @@
       (& (svec.new))
       (ast.AstMaybeModuleName.No)
       cfgs
-      pools)
+      pools
+      false)
       [(Err message)
         (load.compiler-load-tli-release!)
         (lower.compiler-lower-arena-state-release!
@@ -23991,7 +24053,8 @@
       (& (svec.new))
       (ast.AstMaybeModuleName.No)
       cfgs
-      pools)
+      pools
+      false)
       [(Err message)
         (load.compiler-load-tli-release!)
         (lower.compiler-lower-arena-state-release!
@@ -24201,7 +24264,8 @@
       (& (svec.new))
       (ast.AstMaybeModuleName.No)
       cfgs
-      pools)
+      pools
+      false)
       [(Err message)
         (load.compiler-load-tli-release!)
         (lower.compiler-lower-arena-state-release!
@@ -24995,8 +25059,9 @@
         (= (lower.lower-state-pattern-place state -1) 0)
         (= (lower.lower-state-storage-raw-view-kind state 0) 0)
         (= (lower.lower-state-storage-raw-view-kind state -1) 0)
-        (= (lower.lower-state-home-pin-count state 0) 0)
-        (= (lower.lower-state-home-pin-count state -1) 0)
+        (= (lower.lower-state-home-pin-mark state) 0)
+        (not (lower.lower-state-home-pinned? state 0))
+        (not (lower.lower-state-home-pinned? state -1))
         (= (lower.lower-state-storage-lent state 0) 0)
         (= (lower.lower-state-storage-lent state -1) 0))
       "absent and negative var lookups return default values")
@@ -25094,7 +25159,7 @@
           (if (= (% v 2) 0)
             2
             1)))
-      (lower.lower-state-home-pin-set! state v (+ v 1))
+      (lower.lower-state-home-pin! state (+ v 100))
       (lower.lower-state-storage-root-name-note! state v (+ v 100)))
     (test.assert-true
       (and
@@ -25110,7 +25175,6 @@
             (__tl-project-field (__tl-box-place data) storage-root-names))
           64))
       "sequential writes past 32 vars grow capacity geometrically to 64")
-    (lower.lower-state-home-pin-set! state 10 0)
     (let
       [all-ok : bool true]
       (for [v (iterator.range 1 36)]
@@ -25119,25 +25183,40 @@
             (if (= (% v 2) 0)
               2
               1)]
-          [expected-pin : i64
-            (if (= v 10)
-              0
-              (+ v 1))]
           (unless
             (and
               (= (lower.lower-state-pattern-place state v) expected-pp)
               (= (lower.lower-state-view-place? state v) (= expected-pp 2))
-              (= (lower.lower-state-home-pin-count state v) expected-pin)
-              (= (lower.lower-state-home-pinned? state v) (> expected-pin 0))
+              (lower.lower-state-home-pinned? state (+ v 100))
               (= (lower.lower-state-storage-root-name state v) (+ v 100)))
             (set! all-ok false))))
       (test.assert-true
         (and
           all-ok
           (= (lower.lower-state-pattern-place state 36) 0)
-          (= (lower.lower-state-home-pin-count state 36) 0)
+          (not (lower.lower-state-home-pinned? state 36))
           (= (lower.lower-state-storage-root-name state 36) -1))
-        "all 35 entries survive geometric growth and untouched slots stay default"))))
+        "all 35 entries survive geometric growth and untouched slots stay default"))
+    ;; A nested store releases only the pins taken since its own mark.
+    (lower.lower-state-home-pin-release! state 0)
+    (lower.lower-state-home-pin! state 0)
+    (let
+      [mark : i64 (lower.lower-state-home-pin-mark state)]
+      (lower.lower-state-home-pin! state 0)
+      (lower.lower-state-home-pin! state 7)
+      (lower.lower-state-home-pin! state -1)
+      (test.assert-true
+        (and
+          (= (lower.lower-state-home-pin-mark state) 3)
+          (lower.lower-state-home-pinned? state 7)
+          (not (lower.lower-state-home-pinned? state -1)))
+        "a pin of no local is not recorded")
+      (lower.lower-state-home-pin-release! state mark)
+      (test.assert-true
+        (and
+          (lower.lower-state-home-pinned? state 0)
+          (not (lower.lower-state-home-pinned? state 7)))
+        "releasing a nested store keeps the enclosing store's pins"))))
 
 (test
   compiler-lower-while-and-array-slot-store-linear-state
@@ -25666,3 +25745,486 @@ dirty.reach.done:
   (dirty_support.test-dirty-arena-each-pattern! dirty-ir-block-builders!)
   (dirty_support.test-dirty-arena-each-pattern! dirty-ir-operand-builders!)
   (dirty_support.test-dirty-arena-each-pattern! dirty-ir-reachable-blocks!))
+
+;; --- `ElemPtr` against `u64` -------------------------------------------------
+;; A pass that lists `U64` and forgets `ElemPtr` skips array data pointers and says
+;; nothing: the code is right, only slower. So optimize one lowered program with
+;; its data pointers named and with them spelled `u64`: both must end the same.
+(define (elem-ptr-spell-u64! [functions : (&mut ir.CompilerIrFunctionSeq)]) : i64
+  (let
+    [sites : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    (for [f (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions f)
+        [(Function _ _ _ _ (Array seq) _ _)
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (for [i (iterator.range 0 instrs.len)]
+                  (when
+                    (ir.compiler-ir-instr-elem-ptr?
+                      (ir.compiler-ir-instr-seq-borrow instrs i))
+                    (ir.compiler-ir-id-list-push (&mut sites) f)
+                    (ir.compiler-ir-id-list-push (&mut sites) b)
+                    (ir.compiler-ir-id-list-push (&mut sites) i)))]))]))
+    (be_data.compiler-backend-erase-elem-ptrs! functions (& sites))
+    (/ sites.len 3)))
+
+(define (elem-ptr-lowered [source : (& str)]) : lower.ResultCompilerLower
+  (elem-ptr-lowered-in source (lower.CompilerLowerMode.Scalar)))
+
+(define (elem-ptr-lowered-in
+  [source : (& str)]
+  [mode : lower.CompilerLowerMode]) : lower.ResultCompilerLower
+  (let
+    [request : lower.CompilerLowerRequest (lower.compiler-lower-request mode)]
+    (svec.push-ref! (&mut request.stdlib-roots) "stdlib")
+    (lower.lower-compiler-source-with-request
+      "elem_ptr_twin.tl"
+      (string.copy source)
+      (& request))))
+
+(define (elem-ptr-optimized
+  [source : (& str)]
+  [level : i64]
+  [named? : bool]
+  [count : (&mut i64)]) : String
+  (match (elem-ptr-lowered source)
+    [(Ok program spans _)
+      (match program
+        [(Program globals functions externs authority)
+          (unless
+            named?
+            (set! (deref count) (elem-ptr-spell-u64! (&mut functions))))
+          (match (optimize.optimize-program-with-spans-and-level
+            (&
+              (ir.CompilerIrProgram.Program globals functions externs authority))
+            spans
+            level)
+            [(Program optimized _)
+              (match optimized
+                [(Program globals functions externs authority)
+                  (set! (deref count) (elem-ptr-spell-u64! (&mut functions)))
+                  (ir.compiler-ir-program-render
+                    (cis.intern-structural-session-handle-from-source-names
+                      (ci.intern-source-name-session-capture-active-handle))
+                    (ast.ast-node-pool-reader-type-segment-bases)
+                    (&
+                      (ir.CompilerIrProgram.Program
+                        globals
+                        functions
+                        externs
+                        authority)))])])])]
+    [(Err diagnostic) (cdiag.compiler-diagnostic-render (& (deref diagnostic)))]))
+
+(define (elem-ptr-twin-source) : String
+  "(import stdlib.iterator)
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+(import stdlib.hashmap)
+(import (hashmap.hashmap i64 i64) as imap)
+(defstruct Cell (key i64) (hits i32) (tag u8))
+(defstruct Grid (cells (__tl_dyn-array Cell)) (rows (__tl_dyn-array (__tl_dyn-array f64))) (n i64))
+(define table : (__tl_dyn-array i64) (__tl_make-array i64 64))
+(define scratch : (__tl_dyn-array i64) (__tl_make-array i64 64))
+(define (sum [xs : (& (__tl_dyn-array i64))]) (:cold) : i64
+  (let [t : i64 0] (for [i (iterator.range 0 (array-length xs))] (+= t (array-ref xs i))) t))
+(define (dot [a : (& (Slice f64))] [b : (& (Slice f64))]) (:cold) : f64
+  (let [t : f64 0.0] (for [i (iterator.range 0 (array-length a))] (+= t (* (array-ref a i) (array-ref b i)))) t))
+(define (product [g : (& Grid)] [out : (&mut (__tl_dyn-array f64))]) (:cold) : unit
+  (for [r (iterator.range 0 g.n)]
+    (let [row (& (array-ref g.rows r))] [t : f64 0.0]
+      (for [c (iterator.range 0 (array-length row))] (+= t (* (array-ref row c) (array-ref (deref out) c))))
+      (set! (array-ref out r) t))))
+(define (hit! [g : (&mut Grid)] [key : i64]) (:cold) : i64
+  (let [lo : i64 0] [hi : i64 (array-length g.cells)]
+    (while (< lo hi)
+      (let [mid : i64 (/ (+ lo hi) 2)]
+        (if (< (array-ref g.cells mid).key key) (set! lo (+ mid 1)) (set! hi mid))))
+    (when (< lo (array-length g.cells)) (set! (array-ref g.cells lo).hits (+ (array-ref g.cells lo).hits 1)))
+    lo))
+(define (sort! [xs : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (for [i (iterator.range 1 (array-length xs))]
+    (let [x : i64 (array-ref xs i)] [j : i64 i]
+      (while (and (> j 0) (> (array-ref xs (- j 1)) x)) (set! (array-ref xs j) (array-ref xs (- j 1))) (-= j 1))
+      (set! (array-ref xs j) x))))
+(define (twist! [n : i64]) (:cold) : i64
+  (let [t : i64 0]
+    (for [i (iterator.range 0 (array-length table))]
+      (set! (array-ref scratch i) (+ (array-ref table i) n)) (+= t (array-ref scratch (bit-and (* i 7) 63))))
+    t))
+(define (collect [n : i64]) (:cold) : (__tl_dyn-array i64)
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [i (iterator.range 0 n)] (when (= (bit-and i 3) 1) (__tl_array-push! out (* i i)))) out))
+(define (main) : i64
+  (let [v : ivec.Vec (ivec.new)] [m : imap.Map (imap.with-capacity 16)] [xs (collect 40)] [out : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    [rows : (__tl_dyn-array (__tl_dyn-array f64)) (__tl_make-array (__tl_dyn-array f64) 0)]
+    (for [r (iterator.range 0 4)] (let [row : (__tl_dyn-array f64) (__tl_make-array f64 4)] (__tl_array-push! rows row)))
+    (let [g : Grid (Grid (__tl_make-array Cell 8) rows 4)]
+    (for [i (iterator.range 0 32)] (ivec.push! v (* i 3)) (imap.insert-ref! (&mut m) i (+ i 1)))
+    (sort! (&mut xs)) (product (& g) (&mut out))
+    (+ (+ (+ (sum (& xs)) (hit! (&mut g) 5)) (+ (twist! 3) (ivec.len (& v))))
+      (+ (imap.get-value-or (& m) 9 0) (cast (dot (slice-view out 0 4) (slice-view out 0 4)) : i64))))))")
+
+(test
+  elem-ptr-and-u64-optimize-alike
+  (let
+    [source : String (elem-ptr-twin-source)]
+    ;; Otherwise the `u64` program would count every store as raw.
+    (optimize.opt-test-u64-is-elem-ptr! true)
+    (for [level (iterator.range 0 4)]
+      (let
+        [named-count : i64 0]
+        [plain-count : i64 0]
+        [named : String
+          (elem-ptr-optimized (& source) level true (&mut named-count))]
+        [plain : String
+          (elem-ptr-optimized (& source) level false (&mut plain-count))]
+        (test.assert-true
+          (> named-count 9)
+          (str_cat.str-cat
+            "the named program lost its types: "
+            (if (> named-count 0)
+              (string.int->string named-count)
+              (string.copy (& named)))))
+        (test.assert-i64-eq plain-count 0 "the plain one has none")
+        (test.assert-string-eq
+          named
+          plain
+          "a pass treats ElemPtr differently from u64")))
+    (optimize.opt-test-u64-is-elem-ptr! false)))
+
+;; --- `ElemPtr` in packed arguments -------------------------------------------
+;; `ping` and `pong` call each other with every view unchanged, so both take them
+;; from one context. A `bytes` and a slice of `u8` change places between them: only
+;; the slice's data pointer is an `ElemPtr`. `ping` never reads `a`, but stores it
+;; for `pong`, which does.
+(define (elem-ptr-packed-source) : String
+  "(import stdlib.byte_buf)
+(define (ping [t : (& bytes)] [d : (& (Slice u8))] [a : (& (Slice i32))] [b : (& (Slice i64))] [lo : i64] [hi : i64]) : i64
+  (if (>= lo hi) 0
+    (let [m : i64 (/ (+ lo hi) 2)] [l : i64 (pong d t a b lo m)] [r : i64 (pong d t a b (+ m 1) hi)]
+      (bit-xor (+ (* l 3) (cast (byte_buf.bytes-get t m (cast 0 : u8)) : i64)) (+ (* r 5) (array-ref b m))))))
+(define (pong [d : (& (Slice u8))] [t : (& bytes)] [a : (& (Slice i32))] [b : (& (Slice i64))] [lo : i64] [hi : i64]) : i64
+  (if (>= lo hi) 1
+    (let [m : i64 (/ (+ lo hi) 2)] [l : i64 (ping t d a b lo m)] [r : i64 (ping t d a b (+ m 1) hi)]
+      (bit-xor (+ (* l 7) (cast (array-ref d m) : i64)) (+ (* r 11) (cast (array-ref a m) : i64))))))
+(define (main) : i64
+  (let [raw : (__tl_dyn-array u8) (__tl_make-array u8 2)] [d : (Array u8 2) (make-array u8 2)] [a : (Array i32 2) (make-array i32 2)] [b : (Array i64 2) (make-array i64 2)]
+    (set! (array-ref raw 1) (cast 9 : u8)) (set! (array-ref d 0) (cast 5 : u8)) (set! (array-ref a 1) (cast 3 : i32)) (set! (array-ref b 1) 4)
+    (let [buf : byte_buf.ByteBuf (byte_buf.from-array raw)]
+      (ping (byte_buf.as-bytes (& buf)) (& d) (& a) (& b) 0 2))))")
+
+;; How many `word`s, `store_ptr`s and `load`s name an `ElemPtr` of `size` in the
+;; functions with `name-part` in their name: a hundred per `word`, ten per `store_ptr`.
+(define (elem-ptr-count
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [name-part : (& str)]
+  [size : i64]
+  [packed? : bool]) : i64
+  (let
+    [total : i64 0]
+    (for [f (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions f)
+        [(Function name _ _ _ (Array seq) _ _)
+          (let
+            [text : String (ir.compiler-ir-symbol-text name)]
+            (when
+              (and
+                (= (string.contains text "__ipa_pack") packed?)
+                (string.contains text name-part))
+              (for [b (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq b)
+                  [(Block _ instrs)
+                    (for [i (iterator.range 0 instrs.len)]
+                      (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                        [(Word _ _ 0 (ElemPtr bytes))
+                          (when (= bytes size) (+= total 100))]
+                        [(StorePtr _ _ (ElemPtr bytes))
+                          (when (= bytes size) (+= total 10))]
+                        [(Load _ _ (ElemPtr bytes))
+                          (when (= bytes size) (+= total 1))]
+                        [_ unit]))]))))]))
+    total))
+
+;; The size that the first read straight from parameter `param` names, or -1.
+(define (elem-ptr-param-size
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [name-part : (& str)]
+  [param : i64]) : i64
+  (for [f (iterator.range 0 functions.len)]
+    (match (ir.compiler-ir-function-seq-borrow functions f)
+      [(Function name _ _ _ (Array seq) _ _)
+        (when
+          (string.contains (& (ir.compiler-ir-symbol-text name)) name-part)
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (for [i (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                    [(Load _ (Var from) (ElemPtr size))
+                      (when (= from param) (return size))]
+                    [_ unit]))])))]))
+  -1)
+
+(define (elem-ptr-raw-loads
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [name-part : (& str)]) : i64
+  (let
+    [total : i64 0]
+    (for [f (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions f)
+        [(Function name _ _ _ (Array seq) _ _)
+          (when
+            (string.contains (& (ir.compiler-ir-symbol-text name)) name-part)
+            (for [b (iterator.range 0 seq.len)]
+              (match (ir.compiler-ir-block-seq-borrow seq b)
+                [(Block _ instrs)
+                  (for [i (iterator.range 0 instrs.len)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                      [(Load _ _ (U64)) (+= total 1)]
+                      [_ unit]))])))]))
+    total))
+
+(test
+  elem-ptr-in-packed-arguments
+  (match (elem-ptr-lowered (& (elem-ptr-packed-source)))
+    [(Ok program spans _)
+      (match (optimize.optimize-program-with-spans-and-level
+        (& program)
+        spans
+        2)
+        [(Program optimized _)
+          (match optimized
+            [(Program _ functions _ _)
+              ;; `pong` alone: the name holds "ong", and "ping" does not.
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) "ong" 1 false)
+                110
+                "the wrapper takes and stores the slice of u8, not the bytes")
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) "ong" 1 true)
+                1
+                "the packed body loads the slice of u8")
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) "ong" 4 true)
+                1
+                "and the slice of i32")
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) "ong" 8 false)
+                110
+                "a slice that only the other function reads")])])]
+    [(Err diagnostic)
+      (test.assert-true
+        false
+        (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
+
+(test
+  elem-ptr-packed-word-join
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join -1 24) 24 "first read")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 -1) 24 "no read here")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 24) 24 "one size")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 8) -2 "two sizes")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 -2) -2 "a raw read")
+  (test.assert-i64-eq
+    (opt_ipa_pack.ipa-elem-size-join -2 24)
+    -2
+    "raw stays raw"))
+
+;; --- The size of an `ElemPtr` ------------------------------------------------
+;; `pick!` stores through a buffer or into a field, `pair!` through one of two
+;; buffers whose elements differ in size, `any?` reads an array of `bool` in gangs,
+;; and `pull!` gathers by an index that it casts from narrower elements.
+(define (elem-ptr-sizes-source) : String
+  "(defstruct H (n i64) (f (Array i64 4)))
+(define (pick! [c : bool] [ys : (&mut (__tl_dyn-array (Array i64 4)))] [h : (&mut H)] [v : i64]) (:cold) : unit
+  (set! (array-ref (if c (array-ref ys 1) h.f) 2) v))
+(define (pair! [c : bool] [ys : (&mut (__tl_dyn-array (Array i64 4)))] [zs : (&mut (__tl_dyn-array H))] [v : i64]) (:cold) : unit
+  (set! (array-ref (if c (array-ref ys 1) (array-ref zs 1).f) 2) v))
+(define (any? [xs : (& (__tl_dyn-array bool))] [n : i64]) (:cold) : bool
+  (spmd-reduce any ([i : i64 0 n]) false (array-ref xs i)))
+(define (pull! [out : (&mut (__tl_dyn-array i64))] [src : (& (__tl_dyn-array i64))] [at : (& (__tl_dyn-array i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref src (cast (array-ref at i) : i64)))))
+(define (main) : i64
+  (let [ws : (__tl_dyn-array i64) (__tl_make-array i64 9)] [ns : (__tl_dyn-array i32) (__tl_make-array i32 9)] [ys : (__tl_dyn-array (Array i64 4)) (__tl_make-array (Array i64 4) 3)] [h : H (H 1 (array 0 0 0 0))] [zs : (__tl_dyn-array H) (__tl_make-array H 3)] [xs : (__tl_dyn-array bool) (__tl_make-array bool 9)]
+    (pick! true (&mut ys) (&mut h) 7) (pair! false (&mut ys) (&mut zs) 5) (let [vs : (__tl_dyn-array i64) (__tl_make-array i64 9)] (pull! (&mut ws) (& vs) (& ns) 9))
+    (if (any? (& xs) 9) 1 0)))")
+
+(test
+  elem-ptr-size-is-never-a-guess
+  (match (elem-ptr-lowered-in
+    (& (elem-ptr-sizes-source))
+    (lower.CompilerLowerMode.Avx2))
+    [(Ok program _ _)
+      (match program
+        [(Program _ functions _ _)
+          (test.assert-i64-eq
+            (elem-ptr-count (& functions) "" 0 false)
+            0
+            "no element of this program is empty")
+          (test.assert-true
+            (> (elem-ptr-count (& functions) "pick" 32 false) 0)
+            "the one buffer of a merged place gives its element size")
+          (test.assert-i64-eq
+            (elem-ptr-count (& functions) "pair" 32 false)
+            0
+            "two element sizes: the merged buffer is u64")
+          (test.assert-true
+            (> (elem-ptr-count (& functions) "any" 1 false) 0)
+            "a bool takes a byte")
+          (test.assert-i64-eq
+            (elem-ptr-raw-loads (& functions) "any")
+            0
+            "the gang knows it too")
+          (test.assert-i64-eq
+            (elem-ptr-param-size (& functions) "pull" 1)
+            8
+            "the array that is gathered from")
+          (test.assert-i64-eq
+            (elem-ptr-param-size (& functions) "pull" 2)
+            4
+            "the source of a cast has its own element size")])]
+    [(Err diagnostic)
+      (test.assert-true
+        false
+        (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
+
+;; --- The header of an array passed by value ----------------------------------
+;; `cursor` is passed by value, so its header is copied and then split into words. The
+;; stores through it stay checked ones: the loop reads the header of `targets` once and
+;; has a version without bounds checks (#12934).
+(define (elem-ptr-by-value-source) : String
+  "(import stdlib.iterator)
+(define (fill-pred!
+  [count : i64]
+  [succ-offsets : (& succ-offsets (__tl_dyn-array i64))]
+  [succ-targets : (& succ-targets (__tl_dyn-array i64))]
+  [pred-offsets : (&mut pred-offsets (__tl_dyn-array i64))]
+  [pred-sources : (&mut pred-sources (__tl_dyn-array i64))]
+  [cursor : (__tl_dyn-array i64)]) : unit
+  (let
+    [total : i64 0]
+    (for [edge (iterator.range 0 (array-ref succ-offsets count))]
+      (let
+        [target : i64 (array-ref succ-targets edge)]
+        (if (>= target 0)
+          (set! (array-ref cursor target) (+ (array-ref cursor target) 1))
+          unit)))
+    (for [block (iterator.range 0 count)]
+      (set! (array-ref pred-offsets block) total)
+      (+= total (array-ref cursor block))
+      (set! (array-ref cursor block) (array-ref pred-offsets block)))
+    (set! (array-ref pred-offsets count) total)
+    (for [block (iterator.range 0 count)]
+      (for [edge
+        (iterator.range
+          (array-ref succ-offsets block)
+          (array-ref succ-offsets (+ block 1)))]
+        (let
+          [target : i64 (array-ref succ-targets edge)]
+          (when
+            (>= target 0)
+            (set! (array-ref pred-sources (array-ref cursor target)) block)
+            (set! (array-ref cursor target) (+ (array-ref cursor target) 1))))))))
+(define (main) : i64
+  (let [a (__tl_make-array i64 9)] [b (__tl_make-array i64 9)] [c (__tl_make-array i64 9)] [d (__tl_make-array i64 9)] [e (__tl_make-array i64 9)]
+    (fill-pred! 8 (& a) (& b) (&mut c) (&mut d) e)
+    (array-ref c 3)))")
+
+(test
+  elem-ptr-by-value-header
+  (match (elem-ptr-lowered (& (elem-ptr-by-value-source)))
+    [(Ok program spans _)
+      (match (optimize.optimize-program-with-spans-and-level
+        (& program)
+        spans
+        2)
+        [(Program (Program _ functions _ _) _)
+          (let
+            [fast? : bool false]
+            (test.assert-i64-eq
+              (elem-ptr-raw-loads (& functions) "fill-pred!")
+              0
+              "no header is read raw")
+            (for [f (iterator.range 0 functions.len)]
+              (match (ir.compiler-ir-function-seq-borrow functions f)
+                [(Function name _ _ _ (Array seq) _ _)
+                  (when
+                    (string.contains
+                      (& (ir.compiler-ir-symbol-text name))
+                      "fill-pred!")
+                    (for [b (iterator.range 0 seq.len)]
+                      (match (ir.compiler-ir-block-seq-borrow seq b)
+                        [(Block label _)
+                          (when
+                            (string.contains
+                              (& (ir.compiler-ir-label-text label))
+                              "while_body.2__bce_fast")
+                            (set! fast? true))])))]))
+            (test.assert-true
+              fast?
+              "the loop that stores has a version without bounds checks"))])]
+    [(Err diagnostic)
+      (test.assert-true
+        false
+        (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
+
+;; --- A raw read of a view's data word ----------------------------------------
+;; Aggregate splitting must not give `d` the value that `r` got from `q`, nor the
+;; load table the word that safe code read or a split object wrote: a store through
+;; `d` would then lead back
+;; to the `ElemPtr` and pass for a checked one.
+(define (elem-ptr-raw-read-source) : String
+  "(import stdlib.string)
+(define (raw-word [q : (& (Slice f64))] [v : i64]) (:cold) : unit
+  (let [r q] [d : u64 (unsafe (ptr-read (ptr-cast (ptr-addr-of r) : (Ptr u64))))]
+    (unsafe (ptr-write! (ptr-offset (int->ptr d : (MutPtr i64)) 1) v))))
+(defstruct O (a (__tl_dyn-array f64)) (n i64))
+(define (touch [o : (& O)]) (:cold) : i64 o.n)
+(define (raw-head [v : i64]) (:cold) : f64
+  (let [o : O (O (__tl_make-array f64 6) 1)] [n : i64 (touch (& o))] [z : f64 (array-ref o.a 2)]
+    (unsafe (ptr-write! (ptr-offset (int->ptr (ptr-read (ptr-cast (ptr-addr-of o.a) : (Ptr u64))) : (MutPtr i64)) n) v))
+    (+ z (array-ref o.a 3))))
+(defstruct W (:lifetimes l) (n i64) (view (& l (Slice f64))))
+(define (keep [w : (& (W l))] [k : i64]) (:cold) : i64 (if (> k 0) (+ 1 (* 2 (keep w (- k 1)))) w.n))
+(define (bytes-view [b : (& (__tl_dyn-array u8))]) (:cold) : i64 (string.string-length (__tl_bytes-view (deref b) 0 2)))
+(define (raw-copy [q : (& z (Slice f64))] [v : i64]) (:cold) : i64
+  (let [s : (W z) (W 5 q)] [copy : (W z) s]
+    (set! s.n (+ s.n v))
+    (let [d : u64 (unsafe (ptr-read (ptr-offset (ptr-cast (ptr-addr-of copy) : (Ptr u64)) 1)))]
+      (unsafe (ptr-write! (ptr-offset (int->ptr d : (MutPtr i64)) 1) v)))
+    (+ s.n (keep (& copy) 2))))
+(define (main) : i64
+  (let [q : (__tl_dyn-array f64) (__tl_make-array f64 4)] (raw-word (slice-view q 0 4) 7) (raw-copy (slice-view q 0 4) 7) (bytes-view (& (__tl_make-array u8 4))) (cast (raw-head 7) : i64)))")
+
+(test
+  elem-ptr-raw-read-stays-raw
+  (for [level (iterator.range 0 4)]
+    (match (elem-ptr-lowered (& (elem-ptr-raw-read-source)))
+      [(Ok program spans _)
+        (match (optimize.optimize-program-with-spans-and-level
+          (& program)
+          spans
+          level)
+          [(Program optimized _)
+            (match optimized
+              [(Program _ functions _ _)
+                (test.assert-i64-eq
+                  (elem-ptr-raw-loads (& functions) "raw-word")
+                  1
+                  "the raw word is still loaded as u64")
+                (test.assert-i64-eq
+                  (elem-ptr-raw-loads (& functions) "raw-head")
+                  1
+                  "right after safe code read the header too")
+                (test.assert-i64-eq
+                  (elem-ptr-raw-loads (& functions) "raw-copy")
+                  1
+                  "and from a copy that a split object wrote")
+                (test.assert-i64-eq
+                  (elem-ptr-count (& functions) "bytes-view" 1 false)
+                  0
+                  "a bytes view takes the array's pointer as a raw one")])])]
+      [(Err diagnostic)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-render (& (deref diagnostic))))])))

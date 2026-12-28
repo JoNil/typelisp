@@ -12,6 +12,7 @@
 (import git_pkt_line_core as pkt)
 (import git_protocol_core as proto)
 (import stdlib.byte_buf as bytes)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.iterator)
 (import stdlib.string)
 
@@ -800,6 +801,7 @@
   ;; The verified commit object's content, which binds the inventory root.
   (raw String)
   (inventory inv.GitCheckoutInventory)
+  (encoded String)
   (negotiated Negotiated)
   (report Report))
 
@@ -814,36 +816,14 @@
 
 (defenum ResultInventory
   (:must-use)
-  (Ok inv.GitCheckoutInventory)
+  (Ok inv.GitCheckoutInventory String)
   (Err Error))
-
-(define (source-lookup
-  [store : (& pack.GitPackStore)]
-  [format : git.GitObjectFormat]
-  [hex : (& str)]
-  [ceiling : i64]) : plan.SourceResult
-  (match (git.git-object-id-from-hex format hex)
-    [(Err _) (Missing)]
-    [(Ok id)
-      (match (pack.lookup-id store (& id))
-        [(Missing) (Missing)]
-        [(Found row)
-          (let
-            [size (string.string-length (& row.content))]
-            (if (> size ceiling)
-              (OverLimit)
-              (Object
-                (git.GitObjectRecord
-                  id
-                  (pack.entry-kind (pack.kind-code (& row.kind)))
-                  (string.copy (& row.content)))
-                size)))])]))
 
 ;; Plan the verified commit's tree from its own pack and write it through the
 ;; one `stage` owner. The stage is never published or removed here.
 (define (materialize!
   [source : (& source Verified)]
-  [stage : (checkout.Target live)]
+  [stage : (& live rooted.Directory)]
   [limits : plan.Limits]
   [options : checkout.Options]
   [cancel : (-> checkout.Poll bool)]
@@ -866,18 +846,20 @@
       (lambda ([hex : String] [ceiling : i64]) : plan.SourceResult
         (when (cancel checkout.Polled) (return (Cancelled)))
         (let
-          [found
-            (unsafe
-              (source-lookup
+          [found : plan.SourceResult
+            (match (unsafe
+              (pack.lookup-verified
                 (ptr-read
                   (ptr-cast
                     (ptr-addr-of address)
                     : (Ptr (& source pack.GitPackStore))))
-                format
                 (& hex)
-                ceiling))]
+                ceiling))
+              [(Verified obj) (plan.SourceResult.Verified obj)]
+              [(OverLimit) (plan.SourceResult.OverLimit)]
+              [(Missing) (plan.SourceResult.Missing)])]
           (match (& found)
-            [(Object _ _)
+            [(or (Object _ _) (Verified _))
               (when (cancel checkout.Advanced) (return (Cancelled)))]
             [_ unit])
           found))]
@@ -905,7 +887,7 @@
             (observe (CheckoutStaged report.entries report.inventory-bytes))
             (when (cancel checkout.Polled) (return (Err (Cancelled))))
             (match (inv.git-inventory-decode encoded)
-              [(Ok inventory) (Ok inventory)]
+              [(Ok inventory) (Ok inventory (string.copy encoded))]
               [(Err _) (Err (Inventory))])])])))
 
 ;; One coordinated acquisition. A transport driver runs one session from
@@ -922,7 +904,7 @@
   [report : Report]
   [plan-limits : plan.Limits]
   [options : checkout.Options]
-  [stage : (checkout.Target live)]
+  [stage : (& live rooted.Directory)]
   [cancel : (-> checkout.Poll bool)]
   [observe : (-> Event unit)]) : ResultAcquired
   (let
@@ -931,22 +913,22 @@
       (match fetched
         [(Ok source) source]
         [(Err error) (return (Err (Failure error counted)))])]
-    [inventory : inv.GitCheckoutInventory
-      (match (materialize!
-        (& source)
-        stage
-        plan-limits
-        options
-        cancel
-        (&mut counted)
-        observe)
-        [(Ok inventory) inventory]
-        [(Err error) (return (Err (Failure error counted)))])]
-    [id (git.git-verified-commit-id (& source.commit))]
-    [commit (git.git-object-id-copy (plan.object-format id) id)]
-    [raw : String
-      (match (pack.lookup-id (& source.store) id)
-        [(Found row) (string.copy (& row.content))]
-        [(Missing) (return (Err (Failure (ObjectVerification) counted)))])]
-    (set! counted.phase (Done))
-    (Ok (Acquired commit raw inventory source.negotiated counted))))
+    (match (materialize!
+      (& source)
+      stage
+      plan-limits
+      options
+      cancel
+      (&mut counted)
+      observe)
+      [(Err error) (Err (Failure error counted))]
+      [(Ok inventory encoded)
+        (let
+          [id (git.git-verified-commit-id (& source.commit))]
+          [commit (git.git-object-id-copy (plan.object-format id) id)]
+          [raw : String
+            (match (pack.lookup-id (& source.store) id)
+              [(Found row) (string.copy (& row.content))]
+              [(Missing) (return (Err (Failure (ObjectVerification) counted)))])]
+          (set! counted.phase (Done))
+          (Ok (Acquired commit raw inventory encoded source.negotiated counted)))])))

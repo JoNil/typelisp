@@ -87,6 +87,42 @@
       (string.eq (lint_core.lint-name-set-get many 0) "one")
       (string.eq (lint_core.lint-name-set-get many 4) "five"))))
 
+(define (lint-source-name-smoke) : unit
+  (let
+    [source : String "xas as-x \"as\" ; as\nas"]
+    [start : i64 (- (string.string-length source) 2)]
+    [_index : unit (lint_core.lint-source-line-index-build! (& source))]
+    [excluded : lint_core.LintSourceNameSpan
+      (lint_core.lint-source-name-span-between (& source) "as" 1 start)]
+    [included : lint_core.LintSourceNameSpan
+      (lint_core.lint-source-name-span-between (& source) "as" 1 (+ start 1))]
+    [fallback : ast.AstSourceSpan (ast.ast-source-span 3 2 3 5)]
+    [missing : lint_core.LintSourceNameSpan
+      (lint_core.lint-source-name-span-from (& source) "absent" 1 fallback)]
+    (unless
+      (and
+        (= excluded.next-index 1)
+        (ast.ast-source-span-eq? excluded.span (lint_core.lint-no-span)))
+      (io.panic "lint: a name at the limit should leave the cursor unchanged"))
+    (unless
+      (and
+        (= included.next-index (string.string-length source))
+        (ast.ast-source-span-eq? included.span (ast.ast-source-span 2 1 2 3)))
+      (io.panic "lint: a name starting before the limit keeps its full span"))
+    (unless
+      (and
+        (= missing.next-index 1)
+        (ast.ast-source-span-eq? missing.span fallback))
+      (io.panic "lint: a missing name should keep the fallback and cursor"))
+    (unless
+      (and
+        (lint_core.lint-source-name-in-range? "(λ)" "λ" 0 2)
+        (lint_core.lint-source-name-in-range? "()" "" 0 1)
+        (not (lint_core.lint-source-name-in-range? "" "" 0 1))
+        (not (lint_core.lint-source-name-in-range? "'a'" "a" 0 3)))
+      (io.panic
+        "lint: name range search mishandled UTF-8, empty text or a literal"))))
+
 (define (lint-test-expect-registry-text
   [actual : String]
   [expected : String]
@@ -1182,6 +1218,7 @@
     (unless
       (lint-name-set-smoke-ok?)
       (io.panic "lint: dense name set empty/one/many/duplicate smoke failed"))
+    (lint-source-name-smoke)
     (lint-ladder-smoke vx one unit-expr return-one)
     (lint-return-path-chain-smoke vx one)
     (lint-unit-if-guard-smoke vx one unit-expr return-one set-ok-false)

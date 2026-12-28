@@ -1,0 +1,6 @@
+# Safety corpus cases: an error about a macro operand that is a plain name is shown in the caller's file (#12825).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_operand_error_file_let_binding_reject|check-fail|tests/safety/macro_operand_error_file/let_binding_reject.tl|tests/safety/macro_operand_error_file/let_binding_reject.tl:17:60|error[E0206]
+macro_operand_error_file_call_argument_reject|check-fail|tests/safety/macro_operand_error_file/call_argument_reject.tl|tests/safety/macro_operand_error_file/call_argument_reject.tl:17:60|error[E0206]
+macro_operand_error_file_expr_operand_reject|check-fail|tests/safety/macro_operand_error_file/expr_operand_reject.tl|tests/safety/macro_operand_error_file/expr_operand_reject.tl:17:58|error[E0206]

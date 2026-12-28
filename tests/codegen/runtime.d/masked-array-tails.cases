@@ -1,0 +1,65 @@
+target -
+opt 0 1 2 s
+mode scalar avx2
+
+file sale-prices.tl
+(import stdlib.iterator)
+
+(define (main) : i64
+  (let
+    [offers : (Array i32 10) (array 7 15 9 20 11 19 18 10 16 24)]
+    [regular : (Array i32 12) (array 80 10 11 12 13 14 15 16 17 18 19 90)]
+    (for [n (iterator.range 0 (+ (length offers) 1))]
+      (let
+        [prices regular]
+        (foreach
+          ([i : i64 0 n])
+          (when
+            (< (array-ref offers i) (array-ref prices (+ i 1)))
+            (set! (array-ref prices (+ i 1)) (array-ref offers i))))
+        (for [j (iterator.range 0 (length prices))]
+          (let
+            [price (array-ref regular j)]
+            [expected
+              (if (and (> j 0) (<= j n) (< (array-ref offers (- j 1)) price))
+                (array-ref offers (- j 1))
+                price)]
+            (unless (= (array-ref prices j) expected) (return 1))))))
+    42))
+end-file
+
+file elevation-changes.tl
+(import stdlib.iterator)
+
+(define (main) : i64
+  (let
+    [heights : (Array i64 11) (array 14 10 17 15 15 23 12 21 18 25 13)]
+    (for [n (iterator.range 0 (length heights))]
+      (let
+        [changes (make-array i64 10)]
+        (foreach
+          ([i : i64 0 n])
+          (let
+            [a (array-ref heights i)]
+            [b (array-ref heights (+ i 1))]
+            (if (< a b)
+              (set! (array-ref changes i) (- b a))
+              (set! (array-ref changes i) (- a b)))))
+        (for [j (iterator.range 0 (length changes))]
+          (let
+            [delta (- (array-ref heights (+ j 1)) (array-ref heights j))]
+            [expected : i64
+              (cond [(>= j n) 0] [(< delta 0) (neg delta)] [else delta])]
+            (unless (= (array-ref changes j) expected) (return 1))))))
+    42))
+end-file
+
+case masked-sale-prices
+source {{work}}/sale-prices.tl
+do build-run
+exit 42
+
+case masked-elevation-changes
+source {{work}}/elevation-changes.tl
+do build-run
+exit 42

@@ -268,6 +268,9 @@ compile_cli_to_asm() {
         --stdlib-root stdlib \
         --stdlib-root src \
         --opt-level "$opt_level"
+    if [ "$compiler" != "$SEED" ]; then
+        set -- "$@" --no-prebuilt-stdlib
+    fi
     record_command_start "opt$opt_level-$label" "$stdout" "$stderr" "$@"
     set +e
     run_with_heartbeat "$label" "$@" >"$stdout" 2>"$stderr"
@@ -313,7 +316,8 @@ measure_compile_cli_to_asm() {
         $(native_target_cfg_args) \
         --stdlib-root stdlib \
         --stdlib-root src \
-        --opt-level "$opt_level"
+        --opt-level "$opt_level" \
+        --no-prebuilt-stdlib
     record_command_start "opt$opt_level-$label" "$stdout" "$stderr" "$@"
     set +e
     run_with_heartbeat "$label" "$@" >"$stdout" 2>"$stderr"
@@ -476,7 +480,8 @@ build_profile_driver() {
         --stdlib-root stdlib \
         --stdlib-root src \
         --opt-level "$build_opt_level" \
-        --cfg compile-profile
+        --cfg compile-profile \
+        --no-prebuilt-stdlib
     record_command_start "$label" "$profile_build_stdout" "$profile_build_stderr" "$@"
     set +e
     run_with_heartbeat "$label" "$@" >"$profile_build_stdout" 2>"$profile_build_stderr"
@@ -513,7 +518,8 @@ run_profile_workload() {
         $(native_target_cfg_args) \
         --stdlib-root stdlib \
         --stdlib-root src \
-        --opt-level "$workload_opt_level"
+        --opt-level "$workload_opt_level" \
+        --no-prebuilt-stdlib
     record_command_start "$label" "$profile_run_stdout" "$profile_run_stderr" "$@"
     set +e
     "$@" >"$profile_run_stdout" 2>"$profile_run_stderr"

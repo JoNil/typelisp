@@ -78,6 +78,7 @@ bootstrap_run_stage3_speculative() {
     bootstrap_stage3_join_bg || return $?
     _brs3_changed=0
     if ! cmp -s "$_brs3_img_out.tlch" "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" ||
+        ! cmp -s "$_brs3_img_out.obj" "$BOOTSTRAP_EMBEDDED_IMAGE.obj" ||
         ! cmp -s "$_brs3_img_dir/source-hash.txt" "$BOOTSTRAP_EMBEDDED_WORKDIR/source-hash.txt"; then
         _brs3_changed=1
     fi

@@ -356,12 +356,48 @@
           (No)))
       (No))))
 
+;; The source of a declaration as documentation shows it. `(unsafe ...)` stays,
+;; except around an extern marked `(:safe)`, which safe code may call.
+(define (doc-decl-signature [src : (& src str)])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length src)]
+    [inner : i64 (doc-unsafe-inner-start src)]
+    [end : i64
+      (if (> inner 0)
+        (doc-scan-form-end src inner n)
+        0)]
+    [i : i64 (doc-decl-next-token src (+ inner 1) n)]
+    (while (< i end)
+      (let
+        [next : i64
+          (if (doc-list-start? src i end)
+            (doc-scan-form-end src i end)
+            (+ i 1))]
+        (when
+          (doc-marker-form? src i next ":safe")
+          (return (string.substring src inner (- end inner))))
+        (set! i (doc-decl-next-token src next end))))
+    (string.copy src)))
+
+;; Where the declaration in an `(unsafe ...)` form starts, or 0.
+(define (doc-unsafe-inner-start [src : (& src str)])
+  (:cold) : i64
+  (let
+    [n : i64 (string.string-length src)]
+    [head : i64 (doc-decl-next-token src (+ (doc-decl-next-token src 0 n) 1) n)]
+    [after : i64 (lexer.scan-symbol-end src head n)]
+    (if (string.eq (string.substring src head (- after head)) "unsafe")
+      (doc-decl-next-token src after n)
+      0)))
+
 (define (doc-decl-info [signature : (& signature str)])
   (:cold) : DocMaybeDeclInfo
   (let
     [n : i64 (string.string-length signature)]
-    [open-idx : i64 (doc-decl-next-token signature 0 n)]
-    (doc-decl-info-at-list signature open-idx)))
+    (doc-decl-info-at-list
+      signature
+      (doc-decl-next-token signature (doc-unsafe-inner-start signature) n))))
 
 ;; The extractor keeps the written signature for module pages and doc
 ;; expansion. Public renderers scan only immediate metadata forms, so
@@ -380,7 +416,11 @@
     (doc-scan-form-end src start end)
     (lexer.scan-symbol-end src start end)))
 
-(define (doc-opaque-form? [src : (& src str)] [start : i64] [end : i64])
+(define (doc-marker-form?
+  [src : (& src str)]
+  [start : i64]
+  [end : i64]
+  [marker : (& str)])
   (:cold) : bool
   (let
     [head : i64 (doc-decl-next-token src (+ start 1) end)]
@@ -388,8 +428,8 @@
     (and
       (< after end)
       (= (string.string-ref src start) '(')
-      (= after (+ head 7))
-      (string.is-string-prefix-at src ":opaque" head)
+      (= after (+ head (string.string-length marker)))
+      (string.is-string-prefix-at src marker head)
       (= (doc-decl-next-token src after end) (- end 1))
       (= (string.string-ref src (- end 1)) ')'))))
 
@@ -403,7 +443,7 @@
     (while (doc-list-start? src i end)
       (let
         [next : i64 (doc-scan-form-end src i end)]
-        (when (doc-opaque-form? src i next) (return true))
+        (when (doc-marker-form? src i next ":opaque") (return true))
         (set! i (doc-decl-next-token src next end))))
     false))
 
@@ -424,7 +464,7 @@
     (while (doc-list-start? src i end)
       (let
         [next : i64 (doc-scan-form-end src i end)]
-        (when (doc-opaque-form? src i next) (return OpaqueAggregate))
+        (when (doc-marker-form? src i next ":opaque") (return OpaqueAggregate))
         (when
           (and struct? (doc-field-opaque? src i next))
           (return (OpaqueField previous-end next)))
@@ -535,7 +575,7 @@
   (:cold) : i64
   (let
     [n : i64 (string.string-length src)]
-    [open : i64 (doc-decl-next-token src 0 n)]
+    [open : i64 (doc-decl-next-token src (doc-unsafe-inner-start src) n)]
     [head : i64 (doc-decl-next-token src (+ open 1) n)]
     [start : i64 (doc-decl-next-token src (lexer.scan-symbol-end src head n) n)]
     [end : i64 (doc-decl-part-end src start n)]
@@ -565,7 +605,9 @@
               signature
               0
               (doc-search-signature-end signature kind))
-            ")")])]))
+            (if (> (doc-unsafe-inner-start signature) 0)
+              "))"
+              ")"))])]))
 
 (define (doc-newlines-between [src : (& src str)] [start : i64] [end : i64])
   (:cold) : i64
@@ -607,7 +649,7 @@
                 [end : i64 (doc-scan-form-end signature start n)]
                 [name : i64 (doc-decl-next-token signature (+ start 1) end)]
                 (when
-                  (doc-opaque-form? signature start end)
+                  (doc-marker-form? signature start end ":opaque")
                   (return (__tl_make-array DocPublicMember 0)))
                 (when
                   (and
@@ -720,7 +762,7 @@
                           name
                           (unsafe
                             (ptr-read (ptr-addr-of pending-doc)))
-                          signature
+                          (doc-decl-signature signature)
                           line)))]
                   [(No) unit])
                 unit)

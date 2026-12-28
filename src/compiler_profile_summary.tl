@@ -10,17 +10,15 @@
 (define compiler-profile-summary-top-count : i64
   8)
 (define compiler-profile-summary-scope-count : i64
-  5)
+  4)
 (define compiler-profile-summary-optimizer-pass : i64
   0)
 (define compiler-profile-summary-optimizer-function : i64
   1)
 (define compiler-profile-summary-optimizer-module : i64
   2)
-(define compiler-profile-summary-backend-function : i64
-  3)
 (define compiler-profile-summary-backend-module : i64
-  4)
+  3)
 (define compiler-profile-summary-pass-capacity : i64
   128)
 (define compiler-profile-summary-module-capacity : i64

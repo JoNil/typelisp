@@ -11,9 +11,6 @@
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_cfg_core as cfg_core)
-(cfg
-  compiler-dependency-audit
-  (import compiler_dependency_trace as dependency_trace))
 (import compiler_module_name as module_name)
 (import compiler_diagnostic as cdiag)
 (import lex as lexer)
@@ -2218,7 +2215,7 @@
 
 (defenum ResultAstExternParts
   (:must-use)
-  (Ok ast.AstExternAbi ci.InternId bool ast.AstType)
+  (Ok ast.AstExternAbi ci.InternId bool bool ast.AstType)
   (Err String))
 
 (defenum AstExternHeadItem
@@ -2492,6 +2489,10 @@
   -3)
 (define compiler-parse-invocation-control-marker-id : i64
   -4)
+
+;; Bound over the cfgs of a file that is not stdlib source.
+(define compiler-parse-user-source-marker-id : i64
+  -5)
 (define compiler-parse-invocation-control-slot : i64
   5)
 
@@ -2755,6 +2756,63 @@
           (compiler-parse-state-owner-sync-active! control)
           result)))))
 
+;; CFGS for parsing a file that is not stdlib source.
+(define (compiler-parse-user-source-cfgs [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (sym_i64_env.sym-i64-bind-id cfgs compiler-parse-user-source-marker-id 1))
+
+(define (compiler-parse-fetched-source-cfgs [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (sym_i64_env.sym-i64-bind-id cfgs compiler-parse-user-source-marker-id 2))
+
+;; The tokens of SRC. A file marked as user source may not write a private step
+;; in any position: a macro can turn a mere symbol into the form.
+(define (compiler-parse-source-tokens
+  [src : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]) : lexer.ResultSpannedTokens
+  (let
+    [toks (try (compiler-parse-spanned-result-with-cfg src cfgs))]
+    [kind
+      (compiler-parse-env-marker-value
+        cfgs
+        compiler-parse-user-source-marker-id)]
+    (when
+      (>= kind 1)
+      (let
+        [st
+          (compiler-parse-dispatch-intern-state
+            (compiler-parse-dispatch-env-from-cfg cfgs))]
+        (for [i (iterator.range 0 (array-length toks))]
+          (match (& (array-ref toks i).tok)
+            [(Sym name)
+              (let
+                [text (ci.intern-compat-state-id-str (& st) name)]
+                (when
+                  (lexer.private-step? (& text))
+                  (let
+                    [line (cast (array-ref toks i).line : i64)]
+                    [col (cast (array-ref toks i).col : i64)]
+                    [end-col (+ col (string.string-length text))]
+                    (return
+                      (Err
+                        (token.source-error-new
+                          (str_cat.str-cat
+                            "parse: "
+                            text
+                            " is private to the standard library")
+                          (token.source-span-new line col line end-col)
+                          PrivateName))))))]
+            [(Str sid)
+              (when
+                (= kind 2)
+                (set!
+                  (array-ref toks i).tok
+                  (token.Token.Str
+                    (ci.intern-id-from-renderable
+                      (ci.intern-compat-state-generated-canonical-name
+                        (&mut st)
+                        (ci.intern-compat-state-id-str (& st) sid))))))]
+            [_ unit]))))
+    (Ok toks)))
+
 (define (compiler-parse-source-builtins-prepare!) : unit
   ;; The builtin-ID globals still follow the installed intern owner. Driver
   ;; preparation makes this a no-op for production jobs; deleting the bridge
@@ -2993,16 +3051,10 @@
   [predicate : reader.SpannedSexpr]) : ResultCompilerCfg
   (match (reader.spanned-sexpr-view predicate)
     [(Sym name _)
-      (begin
-        (cfg
-          compiler-dependency-audit
-          (dependency_trace.compiler-dependency-trace
-            "cfg"
-            (compiler-parse-dispatch-syntax-id-text dispatch name)))
-        (let
-          [name-id : i64 (ci.intern-syntax-id-value name)]
-          (compiler-parse-cfg-log! dispatch 0 name-id 0)
-          (Ok (compiler-cfg-enabled? dispatch name-id))))]
+      (let
+        [name-id : i64 (ci.intern-syntax-id-value name)]
+        (compiler-parse-cfg-log! dispatch 0 name-id 0)
+        (Ok (compiler-cfg-enabled? dispatch name-id)))]
     [(List (slice (Sym op _) & predicates) _)
       (cond
         [(= (ci.intern-syntax-id-value op) (cbi.compiler-builtin-ctfe "all"))
@@ -5375,8 +5427,7 @@
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [s : reader.SpannedSexpr]
-  [allow-cleanup : bool]
-  [allow-align : bool]) : ResultAstFieldParts
+  [allow-cleanup : bool]) : ResultAstFieldParts
   (match (reader.sexpr-view s)
     [(List (slice (Sym name _) ty & rest))
       (let
@@ -5387,7 +5438,6 @@
           parsed-ty
           rest
           allow-cleanup
-          allow-align
           false
           (No)
           false
@@ -5397,14 +5447,13 @@
         (parse-kind-message (MalformedForm) "parse: malformed field definition"))]))
 
 ;; Each field marker may appear once. Opacity composes with a cleanup marker
-;; in a cleanup struct or with declared alignment in a repr-c struct.
+;; and with declared alignment.
 (define (parse-ast-field-metadata
   [dispatch : sym_i64_env.SymI64Env]
   [name : ci.InternSyntaxId]
   [ty : ast.AstType]
   [items : (& program (Slice reader.SpannedSexpr))]
   [allow-cleanup : bool]
-  [allow-align : bool]
   [opaque? : bool]
   [cleanup : ast.AstFieldCleanup]
   [seen-cleanup : bool]
@@ -5430,7 +5479,6 @@
                   ty
                   rest
                   allow-cleanup
-                  allow-align
                   true
                   cleanup
                   seen-cleanup
@@ -5444,13 +5492,6 @@
                   "parse: field :opaque expects no arguments"))])]
         [(parse-ast-align-metadata? meta)
           (cond
-            [(not allow-align)
-              (parse-ast-field-metadata-error
-                dispatch
-                meta
-                (parse-kind-message
-                  (MalformedForm)
-                  "parse: field :align metadata requires struct (:repr c) metadata"))]
             [(> align 0)
               (parse-ast-field-metadata-error
                 dispatch
@@ -5469,7 +5510,6 @@
                     ty
                     rest
                     allow-cleanup
-                    allow-align
                     opaque?
                     cleanup
                     seen-cleanup
@@ -5497,7 +5537,6 @@
                   ty
                   rest
                   allow-cleanup
-                  allow-align
                   opaque?
                   parsed-cleanup
                   true
@@ -5656,8 +5695,7 @@
       dispatch
       pools
       head
-      (ast.ast-struct-cleanup? cleanup)
-      (ast.ast-struct-repr-c? (& field-repr)))
+      (ast.ast-struct-cleanup? cleanup))
       [(Ok parsed-field field-align)
         (let
           [field-index : i64 fields.len]
@@ -5697,32 +5735,14 @@
       [(Err message) (Err message)])))
 
 ;; Struct metadata is order-independent, so a struct-level `(:align N)` joins
-;; `(:repr c)` only once every metadata form before the fields has been read.
+;; the repr once every metadata form before the fields has been read.
 ;; A pending alignment of 0 leaves the repr unchanged.
-(define (parse-ast-defstruct-align-needs-repr-c) : String
-  (parse-kind-message
-    (MalformedForm)
-    "parse: defstruct :align metadata requires (:repr c) metadata"))
-
-;; Note the span of the first `(:align ...)` item before the fields.
-(define (parse-ast-defstruct-note-align-form!
-  [dispatch : sym_i64_env.SymI64Env]
-  [items : (& program (Slice reader.SpannedSexpr))]) : unit
-  (match items
-    [(slice head & tail)
-      (if (parse-ast-align-metadata? head)
-        (parse-ast-error-span-note! dispatch (reader.spanned-sexpr-span head))
-        (parse-ast-defstruct-note-align-form! dispatch tail))]
-    [_ unit]))
-
 (define (parse-ast-defstruct-resolve-repr
   [repr : ast.AstStructRepr]
   [align : i64]) : ResultAstStructRepr
-  (cond
-    [(= align 0) (Ok repr)]
-    [(ast.ast-struct-repr-c? (& repr))
-      (Ok (ast.ast-struct-repr-with-align repr align))]
-    [else (Err (parse-ast-defstruct-align-needs-repr-c))]))
+  (if (= align 0)
+    (Ok repr)
+    (Ok (ast.ast-struct-repr-with-align repr align))))
 
 (define (parse-ast-defstruct-items
   [dispatch : sym_i64_env.SymI64Env]
@@ -10363,7 +10383,8 @@
   (abi ast.AstExternAbi)
   (symbol ci.InternId)
   (seen-abi bool)
-  (seen-symbol bool))
+  (seen-symbol bool)
+  (safe bool))
 
 (defenum ResultParseExternMetadata
   (:must-use)
@@ -10415,6 +10436,16 @@
                   (set! state.seen-symbol true)
                   (Ok state)]
                 [(Err message) (Err message)]))]
+          [(= id (cbi.compiler-builtin-ctfe ":safe"))
+            (when
+              (or state.safe (!= (length tail) 0))
+              (return
+                (Err
+                  (parse-kind-message
+                    (MalformedForm)
+                    "parse: extern (:safe) takes no arguments and appears once"))))
+            (set! state.safe true)
+            (Ok state)]
           [(or
               (= id (cbi.compiler-builtin-ctfe ":link-lib"))
               (= id (cbi.compiler-builtin-ctfe ":link-search"))
@@ -10429,14 +10460,17 @@
                     ":link-search"
                     ":link-arg"))]
               (match (parse-ast-extern-string-tail dispatch spelling tail)
-                [(Ok value _)
+                [(Ok value value-id)
                   (ast.ast-extern-link-input-list-push
                     links
                     (ast.AstExternLinkInput
                       (cond [lib? (Lib)] [search? (Search)] [else (Arg)])
                       value
                       (ast-source-span-from-source-span
-                        (reader.spanned-sexpr-span head))))
+                        (reader.spanned-sexpr-span head))
+                      (not
+                        (ci.intern-generated-id-active?
+                          (ci.intern-id-value value-id)))))
                   (Ok state)]
                 [(Err message) (Err message)]))]
           [(compiler-parse-metadata-key? dispatch key)
@@ -10494,6 +10528,7 @@
                 final.abi
                 final.symbol
                 final.seen-abi
+                final.safe
                 (if function?
                   (ast.ast-ty-func-with-pools pools params (& ret))
                   ret)))]
@@ -10518,9 +10553,35 @@
             params)))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))]))
 
+;; `(unsafe (extern ...))`, or a bare `(extern ...)` when not IN-UNSAFE. With
+;; `(:safe)` safe code may call the function, so it is the plain extern.
+(define (parse-ast-extern-effect
+  [in-unsafe : bool]
+  [safe : bool]
+  [decl : ast.AstDecl]) : ResultAstDecl
+  (cond
+    [(not safe)
+      (Ok
+        (if in-unsafe
+          (ast.ast-decl-unsafe decl)
+          decl))]
+    [(match (& decl)
+        [(Extern _ _ (Function) metadata _)
+          (or
+            (not in-unsafe)
+            (match metadata
+              [(Metadata abi _ _ _ _) (ast.ast-extern-abi-c-varargs? (& abi))]))]
+        [_ true])
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          "parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`"))]
+    [else (Ok decl)]))
+
 (define (parse-ast-extern-function-head
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
+  [in-unsafe : bool]
   [head : reader.SpannedSexpr]
   [rest : (& program (Slice reader.SpannedSexpr))]) : ResultAstDecl
   (match (parse-ast-extern-header dispatch pools head)
@@ -10534,12 +10595,14 @@
           dispatch
           pools
           rest
-          (ParseExternMetadata abi source-symbol false false)
+          (ParseExternMetadata abi source-symbol false false false)
           (&mut link-inputs)
           true
           param-types)
-          [(Ok parsed-abi parsed-symbol-id explicit-abi ty)
-            (Ok
+          [(Ok parsed-abi parsed-symbol-id explicit-abi safe ty)
+            (parse-ast-extern-effect
+              in-unsafe
+              safe
               (ast.ast-decl-extern-id
                 name
                 (Function)
@@ -10558,6 +10621,7 @@
 (define (parse-ast-extern
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
+  [in-unsafe : bool]
   [rest : reader.SpannedSexpr]) : ResultAstDecl
   (match (reader.spanned-sexpr-view rest)
     [(List (slice name-node & after-name) _)
@@ -10572,15 +10636,17 @@
               dispatch
               pools
               after-name
-              (ParseExternMetadata (C) source-symbol false false)
+              (ParseExternMetadata (C) source-symbol false false false)
               (&mut link-inputs)
               false
               (ast.ast-type-list-new))
-              [(Ok parsed-abi parsed-symbol-id explicit-abi parsed-ty)
+              [(Ok parsed-abi parsed-symbol-id explicit-abi safe parsed-ty)
                 (when
                   (compiler-parse-callable-type? (& parsed-ty))
                   (try (parse-ast-check-callable-name dispatch false name span)))
-                (Ok
+                (parse-ast-extern-effect
+                  in-unsafe
+                  safe
                   (ast.ast-decl-extern-id
                     name-id
                     (Value)
@@ -10594,7 +10660,13 @@
                       No)
                     parsed-ty))]
               [(Err message) (Err message)]))]
-        [_ (parse-ast-extern-function-head dispatch pools name-node after-name)])]
+        [_
+          (parse-ast-extern-function-head
+            dispatch
+            pools
+            in-unsafe
+            name-node
+            after-name)])]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))]))
 
 (define (parse-ast-defenum
@@ -10724,13 +10796,7 @@
                       cleanup
                       parsed-fields)
                     markers))))]
-          [(Err message)
-            ;; Only the walk's end knows a struct `(:align N)` lacks
-            ;; `(:repr c)`; locate the error at that form.
-            (when
-              (string.eq message (parse-ast-defstruct-align-needs-repr-c))
-              (parse-ast-defstruct-note-align-form! dispatch fields))
-            (Err message)]))]
+          [(Err message) (Err message)]))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed defstruct"))]))
 
 (define (parse-ast-defdispatch
@@ -11524,11 +11590,28 @@
   [rest : reader.SpannedSexpr]) : ResultAstDecl
   (match (reader.spanned-sexpr-view rest)
     [(List (slice inner) _)
+      (match (reader.sexpr-view inner)
+        [(List (slice (Sym head _) & _))
+          (when
+            (=
+              (compiler-parse-dispatch-tag
+                dispatch
+                (ci.intern-syntax-id-value head))
+              (compiler-parse-tag-decl-extern))
+            (return
+              (parse-ast-error-span-note-decl
+                dispatch
+                inner
+                (parse-ast-extern
+                  dispatch
+                  pools
+                  true
+                  (reader.spanned-sexpr-drop inner 1)))))]
+        [_ unit])
       (let
         [decl (try (parse-ast-decl dispatch pools inner))]
         (match (& decl)
-          [(or (DefFn _ _ _ _ _ _) (Extern _ _ _ _ _))
-            (Ok (ast.ast-decl-unsafe decl))]
+          [(DefFn _ _ _ _ _ _) (Ok (ast.ast-decl-unsafe decl))]
           [_
             (Err
               (parse-kind-message
@@ -11575,7 +11658,7 @@
               [(= tag (compiler-parse-tag-decl-define))
                 (parse-ast-define dispatch pools rest)]
               [(= tag (compiler-parse-tag-decl-extern))
-                (parse-ast-extern dispatch pools rest)]
+                (parse-ast-extern dispatch pools false rest)]
               [(= tag (compiler-parse-tag-decl-defenum))
                 (parse-ast-defenum dispatch pools rest)]
               [(= tag (compiler-parse-tag-decl-defstruct))
@@ -12095,7 +12178,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultAstProgram
   (compiler-parse-source-builtins-prepare!)
-  (match (compiler-parse-spanned-result-with-cfg src cfgs)
+  (match (compiler-parse-source-tokens src cfgs)
     [(Ok toks) (parse-ast-program-with-cfg-and-pools (& toks) cfgs pools)]
     [(Err err) (Err (token.source-error-message err))]))
 
@@ -12442,7 +12525,7 @@
   [pools : ast.AstNodePoolContext]
   [limit : i64]) : ResultAstProgramRecovery
   (compiler-parse-source-builtins-prepare!)
-  (match (compiler-parse-spanned-result-with-cfg src cfgs)
+  (match (compiler-parse-source-tokens src cfgs)
     [(Ok toks)
       (parse-ast-program-recovery-diagnostic-with-cfg-and-pools
         path
@@ -12668,7 +12751,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultAstProgramDiagnostic
   (compiler-parse-source-builtins-prepare!)
-  (match (compiler-parse-spanned-result-with-cfg src cfgs)
+  (match (compiler-parse-source-tokens src cfgs)
     [(Ok toks)
       (parse-ast-program-diagnostic-with-cfg-and-pools path (& toks) cfgs pools)]
     [(Err err)

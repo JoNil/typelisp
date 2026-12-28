@@ -142,9 +142,7 @@
         cold?)]))
 
 (define (private-body [tail : String]) : String
-  (str_cat.str-cat
-    "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n"
-    tail))
+  (str_cat.str-cat "%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n" tail))
 
 ;; declaration: 0=unavailable, 1=internal, 2=C, 3=known ordinary function.
 (define (catalog [declaration : i64]) : ir.CompilerIrReturnStorageIndex
@@ -586,7 +584,7 @@
         (case?
           1
           ""
-          "%0 = alloc WrongValue\n%1 = alloc WrongValue\n%2 = alloc WrongValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
+          "%2 = alloc WrongValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
           -1))
       7]
     [(not
@@ -675,20 +673,20 @@
             "%5 = mov %3 : u64\n%4 = call make([sret arg 0] %5) : u64")
           1))
       20]
-    ;; Adjacent independent slots do not establish an allocation extent.
+    ;; Adjacent independent slots are not the words of one object.
     [(not
         (case?
           1
           ""
-          "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2\n%4 = call make([sret arg 0] %3) : u64"
-          0))
+          "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
+          -1))
       21]
     [(not
         (case?
           1
           ""
           (private-body
-            "%5 = addr_of %1\n%4 = call make([sret arg 0] %3) : u64")
+            "%5 = addr_of %1 storage 1\n%4 = call make([sret arg 0] %3) : u64")
           -1))
       22]
     [(not
@@ -725,15 +723,8 @@
         (case?
           5
           ""
-          (private-body "%4 = call_c* @make([sret arg 0] %3) : u64")
-          1))
-      34]
-    [(not
-        (case?
-          5
-          ""
           (private-body
-            "%6 = mov @make : (CFunc non-null (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : u64")
+            "%6 = load &@make : (CFunc non-null (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : u64")
           1))
       35]
     [(not
@@ -743,7 +734,8 @@
         (case?
           6
           ""
-          (private-body "%4 = call_c* @make([sret arg 0] %3) : u64")
+          (private-body
+            "%6 = load &@make : (CFunc non-null (-> SretValue))\n%4 = call_c* %6([sret arg 0] %3) : u64")
           -1))
       37]
     [(not
@@ -836,7 +828,7 @@
             vars)]
         [budget : i64 256]
         (match (storage.range facts (ir.CompilerIrValue.Var var) (&mut budget))
-          [(storage.StorageRange.Range root bytes)
+          [(storage.StorageRange.Range root bytes _)
             (and (= root -1) (= bytes 24))]
           [_ false]))]))
 
@@ -1062,3 +1054,58 @@
   (test.assert-true
     (conflict-clone-preserved?)
     "cloning preserves conflict sentinels and grants no permission"))
+
+(test
+  return-storage-aligned-stack-sret-proofs
+  (test.assert-i64-eq
+    (global-addr-sret-case-code
+      "function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 32 align 16 output SretValue result u64 params (u64) source (-> SretValue) {
+       entry:
+         return %0
+       }
+       function @caller() -> u64 vars 10 {
+       entry:
+         %4 = alloc SretValue
+         %5 = addr_of %4 storage 5
+         %6 = add %5, 15 : u64
+         %7 = bit_and %6, -16 : u64
+         %8 = call make([sret arg 0] %7) : u64
+         return %8
+       }"
+      1)
+    1
+    "over-allocated and masked stack slot proves 16-byte aligned sret range")
+  (test.assert-i64-eq
+    (global-addr-sret-case-code
+      "function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 32 align 16 output SretValue result u64 params (u64) source (-> SretValue) {
+       entry:
+         return %0
+       }
+       function @caller() -> u64 vars 8 {
+       entry:
+         %3 = alloc SretValue
+         %4 = addr_of %3 storage 4
+         %5 = call make([sret arg 0] %4) : u64
+         return %5
+       }"
+      1)
+    -1
+    "unmasked 8-byte aligned stack slot is rejected for align 16 callee")
+  (test.assert-i64-eq
+    (global-addr-sret-case-code
+      "function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 32 align 16 output SretValue result u64 params (u64) source (-> SretValue) {
+       entry:
+         return %0
+       }
+       function @caller() -> u64 vars 9 {
+       entry:
+         %3 = alloc SretValue
+         %4 = addr_of %3 storage 4
+         %5 = add %4, 15 : u64
+         %6 = bit_and %5, -16 : u64
+         %7 = call make([sret arg 0] %6) : u64
+         return %7
+       }"
+      1)
+    -1
+    "masked stack slot without alignment padding bytes is rejected as undersized"))

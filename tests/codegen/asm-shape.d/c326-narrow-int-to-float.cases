@@ -362,9 +362,9 @@ target -
 opt 2 s
 exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/reread_quiet.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dso.s"
 stderr empty
-exec grep -A 2 'wide_word@GOTPCREL(%rip), %r8$' "{{dir}}/dso.s"
-stdout match (movq|movswq) [(]%r8[)], %r8
-stdout contains movswq %r8w, %r8
+exec grep -E -A 2 'wide_word@GOTPCREL[(]%rip[)], %r(8|ax)$' "{{dir}}/dso.s"
+stdout match (movq [(]%r8[)], %r8|movq [(]%rax[)], %rax)
+stdout match (movswq %r8w, %r8|movswq %ax, %rax)
 
 case narrow-int-to-float-wrap-run
 source tests/integration/narrow_int_to_float_casts.tl

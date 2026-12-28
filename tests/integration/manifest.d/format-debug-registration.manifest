@@ -1,0 +1,6 @@
+format_debug_parser_vec|all|-|src/tests/format_debug_parser_vec.tl|42|-|-|-|stage-stdlib
+format_debug_parser_vec_embedded|all|-|src/tests/format_debug_parser_vec.tl|42|-|-|-|-
+format_debug_unused_deque|all|-|tests/integration/format_debug_unused_deque.tl|0|-|-|stdlib/clone.tl stdlib/queue.tl|stage-stdlib
+format_debug_unused_deque_embedded|all|-|tests/integration/format_debug_unused_deque.tl|0|-|-|stdlib/clone.tl stdlib/queue.tl|-
+format_debug_unsupported_unused|all|-|tests/integration/format_debug_unsupported_unused.tl|0|-|-|stdlib/vector.tl|stage-stdlib
+format_debug_unsupported_unused_embedded|all|-|tests/integration/format_debug_unsupported_unused.tl|0|-|-|stdlib/vector.tl|-

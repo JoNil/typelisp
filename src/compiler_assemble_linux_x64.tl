@@ -364,9 +364,16 @@
 
 ;; The caller owns a scratch scope covering assembly and the object write.
 (define (assemble-linux-x64-object [final-text : (& str)] [archive? : bool]) : archive.ResultObject
+  (assemble-linux-x64-object-with-lines final-text archive? true))
+
+(define (assemble-linux-x64-object-with-lines
+  [final-text : (& str)]
+  [archive? : bool]
+  [lines? : bool]) : archive.ResultObject
   (let
     [parser (reader.new-reader)]
     (try (reader.parse-final! (&mut parser) final-text))
+    (unless lines? (set! parser.debug.lines false))
     (try
       (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
     (assemble-image (&mut parser.image) (& parser.debug) archive?)))

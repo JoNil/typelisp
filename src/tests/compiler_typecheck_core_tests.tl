@@ -4398,6 +4398,482 @@
 (cfg
   test
   (test
+    tc-type-handle-cache-reuses-only-live-declaration-facts
+    (let
+      [pools (ast.ast-node-pool-reader-context-current)]
+      [job (tc_core.tc-job-state-new)]
+      [state (tc_core.tc-job-state-nominal-cache job)]
+      [key (csym.compiler-symbol-name-id-key 137)]
+      [symbols
+        (csym.compiler-symbols-add-type-alias-key-id
+          (csym.compiler-symbols-empty-with-decls 1)
+          key
+          101)]
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 137)
+        101
+        "bind")
+      (tc_core.tc-type-handle-cache-move-kind-set!
+        state
+        (& symbols)
+        (& pools)
+        137
+        2)
+      (tc_core.tc-nominal-owner-cache-reset-for-job! job)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-move-kind state (& symbols) (& pools) 137)
+        2
+        "same declaration after scratch reset")
+      (set!
+        symbols
+        (csym.compiler-symbols-index-decl
+          symbols
+          (& (ast.ast-decl-module-id 137))
+          0
+          0
+          0))
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-move-kind state (& symbols) (& pools) 137)
+        0
+        "same-count declaration replacement")
+      (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 137)
+      (tc_core.tc-type-handle-cache-move-kind-set!
+        state
+        (& symbols)
+        (& pools)
+        137
+        1)
+      (tc_core.tc-job-state-reset-file-state! job)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-move-kind state (& symbols) (& pools) 137)
+        0
+        "file reset"))))
+
+(cfg
+  test
+  (test
+    tc-type-handle-cache-rejects-reused-scratch-map
+    (let
+      [pools (ast.ast-node-pool-reader-context-current)]
+      [job (tc_core.tc-job-state-new)]
+      [state (tc_core.tc-job-state-nominal-cache job)]
+      [home (arena.tl_arena_current)]
+      [scratch (arena.tl_arena_make_small)]
+      [key (csym.compiler-symbol-name-id-key 137)]
+      [other (csym.compiler-symbol-name-id-key 138)]
+      [_
+        (unsafe
+          (arena.tl_arena_set scratch))]
+      [mark (arena.tl_region_mark)]
+      [before
+        (let
+          [symbols
+            (csym.compiler-symbols-add-type-alias-key-id
+              (csym.compiler-symbols-add-type-alias-key-id
+                (csym.compiler-symbols-empty)
+                key
+                101)
+              (csym.compiler-symbol-name-id-key 139)
+              303)]
+          (test.assert-i64-eq
+            (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 137)
+            101
+            "old hit")
+          (test.assert-i64-eq
+            (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 138)
+            -1
+            "old miss")
+          (tc_core.tc-type-handle-cache-move-kind-set!
+            state
+            (& symbols)
+            (& pools)
+            137
+            2)
+          (csym.compiler-symbols-type-map-stamp (& symbols)))]
+      (unsafe
+        (arena.tl_region_reset mark))
+      (let
+        [symbols
+          (csym.compiler-symbols-add-type-alias-key-id
+            (csym.compiler-symbols-add-type-alias-key-id
+              (csym.compiler-symbols-empty)
+              key
+              202)
+            other
+            404)]
+        [after (csym.compiler-symbols-type-map-stamp (& symbols))]
+        (test.assert-true
+          (and
+            (= before.slots after.slots)
+            (= before.len after.len)
+            (= before.identity.revision after.identity.revision)
+            (!= before.identity.owner after.identity.owner))
+          "new map in the same slots")
+        (test.assert-i64-eq
+          (tc_core.tc-type-handle-cache-move-kind
+            state
+            (& symbols)
+            (& pools)
+            137)
+          0
+          "old kind hidden")
+        (test.assert-i64-eq
+          (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 138)
+          404
+          "miss becomes a hit")
+        (test.assert-i64-eq
+          (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 137)
+          202
+          "changed handle")
+        (test.assert-i64-eq
+          (tc_core.tc-type-handle-cache-move-kind
+            state
+            (& symbols)
+            (& pools)
+            137)
+          0
+          "new kind unknown"))
+      (unsafe
+        (arena.tl_arena_set home)
+        (arena.tl_arena_destroy scratch)))))
+
+(cfg
+  test
+  (test
+    tc-type-handle-cache-distinguishes-shared-map-views
+    (let
+      [pools (ast.ast-node-pool-reader-context-current)]
+      [job (tc_core.tc-job-state-new)]
+      [state (tc_core.tc-job-state-nominal-cache job)]
+      [key (csym.compiler-symbol-name-id-key 137)]
+      [original (csym.compiler-symbols-empty-with-decls-and-capacity 0 1)]
+      [alias
+        (unsafe
+          (ptr-read (ptr-addr-of original)))]
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-lookup-id state (& original) 137)
+        -1
+        "absent before alias insert")
+      (set! alias (csym.compiler-symbols-add-type-alias-key-id alias key 101))
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-lookup-id state (& original) 137)
+        101
+        "shared insert with stale count")
+      (tc_core.tc-type-handle-cache-move-kind-set!
+        state
+        (& original)
+        (& pools)
+        137
+        2)
+      (let
+        [old
+          (unsafe
+            (ptr-read (ptr-addr-of alias)))]
+        (match alias
+          [(CompilerSymbols values types macros decls owners count)
+            (csym.compiler-symbol-map-put! (&mut types) key 202)
+            (test.assert-i64-eq
+              (tc_core.tc-type-handle-cache-move-kind
+                state
+                (& original)
+                (& pools)
+                137)
+              0
+              "alias overwrote a handle")
+            (test.assert-i64-eq
+              (tc_core.tc-type-handle-cache-lookup-id state (& original) 137)
+              202
+              "same-count overwrite")
+            (csym.compiler-symbol-map-grow! (&mut types))
+            (csym.compiler-symbol-map-put! (&mut types) key 303)
+            (let
+              [grown
+                (csym.CompilerSymbols.CompilerSymbols
+                  values
+                  types
+                  macros
+                  decls
+                  owners
+                  count)]
+              (test.assert-i64-eq
+                (tc_core.tc-type-handle-cache-lookup-id state (& grown) 137)
+                303
+                "new slots")
+              (tc_core.tc-type-handle-cache-move-kind-set!
+                state
+                (& grown)
+                (& pools)
+                137
+                1)
+              (test.assert-i64-eq
+                (tc_core.tc-type-handle-cache-move-kind
+                  state
+                  (& old)
+                  (& pools)
+                  137)
+                0
+                "separate slots")
+              (test.assert-i64-eq
+                (tc_core.tc-type-handle-cache-lookup-id state (& old) 137)
+                202
+                "old slots")
+              (let
+                [limited
+                  (unsafe
+                    (ptr-read (ptr-addr-of grown)))]
+                [full (csym.compiler-symbols-with-decl-count grown 1)]
+                (tc_core.tc-type-handle-cache-lookup-id state (& full) 137)
+                (tc_core.tc-type-handle-cache-bits-set!
+                  state
+                  (& full)
+                  (& pools)
+                  137
+                  (bit-not 3072)
+                  1024)
+                (test.assert-i64-eq
+                  (tc_core.tc-type-handle-cache-bits
+                    state
+                    (& limited)
+                    (& pools)
+                    137
+                    3072)
+                  0
+                  "different declaration count")
+                (let
+                  [previous
+                    (unsafe
+                      (ptr-read (ptr-addr-of full)))]
+                  [larger (csym.compiler-symbols-ensure-decl-capacity full 2)]
+                  (tc_core.tc-type-handle-cache-lookup-id state (& larger) 137)
+                  (tc_core.tc-type-handle-cache-move-kind-set!
+                    state
+                    (& larger)
+                    (& pools)
+                    137
+                    1)
+                  (test.assert-i64-eq
+                    (tc_core.tc-type-handle-cache-move-kind
+                      state
+                      (& previous)
+                      (& pools)
+                      137)
+                    0
+                    "different declaration storage"))))])))))
+
+(cfg
+  test
+  (test
+    tc-type-handle-cache-rejects-exhausted-stamps
+    (let
+      [pools (ast.ast-node-pool-reader-context-current)]
+      [job (tc_core.tc-job-state-new)]
+      [state (tc_core.tc-job-state-nominal-cache job)]
+      [key (csym.compiler-symbol-name-id-key 137)]
+      (for [lane (iterator.range 0 2)]
+        (match (csym.compiler-symbols-empty)
+          [(CompilerSymbols values types macros decls owners count)
+            (if (= lane 0)
+              (set! types.owner (cast 0 : u64))
+              (set! (deref types.revision) (cast 0 : u64)))
+            (csym.compiler-symbol-map-put! (&mut types) key 101)
+            (let
+              [symbols
+                (csym.CompilerSymbols.CompilerSymbols
+                  values
+                  types
+                  macros
+                  decls
+                  owners
+                  count)]
+              (test.assert-i64-eq
+                (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 137)
+                101
+                "uncached lookup")
+              (tc_core.tc-type-handle-cache-move-kind-set!
+                state
+                (& symbols)
+                (& pools)
+                137
+                1)
+              (test.assert-i64-eq
+                (tc_core.tc-type-handle-cache-move-kind
+                  state
+                  (& symbols)
+                  (& pools)
+                  137)
+                0
+                "exhausted stamps never bind")
+              (match symbols
+                [(CompilerSymbols v t m d o n)
+                  (csym.compiler-symbol-map-put! (&mut t) key 202)
+                  (let
+                    [updated (csym.CompilerSymbols.CompilerSymbols v t m d o n)]
+                    (test.assert-i64-eq
+                      (tc_core.tc-type-handle-cache-lookup-id
+                        state
+                        (& updated)
+                        137)
+                      202
+                      "uncached overwrite"))]))])))))
+
+(cfg
+  test
+  (test
+    tc-type-handle-cache-follows-intern-and-pool-revisions
+    (let
+      [job (tc_core.tc-job-state-new)]
+      [state (tc_core.tc-job-state-nominal-cache job)]
+      [saved (ci.intern-compat-state-capture-active)]
+      [names (ci.intern-compat-state-new)]
+      [selection (ast.ast-pool-selection-save)]
+      [explicit? ast.ast-node-pool-reader-explicit?]
+      [reader ast.ast-node-pool-reader-context]
+      [pools (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [symbols (csym.compiler-symbols-empty)]
+      (ci.intern-compat-state-install! (& names))
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))
+      (ast.ast-node-pool-reader-use! pools)
+      (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 137)
+      (tc_core.tc-type-handle-cache-bits-set!
+        state
+        (& symbols)
+        (& pools)
+        137
+        (bit-not 3072)
+        2048)
+      (ast.ast-node-pool-context-reset-to! pools 0 0)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state (& symbols) (& pools) 137 3072)
+        0
+        "type pool reset")
+      (tc_core.tc-type-handle-cache-lookup-id state (& symbols) 137)
+      (tc_core.tc-type-handle-cache-bits-set!
+        state
+        (& symbols)
+        (& pools)
+        137
+        (bit-not 3072)
+        2048)
+      (ci.intern-reset!)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state (& symbols) (& pools) 137 3072)
+        0
+        "intern reset")
+      (ci.intern-compat-state-install! (& saved))
+      (unsafe
+        (ast.ast-pool-selection-restore! (& selection)))
+      (ast.ast-node-pool-reader-use! reader)
+      (unless explicit? (ast.ast-node-pool-reader-clear!)))))
+
+(cfg
+  test
+  (test
+    tc-type-handle-cache-rejects-reissued-payload-under-another-reader
+    (let
+      [saved (ast.ast-pool-selection-save)]
+      [explicit? ast.ast-node-pool-reader-explicit?]
+      [reader ast.ast-node-pool-reader-context]
+      [pools (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [other (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
+      [inner (ast.ast-node-pool-context-type-push pools (Bool))]
+      [payload (ast.ast-node-pool-context-type-push pools (I64))]
+      [job (tc_core.tc-job-state-new)]
+      [ctx
+        (tc-checked-nominal-test-context pools job "(defenum Reissue (V i64))")]
+      [state (tc_core.tc-job-state-nominal-cache job)]
+      [symbols (tc_core.tc-context-symbols-ref (& ctx))]
+      [name (ci.intern "Reissue")]
+      [ty : ast.AstType (Enum name)]
+      (ast.ast-node-pool-reader-use! other)
+      (test.assert-true (lower.lower-ref-free? ctx (& ty)) "i64 is ref-free")
+      (test.assert-true (tc_core.tc-type-copyable? ctx ty) "i64 is copyable")
+      (tc_core.tc-type-env-retire-function-store! job)
+      (ast.ast-node-pool-context-reset-to! pools 0 payload)
+      (test.assert-i64-eq
+        (ast.ast-node-pool-context-type-push
+          pools
+          (MutRef (ci.intern "r") inner))
+        payload
+        "the context reissued the payload ID")
+      (test.assert-false
+        (lower.lower-ref-free? ctx (& ty))
+        "MutRef contains a reference")
+      (test.assert-false
+        (tc_core.tc-type-copyable? ctx ty)
+        "MutRef is move-only")
+      (unsafe
+        (ast.ast-node-pool-compat-context-use! other))
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state symbols (& other) name 771)
+        0
+        "the mismatched walks published neither answer to the reader")
+      (tc_core.tc-type-handle-cache-bits-set!
+        state
+        symbols
+        (& other)
+        name
+        (bit-not 771)
+        257)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state symbols (& pools) name 771)
+        0
+        "the context cannot read the other pool's answers")
+      (tc_core.tc-type-handle-cache-bits-set!
+        state
+        symbols
+        (& pools)
+        name
+        (bit-not 771)
+        514)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state symbols (& other) name 771)
+        257
+        "the context cannot overwrite the other pool's answers")
+      (ast.ast-node-pool-compat-context-clear!)
+      (ast.ast-node-pool-reader-use! pools)
+      (test.assert-false
+        (lower.lower-ref-free? ctx (& ty))
+        "matching reader sees MutRef")
+      (test.assert-false
+        (tc_core.tc-type-copyable? ctx ty)
+        "matching reader sees move-only")
+      (tc_core.tc-type-env-retire-function-store! job)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state symbols (& pools) name 771)
+        514
+        "both answers survive a scratch reset for the same pool")
+      (unsafe
+        (ast.ast-node-pool-compat-context-use! other))
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state symbols (& pools) name 771)
+        0
+        "a different compatibility pool suspends reuse")
+      (tc_core.tc-type-handle-cache-bits-set!
+        state
+        symbols
+        (& pools)
+        name
+        (bit-not 771)
+        257)
+      (ast.ast-node-pool-compat-context-clear!)
+      (test.assert-i64-eq
+        (tc_core.tc-type-handle-cache-bits state symbols (& pools) name 771)
+        514
+        "the compatibility pool could not replace the live answers")
+      (ast.ast-node-pool-reader-use! reader)
+      (unless explicit? (ast.ast-node-pool-reader-clear!))
+      (unsafe
+        (ast.ast-pool-selection-restore! (& saved)))
+      (ast.ast-node-pool-context-destroy-storage! other)
+      (ast.ast-node-pool-context-destroy-storage! pools))))
+
+(cfg
+  test
+  (test
     tc-type-handle-cache-job-isolation-and-symbol-rebinding
     (let
       [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -4423,9 +4899,9 @@
           map-key
           202)]
       [symbols-growth : csym.CompilerSymbols (csym.compiler-symbols-empty)]
-      [stamp-a : csym.CompilerSymbolsMapStamp
+      [stamp-a : csym.CompilerTypeMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-a))]
-      [stamp-b : csym.CompilerSymbolsMapStamp
+      [stamp-b : csym.CompilerTypeMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-b))]
       [positive-a : i64
         (tc_core.tc-type-handle-lookup-id
@@ -4475,11 +4951,11 @@
           cache-key)
           [(Hit handle) (= handle -1)]
           [(Miss) false])]
-      [growth-before : csym.CompilerSymbolsMapStamp
+      [growth-before : csym.CompilerTypeMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-growth))]
       [symbols-growth-next : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id symbols-growth map-key 303)]
-      [growth-after : csym.CompilerSymbolsMapStamp
+      [growth-after : csym.CompilerTypeMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-growth-next))]
       [after-add : i64
         (tc_core.tc-type-handle-lookup-id
@@ -4510,7 +4986,7 @@
           (tc_core.tc-nominal-cache-type-handles state-growth))]
       (if (and
         (not (= state-a.address state-b.address))
-        (not (= stamp-a.owner stamp-b.owner))
+        (not (= stamp-a.identity.owner stamp-b.identity.owner))
         (= positive-a 101)
         (= positive-a-hit 101)
         positive-a-entry?
@@ -4519,17 +4995,19 @@
         (= negative -1)
         (= negative-hit -1)
         negative-entry?
-        (= growth-before.owner growth-after.owner)
-        (= growth-after.generation (+ growth-before.generation 1))
+        (= growth-before.slots growth-after.slots)
+        (= growth-after.len (+ growth-before.len 1))
         (= after-add 303)
         (= owner-rebound 202)
         (= owner-returned 101)
-        (= data-a.symbols-owner stamp-a.owner)
-        (= data-a.symbols-generation stamp-a.generation)
-        (= data-b.symbols-owner stamp-b.owner)
-        (= data-b.symbols-generation stamp-b.generation)
-        (= data-growth.symbols-owner growth-after.owner)
-        (= data-growth.symbols-generation growth-after.generation))
+        (!= stamp-a.slots stamp-b.slots)
+        (= growth-before.identity.owner growth-after.identity.owner)
+        (!= growth-before.identity.revision growth-after.identity.revision)
+        (csym.compiler-symbols-type-map-current? (& symbols-a) (& data-a.stamp))
+        (csym.compiler-symbols-type-map-current? (& symbols-b) (& data-b.stamp))
+        (csym.compiler-symbols-type-map-current?
+          (& symbols-growth-next)
+          (& data-growth.stamp)))
         unit
         (io.panic
           "typecheck: type-handle cache isolation/rebinding self-test failed")))))
@@ -4550,6 +5028,7 @@
   (test
     tc-type-handle-cache-move-kind-lane-follows-key-and-stamp
     (let
+      [pools (ast.ast-node-pool-reader-context-current)]
       [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [state : tc_core.TcNominalCacheState
         (tc_core.tc-job-state-nominal-cache job)]
@@ -4570,10 +5049,15 @@
         (tc_core.tc-type-handle-cache-move-kind-set!
           state
           (& symbols-a)
+          (& pools)
           name-id
           2)]
       [unbound : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-a) name-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-a)
+          (& pools)
+          name-id)]
       [_bind : i64
         (tc_core.tc-type-handle-lookup-id
           state
@@ -4581,28 +5065,46 @@
           name-id
           tc_core.tc-type-handle-lookup-caller-move-kind)]
       [fresh : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-a) name-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-a)
+          (& pools)
+          name-id)]
       [_record : unit
         (tc_core.tc-type-handle-cache-move-kind-set!
           state
           (& symbols-a)
+          (& pools)
           name-id
           2)]
       [recorded : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-a) name-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-a)
+          (& pools)
+          name-id)]
       ;; A key that is not the slot's current key is not recorded.
       [other-id : i64 (tc-type-handle-cache-colliding-id name-id 1)]
       [_absent-set : unit
         (tc_core.tc-type-handle-cache-move-kind-set!
           state
           (& symbols-a)
+          (& pools)
           other-id
           1)]
       [still-recorded : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-a) name-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-a)
+          (& pools)
+          name-id)]
       ;; Another stamp neither sees the kind nor, once rebound, keeps it.
       [other-stamp : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-b) name-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-b)
+          (& pools)
+          name-id)]
       [_rebind : i64
         (tc_core.tc-type-handle-lookup-id
           state
@@ -4610,11 +5112,16 @@
           name-id
           tc_core.tc-type-handle-lookup-caller-move-kind)]
       [rebound : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-b) name-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-b)
+          (& pools)
+          name-id)]
       [_record-b : unit
         (tc_core.tc-type-handle-cache-move-kind-set!
           state
           (& symbols-b)
+          (& pools)
           name-id
           1)]
       ;; Evicting the slot resets the kind for both the old and the new key.
@@ -4625,9 +5132,17 @@
           other-id
           tc_core.tc-type-handle-lookup-caller-move-kind)]
       [evicted : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-b) name-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-b)
+          (& pools)
+          name-id)]
       [evictor : i64
-        (tc_core.tc-type-handle-cache-move-kind state (& symbols-b) other-id)]
+        (tc_core.tc-type-handle-cache-move-kind
+          state
+          (& symbols-b)
+          (& pools)
+          other-id)]
       (if (and
         (= unbound 0)
         (= fresh 0)
@@ -21858,6 +22373,7 @@
                       (tc_core.tc-type-handle-cache-bits
                         cache
                         syms
+                        (tc_core.tc-context-pools-ref (& ctx))
                         uniq-ref-id
                         768)
                       512
@@ -21866,6 +22382,7 @@
                       (tc_core.tc-type-handle-cache-bits
                         cache
                         syms
+                        (tc_core.tc-context-pools-ref (& ctx))
                         uniq-ref-id
                         3072)
                       1024
@@ -21874,6 +22391,7 @@
                       (tc_core.tc-type-handle-cache-bits
                         cache
                         syms
+                        (tc_core.tc-context-pools-ref (& ctx))
                         dup-plain-id
                         768)
                       256
@@ -21882,6 +22400,7 @@
                       (tc_core.tc-type-handle-cache-bits
                         cache
                         syms
+                        (tc_core.tc-context-pools-ref (& ctx))
                         dup-plain-id
                         3072)
                       2048
@@ -21890,12 +22409,14 @@
                     (tc_core.tc-type-handle-cache-move-kind-set!
                       cache
                       syms
+                      (tc_core.tc-context-pools-ref (& ctx))
                       uniq-ref-id
                       2)
                     (test.assert-i64-eq
                       (tc_core.tc-type-handle-cache-move-kind
                         cache
                         syms
+                        (tc_core.tc-context-pools-ref (& ctx))
                         uniq-ref-id)
                       2
                       "move-kind bits 0-1 recorded")
@@ -21903,6 +22424,7 @@
                       (tc_core.tc-type-handle-cache-bits
                         cache
                         syms
+                        (tc_core.tc-context-pools-ref (& ctx))
                         uniq-ref-id
                         768)
                       512
@@ -21911,6 +22433,7 @@
                       (tc_core.tc-type-handle-cache-bits
                         cache
                         syms
+                        (tc_core.tc-context-pools-ref (& ctx))
                         uniq-ref-id
                         3072)
                       1024

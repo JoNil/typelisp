@@ -120,7 +120,11 @@
     "صلى الله عليه وسلم"
     normal-limits
     "18-scalar expansion")
-  (expect-key "\x00A\x01" "\x00a\x01" normal-limits "embedded NUL and control")
+  (expect-key
+    (& (str_cat.str-cat (scalar-text 0) "A" (scalar-text 1)))
+    (& (str_cat.str-cat (scalar-text 0) "a" (scalar-text 1)))
+    normal-limits
+    "embedded NUL and control")
   (expect-key
     (scalar-text 0x10fffd)
     (scalar-text 0x10fffd)
@@ -135,7 +139,47 @@
     (scalar-text 0xa7ce)
     (scalar-text 0xa7cf)
     normal-limits
-    "Unicode 17 case mapping"))
+    "Unicode 17 case mapping")
+  (ascii-fast-path-cases))
+
+(define (expect-same-as-full
+  [input : (& str)]
+  [limits : collision.Limits]
+  [label : (& str)]) : unit
+  (match (collision.build-key input limits)
+    [(collision.Key expected) (expect-key input (& expected) limits label)]
+    [(collision.Error want) (expect-error input limits want.kind want.offset)]))
+
+(define (ascii-fast-path-cases) : unit
+  (let
+    [all : byte_buf.ByteBuf (byte_buf.with-capacity 128)]
+    (set! all.len 128)
+    (for [b (iterator.range 0 128)]
+      (set! (array-ref all.slots b) (cast b : u8))
+      (let
+        [one : byte_buf.ByteBuf (byte_buf.with-capacity 1)]
+        (set! one.len 1)
+        (set! (array-ref one.slots 0) (cast b : u8))
+        (let
+          [text : String (byte_buf.to-string one)]
+          (expect-same-as-full (& text) normal-limits "ASCII byte identity"))))
+    (let
+      [all-text : String (byte_buf.to-string all)]
+      (expect-same-as-full (& all-text) normal-limits "all 128 ASCII bytes")
+      (expect-same-as-full
+        (& all-text)
+        (collision.Limits 64 128 128)
+        "ASCII input limit matches full path")
+      (expect-same-as-full
+        (& all-text)
+        (collision.Limits 128 64 128)
+        "ASCII intermediate limit matches full path")
+      (expect-same-as-full
+        (& all-text)
+        (collision.Limits 128 128 64)
+        "ASCII output limit matches full path")))
+  (expect-same-as-full "AbCdEf_09.Tl" normal-limits "ASCII filename")
+  (expect-same-as-full "AbC_Straße_Z" normal-limits "mixed ASCII and UTF-8"))
 
 (define (with-bytes [prefix : (& str)] [suffix : (& (Slice u8))]) : String
   (let

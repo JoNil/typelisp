@@ -209,12 +209,17 @@
     (replace! state.factory-close (NoFactoryClose))))
 
 ;: Retire any remaining body owner independently of the connection.
-(define (retire-body [body : (ChainBodyInput input)]) : ChainFactoryClose
+(define (retire-body
+  [body : (ChainBodyInput input)]
+  [last : (&mut ChainSourceReport)]) : ChainFactoryClose
   (match body
     [(ChainNoSource) (NoFactoryClose)]
     [(ChainOneShot attempt)
       (let
-        [_closed (source.body-close attempt)]
+        [report (exchange.retire-unadmitted-source attempt)]
+        (match (& (deref last))
+          [(NoSourceReport) (set! (deref last) (SourceReport report))]
+          [_ unit])
         (NoFactoryClose))]
     [(ChainFactory factory _)
       (FactoryClosed (source.body-factory-close factory))]))
@@ -223,7 +228,7 @@
 (define (retire-body!
   [state : (&mut ChainState)]
   [body : (ChainBodyInput input)]) : unit
-  (match (retire-body body)
+  (match (retire-body body (&mut state.last-source))
     [(FactoryClosed result) (set! state.factory-close (FactoryClosed result))]
     [(NoFactoryClose) unit]))
 
@@ -268,27 +273,6 @@
   (PublicHead exchange.HttpPreparedExchange)
   (SensitiveHead wire.AuthFrame (:owned)))
 
-;: Verify the actual producer descriptor against the capability of its owner.
-(define (capability-matches-source?
-  [capability : (& (source.HttpBodyCapability replay))]
-  [descriptor : (& (source.HttpBodyDescriptor input))]) : bool
-  (match capability
-    [(HttpBodyNoBody)
-      (match (& descriptor.framing)
-        [(HttpBodyNone) true]
-        [_ false])]
-    [(HttpBodyTrivialZero)
-      (match (& descriptor.framing)
-        [(HttpBodyExact 0) true]
-        [_ false])]
-    ;; A one-shot source has no authority to retry. Its checked plan is
-    ;; matched separately before this test.
-    [(HttpBodyOneShot _) true]
-    [(HttpBodyReplay replay)
-      (let
-        [wanted (source.body-replay-descriptor replay)]
-        (source.body-descriptors-eq? (& wanted) descriptor))]))
-
 ;: Plan from the request and framing recorded by the exchange. A retained
 ;: factory can replay only an attempt created by that same generation.
 (define (plan-follow
@@ -305,6 +289,26 @@
         (& request.body-plan)))
     (return
       (redirect.HttpRedirectRejected (redirect.HttpRedirectInvalidRequest))))
+  (match (exchange.response-source-origin response)
+    [(HttpBodyFileAttempt)
+      (let
+        [decision
+          (redirect.plan-redirect
+            request
+            (exchange.exchange-response-head response)
+            settings
+            history)]
+        (match (& decision)
+          [(HttpRedirectFreshExchange next)
+            (match (& next.body-action)
+              [(HttpRedirectBodyDrop) unit]
+              [_
+                (return
+                  (redirect.HttpRedirectRejected
+                    (redirect.HttpRedirectReplayRequired)))])]
+          [_ unit])
+        (return decision))]
+    [_ unit])
   (match owner
     [(ChainFactory factory capability)
       (match (redirect.plan-redirect-with-body
@@ -441,6 +445,18 @@
           action
           (SensitiveHead frame))])))
 
+(define (retained-matches-source?
+  [retained : (& (ChainBodyInput owner))]
+  [descriptor : (& (source.HttpBodyDescriptor input))]
+  [origin : source.HttpBodyAttemptOrigin]) : bool
+  (match retained
+    [(ChainNoSource) true]
+    [(ChainFactory factory capability)
+      (and
+        (source.body-factory-matches-capability? factory capability)
+        (source.capability-matches-source? capability descriptor origin))]
+    [(ChainOneShot _) false]))
+
 ;: Run one source attempt through the production exchange, including the
 ;: sensitive-head path. The descriptor belongs to this specific source.
 (define (run-source
@@ -448,18 +464,19 @@
   [request : (& r redirect.HttpRedirectRequest)]
   [history : AttemptHistory]
   [retained : (ChainBodyInput input)]
-  [capability : (& (source.HttpBodyCapability replay))]
   [action : (& r redirect.HttpRedirectBodyAction)]
   [attempt : (source.HttpBodySource input)]
   [head : ChainHead]) : ChainStep
-  (set! state.last-source (NoSourceReport))
   (let
     [descriptor (source.source-descriptor (& attempt))]
     (unless
       (and
         (source.source-fresh? (& attempt))
         (source.body-matches-plan? (& descriptor) (& request.body-plan))
-        (capability-matches-source? capability (& descriptor)))
+        (retained-matches-source?
+          (& retained)
+          (& descriptor)
+          (source.body-source-origin (& attempt))))
       (drop-chain-head head)
       (set!
         state.last-source
@@ -596,7 +613,6 @@
           request
           history
           (ChainFactory retained capability)
-          (& capability)
           action
           attempt
           head)]
@@ -627,17 +643,7 @@
     [(ChainFactory factory capability)
       (run-factory state request history factory capability action head)]
     [(ChainOneShot attempt)
-      (let
-        [capability (redirect.manual-body-capability (& request.body-plan))]
-        (run-source
-          state
-          request
-          history
-          (ChainNoSource)
-          (& capability)
-          action
-          attempt
-          head))]
+      (run-source state request history (ChainNoSource) action attempt head)]
     [(ChainNoSource)
       (let
         [round
@@ -770,10 +776,13 @@
   (match owner
     [(ChainFactory _ capability)
       (initial-capability-action (& request.body-plan) capability)]
-    [(ChainOneShot _)
+    [(ChainOneShot attempt)
       (InitialBodyAllowed
         (match (& request.body-plan)
-          [(HttpRequestPlanFixed 0) (redirect.HttpRedirectBodyEmptyFixed)]
+          [(HttpRequestPlanFixed 0)
+            (match (source.body-source-origin attempt)
+              [(HttpBodyFileAttempt) (redirect.HttpRedirectBodyNone)]
+              [_ (redirect.HttpRedirectBodyEmptyFixed)])]
           [_ (redirect.HttpRedirectBodyNone)]))]
     [(ChainNoSource)
       (match (& request.body-plan)
@@ -830,13 +839,14 @@
         [(SessionReady session) session]
         [(BadSessionLimits)
           (let
+            [last (NoSourceReport)]
             [close
               (match input
                 [(ManualUpload) (NoFactoryClose)]
-                [(OwnedUpload body) (retire-body body)])]
+                [(OwnedUpload body) (retire-body body (&mut last))])]
             (return
               (ChainStopped
-                (ChainProgress history 0 0 (NoSourceReport) close)
+                (ChainProgress history 0 0 last close)
                 (ChainDriverStopped (wire.InvalidLimits)))))])]
     [state
       (ChainState

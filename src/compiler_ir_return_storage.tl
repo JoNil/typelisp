@@ -14,7 +14,7 @@
 (defenum StorageRange
   (Unknown)
   (Unproven)
-  (Range i64 i64)
+  (Range i64 i64 i64)
   (GlobalCell i64 i64))
 
 ;; Map of program-level inline global cells (`symbol-id -> slot`) so return-
@@ -202,24 +202,9 @@
       (storage-facts! (&mut out) (& extents) extent-count))
     out))
 
-;; Lowering reserves every slot of one object with the same type node. Types and
-;; their lists are hash-consed, so equal ids decide this without a pool.
-(define (slot-type-same? [a : ast.AstType] [b : ast.AstType]) : bool
-  (match a
-    [(ast.AstType.Func args result)
-      (match b
-        [(ast.AstType.Func other-args other-result)
-          (and (= args other-args) (= result other-result))]
-        [_ false])]
-    [(ast.AstType.Tuple items)
-      (match b
-        [(ast.AstType.Tuple other-items) (= items other-items)]
-        [_ false])]
-    [_ (ast.ast-type-children-eq? a b false 0 ast.ast-type-id-same?)]))
-
 ;; A positive AddrOf extent declares one object over exactly these slots.
 ;; Adjacency alone never establishes ownership of an earlier independent slot.
-;; The declaration must sit immediately after its complete physical run.
+;; The declaration must sit right behind the object's `alloc`.
 ;; Returns true when at least one `storage-owner` slot was claimed.
 (define (storage-declare!
   [facts : (&mut facts (StorageFacts blocks params))]
@@ -236,8 +221,6 @@
         false
         (if (or
           (< words 0)
-          (> words position)
-          (> words (+ source 1))
           (not (single? facts source))
           (> words 1152921504606846975))
           (begin
@@ -247,27 +230,15 @@
             [instrs
               (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
                 [(ir.CompilerIrBlock.Block _ instrs) instrs])]
-            [last (ir.compiler-ir-instr-seq-borrow instrs (- position 1))]
-            [i : i64 0]
-            [valid? : bool true]
+            [i : i64 1]
+            [valid? : bool
+              (= (ir.compiler-ir-object-words instrs position) words)]
+            ;; Only the base is defined: a reserved word holds no value.
             (while (and valid? (< i words))
-              (let
-                [slot : i64 (- source i)]
-                [part
-                  (ir.compiler-ir-instr-seq-borrow instrs (- (- position 1) i))]
-                [same? : bool
-                  (match part
-                    [(ir.CompilerIrInstr.Alloc var ty)
-                      (and
-                        (= var slot)
-                        (single? facts slot)
-                        (match last
-                          [(ir.CompilerIrInstr.Alloc _ expected)
-                            (slot-type-same? ty expected)]
-                          [_ false]))]
-                    [_ false])]
-                (unless same? (set! valid? false))
-                (set! i (+ i 1))))
+              (set!
+                valid?
+                (= (array-ref facts.definition-count (- source i)) 0))
+              (set! i (+ i 1)))
             (if (not valid?)
               (begin
                 (set! (array-ref facts.storage-invalid dst) true)
@@ -393,7 +364,7 @@
         (match (ir.compiler-ir-param-seq-borrow facts.params boxed.index)
           [(ir.CompilerIrParam.Param _ _ hidden)
             (if (= hidden var)
-              (StorageRange.Range (- 0 (+ var 1)) boxed.bytes)
+              (StorageRange.Range (- 0 (+ var 1)) boxed.bytes boxed.alignment)
               (StorageRange.Unknown))])
         (StorageRange.Unknown))]
     [_ (StorageRange.Unknown)]))
@@ -411,8 +382,54 @@
         (cond
           [(array-ref facts.storage-invalid dst) (StorageRange.Unknown)]
           [(= words 0) (StorageRange.Unproven)]
-          [(> words 0) (StorageRange.Range source (* words 8))]
+          [(> words 0) (StorageRange.Range source (* words 8) 8)]
           [else (StorageRange.Unknown)])))))
+
+;; Power-of-two stack alignment `A` in `16..4096` for an alignment mask `-A`,
+;; else 0.
+(define (aligned-stack-align [mask : i64]) : i64
+  (if (>= mask 0)
+    0
+    (let
+      [align : i64 (- 0 mask)]
+      (if (and (>= align 16) (<= align 4096) (= (bit-and align (- align 1)) 0))
+        align
+        0))))
+
+;; Extract the raw base pointer from `padded = base + (align - 1)` (u64),
+;; matching either operand order.
+(define (aligned-stack-base
+  [facts : (& facts (StorageFacts blocks params))]
+  [padded : i64]
+  [align : i64]) : ir.CompilerIrMaybeValue
+  (if (not (single? facts padded))
+    (ir.CompilerIrMaybeValue.No)
+    (let
+      [block : i64 (array-ref facts.definition-block padded)]
+      [position : i64 (array-ref facts.definition-pos padded)]
+      (if (< block 0)
+        (ir.CompilerIrMaybeValue.No)
+        (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
+          [(ir.CompilerIrBlock.Block _ instrs)
+            (match (ir.compiler-ir-instr-seq-borrow instrs position)
+              [(ir.CompilerIrInstr.BinOp _ (ir.CompilerIrBinOp.Add) lhs rhs ty)
+                (if (not (ir.ir-type-ref-u64? (& (ir.ir-type-unpack ty))))
+                  (ir.CompilerIrMaybeValue.No)
+                  (let
+                    [need : i64 (- align 1)]
+                    (match (& rhs)
+                      [(ir.CompilerIrValue.I64 k)
+                        (if (= k need)
+                          (ir.CompilerIrMaybeValue.Some lhs)
+                          (ir.CompilerIrMaybeValue.No))]
+                      [_
+                        (match (& lhs)
+                          [(ir.CompilerIrValue.I64 k)
+                            (if (= k need)
+                              (ir.CompilerIrMaybeValue.Some rhs)
+                              (ir.CompilerIrMaybeValue.No))]
+                          [_ (ir.CompilerIrMaybeValue.No)])])))]
+              [_ (ir.CompilerIrMaybeValue.No)])])))))
 
 (define (range-output?
   [facts : (& facts (StorageFacts blocks params))]
@@ -451,11 +468,16 @@
       (match right
         [(StorageRange.Unknown) (StorageRange.Unknown)]
         [_ (StorageRange.Unproven)])]
-    [(StorageRange.Range root bytes)
+    [(StorageRange.Range root bytes align)
       (match right
-        [(StorageRange.Range other count)
+        [(StorageRange.Range other count other-align)
           (if (and (= root other) (= bytes count))
-            (StorageRange.Range root bytes)
+            (StorageRange.Range
+              root
+              bytes
+              (if (< align other-align)
+                align
+                other-align))
             (StorageRange.Unproven))]
         [(StorageRange.Unproven) (StorageRange.Unproven)]
         [(StorageRange.GlobalCell _ _) (StorageRange.Unknown)]
@@ -471,7 +493,7 @@
               align
               other-align))]
         [(StorageRange.Unproven) (StorageRange.Unproven)]
-        [(StorageRange.Range _ _) (StorageRange.Unknown)]
+        [(StorageRange.Range _ _ _) (StorageRange.Unknown)]
         [(StorageRange.Unknown) (StorageRange.Unknown)])]))
 
 ;; The budget is shared across branches, not reset at each recursive edge.
@@ -553,6 +575,64 @@
                             (range-join
                               (range-with-globals facts globals on-true budget)
                               (range-with-globals facts globals on-false budget))])]
+                      [(ir.CompilerIrInstr.BinOp
+                          _
+                          (ir.CompilerIrBinOp.BitAnd)
+                          lhs
+                          rhs
+                          ty)
+                        (if (not
+                          (ir.ir-type-ref-u64? (& (ir.ir-type-unpack ty))))
+                          (StorageRange.Unknown)
+                          (let
+                            [align : i64
+                              (match (& rhs)
+                                [(ir.CompilerIrValue.I64 mask)
+                                  (aligned-stack-align mask)]
+                                [_
+                                  (match (& lhs)
+                                    [(ir.CompilerIrValue.I64 mask)
+                                      (aligned-stack-align mask)]
+                                    [_ 0])])]
+                            [padded : i64
+                              (match (& rhs)
+                                [(ir.CompilerIrValue.I64 _)
+                                  (match (& lhs)
+                                    [(ir.CompilerIrValue.Var v) v]
+                                    [_ -1])]
+                                [_
+                                  (match (& lhs)
+                                    [(ir.CompilerIrValue.I64 _)
+                                      (match (& rhs)
+                                        [(ir.CompilerIrValue.Var v) v]
+                                        [_ -1])]
+                                    [_ -1])])]
+                            (if (or (<= align 0) (< padded 0))
+                              (StorageRange.Unknown)
+                              (match (aligned-stack-base facts padded align)
+                                [(ir.CompilerIrMaybeValue.Some base-val)
+                                  (match (range-with-globals
+                                    facts
+                                    globals
+                                    base-val
+                                    budget)
+                                    [(StorageRange.Range
+                                        root
+                                        raw-bytes
+                                        raw-align)
+                                      (let
+                                        [pad : i64 (- align 8)]
+                                        (if (and
+                                          (>= raw-align 8)
+                                          (>= raw-bytes pad))
+                                          (StorageRange.Range
+                                            root
+                                            (- raw-bytes pad)
+                                            align)
+                                          (StorageRange.Unknown)))]
+                                    [_ (StorageRange.Unknown)])]
+                                [(ir.CompilerIrMaybeValue.No)
+                                  (StorageRange.Unknown)]))))]
                       [_ (StorageRange.Unknown)])]))))]
         ;; When program globals are in scope, a `GlobalAddr` proves storage
         ;; only if it names an `Inline` global cell whose size and alignment
@@ -807,7 +887,6 @@
     (CalleeEvidence.Unknown)
     (match value
       [(ir.CompilerIrValue.Function name) (CalleeEvidence.Named name)]
-      [(ir.CompilerIrValue.Global name) (CalleeEvidence.ExternalValue name)]
       [(ir.CompilerIrValue.Var var)
         (if (not (single? facts var))
           (CalleeEvidence.Unknown)
@@ -822,6 +901,11 @@
                   (match (ir.compiler-ir-instr-seq-borrow instrs position)
                     [(ir.CompilerIrInstr.Mov _ source _)
                       (callee-evidence facts source (- fuel 1))]
+                    [(ir.CompilerIrInstr.Load
+                        _
+                        (ir.CompilerIrValue.GlobalAddr name)
+                        _)
+                      (CalleeEvidence.ExternalValue name)]
                     ;; A cast or raw load may produce the right physical bits
                     ;; without preserving a callable declaration contract.
                     [_ (CalleeEvidence.Unknown)])]))))]
@@ -936,7 +1020,7 @@
                 (ReturnStorageProof.Invalid message)]
               [(ReturnStorageProof.Unavailable)
                 (ReturnStorageProof.Unavailable)])]
-          [(StorageRange.Range root bytes)
+          [(StorageRange.Range root bytes align)
             (match (instruction-contract bases catalog facts instr)
               [(ReturnStorageProof.Known boxed)
                 (let
@@ -948,7 +1032,9 @@
                     [(< bytes abi.bytes)
                       (ReturnStorageProof.Invalid
                         "sret output range is smaller than callee ABI")]
-                    [(> abi.alignment 8) (ReturnStorageProof.Unavailable)]
+                    [(< align abi.alignment)
+                      (ReturnStorageProof.Invalid
+                        "sret output range alignment is smaller than callee ABI")]
                     [else (ReturnStorageProof.Known boxed)]))]
               [(ReturnStorageProof.Invalid message)
                 (ReturnStorageProof.Invalid message)]

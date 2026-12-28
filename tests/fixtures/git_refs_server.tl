@@ -6,10 +6,6 @@
 ;; fixture root replaces that response, including framing, for fault tests.
 ;; A FETCH file replaces only fetch responses, and a decimal `fetch-limit`
 ;; cuts each fetch payload to that many bytes inside valid HTTP framing.
-;; While a `fetch-pause` file exists, a fetch reports `fetch-paused` and
-;; waits up to a minute before upload-pack runs, so a test can act on the
-;; client's claimed cache stage. `fetch-pause-N` holds only the Nth fetch
-;; and reports `fetch-paused-N`.
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -193,28 +189,11 @@
           [(io.file-exists? (string.copy (& named))) named]
           [else (fs.path-join root "d")])))))
 
-(define (hold! [root : (& str)] [suffix : (& str)]) : unit
-  (let
-    [gate : String
-      (fs.path-join
-        root
-        (& (str_cat.str-cat "fetch-pause" (string.copy suffix))))]
-    [tries : i64 0]
-    (when
-      (io.file-exists? (string.copy (& gate)))
-      (write-text!
-        (&
-          (fs.path-join
-            root
-            (& (str_cat.str-cat "fetch-paused" (string.copy suffix)))))
-        "paused\n")
-      (while (and (io.file-exists? (string.copy (& gate))) (< tries 1200))
-        (match (time.sleep-ms 50)
-          [OkTimeUnit unit]
-          [(ErrTimeUnit _) unit])
-        (set! tries (+ tries 1))))))
+(define (fetch-marker [root : (& str)] [name : (& str)] [count : i64]) : String
+  (fs.path-join
+    root
+    (& (str_cat.str-cat (string.copy name) "-" (string.int->string count)))))
 
-;; Count this fetch, then honor its numbered gate and the gate of every fetch.
 (define (pause! [root : (& str)]) : unit
   (let
     [counter : String (fs.path-join root "fetch-count")]
@@ -225,10 +204,20 @@
             (string.>int (& (string.trim (& (byte_buf.to-string data)))))]
           [(ErrIoBytes _) 0])
         1)]
-    [suffix : String (str_cat.str-cat "-" (string.int->string count))]
     (write-text! (& counter) (& (string.int->string count)))
-    (hold! root (& suffix))
-    (hold! root "")))
+    (when
+      (io.file-exists? (fetch-marker root "fetch-pause" count))
+      (let
+        [release (fetch-marker root "fetch-release" count)]
+        [tries : i64 0]
+        (write-text! (& (fetch-marker root "fetch-paused" count)) "paused\n")
+        (while (and
+          (not (io.file-exists? (string.copy (& release))))
+          (< tries 1200))
+          (match (time.sleep-ms 50)
+            [OkTimeUnit unit]
+            [(ErrTimeUnit _) unit])
+          (set! tries (+ tries 1)))))))
 
 (define (reply [git : (& str)] [root : (& str)] [request : (& str)] [end : i64]) : String
   (let

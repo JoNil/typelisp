@@ -3,8 +3,8 @@ set -eu
 
 # verify-selfhost-cli-build-run.sh - public build/run smoke of the freshly
 # bootstrapped compiler (TYPELISP_BIN, never the published seed): the command
-# surface, builds, packages, git dependencies, scaffolding, REPL and the
-# work-queue chooser in tests/cli/selfhost-*.cases.
+# surface, builds, packages, git dependencies, scaffolding, and REPL in
+# tests/cli/selfhost-*.cases.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -22,4 +22,4 @@ CODEGEN_CASES_WORKDIR=${CODEGEN_CASES_WORKDIR:-$ROOT/target}
 export CODEGEN_CASES_WORKDIR
 exec scripts/run-memory-bounded.sh --limit-mib 8192 \
     --report "$ROOT/target/selfhost-build-run.memory" -- \
-    sh scripts/verify-codegen-cases.sh tests/cli/selfhost-surface.cases tests/cli/selfhost-build-run.cases tests/cli/selfhost-defaults.cases tests/cli/selfhost-run-child-lifetime.cases
+    sh scripts/verify-codegen-cases.sh tests/cli/selfhost-surface.cases tests/cli/selfhost-build-run.cases tests/cli/nested-staticlib-deps.cases tests/cli/selfhost-defaults.cases tests/cli/selfhost-run-child-lifetime.cases

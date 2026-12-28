@@ -1,5 +1,0 @@
-path	required	advisory	reason
-perf/compiler-cache-benchmarks.tsv	spmd-mode-instruction-count-harness-self-tests	-	Compiler cache-miss benchmark coverage registry and harness self-test input.
-scripts/check-compiler-cache-coverage.sh	spmd-mode-instruction-count-harness-self-tests	-	Compiler cache-miss benchmark coverage checker exercised by the harness self-test.
-scripts/benchmark-compile-vs-clang.sh	spmd-mode-instruction-count-harness-self-tests	-	Opt-in compiler cache-miss measurement wiring and shared cycle-library fixtures.
-scripts/benchmark-compile-cli.sh	spmd-mode-instruction-count-harness-self-tests	-	Opt-in compiler cache-miss measurement on compiler CLI invocations.
