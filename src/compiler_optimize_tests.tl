@@ -8,6 +8,7 @@
 (cfg test (import compiler_allocation_profile as allocation_profile))
 (cfg test (import stdlib.profile))
 (import compiler_ir_types as ir)
+(import compiler_ir_exec as exec)
 (import compiler_ir_return_storage as return_storage)
 (import compiler_ir_text as irt)
 
@@ -46333,6 +46334,403 @@ exit:
           [result-blocks (opt.opt-function-blocks (& result))]
           (opt.opt-block-list-eq type-bases (& blocks) result-blocks))])))
 
+(define (opt-test-simd-unroll-latch
+  [total? : bool]
+  [initial : String]
+  [after : String]
+  [body : (& str)]
+  [latch : (& str)]
+  [guard? : bool]) : unit
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq5
+          (irt.instr "%3 = mov -12 : i64")
+          (irt.instr initial)
+          (irt.instr after)
+          (irt.instr "%5 = eq %0, 0 : i64")
+          (if total?
+            (TotalEnumBranch
+              (Var 5)
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "exit"))
+            (Branch
+              (Var 5)
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "exit")))))]
+    [input : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "simd_latch")
+        (irt.params "tag=%0:i64, src=%1:i64, dst=%2:i64")
+        (I64)
+        10
+        (ir.compiler-ir-blocks-with-tail
+          (irt.blocks
+            (str_cat.str-cat
+              "body:
+                 %6 = vector_load %1, %3 lanes 4 : i64
+                 %7 = vector_add %6, %6 lanes 4 : i64
+                 vector_store %2, %3, %7 lanes 4 : i64
+                 "
+              body
+              "
+                 %3 = mov %4 : i64
+                 %4 = add %3, 4 : i64
+                 %8 = "
+              latch
+              "
+                 branch %8, body, exit
+               exit:
+                 return %3"))
+          entry)
+        Ordinary
+        false)]
+    (match (opt.opt-verify-final-function (& input))
+      [(Err message) (test.assert-true false message)]
+      [(Ok) unit])
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      [blocks (opt.opt-function-blocks out)]
+      [instrs (opt-unroll-done-test-instrs blocks "entry")]
+      (match (opt.opt-verify-final-function (& out))
+        [(Err message) (test.assert-true false message)]
+        [(Ok) unit])
+      (opt.compiler-opt-debug-leave! debug)
+      (test.assert-true
+        (= (opt-unr-has-block? blocks "body__unroll_body") guard?)
+        (string.copy latch))
+      (test.assert-true
+        (match (opt.opt-switch-branch
+          (ir.compiler-ir-instr-seq-borrow instrs 4))
+          [(Some (Var 5) yes no total)
+            (and
+              (= total total?)
+              (=
+                yes
+                (ir.compiler-ir-label
+                  (if guard?
+                    "body__unroll_guard"
+                    "body")))
+              (= no (ir.compiler-ir-label "exit")))]
+          [_ false])
+        (string.copy latch)))))
+
+(test
+  simd-unroll-latch-order
+  (let
+    [orders (array "lt %4, 100" "le %4, 100" "gt 100, %4" "ge 100, %4")]
+    (for [total? (array false true)]
+      (for [order (& orders)]
+        (opt-test-simd-unroll-latch
+          total?
+          "%4 = add %3, 4 : i64"
+          "%9 = mov 100 : i64"
+          ""
+          (str_cat.str-cat order " : u64")
+          false)
+        (opt-test-simd-unroll-latch
+          total?
+          "%4 = add %3, 4 : i64"
+          "%9 = mov 100 : i64"
+          ""
+          (str_cat.str-cat order " : i64")
+          true)))))
+
+(test
+  simd-unroll-counter-definitions
+  (opt-test-simd-unroll-latch
+    false
+    "%4 = mov 100 : i64"
+    "%9 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    false
+    "%4 = mov -8 : i64"
+    "%9 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    true)
+  (opt-test-simd-unroll-latch
+    false
+    "%4 = add %3, 112 : i64"
+    "%9 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%3 = mov -8 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%4 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%9 = mov 100 : i64"
+    "%4 = mov 100 : i64"
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%9 = mov 100 : i64"
+    "%3 = mov 0 : i64"
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%9 = mov 100 : i64"
+    "%9 = select %5, -12, 100 lanes 0 : i64"
+    "le %4, %9 : i64"
+    false))
+
+(test
+  simd-unroll-rejects-skipped-inputs
+  (for [extra
+    (array
+      "%9 = add %3, 1 : i64"
+      "%9 = add %4, 1 : i64"
+      "%9 = add %9, 1 : i64"
+      "%7 = vector_add %6, %7 lanes 4 : i64")]
+    (opt-test-simd-unroll-latch
+      false
+      "%4 = add %3, 4 : i64"
+      "%9 = mov 100 : i64"
+      (& extra)
+      "le %4, 100 : i64"
+      false)))
+
+(test
+  simd-unroll-live-out
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    (for [result (array "%8" "%9")]
+      (let
+        [input
+          (irt.func
+            (str_cat.str-cat
+              "function @live_out(tag=%0:i64, src=%1:i64, dst=%2:i64) -> i64 vars 10 {
+             entry:
+               %3 = mov -12 : i64
+               %4 = add %3, 4 : i64
+               %5 = eq %0, 0 : i64
+               %9 = mov 100 : i64
+               branch %5, body, exit
+             body:
+               %6 = vector_load %1, %3 lanes 4 : i64
+               %7 = vector_add %6, %6 lanes 4 : i64
+               vector_store %2, %3, %7 lanes 4 : i64
+               %9 = mov 123 : i64
+               %3 = mov %4 : i64
+               %4 = add %3, 4 : i64
+               %5 = le %4, 100 : i64
+               branch %5, body, exit
+             exit:
+               %8 = select %5, 0, %3 lanes 0 : i64
+               return "
+              (& result)
+              "
+             }"))]
+        [out
+          (opt.opt-unroll-function
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& input)
+            (& opt-test-representations))]
+        [exit
+          (opt-unroll-done-test-instrs
+            (opt.opt-function-blocks out)
+            "body__unroll_exit")]
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-final-function (& input))))
+          "valid input")
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-final-function (& out))))
+          "valid output")
+        (if (string.eq (& result) "%8")
+          (test.assert-true
+            (and
+              (= exit.len 4)
+              (match (ir.compiler-ir-instr-seq-borrow exit 2)
+                [(BinOp 5 (Le) _ _ _) true]
+                [_ false]))
+            "the last group writes the original latch condition")
+          (test.assert-i64-eq
+            exit.len
+            0
+            "a freshened result cannot escape the group"))))
+    (opt.compiler-opt-debug-leave! debug)))
+
+(define (opt-test-simd-unroll-lend
+  [total? : bool]
+  [exit : (& str)]
+  [group? : bool]) : unit
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [body (ir.compiler-ir-label "body")]
+    [other (ir.compiler-ir-label "other")]
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq4
+          (irt.instr "%3 = mov 0 : i64")
+          (irt.instr "%4 = add %3, 2 : i64")
+          (irt.instr "%5 = eq %0, 0 : i64")
+          (if total?
+            (TotalEnumBranch (Var 5) body other)
+            (Branch (Var 5) body other))))]
+    [input : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "simd_lend")
+        (irt.params "tag=%0:i64, src=%1:i64, dst=%2:i64")
+        (Bool)
+        12
+        (ir.compiler-ir-blocks-with-tail
+          (irt.blocks
+            (str_cat.str-cat
+              "body:
+                 %6 = vector_load %1, %3 lanes 2 : i64
+                 %7 = vector_add %6, %6 lanes 2 : i64
+                 vector_store %2, %3, %7 lanes 2 : i64
+                 %3 = mov %4 : i64
+                 %4 = add %3, 2 : i64
+                 %8 = ge 32, %4 : i64
+                 branch %8, body, exit
+               exit:
+                 "
+              exit
+              "
+               other:
+                 return %5"))
+          entry)
+        Ordinary
+        false)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function input)))
+      "valid input")
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-final-function out)))
+        "a lent variable retains one dominating definition")
+      (test.assert-true
+        (=
+          (opt-unr-has-block? (opt.opt-function-blocks out) "body__unroll_body")
+          group?)
+        (string.copy exit)))
+    (opt.compiler-opt-debug-leave! debug)))
+
+(test
+  simd-unroll-lend-latch
+  (opt-test-simd-unroll-lend
+    false
+    "%9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-total-latch
+  (opt-test-simd-unroll-lend
+    true
+    "%9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-downstream
+  (opt-test-simd-unroll-lend
+    false
+    "jump sink
+   sink:
+     %9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-independent
+  (for [total? (array false true)]
+    (opt-test-simd-unroll-lend total? "return %8" true)
+    (opt-test-simd-unroll-lend
+      total?
+      "%9 = lend %5 : bool
+       %10 = load %9 : bool
+       %11 = and %10, %8 : bool
+       return %11"
+      true)))
+
+(test
+  unroll-literal-latch-order
+  (let
+    [orders (array "lt %1, 3" "le %1, 3" "gt 3, %1" "ge 3, %1")]
+    [types (array "i64" "u64")]
+    (for [ty (& types)]
+      (for [order (& orders)]
+        (let
+          [out
+            (opt-test-guarded-unroll
+              (irt.func
+                (str_cat.str-cat
+                  "function @literal_latch() -> i64 vars 3 {
+                 entry:
+                   jump body
+                 body:
+                   %0 = phi [-2, entry], [%1, body] : i64
+                   %1 = add %0, 1 : i64
+                   %2 = "
+                  order
+                  " : "
+                  ty
+                  "
+                   branch %2, body, exit
+                 exit:
+                   return %1
+                 }"))
+              false)]
+          [instrs (opt-unroll-done-test-instrs (& out) "body")]
+          (test.assert-true
+            (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+              [(Jump label) (= label (ir.compiler-ir-label "exit"))]
+              [_ false])
+            "the exact trip count uses the comparison type"))))))
+
 (test
   simd-unroll-rejects-recurrent-shuffle
   (test.assert-true
@@ -46456,7 +46854,7 @@ exit:
             "copy 0 VectorStore stays at index 5 (1 Phi + 2 Geps + 2 ops) before its trailing VectorLoad (not deferred by store pipelining)"))])))
 
 (test
-  simd-unroll-store-pipelines-pure-128bit-map
+  simd-unroll-preserves-store-order-in-pure-128bit-map
   (let
     [func : ir.CompilerIrFunction
       (irt.func
@@ -46488,16 +46886,78 @@ exit:
       [(Result result _)
         (test.assert-true
           (opt.opt-verify-ok? (& (opt.opt-verify-final-function result)))
-          "store-pipelined 128-bit map passes IR verification")
+          "unrolled 128-bit map passes IR verification")
         (let
           [out (opt.opt-function-blocks result)]
           (test.assert-true
             (=
-              19
+              7
               (opt-unroll-test-first-vector-store-index
                 out
                 (ir.compiler-ir-label "body__unroll_body")))
-            "copy 0 VectorStore is deferred to index 19 (1 Phi + 3 Geps + 5 gangs of 3 non-store ops, depth 4)"))])))
+            "copy 0 stores after its two loads and add, before copy 1 loads"))])))
+
+(test
+  simd-unroll-preserves-overlapping-128bit-map
+  (let
+    [input
+      (irt.func
+        "function @overlap(n=%0:i64, src=%1:i64) -> i64 vars 9 {
+entry:
+  %2 = gep %1, 2 : i64
+  %3 = mov 0 : i64
+  %4 = add %3, 2 : i64
+  %5 = le %4, %0 : i64
+  branch %5, body, exit
+body:
+  %6 = vector_load %1, %3 lanes 2 : i64
+  %7 = vector_load %1, %3 lanes 2 : i64
+  %8 = vector_add %6, %7 lanes 2 : i64
+  vector_store %2, %3, %8 lanes 2 : i64
+  %3 = mov %4 : i64
+  %4 = add %3, 2 : i64
+  %5 = ge %0, %4 : i64
+  branch %5, body, exit
+exit:
+  return %3
+}")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function input)))
+      "overlapping map passes IR verification")
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      [body
+        (opt-unroll-done-test-instrs
+          (opt.opt-function-blocks out)
+          "body__unroll_body")]
+      [offset : i64 0]
+      [loads : i64 0]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-final-function out)))
+        "unrolled overlapping map passes IR verification")
+      (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count body))]
+        (match (ir.compiler-ir-instr-seq-borrow body i)
+          [(VectorLoad _ _ (I64 index) _ _)
+            (test.assert-true
+              (= index offset)
+              "the previous store feeds this load")
+            (+= loads 1)]
+          [(VectorStore store)
+            (test.assert-true
+              (match (& store.index)
+                [(I64 index) (and (= index offset) (= loads 2))]
+                [_ false])
+              "each copy stores after both loads at the same offset")
+            (set! loads 0)
+            (+= offset 2)]
+          [_ unit]))
+      (test.assert-true
+        (and (> offset 2) (= loads 0))
+        "unrolled multiple complete copies"))))
 
 (define (opt-unroll-test-count-add-instr-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -47526,6 +47986,330 @@ exit:
     (opt.opt-unroll-set-icache-scale! 4)
     (opt-unroll-test-trip-group "0" "16" "1" 4)
     (opt.opt-unroll-set-icache-scale! 0)))
+
+(define (opt-test-guarded-unroll [func : ir.CompilerIrFunction] [guard? : bool]) : ir.CompilerIrBlockList
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [functions (ir.compiler-ir-function-seq1 func)]
+    [input (ir.compiler-ir-function-seq-borrow (& functions) 0)]
+    [cell (exec.exec-new)]
+    [x (&mut (array-ref cell 0))]
+    (match (opt.opt-verify-function input)
+      [(Err message) (test.assert-true false message)]
+      [(Ok) unit])
+    (exec.program!
+      x
+      bases
+      (& (ir.compiler-ir-global-seq-empty))
+      (& functions)
+      (& (ir.compiler-ir-extern-seq-empty)))
+    (let
+      [out (opt.opt-unroll-function bases input (& opt-test-representations))]
+      (match (opt.opt-verify-function (& out))
+        [(Err message) (test.assert-true false message)]
+        [(Ok) unit])
+      (opt.compiler-opt-debug-leave! debug)
+      (test.assert-string-eq
+        (exec.pass! x bases "unroll" (& out))
+        ""
+        "unrolling preserves the result")
+      (test.assert-i64-eq
+        x.unknown
+        0
+        "the interpreter can compare both results")
+      (test.assert-true
+        (=
+          (opt-unr-has-block?
+            (opt.opt-function-blocks out)
+            "body__unroll_guard")
+          guard?)
+        "only a legal loop gets a guard")
+      (opt.opt-function-take-blocks! (&mut out)))))
+
+(define (opt-test-unroll-latch
+  [step-ty : (& str)]
+  [limit : (& str)]
+  [body : (& str)]) : unit
+  (let
+    [types (array "i64" "u64")]
+    (for [order-ty (& types)]
+      (opt-test-guarded-unroll
+        (irt.func
+          (str_cat.str-cat
+            "function @latch() -> "
+            step-ty
+            " vars 5 {
+entry:
+  %0 = mov "
+            limit
+            " : "
+            order-ty
+            "
+  jump body
+body:
+  "
+            body
+            " : "
+            order-ty
+            "
+  branch %4, body, exit
+exit:
+  return %2
+}"))
+        (string.eq step-ty order-ty)))))
+
+(test
+  unroll-guard-latch-types
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%2, body] : i64
+     %2 = add %1, 1 : i64
+     %4 = lt %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%3, body] : u64
+     %2 = add %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "u64"
+    "-9223372036854775708"
+    "%1 = phi [9223372036854775805, entry], [%2, body] : u64
+     %2 = add %1, 1 : u64
+     %3 = mov %2 : i64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = gt %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = ge %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = le %0, %3")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = lt %0, %2"))
+
+(define (opt-test-unroll-select [step : (& str)] [latch : (& str)]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @select_bound(flag=%0:bool) -> i64 vars 7 {
+entry:
+  %1 = select %0, 100, 20 lanes 0 : i64
+  jump body
+body:
+  %2 = phi [0, entry], [%3, body] : i64
+  %3 = "
+      step
+      " %2, 1 : i64
+  %4 = lt %3, 25 : i64
+  %5 = select %4, 100, 20 lanes 0 : i64
+  "
+      latch
+      " : i64
+  branch %6, body, exit
+exit:
+  return %3
+}")))
+
+(test
+  unroll-guard-select-bound
+  (opt-test-guarded-unroll (opt-test-unroll-select "add" "%6 = lt %3, %1") true)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "add" "%6 = lt %3, %5")
+    false)
+  (opt-test-guarded-unroll (opt-test-unroll-select "sub" "%6 = lt %1, %3") true)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "sub" "%6 = lt %5, %3")
+    false)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "sub" "%6 = le %5, %3")
+    false)
+  unit)
+
+(test
+  unroll-guard-select-length
+  (let
+    [lengths (array "%1" "%5")]
+    (for [length (& lengths)]
+      (let
+        [out
+          (opt-test-guarded-unroll
+            (opt-test-unroll-select
+              "add"
+              (str_cat.str-cat
+                "bounds_check %2, "
+                length
+                " message \"check\"\n  %6 = lt %3, 8"))
+            false)]
+        (test.assert-true
+          (=
+            (opt-unr-has-block? (& out) "body__bce_guard")
+            (string.eq length "%1"))
+          "only a length defined outside the loop can feed the bounds guard")))))
+
+(define (opt-test-unroll-entry
+  [terminator : ir.CompilerIrInstr]
+  [guard? : bool]) : ir.CompilerIrInstrSeq
+  (let
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq2 (irt.instr "%1 = eq %0, 0 : i64") terminator))]
+    [blocks
+      (ir.compiler-ir-blocks-with-tail
+        (irt.blocks
+          "body:
+             %2 = phi [0, entry], [%3, body] : i64
+             %3 = add %2, 1 : i64
+             %4 = lt %3, 100 : i64
+             branch %4, body, exit
+           exit:
+             return %3
+           other:
+             return 1")
+        entry)]
+    [out
+      (opt-test-guarded-unroll
+        (ir.CompilerIrFunction.Function
+          (ir.compiler-ir-symbol "dispatch")
+          (irt.params "tag=%0:i64")
+          (I64)
+          5
+          blocks
+          Ordinary
+          false)
+        guard?)]
+    (opt-unroll-done-test-instrs (& out) "entry")))
+
+(define (opt-test-unroll-dispatch [total? : bool] [first? : bool]) : unit
+  (let
+    [body (ir.compiler-ir-label "body")]
+    [other (ir.compiler-ir-label "other")]
+    [guard (ir.compiler-ir-label "body__unroll_guard")]
+    [yes
+      (if first?
+        body
+        other)]
+    [no
+      (if first?
+        other
+        body)]
+    [instrs
+      (opt-test-unroll-entry
+        (if total?
+          (TotalEnumBranch (Var 1) yes no)
+          (Branch (Var 1) yes no))
+        true)]
+    (test.assert-true
+      (match (opt.opt-switch-branch (ir.compiler-ir-instr-seq-borrow instrs 1))
+        [(Some (Var 1) t f total)
+          (and
+            (= total total?)
+            (=
+              t
+              (if first?
+                guard
+                other))
+            (=
+              f
+              (if first?
+                other
+                guard)))]
+        [_ false])
+      "only the loop edge changes, preserving the branch kind")))
+
+(test
+  unroll-guard-dispatch
+  (opt-test-unroll-dispatch false true)
+  (opt-test-unroll-dispatch false false)
+  (opt-test-unroll-dispatch true true)
+  (opt-test-unroll-dispatch true false)
+  (opt-test-unroll-entry
+    (irt.instr "switch %0 base 0 [0:body] default other : i64")
+    false)
+  (opt-test-unroll-entry
+    (TotalEnumSwitch
+      (Var 0)
+      0
+      (ir.compiler-ir-switch-case-seq1 (Case 0 (ir.compiler-ir-label "body")))
+      (ir.compiler-ir-label "other")
+      (ir.compiler-ir-label-none))
+    false)
+  unit)
+
+(define (opt-test-unroll-counter-types
+  [phi : (& str)]
+  [step : (& str)]
+  [copy : (& str)]
+  [order : (& str)]
+  [accepted? : bool]) : unit
+  (let
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             jump body
+           body:
+             %1 = phi [0, entry], [%2, body] : "
+          phi
+          "
+             %2 = add %1, 1 : "
+          step
+          "
+             %3 = mov %2 : "
+          copy
+          "
+             %4 = lt %3, %0 : "
+          order
+          "
+             branch %4, body, exit
+           exit:
+             return %2"))]
+    [view (ir.compiler-ir-block-list-view (& blocks))]
+    (test.assert-true
+      (=
+        (match (opt.opt-unroll-block-shape
+          (& blocks)
+          (ir.compiler-ir-label "entry")
+          (& (array-ref view 1)))
+          [(Some _) true]
+          [(No) false])
+        accepted?)
+      (str_cat.str-cat phi "/" step "/" copy "/" order))))
+
+(test
+  unroll-guard-counter-types
+  (opt-test-unroll-counter-types "i64" "i64" "u64" "bool" true)
+  (opt-test-unroll-counter-types "u64" "u64" "u64" "bool" false)
+  (opt-test-unroll-counter-types "i64" "u64" "i64" "u64" true)
+  (opt-test-unroll-counter-types "i32" "i64" "i64" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i32" "i64" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "i32" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "bool" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "i64" "i32" false))
 
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
@@ -53455,9 +54239,12 @@ exit:
        jump l__bce_fast
        l__bce_fast:
        %15 = add %9, 1 : i64\n"
-      (if (= mode 4)
-        "%16 = add %15, 1 : i64\n%17 = le %16, %0 : i64\n"
-        "%17 = lt %15, %0 : i64\n")
+      (cond
+        [(= mode 4) "%16 = add %15, 1 : i64\n%17 = le %16, %0 : i64\n"]
+        [(= mode 6) "%17 = lt %15, %0 : u64\n"]
+        [(= mode 7) "%16 = mov %10 : i64\n%17 = lt %15, %16 : i64\n"]
+        [(= mode 8) "%16 = mov %0 : i64\n%17 = lt %15, %16 : i64\n"]
+        [else "%17 = lt %15, %0 : i64\n"])
       (if (= mode 5)
         "branch %17, h__bce_fast, again
        again:
@@ -53467,6 +54254,34 @@ exit:
       "exit:
        return 0
        }")))
+
+(test
+  unroll-multi-block-latch-order-and-bound
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    (for [mode (iterator.range 6 9)]
+      (let
+        [func (opt-unroll-mb-entry-function mode)]
+        [out
+          (opt.opt-unroll-function
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& func)
+            (& opt-test-representations))]
+        (test.assert-true (opt-gm-verified? (& func)) "valid multi-block input")
+        (test.assert-true (opt-gm-verified? (& out)) "valid multi-block output")
+        (test.assert-true
+          (=
+            (opt-unr-has-block?
+              (opt.opt-function-blocks out)
+              "h__bce_fast__unroll2_guard")
+            (= mode 8))
+          "only a signed latch with a loop-invariant limit admits a pair")))
+    (opt.compiler-opt-debug-leave! debug)))
 
 (define (compiler-optimize-unroll-mb-entry-self-test) : i64
   (for [mode (iterator.range 0 6)]
@@ -76957,6 +77772,78 @@ return 0" true)
     (compiler-optimize-global-cell-self-test)
     42
     "global-cell entry-load + rewrite with store/call/address-taken exclusions and idempotence"))
+
+(define (opt-loop-call-moved-base? [fill? : bool] [pointers? : bool]) : bool
+  (let
+    [text : String
+      (string.replace
+        "function @moved_base(src=%0:(Ptr i64), bound=%1:i64, dst=%2:(MutPtr i64)) -> i64 vars 12 {
+         entry:
+           jump loop__bce_guard
+         loop__bce_guard:
+           %3 = lt 0, %1 : i64
+           branch %3, loop__bce_fast, exit
+         loop__bce_fast:
+           %4 = phi [0, loop__bce_guard], [%8, loop__bce_fast] : i64
+           %10 = mov %2 : (MutPtr i64)
+           %7 = gep %10, %4 : i64
+           BODY
+           %8 = add %4, 1 : i64
+           %9 = lt %8, %1 : i64
+           branch %9, loop__bce_fast, exit
+         exit:
+           return 0
+         }"
+        "BODY"
+        (if fill?
+          "store_ptr %7, 17 : i64"
+          "%11 = mov %0 : (Ptr i64)
+           %5 = gep %11, %4 : i64
+           %6 = load %5 : i64
+           store_ptr %7, %6 : i64"))]
+    (unless
+      pointers?
+      (while (string.contains (& text) "(Ptr i64)")
+        (set! text (string.replace text "(Ptr i64)" "u64")))
+      (while (string.contains (& text) "(MutPtr i64)")
+        (set! text (string.replace text "(MutPtr i64)" "u64"))))
+    (let
+      [source : ir.CompilerIrFunction (irt.func text)]
+      [out : ir.CompilerIrFunction
+        (if fill?
+          (opt-fill-call-function (& source))
+          (opt-copy-call-function (& source)))]
+      (test.assert-true (opt-gm-verified? (& source)) "valid moved-base loop")
+      (and
+        (opt-gm-verified? (& out))
+        (opt-cc-test-loop-ends-in-jump? (& out))
+        (if fill?
+          (opt-fc-test-loop-has-call? (& out) 3)
+          (opt-cc-test-loop-has-call8? (& out) 6))))))
+
+(test
+  fill-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? true true)
+    "fill through a copied MutPtr"))
+
+(test
+  copy-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? false true)
+    "copy through copied pointers"))
+
+(test
+  fill-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? true false)
+    "fill through a copied u64"))
+
+(test
+  copy-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? false false)
+    "copy through copied u64 addresses"))
 
 (test
   fill-call-constant-fill

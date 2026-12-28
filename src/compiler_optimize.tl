@@ -65454,7 +65454,7 @@
   (next-var i64)
   (step i64)
   (gangs i64)
-  (ity ast.AstType)
+  (cond-var i64)
   (bound ir.CompilerIrValue)
   (cmp-op ir.CompilerIrBinOp)
   (memory-bases OptUnrollSimdMemoryList)
@@ -65717,7 +65717,7 @@
     [acc : OptVarSet (opt-var-set-new 64)]
     (for [index (iterator.range index count)]
       (let
-        [dst : i64 (ir.compiler-ir-instr-array-loop-dst-or slots index (- 0 1))]
+        [dst : i64 (ir.compiler-ir-instr-dst (& (array-ref slots index)))]
         (when (>= dst 0) (opt-var-set-add! (&mut acc) dst))))
     acc))
 
@@ -65728,7 +65728,7 @@
   [var : i64]) : i64
   (for [index (iterator.range index last)]
     (when
-      (= (ir.compiler-ir-instr-array-loop-dst-or slots index (- 0 1)) var)
+      (= (ir.compiler-ir-instr-dst (& (array-ref slots index))) var)
       (return index)))
   (- 0 1))
 
@@ -65750,25 +65750,34 @@
   [last : i64]
   [var : i64]
   [fuel : i64]) : i64
+  (opt-loop-resolve-copy instrs phi-count last var fuel false))
+
+(define (opt-loop-resolve-copy
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [last : i64]
+  [var : i64]
+  [fuel : i64]
+  [address? : bool]) : i64
   (if (<= fuel 0)
     var
     (let
-      [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-      [def-index : i64 (opt-unroll-def-index (& slots) phi-count last var)]
+      [def-index : i64
+        (opt-unroll-def-index (& instrs.slots) phi-count last var)]
       (if (< def-index 0)
         var
-        (match (array-ref slots def-index)
-          [(Mov _ src ty)
-            (if (not (opt-narrow-int-or-char-type? (& ty)))
-              (match src
-                [(Var src-id)
-                  (opt-unroll-resolve-copy
-                    instrs
-                    phi-count
-                    last
-                    src-id
-                    (- fuel 1))]
-                [_ var])
+        (match (ir.compiler-ir-instr-seq-borrow instrs def-index)
+          [(Mov _ (Var src-id) ty)
+            (if (if address?
+              (opt-licm-data-pointer-type? ty)
+              (ir.ir-type-ref-int64? ty))
+              (opt-loop-resolve-copy
+                instrs
+                phi-count
+                last
+                src-id
+                (- fuel 1)
+                address?)
               var)]
           [_ var])))))
 
@@ -66913,7 +66922,8 @@
   (cond-var i64)
   (cond-index i64)
   (inext i64)
-  (mode i64))
+  (mode i64)
+  (unsigned? bool))
 
 ;; A counter seed produced by a phi in a synthesized multi-entry preheader
 ;; (such as a sign/prefix-skip branch before a short parser loop) should keep
@@ -67124,21 +67134,6 @@
               others))]
         [(No) (opt-unroll-trace-refuse (opt-unroll-reason-counter-phi))]))))
 
-;; The counter's step, SIGNED: `+1` is the ascending counter, `-1` the
-;; descending one. Three clauses, each a soundness condition of the guard the
-;; rewrite is about to emit:
-;;
-;;  * UNIT MAGNITUDE. Every guard here states that the K-th counter value from
-;;    `seed` is exactly `seed +- K`, and only a unit step makes that true.
-;;  * DIRECTION AGREEMENT with the latch. An incrementing counter latched by
-;;    `>= floor` is not a counted loop at all, and neither is a decrementing
-;;    one latched by `< bound`; the latch fixed `mode`, so the step must agree
-;;    with it or there is no trip count to divide.
-;;  * A SIGNED type for the descending form. Its guard adds K to the floor and
-;;    rejects the wrap with a signed `>=` in the counter's own type; at an
-;;    unsigned type `i - 1` at zero wraps to the top and `>= floor` never
-;;    fails. The ascending form keeps its own integer-type admission, so no
-;;    ascending loop changes class here.
 (define (opt-unroll-shape-step-admit
   [ctx : (OptUnrollShapeCtx blocks instrs)]
   [last : i64]
@@ -67153,9 +67148,9 @@
         (not (= signed-step 1)))
       (opt-unroll-trace-refuse (opt-unroll-reason-step-direction))]
     [(not
-        (if (> ctx.mode 0)
-          (opt-signed-integer-type? counter.ity)
-          (opt-integer-type? counter.ity)))
+        (if ctx.unsigned?
+          (and (= ctx.mode 0) (ir.ir-type-ref-u64? (& counter.ity)))
+          (opt-i64-type? (& counter.ity))))
       (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))]
     [else
       (match (opt-self-loop-phi
@@ -67166,6 +67161,9 @@
         counter.iphi
         ctx.inext)
         [(Some iphi-ty seed pred-label)
+          (unless
+            (ir.ir-type-ref-int64? (& iphi-ty))
+            (return (opt-unroll-trace-refuse (opt-unroll-reason-counter-type))))
           (opt-unroll-shape-finish
             ctx
             counter.iphi
@@ -67215,7 +67213,8 @@
   (phi-count i64)
   (last i64)
   (cond-var i64)
-  (cond-index i64))
+  (cond-index i64)
+  (unsigned? bool))
 
 (define (opt-unroll-shape-counter-arm
   [blocks : (& ir.CompilerIrBlockList)]
@@ -67239,7 +67238,8 @@
             scan.cond-var
             scan.cond-index
             (opt-unroll-resolve-copy instrs scan.phi-count scan.last cmp-src 16)
-            mode)
+            mode
+            scan.unsigned?)
           scan.last
           bound)
         (opt-unroll-trace-refuse (opt-unroll-reason-bound-not-invariant)))]
@@ -67267,7 +67267,14 @@
         (let
           [defs (opt-unroll-block-defs (& instrs.slots) 0 (+ last 1))]
           [scan : OptUnrollLatchScan
-            (OptUnrollLatchScan label copies phi-count last cond-var cond-index)]
+            (OptUnrollLatchScan
+              label
+              copies
+              phi-count
+              last
+              cond-var
+              cond-index
+              (ir.ir-type-unsigned-int? ty))]
           ;; Lt is normally ascending. An invariant on the left identifies
           ;; the reversed strict descending spelling, floor < inext.
           [mode : i64
@@ -68872,17 +68879,19 @@
       (if (= target from-label)
         (Jump to-label)
         instr)]
-    [(Branch cond then-label else-label)
-      (if (or (= then-label from-label) (= else-label from-label))
-        (Branch
-          cond
-          (if (= then-label from-label)
+    [(or (Branch cond yes no) (TotalEnumBranch cond yes no))
+      (let
+        [t : i64
+          (if (= yes from-label)
             to-label
-            then-label)
-          (if (= else-label from-label)
+            yes)]
+        [f : i64
+          (if (= no from-label)
             to-label
-            else-label))
-        instr)]
+            no)]
+        (match (& instr)
+          [(TotalEnumBranch _ _ _) (TotalEnumBranch cond t f)]
+          [_ (Branch cond t f)]))]
     [_ instr]))
 
 (define (opt-unroll-retarget-instrs
@@ -69447,10 +69456,8 @@
     (for [index (iterator.range 0 last)]
       (let
         [dst : i64
-          (ir.compiler-ir-instr-array-loop-dst-or
-            (& instrs.slots)
-            index
-            (- 0 1))]
+          (ir.compiler-ir-instr-dst
+            (ir.compiler-ir-instr-seq-borrow instrs index))]
         [read? : bool (opt-var-set-contains? (& outside) dst)]
         (when
           (and
@@ -69667,28 +69674,11 @@
   [phi-count : i64]
   [last : i64]
   [var : i64]) : i64
-  (let
-    [cur : i64 var]
-    [found : i64 -1]
-    [steps : i64 0]
-    (while (and (< steps 8) (< found 0))
-      (let
-        [hit : i64 -1]
-        (for [pos (iterator.range phi-count last)]
-          (when
-            (=
-              (ir.compiler-ir-instr-dst
-                (ir.compiler-ir-instr-seq-borrow instrs pos))
-              cur)
-            (set! hit pos)))
-        (if (< hit 0)
-          (set! steps 8)
-          (match (ir.compiler-ir-instr-seq-borrow instrs hit)
-            [(Mov _ (Var next-v) _)
-              (set! cur next-v)
-              (+= steps 1)]
-            [_ (set! found hit)]))))
-    found))
+  (opt-unroll-def-index
+    (& instrs.slots)
+    phi-count
+    last
+    (opt-unroll-resolve-copy instrs phi-count last var 8)))
 
 ;; Compute a sound loop-invariant upper bound `max_bound` on `bound` when an
 ;; ascending i64 loop body contains a signed Div/Mod by a
@@ -70643,7 +70633,7 @@
       (if (and
         (not counter.sub?)
         (= counter.step 1)
-        (opt-integer-type? counter.ity))
+        (ir.ir-type-ref-int64? (& counter.ity)))
         (match (opt-self-loop-phi
           instrs
           label
@@ -70954,6 +70944,14 @@
   [ty : ir.CompilerIrType]) : bool
   (not (opt-dce-binop-traps? op rhs ty)))
 
+(define (opt-loop-call-base-var
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [last : i64]
+  [base : (& ir.CompilerIrValue)]) : i64
+  (match base
+    [(Var id) (opt-loop-resolve-copy instrs 0 last id 16 true)]
+    [_ -1]))
+
 ;; Locate `ptr-var`'s defining `gep base, iphi` and check that it steps by the
 ;; fill's eight bytes and that the base is loop-invariant (defined outside).
 (define (opt-fill-call-gep-of
@@ -70970,11 +70968,7 @@
           (match offset
             [(Var offset-var)
               (let
-                [base-var : i64 (opt-loop-call-value-var base)]
-                [resolved-base : i64
-                  (if (>= base-var 0)
-                    (opt-unroll-resolve-copy instrs 0 last base-var 16)
-                    base-var)]
+                [resolved-base : i64 (opt-loop-call-base-var instrs last base)]
                 (if (and
                   (= offset-var iphi)
                   (opt-affine-64bit-type? (& (ir-ty elem-ty)))
@@ -71591,11 +71585,7 @@
           (return
             (let
               [defs : OptVarSet (opt-unroll-block-defs (& instrs.slots) 0 last)]
-              [base-var : i64 (opt-loop-call-value-var base)]
-              [resolved-base : i64
-                (if (>= base-var 0)
-                  (opt-unroll-resolve-copy instrs 0 last base-var 16)
-                  base-var)]
+              [resolved-base : i64 (opt-loop-call-base-var instrs last base)]
               (and
                 (= (opt-copy-call-elem-width (& (ir-ty elem-ty))) width)
                 (opt-loop-value-fixed?
@@ -72677,22 +72667,6 @@
 ;; resolves to the original var while the phi seeds (counter literal, chained
 ;; back values) keep their mappings. Phi destinations are prefix defs, outside
 ;; this range, so the reseed never touches them.
-(define (opt-unroll-const-instr-dst-or
-  [instr : (& instr ir.CompilerIrInstr)]
-  [fallback : i64]) : i64
-  (match instr
-    [(or (Mov dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
-         (UnOp dst _ _ _) (Gep dst _ _ _) (Load dst _ _) (LaneId dst _ _)
-         (Splat dst _ _ _) (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _)
-         (VectorLoad dst _ _ _ _))
-      dst]
-    [(VectorBinOp payload-box) (deref payload-box).dst]
-    [(VectorUnOp payload-box) (deref payload-box).dst]
-    [(VectorCompare payload-box) (deref payload-box).dst]
-    [(Select payload-box) (deref payload-box).dst]
-    [(FloatMulAdd payload-box) (deref payload-box).dst]
-    [_ fallback]))
-
 (define (opt-unroll-const-reseed-body-defs
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [index : i64]
@@ -72701,9 +72675,7 @@
   (for [at (iterator.range index last)]
     (let
       [dst : i64
-        (opt-unroll-const-instr-dst-or
-          (ir.compiler-ir-instr-seq-borrow instrs at)
-          -1)]
+        (ir.compiler-ir-instr-dst (ir.compiler-ir-instr-seq-borrow instrs at))]
       (when (>= dst 0) (opt-unroll-remap-set remap dst (Var dst))))))
 
 (define (opt-unroll-const-init-values [others : (& others OptUnrollPhiList)]) : ir.CompilerIrValueSeq
@@ -72911,10 +72883,7 @@
               (if (< def-index 0)
                 (Some id 0 0)
                 (match (array-ref slots def-index)
-                  [(Mov _ src _)
-                    (match src
-                      [(I64 k) (Some (- 0 1) 0 k)]
-                      [_ (No)])]
+                  [(Mov _ (I64 k) (or (I64) (U64))) (Some -1 0 k)]
                   [(Cast _ src from-ty to-ty)
                     (if (opt-unroll-const-guard-reinterpret-cast?
                       from-ty.bits
@@ -72962,10 +72931,7 @@
           (if (< def-index 0)
             (Some (Var id))
             (match (ir.compiler-ir-instr-seq-borrow instrs def-index)
-              [(Mov _ src _)
-                (match (& src)
-                  [(I64 _) (Some src)]
-                  [_ (No)])]
+              [(Mov _ (I64 k) (or (I64) (U64))) (Some (I64 k))]
               [(Cast _ src from-ty to-ty)
                 (if (opt-unroll-const-guard-reinterpret-cast?
                   from-ty.bits
@@ -73244,9 +73210,8 @@
   (for [index (iterator.range index last)]
     (let
       [dst : i64
-        (let
-          [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-          (opt-unroll-const-instr-dst-or instr (- 0 1)))]
+        (ir.compiler-ir-instr-dst
+          (ir.compiler-ir-instr-seq-borrow instrs index))]
       (when (and (>= dst 0) (opt-var-set-contains? uses dst)) (return false))))
   true)
 
@@ -73263,7 +73228,7 @@
   (for [index (iterator.range index last)]
     (let
       [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-      [dst : i64 (opt-unroll-const-instr-dst-or instr (- 0 1))]
+      [dst : i64 (ir.compiler-ir-instr-dst instr)]
       (when
         (and (>= dst 0) (opt-var-set-contains? exit-uses dst))
         (match (opt-unroll-const-guard-def-ty instr)
@@ -73791,34 +73756,49 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [last : i64]) : bool
-  (for [index (iterator.range 0 last)]
-    (let
-      [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-      (unless (opt-unroll-simd-body-instr-ok? instr) (return false))
+  [last : i64]
+  [index-var : i64]
+  [next-var : i64]
+  [cond-var : i64]) : bool
+  (let
+    [outside
+      (opt-unroll-const-outside-uses
+        (ir.compiler-ir-block-list-view blocks)
+        label)]
+    [used (opt-var-set-new 64)]
+    [fresh (opt-var-set-new 64)]
+    (for [index (iterator.range 0 last)]
       (let
-        [dst : i64
-          (match instr
-            [(VectorShuffle payload-box) (deref payload-box).dst]
-            [(MaskNot dst _ _) dst]
-            [_ -1])]
-        ;; These destinations are freshened per gang. In particular each
-        ;; shuffle needs a unique destination for its backend check labels.
+        [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+        [dst (ir.compiler-ir-instr-dst instr)]
+        (unless (opt-unroll-simd-body-instr-ok? instr) (return false))
+        (opt-update-instr-uses!
+          instr
+          opt-var-set-add!
+          opt-var-set-add-short!
+          (&mut used))
         (when
-          (and
-            (>= dst 0)
-            (or
-              (opt-var-set-contains?
-                (& (opt-unroll-uses-before instrs 0 (+ index 1)))
-                dst)
-              (opt-var-set-contains?
-                (&
-                  (opt-unroll-const-outside-uses
-                    (ir.compiler-ir-block-list-view blocks)
-                    label))
-                dst)))
-          (return false)))))
-  true)
+          (>= dst 0)
+          (when
+            (or (= dst index-var) (= dst next-var) (= dst cond-var))
+            (return false))
+          (match (opt-unroll-simd-recurrent-vector-dst instr)
+            [(Some _)
+              (when (opt-var-set-contains? (& fresh) dst) (return false))]
+            [(None)
+              (when
+                (or
+                  (opt-var-set-contains? (& used) dst)
+                  (opt-var-set-contains? (& outside) dst))
+                (return false))
+              (opt-var-set-add! (&mut fresh) dst)]))))
+    (not
+      (or
+        (opt-var-set-contains? (& used) next-var)
+        (opt-var-set-contains? (& used) cond-var)
+        (and
+          (opt-var-set-contains? (& outside) cond-var)
+          (opt-var-set-contains? (& (opt-lent-vars blocks)) cond-var))))))
 
 (define (opt-unroll-simd-body-has-vector?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -74037,6 +74017,9 @@
             true
             state)]
         [(VectorStore payload)
+          (when
+            (opt-value-is-var? (& payload.value) scan.index-var)
+            (return (Fail)))
           (opt-unroll-simd-memory-record
             type-segment-bases
             defs
@@ -74066,7 +74049,45 @@
   (label i64)
   (instrs (& instrs ir.CompilerIrInstrSeq))
   (cond-index i64)
+  (cond-var i64)
   (tail-label i64))
+
+(define (opt-unroll-simd-seed?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [pred : i64]
+  [index : i64]
+  [next : i64]
+  [step : i64]) : bool
+  (match (opt-bce-mb-find-block-seq
+    (ir.compiler-ir-block-list-view blocks)
+    pred)
+    [(No) false]
+    [(Some instrs)
+      (let
+        [index-at : i64 -1]
+        [next-at : i64 -1]
+        (for [at (iterator.range 0 instrs.len)]
+          (let
+            [dst
+              (ir.compiler-ir-instr-dst
+                (ir.compiler-ir-instr-seq-borrow instrs at))]
+            (when (= dst index) (set! index-at at))
+            (when (= dst next) (set! next-at at))))
+        (when (< next-at 0) (return false))
+        (match (ir.compiler-ir-instr-seq-borrow instrs next-at)
+          [(BinOp _ (Add) (Var src) (I64 k) ty)
+            (and
+              (> next-at index-at)
+              (= src index)
+              (= k step)
+              (ir.ir-type-i64? ty))]
+          [(Mov _ (I64 limit) (I64))
+            (and
+              (>= index-at 0)
+              (match (ir.compiler-ir-instr-seq-borrow instrs index-at)
+                [(Mov _ (I64 start) (I64)) (= (+ start step) limit)]
+                [_ false]))]
+          [_ false]))]))
 
 (define (opt-unroll-simd-shape-finish
   [ctx : (OptUnrollSimdSite blocks instrs)]
@@ -74081,7 +74102,7 @@
           (match (ir.compiler-ir-instr-seq-borrow
             ctx.instrs
             (- ctx.cond-index 2))
-            [(Mov move-dst (Var move-next) move-ty)
+            [(Mov move-dst (Var move-next) (I64))
               (let
                 [defs : OptVarSet
                   (opt-unroll-block-defs
@@ -74096,16 +74117,19 @@
                     (> step 0)
                     (<= step 1024)
                     (ir.ir-type-i64? ity)
-                    (match move-ty
-                      [(I64) true]
-                      [_ false])
+                    (!= index-var next-var)
+                    (!= ctx.cond-var index-var)
+                    (!= ctx.cond-var next-var)
                     (!= ctx.label ctx.entry-label)
                     (opt-var-set-invariant-bound? (& defs) bound)
                     (opt-unroll-simd-body-ok?
                       ctx.blocks
                       ctx.label
                       ctx.instrs
-                      ctx.cond-index)
+                      (- ctx.cond-index 2)
+                      index-var
+                      next-var
+                      ctx.cond-var)
                     (opt-unroll-simd-body-has-vector? ctx.instrs ctx.cond-index)
                     (not
                       (opt-cfg-block-exists?
@@ -74127,6 +74151,12 @@
                     (unless
                       (and
                         (opt-unroll-pred-retargetable? ctx.blocks pred-label)
+                        (opt-unroll-simd-seed?
+                          ctx.blocks
+                          pred-label
+                          index-var
+                          next-var
+                          step)
                         (match (opt-cfg-find-block-ref
                           ctx.blocks
                           ctx.tail-label)
@@ -74163,7 +74193,7 @@
                                 ctx.cond-index
                                 load-count
                                 store-count)
-                              (I64)
+                              ctx.cond-var
                               bound
                               cmp-op
                               memory-bases
@@ -74187,13 +74217,12 @@
           (let
             [cond-index : i64 (- (ir.compiler-ir-instr-seq-count instrs) 2)]
             (match (ir.compiler-ir-instr-seq-borrow instrs cond-index)
-              [(BinOp cond-dst cmp-op cmp-lhs bound _)
-                (if (and
-                  (= cond-dst cond-var)
-                  (match (& cmp-op)
-                    [(or (Lt) (Le)) true]
-                    [_ false]))
-                  (opt-unroll-simd-shape-finish
+              [(BinOp cond-dst op lhs rhs ty)
+                (unless
+                  (and (= cond-dst cond-var) (ir.ir-type-i64? ty))
+                  (return (No)))
+                (let
+                  [site
                     (OptUnrollSimdSite
                       type-segment-bases
                       blocks
@@ -74201,11 +74230,18 @@
                       label
                       (& instrs)
                       cond-index
-                      false-label)
-                    cmp-op
-                    (& cmp-lhs)
-                    bound)
-                  (No))]
+                      cond-var
+                      false-label)]
+                  (match (& op)
+                    [(or (Lt) (Le))
+                      (opt-unroll-simd-shape-finish site op (& lhs) rhs)]
+                    [(or (Gt) (Ge))
+                      (opt-unroll-simd-shape-finish
+                        site
+                        (opt-swap-compare-op op)
+                        (& rhs)
+                        lhs)]
+                    [_ (No)]))]
               [_ (No)]))]
         [(No) (No)])]))
 
@@ -74301,45 +74337,6 @@
             (deref (& payload.ty)))]
         [_ (opt-unroll-clone-instr! edits rw remap cell copy instr)])]))
 
-;; Software-pipeline pure 128-bit SSE2 streaming map gangs (deferring each
-;; gang's VectorStore by 4 gangs behind subsequent gang loads+binops). This
-;; decouples store addresses from nearby loads (avoiding 4K/32K store-to-load
-;; aliasing hazards), keeps loads and stores balanced per cycle on L1D-resident
-;; loops, and uses only 4 live result vector registers so nothing spills.
-;; Require the single VectorStore to sit at (- last 1) so lifting it out of
-;; body-seq cannot move a store past a later VectorLoad in the same gang.
-(define (opt-unroll-simd-store-pipeline-depth
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [last : i64]
-  [gangs : i64]) : i64
-  (if (or (< gangs 8) (> last 6))
-    0
-    (if (not (opt-unroll-simd-128bit? instrs last))
-      0
-      (let
-        [loads : i64 0]
-        [stores : i64 0]
-        (for [index (iterator.range 0 last)]
-          (match (opt-unroll-simd-recurrent-vector-dst
-            (ir.compiler-ir-instr-seq-borrow instrs index))
-            [(Some _) (return 0)]
-            [(None) unit])
-          (match (ir.compiler-ir-instr-seq-borrow instrs index)
-            [(VectorLoad _ _ _ _ _) (+= loads 1)]
-            [(VectorStore _)
-              (if (= index (- last 1))
-                (+= stores 1)
-                (return 0))]
-            [(or (VectorBinOp _) (Mov _ _ _)) unit]
-            [(VectorUnOp payload-box)
-              (match (& (deref payload-box).mask)
-                [(No) unit]
-                [(Some _) (return 0)])]
-            [_ (return 0)]))
-        (if (and (>= loads 2) (= stores 1))
-          4
-          0)))))
-
 ;; Emit sequential remapped copies for the selected group size.
 (define (opt-unroll-simd-copies
   [edits : (&mut edits OptCloneSpans)]
@@ -74353,68 +74350,25 @@
   [step : i64]
   [gangs : i64]) : ir.CompilerIrInstrSeq
   (let
-    [depth : i64 (opt-unroll-simd-store-pipeline-depth instrs last gangs)]
-    [body-builder : ir.CompilerIrInstrBuilder
+    [out : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (* gangs last))]
-    [store-builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity
-        (if (> depth 0)
-          gangs
-          0))]
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     (for [copy (iterator.range 0 gangs)]
       (for [index (iterator.range 0 last)]
-        (let
-          [cloned : ir.CompilerIrInstr
-            (opt-unroll-simd-clone-instr
-              edits
-              (&mut rw)
-              type-segment-bases
-              remap
-              cell
-              memory-bases
-              group-bases
-              step
-              copy
-              (ir.compiler-ir-instr-seq-borrow instrs index))]
-          (if (and
-            (> depth 0)
-            (match (& cloned)
-              [(VectorStore _) true]
-              [_ false]))
-            (ir.compiler-ir-instr-builder-push! (&mut store-builder) cloned)
-            (ir.compiler-ir-instr-builder-push! (&mut body-builder) cloned)))))
-    (if (= depth 0)
-      (ir.compiler-ir-instr-builder-to-seq body-builder)
-      (let
-        [non-store : i64 (- last 1)]
-        [body-seq : ir.CompilerIrInstrSeq
-          (ir.compiler-ir-instr-builder-to-seq body-builder)]
-        [store-seq : ir.CompilerIrInstrSeq
-          (ir.compiler-ir-instr-builder-to-seq store-builder)]
-        [out : ir.CompilerIrInstrBuilder
-          (ir.compiler-ir-instr-builder-with-capacity (* gangs last))]
-        (for [copy (iterator.range 0 gangs)]
-          (ir.compiler-ir-instr-builder-append-seq-range!
-            (&mut out)
-            (&mut body-seq)
-            (* copy non-store)
-            (* (+ copy 1) non-store))
-          (when
-            (>= copy depth)
-            (let
-              [sidx : i64 (- copy depth)]
-              (ir.compiler-ir-instr-builder-append-seq-range!
-                (&mut out)
-                (&mut store-seq)
-                sidx
-                (+ sidx 1)))))
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut out)
-          (&mut store-seq)
-          (- gangs depth)
-          gangs)
-        (ir.compiler-ir-instr-builder-to-seq out)))))
+          (opt-unroll-simd-clone-instr
+            edits
+            (&mut rw)
+            type-segment-bases
+            remap
+            cell
+            memory-bases
+            group-bases
+            step
+            copy
+            (ir.compiler-ir-instr-seq-borrow instrs index)))))
+    (ir.compiler-ir-instr-builder-to-seq out)))
 
 (define (opt-unroll-simd-group-vars!
   [cell : (&mut cell (__tl_dyn-array i64))]
@@ -74464,7 +74418,6 @@
         [index-var : i64 shape.index-var]
         [step : i64 shape.step]
         [group-step : i64 (* step shape.gangs)]
-        [ity : ast.AstType shape.ity]
         [bound : ir.CompilerIrValue shape.bound]
         [cmp-op : ir.CompilerIrBinOp shape.cmp-op]
         [pred-label : i64 shape.pred-label]
@@ -74497,7 +74450,7 @@
             shape.gangs)]
         [end-index : i64 (opt-bce-version-alloc-var (&mut cell))]
         [end-next : i64 (opt-bce-version-alloc-var (&mut cell))]
-        [remainder-ok : i64 (opt-bce-version-alloc-var (&mut cell))]
+        [remainder-ok : i64 shape.cond-var]
         [ngroup : i64 (opt-bce-version-alloc-var (&mut cell))]
         [gwrap : i64 (opt-bce-version-alloc-var (&mut cell))]
         [gfirst : i64 (opt-bce-version-alloc-var (&mut cell))]
@@ -74575,7 +74528,7 @@
             (ir.compiler-ir-instr-seq4
               (Mov index-var (Var end-index) (I64))
               (Mov shape.next-var (Var end-next) (I64))
-              (ir.ir-binop remainder-ok cmp-op (Var end-next) bound ity)
+              (ir.ir-binop remainder-ok cmp-op (Var end-next) bound (I64))
               (Branch (Var remainder-ok) label tail-label)))]
         (Some
           (opt-blocks-build
