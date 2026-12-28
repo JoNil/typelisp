@@ -5859,7 +5859,7 @@
           (and (> index 0) (string.eq path last-path))
           (compiler_ast_types.ast-decl-path-list-push-with-owner-and-provenance-id
             (&mut out)
-            (string.copy (& path))
+            (compiler_diagnostic.compiler-diagnostic-shown-path (& path))
             -1
             -1)
           (set! last-path path))))
@@ -6603,14 +6603,12 @@
               path)
               [(OkIoString id) (= (string.string-length (& id)) 0)]
               [_ false]))
-          (when
-            (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
-            (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
-              path)
-              [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
-                (return
-                  (compiler_diagnostic.compiler-diagnostic-source-index text))]
-              [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) unit]))
+          (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
+            path)
+            [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
+              (return
+                (compiler_diagnostic.compiler-diagnostic-source-index text))]
+            [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) unit])
           (when
             human
             (return (compiler_diagnostic.compiler-diagnostic-source-index ""))))]))

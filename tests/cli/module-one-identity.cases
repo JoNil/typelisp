@@ -480,7 +480,7 @@ stderr contains error[E0305]
 step comptime-source
 run check stdlib/user_ct.tl --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0301]
+stderr contains error[E0305]
 step base64-prebuilt
 run check stdlib/user_b64.tl
 exit 1
@@ -488,7 +488,7 @@ stderr contains error[E0305]
 step base64-source
 run check stdlib/user_b64.tl --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0301]
+stderr contains error[E0305]
 step base64-rev-prebuilt
 run check stdlib/user_b64_rev.tl
 exit 1
@@ -496,7 +496,7 @@ stderr contains error[E0305]
 step base64-rev-source
 run check stdlib/user_b64_rev.tl --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0301]
+stderr contains error[E0305]
 
 # Nothing loads these again (see c415-stdlib-entry-conflict for a file that its
 # imports do), so the edited file is the only one and the compiler checks it.

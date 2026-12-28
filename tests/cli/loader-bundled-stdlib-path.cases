@@ -1,0 +1,160 @@
+# A bundled stdlib file has a path of its own: an error in one never quotes the
+# unnamed `stdlib/` directory of the working directory, and an error in a file
+# of that directory quotes that file.
+do none
+target -
+opt -
+
+# Message 1: error in a bundled generic module with an unrelated ./stdlib/hashmap.tl
+case bundled-file-quotes-itself
+sh mkdir -p "{{dir}}/stdlib" && awk 'BEGIN { for (i = 1; i <= 400; i++) print ";; WRONG FILE" }' > "{{dir}}/stdlib/hashmap.tl"
+file generated.tl
+(import stdlib.hashmap)
+(defstruct K (x f64))
+(import (hashmap.hashmap K i64) as m)
+(define (main) : i64 (let [q : m.HashMap (m.new)] 0))
+end-file
+cwd {{dir}}
+step prebuilt
+run check generated.tl --target {{host-target}}
+exit 1
+stderr contains --> stdlib/hashmap.tl:
+stderr contains `(stdlib.hash.inline-hash ,K key "value")
+stderr contains `(stdlib.hash.normalize (stdlib.hash.owner-hash ,T ,operand))
+stderr not-contains WRONG FILE
+step source
+run check generated.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains --> stdlib/hashmap.tl:
+stderr contains `(stdlib.hash.inline-hash ,K key "value")
+stderr contains `(stdlib.hash.normalize (stdlib.hash.owner-hash ,T ,operand))
+stderr not-contains WRONG FILE
+
+# Message 2: error in a bundled generic module without ./stdlib/hashmap.tl (prebuilt text + JSON)
+case bundled-file-quotes-without-disk-copy
+file generated.tl
+(import stdlib.hashmap)
+(defstruct K (x f64))
+(import (hashmap.hashmap K i64) as m)
+(define (main) : i64 (let [q : m.HashMap (m.new)] 0))
+end-file
+cwd {{dir}}
+step prebuilt-text
+run check generated.tl --target {{host-target}}
+exit 1
+stderr contains --> stdlib/hashmap.tl:
+stderr contains `(stdlib.hash.inline-hash ,K key "value")
+stderr contains `(stdlib.hash.normalize (stdlib.hash.owner-hash ,T ,operand))
+stderr not-contains embedded-stdlib
+step prebuilt-json
+run check generated.tl --target {{host-target}} --message-format json
+exit 1
+stdout contains "path":"stdlib/hashmap.tl"
+stdout contains "path":"stdlib/hash.tl"
+stdout not-contains "byte_offset":null
+stdout not-contains embedded-stdlib
+
+case local-file-quotes-itself
+file stdlib/hashmap.tl
+(define (local-oops) : i64 "text")
+end-file
+cwd {{dir}}
+step entry
+run check stdlib/hashmap.tl --target {{host-target}}
+exit 1
+stderr contains | (define (local-oops) : i64 "text")
+step entry-source
+run check stdlib/hashmap.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains | (define (local-oops) : i64 "text")
+
+# An own file `stdlib/env.tl` with its own module beside the bundled
+# `stdlib.env` is a file of its own on both routes.
+case own-file-beside-bundled
+file stdlib/env.tl
+(module my_env)
+(define (mine) : i64 33)
+end-file
+file stdlib/app.tl
+(import env as mine)
+(import stdlib.env as real)
+(define (main) : i64 (+ (mine.mine) (if (real.var-exists? "PATH") 1 0)))
+end-file
+cwd {{dir}}
+step prebuilt
+run run stdlib/app.tl
+exit 34
+step source
+run run stdlib/app.tl --no-prebuilt-stdlib
+exit 34
+
+# Message 3: E0305 when a disk file declaring a stdlib module clashes with the
+# bundled module — points at the disk file on both routes, without <tli-stdlib>:
+# or <embedded-stdlib>:.
+case second-bundled-file-points-at-disk
+file base64.tl
+(module stdlib.base64)
+(define (own-line) : i64 3)
+end-file
+file main.tl
+(import base64 as mine) (import stdlib.base64 as s)
+(define (main) : i64 (+ (mine.own-line) (s.base64-value 67)))
+end-file
+cwd {{dir}}
+step prebuilt
+run check main.tl --target {{host-target}}
+exit 1
+stderr contains --> base64.tl:1:1
+stderr contains | (module stdlib.base64)
+stderr not-contains embedded-stdlib
+step source
+run check main.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains --> base64.tl:1:1
+stderr contains | (module stdlib.base64)
+stderr not-contains embedded-stdlib
+
+case entry-clashes-with-bundled-stdlib
+file stdlib/base64.tl
+(module stdlib.base64)
+(import helper)
+(define (sentinel) : i64 77)
+(define (main) : i64 (helper.via))
+end-file
+file stdlib/helper.tl
+(import stdlib.base64 as b)
+(define (via) : i64 (b.sentinel))
+end-file
+cwd {{dir}}
+step prebuilt
+run check stdlib/base64.tl --target {{host-target}}
+exit 1
+stderr contains error[E0305]
+stderr contains two sources, stdlib/base64.tl and the compiler's own stdlib.base64
+stderr contains --> stdlib/base64.tl:1:1
+stderr contains | (module stdlib.base64)
+stderr not-contains <tli-stdlib>:
+stderr not-contains embedded-stdlib
+step source
+run check stdlib/base64.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0305]
+stderr contains two sources, stdlib/base64.tl and the compiler's own stdlib.base64
+stderr contains --> stdlib/base64.tl:1:1
+stderr contains | (module stdlib.base64)
+stderr not-contains <tli-stdlib>:
+stderr not-contains embedded-stdlib
+
+# Message 4: a missing include names the path as it is looked up, without a `./`.
+case missing-include-path
+file stdlib/reader.tl
+(include-str text "missing.txt")
+(define (main) : i64 0)
+end-file
+cwd {{dir}}
+step missing
+run check stdlib/reader.tl --target {{host-target}}
+exit 1
+stderr contains error[E0302]
+stderr contains resolved stdlib/missing.txt
+stderr not-contains ./stdlib/missing.txt

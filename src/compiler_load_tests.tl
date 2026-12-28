@@ -3610,14 +3610,17 @@
     (not
       (load.compiler-load-embedded-stdlib-contains? "definitely_missing_xyz.tl"))
     (not (load.compiler-load-embedded-stdlib-contains? "../string.tl"))
-    (load.compiler-load-embedded-stdlib-contains-path? "stdlib/net/ip.tl")
+    (load.compiler-load-embedded-stdlib-contains-path?
+      "<embedded-stdlib>:stdlib/net/ip.tl")
     (not
       (load.compiler-load-embedded-stdlib-contains-path?
-        "stdlib/definitely_missing_xyz.tl"))
-    (load.compiler-load-embedded-stdlib-contains-path? "stdlib/string.tl")
+        "<embedded-stdlib>:stdlib/definitely_missing_xyz.tl"))
+    (load.compiler-load-embedded-stdlib-contains-path?
+      "<embedded-stdlib>:stdlib/string.tl")
     (not
       (load.compiler-load-embedded-stdlib-contains-path?
-        "stdlib/definitely_missing_xyz.tl"))
+        "<embedded-stdlib>:stdlib/definitely_missing_xyz.tl"))
+    (not (load.compiler-load-embedded-stdlib-contains-path? "stdlib/string.tl"))
     (not (load.compiler-load-embedded-stdlib-contains-path? "src/string.tl"))))
 
 ;; A parse error inside an imported file surfaces a diagnostic whose path is the
@@ -6994,6 +6997,8 @@
     [_unrooted : unit
       (load.compiler-load-session-state-embedded-provenance-reset!
         (& load.compiler-load-active-session-state))]
+    [active : load.CompilerLoadSessionState
+      load.compiler-load-active-session-state]
     [unrooted : i64
       (load.compiler-load-provider-id-for-path "stdlib/vector.tl")]
     [tli-stdlib-path : String
@@ -7016,7 +7021,8 @@
     [disk-after-tli-stdlib : i64
       (load.compiler-load-provider-id-for-path "stdlib/vector.tl")]
     [_dummy-cwd-stdlib : unit
-      (load.compiler-load-note-embedded-equivalent-if-matching!
+      (load.compiler-load-session-state-note-embedded-equivalent-if-matching!
+        (&mut active)
         "dummy.tl"
         "stdlib/dummy.tl")]
     [unrooted-after-dummy : i64
@@ -7030,7 +7036,8 @@
       (load.compiler-load-session-state-embedded-provenance-reset!
         (& load.compiler-load-active-session-state))]
     [_claim-prelude : unit
-      (load.compiler-load-note-embedded-equivalent-if-matching!
+      (load.compiler-load-session-state-note-embedded-equivalent-if-matching!
+        (&mut active)
         "runtime.tl"
         "modified-root/stdlib/runtime.tl")]
     [unrooted-prelude : i64
@@ -7634,14 +7641,9 @@
   (load.compiler-load-session-reset-interns!)
   (cbi.compiler-builtin-initialize-for-parse!)
   (if embedded?
-    ;; Inline tests carry no embedded payload: record the settlement the
-    ;; resolver makes when this load reads `stdlib/format.tl` from it.
-    (begin
-      (load.compiler-load-session-state-note-resolved-source!
-        (& load.compiler-load-active-session-state)
-        "stdlib/format.tl"
-        true)
-      unit)
+    ;; Inline tests carry no embedded payload: note what this load notes when
+    ;; it reads `stdlib/format.tl` from it.
+    (load.compiler-load-note-embedded-module! "stdlib/format.tl")
     unit)
   (load.compiler-load-file-with-paths-and-roots-cfg
     "target/exp/compiler-load-embedded-prelude/entry.tl"
@@ -7766,7 +7768,7 @@
 ;; generated-import resolution or disk checks (on Windows, probing `<` / `>` /
 ;; `:` names returns ERROR_INVALID_NAME instead of expected absence), and
 ;; Windows backslash / drive-qualified paths must normalize identically under
-;; configured roots and unconfigured local stdlib suffix tracking (#11186).
+;; configured roots (#11186).
 (define (compiler-load-synthetic-provenance-and-windows-paths-ok?) : bool
   (let
     [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
@@ -7803,66 +7805,15 @@
         (and
           (not
             (load.compiler-load-module-source-on-disk?
-              (& load.compiler-load-active-session-state)
               "<embedded-stdlib>:stdlib/args.tl"))
           (not
             (load.compiler-load-module-source-on-disk?
-              (& load.compiler-load-active-session-state)
               "<tli-stdlib>:stdlib/args.tl"))
-          (not
-            (load.compiler-load-module-source-on-disk?
-              (& load.compiler-load-active-session-state)
-              "<generated>"))
-          (not
-            (load.compiler-load-module-source-on-disk?
-              (& load.compiler-load-active-session-state)
-              "tli:stdlib.args"))
-          (not
-            (load.compiler-load-module-source-on-disk?
-              (& load.compiler-load-active-session-state)
-              "")))]
-      ;; Unconfigured local stdlib with Windows backslash paths: embedded
-      ;; suffix resolves for `math.tl` only, never for sibling `evil.tl`.
-      [math-suffix-id : i64 (ci.intern "math.tl")]
-      [_note-win-rel : unit
-        (load.compiler-load-session-note-stdlib-path!
-          math-suffix-id
-          "math.tl"
-          "stdlib\\math.tl")]
-      [win-rel-suffix-ok? : bool
-        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
-          (& (load.compiler-load-serial-test-session-state))
-          "stdlib\\math.tl")
-          [(CompilerLoadSomePath suffix) (string.eq (& suffix) "math.tl")]
-          [(CompilerLoadNoPath) false])]
-      [win-rel-evil-rejected? : bool
-        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
-          (& (load.compiler-load-serial-test-session-state))
-          "stdlib\\evil.tl")
-          [(CompilerLoadNoPath) true]
-          [(CompilerLoadSomePath _) false])]
-      [_reset-drive : unit
-        (load.compiler-load-session-state-embedded-provenance-reset!
-          (& load.compiler-load-active-session-state))]
-      [_note-win-drive : unit
-        (load.compiler-load-session-note-stdlib-path!
-          math-suffix-id
-          "math.tl"
-          "D:\\work\\stdlib\\math.tl")]
-      [win-drive-suffix-ok? : bool
-        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
-          (& (load.compiler-load-serial-test-session-state))
-          "D:\\work\\stdlib\\math.tl")
-          [(CompilerLoadSomePath suffix) (string.eq (& suffix) "math.tl")]
-          [(CompilerLoadNoPath) false])]
-      [win-drive-evil-rejected? : bool
-        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
-          (& (load.compiler-load-serial-test-session-state))
-          "D:\\work\\stdlib\\evil.tl")
-          [(CompilerLoadNoPath) true]
-          [(CompilerLoadSomePath _) false])]
+          (not (load.compiler-load-module-source-on-disk? "<generated>"))
+          (not (load.compiler-load-module-source-on-disk? "tli:stdlib.args"))
+          (not (load.compiler-load-module-source-on-disk? "")))]
       ;; Configured Windows backslash stdlib root: paths under the root are
-      ;; stdlib providers and bypass unconfigured disk suffix verification;
+      ;; stdlib providers;
       ;; prefix-collision siblings, `..` escapes, and synthetic tags are not.
       [_note-win-root : unit
         (load.compiler-load-session-state-note-stdlib-root!
@@ -7883,30 +7834,18 @@
           (not (load.compiler-load-stdlib-provider-path? "<generated>"))
           (not (load.compiler-load-stdlib-provider-path? "tli:stdlib.args"))
           (not (load.compiler-load-stdlib-provider-path? "")))]
-      [win-root-skips-unconfigured? : bool
-        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
-          (& (load.compiler-load-serial-test-session-state))
-          "C:\\fake-win-stdlib\\math.tl")
-          [(CompilerLoadNoPath) true]
-          [(CompilerLoadSomePath _) false])]
       (load.compiler-load-session-reset-pools!)
       (load.compiler-load-session-state-embedded-provenance-reset!
         (& load.compiler-load-active-session-state))
       (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
       (and
-        (string.eq (& gen-from-embedded) "stdlib/args.tl")
+        (string.eq (& gen-from-embedded) "<embedded-stdlib>:stdlib/args.tl")
         (string.eq (& gen-from-tli) "stdlib/args.tl")
         (string.eq (& gen-from-generated) "stdlib/args.tl")
         (string.eq (& gen-from-tli-tag) "stdlib/args.tl")
         (string.eq (& gen-from-empty) "stdlib/args.tl")
         synthetic-not-disk?
-        (or
-          (not (ces.compiler-embedded-stdlib-contains? "math.tl"))
-          (and win-rel-suffix-ok? win-drive-suffix-ok?))
-        win-rel-evil-rejected?
-        win-drive-evil-rejected?
-        win-root-under-ok?
-        win-root-skips-unconfigured?))))
+        win-root-under-ok?))))
 
 (test
   compiler-load-synthetic-provenance-and-windows-paths
@@ -7915,7 +7854,7 @@
     (io.panic
       "synthetic provenance tags must not probe disk and Windows backslash paths must normalize consistently")))
 
-(define (compiler-load-stamp-seen-provenance-ok?) : bool
+(define (compiler-load-bundled-holder-ok?) : bool
   (let
     [mod-comptime : i64 (load.compiler-load-source-path-id "stdlib.comptime")]
     [mod-other : i64 (load.compiler-load-source-path-id "app.other")]
@@ -7934,7 +7873,7 @@
           (sym_i64_env.sym-i64-bind-id
             (sym_i64_env.sym-i64-empty)
             mod-comptime
-            raw-id)
+            embedded-id)
           mod-other
           other-id)
         dedup-key
@@ -7944,19 +7883,20 @@
     [paths0 : ast.AstDeclPathList
       (ast.ast-decl-path-list-prepend-builder-with-owner-id
         "stdlib/comptime.tl"
-        raw-id
+        embedded-id
         (ast.ast-decl-path-list-new))]
     [modules0 : ast.AstDeclModuleList
       (ast.ast-decl-module-cons-id
         mod-comptime
         (& (ast.ast-decl-module-list-new)))]
-    [stamped : load.ResultCompilerLoadWithPaths
-      (load.compiler-load-stamp-result-provenance-id
-        (load.ResultCompilerLoadWithPaths.Ok decls0 paths0 modules0 seen0)
-        raw-id
-        "stdlib/comptime.tl"
-        (& embedded-path))]
-    (match stamped
+    [forged-other : sym_i64_env.SymI64Env
+      (sym_i64_env.sym-i64-bind-id seen0 mod-comptime other-id)]
+    [forged-entry : sym_i64_env.SymI64Env
+      (sym_i64_env.sym-i64-bind-id
+        (sym_i64_env.sym-i64-bind-id seen0 mod-comptime forged-id)
+        (load.compiler-load-entry-key-id mod-comptime)
+        forged-id)]
+    (match (load.ResultCompilerLoadWithPaths.Ok decls0 paths0 modules0 seen0)
       [(Ok out-decls out-paths _ out-seen)
         (let
           [holder-comptime : i64
@@ -7977,14 +7917,31 @@
           [seen-forged : sym_i64_env.SymI64Env
             (sym_i64_env.sym-i64-bind-id out-seen mod-comptime forged-id)]
           [forged-rejected? : bool
-            (match (load.compiler-load-check-imported-closure
-              (& (load.compiler-load-serial-test-session-state))
-              (& out-decls)
-              (& out-paths)
-              seen-forged
-              true)
-              [(Ok) false]
-              [(Err _) true])]
+            (and
+              (match (load.compiler-load-check-imported-closure
+                (& (load.compiler-load-serial-test-session-state))
+                (& out-decls)
+                (& out-paths)
+                seen-forged
+                true)
+                [(Ok) false]
+                [(Err _) true])
+              (match (load.compiler-load-check-imported-closure
+                (& (load.compiler-load-serial-test-session-state))
+                (& out-decls)
+                (& out-paths)
+                forged-other
+                true)
+                [(Ok) false]
+                [(Err _) true])
+              (match (load.compiler-load-check-imported-closure
+                (& (load.compiler-load-serial-test-session-state))
+                (& out-decls)
+                (& out-paths)
+                forged-entry
+                true)
+                [(Ok) false]
+                [(Err _) true]))]
           [same-id-ok? : bool
             (and
               (load.compiler-load-same-source-path-id? embedded-id embedded-id)
@@ -8021,11 +7978,11 @@
       [(Err _) false])))
 
 (test
-  compiler-load-stamp-seen-provenance
+  compiler-load-bundled-holder
   (unless
-    (compiler-load-stamp-seen-provenance-ok?)
+    (compiler-load-bundled-holder-ok?)
     (io.panic
-      "provenance stamping must update seen holders and keep synthetic tags out of disk path checks")))
+      "a bundled file must hold its module by its tag and keep synthetic tags out of disk path checks")))
 
 (define (compiler-load-walker-includes-ok?
   [result : load.ResultCompilerLoadWithPaths]

@@ -2712,6 +2712,12 @@
           ": "
           (str_cat.str-cat (compiler-diagnostic-message diag) "\n"))])))
 
+;; PATH as a message shows it: a bundled stdlib file without its tag.
+(define (compiler-diagnostic-shown-path [path : (& str)]) : String
+  (if (string.is-string-prefix-at path "<embedded-stdlib>:" 0)
+    (string.substring path 18 (- (string.string-length path) 18))
+    (string.copy path)))
+
 (define (compiler-diagnostic-render-span-location-with-fallback
   [fallback-path : (& str)]
   [span : (& CompilerDiagnosticSpan)])
@@ -2724,7 +2730,7 @@
         path)]
     (str_cat.str-cat
       "  --> "
-      display-path
+      (compiler-diagnostic-shown-path (& display-path))
       ":"
       (string.int->string (compiler-diagnostic-span-start-line span))
       ":"
@@ -3033,7 +3039,7 @@
         (string.copy fallback)
         (string.copy span.path))]
     (events.append out "{\"path\":")
-    (events.json-quote out (& path))
+    (events.json-quote out (& (compiler-diagnostic-shown-path (& path))))
     (when
       (compiler-diagnostic-source-read-failure? diag)
       (diagnostic-json-span-range

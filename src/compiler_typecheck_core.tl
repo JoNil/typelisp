@@ -143914,7 +143914,7 @@
     [stripped : String
       (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
         (& (ci.intern-str provenance-id)))]
-    (cload.compiler-load-strip-embedded-stdlib-provenance-prefix (& stripped))))
+    (cdiag.compiler-diagnostic-shown-path (& stripped))))
 
 (defenum MacroTliFallbackBody
   (:must-use)

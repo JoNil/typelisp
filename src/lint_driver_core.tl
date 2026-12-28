@@ -4705,7 +4705,6 @@
   [paths : (& ast.AstDeclPathList)]
   [out : (&mut lint_str_i64_map.Map)]) : unit
   (let
-    [st (compiler_load.compiler-load-serial-test-session-state)]
     [last ""]
     (for [i (iterator.range 0 (ast.ast-decl-path-list-len paths))]
       (let
@@ -4714,11 +4713,10 @@
         (when
           (and
             (not (string.eq (& p) (& last)))
-            (compiler_load.compiler-load-module-source-on-disk? (& st) (& p))
+            (compiler_load.compiler-load-module-source-on-disk? (& p))
             (or
               (< pid 0)
               (compiler_load.compiler-load-module-source-on-disk?
-                (& st)
                 (& (ci.intern-str pid)))))
           (lint_str_i64_map.insert-ref! out (string.copy (& p)) 1)
           (set! last p))))))
