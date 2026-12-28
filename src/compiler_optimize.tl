@@ -14088,7 +14088,9 @@
                     opt-vty-unjudged
                     (opt-vty-of bases ty))]
                 (set! (array-ref types.codes var) code)
-                (set! (array-ref types.unit-defs var) (= code opt-vty-unit)))]))
+                (when
+                  (= code opt-vty-unit)
+                  (set! (array-ref types.unit-defs var) true)))]))
         ;; A phi can come before a vector it reads: repeat while one gains lanes.
         ;; Only the last round, which knows every type, tells a clash.
         (while types.vectors?

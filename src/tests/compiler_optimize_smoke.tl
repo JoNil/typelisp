@@ -3667,6 +3667,27 @@ done:
     [got : String (ot.opt-operand-type-verdict (& func) false)]
     (test.assert-true (string.eq got "") got)))
 
+(test
+  operand-types-remember-unit-in-either-parameter-order
+  (for [params (array "a=%0:unit, b=%0:i64" "a=%0:i64, b=%0:unit")]
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          (str_cat.str-cat
+            "function @t("
+            (& params)
+            ") -> bool vars 2 {
+entry:
+  %1 = lt %0, 0 : i64
+  return %1
+}"))]
+      [got : String (ot.opt-operand-type-verdict (& func) true)]
+      (test.assert-true
+        (string.contains
+          (& got)
+          "operand %0 is defined as 1 x unit but read as 1 x i64")
+        (str_cat.str-cat params " gave: " (& got))))))
+
 (define (opt-operand-type-joined
   [a : (& str)]
   [b : (& str)]
