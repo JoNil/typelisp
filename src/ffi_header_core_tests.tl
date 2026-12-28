@@ -1,11 +1,17 @@
 ;; ffi_header_core_tests.tl - Inline tests for the deterministic C header
 ;; renderer. End-to-end goldens over checked sources live in
 ;; header_cli_core_tests.tl.
+(import stdlib.byte_buf)
+(import stdlib.crypto_sha256 as sha)
+(import stdlib.io)
+(import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import stdlib.vector)
 (import compiler_abi)
 (import compiler_ffi_abi as abi)
 (import (vector.vector String) as test_svec)
+(import (vector.vector abi.FfiAbiType core) as test_type_vec)
 (import (vector.vector abi.FfiAbiStruct core) as test_struct_vec)
 (import (vector.vector abi.FfiAbiExport core) as test_export_vec)
 (import ffi_header_core as header)
@@ -97,3 +103,175 @@ extern \"C\" {
 #endif /* TYPELISP_EMPTY_H */
 "
       "empty header")))
+
+(define (ffi-header-test-sha [text : (& str)]) : String
+  (match (sha.digest (byte_buf.str-as-bytes text))
+    [(Sha256FinalizeOk d) (sha.to-hex (& d))]
+    [(Sha256FinalizeErr _) ""]))
+
+(define (ffi-header-test-sample-table) : abi.FfiAbiTable
+  (let
+    [params : test_type_vec.Vec (test_type_vec.new)]
+    [exports : test_export_vec.Vec (test_export_vec.new)]
+    (test_type_vec.push-ref! (&mut params) (abi.FfiAbiType.Int 32 true))
+    (test_type_vec.push-ref! (&mut params) (abi.FfiAbiType.Int 32 true))
+    (test_export_vec.push-ref!
+      (&mut exports)
+      (abi.FfiAbiExport
+        (abi.FfiAbiExportKind.Function)
+        "sample_add"
+        (abi.ffi-abi-link-identity
+          compiler_abi.CompilerRegTargetAbi.Linux
+          "sample_add")
+        (abi.FfiAbiType.Int 32 true)
+        params
+        "src/lib.tl"
+        (abi.FfiAbiSpan 4 1 6 10)))
+    (abi.FfiAbiTable
+      abi.ffi-abi-schema-version
+      compiler_abi.CompilerRegTargetAbi.Linux
+      "sample"
+      (test_svec.new)
+      (test_struct_vec.new)
+      exports)))
+
+(test
+  ffi-c-abi-manifest-codec-and-verify
+  (let
+    [table : abi.FfiAbiTable (ffi-header-test-sample-table)]
+    [hdr : String (header.ffi-header-render (& table))]
+    [abi-dig : String (abi.ffi-abi-table-semantic-digest (& table))]
+    [arch : header.FfiCAbiArtifact
+      (header.FfiCAbiArtifact
+        "libsample.a"
+        128
+        (ffi-header-test-sha "archive-bytes"))]
+    [hdr-art : header.FfiCAbiArtifact
+      (header.FfiCAbiArtifact
+        "sample.h"
+        (string.string-length (& hdr))
+        (ffi-header-test-sha (& hdr)))]
+    [m : header.FfiCAbiManifest
+      (header.FfiCAbiManifest
+        header.ffi-c-abi-manifest-schema-version
+        "0123456789abcdef0123456789abcdef01234567"
+        "sample"
+        "0.1.0"
+        "linux-x86_64"
+        "dev"
+        (string.copy (& abi-dig))
+        (header.FfiCAbiArtifact
+          (string.copy (& arch.name))
+          arch.size
+          (string.copy (& arch.sha256)))
+        (header.FfiCAbiArtifact
+          (string.copy (& hdr-art.name))
+          hdr-art.size
+          (string.copy (& hdr-art.sha256)))
+        table)]
+    [encoded : String (header.ffi-c-abi-manifest-encode (& m))]
+    (test.assert-false (string.contains (& encoded) "src/lib.tl") "path-free")
+    (match (header.ffi-c-abi-manifest-decode (& encoded))
+      [(Err why) (io.panic why)]
+      [(Ok back)
+        (ffi-header-test-eq
+          (header.ffi-c-abi-manifest-encode (& back))
+          (string.copy (& encoded))
+          "manifest round trip")
+        (ffi-header-test-eq
+          (header.ffi-c-abi-manifest-verify
+            (& back)
+            "0123456789abcdef0123456789abcdef01234567"
+            "sample"
+            "0.1.0"
+            "linux-x86_64"
+            "dev"
+            (& arch)
+            (& hdr-art)
+            (& hdr))
+          ""
+          "valid manifest verifies")
+        (test.assert-false
+          (string.eq
+            (&
+              (header.ffi-c-abi-manifest-verify
+                (& back)
+                "0123456789abcdef0123456789abcdef01234567"
+                "sample"
+                "0.1.0"
+                "linux-x86_64"
+                "release"
+                (& arch)
+                (& hdr-art)
+                (& hdr)))
+            "")
+          "wrong profile rejected")
+        (test.assert-false
+          (string.eq
+            (&
+              (header.ffi-c-abi-manifest-verify
+                (& back)
+                "0123456789abcdef0123456789abcdef01234567"
+                "sample"
+                "0.1.0"
+                "windows-x86_64"
+                "dev"
+                (& arch)
+                (& hdr-art)
+                (& hdr)))
+            "")
+          "wrong target rejected")
+        (let
+          [bad-arch
+            (header.FfiCAbiArtifact
+              "libsample.a"
+              128
+              (ffi-header-test-sha "other-bytes"))]
+          (test.assert-false
+            (string.eq
+              (&
+                (header.ffi-c-abi-manifest-verify
+                  (& back)
+                  "0123456789abcdef0123456789abcdef01234567"
+                  "sample"
+                  "0.1.0"
+                  "linux-x86_64"
+                  "dev"
+                  (& bad-arch)
+                  (& hdr-art)
+                  (& hdr)))
+              "")
+            "archive digest mismatch rejected"))
+        (test.assert-false
+          (string.eq
+            (&
+              (header.ffi-c-abi-manifest-verify
+                (& back)
+                "0123456789abcdef0123456789abcdef01234567"
+                "sample"
+                "0.1.0"
+                "linux-x86_64"
+                "dev"
+                (& arch)
+                (& hdr-art)
+                "/* tampered */"))
+            "")
+          "tampered header rejected")])
+    ;; Fail-closed decode checks.
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace
+          (string.copy (& encoded))
+          "typelisp-c-abi-manifest 1"
+          "typelisp-c-abi-manifest 2")))
+      [(Ok _) (io.panic "unknown manifest tag version accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (&
+        (string.replace (string.copy (& encoded)) "\nschema 1\n" "\nschema 2\n")))
+      [(Ok _) (io.panic "unknown schema version accepted")]
+      [(Err _) unit])
+    (match (header.ffi-c-abi-manifest-decode
+      (& (str_cat.str-cat (string.copy (& encoded)) "trailing\n")))
+      [(Ok _) (io.panic "trailing data accepted")]
+      [(Err _) unit])))

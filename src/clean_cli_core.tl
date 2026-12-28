@@ -478,6 +478,34 @@
                 (& manifest-dir)
                 (& name)
                 profile))))))
+    (for [c-path
+      (array
+        (build_cli_core.build-package-c-header-path-profile
+          (& manifest-dir)
+          (& name)
+          profile)
+        (build_cli_core.build-package-c-manifest-path-profile
+          (& manifest-dir)
+          (& name)
+          profile))]
+      (set!
+        status
+        (clean-merge-status
+          status
+          (clean-remove-package-file
+            (string.copy (& manifest-dir))
+            (& name)
+            dry-run
+            (string.copy (& c-path)))))
+      (set!
+        status
+        (clean-merge-status
+          status
+          (clean-remove-package-file
+            (string.copy (& manifest-dir))
+            (& name)
+            dry-run
+            (tli_cli.tli-package-dependency-path (& c-path))))))
     (let
       [dirs (__tl_make-array String 2)]
       (set! (array-ref dirs 0) dep-dir)

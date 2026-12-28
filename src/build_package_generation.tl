@@ -29,6 +29,7 @@
 (import compiler_archive as archive)
 (import compiler_tli_codec as codec)
 (import compiler_tli_types as tli)
+(import ffi_header_core as ffi_header)
 (import tlci_core as tlci)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.text_buf)
@@ -168,6 +169,13 @@
     [(and (= index 3) (= count 5)) "debug-symbols"]
     [else "runtime-inputs"]))
 
+(define (native-role [index : i64]) : String
+  (cond
+    [(= index 0) "assembly"]
+    [(= index 1) "archive"]
+    [(= index 2) "c-header"]
+    [else "c-abi-manifest"]))
+
 ;: The runtime section's bindings.
 (define (decode-section! [lines : (&mut Lines)] [section : (& str)]) : (__tl_dyn-array
     gen.Binding)
@@ -184,6 +192,7 @@
     (unless
       (cond
         [(string.eq section "runtime") (or (= count 4) (= count 5))]
+        [(string.eq section "native") (or (= count 2) (= count 4))]
         [(string.eq section "companion") (= count 1)]
         [else (= count 2)])
       (fail! lines "bad component count")
@@ -200,10 +209,7 @@
                 (if (= i 0)
                   "interface"
                   "transcript")]
-              [(string.eq section "native")
-                (if (= i 0)
-                  "assembly"
-                  "archive")]
+              [(string.eq section "native") (native-role i)]
               [else "tlci"])]
           [file : String (svec.get (& parts) 1 "")]
           [size : i64 (decimal (& (svec.get (& parts) 2 "")))]
@@ -679,7 +685,16 @@
   (= (array-length lib.companion) 1))
 
 (define (has-runtime? [lib : (& Library)]) : bool
-  (= (array-length lib.runtime) 2))
+  (or (= (array-length lib.runtime) 2) (= (array-length lib.runtime) 4)))
+
+(define (has-c-abi? [lib : (& Library)]) : bool
+  (= (array-length lib.runtime) 4))
+
+(define (c-header-view-path [dir : (& str)] [package : (& str)]) : String
+  (gen.join-child dir (& (cat.str-cat (string.copy package) ".h"))))
+
+(define (c-manifest-view-path [dir : (& str)] [package : (& str)]) : String
+  (gen.join-child dir (& (cat.str-cat (string.copy package) ".c-abi-manifest"))))
 
 (define (archive-digest [lib : (& Library)]) : String
   (if (has-runtime? lib)
@@ -1021,121 +1036,210 @@
       (all? [i (iterator.range 0 (string.string-length name))]
         (> (string.string-ref name i) ' ')))))
 
-(define (valid-native? [lib : (&mut Library)] [dir : (& str)] [windows? : bool]) : bool
+(define (valid-native?
+  [lib : (&mut Library)]
+  [dir : (& str)]
+  [package : (& str)]
+  [version : (& str)]
+  [profile : (& str)]
+  [producer : (& str)]
+  [windows? : bool]
+  [check-views? : bool]) : bool
   (unless
     (has-runtime? lib)
     (return
       (and (string.eq (& lib.native) "") (= (svec.len (& lib.members)) 0))))
-  (unless
-    (and
-      (string.eq (& (array-ref lib.runtime 0).name) "a.s")
-      (string.eq
-        (& (array-ref lib.runtime 1).name)
-        (if windows?
-          "r.lib"
-          "r.a"))
-      (> (array-ref lib.runtime 0).size 0)
-      (> (array-ref lib.runtime 1).size 0))
-    (return false))
   (let
-    [files
-      (match (gen.read-generation
-        dir
-        (& generations-child)
-        (& (gen.generation-name (& lib.runtime)))
-        (gen.BoundBytes (& lib.runtime) archive.max-archive-bytes))
-        [(Verified loaded) loaded]
-        [_ (return false)])]
-    [inputs (Lines (string.copy (& lib.native)) 0 "")]
-    [route (take! (&mut inputs) "archive-route")]
-    [profile (take! (&mut inputs) "archive-profile")]
-    [empty (take! (&mut inputs) "empty")]
-    [parts (Lines (take! (&mut inputs) "partitions") 0 "")]
-    [ids (Lines (take! (&mut inputs) "identities") 0 "")]
-    [providers (Lines (take! (&mut inputs) "providers") 0 "")]
-    [asm
-      (byte_buf.to-string
-        (byte_buf.from-array
-          (replace! (array-ref files 0) (__tl_make-array u8 0))))]
-    [offset : i64 0]
-    [count : i64 0]
+    [c-abi? : bool (has-c-abi? lib)]
     (unless
       (and
-        (done? (& inputs))
-        (not (string.eq (& route) ""))
+        (string.eq (& (array-ref lib.runtime 0).name) "a.s")
         (string.eq
-          (& profile)
-          (&
-            (archive.profile-name
-              (if windows?
-                (Windows)
-                (Linux))))))
-      (return false))
-    (while (more? (& parts))
-      (let
-        [name (take! (&mut parts) "partition")]
-        [size (decimal (& (take! (&mut parts) "size")))]
-        [hash (take! (&mut parts) "sha256")]
-        (unless
+          (& (array-ref lib.runtime 1).name)
+          (if windows?
+            "r.lib"
+            "r.a"))
+        (> (array-ref lib.runtime 0).size 0)
+        (> (array-ref lib.runtime 1).size 0)
+        (or
+          (not c-abi?)
           (and
-            (not (string.eq (& name) ""))
-            (>= size 0)
-            (<= (+ offset size) (string.string-length (& asm)))
-            (string.eq
-              (& hash)
-              (& (digest (string.substring-view (& asm) offset size)))))
-          (return false))
-        (+= count 1)
-        (+= offset size)))
-    (if (= count 0)
-      (begin
-        (unless
-          (and
-            (not (string.eq (& empty) ""))
-            (done? (& ids))
-            (string.eq (& asm) "; empty library package\n"))
-          (return false))
-        (set! count 1))
-      (unless
-        (and (= offset (string.string-length (& asm))) (more? (& ids)))
-        (return false)))
-    (while (more? (& ids))
-      (when (string.eq (& (take! (&mut ids) "identity")) "") (return false))
-      (+= count 1))
-    (while (more? (& providers))
-      (let
-        [name (take! (&mut providers) "source-provider")]
-        (unless
-          (and
-            (provider? (& name))
-            (not (svec.contains? (& lib.providers) (& name))))
-          (return false))
-        (svec.push-ref! (&mut lib.providers) name)))
-    (unless
-      (and
-        (done? (& parts))
-        (done? (& ids))
-        (done? (& providers))
-        (= count (svec.len (& lib.members))))
+            (string.eq (& (array-ref lib.runtime 2).name) "h.h")
+            (string.eq (& (array-ref lib.runtime 3).name) "m.c-abi-manifest")
+            (> (array-ref lib.runtime 2).size 0)
+            (<= (array-ref lib.runtime 2).size max-transcript-bytes)
+            (> (array-ref lib.runtime 3).size 0)
+            (<= (array-ref lib.runtime 3).size max-transcript-bytes))))
       (return false))
     (let
-      [archive-bytes
-        (byte_buf.from-array
-          (replace! (array-ref files 1) (__tl_make-array u8 0)))]
-      [members
-        (archive.inventory (byte_buf.as-bytes (& archive-bytes)) windows?)]
-      (and
-        (= count (svec.len (& members)))
-        (all? [i (iterator.range 0 count)]
+      [files
+        (match (gen.read-generation
+          dir
+          (& generations-child)
+          (& (gen.generation-name (& lib.runtime)))
+          (gen.BoundBytes (& lib.runtime) archive.max-archive-bytes))
+          [(Verified loaded) loaded]
+          [_ (return false)])]
+      [inputs (Lines (string.copy (& lib.native)) 0 "")]
+      [route (take! (&mut inputs) "archive-route")]
+      [archive-profile (take! (&mut inputs) "archive-profile")]
+      [empty (take! (&mut inputs) "empty")]
+      [parts (Lines (take! (&mut inputs) "partitions") 0 "")]
+      [ids (Lines (take! (&mut inputs) "identities") 0 "")]
+      [providers (Lines (take! (&mut inputs) "providers") 0 "")]
+      [c-abi (take! (&mut inputs) "c-abi")]
+      [asm
+        (byte_buf.to-string
+          (byte_buf.from-array
+            (replace! (array-ref files 0) (__tl_make-array u8 0))))]
+      [offset : i64 0]
+      [count : i64 0]
+      (unless
+        (and
+          (done? (& inputs))
+          (not (string.eq (& route) ""))
           (string.eq
-            (& (array-ref members.slots i))
-            (& (array-ref lib.members.slots i))))))))
+            (& archive-profile)
+            (&
+              (archive.profile-name
+                (if windows?
+                  (Windows)
+                  (Linux)))))
+          (= c-abi? (not (string.eq (& c-abi) ""))))
+        (return false))
+      (while (more? (& parts))
+        (let
+          [name (take! (&mut parts) "partition")]
+          [size (decimal (& (take! (&mut parts) "size")))]
+          [hash (take! (&mut parts) "sha256")]
+          (unless
+            (and
+              (not (string.eq (& name) ""))
+              (>= size 0)
+              (<= (+ offset size) (string.string-length (& asm)))
+              (string.eq
+                (& hash)
+                (& (digest (string.substring-view (& asm) offset size)))))
+            (return false))
+          (+= count 1)
+          (+= offset size)))
+      (if (= count 0)
+        (begin
+          (unless
+            (and
+              (not (string.eq (& empty) ""))
+              (done? (& ids))
+              (string.eq (& asm) "; empty library package\n"))
+            (return false))
+          (set! count 1))
+        (unless
+          (and (= offset (string.string-length (& asm))) (more? (& ids)))
+          (return false)))
+      (while (more? (& ids))
+        (when (string.eq (& (take! (&mut ids) "identity")) "") (return false))
+        (+= count 1))
+      (while (more? (& providers))
+        (let
+          [name (take! (&mut providers) "source-provider")]
+          (unless
+            (and
+              (provider? (& name))
+              (not (svec.contains? (& lib.providers) (& name))))
+            (return false))
+          (svec.push-ref! (&mut lib.providers) name)))
+      (unless
+        (and
+          (done? (& parts))
+          (done? (& ids))
+          (done? (& providers))
+          (= count (svec.len (& lib.members))))
+        (return false))
+      (if c-abi?
+        (let
+          [header-text
+            (byte_buf.to-string
+              (byte_buf.from-array
+                (replace! (array-ref files 2) (__tl_make-array u8 0))))]
+          [manifest-text
+            (byte_buf.to-string
+              (byte_buf.from-array
+                (replace! (array-ref files 3) (__tl_make-array u8 0))))]
+          [target-name
+            (if windows?
+              "windows-x86_64"
+              "linux-x86_64")]
+          [archive-name
+            (if windows?
+              (cat.str-cat (string.copy package) ".lib")
+              (cat.str-cat "lib" (string.copy package) ".a"))]
+          [header-name (cat.str-cat (string.copy package) ".h")]
+          [archive-art
+            (ffi_header.FfiCAbiArtifact
+              archive-name
+              (array-ref lib.runtime 1).size
+              (string.copy (& (array-ref lib.runtime 1).digest)))]
+          [header-art
+            (ffi_header.FfiCAbiArtifact
+              header-name
+              (array-ref lib.runtime 2).size
+              (string.copy (& (array-ref lib.runtime 2).digest)))]
+          (match (ffi_header.ffi-c-abi-manifest-decode (& manifest-text))
+            [(Err _) (return false)]
+            [(Ok manifest)
+              (unless
+                (and
+                  (string.eq (& manifest.abi-digest) (& c-abi))
+                  (string.eq
+                    (&
+                      (ffi_header.ffi-c-abi-manifest-verify
+                        (& manifest)
+                        producer
+                        package
+                        version
+                        (& target-name)
+                        profile
+                        (& archive-art)
+                        (& header-art)
+                        (& header-text)))
+                    ""))
+                (return false))])
+          (when
+            check-views?
+            (unless
+              (and
+                (gen.file-holds?
+                  (& (c-header-view-path dir package))
+                  (& (array-ref lib.runtime 2)))
+                (gen.file-holds?
+                  (& (c-manifest-view-path dir package))
+                  (& (array-ref lib.runtime 3))))
+              (return false))))
+        (when
+          check-views?
+          (unless
+            (and
+              (gen.absent? (& (c-header-view-path dir package)))
+              (gen.absent? (& (c-manifest-view-path dir package))))
+            (return false))))
+      (let
+        [archive-bytes
+          (byte_buf.from-array
+            (replace! (array-ref files 1) (__tl_make-array u8 0)))]
+        [members
+          (archive.inventory (byte_buf.as-bytes (& archive-bytes)) windows?)]
+        (and
+          (= count (svec.len (& members)))
+          (all? [i (iterator.range 0 count)]
+            (string.eq
+              (& (array-ref members.slots i))
+              (& (array-ref lib.members.slots i)))))))))
 
-(define (verify-library!
+(define (verify-library-impl!
   [lib : (&mut Library)]
   [dir : (& str)]
   [prefix : (& str)]
-  [windows? : bool]) : bool
+  [windows? : bool]
+  [check-views? : bool]) : bool
   (unless
     (and
       (not (string.eq prefix ""))
@@ -1145,7 +1249,7 @@
     [input (Lines (string.copy prefix) 0 "")]
     [package (take! (&mut input) "package")]
     [version (take! (&mut input) "version")]
-    [_ (take! (&mut input) "profile")]
+    [profile (take! (&mut input) "profile")]
     [triple (take! (&mut input) "triple")]
     [_ (take! (&mut input) "scope")]
     [producer (take! (&mut input) "producer")]
@@ -1168,27 +1272,46 @@
         [_ (return false)]))
     (and
       (valid-interface? lib (& package) (& version) (& producer) (& triple))
-      (valid-native? lib dir windows?))))
+      (valid-native?
+        lib
+        dir
+        (& package)
+        (& version)
+        (& profile)
+        (& producer)
+        windows?
+        check-views?))))
+
+(define (verify-library!
+  [lib : (&mut Library)]
+  [dir : (& str)]
+  [prefix : (& str)]
+  [windows? : bool]) : bool
+  (verify-library-impl! lib dir prefix windows? false))
 
 (define (open-library [archive : (& str)] [prefix : (& str)]) : Library
   (let
     [dir (gen.host-dirname archive)]
     [lib (library-metadata (& dir) (& (record-path archive)))]
-    (if (verify-library!
+    (if (verify-library-impl!
       (&mut lib)
       (& dir)
       prefix
-      (gen.has-suffix? archive ".lib"))
+      (gen.has-suffix? archive ".lib")
+      true)
       lib
       (empty-library))))
 
 (defstruct LibraryPublication
   (assembly Component)
   (archive Component)
+  (c-header Component)
+  (c-manifest Component)
   (interface Component)
   (inputs Component)
   (image Component)
   (lint Component)
+  (has-c-abi bool)
   (native-dirty bool)
   (host-dirty bool)
   (interface-dirty bool)
@@ -1200,6 +1323,16 @@
     [out (__tl_make-array Component 2)]
     (set! (array-ref out 0) left)
     (set! (array-ref out 1) right)
+    out))
+
+(define (quad [a : Component] [b : Component] [c : Component] [d : Component]) : (__tl_dyn-array
+    Component)
+  (let
+    [out (__tl_make-array Component 4)]
+    (set! (array-ref out 0) a)
+    (set! (array-ref out 1) b)
+    (set! (array-ref out 2) c)
+    (set! (array-ref out 3) d)
     out))
 
 (define (copy-component [item : (& Component)]) : Component
@@ -1219,6 +1352,22 @@
           (string.copy (& item.view))
           ": "
           (io.error-message error))])))
+
+(define (retire-view! [path : (& str)]) : String
+  (when (string.eq path "") (return ""))
+  (match (fs.try-remove-file-if-exists path)
+    [(OkIoUnit) ""]
+    [(ErrIoUnit err)
+      (if (cfg
+        windows
+        (and
+          (match (& err)
+            [(IoPermissionDenied _) true]
+            [_ false])
+          (io.result-unit-ok? (fs.try-remove-read-only-file path)))
+        false)
+        ""
+        (io.error-message err))]))
 
 (define (commit-library!
   [txn : (&mut gen.Txn)]
@@ -1251,9 +1400,15 @@
           txn
           (& dir)
           (&
-            (pair
-              (copy-component (& pub.assembly))
-              (copy-component (& pub.archive)))))
+            (if pub.has-c-abi
+              (quad
+                (copy-component (& pub.assembly))
+                (copy-component (& pub.archive))
+                (copy-component (& pub.c-header))
+                (copy-component (& pub.c-manifest)))
+              (pair
+                (copy-component (& pub.assembly))
+                (copy-component (& pub.archive))))))
           [(SideFailed why) (return (CommitFailed why))]
           [(SideOk bindings) (set! lib.runtime bindings)])]
       [else unit])
@@ -1320,7 +1475,26 @@
           (string.eq (& why) "")
           (set!
             why
-            (library-view (& pub.archive) (& (array-ref lib.runtime 1))))))
+            (library-view (& pub.archive) (& (array-ref lib.runtime 1)))))
+        (when
+          (string.eq (& why) "")
+          (if (has-c-abi? lib)
+            (begin
+              (set!
+                why
+                (library-view (& pub.c-header) (& (array-ref lib.runtime 2))))
+              (when
+                (string.eq (& why) "")
+                (set!
+                  why
+                  (library-view
+                    (& pub.c-manifest)
+                    (& (array-ref lib.runtime 3))))))
+            (begin
+              (set! why (retire-view! (& pub.c-header.view)))
+              (when
+                (string.eq (& why) "")
+                (set! why (retire-view! (& pub.c-manifest.view))))))))
       (when
         (and (string.eq (& why) "") pub.interface-dirty)
         (set!
@@ -1332,20 +1506,7 @@
           (set!
             why
             (library-view (& pub.image) (& (array-ref lib.companion 0))))
-          (match (fs.try-remove-file-if-exists (& pub.image.view))
-            [(OkIoUnit) unit]
-            [(ErrIoUnit err)
-              (unless
-                (cfg
-                  windows
-                  (and
-                    (match (& err)
-                      [(IoPermissionDenied _) true]
-                      [_ false])
-                    (io.result-unit-ok?
-                      (fs.try-remove-read-only-file (& pub.image.view))))
-                  false)
-                (set! why (io.error-message err)))])))
+          (set! why (retire-view! (& pub.image.view)))))
       (when
         (and (string.eq (& why) "") (has-runtime? lib))
         (set! why (library-view (& pub.inputs) (& (array-ref lib.metadata 1))))

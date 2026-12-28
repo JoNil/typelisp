@@ -19,6 +19,9 @@
 ;;     under `__cplusplus`, C11 `_Static_assert` otherwise;
 ;;   - one prototype per export, by public name, with unnamed parameters and
 ;;     `(void)` for none.
+(import stdlib.byte_buf)
+(import stdlib.crypto_sha256 as sha)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.text_buf)
@@ -294,3 +297,323 @@
           "#ifdef __cplusplus\n}\n#endif\n\n#endif /* "
           (& guard)
           " */\n")))))
+
+;; --- portable C ABI / artifact manifest codec (#7400) ------------------------
+;;
+;; Versioned deterministic manifest binding a built native library artifact,
+;; its rendered C header, and the canonical span/path-free typed ABI table.
+;; Kept independent of static archive publication so shared libraries can reuse
+;; the same record and verification logic.
+;;
+;; Grammar (ASCII, LF line ends, no self-referential digest):
+;;   typelisp-c-abi-manifest 1
+;;   schema 1
+;;   compiler <producer-identity>
+;;   package <package-name>
+;;   version <package-version>
+;;   target <linux-x86_64|windows-x86_64>
+;;   profile <dev|release>
+;;   abi-digest <64-hex>
+;;   archive <logical-name> <size> <64-hex>
+;;   header <logical-name> <size> <64-hex>
+;;   <canonical span/path-free typelisp-ffi-abi table>
+(define ffi-c-abi-manifest-schema-version : i64
+  1)
+
+(define (ffi-c-abi-manifest-tag) : String
+  "typelisp-c-abi-manifest")
+
+(defstruct FfiCAbiArtifact
+  (name String)
+  (size i64)
+  (sha256 String))
+
+(defstruct FfiCAbiManifest
+  (schema i64)
+  (compiler String)
+  (package String)
+  (version String)
+  (target String)
+  (profile String)
+  (abi-digest String)
+  (archive FfiCAbiArtifact)
+  (header FfiCAbiArtifact)
+  (table abi.FfiAbiTable))
+
+(defenum ResultFfiCAbiManifest
+  (Ok FfiCAbiManifest)
+  (Err String))
+
+(define (ffi-c-abi-token? [text : (& str)]) : bool
+  (let
+    [n : i64 (string.string-length text)]
+    (and
+      (> n 0)
+      (all? [i (iterator.range 0 n)]
+        (> (string.string-ref text i) ' ')))))
+
+(define (ffi-c-abi-safe-name? [name : (& str)]) : bool
+  (and
+    (ffi-c-abi-token? name)
+    (not (string.eq name "."))
+    (not (string.eq name ".."))
+    (< (string.index-of-byte name 0 (cast '/' : u8)) 0)
+    (< (string.index-of-byte name 0 (cast 92 : u8)) 0)))
+
+(define (ffi-c-abi-hex-digest? [text : (& str)]) : bool
+  (and
+    (= (string.string-length text) 64)
+    (all? [i (iterator.range 0 64)]
+      (let
+        [c (string.string-ref text i)]
+        (or (and (>= c '0') (<= c '9')) (and (>= c 'a') (<= c 'f')))))))
+
+(define (ffi-c-abi-manifest-encode-canonical
+  [schema : i64]
+  [compiler : (& str)]
+  [package : (& str)]
+  [version : (& str)]
+  [target : (& str)]
+  [profile : (& str)]
+  [abi-digest : (& str)]
+  [archive : (& FfiCAbiArtifact)]
+  [header : (& FfiCAbiArtifact)]
+  [canonical-table : (& str)]) : String
+  (str_cat.str-cat
+    (ffi-c-abi-manifest-tag)
+    " "
+    (string.int->string schema)
+    "\nschema "
+    (string.int->string schema)
+    "\ncompiler "
+    compiler
+    "\npackage "
+    package
+    "\nversion "
+    version
+    "\ntarget "
+    target
+    "\nprofile "
+    profile
+    "\nabi-digest "
+    abi-digest
+    "\narchive "
+    (& archive.name)
+    " "
+    (string.int->string archive.size)
+    " "
+    (& archive.sha256)
+    "\nheader "
+    (& header.name)
+    " "
+    (string.int->string header.size)
+    " "
+    (& header.sha256)
+    "\n"
+    canonical-table))
+
+(define (ffi-c-abi-manifest-encode [m : (& FfiCAbiManifest)]) : String
+  (ffi-c-abi-manifest-encode-canonical
+    m.schema
+    (& m.compiler)
+    (& m.package)
+    (& m.version)
+    (& m.target)
+    (& m.profile)
+    (& m.abi-digest)
+    (& m.archive)
+    (& m.header)
+    (& (abi.ffi-abi-table-canonical-serialize (& m.table)))))
+
+(define (ffi-c-abi-next-line
+  [text : (& str)]
+  [at : (&mut i64)]
+  [out : (&mut hdr_svec.Vec)]) : bool
+  (let
+    [pos : i64 (deref at)]
+    [nl : i64 (string.index-of-byte text pos (cast 10 : u8))]
+    (when (or (< nl 0) (= nl pos)) (return false))
+    (let
+      [line : String (string.substring text pos (- nl pos))]
+      [n : i64 (string.string-length (& line))]
+      [start : i64 0]
+      (set! (deref at) (+ nl 1))
+      (while (< start n)
+        (when (= (string.char-at (& line) start) ' ') (return false))
+        (let
+          [end : i64 start]
+          (while (and (< end n) (!= (string.char-at (& line) end) ' '))
+            (+= end 1))
+          (hdr_svec.push-ref!
+            out
+            (string.substring (& line) start (- end start)))
+          (when (= end (- n 1)) (return false))
+          (set! start (+ end 1))))
+      (> out.len 0))))
+
+(define (ffi-c-abi-take-pair [text : (& str)] [at : (&mut i64)] [key : (& str)]) : String
+  (let
+    [toks : hdr_svec.Vec (hdr_svec.new)]
+    (if (and
+      (ffi-c-abi-next-line text at (&mut toks))
+      (= toks.len 2)
+      (string.eq (& (array-ref toks.slots 0)) key)
+      (ffi-c-abi-token? (& (array-ref toks.slots 1))))
+      (string.copy (& (array-ref toks.slots 1)))
+      "")))
+
+(define (ffi-c-abi-take-artifact
+  [text : (& str)]
+  [at : (&mut i64)]
+  [key : (& str)]) : FfiCAbiArtifact
+  (let
+    [toks : hdr_svec.Vec (hdr_svec.new)]
+    (if (and
+      (ffi-c-abi-next-line text at (&mut toks))
+      (= toks.len 4)
+      (string.eq (& (array-ref toks.slots 0)) key)
+      (ffi-c-abi-safe-name? (& (array-ref toks.slots 1)))
+      (ffi-c-abi-hex-digest? (& (array-ref toks.slots 3))))
+      (let
+        [size : i64 (abi.ffi-abi-parse-uint (& (array-ref toks.slots 2)))]
+        (if (> size 0)
+          (FfiCAbiArtifact
+            (string.copy (& (array-ref toks.slots 1)))
+            size
+            (string.copy (& (array-ref toks.slots 3))))
+          (FfiCAbiArtifact "" -1 "")))
+      (FfiCAbiArtifact "" -1 ""))))
+
+;; Fail-closed decoder for `typelisp-c-abi-manifest 1`.
+(define (ffi-c-abi-manifest-decode [text : (& str)]) : ResultFfiCAbiManifest
+  (let
+    [n : i64 (string.string-length text)]
+    [at : i64 0]
+    (when
+      (or
+        (= n 0)
+        (!= (string.char-at text (- n 1)) '\n')
+        (string.contains text "\r"))
+      (return (Err "c abi manifest: malformed line endings or empty")))
+    (let
+      [tag-ver : String
+        (ffi-c-abi-take-pair text (&mut at) (& (ffi-c-abi-manifest-tag)))]
+      [schema-ver : String (ffi-c-abi-take-pair text (&mut at) "schema")]
+      [compiler : String (ffi-c-abi-take-pair text (&mut at) "compiler")]
+      [package : String (ffi-c-abi-take-pair text (&mut at) "package")]
+      [version : String (ffi-c-abi-take-pair text (&mut at) "version")]
+      [target : String (ffi-c-abi-take-pair text (&mut at) "target")]
+      [profile : String (ffi-c-abi-take-pair text (&mut at) "profile")]
+      [abi-digest : String (ffi-c-abi-take-pair text (&mut at) "abi-digest")]
+      [archive : FfiCAbiArtifact
+        (ffi-c-abi-take-artifact text (&mut at) "archive")]
+      [header : FfiCAbiArtifact
+        (ffi-c-abi-take-artifact text (&mut at) "header")]
+      (cond
+        [(or
+            (!=
+              (abi.ffi-abi-parse-uint (& tag-ver))
+              ffi-c-abi-manifest-schema-version)
+            (!=
+              (abi.ffi-abi-parse-uint (& schema-ver))
+              ffi-c-abi-manifest-schema-version))
+          (Err "c abi manifest: unknown or missing schema")]
+        [(or
+            (string.eq (& compiler) "")
+            (string.eq (& package) "")
+            (string.eq (& version) ""))
+          (Err "c abi manifest: missing compiler, package or version")]
+        [(not
+            (or
+              (string.eq (& target) "linux-x86_64")
+              (string.eq (& target) "windows-x86_64")))
+          (Err "c abi manifest: unknown target")]
+        [(not
+            (or (string.eq (& profile) "dev") (string.eq (& profile) "release")))
+          (Err "c abi manifest: unknown profile")]
+        [(not (ffi-c-abi-hex-digest? (& abi-digest)))
+          (Err "c abi manifest: invalid abi-digest")]
+        [(<= archive.size 0) (Err "c abi manifest: invalid archive binding")]
+        [(<= header.size 0) (Err "c abi manifest: invalid header binding")]
+        [else
+          (match (abi.ffi-abi-table-canonical-deserialize
+            (string.substring-view text at (- n at)))
+            [(Err why) (Err why)]
+            [(Ok table)
+              (cond
+                [(= table.exports.len 0)
+                  (Err "c abi manifest: empty C export table")]
+                [(not
+                    (string.eq
+                      (& target)
+                      (& (abi.ffi-abi-target-name (& table.target)))))
+                  (Err "c abi manifest: table target mismatch")]
+                [(not
+                    (string.eq
+                      (& abi-digest)
+                      (& (abi.ffi-abi-table-semantic-digest (& table)))))
+                  (Err "c abi manifest: abi-digest mismatch")]
+                [else
+                  (Ok
+                    (FfiCAbiManifest
+                      ffi-c-abi-manifest-schema-version
+                      compiler
+                      package
+                      version
+                      target
+                      profile
+                      abi-digest
+                      archive
+                      header
+                      table))])])]))))
+
+;; Verify M against expected build coordinates, archive/header bindings, and
+;; header bytes. Returns "" on success or a diagnostic reason.
+(define (ffi-c-abi-manifest-verify
+  [m : (& FfiCAbiManifest)]
+  [compiler : (& str)]
+  [package : (& str)]
+  [version : (& str)]
+  [target : (& str)]
+  [profile : (& str)]
+  [archive : (& FfiCAbiArtifact)]
+  [header : (& FfiCAbiArtifact)]
+  [header-bytes : (& str)]) : String
+  (let
+    [header-sha : String
+      (match (sha.digest (byte_buf.str-as-bytes header-bytes))
+        [(Sha256FinalizeOk d) (sha.to-hex (& d))]
+        [(Sha256FinalizeErr _) ""])]
+    (cond
+      [(!= m.schema ffi-c-abi-manifest-schema-version) "unknown schema"]
+      [(not (string.eq (& m.compiler) compiler)) "compiler mismatch"]
+      [(not (string.eq (& m.package) package)) "package mismatch"]
+      [(not (string.eq (& m.version) version)) "version mismatch"]
+      [(not (string.eq (& m.target) target)) "target mismatch"]
+      [(not (string.eq (& m.profile) profile)) "profile mismatch"]
+      [(not (string.eq (& m.table.module) package)) "table module mismatch"]
+      [(not (string.eq (& (abi.ffi-abi-target-name (& m.table.target))) target))
+        "table target mismatch"]
+      [(= m.table.exports.len 0) "empty export table"]
+      [(not
+          (string.eq
+            (& m.abi-digest)
+            (& (abi.ffi-abi-table-semantic-digest (& m.table)))))
+        "abi-digest mismatch"]
+      [(not
+          (and
+            (string.eq (& m.archive.name) (& archive.name))
+            (= m.archive.size archive.size)
+            (string.eq (& m.archive.sha256) (& archive.sha256))))
+        "archive binding mismatch"]
+      [(not
+          (and
+            (string.eq (& m.header.name) (& header.name))
+            (= m.header.size header.size)
+            (string.eq (& m.header.sha256) (& header.sha256))
+            (= (string.string-length header-bytes) header.size)
+            (string.eq (& header-sha) (& header.sha256))))
+        "header binding mismatch"]
+      [(not (string.eq header-bytes (& (ffi-header-render (& m.table)))))
+        "header bytes differ from canonical ABI table"]
+      [else ""])))

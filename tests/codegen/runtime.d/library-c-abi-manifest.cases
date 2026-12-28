@@ -1,0 +1,303 @@
+do none
+target -
+opt -
+
+# End-to-end C header and C ABI manifest publication for staticlib packages
+# (#7400): determinism, relocation & formatting invariance, private-body vs ABI
+# edits, :export-symbol omission, duplicate/provenance rejection, final
+# :c-export retirement, fail-closed tamper/view recovery, nested staticlib deps,
+# clean, and Win64 cross/host verification.
+case library-c-abi-manifest-lifecycle
+file pkg/typelisp.pkg
+(package (name "calc") (version "0.2.0") (kind staticlib))
+end-file
+file pkg/src/lib.tl
+(define (private-offset [x : i32]) : i32 (+ x 10))
+(define (raw-internal [x : i32]) (:export-symbol "calc_raw_internal") : i32 (+ x 1))
+(defstruct Pair (:repr c) (a i32) (b i32))
+(define (sum-pair [p : Pair]) (:c-export "calc_sum_pair") : i32
+  (+ (private-offset p.a) p.b))
+(define (double-val [x : i32]) (:c-export "calc_double") : i32
+  (* x 2))
+end-file
+cwd pkg
+step initial
+exec "{{compiler}}" build --target {{host-target}} --message-format json-telemetry > "{{dir}}/ev1"
+exit 0
+sh CCV_out="{{dir}}/pkg/target/dev"
+sh CCV_arch="{{out}}/{{lib-prefix}}calc{{lib-suffix}}"
+test -s "{{out}}/calc.h"
+test -s "{{out}}/calc.c-abi-manifest"
+sh jq -es '[.[] | select(.kind=="artifact" and (.artifact_kind=="c-header" or .artifact_kind=="c-abi-manifest")) | [.artifact_kind,.state]]==[["c-header","rebuilt"],["c-abi-manifest","rebuilt"]]' "{{dir}}/ev1" >/dev/null
+in file {{out}}/calc.h
+contains #ifndef TYPELISP_CALC_H
+contains struct Pair {
+contains int32_t calc_double(int32_t);
+contains int32_t calc_sum_pair(Pair);
+not-contains calc_raw_internal
+not-contains private_offset
+in file {{out}}/calc.c-abi-manifest
+contains typelisp-c-abi-manifest 1
+contains schema 1
+contains package calc
+contains version 0.2.0
+contains target {{host-target}}
+contains profile dev
+contains header calc.h
+contains typelisp-ffi-abi 1
+contains export function calc_double
+contains export function calc_sum_pair
+not-contains calc_raw_internal
+not-contains src/lib.tl
+not-contains at 
+sh cp "{{out}}/calc.h" "{{dir}}/hdr.1"
+sh cp "{{out}}/calc.c-abi-manifest" "{{dir}}/man.1"
+sh grep '^abi-digest ' "{{out}}/calc.c-abi-manifest" > "{{dir}}/abi.1"
+sh stat -c '%i %y' "{{arch}}" "{{out}}/calc.h" "{{out}}/calc.c-abi-manifest" "{{arch}}.generation" > "{{dir}}/stat.1"
+
+step warm-hit
+exec "{{compiler}}" build --target {{host-target}} --message-format json-telemetry > "{{dir}}/ev2"
+exit 0
+sh jq -es '[.[] | select(.kind=="artifact" and (.artifact_kind=="c-header" or .artifact_kind=="c-abi-manifest")) | [.artifact_kind,.state]]==[["c-header","fresh"],["c-abi-manifest","fresh"]]' "{{dir}}/ev2" >/dev/null
+same "{{out}}/calc.h" "{{dir}}/hdr.1"
+same "{{out}}/calc.c-abi-manifest" "{{dir}}/man.1"
+sh stat -c '%i %y' "{{arch}}" "{{out}}/calc.h" "{{out}}/calc.c-abi-manifest" "{{arch}}.generation" | cmp "{{dir}}/stat.1" -
+
+step relocated-and-reformatted
+file moved/sub/typelisp.pkg
+(package (name "calc") (version "0.2.0") (kind staticlib))
+end-file
+file moved/sub/src/lib.tl
+;; Extra leading comments and blank lines shifting every declaration span.
+
+
+
+(defstruct Pair (:repr c) (a i32) (b i32))
+(define (double-val [x : i32]) (:c-export "calc_double") : i32
+  (* x 2))
+(define (raw-internal [x : i32]) (:export-symbol "calc_raw_internal") : i32 (+ x 1))
+(define (sum-pair [p : Pair]) (:c-export "calc_sum_pair") : i32
+  (+ (private-offset p.a) p.b))
+(define (private-offset [x : i32]) : i32 (+ x 10))
+end-file
+exec "{{compiler}}" build --manifest-path "{{dir}}/moved/sub/typelisp.pkg" --target {{host-target}}
+exit 0
+same "{{dir}}/moved/sub/target/dev/calc.h" "{{dir}}/hdr.1"
+sh grep '^abi-digest ' "{{dir}}/moved/sub/target/dev/calc.c-abi-manifest" | cmp "{{dir}}/abi.1" -
+sh sed -n '/^typelisp-ffi-abi /,$p' "{{dir}}/moved/sub/target/dev/calc.c-abi-manifest" > "{{dir}}/tbl.moved"
+sh sed -n '/^typelisp-ffi-abi /,$p' "{{dir}}/man.1" | cmp "{{dir}}/tbl.moved" -
+
+step private-body-edit
+sh stat -c '%i %y' "{{out}}/calc.h" > "{{dir}}/hdr.stat"
+file pkg/src/lib.tl
+(define (private-offset [x : i32]) : i32 (+ x 20))
+(define (raw-internal [x : i32]) (:export-symbol "calc_raw_internal") : i32 (+ x 1))
+(defstruct Pair (:repr c) (a i32) (b i32))
+(define (sum-pair [p : Pair]) (:c-export "calc_sum_pair") : i32
+  (+ (private-offset p.a) p.b))
+(define (double-val [x : i32]) (:c-export "calc_double") : i32
+  (* x 2))
+end-file
+run build --target {{host-target}}
+stdout contains Built
+same "{{out}}/calc.h" "{{dir}}/hdr.1"
+sh stat -c '%i %y' "{{out}}/calc.h" | cmp "{{dir}}/hdr.stat" -
+sh grep '^abi-digest ' "{{out}}/calc.c-abi-manifest" | cmp "{{dir}}/abi.1" -
+sh ! cmp -s "{{out}}/calc.c-abi-manifest" "{{dir}}/man.1"
+sh grep '^archive ' "{{out}}/calc.c-abi-manifest" > "{{dir}}/archline.body"
+sh grep '^archive ' "{{dir}}/man.1" > "{{dir}}/archline.1"
+sh ! cmp -s "{{dir}}/archline.body" "{{dir}}/archline.1"
+sh cp "{{out}}/calc.c-abi-manifest" "{{dir}}/man.body"
+
+step abi-edit
+file pkg/src/lib.tl
+(define (private-offset [x : i64]) : i64 (+ x 20))
+(defstruct Pair (:repr c) (a i32) (b i32))
+(define (sum-pair [p : Pair]) (:c-export "calc_sum_pair") : i64
+  (+ (private-offset (cast p.a : i64)) (cast p.b : i64)))
+(define (double-val [x : i32]) (:c-export "calc_double") : i32
+  (* x 2))
+end-file
+run build --target {{host-target}}
+stdout contains Built
+sh ! cmp -s "{{out}}/calc.h" "{{dir}}/hdr.1"
+sh ! cmp -s "{{out}}/calc.c-abi-manifest" "{{dir}}/man.body"
+sh grep '^abi-digest ' "{{out}}/calc.c-abi-manifest" > "{{dir}}/abi.2"
+sh ! cmp -s "{{dir}}/abi.2" "{{dir}}/abi.1"
+sh cp "{{out}}/calc.h" "{{dir}}/hdr.2"
+sh cp "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
+
+step tamper-and-missing-views-rebuild
+sh rm "{{out}}/calc.h"
+run build --target {{host-target}}
+stdout contains Built
+same "{{out}}/calc.h" "{{dir}}/hdr.2"
+sh printf '/* tampered */\n' > "{{out}}/calc.h"
+run build --target {{host-target}}
+stdout contains Built
+same "{{out}}/calc.h" "{{dir}}/hdr.2"
+sh printf 'typelisp-c-abi-manifest 2\nschema 2\n' > "{{out}}/calc.c-abi-manifest"
+run build --target {{host-target}}
+stdout contains Built
+same "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
+sh CCV_gen=$(find "{{out}}/.generations" -name m.c-abi-manifest | head -n 1)
+sh test -n "{{gen}}" && printf 'typelisp-c-abi-manifest 2\nschema 2\n' > "{{gen}}"
+run build --target {{host-target}}
+stdout contains Built
+same "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
+
+if-host linux
+step cross-windows-staticlib
+run build --target windows-x86_64
+stdout contains Built
+test -s "{{out}}/calc.lib"
+test -s "{{out}}/calc.lib.generation"
+in file {{out}}/calc.h
+contains Target ABI: windows-x86_64 (Microsoft x64, LLP64)
+in file {{out}}/calc.c-abi-manifest
+contains target windows-x86_64
+contains archive calc.lib
+step host-after-cross-repairs-views
+run build --target linux-x86_64
+stdout contains Built
+same "{{out}}/calc.h" "{{dir}}/hdr.2"
+same "{{out}}/calc.c-abi-manifest" "{{dir}}/man.2"
+end-if
+
+step retire-last-c-export
+file pkg/src/lib.tl
+(define (raw-only [x : i32]) (:export-symbol "calc_raw_only") : i32 (+ x 1))
+end-file
+run build --target {{host-target}}
+stdout contains Built
+test ! -e "{{out}}/calc.h"
+test ! -e "{{out}}/calc.c-abi-manifest"
+step retired-warm-hit
+run build --target {{host-target}}
+stdout contains Fresh
+test ! -e "{{out}}/calc.h"
+test ! -e "{{out}}/calc.c-abi-manifest"
+
+step restore-and-clean
+file pkg/src/lib.tl
+(define (double-val [x : i32]) (:c-export "calc_double") : i32 (* x 2))
+end-file
+run build --target {{host-target}}
+test -s "{{out}}/calc.h"
+test -s "{{out}}/calc.c-abi-manifest"
+step clean-dry-run
+run clean --dry-run
+stdout contains calc.h
+stdout contains calc.c-abi-manifest
+test -s "{{out}}/calc.h"
+step clean-apply
+run clean
+test ! -e "{{out}}/calc.h"
+test ! -e "{{out}}/calc.c-abi-manifest"
+test ! -e "{{out}}"
+
+case library-c-abi-manifest-errors-and-nested-deps
+file dup/typelisp.pkg
+(package (name "dup") (version "1") (kind staticlib))
+end-file
+file dup/src/lib.tl
+(define (f1 [x : i32]) (:c-export "same_c_name") : i32 x)
+(define (f2 [x : i32]) (:c-export "same_c_name") : i32 (+ x 1))
+end-file
+step reject-duplicate-c-name
+exec "{{compiler}}" build --manifest-path "{{dir}}/dup/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains exported more than once
+test ! -e "{{dir}}/dup/target/dev/dup.h"
+test ! -e "{{dir}}/dup/target/dev/dup.c-abi-manifest"
+
+file badptr/typelisp.pkg
+(package (name "badptr") (version "1") (kind staticlib))
+end-file
+file badptr/src/lib.tl
+(define (leak) (:c-export "bad_leak") : (MutPtr i64)
+  (let [local : i64 7]
+    (unsafe (ptr-addr-of local))))
+end-file
+step reject-stack-pointer-return
+exec "{{compiler}}" build --manifest-path "{{dir}}/badptr/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains raw-pointer result is not post-return safe
+test ! -e "{{dir}}/badptr/target/dev/badptr.h"
+test ! -e "{{dir}}/badptr/target/dev/badptr.c-abi-manifest"
+
+file leaf/typelisp.pkg
+(package (name "leaf") (version "1") (kind staticlib))
+end-file
+file leaf/src/lib.tl
+(define (leaf-helper [x : i32]) : i32 (+ x 10))
+(define (leaf-c [x : i32]) (:c-export "leaf_only_export") : i32 (+ x 100))
+end-file
+file top/typelisp.pkg
+(package (name "top") (version "1") (kind staticlib) (dependencies (leaf "../leaf")))
+end-file
+file top/src/lib.tl
+(import leaf.src.lib as leaf)
+(define (local-helper [x : i32]) : i32 (* x 3))
+(define (top-entry [x : i32]) (:c-export "top_entry") : i32
+  (leaf.leaf-helper (local-helper x)))
+end-file
+step nested-staticlib-dep
+exec "{{compiler}}" build --manifest-path "{{dir}}/top/typelisp.pkg" --target {{host-target}}
+exit 0
+test -s "{{dir}}/top/target/dev/top.h"
+test -s "{{dir}}/top/target/dev/top.c-abi-manifest"
+in file {{dir}}/top/target/dev/top.h
+contains int32_t top_entry(int32_t);
+not-contains leaf_only_export
+not-contains local_helper
+in file {{dir}}/top/target/dev/top.c-abi-manifest
+contains export function top_entry
+not-contains leaf_only_export
+not-contains local_helper
+
+if-host windows
+file winpkg/typelisp.pkg
+(package (name "wincabi") (version "1") (kind staticlib))
+end-file
+file winpkg/src/lib.tl
+(import stdlib.string)
+(import stdlib.text_buf as buf)
+(define (private-len [n : i64]) : i32
+  (let [b (buf.append-int (buf.append (buf.empty) "n=") n)]
+    (cast (string.string-length (& (buf.render b))) : i32)))
+(define (hidden [x : i32]) (:export-symbol "wincabi_hidden") : i32 (+ x 1))
+(define (pub-len [n : i64]) (:c-export "wincabi_len") : i32
+  (private-len n))
+end-file
+file winmain.c
+#include "wincabi.h"
+int main(void) { return wincabi_len(12345) == 7 ? 0 : 1; }
+end-file
+file wincheck.sh
+root=$(dirname "$2")
+[ -d "$root/lib/x86_64-pc-windows-msvc" ] || root=$root/..
+lib=libstdlib.a
+[ "$3" != s ] || lib=libstdlib-s.a
+clang --target=x86_64-pc-windows-msvc -std=c11 -Wall -Wextra -Werror \
+    -I "$1/winpkg/target/dev" "$1/winmain.c" \
+    "$1/winpkg/target/dev/wincabi.lib" \
+    "$root/lib/x86_64-pc-windows-msvc/$lib" -o "$1/wincabi_$3.exe" || exit 1
+"$1/wincabi_$3.exe"
+end-file
+step win-c-consumer-prebuilt
+exec "{{compiler}}" build --manifest-path "{{dir}}/winpkg/typelisp.pkg" --target windows-x86_64 --opt-level 0
+exit 0
+test -s "{{dir}}/winpkg/target/dev/wincabi.h"
+test -s "{{dir}}/winpkg/target/dev/wincabi.c-abi-manifest"
+in file {{dir}}/winpkg/target/dev/wincabi.h
+contains int32_t wincabi_len(int64_t);
+not-contains wincabi_hidden
+exec sh "{{dir}}/wincheck.sh" "{{native-dir}}" "{{compiler}}" 0
+exit 0
+step win-c-consumer-os
+exec "{{compiler}}" build --manifest-path "{{dir}}/winpkg/typelisp.pkg" --target windows-x86_64 --opt-level s
+exit 0
+exec sh "{{dir}}/wincheck.sh" "{{native-dir}}" "{{compiler}}" s
+exit 0
+end-if
