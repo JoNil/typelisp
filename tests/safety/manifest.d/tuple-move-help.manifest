@@ -1,0 +1,2 @@
+tuple_move_help_reject|check-fail|tests/safety/tuple_move_help_reject.tl|tests/safety/tuple_move_help_reject.tl:7:23|= help: clone the owner before moving it again, reinitialize the moved place before reuse, or keep the owner move inside a narrower scope
+tuple_move_help_refs_large_n_reject|check-fail|tests/safety/tuple_move_help_refs_large_n_reject.tl|tests/safety/tuple_move_help_refs_large_n_reject.tl:7:23|= help: clone the owner before moving it again, reinitialize the moved place before reuse, or keep the owner move inside a narrower scope

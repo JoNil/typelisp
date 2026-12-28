@@ -160080,12 +160080,16 @@
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [type : i64])
+  [type : i64]
+  [closure? : bool])
   (:cold) : String
   (match (typed.typed-type-value-at! store lease type)
     [(typed.TypedTypeValueResult.Ok ty)
       (let
-        [lent : i64 (- (tc-selected-closure-capability (& ty)) 3)]
+        [lent : i64
+          (if closure?
+            (- (tc-selected-closure-capability (& ty)) 3)
+            -1)]
         (if (< lent 0)
           (tc-move-help)
           (str_cat.str-cat
@@ -160108,7 +160112,12 @@
           [name : String
             (tc-selected-path-text ctx diagnostic.name (& diagnostic.fields))]
           [help : String
-            (tc-selected-move-help ctx store lease diagnostic.typed)]
+            (tc-selected-move-help
+              ctx
+              store
+              lease
+              diagnostic.typed
+              diagnostic.closure?)]
           [primary : ast.AstSourceSpan
             (tc-selected-source-span (& core.source))]
           (ResultTcUnit.Err
