@@ -287,3 +287,49 @@ stdout contains Fresh {{dir}}/lib/target/dev/deps/libc415env.a
 step app-run
 exec env C415_VALUE=seven77 "{{dir}}/app/target/dev/app"
 exit 7
+
+# A provider SCC member never owns the library constructor: only package
+# modules call the package's module init wrappers. A runtime global plus a
+# provider that allocates used to make provider members emit `tl_library_init`
+# and reference the package `_mod_init_*` wrapper.
+case c415-provider-members-own-no-constructor
+hosts linux
+file typelisp.pkg
+(package (name "c415provinit") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.fs)
+(define (seed) : i64 40)
+(define ready : i64 (+ (seed) 2))
+(define (answer) (:export-symbol "c415_prov_init") : i64
+  (+ ready (fs.string-vector-len (& (fs.string-vector-new)))))
+end-file
+file check.sh
+set -eu
+dir=$1
+found=0
+for member in $(ar t "$dir/target/dev/libc415provinit.a"); do
+  case "$member" in
+    *stdlib-providers*) ;;
+    *) continue ;;
+  esac
+  found=$((found + 1))
+  ar p "$dir/target/dev/libc415provinit.a" "$member" > "$dir/member.o"
+  symbols=$(nm "$dir/member.o")
+  if printf '%s\n' "$symbols" | grep -q 'tl_library_init'; then
+    echo "$member defines tl_library_init" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$symbols" | grep -Eq ' U .*(_mod_init_|mod_5finit)'; then
+    echo "$member references a package module init" >&2
+    exit 1
+  fi
+done
+rm -f "$dir/member.o"
+[ "$found" -gt 0 ] || { echo "no provider members" >&2; exit 1; }
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step providers
+exec sh "{{dir}}/check.sh" "{{dir}}"
