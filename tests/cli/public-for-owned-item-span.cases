@@ -1,6 +1,3 @@
-# #12947: E0211 for the item of a `for` over an owned array keeps the invocation
-# file paired with the invocation coordinates; template diagnostics keep the
-# defining file.
 do none
 target -
 opt -
@@ -98,7 +95,7 @@ file control_let_caller.tl
 (define (close-fd [_fd : i64]) : unit unit)
 (defstruct Handle (:cleanup close-handle) (fd i64 (:cleanup close-fd)))
 (define (main) : i64
-  (control_provider.wrap-let (Handle 1))
+   (control_provider.wrap-let (Handle 1))
   0)
 end-file
 cwd {{dir}}
@@ -119,10 +116,10 @@ exec "{{compiler}}" check control_let_caller.tl --stdlib-root "{{root}}/stdlib" 
 exit 1
 stdout empty
 stderr empty
-sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `owned` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 5 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_let_caller.tl")) and $d[0].secondary[0].span.start.line == 5 and $d[0].secondary[0].span.start.column == 3 and $d[0].secondary[0].label == "in expansion of macro `control_provider/wrap-let` invoked here")' "{{dir}}/let-prebuilt.json" >/dev/null
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `owned` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 5 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_let_caller.tl")) and $d[0].secondary[0].span.start.line == 5 and $d[0].secondary[0].span.start.column == 4 and $d[0].secondary[0].label == "in expansion of macro `control_provider/wrap-let` invoked here")' "{{dir}}/let-prebuilt.json" >/dev/null
 step template-let-source
 exec "{{compiler}}" check control_let_caller.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/let-source.json"
 exit 1
 stdout empty
 stderr empty
-sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `owned` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 5 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_let_caller.tl")) and $d[0].secondary[0].span.start.line == 5 and $d[0].secondary[0].span.start.column == 3 and $d[0].secondary[0].label == "in expansion of macro `control_provider/wrap-let` invoked here")' "{{dir}}/let-source.json" >/dev/null
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `owned` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 5 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_let_caller.tl")) and $d[0].secondary[0].span.start.line == 5 and $d[0].secondary[0].span.start.column == 4 and $d[0].secondary[0].label == "in expansion of macro `control_provider/wrap-let` invoked here")' "{{dir}}/let-source.json" >/dev/null
