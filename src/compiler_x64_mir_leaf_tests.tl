@@ -885,10 +885,6 @@
                   (test.assert-true
                     (> fn-count 0)
                     "Linux -O2 MirObjectUnit must emit leaf functions directly via MIR")
-                  (test.assert-true
-                    (not
-                      (string.contains (& mir-out.legacy-asm) "leaf_sum_loop:"))
-                    "MIR-emitted leaf_sum_loop must bypass legacy text assembly")
                   ;; Verify ELF64 STT_FUNC + non-zero size for MIR-emitted leaf functions.
                   (let
                     [elf-arr
@@ -2052,7 +2048,7 @@
     (test.assert-i64-eq neg.calls 2 "neg_tail calls bump and side")
     (test.assert-i64-eq depth.pushes 1 "depth_r saves only the result pointer")))
 
-;; One typed function and a legacy main. The entry must use the front end's
+;; One function with a mixed Phi and `main`. The entry must use the front end's
 ;; builtin symbol ID, which the IR text reader cannot express.
 (define (mixed-phi-object
   [state : be_state.CompilerBackendState]
@@ -3251,7 +3247,7 @@
               mir_leaf.reg-remat)
             "only a non-address-taken constant Pack rematerializes"))))))
 
-;; Review cases: a SysV group param past the register boundary (legacy caller,
+;; Review cases: a SysV group param past the register boundary (its caller,
 ;; stack words, later scalar backfills r9), a tail call whose words exceed the
 ;; registers while its arg count does not, an address-taken Pair written by a
 ;; callee, and string literal descriptors (Phi inputs, call args).
@@ -3334,7 +3330,7 @@
 ;; splits it between rdi and the first stack slot. Covers stack-only group
 ;; params, a direct self tail call permuting stack groups in the incoming area,
 ;; a tail call whose stack words exceed the caller's (plain call fallback), and
-;; legacy (float) callers/callees on both sides of the boundary.
+;; callers/callees with floats on both sides of the boundary.
 (define (mir-group-stack-source) : String
   "(defstruct Pair (x i64) (y i64))
 (define (straddle [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) (:cold) : i64
@@ -5569,7 +5565,7 @@ entry:
         "%3 = shl %0, %1 : u64")]
     [handlers (array "tl_oob_abort" "tl_div_abort" "tl_shift_abort")]
     ;; The probe is cold and straight-line, so -O2 lowers it framed as well; a
-    ;; fallback to legacy text panics in `win64-abort-unit`.
+    ;; function without machine code panics in `win64-abort-unit`.
     (for [i (iterator.range 0 (array-length cases))]
       ;; The -O2 plan homes the shifted value in %rcx, which MIR declines.
       (for [mode
@@ -6192,7 +6188,8 @@ entry:
 (test
   mir-cold-functions-are-framed-at-o2
   ;; A guarded caller, a guarded leaf, a caller with a stack argument and
-  ;; branching self-recursion must not fall back to legacy text; warm code does.
+  ;; branching self-recursion, all cold, have machine code at -O2, as warm
+  ;; code has.
   (let
     [src
       "(define (add [x : i64]) (:cold) : i64
@@ -12100,7 +12097,7 @@ out:
   false)
 
 ;; Warm -O2 code copies 32-47 bytes inline, and requires >= 8 sites for 48-55 B
-;; copies (>= 2 sites for >= 56 B), matching legacy `compiler_backend.tl`.
+;; copies (>= 2 sites for >= 56 B).
 (test
   mir-warm-short-copies-stay-inline
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -16126,10 +16123,7 @@ bad:
       (test.assert-i64-eq
         (unit-find-fn (& ulin) "__tl$c_entry")
         -1
-        "Linux emits no Win64 __tl$c_entry")
-      (test.assert-true
-        (not (string.contains (& ulin.legacy-asm) "tl_test_add2:"))
-        "Linux c-export bypasses legacy text"))
+        "Linux emits no Win64 __tl$c_entry"))
     (let
       [uwin (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
       [shared : i64 (unit-find-fn (& uwin) "__tl$c_entry")]
@@ -16139,9 +16133,6 @@ bad:
       [sum8-entry : i64 (unit-find-fn (& uwin) "tl_test_sum8")]
       [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& uwin) false))]
       (test.assert-true (>= shared 0) "Win64 MIR emits __tl$c_entry")
-      (test.assert-true
-        (not (string.contains (& uwin.legacy-asm) "__tl$c_entry:"))
-        "Win64 __tl$c_entry is not duplicated in legacy text")
       (test.assert-i64-eq
         (array-ref uwin.fn-units.slots shared).seh-push-count
         2
@@ -16204,10 +16195,7 @@ bad:
     (let
       [ulin (src-unit (& unit-src) (be_state.CompilerBackendTarget.Linux) 2)]
       [m (unit-find-fn (& ulin) "main")]
-      (test.assert-true (>= m 0) "Linux unit main emits via MIR")
-      (test.assert-true
-        (not (string.contains (& ulin.legacy-asm) "\nmain:\n"))
-        "Linux unit main bypasses legacy text"))
+      (test.assert-true (>= m 0) "Linux unit main emits via MIR"))
     (assert-exit-code (& unit-src) "0|")
     (let
       [uwin (src-unit (& glob-src) (be_state.CompilerBackendTarget.Windows) 2)]
@@ -16276,9 +16264,6 @@ bad:
         (test.assert-true
           (>= (unit-find-fn (& uuse) "tl_oob_abort_at") 0)
           "live optional tl_oob_abort_at kept in MIR")
-        (test.assert-true
-          (not (string.contains (& uuse.legacy-asm) "\ntl_oob_abort_at:\n"))
-          "live optional tl_oob_abort_at bypasses legacy text")
         (test.assert-i64-eq
           (unit-find-fn (& uuse) "tl_div_abort_at")
           -1
@@ -21385,7 +21370,7 @@ _tl_start:
             (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
             "SSE2 mask kernels match their scalar loops"))))))
 
-;; C449: a scalar SPMD helper and its calls lower through typed MIR, with
+;; A scalar SPMD helper and its calls lower through typed MIR, with
 ;; stack-passed uniforms and a call as another call's argument.
 (test
   mir-scalar-spmd-helper-calls-lower-and-run
@@ -21619,7 +21604,7 @@ c392_exit:
 ;; vmaskmovps, a lane prefix scan) plus a kernel that calls out after its loop
 ;; lower through typed MIR on Linux and Win64 with zero fallbacks and still add
 ;; no MIR opcode; Linux runs them against their scalar loops.
-;; C449, C442: a splat of a cell that nothing writes, held by no register, reads the
+;; C442: a splat of a cell that nothing writes, held by no register, reads the
 ;; cell again. Source code no longer gets here: a `let` copies the value it reads, and
 ;; the copy has a slot. So the loads are written in IR, more than there are registers.
 (define (cell-splat-program [cells : i64]) : ir.CompilerIrProgram

@@ -1,5 +1,5 @@
-;; Scalar mul-adds with more live values than registers, beside a vector loop
-;; (C449): the operands and the result wait in registers and in the frame in
+;; Scalar mul-adds with more live values than registers, beside a vector loop:
+;; the operands and the result wait in registers and in the frame in
 ;; turn. Every value is a small integer, so one rounding or two give the same.
 (import stdlib.math)
 

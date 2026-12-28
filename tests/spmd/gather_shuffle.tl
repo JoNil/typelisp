@@ -1,4 +1,4 @@
-;; C449: gathers and shuffles in vector registers. For each 32- and 64-bit
+;; Gathers and shuffles in vector registers. For each 32- and 64-bit
 ;; element type a gather by an index vector, by a computed index and by lane
 ;; offsets, and shuffles whose selectors reverse, repeat and stay below the
 ;; tail; the same with every register taken, with the index vector, the pointers

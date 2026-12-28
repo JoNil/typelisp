@@ -79,7 +79,7 @@ file root.tl
     (if (and (= (array-ref g 4) 4.0) (= (array-ref g 5) 3.0)) 42 3)))
 end-file
 
-case c449-read-{{each}}
+case read-{{each}}
 each direct deep global no-argument nested sum varying
 source {{work}}/read.tl
 do link-run
@@ -87,32 +87,32 @@ args --cfg {{each}}
 exit 7
 
 # A store before the call: iteration 1 reads element 4 before iteration 4 stores it.
-case c449-read-after
+case read-after
 source {{work}}/read.tl
 do link-run
 args --cfg after
 exit 6
 
-case c449-read-element-{{each}}
+case read-element-{{each}}
 each i32 f32 f64 u8
 source {{work}}/element.tl
 do link-run
 args --cfg {{each}}
 exit 2
 
-case c449-read-numbers
+case read-numbers
 source {{work}}/numbers.tl
 do link-run
 exit 42
 
-case c449-read-numbers-gangs
+case read-numbers-gangs
 source {{work}}/numbers.tl
 mode avx2 avx512
 do compile
 in fn _tl_numbers_run
 match [yz]mm
 
-case c449-read-identity
+case read-identity
 source {{work}}/identity.tl
 mode sse2 avx2 avx512
 do compile
@@ -121,12 +121,12 @@ in stderr
 contains error[E0711]
 contains which has an effect or may read what the loop stores
 
-case c449-read-root
+case read-root
 source {{work}}/root.tl
 do link-run
 exit 42
 
-case c449-read-root-gangs
+case read-root-gangs
 source {{work}}/root.tl
 mode avx2
 opt 2

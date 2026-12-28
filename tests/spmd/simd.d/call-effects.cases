@@ -36,49 +36,49 @@ file channel.tl
     [(numbers.CreateErr _) 99]))
 end-file
 
-case c449-shadowed-{{each}}
+case shadowed-{{each}}
 each pattern from-pattern from-shadowing-pattern from-pattern-call later-binding outer-let typed-let untyped-let in-struct in-tuple struct-pattern if-value loop-name closure own
-source tests/spmd/c449_shadowed_storage.tl
+source tests/spmd/shadowed_storage.tl
 do link-run
 args --cfg {{each}}
 exit 16
 
-case c449-shadowed-deep-{{each}}
+case shadowed-deep-{{each}}
 each from-pattern outer-let
-source tests/spmd/c449_shadowed_storage.tl
+source tests/spmd/shadowed_storage.tl
 do link-run
 args --cfg deep --cfg {{each}}
 exit 16
 
-case c449-kind-{{each}}
+case kind-{{each}}
 each atomic push element loop-elements loop-references fixed slice global-element replace
-source tests/spmd/c449_effect_kinds.tl
+source tests/spmd/effect_kinds.tl
 do link-run
 args --cfg {{each}}
 exit 16
 
-case c449-kind-direct-{{each}}
+case kind-direct-{{each}}
 each atomic loop-elements slice
-source tests/spmd/c449_effect_kinds.tl
+source tests/spmd/effect_kinds.tl
 do link-run
 args --cfg direct --cfg {{each}}
 exit 16
 
-case c449-kind-rows-{{each}}
+case kind-rows-{{each}}
 each atomic element slice global-element
-source tests/spmd/c449_effect_kinds.tl
+source tests/spmd/effect_kinds.tl
 do link-run
 args --cfg rows --cfg {{each}}
 exit 16
 
-case c449-kind-pointer-{{each}}
+case kind-pointer-{{each}}
 each field local write
 source {{work}}/pointer.tl
 do link-run
 args --cfg {{each}}
 exit 16
 
-case c449-kind-channel
+case kind-channel
 source {{work}}/channel.tl
 do link-run
 exit 16
@@ -86,7 +86,7 @@ exit 16
 # A helper of this package calls one of another package, whose body the compiler does not
 # have. `half` only computes, but the package's metadata allows a read of a global array,
 # so `run-pure` runs in scalar order (#12964). Exits 42, or with the number of the first wrong loop.
-case c449-package
+case package
 file provider/typelisp.pkg
 (package (name "provider") (version "1.0.0") (kind "staticlib"))
 end-file
@@ -95,7 +95,7 @@ file provider/src/lib.tl
 (define total : i64 0)
 (define (get) (:cold) : i64 total)
 (define (bump) (:cold) : unit (set! total (+ total 1)))
-(define (note [k : i64]) (:export-symbol "c449_note") : unit (set! total (+ total k)))
+(define (note [k : i64]) (:export-symbol "provider_note") : unit (set! total (+ total k)))
 (define (half [k : i64]) (:cold) : i64 (/ k 2))
 (define (grow [a : (&mut (__tl_dyn-array i64))]) (:cold) : unit
   (when (< (array-length (deref a)) 64) (set! (deref a) (__tl_make-array i64 64))))
@@ -106,7 +106,7 @@ file app/typelisp.pkg
 end-file
 file app/src/main.tl
 (import provider.src.lib as provider)
-(unsafe (extern (note [k : i64]) : unit (:symbol "c449_note")))
+(unsafe (extern (note [k : i64]) : unit (:symbol "provider_note")))
 (define (wrap-extern [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (unsafe (note k))))
 (defmacro (store [o : Expr] [i : Expr]) : Expr
   `(if (> ,i 0) (set! (array-ref ,o ,i) 7) (set! (array-ref ,o ,i) 1)))
@@ -148,7 +148,7 @@ sh test {{mode}} = scalar || awk '/^[^.].*run-pure.*:|^[^.].*run_pure.*:/{p=n=1;
 # A `:spmd-callable` helper of another package that a helper of this package calls, with
 # the same argument in every lane and with the index. Nothing the caller has proves that
 # `tick` has no effect, so these loops run in scalar order.
-case c449-package-callable
+case package-callable
 mode scalar sse2 avx512
 file provider/typelisp.pkg
 (package (name "provider") (version "1.0.0") (kind "staticlib"))

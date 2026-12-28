@@ -92,31 +92,31 @@ file nested.tl
 (define (main) : i64 (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] (run (&mut o) 16) (array-ref o 3)))
 end-file
 
-case c449-hook-{{each}}
+case hook-{{each}}
 each temp temp-mut temp-enum temp-call temp-nested temp-if temp-second lambda-temp for-all for-break with with-return with-value with-break with-try explicit set-over box tuple
 source {{work}}/hook.tl
 do link-run
 args --cfg {{each}}
 exit 16
 
-case c449-hook-deep-{{each}}
+case hook-deep-{{each}}
 each temp temp-enum for-all with
 source {{work}}/hook.tl
 do link-run
 args --cfg deep --cfg {{each}}
 exit 16
 
-case c449-hook-grow
+case hook-grow
 source {{work}}/grow.tl
 do link-run
 exit 0
 
-case c449-hook-shrink
+case hook-shrink
 source {{work}}/shrink.tl
 do link-run
 exit 140
 
-case c449-nested-store-indexes
+case nested-store-indexes
 source {{work}}/nested.tl
 do link-run
 exit 7

@@ -1,6 +1,6 @@
 ;; compiler_x64_mir_debug_tests.tl - Direct DWARF & CodeView metadata parity
-;; (module-level and per-MIR-function) and legacy text-directive omission
-;; tests (#7055).
+;; (module-level and per-MIR-function) and the debug directives that
+;; runtime text must omit (#7055).
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
@@ -129,10 +129,10 @@ entry_fn:
           (linux_asm.assemble-linux-x64-object (& legacy-text) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Linux ELF64 DWARF v5 direct metadata must match legacy text assembly byte-for-byte")
+        "Linux ELF64 DWARF v5 direct metadata must match the same input assembled from text byte-for-byte")
       (test.assert-true
         (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-        "Linux ELF64 archive DWARF v5 direct metadata must match legacy text assembly byte-for-byte"))))
+        "Linux ELF64 archive DWARF v5 direct metadata must match the same input assembled from text byte-for-byte"))))
 
 (test
   mir-debug-linux-elf64-dwarf-v4-byte-parity
@@ -169,7 +169,7 @@ f:
           (linux_asm.assemble-linux-x64-object (& legacy-text) false))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Linux ELF64 DWARF v4 direct file metadata must match legacy text assembly byte-for-byte"))))
+        "Linux ELF64 DWARF v4 direct file metadata must match the same input assembled from text byte-for-byte"))))
 
 (test
   mir-debug-windows-coff64-codeview-byte-parity
@@ -240,10 +240,10 @@ f2:
           (windows_asm.assemble-windows-x64-object (& legacy-text) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Windows COFF64 CodeView direct metadata must match legacy text assembly byte-for-byte")
+        "Windows COFF64 CodeView direct metadata must match the same input assembled from text byte-for-byte")
       (test.assert-true
         (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-        "Windows COFF64 archive CodeView direct metadata must match legacy text assembly byte-for-byte"))))
+        "Windows COFF64 archive CodeView direct metadata must match the same input assembled from text byte-for-byte"))))
 
 (test
   mir-debug-validation-errors
@@ -1152,23 +1152,23 @@ f2:
                       "Windows MirDebugUnit must record CodeView function IDs")
                     (test.assert-true
                       (not (string.contains (& mir-out.legacy-asm) ".cv_file "))
-                      "Windows legacy-asm must omit .cv_file directives")
+                      "Windows runtime text must omit .cv_file directives")
                     (test.assert-true
                       (not
                         (string.contains (& mir-out.legacy-asm) ".cv_func_id "))
-                      "Windows legacy-asm must omit .cv_func_id directives")
+                      "Windows runtime text must omit .cv_func_id directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".cv_stringtable"))
-                      "Windows legacy-asm must omit .cv_stringtable directives")
+                      "Windows runtime text must omit .cv_stringtable directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".cv_filechecksums"))
-                      "Windows legacy-asm must omit .cv_filechecksums directives"))
+                      "Windows runtime text must omit .cv_filechecksums directives"))
                   (begin
                     (test.assert-true
                       (> mir-out.debug.files.len 0)
@@ -1176,31 +1176,31 @@ f2:
                     (test.assert-true
                       (not
                         (string.contains (& mir-out.legacy-asm) "    .file "))
-                      "Linux legacy-asm must omit module .file directives")
+                      "Linux runtime text must omit module .file directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".macro .tl_dwarf_"))
-                      "Linux legacy-asm must omit .macro .tl_dwarf_* definitions")
+                      "Linux runtime text must omit .macro .tl_dwarf_* definitions")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".tl_dwarf_unit "))
-                      "Linux legacy-asm must omit .tl_dwarf_unit directives")
+                      "Linux runtime text must omit .tl_dwarf_unit directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".tl_dwarf_type "))
-                      "Linux legacy-asm must omit .tl_dwarf_type directives")
+                      "Linux runtime text must omit .tl_dwarf_type directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".tl_dwarf_member "))
-                      "Linux legacy-asm must omit .tl_dwarf_member directives")
+                      "Linux runtime text must omit .tl_dwarf_member directives")
                     (when
                       unoptimized?
                       (test.assert-true

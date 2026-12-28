@@ -1,4 +1,4 @@
-;; C449: vector instructions whose scalar operands are explicit reads of a
+;; Vector instructions whose scalar operands are explicit reads of a
 ;; global's cell. `fill` holds more of them than there are general registers, and
 ;; nothing writes `g0` to `g13`, so -O0 and -O1 code reads some of those cells
 ;; again at the splat that needs the word. `moving` is written. Exits 42.

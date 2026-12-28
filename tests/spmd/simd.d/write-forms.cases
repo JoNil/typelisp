@@ -28,23 +28,23 @@ file item-grow.tl
 
 end-file
 
-case c449-write-forms
-source tests/spmd/c449_write_forms.tl
+case write-forms
+source tests/spmd/write_forms.tl
 do link-run
 exit 42
 
-case c449-write-forms-own
-source tests/spmd/c449_write_forms.tl
+case write-forms-own
+source tests/spmd/write_forms.tl
 do link-run
 args --cfg own
 exit 42
 
-case c449-write-item-callee
+case write-item-callee
 source {{work}}/item.tl
 do link-run
 exit 16
 
-case c449-write-item-array
+case write-item-array
 source {{work}}/item-grow.tl
 do link-run
 exit 0
