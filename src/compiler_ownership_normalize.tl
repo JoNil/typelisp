@@ -57,7 +57,8 @@
   ;; used place when only that part moved (`p.inner.handle` for `p.inner`).
   (moved-fields (__tl_dyn-array i64))
   ;; The binder's typed type record.
-  (typed i64))
+  (typed i64)
+  (closure? bool))
 
 ;; A non-Copy value taken out of a part the checker cannot name or does not
 ;; own: a dynamic-array element (kind 0) or a place behind a shared (kind 1)
@@ -1785,7 +1786,8 @@
   ;; tuple holding owners (no cleanup function of its own), 0 none of these.
   (owner i64)
   ;; An `:invalidate` parameter's lifetime, or -1.
-  (lifetime i64))
+  (lifetime i64)
+  (closure? bool))
 
 ;; This is the owned result of the one selected-occurrence walk. The effect
 ;; body has passed the canonical checker; the accompanying selected values
@@ -2893,7 +2895,8 @@
             false
             header.name
             header.owner
-            header.lifetime))
+            header.lifetime
+            false))
         (set! w.state.binder-count (+ w.state.binder-count 1))
         (when
           (= (normalize-table-ref (& w.state.binder-slots) idx) 0)
@@ -5785,6 +5788,14 @@
           (if assign?
             0
             1)))]
+    (set!
+      (array-ref w.state.binders (- (normalize-binder-of (& w.state) dest) 1)).closure?
+      (try
+        (normalize-primitive-occurrence?
+          w.store
+          w.lease
+          (normalize-child-id (& w.store) node 0)
+          135)))
     (when
       (and
         (!= value.type 13)
@@ -8881,18 +8892,31 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : typed.TypedOccurrenceId]
   [code : i64]) : NormalizeBool
-  (match (typed.typed-occurrence-get! store lease id)
-    [(typed.TypedNodeResult.Ok view)
-      (Ok
-        (match (& view.operation)
-          [(typed.TypedOperation.Borrow true) (= code -1)]
-          [(typed.TypedOperation.Primitive (typed.TypedPrimitive.PtrOffset))
-            (= code 193)]
-          [(typed.TypedOperation.Primitive
-              (typed.TypedPrimitive.Builtin found _))
-            (= found code)]
-          [_ false]))]
-    [(typed.TypedNodeResult.Err error) (Err (normalize-err-typed error))]))
+  (let
+    [current : typed.TypedOccurrenceId id]
+    (while true
+      (match (typed.typed-occurrence-get! store lease current)
+        [(typed.TypedNodeResult.Ok view)
+          (match (& view.operation)
+            [(typed.TypedOperation.Sequence)
+              (unless
+                (and (= code 135) (> view.child-count 0))
+                (return (Ok false)))
+              (set!
+                current
+                (array-ref
+                  store.children
+                  (+ view.child-start (- view.child-count 1))))]
+            [(typed.TypedOperation.Borrow true) (return (Ok (= code -1)))]
+            [(typed.TypedOperation.Primitive (typed.TypedPrimitive.PtrOffset))
+              (return (Ok (= code 193)))]
+            [(typed.TypedOperation.Primitive
+                (typed.TypedPrimitive.Builtin found _))
+              (return (Ok (= found code)))]
+            [_ (return (Ok false))])]
+        [(typed.TypedNodeResult.Err error)
+          (return (Err (normalize-err-typed error)))]))
+    (Ok false)))
 
 (define (normalize-aggregate-literal? [node : (& node NormalizeNode)]) : bool
   (or
@@ -18251,6 +18275,13 @@
                     (array-ref body.blocks later-block).sources
                     later-index)))]))))))
 
+(define (normalize-binder-closure?
+  [state : (& state NormalizeState)]
+  [place : i64]) : bool
+  (let
+    [slot : i64 (normalize-binder-of state (normalize-place-root state place))]
+    (and (> slot 0) (array-ref state.binders (- slot 1)).closure?)))
+
 (define (normalize-move-diagnostic
   [state : (& state NormalizeState)]
   [failure : (& failure own.OwnershipFailure)])
@@ -18295,7 +18326,8 @@
             (normalize-place-fields state place)
             (cast
               (array-ref state.place-meta (normalize-place-root state place)).typed
-              : i64)))))
+              : i64)
+            (normalize-binder-closure? state place)))))
     ;; An arena destroy or rewind that ended the value (or a value holding
     ;; it) is named first, as the invalidated binder; then a move.
     (match (normalize-move-search state place block instruction true)
@@ -18408,7 +18440,8 @@
                         (array-ref
                           state.place-meta
                           (normalize-place-root state named)).typed
-                        : i64))))))
+                        : i64)
+                      (normalize-binder-closure? state named))))))
             (set! move-index (+ move-index 1))))
         (set! move-block (+ move-block 1))))
     NormalizeMoveDiagnosticResult.No))

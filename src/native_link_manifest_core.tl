@@ -240,7 +240,14 @@
         (string.eq name "typelisp.linux-syscalls.v1")
         (string.eq name n.elf-hardening-contract)
         (string.eq name n.elf-full-relro-contract))
-      (string.eq name "typelisp.windows-system-imports.v1"))
+      (or
+        (string.eq name "typelisp.windows-system-imports.v1")
+        (string.eq name n.windows-tool-clang-gnu-asm-contract)
+        (string.eq name n.windows-tool-msvc-link-contract)
+        (string.eq name n.windows-tool-lld-link-contract)
+        (string.eq name n.windows-tool-msvc-lib-contract)
+        (string.eq name n.windows-tool-llvm-ar-contract)
+        (string.eq name n.windows-hardening-contract)))
     (match p.runtime
       [(n.CompilerFreestanding) (string.eq name "typelisp.compiler-startup.v1")]
       [(n.GlibcRuntime) (string.eq name "typelisp.glibc-runtime.v1")]
@@ -762,13 +769,24 @@
       [_ false])
     (check-id! v (& row.helper-id) "hardening.helper-id" event)
     (when
-      (not (elf-hardening-attested? row))
+      (not (or (elf-hardening-attested? row) (windows-hardening-attested? row)))
       (diagnose!
         v
         (UnsupportedCapability)
         "hardening.helper-id"
         event
         "v1 runtime contracts do not attest required hardening; a dedicated admitted feature contract is required"))))
+
+;; The Windows PE linker hardening contract attests only the PE linker flags
+;; it sets: ASLR, NX, CFG, CET, and EH continuation.
+(define (windows-hardening-attested? [row : (& r n.HardeningRow)]) : bool
+  (and
+    (string.eq (& row.helper-id) n.windows-hardening-contract)
+    (match row.feature
+      [(or (n.AddressRandomization) (n.NoExecute) (n.ControlFlowGuard) (n.Cet)
+           (n.EhContinuation))
+        true]
+      [_ false])))
 
 ;; The ELF linker hardening contracts attest only what the linker itself
 ;; sets: RELRO (partial or full) and a non-executable stack. Whether the

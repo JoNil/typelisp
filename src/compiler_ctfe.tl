@@ -8137,7 +8137,13 @@
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       (match (ctfe-eval-string-arg (& arg) expr env fuel "module-name")
         [(Ok module module-id next-fuel)
-          (Ok (String module module-id) next-fuel)]
+          (let
+            [text-id : i64
+              (ctfe-name-text-id
+                (ctfe-env-structural-session env)
+                (& module)
+                module-id)]
+            (Ok (String module text-id) next-fuel))]
         [(Err d) (Err d)]))
     (ctfe-eval-error
       expr

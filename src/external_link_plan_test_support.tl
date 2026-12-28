@@ -613,6 +613,7 @@
 (define (shape-text [shape : (& shape rv.FileShape)]) : String
   (match shape
     [(rv.ElfFile) "elf"]
+    [(rv.CoffFile) "coff"]
     [(rv.HostExecutable) "executable"]
     [(rv.ArchiveFile) "archive"]
     [(rv.AnyFile) "file"]
