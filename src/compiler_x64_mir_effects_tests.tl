@@ -137,7 +137,7 @@
       16]
     [(= op mo.mir-op-jcc-local) (+ mo.mir-cc-jmp-local 1)]
     [(= op mo.mir-op-sys) 5]
-    [(= op mo.mir-op-fp) (+ mo.mir-fp-vzeroupper 1)]
+    [(= op mo.mir-op-fp) mo.mir-fp-count]
     [else 1]))
 
 (define (register-named [name : (& str)]) : i64
@@ -776,7 +776,7 @@
   ;; The vector sub-ops and `vzeroupper`, the last three, have no row.
   (test.assert-i64-eq
     (+ (cast (length fx.fp-rows) : i64) 3)
-    (+ mo.mir-fp-vzeroupper 1)
+    mo.mir-fp-count
     "a row for each fp sub-op")
   (for [i (iterator.range 0 mo.mir-fp-vec)]
     (test.assert-i64-eq (array-ref fx.fp-rows i).op i "fp row"))

@@ -142,6 +142,7 @@ tl_shift_abort_at:
     (if windows?
       (match (pe.link
         obj
+        (__tl_make-array u8 0)
         (& (process.args-empty))
         (& (process.args-empty))
         (& (manifest.default))

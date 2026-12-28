@@ -480,7 +480,7 @@ expected_embedded_source_hash() (
 )
 
 production_embedded_image_ready() {
-    [ -s "$PROD_RAW_IMAGE" ] && [ -s "$PROD_COMPRESSED_IMAGE" ] && [ -s "$PROD_SOURCE_HASH_FILE" ] || return 1
+    [ -s "$PROD_RAW_IMAGE.obj" ] && [ -s "$PROD_RAW_IMAGE" ] && [ -s "$PROD_COMPRESSED_IMAGE" ] && [ -s "$PROD_SOURCE_HASH_FILE" ] || return 1
     _expected_hash=$(expected_embedded_source_hash 2>/dev/null) || return 1
     _existing_hash=$(tr -d '\r\n' < "$PROD_SOURCE_HASH_FILE")
     [ -n "$_expected_hash" ] && [ "$_existing_hash" = "$_expected_hash" ] || return 1
@@ -576,6 +576,8 @@ if production_embedded_image_ready; then
     require_output embedded-image-build "$IMAGE_WORKDIR/source-hash.txt" || exit 1
     cmp -s "$RAW_IMAGE" "$PROD_RAW_IMAGE" ||
         fail "concurrent embedded-image-build raw image differs from production image"
+    cmp -s "$RAW_IMAGE.obj" "$PROD_RAW_IMAGE.obj" ||
+        fail "concurrent embedded-image-build Windows runtime differs from production runtime"
     cmp -s "$COMPRESSED_IMAGE" "$PROD_COMPRESSED_IMAGE" ||
         fail "concurrent embedded-image-build compressed image differs from production image"
     cmp -s "$IMAGE_WORKDIR/source-hash.txt" "$PROD_SOURCE_HASH_FILE" ||

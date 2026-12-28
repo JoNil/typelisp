@@ -706,6 +706,7 @@
   (archive-runtime bool)
   ;; Hydration is a link input. The selected provider is per emission.
   (stdlib-archive bool)
+  (win64-runtime bool)
   (runtime-member bool)
   (library-object bool)
   (function-sections bool)
@@ -930,6 +931,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1013,6 +1015,7 @@
     (let
       [p (compiler-backend-state-ptr state)]
       (set! (deref p).runtime-member (and eligible (deref p).stdlib-archive))
+      (set! (deref p).win64-runtime false)
       (deref p).runtime-member)))
 
 (define (compiler-backend-state-external-runtime?
@@ -1071,7 +1074,7 @@
 
 ;; A closed executable image also keeps one `.text`: there the compiler owns
 ;; the whole text and folds identical functions into one body
-;; (runtime_prune.fold-identical-functions), which only ordinary `.text` can
+;; (mir_shrink.fold-identical-functions!), which only ordinary `.text` can
 ;; share.
 (define (compiler-backend-state-set-function-sections!
   [state : CompilerBackendState]
@@ -2211,12 +2214,8 @@
 
 (define compiler-backend-scratch-i64-emergency-reg : i64
   0)
-(define compiler-backend-scratch-i64-emergency-slot-offset : i64
-  1)
 (define compiler-backend-scratch-i64-emergency-pending-count : i64
   2)
-(define compiler-backend-scratch-i64-emergency-used-count : i64
-  3)
 (define compiler-backend-scratch-i64-cycle-temp-used-count : i64
   4)
 (define compiler-backend-scratch-i64-cycle-temp-base-offset : i64
@@ -2245,8 +2244,6 @@
   0)
 (define compiler-backend-scratch-bool-emergency-used : i64
   1)
-(define compiler-backend-scratch-bool-emergency-restore-suppressed : i64
-  2)
 (define compiler-backend-scratch-bool-divmod-src-emergency-avoid-r10 : i64
   3)
 
@@ -2436,16 +2433,6 @@
 ;; NEGATIVE displacement from %rsp.
 (define compiler-backend-function-bool-red-zone : i64
   16)
-
-;; AVX2 upper-state duty (set before the blocks are emitted). A function that
-;; may write a 256-bit register leaves the upper halves dirty, and legacy-SSE
-;; code run in that state (the scalar float backend, C code) carries a false
-;; dependency on them. Such a function therefore clears them with `vzeroupper`
-;; before each returning call and tail transfer (calls bit), and before each
-;; `ret` unless %ymm0 carries its varying result (ret bit). Every call boundary
-;; is then clean, so no function needs a `vzeroupper` at entry.
-(define compiler-backend-function-bool-vzeroupper-calls : i64
-  18)
 (define compiler-backend-function-bool-direct-rsp-active : i64
   20)
 (define compiler-backend-function-bool-direct-rsp-tainted : i64
@@ -2548,18 +2535,6 @@
 ;; before selecting one array, which turns every hot i64/bool lookup into a
 ;; large memcpy.  The returned array handles still point at owner storage; only
 ;; their compact descriptor is copied.
-(define (compiler-backend-function-state-modes
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array CompilerBackendMode)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime (offset-of (type CompilerBackendFunctionStateData) modes)))
-          : u64)
-        : (Ptr (__tl_dyn-array CompilerBackendMode))))))
-
 (define (compiler-backend-function-state-i64-arrays
   [state : CompilerBackendFunctionState]) : (__tl_dyn-array
     (__tl_dyn-array i64))
@@ -2920,10 +2895,6 @@
     (-
       (compiler-backend-function-state-emit-instr-post-base state)
       (compiler-backend-function-state-emit-current-count state))))
-
-(define (compiler-backend-function-state-current-mode
-  [state : CompilerBackendFunctionState]) : CompilerBackendMode
-  (array-ref (compiler-backend-function-state-modes state) 0))
 
 (define (compiler-backend-function-state-set-i64-array!
   [state : CompilerBackendFunctionState]

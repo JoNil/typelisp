@@ -1839,7 +1839,11 @@
     [(not fn-unit.function-section) (push-str! out ".text\n")]
     [coff
       (mark-symbol-name! interned (& fn-unit.symbol))
-      (push-str! out ".section .text,\"xr\",one_only,")
+      (push-str!
+        out
+        (if (mir_obj.mir-local-function? (& fn-unit.symbol))
+          ".section .text,\"xr\",discard,"
+          ".section .text,\"xr\",one_only,"))
       (push-str! out (& fn-unit.symbol))
       (push-nl! out)]
     [else
@@ -1982,7 +1986,10 @@
           (push-str! out (& fn-unit.readable-symbol))
           (push-nl! out))
         (when
-          (not (string.eq (& fn-sym) "__tl$c_entry"))
+          (not
+            (or
+              (string.eq (& fn-sym) "__tl$c_entry")
+              (mir_obj.mir-local-function? (& fn-sym))))
           (push-str! out ".globl ")
           (push-str! out (& fn-sym))
           (push-nl! out)

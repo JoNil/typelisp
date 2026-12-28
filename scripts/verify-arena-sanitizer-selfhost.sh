@@ -148,6 +148,7 @@ fi
 for payload in \
     target/embedded-stdlib-tlci/stdlib.tlci \
     target/embedded-stdlib-tlci/stdlib.tlci.tlch \
+    target/embedded-stdlib-tlci/stdlib.tlci.obj \
     target/embedded-stdlib-tlci/modules.txt \
     target/embedded-stdlib-tlci/prelude-surface-linux.rodata \
     target/embedded-stdlib-tlci/source-hash.txt; do

@@ -1,0 +1,164 @@
+# A function that is only a jump to another reads its parameters where the
+# caller put them, floats too: register moves and the jump, no frame, no spill.
+# With --debug they get the homes a debugger reads; the result is the same.
+file forwarding.tl
+(defstruct Pair (a i64) (b i64))
+(define (leaf [a : i64] [b : i64] [f : f64] [g : f32]) (:cold) : i64
+  (if (> a 1000)
+    (leaf (- a 1) b f g)
+    (+ a (* 2 b) (cast f : i64) (cast g : i64))))
+(define (same [a : i64] [b : i64] [f : f64] [g : f32]) (:cold) : i64
+  (leaf a b f g))
+(define (shift [e : i64] [a : i64] [b : i64] [f : f64] [g : f32]) (:cold) : i64
+  (leaf a b f g))
+(define (swap [a : i64] [b : i64] [f : f64] [h : f64] [g : f32]) (:cold) : i64
+  (leaf b a h g))
+(define (pairs [p : Pair] [f : f64] [x : i64]) (:cold) : i64
+  (if (> x 1000)
+    (pairs p f (- x 1))
+    (+ p.a (* 3 p.b) (cast f : i64) x)))
+(define (paired [x : i64] [p : Pair] [f : f64]) (:cold) : i64
+  (pairs p f x))
+(define (many [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64] [r : f64]) (:cold) : i64
+  (if (> a 1000)
+    (many (- a 1) b c d e f g h r)
+    (+ a (* 2 b) (* 3 c) (* 5 d) (* 7 e) (* 11 f) (* 13 g) (* 17 h) (cast r : i64))))
+(define (dropped [z : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64] [r : f64]) (:cold) : i64
+  (many a b c d e f g h r))
+;; One parameter passed twice, stack arguments that trade places, a group half
+;; in a register on Win64, two floats in a group, and narrow types.
+(defstruct Floats (x f64) (y f64))
+(define (doubled [a : i64] [f : f64] [g : f32]) (:cold) : i64
+  (leaf a a f g))
+(define (crossed [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [h : i64] [g : i64] [r : f64]) (:cold) : i64
+  (many a b c d e f g h r))
+(define (halves [p : Pair] [f : f64] [a : i64] [b : i64] [c : i64]) (:cold) : i64
+  (if (> a 1000)
+    (halves p f (- a 1) b c)
+    (+ p.a (* 3 p.b) (cast f : i64) a b c)))
+(define (split [f : f64] [a : i64] [b : i64] [c : i64] [z : i64] [p : Pair]) (:cold) : i64
+  (halves p f a b c))
+(define (floats-leaf [a : i64] [v : Floats] [ok : bool] [k : i32]) (:cold) : i64
+  (if (> a 1000)
+    (floats-leaf (- a 1) v ok k)
+    (+ a (cast v.x : i64) (* 3 (cast v.y : i64)) (if ok 5 7) (cast k : i64))))
+(define (floats [k : i32] [ok : bool] [v : Floats] [a : i64]) (:cold) : i64
+  (floats-leaf a v ok k))
+(define (main) : i64
+  (let
+    [g : f32 (cast 4.0 : f32)]
+    [s : i64
+      (+
+        (same 1 2 3.0 g)
+        (shift 9 1 2 3.0 g)
+        (swap 1 2 3.0 5.0 g)
+        (paired 1 (Pair 2 3) 4.0)
+        (dropped 0 1 2 3 4 5 6 7 8 9.0)
+        (doubled 2 3.0 g)
+        (crossed 1 2 3 4 5 6 8 7 9.0)
+        (split 4.0 1 2 3 9 (Pair 5 6))
+        (floats (cast -3 : i32) true (Floats 1.0 2.0) 4))]
+    (- s 812)))
+
+end-file
+
+# A C export of the program is entered through its own body, so calling it last
+# is a jump on both targets, whatever it returns.
+file exported.tl
+(define (total [a : i64] [b : i64]) (:export-symbol "forwarding_total") : i64
+  (if (> a 1000)
+    (total (- a 1) b)
+    (+ a (* 2 b))))
+(define (above? [a : i64] [b : i64]) (:export-symbol "forwarding_above") : bool
+  (if (> a 1000)
+    (above? (- a 1) b)
+    (> a b)))
+(define (to-total [a : i64] [b : i64]) (:cold) : i64
+  (total b a))
+(define (to-above? [a : i64] [b : i64]) (:cold) : bool
+  (above? b a))
+(define (main) : i64
+  (if (to-above? 1 2) (+ (to-total 20 1) 1) 1))
+end-file
+
+source {{work}}/forwarding.tl
+args --stdlib-root {{root}}/stdlib
+
+case forwarding-function-params-linux
+target linux-x86_64
+opt 0 1 2 s
+in fn _tl_forwarding_same
+match ^[[:space:]]+jmp _tl_forwarding_leaf$
+not-match ^[[:space:]]+(mov|push|pop|sub|call|ret)
+in fn _tl_forwarding_shift
+match ^[[:space:]]+jmp _tl_forwarding_leaf$
+not-match %rsp
+not-match %xmm
+in fn _tl_forwarding_swap
+match ^[[:space:]]+jmp _tl_forwarding_leaf$
+not-match %rsp
+in fn _tl_forwarding_paired
+match ^[[:space:]]+jmp _tl_forwarding_pairs$
+not-match %rsp
+in fn _tl_forwarding_dropped
+match ^[[:space:]]+jmp _tl_forwarding_many$
+not-match -[0-9]+\(%rsp\)
+not-match %xmm
+
+case forwarding-function-params-win64
+target windows-x86_64
+opt 0 1 2 s
+in fn _tl_forwarding_same
+match ^[[:space:]]+jmp _tl_forwarding_leaf$
+not-match ^[[:space:]]+(mov|push|pop|sub|call|ret)
+in fn _tl_forwarding_shift
+match ^[[:space:]]+jmp _tl_forwarding_leaf$
+not-match ^[[:space:]]+(push|pop|sub|call|ret)
+in fn _tl_forwarding_swap
+match ^[[:space:]]+jmp _tl_forwarding_leaf$
+not-match ^[[:space:]]+(push|pop|sub|call|ret)
+
+in fn _tl_forwarding_paired
+match ^[[:space:]]+jmp _tl_forwarding_pairs$
+not-match ^[[:space:]]+(push|pop|sub|call|ret)
+in fn _tl_forwarding_dropped
+match ^[[:space:]]+jmp _tl_forwarding_many$
+not-match ^[[:space:]]+(push|pop|sub|call|ret)
+
+case forwarding-function-params-run
+opt 0 1 2 s
+do build-run
+exit 42
+
+case forwarding-function-params-run-debug
+opt 0 1 2
+args --debug
+do build-run
+exit 42
+
+case forwarding-to-export-linux
+source {{work}}/exported.tl
+opt 1 2 s
+in fn _tl_exported_to_total
+match ^[[:space:]]+jmp forwarding_total$
+not-match %rsp|call
+in fn _tl_exported_to_above_question
+match ^[[:space:]]+jmp forwarding_above$
+not-match %rsp|call
+
+case forwarding-to-export-win64
+source {{work}}/exported.tl
+target windows-x86_64
+opt 1 2 s
+in fn _tl_exported_to_total
+match ^[[:space:]]+jmp forwarding_total[$]typelisp$
+not-match %rsp|call
+in fn _tl_exported_to_above_question
+match ^[[:space:]]+jmp forwarding_above[$]typelisp$
+not-match %rsp|call
+
+case forwarding-to-export-run
+source {{work}}/exported.tl
+opt 0 1 2 s
+do build-run
+exit 42

@@ -95,6 +95,7 @@
           (be_state.CompilerBackendTarget.Linux)
           (string.>int (io.arg 3))
           (be_state.CompilerBackendMode.Scalar)
+          false
           (&mut link-inputs))
           [(Ok object-unit)
             (match (mir_obj.emit-obj

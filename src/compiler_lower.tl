@@ -15706,7 +15706,13 @@
             (tc_core.tc-job-state-nominal-cache
               (tc_core.tc-context-job-state c))]
           [syms (tc_core.tc-context-symbols-ref (& c))]
-          [hit (tc_core.tc-type-handle-cache-bits ns syms name 768)]
+          [hit
+            (tc_core.tc-type-handle-cache-bits
+              ns
+              syms
+              (tc_core.tc-context-pools-ref (& c))
+              name
+              768)]
           (when (= hit 256) (return true))
           (when (= hit 512) (return false))
           (when
@@ -15770,6 +15776,7 @@
                   (tc_core.tc-type-handle-cache-bits-set!
                     ns
                     syms
+                    (tc_core.tc-context-pools-ref (& c))
                     name
                     (bit-not 768)
                     (if ok

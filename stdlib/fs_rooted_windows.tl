@@ -1582,15 +1582,12 @@
               (&mut budget)
               true)))])))
 
-;: Remove the one non-directory entry at `name`, without traversal: a regular
-;: file, or a reparse point such as a symbolic link or junction as itself. A
-;: plain directory is WrongKind. The handle that is checked is the handle whose
-;: disposition is set, so the removal cannot reach a substituted entry.
 (cfg
   windows
-  (define (unlink-entry
+  (define (remove-entry!
     [parent : (& Directory)]
     [name : (& str)]
+    [directory : bool]
     [cancel : (-> bool)]) : Status
     (match (wide-name name true 255)
       [(Rejected reason) (Status reason Closed)]
@@ -1608,17 +1605,42 @@
           (let
             [opened : Status (directory-status (& entry))]
             (unless (ok-outcome? opened.operation) (return opened))
-            (match (unsafe
-              (entry-kind (deref entry.state).handle))
-              [(KindUnknown result)
-                (Status result (close-directory! (&mut entry)))]
-              [(PlainDirectory)
-                (Status WrongKind (close-directory! (&mut entry)))]
-              [_
-                (if (cancel)
-                  (Status Cancelled (close-directory! (&mut entry)))
+            (let
+              [reject : Outcome
+                (match (unsafe
+                  (entry-kind (deref entry.state).handle))
+                  [(KindUnknown r) r]
+                  [(PlainDirectory)
+                    (if directory
+                      Ok
+                      WrongKind)]
+                  [(ReparsePoint)
+                    (if directory
+                      UnsafeResolution
+                      Ok)]
+                  [(OtherFile)
+                    (if directory
+                      WrongKind
+                      Ok)])]
+              (cond
+                [(not (ok-outcome? reject))
+                  (Status reject (close-directory! (&mut entry)))]
+                [(cancel) (Status Cancelled (close-directory! (&mut entry)))]
+                [else
                   (unsafe
-                    (remove-open-entry! (&mut entry))))])))])))
+                    (remove-open-entry! (&mut entry)))]))))])))
+
+;: Remove the one non-directory entry at `name`, without traversal: a regular
+;: file, or a reparse point such as a symbolic link or junction as itself. A
+;: plain directory is WrongKind. The handle that is checked is the handle whose
+;: disposition is set, so the removal cannot reach a substituted entry.
+(cfg
+  windows
+  (define (unlink-entry
+    [parent : (& Directory)]
+    [name : (& str)]
+    [cancel : (-> bool)]) : Status
+    (remove-entry! parent name false cancel)))
 
 ;; FILE_FULL_DIR_INFO. Class 15 restarts a query, 14 continues it. A negative
 ;; offset requests a new page. Names borrow the page until the next query.

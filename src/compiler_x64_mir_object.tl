@@ -297,6 +297,10 @@
 (define mir-fp-vzeroupper : i64
   19)
 
+;; One past the last sub-op.
+(define mir-fp-count : i64
+  20)
+
 ;; `flags` of `mir-fp-load`, `mir-fp-store`, `mir-fp-mov` and `mir-fp-x2g` selecting the
 ;; whole 128-bit register: width 4 is the float domain (`movups`/`movaps`),
 ;; width 8 the integer domain (`movdqu`/`movdqa`).
@@ -4135,6 +4139,11 @@
     fn-unit.cold?
     (not fn-unit.function-section)))
 
+;; A label of the object itself, such as a function value's closure entry, which
+;; every object that needs it emits for itself.
+(define (mir-local-function? [symbol : (& str)]) : bool
+  (string.is-string-prefix-at symbol ".L" 0))
+
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
   [object-unit : (& MirObjectUnit)]
@@ -4159,7 +4168,15 @@
       (let
         [key-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
         (when (< key-id 0) (return (Err "missing COMDAT key")))
-        (asm.select-coff-section! image ".text" 1 4 1 key-id))]
+        (asm.select-coff-section!
+          image
+          ".text"
+          1
+          4
+          (if (mir-local-function? (& fn-unit.symbol))
+            2
+            1)
+          key-id))]
     [else
       (let
         [name : String
@@ -4777,7 +4794,8 @@
     (when
       (and
         (< fn-unit.helper 0)
-        (not (string.eq (& fn-unit.symbol) "__tl$c_entry")))
+        (not (string.eq (& fn-unit.symbol) "__tl$c_entry"))
+        (not (mir-local-function? (& fn-unit.symbol))))
       (sym.set-symbol-global! (&mut image.table) fn-id)
       (when
         (and

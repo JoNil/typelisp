@@ -451,6 +451,7 @@ invoke_linker() {
             if [ -n "$_il_strip" ]; then
                 set -- "$@" "$_il_strip"
             fi
+            [ -z "$_il_bid_arg" ] || set -- "$@" "$_il_bid_arg"
             set -- "$@" "@$_il_rsp" -o "$_il_out"
             ;;
         ld.bfd)
@@ -512,7 +513,7 @@ linker_supports_build_id() {
     _lsb_linker=$1
     _lsb_style=$2
     case "$_lsb_linker:$_lsb_style" in
-        typelisp-static-elf-v1:sha256) return 0 ;;
+        typelisp-static-elf-v1:fast | typelisp-static-elf-v1:sha256) return 0 ;;
         typelisp-static-elf-v1:*) return 1 ;;
         ld.bfd:none | ld.bfd:sha1) return 0 ;;
         ld.lld-1t:none | ld.lld-1t:sha1 | ld.lld-1t:fast) return 0 ;;
@@ -1064,8 +1065,6 @@ measure_build_id_sensitivity() {
             _mbis_log="$LOG_DIR/${_mbis_safe}.bid"
             _mbis_vals="$_mbis_log.vals"
             : > "$_mbis_vals"
-            _mbis_bid_flag=$_mbis_style
-            [ "$_mbis_l" = typelisp-static-elf-v1 ] && _mbis_bid_flag=
             _mbis_r=1
             while [ "$_mbis_r" -le "$_mbis_runs" ]; do
                 if [ "$REMOVE_OUTPUT" -eq 1 ] || [ "$_mbis_l" = typelisp-static-elf-v1 ]; then
@@ -1075,7 +1074,7 @@ measure_build_id_sensitivity() {
                     drop_caches_once || fail "cold-drop failed in build-id sensitivity"
                 fi
                 _mbis_t0=$(now_ns)
-                invoke_linker "$_mbis_l" "$_mbis_variant" "$_mbis_bid_flag" "$_mbis_rsp" "$_mbis_out" \
+                invoke_linker "$_mbis_l" "$_mbis_variant" "$_mbis_style" "$_mbis_rsp" "$_mbis_out" \
                     time "$_mbis_log.$_mbis_r.time" >"$_mbis_log.$_mbis_r.stdout" 2>"$_mbis_log.$_mbis_r.stderr" || {
                     bench_show_logs "$_mbis_log.$_mbis_r.stdout" "$_mbis_log.$_mbis_r.stderr"
                     fail "build-id sensitivity link failed for $_mbis_workload/$_mbis_variant/$_mbis_l/$_mbis_style"
@@ -1092,7 +1091,7 @@ measure_build_id_sensitivity() {
                 _mbis_r=$((_mbis_r + 1))
             done
             _mbis_note=ok
-            [ "$_mbis_l" = typelisp-static-elf-v1 ] && _mbis_note="sha256+verify"
+            [ "$_mbis_l" = typelisp-static-elf-v1 ] && _mbis_note="$_mbis_style+verify"
             LC_ALL=C awk -F '\t' -v w="$_mbis_workload" -v v="$_mbis_variant" \
                 -v l="$_mbis_l" -v s="$_mbis_style" -v st="$_mbis_note" '
                 function median(arr, n,    i, j, tmp) {
@@ -1247,7 +1246,7 @@ write_metadata() {
             printf 'perf_groups\t%s\n' "$BENCH_CYCLES_GROUPS"
             printf 'perf_runs\t%s\n' "$PERF_RUNS"
         fi
-        printf 'baseline_build_id\thost=--build-id=none; typelisp-static-elf-v1=sha256+verify\n'
+        printf 'baseline_build_id\thost=--build-id=none; typelisp-static-elf-v1=fast+verify\n'
     } > "$METADATA_TSV"
 }
 
@@ -1398,6 +1397,10 @@ BADSH
         "$SUMMARY_TSV" || fail "missing typelisp-static-elf-v1 row in summary.tsv"
     [ -s "$SUMMARY_MD" ] || fail "summary.md was not written"
     [ -s "$BUILD_ID_TSV" ] || fail "build-id-sensitivity.tsv was not written"
+    _st_bid="$BIN_OUT_DIR/synth_smoke_default_typelisp-static-elf-v1"
+    cmp "$_st_bid.bin" "${_st_bid}_fast.bid.bin" || fail "default build ID differs from fast"
+    [ -s "${_st_bid}_sha256.bid.bin" ] || fail "missing SHA-256 build ID output"
+    if cmp -s "$_st_bid.bin" "${_st_bid}_sha256.bid.bin"; then fail "SHA-256 build ID ignored"; fi
 
     # Exercise measure_linker_cache multi-run with split groups + LLC against real driver.tl (O_EXCL).
     _st_fake_perf="$_st_dir/perf-fixtures/cycle-self-test/compiler-cache-self-test/fake-compiler-perf-3-llc"
