@@ -9,7 +9,6 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
 (import compiler_ast_types as ast)
-(import compiler_backend as backend)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as common)
 (import compiler_backend_runtime_linux as linux)
@@ -425,17 +424,15 @@
       (if (be_state.compiler-backend-target-coff? backend-target)
         (windows-runtime-member (& features))
         (common.compiler-backend-runtime-replace-ref
-          (backend.compiler-backend-whole-text-finish
-            (str_cat.str-cat
-              (linux.compiler-backend-runtime-data (& features) true true)
-              (be_data.compiler-backend-runtime-functions-for-target
-                backend-target
-                features
-                false
-                (= pass 1)
-                true
-                true))
-            backend-target)
+          (str_cat.str-cat
+            (linux.compiler-backend-runtime-data (& features) true true)
+            (be_data.compiler-backend-runtime-functions-for-target
+              backend-target
+              features
+              false
+              (= pass 1)
+              true
+              true))
           ".L_tl_null_arena"
           "__tl_null_arena"))]
     (io.write-file (& path) (byte_buf.str-as-bytes (& text)))

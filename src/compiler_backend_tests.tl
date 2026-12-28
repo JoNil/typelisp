@@ -6205,57 +6205,6 @@ entry:
     [(Err _) false]))
 
 (test
-  linux-stack-probe-large-frames
-  (let
-    [sizes : (Array i64 6)
-      (array 32776 65536 262144 1048576 1073741808 1073741824)]
-    (for [index (iterator.range 0 6)]
-      (let
-        [size : i64 (array-ref sizes index)]
-        [text : String (be_operand.compiler-backend-emit-stack-probe size)]
-        [object (final_tests.assembled-text (& text) (Linux))]
-        (test.assert-true
-          (asm-has?
-            text
-            "    pushq %r11\n"
-            "    testb $0, (%rsp)\n"
-            (str_cat.str-cat
-              "    movq "
-              (string.int->string (- size 8))
-              "(%rsp), %r11\n"))
-          "large allocation probes and restores a live R11")
-        (test.assert-true
-          (<= (string.string-length (& object)) 52)
-          "object probe is constant-size through the 1 GiB boundary")))))
-
-(test
-  linux-stack-probes-expand-page-crossing-decrements
-  (let
-    [text : String
-      (be_peephole.compiler-backend-expand-stack-probes
-        "    subq $8200, %rsp\n    movq %r11, (%rsp)\n    addq $8200, %rsp\n    subq $4096, %rsp\n"
-        true)]
-    [windows : String "    subq $8200, %rsp\n    movq %r11, (%rsp)\n"]
-    (test.assert-true
-      (asm-has?
-        text
-        "    pushq %r11\n"
-        "    movq 8192(%rsp), %r11\n"
-        "    movq %r11, (%rsp)\n"
-        "    subq $4096, %rsp\n")
-      "expansion preserves a live indirect target and the small dip")
-    (test.assert-true
-      (asm-lacks? text "    subq $8200, %rsp\n")
-      "the page-crossing decrement is replaced by its probe")
-    (test.assert-true
-      (string.eq
-        (be_peephole.compiler-backend-expand-stack-probes
-          (string.copy (& windows))
-          false)
-        windows)
-      "only Linux expands probes")))
-
-(test
   win64-unwind-lowering-shares-records-and-drops-leaves
   (let
     [state
@@ -6711,44 +6660,6 @@ entry:
           (final_tests.startup-ranges-ok? (& text) (& obj))
           "startup and callback ranges point to one shared unwind record")]
       [(Err message) (io.panic message)])))
-
-(test
-  linux-stack-probes-whole-text-finalizer
-  (let
-    [linux : String
-      (backend.compiler-backend-whole-text-finish
-        "    subq $8200, %rsp\n    movq %r11, (%rsp)\n"
-        (be_state.CompilerBackendTarget.Linux))]
-    [windows : String
-      (backend.compiler-backend-whole-text-finish
-        "    subq $8200, %rsp\n    movq %r11, (%rsp)\n"
-        (be_state.CompilerBackendTarget.Windows))]
-    (test.assert-true
-      (asm-has? linux "    pushq %r11\n" "    movq 8192(%rsp), %r11\n")
-      "the PIC whole-text boundary expands Linux probes")
-    (test.assert-true
-      (string.eq windows "    subq $8200, %rsp\n    movq %r11, (%rsp)\n")
-      "the whole-text boundary leaves Windows unchanged")))
-
-(test
-  linux-stack-entry-transient-classification
-  (let
-    [text : String
-      (backend.compiler-backend-whole-text-finish
-        "# tl-stack-entry\n    subq $32768, %rsp\n    subq $4096, %rsp\n    movq %r11, (%rsp)\n    addq $4096, %rsp\n# tl-stack-entry\n    subq $32776, %rsp\n    movq %r11, (%rsp)\n    addq $32776, %rsp\n    subq $4104, %rsp\n    movq %r11, (%rsp)\n"
-        (be_state.CompilerBackendTarget.Linux))]
-    (test.assert-true
-      (asm-has? text "    subq $32768, %rsp\n    subq $4096, %rsp\n")
-      "entry 32768 plus balanced transient 4096 remains unprobed")
-    (test.assert-true
-      (asm-has?
-        text
-        "    movq 32768(%rsp), %r11\n"
-        "    movq 4096(%rsp), %r11\n")
-      "entry 32776 and unclassified/transient 4104 are probed")
-    (test.assert-true
-      (asm-lacks? text "# tl-stack-entry")
-      "producer markers are consumed before final rendering")))
 
 (define (compiler-backend-target-windows-abi-source) : String
   "(extern (ext [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64]) : i64)
@@ -7909,29 +7820,7 @@ entry:
       (not (be_state.compiler-backend-state-absolute-switch-ok? windows-state))
       (not (be_state.compiler-backend-state-absolute-switch-ok? pic-state)))))
 
-(define (compiler-backend-abort-counter-failure-reset-ok?) : bool
-  (let
-    [active-before : ci.InternCompatState
-      (ci.intern-compat-state-capture-active)]
-    [counter-a : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new (ci.intern-compat-state-new))]
-    [counter-b : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new (ci.intern-compat-state-new))]
-    [_set-a : unit
-      (be_state.compiler-backend-state-set-abort-site-counter! counter-a 7)]
-    [_set-b : unit
-      (be_state.compiler-backend-state-set-abort-site-counter! counter-b 11)]
-    [separate-ok : bool
-      (= (be_state.compiler-backend-state-abort-site-counter counter-a) 7)]
-    [failure-ok : bool
-      (compiler-backend-abort-counter-duplicate-failure-reset-ok?)]
-    (ci.intern-compat-state-install! active-before)
-    (and
-      separate-ok
-      failure-ok
-      (= (be_state.compiler-backend-state-abort-site-counter counter-b) 11))))
-
-(define (compiler-backend-abort-counter-duplicate-failure-reset-ok?) : bool
+(define (compiler-backend-duplicate-failure-reset-ok?) : bool
   (let
     [active-before : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
@@ -7950,16 +7839,7 @@ entry:
         (cbi.state-install! builtin-before))]
     [failure-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
-    [untouched-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
     [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
-    [_seed-failure : unit
-      (be_state.compiler-backend-state-set-abort-site-counter! failure-state 77)]
-    [_seed-untouched : unit
-      (be_state.compiler-backend-state-set-abort-site-counter!
-        untouched-state
-        11)]
     [failure-stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state failure-state)]
     [duplicate-result : be_state.ResultCompilerBackendBuffer
@@ -8007,14 +7887,7 @@ entry:
         [(Err _) false])]
     (ci.intern-compat-state-install! active-before)
     (cbi.state-install! builtin-before)
-    (and
-      duplicate-failed
-      duplicate-stream-retired
-      (= (be_state.compiler-backend-state-abort-site-counter failure-state) 0)
-      (=
-        (be_state.compiler-backend-state-abort-site-counter untouched-state)
-        11)
-      valid-ok)))
+    (and duplicate-failed duplicate-stream-retired valid-ok)))
 
 ;; Whether `diag` is the error for `main` refused with `reason` because of the
 ;; instruction printed as `instr`.
@@ -16174,51 +16047,6 @@ entry:
           (asm-has? asm "    movq %xmm" ", %rdx\n    call c_score\n"))
         (str_cat.str-cat "extern value argument ABI: " fields)))))
 
-(define (compiler-backend-stream-home-keeps-stable-root-ok?) : bool
-  (let
-    [caller : arena.Arena (arena.current)]
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-state)]
-    [home : arena.Arena (arena.make)]
-    [scratch : arena.Arena (arena.make)]
-    [_set-home : unit
-      (unsafe
-        (arena.set! home))]
-    ;; Leave eight bytes in the root segment. The first retained chunk
-    ;; stays Inline; appending the second chunk forces dense-store materialization
-    ;; and grows the home chain without touching the rest of the segment.
-    ;; The public handle must remain the stable owner root throughout.
-    [root-size : i64 (cfg linux 262144 67108864)]
-    [_fill-home : i64 (compiler-backend-test-runtime-alloc (- root-size 72))]
-    [home-before-copy : arena.Arena (arena.current)]
-    [_set-scratch : unit
-      (unsafe
-        (arena.set! scratch))]
-    [copied : text_buf.TextBuf
-      (in-arena
-        home-before-copy
-        (text_buf.append (text_buf.append (text_buf.empty) "x") "y"))]
-    [_carry-home : unit
-      (backend.compiler-backend-assembly-stream-carry-home-current!
-        stream
-        home-before-copy)]
-    [carried-home : arena.Arena (state-assembly-stream-home-arena stream)]
-    [ok : bool
-      (and
-        (arena.eq? (arena.current) scratch)
-        (string.eq (text_buf.render copied) "xy")
-        (arena.eq? carried-home home-before-copy))]
-    (unsafe
-      (arena.set! caller))
-    (unsafe
-      (arena.destroy scratch))
-    (unsafe
-      (arena.destroy carried-home))
-    ok))
-
 (define (compiler-backend-target-policy-isolation-ok?) : bool
   (let
     [intern-state : ci.InternCompatState
@@ -17061,7 +16889,7 @@ entry:
         (compiler-backend-explicit-state-routes-serial-parity-ok?)
         (compiler-backend-explicit-state-target-pic-policy-ok?)
         (compiler-backend-target-policy-isolation-ok?)
-        (compiler-backend-abort-counter-failure-reset-ok?))
+        (compiler-backend-duplicate-failure-reset-ok?))
       (compiler-backend-string-ok?)
       (and
         (compiler-backend-address-mode-fusion-ok?)
@@ -17114,9 +16942,7 @@ entry:
         (compiler-backend-flags-reuse-runtime-ok?)
         (compiler-backend-tail-dispatch-no-csr-ok?)
         (compiler-backend-fusion-pin-store-fusion-ok?))
-      (and
-        (compiler-backend-emit-shapes-ok?)
-        (compiler-backend-stream-home-keeps-stable-root-ok?))
+      (compiler-backend-emit-shapes-ok?)
       (and
         (compiler-backend-f64-ok?)
         (compiler-backend-f64-neg-sign-mask-ok?)
@@ -17936,11 +17762,6 @@ entry:
     (mir_text.emit-program-linux (compiler-backend-module-symbol-program))
     (has ".globl _tl_lib_helper" "    call _tl_lib_helper")
     (lacks "_u2e" "_colon" "_slash")))
-
-(define (state-assembly-stream-home-arena
-  [stream : be_state.CompilerBackendStreamState]) : arena.Arena
-  (unsafe
-    (deref (be_state.compiler-backend-stream-state-view stream)).assembly-home-arena))
 
 (define (compiler-backend-collect-program-collections
   [program : ir.CompilerIrProgram]) : be_state.CompilerBackendProgramCollections

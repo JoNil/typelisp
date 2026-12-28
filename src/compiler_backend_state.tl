@@ -121,17 +121,10 @@
 ;; one-word carrier below is passed explicitly through the assembly stream
 ;; helpers; the backing cell is owned by its CompilerBackendState.
 (defstruct CompilerBackendStreamStateData
-  ;; Assembly stream (10 fields).
+  ;; Assembly stream (3 fields).
   (assembly-active bool)
-  (assembly-raw-arena arena.Arena)
-  (assembly-raw-mark arena.ArenaMark)
-  (assembly-peephole-arena arena.Arena)
-  (assembly-peephole-mark arena.ArenaMark)
   (assembly-home-arena arena.Arena)
   (assembly-out text_buf.TextBuf)
-  (assembly-batch text_buf.TextBuf)
-  (assembly-batch-count i64)
-  (assembly-raw-ready bool)
   ;; Win64 unwind lowering (3 fields): the emission's interned UNWIND_INFO
   ;; records (`.byte` operand text -> `.L_tl_xdata_<id>`), their count, and
   ;; the count of `.L_tl_seh_end_<n>` function end labels. The table lives in
@@ -142,9 +135,6 @@
 
 (defstruct CompilerBackendStreamState
   (address i64))
-
-(define compiler-backend-assembly-stream-batch-function-limit : i64
-  64)
 
 (defenum CompilerBackendMaybeSignature
   (No)
@@ -434,9 +424,8 @@
   (user-symbol-cache-generation i64)
   (user-symbol-cache-table-id i64)
   (absolute-switch-ok bool)
-  (abort-site-counter i64)
   ;; Lazily allocated stream owner.  The backing cell contains every mutable
-  ;; assembly/peephole/sweep field and is never selected through global state.
+  ;; assembly field and is never selected through global state.
   (stream-state-address i64)
   ;; Append-only state extension: hot backend accessors address earlier lanes
   ;; in place, so new job capabilities must not perturb their established
@@ -546,7 +535,6 @@
         intern-generation
         intern-table-id
         false
-        0
         0
         (compiler_ir_types.compiler-ir-representation-index-empty)
         false
@@ -1006,24 +994,6 @@
   (unsafe
     (int->ptr (cast state.address : u64) : (Ptr CompilerBackendStreamStateData))))
 
-(define (compiler-backend-stream-state-data
-  [state : CompilerBackendStreamState]) : CompilerBackendStreamStateData
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast state.address : u64)
-        : (Ptr CompilerBackendStreamStateData)))))
-
-(define (compiler-backend-stream-state-data-set!
-  [state : CompilerBackendStreamState]
-  [data : CompilerBackendStreamStateData]) : unit
-  (unsafe
-    (ptr-write!
-      (int->ptr
-        (cast state.address : u64)
-        : (MutPtr CompilerBackendStreamStateData))
-      data)))
-
 (define (compiler-backend-stream-state-new) : CompilerBackendStreamState
   (let
     [cell : (__tl_dyn-array CompilerBackendStreamStateData)
@@ -1032,18 +1002,7 @@
           false
           (unsafe
             (arena.from-raw-handle 0))
-          (unsafe
-            (arena.mark-from-raw-handle 0))
-          (unsafe
-            (arena.from-raw-handle 0))
-          (unsafe
-            (arena.mark-from-raw-handle 0))
-          (unsafe
-            (arena.from-raw-handle 0))
           (text_buf.empty)
-          (text_buf.empty)
-          0
-          false
           (backend_string_i64_map.with-capacity 1)
           0
           0))]
@@ -1253,17 +1212,6 @@
   [ok : bool]) : unit
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).absolute-switch-ok ok)))
-
-(define (compiler-backend-state-abort-site-counter
-  [state : CompilerBackendState]) : i64
-  (unsafe
-    (deref (compiler-backend-state-view state)).abort-site-counter))
-
-(define (compiler-backend-state-set-abort-site-counter!
-  [state : CompilerBackendState]
-  [value : i64]) : unit
-  (unsafe
-    (set! (deref (compiler-backend-state-ptr state)).abort-site-counter value)))
 
 (define (compiler-backend-symbol-text-state
   [state : CompilerBackendState]

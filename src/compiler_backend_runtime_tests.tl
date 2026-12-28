@@ -1,10 +1,13 @@
 ;; compiler_backend_runtime_tests.tl - Focused runtime leaf composition tests.
+(import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
+(import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import stdlib.hash)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -61,6 +64,64 @@
     true
     true
     63))
+
+;; Runtime text carries its own stack probes: nothing downstream adds them. A
+;; frame above one page must touch every page itself, as `__chkstk` does.
+(test
+  compiler-backend-runtime-frames-stay-within-one-page
+  (let
+    [base : runtime_common.CompilerBackendRuntimeFeatures
+      (compiler-backend-runtime-test-full-features)]
+    [features : runtime_common.CompilerBackendRuntimeFeatures
+      (runtime_common.CompilerBackendRuntimeFeatures
+        base.alloc
+        base.region-mark
+        base.region-reset
+        base.arena-debug
+        base.profile
+        base.tlci-macro-entry
+        base.startup-profile
+        base.backtrace
+        127)]
+    (for [variant (iterator.range 0 4)]
+      (let
+        [text : String
+          (be_data.compiler-backend-runtime-functions-for-target
+            (if (< variant 2)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            features
+            false
+            (= (% variant 2) 1)
+            true
+            true)]
+        [at : i64 0]
+        [frames : i64 0]
+        (while (< at (string.string-length (& text)))
+          (let
+            [end : i64 (string.index-of-byte (& text) at 10)]
+            [line : String (string.substring (& text) at (- end at))]
+            [target : i64 (- (string.string-length (& line)) 6)]
+            [literal : i64 (string.index-of-byte (& line) 0 36)]
+            (when
+              (and
+                (> target 0)
+                (string.is-string-prefix-at (& line) ", %rsp" target)
+                (string.contains (& line) "sub"))
+              (+= frames 1)
+              (test.assert-true
+                (and
+                  (>= literal 0)
+                  (<=
+                    (string.>int
+                      (string.substring
+                        (& line)
+                        (+ literal 1)
+                        (- (- target literal) 1)))
+                    4096))
+                line))
+            (set! at (+ end 1))))
+        (test.assert-true (> frames 0) "the scan reads the runtime's frames")))))
 
 (test
   compiler-backend-runtime-global-storage-page
