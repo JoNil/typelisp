@@ -1,7 +1,6 @@
 ;; compiler_backend_program_data.tl - Program literals, globals and runtime function plans.
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
-(import compiler_backend_scalar as be_scalar)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_ir_types)
@@ -1840,14 +1839,80 @@
                 (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start))))]))
     (Ok (text_buf.empty))))
 
+(define (compiler-backend-peephole-register-operand?
+  [operand : (& operand str)]) : bool
+  (and
+    (> (string.string-length operand) 0)
+    (= (string.string-ref operand 0) '%')))
+
+(define (asm2-op [op : (& str)] [src : (& str)] [dst : (& str)]) : String
+  (str_cat.str-cat (str_cat.str-cat "    " op " ") src ", " dst "\n"))
+
+;; Move one word of a value between two homes: registers of either bank, or a
+;; register and memory.
+(define (compiler-backend-emit-group-word-move
+  [src : (& src str)]
+  [dst : (& dst str)]
+  [sse? : bool]) : String
+  (if (string.eq src dst)
+    ""
+    (let
+      [cross-gp? : bool
+        (and
+          sse?
+          (or
+            (and
+              (compiler-backend-peephole-register-operand? src)
+              (not (string.is-string-prefix-at src "%xmm" 0)))
+            (and
+              (compiler-backend-peephole-register-operand? dst)
+              (not (string.is-string-prefix-at dst "%xmm" 0)))))]
+      (asm2-op
+        (&
+          (if (and sse? (not cross-gp?))
+            "movsd"
+            "movq"))
+        src
+        dst))))
+
+(define (compiler-backend-group-return-reg
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [ty : (& compiler_ast_types.AstType)]
+  [word-index : i64]) : String
+  (if (be_facts.compiler-backend-group-word-sse?
+    type-segment-bases
+    program-index
+    ty
+    word-index)
+    (if (and
+      (= word-index 1)
+      (be_facts.compiler-backend-group-word-sse?
+        type-segment-bases
+        program-index
+        ty
+        0))
+      "%xmm1"
+      "%xmm0")
+    (if (and
+      (= word-index 1)
+      (not
+        (be_facts.compiler-backend-group-word-sse?
+          type-segment-bases
+          program-index
+          ty
+          0)))
+      "%rdx"
+      "%rax")))
+
 (define (compiler-backend-global-init-group-word-store
   [type-segment-bases : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
   [ty : (& compiler_ast_types.AstType)]
   [word-index : i64]
   [cell : (& str)]) : String
-  (be_scalar.compiler-backend-emit-group-word-move
-    (be_scalar.compiler-backend-group-return-reg
+  (compiler-backend-emit-group-word-move
+    (compiler-backend-group-return-reg
       type-segment-bases
       program-index
       ty

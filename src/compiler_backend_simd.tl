@@ -1,4 +1,5 @@
 ;; compiler_backend_simd.tl - The SIMD mode of a function and its vector plans.
+(import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_ir_types)
@@ -893,3 +894,28 @@
     (if (>= var (array-length counts))
       false
       (= (array-ref counts var) 1))))
+
+(define (compiler-backend-spmd-symbol-prefix?
+  [backend-state : be_state.CompilerBackendState]
+  [name : i64]
+  [prefix : String]) : bool
+  (be_operand.compiler-backend-string-prefix-at?
+    (be_state.compiler-backend-symbol-text-state backend-state name)
+    prefix
+    0))
+
+(define (compiler-backend-spmd-varying-return-function?
+  [backend-state : be_state.CompilerBackendState]
+  [name : i64]) : bool
+  (compiler-backend-spmd-symbol-prefix?
+    backend-state
+    name
+    "__tl_spmd_ret_varying_"))
+
+(define (compiler-backend-spmd-mask-return-function?
+  [backend-state : be_state.CompilerBackendState]
+  [name : i64]) : bool
+  (compiler-backend-spmd-symbol-prefix?
+    backend-state
+    name
+    "__tl_spmd_ret_mask_"))
