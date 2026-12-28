@@ -1,9 +1,14 @@
 ;# Explicit buffered I/O over the standard output streams and file handles.
 ;#
 ;# `BufWriter` collects writes to stdout, stderr or a write-mode file and hands
-;# them to the host one full buffer at a time. `BufReader` reads a file by
-;# lines or byte counts, one host read per buffer. `finish` a writer to see its
-;# last error; otherwise pass either to its cleanup function.
+;# them to the host one full buffer at a time. `BufReader` reads a file or
+;# standard input by lines or byte counts, one host read per buffer. Every
+;# `stdin-reader` shares `stdlib.io`'s single locked 64 KiB stdin buffer with
+;# `io.stdin-read-line`, `io.stdin-read-bytes` and `io.stdin-at-eof?`, so two
+;# readers alive at once or mixed with `io.stdin-*` never lose buffered bytes;
+;# each call runs atomically under the stdin lock, dropping a reader leaves
+;# unread bytes intact and stdin open, and permanent EOF is shared. `finish` a
+;# writer to see its last error; otherwise pass either to its cleanup function.
 ;#
 ;# ```typelisp
 ;# ;; doctest-stdout: literal:item 0 of 2\nitem 1 of 2\n
@@ -71,6 +76,7 @@
       (let
         [size : i64
           (cond
+            [(and (= fd 0) (= file-token 0)) 0]
             [(< capacity 1) default-capacity]
             [(> capacity 1073741824) 1073741824]
             [else capacity])]
@@ -260,7 +266,13 @@
   (:cleanup cleanup-buf-writer)
   (buffer (MutPtr Buffer) (:opaque) (:cleanup writer-cleanup)))
 
-;: Move-only buffered reader over a file it owns.
+;: Move-only buffered reader over a file it owns or the shared stdin buffer.
+;:
+;: Multiple `stdin-reader`s, sequential readers, and `io.stdin-read-line` /
+;: `io.stdin-read-bytes` / `io.stdin-at-eof?` share `stdlib.io`'s locked 64 KiB
+;: stdin buffer: calls divide input at call boundaries with no silent loss,
+;: dropping a `stdin-reader` leaves unread bytes intact and stdin open, and
+;: permanent EOF is shared.
 (defstruct BufReader
   (:cleanup cleanup-buf-reader)
   (buffer (MutPtr Buffer) (:opaque) (:cleanup reader-cleanup)))
@@ -284,6 +296,15 @@
 (define (file-reader [handle : io.FileHandle] [capacity : i64]) : BufReader
   (unsafe
     (BufReader (buffer-new 0 (take-file handle) capacity))))
+
+;: Return a buffered reader over `stdlib.io`'s shared locked 64 KiB stdin
+;: buffer. Allocates no private byte buffer. Multiple `stdin-reader`s or calls
+;: mixed with `io.stdin-read-line`, `io.stdin-read-bytes` and `io.stdin-at-eof?`
+;: run atomically under the stdin lock and never lose buffered bytes; dropping
+;: this reader leaves unread bytes intact and stdin open, and EOF is shared.
+(define (stdin-reader) : BufReader
+  (unsafe
+    (BufReader (buffer-new 0 0 0))))
 
 ;: Append `contents`. After a host error nothing more is written, and this,
 ;: `flush`, `finish` and any `format.write!` with a byte to write return it.
@@ -358,6 +379,25 @@
 
 ;: Read up to `limit` bytes, or up to and past the next LF when `line?`.
 (define (read-until [reader : (&mut BufReader)] [limit : i64] [line? : bool]) : io.ResultIoRead
+  (when
+    (unsafe
+      (= (deref reader.buffer).file-token 0))
+    (when
+      (<= limit 0)
+      (return (io.OkIoRead (io.FileRead (byte_buf.new) false))))
+    (unsafe
+      (let
+        [buf : (MutPtr Buffer) reader.buffer]
+        [err : i64 (deref buf).status]
+        (when
+          (= err 0)
+          (let
+            [got : io.StdinRead
+              (io.stdin-read-until-status limit line? (ptr-addr-of err))]
+            [eof : bool (and got.eof (= got.bytes.len 0))]
+            (set! (deref buf).status err)
+            (when (= err 0) (return (io.OkIoRead (io.FileRead got.bytes eof))))))
+        (return (io.ErrIoRead (io.error-from-label "buffered read" err))))))
   (let
     [buffer : (MutPtr Buffer) reader.buffer]
     [out : byte_buf.ByteBuf (byte_buf.new)]
@@ -422,7 +462,9 @@
 ;: final LF does not start another line. This differs from `io.stdin-read-line`,
 ;: whose `eof` is already true together with an unterminated last line. A line
 ;: may be longer than the buffer. After a read error every later `read-line`,
-;: and `read-bytes` with a positive count, returns that error.
+;: and `read-bytes` with a positive count, returns that error. On `stdin-reader`,
+;: two readers or mixed `io.stdin-*` calls share the locked buffer with no lost
+;: bytes, each call runs atomically, and permanent EOF matches `io.stdin-at-eof?`.
 (define (read-line [reader : (&mut BufReader)]) : io.ResultIoRead
   (read-until reader 9223372036854775807 true))
 

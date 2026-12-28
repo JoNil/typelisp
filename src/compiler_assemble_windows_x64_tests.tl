@@ -435,3 +435,27 @@ ret
         ".data\n.zero 600000000\n.section .rdata,\"dr\"\n.zero 600000000\n"))
     "COFF object exceeds size limit"
     "size limit keeps its message"))
+
+(test
+  windows-assembler-drectve-section
+  (let
+    [expected
+      " /INCLUDE:__tl_pkg_build_core_0123456789abcdef  /INCLUDE:__tl_stdlib_build_a_fedcba9876543210 "]
+    [obj
+      (assemble
+        ".section .rdata,\"dr\"\n.globl __tl_pkg_id_core\n__tl_pkg_id_core:\n.byte 0\n.section .drectve,\"yn\"\n.ascii \" /INCLUDE:__tl_pkg_build_core_0123456789abcdef \"\n.section .drectve,\"yn\"\n.ascii \" /INCLUDE:__tl_stdlib_build_a_fedcba9876543210 \"\n")]
+    [sec (header (& obj) ".drectve" false)]
+    [size (layout.compiler-object-layout-u32-at (& obj) (+ sec 16))]
+    [data (layout.compiler-object-layout-u32-at (& obj) (+ sec 20))]
+    [relocs (layout.compiler-object-layout-u16-at (& obj) (+ sec 32))]
+    [flags (layout.compiler-object-layout-u32-at (& obj) (+ sec 36))]
+    (test.assert-i64-eq flags 0x00100a00 "LNK_INFO | LNK_REMOVE | ALIGN_1BYTES")
+    (test.assert-i64-eq relocs 0 "drectve has no relocations")
+    (test.assert-i64-eq
+      size
+      (string.string-length (& expected))
+      "merged drectve payload size")
+    (test.assert-owned-string-eq
+      (string.substring (& obj) data size)
+      expected
+      "merged drectve payload bytes")))

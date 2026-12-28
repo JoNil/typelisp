@@ -287,6 +287,11 @@
   [entry : i64]
   [compact? : bool]) : plan.ResultPlan
   (try (backtrace.prepare! g))
+  (when
+    (unwind.needs-text-offsets? g)
+    (match (plan.place-class! g input.code 0)
+      [(Ok _) unit]
+      [(Err why) (return (Err why))]))
   (let
     [frames : unwind.Prepared (try (unwind.prepare! g))]
     [tables : sframe.Prepared (try (sframe.prepare! g))]
@@ -400,6 +405,16 @@
   [manifest : (& bytes)]
   [profile : (& bytes)]
   [compact? : bool]) : ResultImage
+  (let
+    [out (try (render-unsealed! g entry-name policy compact?))]
+    (try (build_id.seal-semantic! (&mut out) policy manifest profile))
+    (Ok out)))
+
+(define (render-unsealed!
+  [g : (&mut g graph.Graph)]
+  [entry-name : (& str)]
+  [policy : build_id.Policy]
+  [compact? : bool]) : ResultImage
   (match policy
     [(build_id.Required kind)
       (unless
@@ -409,17 +424,17 @@
   (let
     [entry : i64 (graph.global g entry-name)]
     (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
-    (let
-      [section : i64 (array-ref g.symbols.slots entry).section]
-      (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
-      (graph.root! g section (gc.Entry))
-      (plan.retain-bounded! g)
-      (try (graph.mark! g)))
+    (unless
+      g.gc.finished
+      (let
+        [section : i64 (array-ref g.symbols.slots entry).section]
+        (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
+        (graph.root! g section (gc.Entry))
+        (plan.retain-bounded! g)
+        (try (graph.mark! g))))
     (let
       [p : plan.Plan (try (plan-selected! g entry compact?))]
       [metadata : tables.Tables (try (tables.build g (& p)))]
       [out : (__tl_dyn-array u8) (try (emit g (& p) (& metadata)))]
       (try (verify.structure (& out) (& p)))
-      ;; The descriptor stays zero until the complete image has been checked.
-      (try (build_id.seal-semantic! (&mut out) policy manifest profile))
       (Ok out))))

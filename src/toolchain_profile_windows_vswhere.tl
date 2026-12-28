@@ -260,7 +260,7 @@
                       (set! (array-ref (deref found) k) true)))
                   (svec.push-ref! (&mut ids) id))]
               [_ (return "package is not an object")]))
-          (id_sort.sort! (&mut ids) sort.string-less?)
+          (id_sort.sort! (&mut ids))
           (for [i (iterator.range 1 (svec.len (& ids)))]
             (when
               (string.eq

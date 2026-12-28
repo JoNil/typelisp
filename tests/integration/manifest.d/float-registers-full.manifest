@@ -1,0 +1,4 @@
+# More floats at the same time than there are XMM registers.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+float_registers_full|all|0,1,2|tests/integration/float_registers_full.tl|42|-|-|benchmarks/float_registers_full/baseline.c|-

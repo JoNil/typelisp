@@ -1,4 +1,5 @@
 ;; Publication target is a new private build/run path supplied by the driver.
+(import package_archive as pa)
 (import linker_elf_static_image as image)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
@@ -132,11 +133,13 @@
       [(BuildRejected why) (Err why)])))
 
 (define (read-closed-inputs!
+  [selected : (& pa.Selections)]
   [g : (&mut graph.Graph)]
   [object : (& str)]
   [archive : (& str)]
   [strip-debug : bool]
-  [require-dwarf? : bool]) : graph.Status
+  [require-dwarf? : bool]
+  [live? : bool]) : graph.Status
   (let
     [groups : names.Map (names.with-capacity 32)]
     ;; Input bytes live in a scratch arena; the graph keeps copies only.
@@ -158,7 +161,7 @@
       ([scratch (arena.make) arena.destroy-safe!])
       (match (in-arena
         scratch
-        (link_input.read-bounded archive input.max-input))
+        (link_input.read-archive selected archive input.max-input))
         [(Ok contents)
           (let
             ;; `text` aliases `contents`; both die with `scratch`.
@@ -167,7 +170,7 @@
                 scratch
                 (unsafe
                   (input.file-text (& contents))))]
-            (input.extract! g (&mut groups) archive (& text) strip-debug))]
+            (input.extract! g (&mut groups) archive (& text) strip-debug live?))]
         [(Limit)
           (return
             (Err
@@ -290,34 +293,48 @@
   (result LinkResult)
   (explanation String))
 
-;; `compact?` packs the loads in the file, as -Os does (`layout.compact-align`).
+;; `compact?` packs loads as -Os does; `live?` extracts on live-code demand.
 (define (link-with-debug-sections
+  [selected : (& pa.Selections)]
   [object : (& str)]
   [archive : (& str)]
   [path : (& str)]
   [origins : LinkInputOrigins]
   [debug : DebugSections]
   [compact? : bool]
-  [explain? : bool]) : Explained
+  [explain? : bool]
+  [live? : bool]) : Explained
   (let
     [g : graph.Graph (graph.new)]
     (explain.set-enabled! (&mut g.explain) explain?)
     (let
-      [result (link-graph! (&mut g) object archive path origins debug compact?)]
+      [r
+        (link-graph!
+          selected
+          (&mut g)
+          object
+          archive
+          path
+          origins
+          debug
+          compact?
+          live?)]
       (Explained
-        result
+        r
         (if explain?
           (explain_render.render (& g) explain_render.default-max-rows)
           "")))))
 
 (define (link-graph!
+  [selected : (& pa.Selections)]
   [g : (&mut graph.Graph)]
   [object : (& str)]
   [archive : (& str)]
   [path : (& str)]
   [origins : LinkInputOrigins]
   [debug : DebugSections]
-  [compact? : bool]) : LinkResult
+  [compact? : bool]
+  [live? : bool]) : LinkResult
   (let
     [limits (manifest.default-limits)]
     [require-dwarf?
@@ -328,7 +345,14 @@
       (match (& debug)
         [(Strip) true]
         [_ false])]
-    (match (read-closed-inputs! g object archive strip? require-dwarf?)
+    (match (read-closed-inputs!
+      selected
+      g
+      object
+      archive
+      strip?
+      require-dwarf?
+      live?)
       [(Err reason) (return (Failed (graph.failed g reason)))]
       [(Ok) unit])
     (let
@@ -364,6 +388,7 @@
   (let
     [linked
       (link-with-debug-sections
+        (& (pa.empty))
         object
         archive
         path
@@ -371,6 +396,7 @@
         (if strip-debug
           (Strip)
           (Preserve))
+        false
         false
         false)]
     linked.result))

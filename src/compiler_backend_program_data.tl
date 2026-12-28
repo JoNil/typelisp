@@ -1,7 +1,6 @@
 ;; compiler_backend_program_data.tl - Program literals, globals and runtime function plans.
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
-(import compiler_backend_scalar as be_scalar)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_ir_types)
@@ -52,50 +51,36 @@
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]) : unit
   (for [index (iterator.range 0 globals.len)]
     (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
-      [(Global _ _ value _)
-        (match value
-          [(Global name)
-            (be_state.compiler-backend-program-collections-add-reference!
+      [(Global _ _ init _)
+        (match init
+          ;; The cell itself holds the address and the length.
+          [(Const (Bytes text))
+            (be_state.compiler-backend-program-collections-add-bytes!
               collections
-              name
-              be_state.compiler-backend-reference-address)]
-          [(GlobalAddr name)
-            (be_facts.compiler-backend-collect-global-addr-collections!
-              collections
-              name
-              be_state.compiler-backend-reference-address)]
-          [_
+              (compiler_ir_types.compiler-ir-payload-text text))]
+          [(Const value)
             (be_facts.compiler-backend-collect-value-collections!
               collections
-              value)])])))
-
-;; Standalone collection entry point used by backend unit tests; shares the
-;; fused pre-emission scanner.
-(define (compiler-backend-collect-program-collections
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]) : be_state.CompilerBackendProgramCollections
-  (let
-    [collections : be_state.CompilerBackendProgramCollections
-      (be_state.compiler-backend-program-collections-new)]
-    [runtime-index : be_state.CompilerBackendRuntimeIndex
-      (compiler-backend-runtime-index-empty)]
-    [empty-copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (compiler-backend-collect-global-collections!
-      (&mut collections)
-      (& globals))
-    (be_facts.compiler-backend-preemit-scan-functions!
-      (&mut collections)
-      (&mut runtime-index)
-      functions
-      (&mut empty-copy-counts))
-    collections))
+              (& value))]
+          [(Runtime _) unit]
+          [(StaticArray payload)
+            (let
+              [payload : String
+                (compiler_ir_types.compiler-ir-payload-text payload)]
+              [relocs : (__tl_dyn-array
+                compiler_ir_types.CompilerIrStaticDataReloc)
+                (compiler_ir_types.compiler-ir-static-data-relocs (& payload))]
+              (for [reloc (& relocs)]
+                (be_state.compiler-backend-program-collections-add-string!
+                  collections
+                  (string.copy (& reloc.text)))))])])))
 
 ;; Reverse-byte descending order places every terminated suffix after an
 ;; owner. A suffix of any earlier value is also a suffix of the current owner:
 ;; reverse-lexicographic prefixes are contiguous, with longer values first.
 (define (compiler-backend-literal-suffix-before?
-  [left-key : CompilerBackendLiteralKey]
-  [right-key : CompilerBackendLiteralKey]) : bool
+  [left-key : (& left-key CompilerBackendLiteralKey)]
+  [right-key : (& right-key CompilerBackendLiteralKey)]) : bool
   (let
     [left : String
       (unsafe
@@ -125,8 +110,8 @@
     (ptr-read (int->ptr address : (Ptr String)))))
 
 (define (compiler-backend-literal-position-before?
-  [left : CompilerBackendLiteralKey]
-  [right : CompilerBackendLiteralKey]) : bool
+  [left : (& left CompilerBackendLiteralKey)]
+  [right : (& right CompilerBackendLiteralKey)]) : bool
   (if (= left.owner right.owner)
     (< left.offset right.offset)
     (< left.owner right.owner)))
@@ -925,6 +910,7 @@
 
 (define (compiler-backend-emit-bytes-entry-into
   [bytes : (& bytes str)]
+  [desc? : bool]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [data-label : String (be_facts.compiler-backend-bytes-data-label bytes)]
@@ -936,6 +922,7 @@
         (text_buf.append
           (text_buf.append buf "    .balign 8\n")
           (str_cat.str-cat data-label ":\n" "")))]
+    (unless desc? (return data-buf))
     (text_buf.append
       (text_buf.append
         (text_buf.append
@@ -950,25 +937,32 @@
 
 (define (compiler-backend-emit-bytes-entries-into
   [items : (& items be_state.BackendStringSeq)]
+  [descs : (& be_state.BackendStringSet)]
   [index : i64]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (>= index items.len)
     buf
     (compiler-backend-emit-bytes-entries-into
       items
+      descs
       (+ index 1)
       (compiler-backend-emit-bytes-entry-into
         (& (array-ref items.slots index))
+        (be_state.compiler-backend-string-set-contains?
+          descs
+          (& (array-ref items.slots index)))
         buf))))
 
 (define (compiler-backend-emit-bytes-data-into
   [items : be_state.BackendStringSeq]
+  [descs : (& be_state.BackendStringSet)]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (= items.len 0)
     buf
     (text_buf.append
       (compiler-backend-emit-bytes-entries-into
         items
+        descs
         0
         (text_buf.append buf "    .data\n"))
       "\n")))
@@ -1047,9 +1041,8 @@
 ;; global has `Inline size align` IR storage, its cell IS the aggregate, and
 ;; static data fills it or its initializer writes it through the leading sret
 ;; pointer.
-;; The backend only publishes that storage, so every `Global g` read of such a
-;; cell -- including a read of another object's TypeLisp data symbol through
-;; an extern -- materialises the symbol's address.
+;; The backend only publishes that storage; the value of such a cell, also of
+;; another object's TypeLisp data symbol, is its address `&@g`.
 (define (compiler-backend-inline-cell-bytes [size : i64]) : i64
   (if (<= size 8)
     8
@@ -1166,6 +1159,35 @@
           buf)))
     (text_buf.render (text_buf.append buf "    .balign 8\n"))))
 
+(define (compiler-backend-global-init-asm
+  [type-segment-bases : i64]
+  [ty : compiler_ast_types.AstType]
+  [init : (& compiler_ir_types.CompilerIrGlobalInit)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
+  (match init
+    [(Const value)
+      (compiler-backend-global-value-asm
+        type-segment-bases
+        ty
+        value
+        program-index)]
+    ;; A static-array global (#8369) is its element bytes: writable, one copy
+    ;; per global (never deduplicated, so a store through one global's elements
+    ;; cannot show through another's), and padded to 8 bytes so the next global
+    ;; stays aligned. A string literal's data word is its address.
+    [(StaticArray bytes)
+      (let
+        [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
+        (Ok (compiler-backend-static-data-asm (& bytes) (text_buf.empty))))]
+    [(Runtime _) (Err (compiler-backend-global-init-error))]))
+
+(define (compiler-backend-global-init-error)
+  (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
+  (box
+    (compiler_diagnostic.compiler-diagnostic-at-start
+      ""
+      "backend: unsupported global initializer")))
+
 (define (compiler-backend-global-value-asm
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]
@@ -1193,15 +1215,7 @@
           (string.int->string (be_state.compiler-backend-char-code c))
           "\n"))]
     [(F64 bits) (Ok (compiler-backend-float-bits-directive ty bits))]
-    ;; A static-array global (#8369) is its element bytes: writable, one copy
-    ;; per global (never deduplicated, so a store through one global's elements
-    ;; cannot show through another's), and padded to 8 bytes so the next global
-    ;; stays aligned. A string literal's data word is its address.
-    [(StaticArray bytes)
-      (let
-        [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
-        (Ok (compiler-backend-static-data-asm (& bytes) (text_buf.empty))))]
-    [(or (Global name) (GlobalAddr name))
+    [(GlobalAddr name)
       (Ok
         (str_cat.str-cat
           "    .quad "
@@ -1239,19 +1253,14 @@
             "\n    .quad "
             (string.int->string (string.string-length (& text)))
             "\n")))]
-    [_
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            ""
-            "backend: unsupported global initializer")))]))
+    [(or (Var _) (StrDesc _)) (Err (compiler-backend-global-init-error))]))
 
 (define (compiler-backend-runtime-global?
   [ty : (& ty compiler_ast_types.AstType)]
-  [value : (& value compiler_ir_types.CompilerIrValue)]) : bool
-  (match value
-    [(RuntimeGlobal _) true]
-    [(Unit)
+  [init : (& compiler_ir_types.CompilerIrGlobalInit)]) : bool
+  (match init
+    [(Runtime _) true]
+    [(Const (Unit))
       (match ty
         [(Unit) false]
         [_ true])]
@@ -1281,7 +1290,7 @@
   [global : (& global compiler_ir_types.CompilerIrGlobal)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (match global
-    [(Global name ty value storage)
+    [(Global name ty initial storage)
       (let
         [symbol : String
           (be_state.compiler-backend-state-user-symbol-id
@@ -1291,7 +1300,7 @@
         [library? : bool
           (be_state.compiler-backend-state-library-object?
             program-index.backend-state)]
-        [zeroed? : bool (compiler-backend-runtime-global? ty value)]
+        [zeroed? : bool (compiler-backend-runtime-global? ty initial)]
         [visibility : String (str_cat.str-cat ".globl " symbol "\n")]
         [size : i64
           (if zeroed?
@@ -1301,35 +1310,43 @@
               storage
               (& ty))
             0)]
-        (if (and zeroed? (not library?))
+        [use-common? : bool
+          (and
+            zeroed?
+            (not library?)
+            (or (be_state.compiler-backend-target-elf? target) (<= align 8)))]
+        (if use-common?
           (Ok
             (str_cat.str-cat
               visibility
               (compiler-backend-emit-runtime-global target symbol size align)))
           (let
+            [non-lib-bss? : bool (and zeroed? (not library?))]
             [section : String
-              (if library?
-                (match target
-                  [(Linux)
-                    (cond
-                      [zeroed?
-                        (be_operand.compiler-backend-elf-symbol-section
-                          ".bss"
-                          (& symbol)
-                          "\"aw\",@nobits")]
-                      [else
-                        (be_operand.compiler-backend-elf-symbol-section
-                          ".data"
-                          (& symbol)
-                          "\"aw\",@progbits")])]
-                  [(Windows)
-                    (str_cat.str-cat
+              (cond
+                [library?
+                  (match target
+                    [(Linux)
                       (cond
-                        [zeroed? ".section .bss,\"bw\",one_only,"]
-                        [else ".section .data,\"dw\",one_only,"])
-                      symbol
-                      "\n")])
-                "")]
+                        [zeroed?
+                          (be_operand.compiler-backend-elf-symbol-section
+                            ".bss"
+                            (& symbol)
+                            "\"aw\",@nobits")]
+                        [else
+                          (be_operand.compiler-backend-elf-symbol-section
+                            ".data"
+                            (& symbol)
+                            "\"aw\",@progbits")])]
+                    [(Windows)
+                      (str_cat.str-cat
+                        (cond
+                          [zeroed? ".section .bss,\"bw\",one_only,"]
+                          [else ".section .data,\"dw\",one_only,"])
+                        symbol
+                        "\n")])]
+                [non-lib-bss? ".section .bss,\"bw\"\n"]
+                [else ""])]
             [value-asm
               (try
                 (if zeroed?
@@ -1338,15 +1355,15 @@
                       "    .zero "
                       (string.int->string size)
                       "\n"))
-                  (compiler-backend-global-value-asm
+                  (compiler-backend-global-init-asm
                     type-segment-bases
                     ty
-                    value
+                    (& initial)
                     program-index)))]
             (Ok
               (str_cat.str-cat
                 section
-                (if library?
+                (if (or library? (> align 8))
                   (str_cat.str-cat
                     "    .balign "
                     (string.int->string align)
@@ -1355,7 +1372,10 @@
                 visibility
                 symbol
                 ":\n"
-                value-asm)))))]))
+                value-asm
+                (if non-lib-bss?
+                  ".data\n"
+                  ""))))))]))
 
 (define (compiler-backend-emit-globals-buffer-from
   [type-segment-bases : i64]
@@ -1495,7 +1515,8 @@
 
 (define (compiler-backend-emit-bytes-data-direct!
   [sink : mir_obj.MirDataSinkHandle]
-  [items : (& items be_state.BackendStringSeq)]) : unit
+  [items : (& items be_state.BackendStringSeq)]
+  [descs : (& be_state.BackendStringSet)]) : unit
   (unless
     (= items.len 0)
     (let
@@ -1516,10 +1537,12 @@
               [raw-start : i64
                 (mir_obj.mir-data-sink-append-raw-str! sink bytes)]
               (mir_obj.mir-data-sink-push-bytes! sink raw-start n)))
-          (mir_obj.mir-data-sink-push-align! sink 8)
-          (mir_obj.mir-data-sink-push-label! sink (& fat-label))
-          (mir_obj.mir-data-sink-push-word-symbol! sink (& data-label) 0 8)
-          (mir_obj.mir-data-sink-push-word-const! sink n 8)))
+          (when
+            (be_state.compiler-backend-string-set-contains? descs bytes)
+            (mir_obj.mir-data-sink-push-align! sink 8)
+            (mir_obj.mir-data-sink-push-label! sink (& fat-label))
+            (mir_obj.mir-data-sink-push-word-symbol! sink (& data-label) 0 8)
+            (mir_obj.mir-data-sink-push-word-const! sink n 8))))
       (let
         [section : mir_obj.MirSectionSpec (mir_obj.MirSectionSpec.Data)]
         (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start)))))
@@ -1663,12 +1686,7 @@
           (cast (be_state.compiler-backend-float-payload-bits ty bits) : i64)
           4))
       (Ok (text_buf.empty))]
-    [(StaticArray bytes)
-      (let
-        [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
-        (compiler-backend-emit-static-data-direct! sink (& bytes))
-        (Ok (text_buf.empty)))]
-    [(or (Global name) (GlobalAddr name))
+    [(GlobalAddr name)
       (let
         [target-sym : String
           (be_operand.compiler-backend-function-or-global-addr-symbol
@@ -1708,12 +1726,28 @@
           (string.string-length (& text))
           8)
         (Ok (text_buf.empty)))]
-    [_
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            ""
-            "backend: unsupported global initializer")))]))
+    [(or (Var _) (StrDesc _)) (Err (compiler-backend-global-init-error))]))
+
+(define (compiler-backend-emit-global-init-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [type-segment-bases : i64]
+  [ty : (& compiler_ast_types.AstType)]
+  [init : (& compiler_ir_types.CompilerIrGlobalInit)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackendBuffer
+  (match init
+    [(Const value)
+      (compiler-backend-emit-global-value-direct!
+        sink
+        type-segment-bases
+        ty
+        (& value)
+        program-index)]
+    [(StaticArray bytes)
+      (let
+        [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
+        (compiler-backend-emit-static-data-direct! sink (& bytes))
+        (Ok (text_buf.empty)))]
+    [(Runtime _) (Err (compiler-backend-global-init-error))]))
 
 (define (compiler-backend-emit-globals-direct!
   [sink : mir_obj.MirDataSinkHandle]
@@ -1728,14 +1762,14 @@
         program-index.backend-state)]
     (for [index (iterator.range 0 globals.len)]
       (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
-        [(Global name ty value storage)
+        [(Global name ty initial storage)
           (let
             [symbol : String
               (be_state.compiler-backend-state-user-symbol-id
                 program-index.backend-state
                 name)]
             [align : i64 (compiler-backend-global-storage-align storage)]
-            [zeroed? : bool (compiler-backend-runtime-global? ty value)]
+            [zeroed? : bool (compiler-backend-runtime-global? ty initial)]
             [size : i64
               (if zeroed?
                 (compiler-backend-runtime-global-cell-size
@@ -1745,7 +1779,9 @@
                   ty)
                 0)]
             [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
-            (if (and zeroed? (not library?))
+            [use-common? : bool
+              (and zeroed? (not library?) (or elf? (<= align 8)))]
+            (if use-common?
               (begin
                 (mir_obj.mir-data-sink-push-global! sink (& symbol))
                 (mir_obj.mir-data-sink-push-common! sink (& symbol) size align)
@@ -1758,29 +1794,34 @@
                     0
                     item-start)))
               (let
+                [non-lib-bss? : bool (and zeroed? (not library?))]
                 [section : mir_obj.MirSectionSpec
-                  (if library?
-                    (if elf?
-                      (cond
-                        [zeroed?
-                          (mir_obj.MirSectionSpec.ElfSectionedBss
-                            (string.copy (& symbol)))]
-                        [else
-                          (mir_obj.MirSectionSpec.ElfSectionedData
-                            (string.copy (& symbol)))])
-                      (cond
-                        [zeroed?
-                          (mir_obj.MirSectionSpec.CoffComdatBss
-                            (string.copy (& symbol)))]
-                        [else
-                          (mir_obj.MirSectionSpec.CoffComdatData
-                            (string.copy (& symbol)))]))
-                    (mir_obj.MirSectionSpec.Data))]
-                (if library?
-                  (mir_obj.mir-data-sink-push-align! sink align)
-                  (when
-                    (mir_obj.mir-data-sink-take-default-data-global-first! sink)
-                    (mir_obj.mir-data-sink-push-align! sink 8)))
+                  (cond
+                    [library?
+                      (if elf?
+                        (cond
+                          [zeroed?
+                            (mir_obj.MirSectionSpec.ElfSectionedBss
+                              (string.copy (& symbol)))]
+                          [else
+                            (mir_obj.MirSectionSpec.ElfSectionedData
+                              (string.copy (& symbol)))])
+                        (cond
+                          [zeroed?
+                            (mir_obj.MirSectionSpec.CoffComdatBss
+                              (string.copy (& symbol)))]
+                          [else
+                            (mir_obj.MirSectionSpec.CoffComdatData
+                              (string.copy (& symbol)))]))]
+                    [non-lib-bss? (mir_obj.MirSectionSpec.Bss)]
+                    [else (mir_obj.MirSectionSpec.Data)])]
+                (cond
+                  [(or library? non-lib-bss?)
+                    (mir_obj.mir-data-sink-push-align! sink align)]
+                  [(mir_obj.mir-data-sink-take-default-data-global-first! sink)
+                    (mir_obj.mir-data-sink-push-align! sink align)]
+                  [(> align 8) (mir_obj.mir-data-sink-push-align! sink align)]
+                  [else unit])
                 (mir_obj.mir-data-sink-push-global! sink (& symbol))
                 (mir_obj.mir-data-sink-push-label! sink (& symbol))
                 (if zeroed?
@@ -1788,15 +1829,81 @@
                   (let
                     [_emitted : text_buf.TextBuf
                       (try
-                        (compiler-backend-emit-global-value-direct!
+                        (compiler-backend-emit-global-init-direct!
                           sink
                           type-segment-bases
                           ty
-                          value
+                          initial
                           program-index))]
                     unit))
                 (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start))))]))
     (Ok (text_buf.empty))))
+
+(define (compiler-backend-peephole-register-operand?
+  [operand : (& operand str)]) : bool
+  (and
+    (> (string.string-length operand) 0)
+    (= (string.string-ref operand 0) '%')))
+
+(define (asm2-op [op : (& str)] [src : (& str)] [dst : (& str)]) : String
+  (str_cat.str-cat (str_cat.str-cat "    " op " ") src ", " dst "\n"))
+
+;; Move one word of a value between two homes: registers of either bank, or a
+;; register and memory.
+(define (compiler-backend-emit-group-word-move
+  [src : (& src str)]
+  [dst : (& dst str)]
+  [sse? : bool]) : String
+  (if (string.eq src dst)
+    ""
+    (let
+      [cross-gp? : bool
+        (and
+          sse?
+          (or
+            (and
+              (compiler-backend-peephole-register-operand? src)
+              (not (string.is-string-prefix-at src "%xmm" 0)))
+            (and
+              (compiler-backend-peephole-register-operand? dst)
+              (not (string.is-string-prefix-at dst "%xmm" 0)))))]
+      (asm2-op
+        (&
+          (if (and sse? (not cross-gp?))
+            "movsd"
+            "movq"))
+        src
+        dst))))
+
+(define (compiler-backend-group-return-reg
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [ty : (& compiler_ast_types.AstType)]
+  [word-index : i64]) : String
+  (if (be_facts.compiler-backend-group-word-sse?
+    type-segment-bases
+    program-index
+    ty
+    word-index)
+    (if (and
+      (= word-index 1)
+      (be_facts.compiler-backend-group-word-sse?
+        type-segment-bases
+        program-index
+        ty
+        0))
+      "%xmm1"
+      "%xmm0")
+    (if (and
+      (= word-index 1)
+      (not
+        (be_facts.compiler-backend-group-word-sse?
+          type-segment-bases
+          program-index
+          ty
+          0)))
+      "%rdx"
+      "%rax")))
 
 (define (compiler-backend-global-init-group-word-store
   [type-segment-bases : i64]
@@ -1804,8 +1911,8 @@
   [ty : (& compiler_ast_types.AstType)]
   [word-index : i64]
   [cell : (& str)]) : String
-  (be_scalar.compiler-backend-emit-group-word-move
-    (be_scalar.compiler-backend-group-return-reg
+  (compiler-backend-emit-group-word-move
+    (compiler-backend-group-return-reg
       type-segment-bases
       program-index
       ty
@@ -1896,9 +2003,9 @@
     [buf : text_buf.TextBuf (text_buf.empty)]
     (for [i (iterator.range index globals.len)]
       (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
-        [(Global name ty value storage)
-          (match value
-            [(RuntimeGlobal init)
+        [(Global name ty initial storage)
+          (match initial
+            [(Runtime init)
               (when
                 (compiler-backend-global-init-selected?
                   program-index.backend-state
@@ -2162,19 +2269,6 @@
       index)
     index))
 
-;; Single-instruction runtime-index helper kept for unit tests.
-(define (compiler-backend-runtime-index-instr
-  [index : (&mut be_state.CompilerBackendRuntimeIndex)]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
-  (match instr
-    [(or (Call _ call-name _ _) (TailCall call-name _ _))
-      (backend_i64_i64_map.insert-ref! (&mut index.calls) call-name 1)]
-    [(CallCAbiStoreResult payload)
-      (backend_i64_i64_map.insert-ref! (&mut index.calls) payload.name 1)]
-    [(SpmdCall payload)
-      (backend_i64_i64_map.insert-ref! (&mut index.calls) payload.callee 1)]
-    [_ unit]))
-
 (define (compiler-backend-runtime-index-externs
   [backend-state : be_state.CompilerBackendState]
   [index : be_state.CompilerBackendRuntimeIndex]
@@ -2382,13 +2476,9 @@
         index
         cbi.compiler-builtin-id-tl-region-mark)]
     [calls-region-reset : bool
-      (or
-        (compiler-backend-runtime-index-calls?
-          index
-          cbi.compiler-builtin-id-tl-region-reset)
-        (compiler-backend-runtime-index-calls?
-          index
-          cbi.compiler-builtin-id-tl-region-escape-reset))]
+      (compiler-backend-runtime-index-calls?
+        index
+        cbi.compiler-builtin-id-tl-region-reset)]
     [calls-profile-alloc-total : bool
       (compiler-backend-runtime-index-calls?
         index
@@ -2478,15 +2568,44 @@
         needs-arena-debug
         needs-startup-profile))))
 
+;; Spell the `ElemPtr` of every instruction in `sites` `U64`. `sites` holds
+;; function, block and instruction index of each, in program order.
+(define (compiler-backend-erase-elem-ptrs!
+  [functions : (&mut compiler_ir_types.CompilerIrFunctionSeq)]
+  [sites : (& compiler_ir_types.CompilerIrIdList)]) : unit
+  (for [at (iterator.range 0 (/ sites.len 3))]
+    (let
+      [f : i64 (array-ref sites.slots (* at 3))]
+      [b : i64 (array-ref sites.slots (+ (* at 3) 1))]
+      [i : i64 (array-ref sites.slots (+ (* at 3) 2))]
+      (match (compiler_ir_types.compiler-ir-function-seq-take! functions f)
+        [(Function name params ret vars (Array seq) function-abi cold?)
+          (match (compiler_ir_types.compiler-ir-block-seq-take! (&mut seq) b)
+            [(Block label instrs)
+              (let
+                [named : compiler_ir_types.CompilerIrInstr
+                  (compiler_ir_types.compiler-ir-instr-seq-take!
+                    (&mut instrs)
+                    i)]
+                (compiler_ir_types.compiler-ir-instr-seq-set!
+                  (&mut instrs)
+                  i
+                  (compiler_ir_types.compiler-ir-instr-erase-elem-ptr named)))
+              (set! (array-ref seq.slots b) (Block label instrs))])
+          (set!
+            (array-ref functions.slots f)
+            (Function name params ret vars (Array seq) function-abi cold?))]))))
+
 ;; Single fused pre-emission whole-program IR sweep. Collects runtime-index
 ;; (defines + calls), program collections (literals, symbol refs, SIMD/float
 ;; flags, non-frozen globals, SPMD presence, switch-bearing functions), and
 ;; `copy-thunk-size-counts` in one pass over `functions -> blocks -> instrs`,
-;; then publishes frozen globals and derives the runtime plan.
+;; then publishes frozen globals and derives the runtime plan. The sweep also
+;; finds every `ElemPtr`, which becomes `U64` here: no later reader sees one.
 (define (compiler-backend-preemit-plan-and-collections
   [backend-state : be_state.CompilerBackendState]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [functions : (&mut compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : CompilerBackendPreemitPlan
   (let
     [collections : be_state.CompilerBackendProgramCollections
@@ -2501,12 +2620,16 @@
     [copy-counts : (__tl_dyn-array i64)
       (unsafe
         (deref data).copy-thunk-size-counts)]
+    [elem-ptrs : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
     (compiler-backend-collect-global-collections! (&mut collections) globals)
     (be_facts.compiler-backend-preemit-scan-functions!
       (&mut collections)
       (&mut runtime-index)
       functions
-      (&mut copy-counts))
+      (&mut copy-counts)
+      (&mut elem-ptrs))
+    (compiler-backend-erase-elem-ptrs! functions (& elem-ptrs))
     ;; W3(c): the fused sweep above is the whole-program cell-writer scan.
     ;; Publishing here -- before any function is planned -- is what makes a
     ;; frozen global's read rematerialisable in the allocator.
@@ -2525,48 +2648,6 @@
           functions
           (& final-index))]
       (CompilerBackendPreemitPlan plan final-index collections))))
-
-(define (compiler-backend-runtime-plan-for-with-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.ResultBackendRuntimePlan
-  (let
-    [collections : be_state.CompilerBackendProgramCollections
-      (be_state.compiler-backend-program-collections-new)]
-    [runtime-index : be_state.CompilerBackendRuntimeIndex
-      (compiler-backend-runtime-index-externs
-        backend-state
-        (compiler-backend-runtime-index-empty)
-        (& externs))]
-    [empty-copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (be_facts.compiler-backend-preemit-scan-functions!
-      (&mut collections)
-      (&mut runtime-index)
-      (& functions)
-      (&mut empty-copy-counts))
-    (let
-      [final-index : be_state.CompilerBackendRuntimeIndex
-        (compiler-backend-runtime-index-arena-debug-call-links
-          runtime-index
-          (& externs))]
-      (Ok
-        (compiler-backend-runtime-plan-from-index
-          backend-state
-          (& functions)
-          (& final-index))))))
-
-(define (compiler-backend-runtime-plan-with-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [program : compiler_ir_types.CompilerIrProgram]) : be_state.ResultBackendRuntimePlan
-  ;; Seed builtin/runtime ids before scratch-backed per-function emission. The
-  ;; runtime-plan id predicates are then lookup-only in scratch arenas.
-  (cbi.compiler-builtin-refresh!)
-  (match program
-    [(Program _ functions externs _authority)
-      (compiler-backend-runtime-plan-for-with-backend-state
-        backend-state
-        functions
-        externs)]))
 
 (define (compiler-backend-emit-startup-init-externs-into
   [backend-state : be_state.CompilerBackendState]
@@ -2937,8 +3018,7 @@
     ".text\n"))
 
 ;; `_tl_start` is the freestanding Linux entry and the only function this
-;; module emits outside compiler-backend-emit-function, so it carries the same
-;; ELF symbol typing (see compiler-backend-emit-function-type-directive). This
+;; module writes as text, so it carries the ELF symbol typing itself. This
 ;; text is emitted only from the Linux arm of
 ;; compiler-backend-entry-for-target-with-crt, so neither needs a target test.
 ;; The label line itself is untouched: scripts detect the freestanding entry by
@@ -3527,23 +3607,6 @@
               out
               (string.substring (& text) copied (- length copied)))))))))
 
-;; RESULT, an unstreamed emission, under the shared-object code model when the
-;; emission policy asks for it. A streamed emission is rewritten once its
-;; stream finishes, in the final-buffer entry instead.
-(define (compiler-backend-shared-object-unstreamed
-  [backend-state : be_state.CompilerBackendState]
-  [result : be_state.ResultCompilerBackendBuffer]) : be_state.ResultCompilerBackendBuffer
-  (match result
-    [(Ok buf)
-      (if (and
-        (be_state.compiler-backend-state-emission-target-policy backend-state).shared-object
-        (not
-          (be_facts.compiler-backend-assembly-stream-active?
-            (be_state.compiler-backend-state-stream-state backend-state))))
-        (compiler-backend-shared-object-assembly (text_buf.render buf))
-        (Ok buf))]
-    [(Err message) (Err message)]))
-
 (define (compiler-backend-entry-call-main
   [global-inits : String]
   [debug? : bool]) : String
@@ -3732,6 +3795,7 @@
   [strings : be_state.BackendStringSeq]
   [str-descs : be_state.BackendStringSeq]
   [bytes : be_state.BackendStringSeq]
+  [bytes-descs : (& be_state.BackendStringSet)]
   [floats : be_state.BackendFloatSeq]
   [uses-avx2-i64-lane-id : bool]
   [uses-avx512-i64-lane-id : bool]
@@ -3795,9 +3859,10 @@
             (begin
               (compiler-backend-emit-bytes-data-direct!
                 (mir_obj.mir-data-sink-from-address sink-addr)
-                (& bytes))
+                (& bytes)
+                bytes-descs)
               string-buf)
-            (compiler-backend-emit-bytes-data-into bytes string-buf))]
+            (compiler-backend-emit-bytes-data-into bytes bytes-descs string-buf))]
         (begin
           (cfg
             compile-profile
@@ -3882,6 +3947,14 @@
                         switch-buf
                         (cond
                           [(not emit-entry) ""]
+                          [(and
+                              runtime-member?
+                              (be_state.compiler-backend-target-coff? target))
+                            (str_cat.str-cat
+                              (runtime_common.compiler-backend-runtime-global-data
+                                (& runtime-features)
+                                false)
+                              (runtime_common.compiler-backend-runtime-entry-data))]
                           [runtime-member?
                             (str_cat.str-cat
                               (runtime_common.compiler-backend-runtime-entry-data)
@@ -3976,7 +4049,7 @@
   (Ok text_buf.TextBuf)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
-;; The `.comm` size, the `Global` materialisation form and every fold read the
+;; The `.comm` size and every fold read the
 ;; published IR storage, so it is published before globals are spelled.
 (define (compiler-backend-emit-globals
   [type-segment-bases : i64]

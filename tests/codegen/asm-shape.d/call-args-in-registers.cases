@@ -1,0 +1,25 @@
+# Arguments of mixed kinds go from register to register, whatever register they
+# are in, and the same program runs in every mode.
+# tests/integration/manifest.d/call-args-in-registers.manifest runs both hosts.
+source tests/integration/call_args_in_registers.tl
+args --stdlib-root {{root}}/stdlib
+
+case call-args-in-registers-linux
+target linux-x86_64
+opt 2 s
+in fn _tl_call_args_in_registers_tail
+match ^[[:space:]]+jmp _tl_call_args_in_registers_weigh$
+not-match %rsp
+in fn _tl_call_args_in_registers_rotated
+match ^[[:space:]]+call _tl_call_args_in_registers_weigh$
+not-match \(%rsp\)
+
+case call-args-in-registers-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/call_args_in_registers/baseline.c" -o "{{dir}}/callee.o"
+exec "{{compiler}}" build "{{root}}/tests/integration/call_args_in_registers.tl" --target linux-x86_64 --backend-mode {{mode}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/callee.o" -o "{{dir}}/main"
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42

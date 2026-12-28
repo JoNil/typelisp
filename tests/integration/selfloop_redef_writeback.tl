@@ -3,8 +3,8 @@
 ;; FORCING TEST for SplitKit step 1 -- redefined write-back for single-block
 ;; self-loops (the un-deaded bidirectional OUT-copy path in the loop-split).
 ;;
-;; Shape (each piece is load-bearing for reaching the redefined write-back gate in
-;; compiler-reg-loop-split-try-var):
+;; Shape (each piece is load-bearing for reaching the redefined write-back gate of
+;; the loop split):
 ;;   * `acc-loop` is self-tail-recursive (the k>0 arm). The tail-rec->loop pass
 ;;     (compiler_optimize.tl #19812) rewrites that call into a back-edge to the
 ;;     ENTRY block, and SSA construction then SKIPS the whole function because its
@@ -26,14 +26,14 @@
 ;;     remapped to the homed register, with the OUT copy storing it back at exit).
 ;;
 ;; This shape drives a spilled, redefined, non-phi, carried accumulator THROUGH the
-;; redefined write-back gate (compiler-reg-loop-split-try-var): the gate now admits
-;; it, the edge-copy planner produces a bidirectional INTO+OUT plan, and
-;; compiler-reg-loop-split-copies-bidirectional? (formerly dead) gates the rescue on
-;; the write-back being present. The actual register homing only completes when a
-;; clobber-free candidate register is free over the loop region; under the current
-;; greedy allocator a redefined self-loop value spans the whole region and spills
-;; only at MAX region pressure, when every candidate is occupied, so the OUT-copy
-;; APPLY is register-availability-gated (the SplitKit/step-2 lever). Either way:
+;; redefined write-back gate: the gate now admits it, the edge-copy planner
+;; produces a bidirectional INTO+OUT plan, and the rescue needs that write-back
+;; to be present. The actual register homing only completes when a clobber-free
+;; candidate register is free over the loop region; under the current greedy
+;; allocator a redefined self-loop value spans the whole region and spills only
+;; at MAX region pressure, when every candidate is occupied, so the OUT-copy
+;; APPLY is register-availability-gated (the SplitKit/step-2 lever). Either
+;; way:
 ;;
 ;; CORRECTNESS GUARD: every accumulator is read AND written every iteration through
 ;; the self-loop. If the redefined-path gate relaxation, the coalesced-group remap,

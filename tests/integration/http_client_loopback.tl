@@ -5,15 +5,17 @@
 ;# recovery, timeouts, cancellation and https rejection. Zero unsafe, zero
 ;# external network.
 (import stdlib.atomic)
+(import http_file_driver as file_driver)
 (import stdlib.byte_buf)
 (import stdlib.crypto_secret as secret)
-(cfg (not windows) (import stdlib.fs))
+(import stdlib.fs)
 (cfg windows (import stdlib.msvc))
 (cfg windows (import stdlib.process))
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.http_auth_wire as wire)
+(import stdlib.net.http_body_encode as encode)
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_client as client)
 (import stdlib.net.http_connector as connector)
@@ -32,6 +34,7 @@
 (import stdlib.thread)
 (import (thread.handle i64) as thread_i64)
 (import stdlib.time)
+(import stdlib.vector)
 
 ;; Shared atomic slots (only atomics cross threads):
 ;; 0: origin A IPv4 port (0 while starting, -1 on failure)
@@ -240,32 +243,13 @@
   (close-flag? bool)
   (peer-port i64))
 
-(defstruct ServerTable
-  (conns (__tl_dyn-array ServerConn))
-  (live (__tl_dyn-array bool)))
+(import (vector.vector ServerConn) as conns)
 
-(define (cleanup-server-table [table : ServerTable]) : unit
-  (let
-    [n : i64 (array-length table.live)]
-    (for [i (iterator.range 0 n)]
-      (let
-        [taken : (Tuple bool ServerConn)
-          (__tl_array-take! table.conns table.live i)]
-        (when
-          (tuple-ref taken 0)
-          (cleanup-server-conn (tuple-ref taken 1))
-          (atomic.atomic-i64-add! (& control) 5 1))))))
-
-(defstruct ServerMux
-  (:cleanup close-server-mux)
-  (table ServerTable (:cleanup cleanup-server-table)))
-
-(define (new-server-mux) : ServerMux
-  (ServerMux (ServerTable (__tl_make-array) (__tl_make-array bool 0))))
-
-(define (mux-push! [mux : (&mut ServerMux)] [conn : ServerConn]) : unit
-  (__tl_array-push! mux.table.conns conn)
-  (__tl_array-push! mux.table.live true))
+;; Close every connection that is still open.
+(define (cleanup-conns [open : conns.Vec]) : unit
+  (for [conn open]
+    (cleanup-server-conn conn)
+    (atomic.atomic-i64-add! (& control) 5 1)))
 
 ;; Choose the response for one complete request. Empty means close.
 (define (route [conn : (&mut ServerConn)] [head-end : i64] [decoded : i64]) : String
@@ -306,6 +290,8 @@
         (redirect-text "303 See Other" "/method")]
       [(has-prefix? (& conn.buf) "POST /moved ")
         (redirect-text "302 Found" "/method")]
+      [(has-prefix? (& conn.buf) "POST /permanent ")
+        (redirect-text "308 Permanent Redirect" "/count")]
       [(has-prefix? (& conn.buf) "POST /temp ")
         (redirect-text "307 Temporary Redirect" "/count")]
       [(has-prefix? (& conn.buf) "GET /cross ")
@@ -445,72 +431,61 @@
   true)
 
 ;; Poll every connection without blocking and drop closed ones.
-(define (poll-mux! [mux : (&mut ServerMux)] [deadline : i64]) : unit
+(define (poll-conns [open : conns.Vec] [deadline : i64]) : conns.Vec
   (let
-    [old : ServerTable
-      (replace!
-        mux.table
-        (ServerTable (__tl_make-array) (__tl_make-array bool 0)))]
-    [n : i64 (array-length old.live)]
+    [kept : conns.Vec (conns.new)]
     [scratch : byte_buf.ByteBuf
       (byte_buf.from-array (__tl_make-array u8 16384))]
-    (for [i (iterator.range 0 n)]
+    (for [conn open]
       (let
-        [taken : (Tuple bool ServerConn)
-          (__tl_array-take! old.conns old.live i)]
-        (when
-          (tuple-ref taken 0)
+        [keep? : bool true]
+        [reading? : bool true]
+        (while reading?
           (let
-            [conn : ServerConn (tuple-ref taken 1)]
-            [keep? : bool true]
-            [reading? : bool true]
-            (while reading?
-              (let
-                [r
-                  (net.tcp-stream-try-read!
-                    (&mut conn.stream)
-                    (byte_buf.as-mut-bytes (&mut scratch))
-                    0
-                    16384)]
-                (match r.status
-                  [(Ok)
-                    (if (or r.eof? (= r.count 0))
-                      (begin
-                        (set! keep? false)
-                        (set! reading? false))
-                      (when
-                        (!= conn.mode 2)
-                        (for [j (iterator.range 0 r.count)]
-                          (set!
-                            conn.buf
-                            (byte_buf.push
-                              conn.buf
-                              (byte_buf.ref (& scratch) j))))
-                        (unless
-                          (process-conn-requests! (&mut conn) deadline)
-                          (set! keep? false)
-                          (set! reading? false))))]
-                  [(Err e)
-                    (match e.kind
-                      [(or (WouldBlock) (Interrupted)) (set! reading? false)]
-                      [_
-                        (set! keep? false)
-                        (set! reading? false)])])))
-            (if keep?
-              (mux-push! mux conn)
-              (let
-                [flag? : bool conn.close-flag?]
-                [peer-port : i64 conn.peer-port]
-                (cleanup-server-conn conn)
-                (atomic.atomic-i64-add! (& control) 5 1)
-                (when
-                  flag?
-                  (atomic.atomic-i64-store! (& control) 10 peer-port)
-                  (atomic.atomic-i64-store! (& control) 7 1))))))))))
+            [r
+              (net.tcp-stream-try-read!
+                (&mut conn.stream)
+                (byte_buf.as-mut-bytes (&mut scratch))
+                0
+                16384)]
+            (match r.status
+              [(Ok)
+                (if (or r.eof? (= r.count 0))
+                  (begin
+                    (set! keep? false)
+                    (set! reading? false))
+                  (when
+                    (!= conn.mode 2)
+                    (for [j (iterator.range 0 r.count)]
+                      (set!
+                        conn.buf
+                        (byte_buf.push conn.buf (byte_buf.ref (& scratch) j))))
+                    (unless
+                      (process-conn-requests! (&mut conn) deadline)
+                      (set! keep? false)
+                      (set! reading? false))))]
+              [(Err e)
+                (match e.kind
+                  [(or (WouldBlock) (Interrupted)) (set! reading? false)]
+                  [_
+                    (set! keep? false)
+                    (set! reading? false)])])))
+        (if keep?
+          (conns.push! kept conn)
+          (let
+            [flag? : bool conn.close-flag?]
+            [peer-port : i64 conn.peer-port]
+            (cleanup-server-conn conn)
+            (atomic.atomic-i64-add! (& control) 5 1)
+            (when
+              flag?
+              (atomic.atomic-i64-store! (& control) 10 peer-port)
+              (atomic.atomic-i64-store! (& control) 7 1))))))
+    kept))
 
-(define (accept-into-mux!
+(define (accept-conn!
   [listener : (&mut net.TcpListener)]
-  [mux : (&mut ServerMux)]
+  [open : (&mut conns.Vec)]
   [origin-b? : bool]
   [deadline : i64]) : unit
   (let
@@ -523,8 +498,8 @@
     (match (net.tcp-listener-accept! listener limits)
       [(AcceptOk socket peer)
         (atomic.atomic-i64-add! (& control) 4 1)
-        (mux-push!
-          mux
+        (conns.push!
+          open
           (ServerConn
             socket
             (byte_buf.new)
@@ -542,14 +517,13 @@
     [(Address addr) (net.socket-addr-port addr)]
     [(AddressError _) missing]))
 
-(define (serve-loop
+(define (accept-both!
   [a : (&mut net.TcpListener)]
   [b : (&mut net.TcpListener)]
-  [mux : (&mut ServerMux)]
+  [open : (&mut conns.Vec)]
   [deadline : i64]) : unit
-  (accept-into-mux! a mux false deadline)
-  (accept-into-mux! b mux true deadline)
-  (poll-mux! mux deadline))
+  (accept-conn! a open false deadline)
+  (accept-conn! b open true deadline))
 
 (define (server-worker [deadline : i64]) : i64
   (let
@@ -571,7 +545,7 @@
             (with
               ([a-listener a-sock net.cleanup-tcp-listener]
                 [b-listener b-sock net.cleanup-tcp-listener]
-                [mux (new-server-mux) close-server-mux])
+                [open (conns.new) cleanup-conns])
               (let
                 [a-port (listener-port (&mut a-listener) -1)]
                 [b-port (listener-port (&mut b-listener) -1)]
@@ -591,28 +565,29 @@
                       (while (and
                         (not (stop-server?))
                         (< (sockets.now-ms 0) deadline))
-                        (serve-loop
+                        (accept-both!
                           (&mut a-listener)
                           (&mut b-listener)
-                          (&mut mux)
+                          (&mut open)
                           deadline)
-                        (accept-into-mux!
+                        (accept-conn!
                           (&mut v6-listener)
-                          (&mut mux)
+                          (&mut open)
                           false
                           deadline)
-                        (poll-mux! (&mut mux) deadline)))]
+                        (set! open (poll-conns open deadline))))]
                   [(ListenerError _)
                     (atomic.atomic-i64-store! (& control) 1 0)
                     (atomic.atomic-i64-store! (& control) 0 a-port)
                     (while (and
                       (not (stop-server?))
                       (< (sockets.now-ms 0) deadline))
-                      (serve-loop
+                      (accept-both!
                         (&mut a-listener)
                         (&mut b-listener)
-                        (&mut mux)
-                        deadline))])))
+                        (&mut open)
+                        deadline)
+                      (set! open (poll-conns open deadline)))])))
             42])])))
 
 (define next-dns-id : i64
@@ -1846,6 +1821,326 @@
       1)
     (client.client-close http-client)))
 
+(define (post-file
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [target : (& str)]
+  [path : (& str)]
+  [length : i64]) : client.HttpClientResult
+  (let
+    [intent
+      (if (< length 0)
+        (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+        (http.HttpRequestBodyFixed length))]
+    [request
+      (make-request http-client "POST" (parse-url target) (no-fields) intent)]
+    [limits (source.default-source-limits)]
+    (set! limits.max-fill-bytes 257)
+    (client.client-send-file! http-client state request path limits (make-caps))))
+
+(define (one-shot-progress [progress : client.HttpClientProgress]) : source.HttpBodySourceCounts
+  (match progress.one-shot
+    [(SourceReport report)
+      (match report.close
+        [(HttpBodyClosed) unit]
+        [_ (io.panic "source close failed")])
+      (expect (= report.counts.closes 1) "one source close")
+      (expect (= progress.stale-retries 0) "no stale retry")
+      (expect (= progress.auth-attempts 0) "no credential retry")
+      report.counts]
+    [_ (io.panic "source report missing")]))
+
+(define (check-invalid-trailer-capability
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [target : (& str)]
+  [path : (& str)]) : unit
+  (let
+    [before (accepts)]
+    [valid
+      (http.header-name-set-add
+        (http.header-name-set-empty)
+        (byte_buf.str-as-bytes "x-meta"))]
+    [bad (http.header-name-set-empty)]
+    [steps (array (source.HttpBodyScriptEnd))]
+    [done (source.HttpBodyProducerTrailers (http.headers-empty))]
+    [auth (http.Http11ChunkedAuthorized)]
+    (set! bad.len 1)
+    (for [file? (array false true)]
+      (let
+        [desc
+          (source.HttpBodyDescriptor
+            (source.HttpBodyChunked auth (& valid))
+            (source.default-source-limits)
+            (if file?
+              (http.HttpHeaderSensitive)
+              (http.HttpHeaderPublic)))]
+        [attempt
+          (if file?
+            (match (source.body-file
+              path
+              desc
+              (& (encode.default-request-body-limits)))
+              [(HttpBodyFileReady value _) value]
+              [_ (io.panic "file source rejected")])
+            (match (source.body-script
+              desc
+              (source.HttpBodyScript (slice-view steps 0 1) (& done) 0))
+              [(HttpBodySourceReady value) value]
+              [_ (io.panic "script source rejected")]))]
+        [wanted
+          (source.HttpBodyDescriptor
+            (source.HttpBodyChunked auth (& bad))
+            desc.limits
+            desc.sensitivity)]
+        [error
+          (fetch-error
+            http-client
+            state
+            "POST"
+            (parse-url target)
+            (http.headers-append (no-fields) (field "Trailer" "x-meta" file?))
+            (http.HttpRequestBodyChunked auth)
+            (client.ClientOneShot attempt (source.body-one-shot wanted))
+            "invalid trailer capability accepted")]
+        [counts (one-shot-progress error.progress)]
+        (match error.failure
+          [(ClientInvalidBody) unit]
+          [_ (io.panic "wrong trailer capability error")])
+        (expect (= counts.fills 0) "invalid capability rejected before fill")))
+    (expect (= (accepts) before) "invalid capability never dialed")))
+
+(define (file-rejection
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [target : (& str)]
+  [path : (& str)]
+  [length : i64]
+  [reason : (& str)]) : unit
+  (match (post-file http-client state target path length)
+    [(HttpClientOk response)
+      (client.response-abandon! http-client response)
+      (io.panic "file unexpectedly succeeded")]
+    [(HttpClientFailed error)
+      (let
+        [counts (one-shot-progress error.progress)]
+        (expect
+          (same? (& (client.client-error-reason (& error))) reason)
+          "file refusal")
+        (expect (= counts.produced length) "one payload")
+        (expect (= error.progress.redirects 0) "no redirect"))]))
+
+(define (check-zero-policy
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [base : (& str)]) : unit
+  (let
+    [desc
+      (source.HttpBodyDescriptor
+        (source.HttpBodyExact 0)
+        (source.default-source-limits)
+        (http.HttpHeaderPublic))]
+    [before (accepts)]
+    [calls provider-calls]
+    [posts (atomic.atomic-i64-load (& control) 13)]
+    (for [path (array "/temp" "/auth")]
+      (match (source.body-empty desc)
+        [(HttpBodySourceReady attempt)
+          (let
+            [error
+              (fetch-error
+                http-client
+                state
+                "POST"
+                (parse-url (& (str_cat.str-cat base path)))
+                (no-fields)
+                (http.HttpRequestBodyFixed 0)
+                (client.ClientOneShot attempt (source.HttpBodyOneShot desc))
+                "explicit one-shot zero accepted")]
+            [counts (one-shot-progress error.progress)]
+            (expect
+              (same? (& (client.client-error-reason (& error))) "invalid-body")
+              "invalid zero policy")
+            (expect (= counts.fills 0) "zero rejected before fill")
+            (expect (= error.progress.redirects 0) "no redirect"))]
+        [_ (io.panic "empty body")]))
+    (expect (= (accepts) before) "invalid zero never dialed")
+    (expect
+      (= (atomic.atomic-i64-load (& control) 13) posts)
+      "no unauthorized POST")
+    (expect (= provider-calls calls) "no unauthorized credentials")
+    (match (source.body-empty desc)
+      [(HttpBodySourceReady attempt)
+        (let
+          [result
+            (fetch
+              http-client
+              state
+              "POST"
+              (parse-url (& (str_cat.str-cat base "/temp")))
+              (no-fields)
+              (http.HttpRequestBodyFixed 0)
+              (client.ClientOneShot attempt (source.HttpBodyTrivialZero))
+              "trivial zero redirect")]
+          (expect
+            (and
+              (= result.status 200)
+              (= result.redirects 1)
+              (same? (& result.body) "0"))
+            "trivial zero repeated"))]
+      [_ (io.panic "empty body")])))
+
+(define (check-files
+  [state : (&mut resolver.Resolver)]
+  [base : (& str)]
+  [v6? : bool]) : unit
+  (let
+    [dir
+      (match (fs.try-create-temp-dir "typelisp-upload")
+        [(OkIoString directory) directory]
+        [_ (io.panic "temporary directory")])]
+    [path (fs.path-join (& dir) "payload")]
+    [cfg (plain-client-config)]
+    [calls provider-calls]
+    (set! cfg.redirect.unsafe-mode (redirect.HttpRedirectAllowUnsafeMethods))
+    (set!
+      cfg.auth
+      (client.ClientAuthProvider
+        (oauth.CredentialProvider provide)
+        (oauth.default-driver-limits)))
+    (let
+      [http-client (make-client cfg)]
+      [target (str_cat.str-cat base "/count")]
+      (unless v6? (check-zero-policy (&mut http-client) state base))
+      (for [length (iterator.range 0 2)]
+        (io.write-file
+          (& path)
+          (if (= length 0)
+            (byte_buf.str-as-bytes "")
+            (byte_buf.str-as-bytes "x")))
+        (unless
+          v6?
+          (when
+            (= length 0)
+            (check-invalid-trailer-capability
+              (&mut http-client)
+              state
+              (& target)
+              (& path)))
+          (file-rejection
+            (&mut http-client)
+            state
+            (& (str_cat.str-cat base "/temp"))
+            (& path)
+            length
+            "redirect-replay-required")
+          (file-rejection
+            (&mut http-client)
+            state
+            (& (str_cat.str-cat base "/permanent"))
+            (& path)
+            length
+            "redirect-replay-required")
+          (file-rejection
+            (&mut http-client)
+            state
+            (& (str_cat.str-cat base "/auth"))
+            (& path)
+            length
+            "auth-body-replay-required")))
+      (expect (= calls provider-calls) "no file credentials")
+      (for [length (iterator.range -1 2)]
+        (let
+          [size : i64
+            (if (= length 0)
+              0
+              1)]
+          (io.write-file
+            (& path)
+            (if (= size 0)
+              (byte_buf.str-as-bytes "")
+              (byte_buf.str-as-bytes "x")))
+          (match (post-file (&mut http-client) state (& target) (& path) length)
+            [(HttpClientFailed _) (io.panic "file upload")]
+            [(HttpClientOk response)
+              (let
+                [counts
+                  (one-shot-progress (client.response-progress (& response)))]
+                [result (read-response (&mut http-client) response "file")]
+                (expect (= counts.produced size) "file size")
+                (expect (= counts.fills (+ size 1)) "EOF probe")
+                (expect (= counts.finalizes 1) "finish once")
+                (expect
+                  (same? (& result.body) (& (string.int->string size)))
+                  "decoded size"))])))
+      (unless
+        v6?
+        (match (post-file
+          (&mut http-client)
+          state
+          (& (str_cat.str-cat base "/see-other"))
+          (& path)
+          1)
+          [(HttpClientFailed _) (io.panic "file 303")]
+          [(HttpClientOk response)
+            (let
+              [counts
+                (one-shot-progress (client.response-progress (& response)))]
+              [r (read-response (&mut http-client) response "303")]
+              (expect
+                (and
+                  (= counts.produced 1)
+                  (= r.redirects 1)
+                  (same? (& r.body) "GET"))
+                "303 drops file"))])
+        (match (post-file (&mut http-client) state (& target) (& path) 1)
+          [(HttpClientFailed _) (io.panic "file abandon")]
+          [(HttpClientOk response)
+            (expect
+              (=
+                (one-shot-progress (client.response-progress (& response))).closes
+                1)
+              "closed before response")
+            (client.response-abandon! (&mut http-client) response)])
+        (expect
+          (= (client.client-pool-stats (& http-client)).idle 0)
+          "no abandoned socket")
+        (with-arena
+          scratch
+          (let
+            [data (byte_buf.from-array (__tl_make-array u8 4194304))]
+            (io.write-file (& path) (byte_buf.as-bytes (& data)))))
+        (match (post-file
+          (&mut http-client)
+          state
+          (& (str_cat.str-cat base "/early"))
+          (& path)
+          4194304)
+          [(HttpClientFailed _) (io.panic "early file")]
+          [(HttpClientOk response)
+            (let
+              [counts
+                (one-shot-progress (client.response-progress (& response)))]
+              [r (read-response (&mut http-client) response "early file")]
+              (expect
+                (and (= r.status 413) (not r.pooled?))
+                "early file discarded")
+              (expect
+                (and (< counts.produced 4194304) (= counts.finalizes 0))
+                "stopped early"))]))
+      (client.client-close http-client))
+    (unless
+      v6?
+      (file_driver.failures
+        (plain-client-config)
+        state
+        (& (str_cat.str-cat base "/fixed"))
+        (& path)
+        false
+        (make-caps)))
+    (expect (= (fs.remove-file-status (& path)) 0) "remove payload")
+    (expect (= (fs.remove-dir-status (& dir)) 0) "remove directory")))
+
 (define (run-client [a-port : i64] [v6-port : i64]) : unit
   (let
     [state (make-resolver)]
@@ -1857,6 +2152,7 @@
     (check-framing (&mut state) (& base))
     (check-redirects (&mut state) (& base))
     (check-auth (&mut state) (& base))
+    (check-files (&mut state) (& base) false)
     (check-ownership (&mut state) (& base))
     (check-failures (&mut state) (& base) (& host))
     (when
@@ -1883,6 +2179,7 @@
         (expect (same? (& a.body) "ipv6") "v6 body")
         (expect (same? (& b.body) "chunked-ok") "v6 chunked body")
         (expect b.reused? "v6 reused")
+        (check-files (&mut state) (& v6-base) true)
         (client.client-close http-client)))
     (await-server-closed-all 3000)
     (expect (= (open-fds) baseline-fds) "no leaked file descriptors")))

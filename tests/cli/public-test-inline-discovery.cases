@@ -470,22 +470,20 @@ end-file
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0201]
+stderr contains missing
 stderr contains src/extra.tl:3:1
 stdout not-contains passed:
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/extra.tl:3:1
-stdout not-contains listed:
+exit 0
+stdout contains hidden macro_body_marker/src/extra.tl:3 [run]
+stdout contains TypeLisp package tests listed: 1 test(s) in 1 file(s)
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+exit 2
+stderr contains error[E0201]
+stderr contains missing
 stderr contains src/extra.tl:3:1
 stdout not-contains passed:
 
@@ -774,25 +772,18 @@ file src/x.tl
 end-file
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:1
-stdout not-contains passed:
+exit 0
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:1
-stdout not-contains listed:
+exit 0
+stdout contains t wrap_pkg/src/x.tl:2 [run]
+stdout contains TypeLisp package tests listed: 1 test(s) in 1 file(s)
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:1
-stdout not-contains passed:
+exit 0
+stderr contains ok t
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
 
 case package-inline-test-begin-operand
 file typelisp.pkg
@@ -829,25 +820,18 @@ file src/main.tl
 end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/main.tl:2:1
-stdout not-contains listed:
+exit 0
+stdout contains t gen_entry/src/main.tl:2 [run]
+stdout contains TypeLisp package tests listed: 1 test(s) in 1 file(s)
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/main.tl:2:1
-stdout not-contains passed:
+exit 0
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/main.tl:2:1
-stdout not-contains passed:
+exit 0
+stderr contains ok t
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
 
 case package-test-import-module-macro-generated
 file typelisp.pkg
@@ -863,25 +847,18 @@ file src/x.tl
 end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:9
-stdout not-contains listed:
+exit 0
+stdout contains t gen_import/src/x.tl:2 [run]
+stdout contains TypeLisp package tests listed: 1 test(s) in 1 file(s)
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:9
-stdout not-contains passed:
+exit 0
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:9
-stdout not-contains passed:
+exit 0
+stderr contains ok t
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
 
 case package-test-helper-macro-generated
 file typelisp.pkg
@@ -905,22 +882,22 @@ end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0103]
+stderr contains parse: malformed test
 stderr contains src/x.tl:10:1
 stdout not-contains listed:
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0103]
+stderr contains parse: malformed test
 stderr contains src/x.tl:10:1
 stdout not-contains passed:
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
+stderr contains error[E0103]
+stderr contains parse: malformed test
 stderr contains src/x.tl:10:1
 stdout not-contains passed:
 
@@ -1028,7 +1005,8 @@ exit 1
 stderr contains error[E0101]
 stderr contains reader: unterminated list
 
-# A test that a macro drops is an error in every mode, never 0 tests (#11956).
+# Macros that intentionally expand to zero tests and uncalled test-generator
+# macro definitions produce 0 tests cleanly.
 case package-test-dropped-macro-operand
 file typelisp.pkg
 (package (name "drop_operand") (version "1") (kind lib) (entry "src/main.tl"))
@@ -1042,19 +1020,19 @@ file src/x.tl
 end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_operand/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_operand/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_operand/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
+stderr empty
 
 case package-test-dropped-import-operand
 file typelisp.pkg
@@ -1069,19 +1047,19 @@ file src/x.tl
 end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_import/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_import/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_import/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
+stderr empty
 
 case package-test-uncalled-defmacro-body
 file typelisp.pkg
@@ -1095,21 +1073,21 @@ file src/x.tl
 end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_body/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_body/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0609]: test: discovered inline test marker but no inline tests in drop_body/src/x.tl
-stdout empty
+exit 0
+stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
+stderr empty
 
-# A direct test does not hide a macro-built one in the same file.
+# A direct test and a macro-built test in the same file are both discovered.
 case package-test-direct-before-macro-generated
 file typelisp.pkg
 (package (name "mixed_after") (version "1") (kind lib) (entry "src/main.tl"))
@@ -1124,22 +1102,20 @@ file src/x.tl
 end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
-stderr contains src/x.tl:3:1
-stdout empty
+exit 0
+stdout contains direct mixed_after/src/x.tl:2 [run]
+stdout contains t mixed_after/src/x.tl:3 [run]
+stdout contains TypeLisp package tests listed: 2 test(s) in 1 file(s)
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
-stderr contains src/x.tl:3:1
-stdout not-contains passed:
+exit 0
+stdout contains TypeLisp package test typecheck passed: 2 test(s) in 1 file(s)
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 2
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
-stderr contains src/x.tl:3:1
-stdout not-contains passed:
+exit 0
+stderr contains ok direct
+stderr contains ok t
+stdout contains TypeLisp package tests passed: 2 test(s) in 1 file(s)
 
 case package-test-direct-after-macro-generated
 file typelisp.pkg
@@ -1155,22 +1131,20 @@ file src/x.tl
 end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:1
-stdout empty
+exit 0
+stdout contains t mixed_before/src/x.tl:2 [run]
+stdout contains direct mixed_before/src/x.tl:3 [run]
+stdout contains TypeLisp package tests listed: 2 test(s) in 1 file(s)
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:1
-stdout not-contains passed:
+exit 0
+stdout contains TypeLisp package test typecheck passed: 2 test(s) in 1 file(s)
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 2
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
-stderr contains src/x.tl:2:1
-stdout not-contains passed:
+exit 0
+stderr contains ok t
+stderr contains ok direct
+stdout contains TypeLisp package tests passed: 2 test(s) in 1 file(s)
 
 case package-test-direct-with-helper-generated
 file typelisp.pkg
@@ -1195,19 +1169,19 @@ end-file
 step package-list
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
+stderr contains error[E0103]: parse: malformed test
 stderr contains src/x.tl:11:1
 stdout empty
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
+stderr contains error[E0103]: parse: malformed test
 stderr contains src/x.tl:11:1
 stdout not-contains passed:
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 2
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
+exit 1
+stderr contains error[E0103]: parse: malformed test
 stderr contains src/x.tl:11:1
 stdout not-contains passed:
 
@@ -1278,39 +1252,45 @@ stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
 stderr empty
 step filter-direct-list
 run test --list --filter direct --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
-exit 1
-stderr contains error[E0503]: typecheck: macro output cannot declare a test
-stderr contains src/x.tl:3:1
-stdout empty
+exit 0
+stdout contains direct select_none/src/x.tl:2 [run]
+stdout contains TypeLisp package tests listed: 1 test(s) in 1 file(s)
+stderr empty
+step filter-macro-list
+run test --list --exact t --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains t select_none/src/x.tl:3 [run]
+stdout contains TypeLisp package tests listed: 1 test(s) in 1 file(s)
+stderr empty
 
-case package-test-selection-none-helper-marker
+case package-test-selection-nested-macro-marker
 file typelisp.pkg
-(package (name "select_helper") (version "1") (kind lib) (entry "src/main.tl"))
+(package (name "select_nested") (version "1") (kind lib) (entry "src/main.tl"))
 end-file
 file src/main.tl
 (define (main) : i64 0)
 end-file
 file src/x.tl
-(import nonexistent.module)
-(define (helper) : Expr (quote (test hidden unit)))
-(defmacro (mk) : Decls (helper))
+(defmacro (inner) : Decls (quote (test hidden unit)))
+(defmacro (mk) : Decls `(inner))
 (mk)
 end-file
-step filter-list
+step filter-none-list
 run test --list --filter zz-none --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
 stderr empty
-step filter-check
-run test --check --filter zz-none --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+step filter-hidden-list
+run test --list --filter hidden --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 0
-stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stdout contains hidden select_nested/src/x.tl:3 [run]
+stdout contains TypeLisp package tests listed: 1 test(s) in 1 file(s)
 stderr empty
-step filter-run
-run test --filter zz-none --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+step filter-hidden-run
+run test --filter hidden --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 0
-stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
-stderr empty
+stderr contains ok hidden
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
 
 # A helper marker adds no package-build preflight.
 case package-build-helper-marker-no-preflight

@@ -1,5 +1,6 @@
 ;; Line-level PDB streams for the private PE oracle. Addresses come from the
 ;; verified image, and each compiland comes from one selected physical object.
+(import linker_build_id as id_hash)
 (import linker_archive_core as ar)
 (import linker_pe_codeview as cv)
 (import linker_pe_codeview_types as cvt)
@@ -10,7 +11,6 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as bytes)
 (import stdlib.byte_le as le)
-(import stdlib.crypto_sha256 as sha)
 (import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -136,15 +136,15 @@
     (le.push-u32! (&mut out) names.count)
     (stream (& out))))
 
-(define (info-stream [digest : (& sha.Sha256Digest)]) : msf.Stream
+(define (info-stream [digest : (& (Array u8 32))]) : msf.Stream
   (let
     [out (bytes.byte-buf-builder-new)]
     (le.push-u32! (&mut out) 20000404)
     (for [i (iterator.range 16 20)]
-      (bytes.byte-buf-builder-push (&mut out) (sha.digest-byte digest i)))
+      (bytes.byte-buf-builder-push (&mut out) (array-ref digest i)))
     (le.push-u32! (&mut out) 1)
     (for [i (iterator.range 0 16)]
-      (bytes.byte-buf-builder-push (&mut out) (sha.digest-byte digest i)))
+      (bytes.byte-buf-builder-push (&mut out) (array-ref digest i)))
     (le.push-u32! (&mut out) 7)
     (cstring! (&mut out) "/names")
     (le.push-u32! (&mut out) 1)
@@ -724,15 +724,11 @@
 (define identity-domain
   "TypeLisp PE oracle line PDB v1")
 
-(define (hash-bytes! [hash : (&mut sha.Sha256State)] [data : (& bytes)]) : graph.Status
-  (match (sha.update! hash data)
-    [(Sha256UpdateOk) (Ok)]
-    [(Sha256UpdateErr _) (Err "PDB identity hash failed")]))
-
-(define (plain [status : graph.Status]) : Status
-  (match status
-    [(Ok) (Ok)]
-    [(Err message) (Err (msf.failed message))]))
+(define (identity-hash) : id_hash.State
+  (let
+    [hash (id_hash.new)]
+    (id_hash.update! (&mut hash) (buf.str-as-bytes (& identity-domain)))
+    hash))
 
 (define (pack-verified [streams : (& streams (__tl_dyn-array msf.Stream))]) : msf.Packed
   (let
@@ -849,30 +845,20 @@
       (set! (array-ref streams names-index) (names-stream (& names)))
       (set! (array-ref streams sections-index) (msf.Stream.Present headers))
       (let
-        [hash (sha.new)]
-        [word (bytes.byte-buf-builder-with-capacity 4)]
+        [hash (identity-hash)]
         ;; Private identity domain. Length-frame all streams after the fixed
         ;; old-directory slot and Info, which carries the digest bytes.
-        (try
-          (plain
-            (hash-bytes! (&mut hash) (buf.str-as-bytes (& identity-domain)))))
-        (le.push-u32! (&mut word) 0)
         (for [i (iterator.range 2 (array-length streams))]
           (let
             [item : (& streams msf.Stream) (& (array-ref streams i))]
-            (le.set-u32! (&mut word.slots) 0 (msf.stream-size item))
-            (try
-              (plain (hash-bytes! (&mut hash) (__tl_bytes-view word.slots 0 4))))
+            (id_hash.update-le! (&mut hash) (msf.stream-size item) 4)
             (match item
               [(Present raw)
-                (try
-                  (plain
-                    (hash-bytes!
-                      (&mut hash)
-                      (__tl_bytes-view (deref raw) 0 (array-length raw)))))]
+                (id_hash.update!
+                  (&mut hash)
+                  (__tl_bytes-view (deref raw) 0 (array-length raw)))]
               [(Absent) unit])))
-        (match (sha.finalize! (&mut hash))
-          [(Sha256FinalizeOk digest)
-            (set! (array-ref streams 1) (info-stream (& digest)))
-            (pack-verified (& streams))]
-          [(Sha256FinalizeErr _) (Err (msf.failed "PDB identity hash failed"))])))))
+        (set!
+          (array-ref streams 1)
+          (info-stream (& (id_hash.finish! (&mut hash)))))
+        (pack-verified (& streams))))))

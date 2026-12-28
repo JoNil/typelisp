@@ -8,6 +8,7 @@
 (cfg test (import compiler_allocation_profile as allocation_profile))
 (cfg test (import stdlib.profile))
 (import compiler_ir_types as ir)
+(import compiler_ir_exec as exec)
 (import compiler_ir_return_storage as return_storage)
 (import compiler_ir_text as irt)
 
@@ -18,6 +19,8 @@
 
 (import compiler_owned_view as owned_view)
 (import compiler_ast_types as ast)
+(import compiler_opt_range as opt_range)
+(import compiler_regalloc as reg)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_float as cfloat)
@@ -114,7 +117,7 @@
                     [(= mode 4) "%11 = call unrelated() : i64\n"]
                     [(= mode 5) "%11 = call observe(%3) : i64\n"]
                     [(= mode 7) "%11 = call observe(%4) : i64\n"]
-                    [(= mode 9) "%11 = addr_of %2\n"]
+                    [(= mode 9) "%11 = addr_of %2 storage 1\n"]
                     [(= mode 10) "%11 = addr_of %2 storage 2\n"]
                     [(= mode 11) "%3 = mov %0 : u64\n"]
                     [(= mode 17) "%11 = mov %3 : u64\n"]
@@ -467,6 +470,11 @@
 ;; Modes 8..11 are negative soundness / SROA cases (8: arm ends in branch instead
 ;; of jump, 9: phi has second use, 10: arm passes destination as extra arg,
 ;; 11: <= 8-word local Alloc preserved for aggregate_split SROA).
+;; Modes 15..19 have an `alloc` between the call and the copy (15: two calls into
+;; two fields, both forwarded; 16: the slot and another object start again in
+;; every round of a loop; 17: the destination's address escaped before the call;
+;; 18: the destination's own `alloc`, its address stored before the copy; 19: the
+;; same `alloc` in a loop).
 (define (opt-slot-fwd-local-join-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
   (let
     [a9 "%33 = alloc i64\n%13 = addr_of %33 storage 9\n"]
@@ -642,6 +650,53 @@
               "copy_bytes %13, %7, 24\n%14 = load %13 : i64\nbranch %2, back, exit\n"
               "back:\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
               "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\nexit:\nreturn %14")))]
+      [(= mode 15)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (string.copy (& a9))
+            "%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (if fwd?
+              "%4 = call make(%13, %0) : u64\n"
+              "%4 = call make([sret arg 0] %3, %0) : u64\n")
+            "%46 = alloc i64\n%5 = addr_of %46 storage 3\n"
+            (if fwd?
+              "%8 = gep %13, 24 : u8\n%6 = call make(%8, %0) : u64\n"
+              "%6 = call make([sret arg 0] %5, %0) : u64\ncopy_bytes %13, %3, 24\n%8 = gep %13, 24 : u8\ncopy_bytes %8, %5, 24\n")
+            "%14 = load %13 : i64\nreturn %14"))]
+      [(= mode 16)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (string.copy (& a9))
+            "jump body\nbody:\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (if fwd?
+              "%4 = call make(%13, %0) : u64\n"
+              "%4 = call make([sret arg 0] %3, %0) : u64\n")
+            "%24 = alloc i64\n%5 = addr_of %24 storage 1\nstore_ptr %5, 7 : i64\n"
+            (if fwd?
+              ""
+              "copy_bytes %13, %3, 24\n")
+            "%14 = load %13 : i64\nbranch %2, body, exit\nexit:\nreturn %14"))]
+      [(= mode 17)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (string.copy (& a9))
+            "store_ptr %0, %13 : u64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\n%24 = alloc i64\n%5 = addr_of %24 storage 1\n"
+            "copy_bytes %13, %3, 24\n%14 = load %13 : i64\nreturn %14"))]
+      [(or (= mode 18) (= mode 19))
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\njump body\nbody:\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\n"
+            (string.copy (& a9))
+            "store_ptr %0, %13 : u64\ncopy_bytes %13, %3, 24\n%14 = load %13 : i64\n"
+            (if (= mode 18)
+              "jump exit\n"
+              "branch %2, body, exit\n")
+            "exit:\nreturn %14"))]
       [else
         (irt.blocks
           (str_cat.str-cat
@@ -677,7 +732,7 @@
       (&mut clean)
       (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "ptr_to_i64"))
       (opt.opt-direct-call-clean-memory-bit))
-    (while (<= mode 14)
+    (while (<= mode 19)
       (let
         [sret-mode? : bool (or (= mode 7) (= mode 10) (= mode 14))]
         [fwd? : bool
@@ -687,7 +742,9 @@
             (= mode 2)
             (= mode 6)
             (= mode 7)
-            (= mode 14))]
+            (= mode 14)
+            (= mode 15)
+            (= mode 16))]
         [params : ir.CompilerIrParamSeq
           (if sret-mode?
             (ir.compiler-ir-param-seq-prepend
@@ -719,7 +776,6 @@
               (ir.CompilerIrFunctionAbi.Ordinary))
             false)]
         [sret-var : i64 (opt.opt-exclusive-sret-var (& in-func))]
-        [_at : unit (opt.opt-function-addr-taken-install! 48 (& in-blocks))]
         [out : ir.CompilerIrBlockList
           (opt-test-slot-fwd-function-blocks-with-clean
             48
@@ -790,13 +846,14 @@
 ;;  21: param src across a fresh slot and a write into a frame slot whose
 ;;      address escapes later (positive)
 ;;  22: the same shape with a load-rooted src, which may name that slot
-;;  23: an escaping local-rooted src (tier 0) across an address-taken Alloc:
+;;  23: an escaping local-rooted src (tier 0) across an Alloc whose address
+;;      escapes:
 ;;      only a tier-1 source is frame-free, so the Alloc clobbers it
-;; Call arguments into this frame's slots (24..26):
+;; Call arguments into this frame's slots (24, 25, 20):
 ;;  24: param src across a param-write-only callee given a frame slot
 ;;      (positive: the callee writes only that slot)
 ;;  25: the same call with a load-rooted src that may name the escaped slot
-;;  26: param src across a callee given a frame slot that holds the src
+;;  20: param src across a callee given a frame slot that holds the src
 ;;      pointer; writing through the loaded pointer makes its summary unknown
 (define (opt-copy-fwd-patch-memcpy [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
@@ -943,10 +1000,8 @@
             "%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7")]
         [(= mode 25)
           "entry:\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %1, %12 : u64\n%13 = load %1 : u64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %13, 16\n%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
-        [(= mode 26)
-          "entry:\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, %0 : u64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call pw_holder(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
         [else
-          "entry:\n%9 = mov 1 : i64\n%10 = addr_of %9 storage 1\n%4 = alloc i64\n%5 = addr_of %4 storage 1\ncopy_bytes %5, %10, 8\n%9 = call ro_reader(%0) : i64\n%7 = load %5 : i64\nreturn %7"]))))
+          "entry:\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, %0 : u64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call pw_holder(%12) : i64\n%7 = load %5 : i64\nreturn %7"]))))
 
 (define (compiler-optimize-copy-fwd-self-test) : i64
   (let
@@ -980,7 +1035,7 @@
       (&mut mem)
       (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "pw_holder"))
       (opt.opt-call-memory-unknown-bit))
-    (while (<= mode 26)
+    (while (<= mode 25)
       (let
         [fwd? : bool (or (<= mode 6) (= mode 21) (= mode 24))]
         [in-blocks : ir.CompilerIrBlockList
@@ -994,7 +1049,6 @@
             (opt-copy-fwd-test-blocks mode false)
             (ir.CompilerIrFunctionAbi.Ordinary)
             false)]
-        [_at : unit (opt.opt-function-addr-taken-install! 16 (& in-blocks))]
         [out : ir.CompilerIrBlockList
           (opt-test-copy-fwd-function-blocks
             16
@@ -1012,14 +1066,12 @@
             out
             (ir.CompilerIrFunctionAbi.Ordinary)
             false)]
-        (when
-          (!= mode 20)
-          (unless
-            (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
-            (return (+ mode 201)))
-          (unless
-            (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
-            (return (+ mode 301))))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+          (return (+ mode 201)))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+          (return (+ mode 301)))
         (let
           [out-blocks : ir.CompilerIrBlockList
             (match out-func
@@ -1357,7 +1409,6 @@
             false)]
         [sret-var : i64 (opt.opt-exclusive-sret-var (& in-func))]
         [sret-bytes : i64 (opt.opt-exclusive-sret-bytes (& in-func))]
-        [_at : unit (opt.opt-function-addr-taken-install! 16 (& in-blocks))]
         [out : ir.CompilerIrBlockList
           (opt-test-nrvo-function-blocks
             16
@@ -1592,7 +1643,6 @@
             (opt-copy-fwd-synergy-blocks mode false)
             (ir.CompilerIrFunctionAbi.Ordinary)
             false)]
-        [_at : unit (opt.opt-function-addr-taken-install! 40 (& in-blocks))]
         [out : ir.CompilerIrBlockList
           (opt-test-copy-fwd-function-blocks
             40
@@ -1657,7 +1707,7 @@
   (test.assert-i64-eq
     (compiler-optimize-copy-fwd-self-test)
     42
-    "copy_fwd forwards fresh read-only local Alloc copies across intra-block, cross-block, deref-only callee, and disjoint-local shapes, and fails closed on mutation, escape, alias clobber, loop clobber, partial copy, pointer-identity, non-deref-only clean calls, and tier-0 addr-taken call writes"))
+    "copy_fwd forwards fresh read-only local Alloc copies across intra-block, cross-block, deref-only callee, and disjoint-local shapes, and fails closed on mutation, escape, alias clobber, loop clobber, partial copy, pointer-identity, and non-deref-only clean calls"))
 
 ;; Dense fixture literals expand to one right-sized builder and forward pushes.
 ;; Each expansion owns its backing array, so separate tests cannot accidentally
@@ -1793,7 +1843,6 @@
       (irt.params "a=%0:i64, b=%1:(__tl_dyn-array i64)")]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks (ir.CompilerIrBlock.Block entry instrs))]
-    [_at : unit (opt.opt-function-addr-taken-install! 128 (& blocks))]
     [folded : ir.CompilerIrBlockList
       (opt.optimize-block-list-for-function
         (profile_state.compiler-profile-state-metrics
@@ -1835,11 +1884,6 @@
           [(Block _ out) out])]
       [(No) (ir.compiler-ir-instr-seq-empty)])))
 
-(define (opt-fold-cell-lhs-binop? [instr : (& instr ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(BinOp _ _ (Global _) _ _) true]
-    [_ false]))
-
 (define (opt-fold-instrs!
   [type-segment-bases : i64]
   [env : opt.OptConstEnv]
@@ -1851,16 +1895,7 @@
       (let
         [cur : ir.CompilerIrInstr
           (ir.clone-compiler-ir-instr (& (array-ref instrs.slots index)))]
-        ;; the peek borrows the next slot only behind a cell-lhs binop, which
-        ;; is rare; every other instruction pays one shape test
-        [rmw? : bool
-          (and
-            (opt-fold-cell-lhs-binop? cur)
-            (< (+ index 1) count)
-            (opt.opt-fold-rmw-shape?
-              (& cur)
-              (& (array-ref instrs.slots (+ index 1)))))]
-        (match (opt-fold-instr type-segment-bases state cur rmw?)
+        (match (opt-fold-instr type-segment-bases state cur)
           [(Result next-state rewritten)
             (set! (array-ref instrs.slots index) rewritten)
             (set! state next-state)
@@ -1980,30 +2015,11 @@
   (let
     [count : i64 instrs.len]
     [state : opt.OptCopyEnv env]
-    [own : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.clone-compiler-ir-instr-seq instrs)))]
-    [_addr-taken : unit
-      (opt.opt-function-addr-taken-install!
-        (opt-test-addr-of-bound (ir.compiler-ir-block-list-view own))
-        (& own))]
     (for [index (iterator.range 0 count)]
       (opt.opt-copy-instr!
         (&mut (ir.compiler-ir-instr-rewrite-new))
         (&mut state)
         (&mut (array-ref instrs.slots index))))))
-
-;; Installs the address-taken set of `instrs`, as a pass does for its function.
-(define (opt-test-install-instr-taken! [instrs : (& ir.CompilerIrInstrSeq)]) : unit
-  (let
-    [blocks : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block 0 (ir.clone-compiler-ir-instr-seq instrs)))]
-    (opt.opt-function-addr-taken-install!
-      (opt-test-addr-of-bound (ir.compiler-ir-block-list-view blocks))
-      (& blocks))))
 
 (define (opt-load-cse-instrs-from
   [type-segment-bases : i64]
@@ -2013,12 +2029,10 @@
   [state : opt.OptLoadCseState]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
-    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [cells : opt.OptGlobalCellSummary (opt-load-cse-no-cells-view)]
     [no-canon : (__tl_dyn-array i64) (opt.opt-load-canon-none)]
     [next-state : opt.OptLoadCseState state]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
     (for [index (iterator.range 0 count)]
@@ -2026,7 +2040,6 @@
         [instr : ir.CompilerIrInstr
           (ir.compiler-ir-instr-seq-take! (&mut instrs) index)]
         (opt-load-cse-dispatch!
-          (&mut rw)
           type-segment-bases
           (&mut no-canon)
           (& hs)
@@ -2285,41 +2298,10 @@
     (opt.optimize-function-max-iterations)
     (& (opt.opt-program-summaries-empty))))
 
-;; One past the highest var a block's `addr_of` reads: the frame a test driver
-;; installs address-taken marks for, so they cover every address-taken var
-;; whether the block defines it or reads it as a param.
-(define (opt-test-addr-of-bound-instr-seq
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
-  (let
-    [bound : i64 0]
-    (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-      (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(AddrOf _ src _)
-          (if (> (+ src 1) bound)
-            (set! bound (+ src 1))
-            unit)]
-        [_ unit]))
-    bound))
-
-(define (opt-test-addr-of-bound
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (let
-            [here : i64 (opt-test-addr-of-bound-instr-seq instrs)]
-            [later : i64 (opt-test-addr-of-bound rest)]
-            (if (> here later)
-              here
-              later))])]))
-
 ;; The block-local pipeline (fold, CSE, load-CSE, DSE, copy, bounds) on one
 ;; block with no header-typed handles, load kinds, alias seeds or scan scratch:
 ;; the context-free form of the per-block step optimize-block-list-for-function
-;; runs. It installs the block's own `addr_of`s as the fold pipeline's
-;; address-taken marks, as the function pass installs its whole-function scan.
+;; runs.
 (define (opt-test-optimize-block
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
@@ -2328,12 +2310,6 @@
     [profile-state
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new))]
-    [own : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks (ir.clone-compiler-ir-block (& block)))]
-    [_addr-taken : unit
-      (opt.opt-function-addr-taken-install!
-        (opt-test-addr-of-bound (ir.compiler-ir-block-list-view own))
-        (& own))]
     [hs (opt.opt-load-header-set-empty)]
     [tables : opt.OptBlockExprTables (opt.opt-block-expr-tables-new)]
     (optimize-block-hs-with-kinds
@@ -2393,7 +2369,7 @@
         (& call-instr))
       (& sa)
       (& (ir.compiler-ir-param-seq-empty))
-      (& (opt.OptInlineArgStaging false -1 (__tl_make-array bool 0) 0))
+      (& (opt.OptInlineArgStaging false -1 0))
       (&mut edits)
       (&mut builder))
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -2672,20 +2648,17 @@
         (& (opt.opt-verify-function-with-context (& func) (& context))))]
     (match func
       [(Function _ params _ _ blocks _ _)
-        (let
-          [_addr-taken : unit
-            (opt.opt-function-addr-taken-install! 0 (& blocks))]
-          (match (opt-test-dom-load-cse-blocks
-            profile-state
-            type-segment-bases
-            (&mut context)
-            (& params)
-            call-memory
-            cells
-            verified?
-            0
-            blocks)
-            [(Result out _ _) out]))])))
+        (match (opt-test-dom-load-cse-blocks
+          profile-state
+          type-segment-bases
+          (&mut context)
+          (& params)
+          call-memory
+          cells
+          verified?
+          0
+          blocks)
+          [(Result out _ _) out])])))
 
 (define (opt-gvn-blocks
   [type-segment-bases : i64]
@@ -2701,44 +2674,19 @@
     (& (opt.opt-global-cell-summary-empty))
     blocks))
 
-(define (opt-test-block-marks [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array
-    bool)
-  (opt.opt-addr-taken-marks-blocks
-    (opt-test-addr-of-bound (ir.compiler-ir-block-list-view blocks))
-    blocks))
-
-(define (opt-test-instr-marks [instrs : (& instrs ir.CompilerIrInstrSeq)]) : (__tl_dyn-array
-    bool)
-  (opt-test-block-marks
-    (&
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block 0 (ir.clone-compiler-ir-instr-seq instrs))))))
-
 ;; Step production's load-CSE alias transfer (opt-load-alias-update-facts!)
-;; over `instrs` from empty facts, with no descriptor headers or pointer kinds,
+;; over `instrs` from empty facts, with no descriptor headers,
 ;; bumping the allocation epoch the way the load-CSE state does.
 (define (opt-alias-run [instrs : ir.CompilerIrInstrSeq]) : opt.OptAliasFacts
   (let
-    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
-    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
-    [kinds : opt.OptLoadPtrKinds (opt.opt-load-kinds-empty)]
-    [work : opt.OptLoadKindsDenseWork
-      (opt.opt-load-kinds-dense-work-with-size 0)]
     [facts : opt.OptAliasFacts (opt.opt-alias-empty)]
     [epoch : i64 0]
     (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
         (set! epoch (opt.opt-load-cse-epoch-step epoch instr))
-        (opt.opt-load-alias-update-facts!
-          bases
-          (& hs)
-          (&mut facts)
-          (& work)
-          (& kinds)
-          instr
-          epoch)))
+        (opt.opt-load-alias-update-facts! (& hs) (&mut facts) instr epoch)))
     facts))
 
 (test
@@ -2784,19 +2732,7 @@
 
 (test
   switch-copy-env-indexed-semantics
-  ;; The copy facts a prefix records depend on the function's address-taken
-  ;; facts, which the pass installs before it folds any prefix. This walk of
-  ;; the env is a raw one, so the test installs them itself: no var these
-  ;; assertions name is marked here.
   (let
-    [unmarked : ir.CompilerIrBlockList
-      (unsafe
-        ;; unsafe: interned names live in the persistent intern arena, not this one
-        (irt.blocks
-          "entry:
-                       %1 = addr_of %0
-                       return %0"))]
-    [_func-facts : unit (opt.opt-function-addr-taken-install! 128 (& unmarked))]
     [env : opt.OptSwitchCopyEnv (Empty)]
     (test.assert-i64-eq
       (opt.opt-switch-copy-env-resolve env 12)
@@ -2847,52 +2783,7 @@
     (test.assert-i64-eq
       (opt.opt-switch-copy-env-resolve env 70)
       70
-      "a non-copy destination redefinition drops its stale fact"))
-  ;; A store or a call through the exposed address redefines an address-taken
-  ;; var without naming it as a dst, so no `Mov` naming one on either side is a
-  ;; fact: the copy it describes keeps looking live while the storage changes.
-  (let
-    [taken-source : ir.CompilerIrBlockList
-      (unsafe
-        ;; unsafe: interned names live in the persistent intern arena, not this one
-        (irt.blocks
-          "entry:
-                       %0 = addr_of %7
-                       return %0"))]
-    [_source-facts : unit
-      (opt.opt-function-addr-taken-install! 128 (& taken-source))]
-    [source-env : opt.OptSwitchCopyEnv
-      (opt.opt-switch-copy-env-note
-        (Empty)
-        (& (irt.instr "%64 = mov %7 : i64")))]
-    (test.assert-i64-eq
-      (opt.opt-switch-copy-env-resolve source-env 64)
-      64
-      "an address-taken source records no copy fact"))
-  (let
-    [taken-dest : ir.CompilerIrBlockList
-      (unsafe
-        ;; unsafe: interned names live in the persistent intern arena, not this one
-        (irt.blocks
-          "entry:
-                       %0 = addr_of %70
-                       return %0"))]
-    [_dest-facts : unit
-      (opt.opt-function-addr-taken-install! 128 (& taken-dest))]
-    [dest-env : opt.OptSwitchCopyEnv
-      (opt.opt-switch-copy-env-note
-        (Empty)
-        (& (irt.instr "%70 = mov %9 : i64")))]
-    (test.assert-i64-eq
-      (opt.opt-switch-copy-env-resolve dest-env 70)
-      70
-      "an address-taken destination records no copy fact")))
-
-;; `opt-licm-provenance-note!` reads the installed address-taken set.
-(define (opt-licm-test-install-taken! [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (opt.opt-function-addr-taken-install!
-    (+ 1 (opt.opt-sccp-max-var-blocks blocks -1))
-    blocks))
+      "a non-copy destination redefinition drops its stale fact")))
 
 ;; A total, order-free reading of one pointer-provenance class, so the test
 ;; below can assert the class a var carries as a single integer.
@@ -3970,22 +3861,23 @@
   [instr : (& instr ir.CompilerIrInstr)]
   [line : i64]
   [col : i64]) : bool
-  (match (ir.compiler-source-spans-lookup-instr
+  (match (ir.compiler-source-spans-lookup-instr-location
     spans
     (ir.compiler-ir-symbol-typed-id function)
     instr)
-    [(Some span) (opt-source-span-line-col-ok? span line col)]
+    [(Some (ir.CompilerSourceLocation _ span))
+      (opt-source-span-line-col-ok? span line col)]
     [(No) false]))
 
 (define (opt-span-lookup-missing?
   [spans : (& spans ir.CompilerSourceSpans)]
   [function : i64]
   [instr : (& ir.CompilerIrInstr)]) : bool
-  (match (ir.compiler-source-spans-lookup-instr
+  (match (ir.compiler-source-spans-lookup-instr-location
     spans
     (ir.compiler-ir-symbol-typed-id function)
     instr)
-    [(Some _) false]
+    [(Some (ir.CompilerSourceLocation _ _)) false]
     [(No) true]))
 
 (define (opt-location-lookup-ok?
@@ -4015,17 +3907,15 @@
 ;; The program-summary builders' inputs, computed the way
 ;; opt-build-program-summaries computes them.
 (define (opt-test-const-divisors
-  [globals : ir.CompilerIrGlobalSeq]
+  [globals : (& ir.CompilerIrGlobalSeq)]
   [functions : (& functions ir.CompilerIrFunctionSeq)]) : opt_i64_i64_map.Map
   (let
     [facts
       (opt.opt-program-facts-build
         (&
-          (opt.opt-defined-cells
-            (& globals)
-            (& (ir.compiler-ir-extern-seq-empty))))
+          (opt.opt-defined-cells globals (& (ir.compiler-ir-extern-seq-empty))))
         functions)]
-    (opt.opt-const-divisors-build (& globals) facts.disq)))
+    (opt.opt-const-divisors-build globals facts.disq)))
 
 (define (opt-test-summaries-with-global-cell
   [summaries : opt.OptProgramSummaries]
@@ -4090,9 +3980,26 @@
   [name : i64]
   [ty : ast.AstType]
   [value : ir.CompilerIrValue]) : unit
-  (ir.compiler-ir-global-builder-push!
-    builder
-    (ir.CompilerIrGlobal.Global name ty value (ir.CompilerIrGlobalStorage.Word))))
+  (opt-test-global-builder-push-init! builder name ty (Const value)))
+
+(define (opt-test-global-builder-push-init!
+  [builder : (&mut builder ir.CompilerIrGlobalBuilder)]
+  [name : i64]
+  [ty : ast.AstType]
+  [init : ir.CompilerIrGlobalInit]) : unit
+  (let
+    [storage (opt-test-global-storage (& ty))]
+    (ir.compiler-ir-global-builder-push!
+      builder
+      (ir.CompilerIrGlobal.Global name ty init storage))))
+
+;; The storage lowering gives a global of type `ty`: an array or a struct is stored
+;; inline, anything else is a word cell.
+(define (opt-test-global-storage [ty : (& ast.AstType)]) : ir.CompilerIrGlobalStorage
+  (match ty
+    [(DynArray _) (Inline 16 8)]
+    [(or (Struct _) (StructArgs _ _)) (Inline 32 8)]
+    [_ (Word)]))
 
 (define (compiler-optimize-runtime-call-identity-self-test) : i64
   (let
@@ -4241,7 +4148,7 @@
     [instrs : ir.CompilerIrInstrSeq
       (irt.instrs
         "%2 = add 20, 22 : i64
-         %3 = addr_of %2
+         %3 = addr_of %2 storage 1
          return %3")]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
@@ -4270,7 +4177,7 @@
       (irt.instrs
         "%2 = add %0, %1 : i64
          %3 = add %0, %1 : i64
-         %4 = addr_of %3
+         %4 = addr_of %3 storage 1
          return %4")]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
@@ -4301,13 +4208,13 @@
             61
             11)
           (= (opt-count-exact-instr-program optimized rewritten) 1)
-          (= (opt-count-exact-instr-program optimized (AddrOf 4 3 0)) 1)
-          (= (opt-count-exact-instr-program optimized (AddrOf 4 2 0)) 0))])))
+          (= (opt-count-exact-instr-program optimized (AddrOf 4 3 1)) 1)
+          (= (opt-count-exact-instr-program optimized (AddrOf 4 2 1)) 0))])))
 
 (define (compiler-optimize-dead-addrof-ok?) : bool
   (let
     [producer : ir.CompilerIrInstr (irt.instr "%2 = add %0, %1 : i64")]
-    [addr : ir.CompilerIrInstr (AddrOf 3 2 0)]
+    [addr : ir.CompilerIrInstr (AddrOf 3 2 1)]
     [instrs : ir.CompilerIrInstrSeq
       (opt-test-instrs
         (ir.clone-compiler-ir-instr (& producer))
@@ -4517,8 +4424,8 @@
 ;; 401. A correct clone answers with the callee's location under the caller's
 ;; key; attributing it to the site would answer 401/12/5, and dropping the path
 ;; would answer 0 -- which is what the backend's abort-site install reads as
-;; "no location" (compiler-backend-runtime-abort-site-install! requires a
-;; positive path id), degrading `tl_oob_abort_at` to the bare `tl_oob_abort`.
+;; "no location" (a location needs a positive path id), degrading
+;; `tl_oob_abort_at` to the bare `tl_oob_abort`.
 (define (opt-inline-mb-bounds-located-spans
   [symbols : OptInlineMultiTestSymbols]
   [debug? : bool]) : ir.CompilerSourceSpans
@@ -6679,6 +6586,69 @@
         (opt-agsplit-load 3 2)
         (ir.CompilerIrInstr.Return (Some (Var 3)))))))
 
+;; Object %1 is copied from outside at %50 and %2 is the address of its first word. The
+;; SIZE that the load of that word names after `body`, or -1 if it names none.
+(define (opt-agsplit-outside-size [body : String]) : i64
+  (let
+    [split
+      (opt-agsplit-split
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%11 = alloc (__tl_dyn-array i64)\n%1 = addr_of %11 storage 2\ncopy_bytes %1, %50, 16\n%2 = gep %1, 0 : u8\n"
+            body
+            "\nreturn 0\n"))
+        64)]
+    [size : i64 0]
+    (match split
+      [(Function _ _ _ _ (Array blocks) _ _)
+        (match (ir.compiler-ir-block-seq-borrow blocks 0)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(Load _ (Var 50) (ElemPtr found)) (set! size found)]
+                [(Load _ (Var 50) _) (set! size -1)]
+                [_ unit]))])])
+    size))
+
+(test
+  aggregate-split-outside-load-type
+  (test.assert-i64-eq
+    (opt-agsplit-outside-size
+      "%9 = load %2 : (ElemPtr 8)\n%8 = load %2 : (ElemPtr 8)")
+    8
+    "every access names the SIZE")
+  ;; Object %5 stays memory because a call gets its address: no word is shared with it.
+  (test.assert-i64-eq
+    (opt-agsplit-outside-size
+      "%21 = alloc (__tl_dyn-array i64)\n%5 = addr_of %21 storage 2\n%22 = call observe(%5) : i64\ncopy_bytes %1, %5, 16\n%9 = load %2 : (ElemPtr 8)")
+    8
+    "a copy from an object that is not split")
+  ;; A raw read would lead back to the load. An enum's payload can hold an array in one
+  ;; variant and an `i64` in another.
+  (for [other
+    (array
+      "%7 = load %2 : u64"
+      "%7 = load %2 : i64"
+      "%7 = load %2 : (ElemPtr 4)"
+      "%7 = load %2 : (MutPtr i64)"
+      "%7 = load %2 : i32"
+      "store_ptr %2, %51 : u64")]
+    (test.assert-i64-eq
+      (opt-agsplit-outside-size
+        (str_cat.str-cat "%9 = load %2 : (ElemPtr 8)\n" (string.copy other)))
+      -1
+      (string.copy other)))
+  ;; Object %5 is copied from %1 or to it, and its reads can be raw.
+  (for [copy (array "copy_bytes %5, %1, 16" "copy_bytes %1, %5, 16")]
+    (test.assert-i64-eq
+      (opt-agsplit-outside-size
+        (str_cat.str-cat
+          "%21 = alloc (__tl_dyn-array i64)\n%5 = addr_of %21 storage 2\n%9 = load %2 : (ElemPtr 8)\n"
+          (string.copy copy)
+          "\n%6 = gep %5, 0 : u8\n%7 = load %6 : u64"))
+      -1
+      (string.copy copy))))
+
 (define (compiler-optimize-aggregate-split-self-test) : i64
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
@@ -7376,23 +7346,22 @@
       "optimizer verify: sret argument must address inline output storage"]
     [valid : (Array String 5)
       (array
-        "%1 = alloc (Array i64 2)\n%2 = addr_of %1"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = mov %3 : u64"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = cast %3 : (Array i64 2) to u64"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = gep %3, 0 : u8"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = select true, %3, %3 lanes 0 : u64")]
-    [invalid : (Array String 10)
+        "%1 = alloc (Array i64 2)\n%2 = addr_of %1 storage 1"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = mov %3 : u64"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = cast %3 : (Array i64 2) to u64"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = gep %3, 0 : u8"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = select true, %3, %3 lanes 0 : u64")]
+    [invalid : (Array String 9)
       (array
         "%2 = mov %0 : u64"
-        "%1 = alloc u64\n%2 = addr_of %1"
         "%2 = cast %0 : i64 to u64"
         "%2 = load %0 : u64"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = gep %3, 1 : u8"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = select true, %0, %3 lanes 0 : u64"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = select true, %3, %0 lanes 0 : u64"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = select true, %3, %3 lanes 4 : u64"
-        "%1 = alloc (Array i64 2)\n%3 = addr_of %1\n%2 = select true, %3, %3 lanes 0 : u8"
-        "%1 = alloc (Array i64 2)\n%2 = addr_of %1\n%3 = addr_of %2\nstore_ptr %3, 0 : u64")]
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = gep %3, 1 : u8"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = select true, %0, %3 lanes 0 : u64"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = select true, %3, %0 lanes 0 : u64"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = select true, %3, %3 lanes 4 : u64"
+        "%1 = alloc (Array i64 2)\n%3 = addr_of %1 storage 1\n%2 = select true, %3, %3 lanes 0 : u8"
+        "%2 = lend %0 : u64")]
     (for [i (iterator.range 0 (array-length valid))]
       (test.assert-true
         (opt.opt-verify-ok?
@@ -7459,11 +7428,11 @@
                branch %0, left, right
              left:
                %2 = alloc (Array i64 2)
-               %3 = addr_of %2
+               %3 = addr_of %2 storage 1
                jump join
              right:
                %4 = alloc (Array i64 2)
-               %5 = addr_of %4
+               %5 = addr_of %4 storage 1
                jump join
              join:
                %6 = phi [%3, left], ["
@@ -7490,7 +7459,7 @@
     [call : String "%10 = call callee([sret arg 0] %2) : u64"]
     [before : ir.CompilerIrFunction
       (opt-sret-role-verify-function
-        "%1 = alloc (Array i64 2)\n%2 = addr_of %1"
+        "%1 = alloc (Array i64 2)\n%2 = addr_of %1 storage 1"
         (string.copy call))]
     [after : ir.CompilerIrFunction
       (opt-sret-role-verify-function
@@ -7509,7 +7478,7 @@
   optimizer-sret-storage-shared-provenance
   (let
     [source : String
-      "function @sret_dag() -> unit vars 40 {\nentry:\n%0 = alloc (Array i64 2)\n%1 = addr_of %0\n"]
+      "function @sret_dag() -> unit vars 40 {\nentry:\n%0 = alloc (Array i64 2)\n%1 = addr_of %0 storage 1\n"]
     (for [i (iterator.range 2 34)]
       (let
         [prior : String (string.int->string (- i 1))]
@@ -7640,13 +7609,11 @@
           8
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
-          (opt-test-addr-taken-blocks
-            8
-            (irt.blocks
-              "entry:
+          (irt.blocks
+            "entry:
                %0 = mov 20 : i64
                %1 = mov 22 : i64
-               %2 = add %0, %1 : i64"))
+               %2 = add %0, %1 : i64")
           (& opt-test-representations)))]
     [fold-noop-result : opt.OptBlockListPassResult
       (let
@@ -7659,10 +7626,8 @@
           1
           (& (ir.compiler-ir-param-seq-empty))
           (&mut nm)
-          (opt-test-addr-taken-blocks
-            1
-            (irt.blocks "entry:
-               return 42"))
+          (irt.blocks "entry:
+               return 42")
           (& opt-test-representations)))]
     (compiler-optimize-self-test-require!
       "fold pass reports a real rewrite"
@@ -7952,20 +7917,6 @@
     [(F64 _) true]
     [_ false]))
 
-(define (opt-cc-global? [v : ir.CompilerIrValue] [name : i64]) : bool
-  (match v
-    [(Global g) (= g name)]
-    [_ false]))
-
-;; Bare cell ids: the rule reads nothing but the id, and interning a symbol
-;; here would re-seed the builtin table under the typed-fold fixtures that run
-;; after this one.
-(define (opt-cc-g) : i64
-  4242)
-
-(define (opt-cc-h) : i64
-  4243)
-
 (define (opt-cc-op-is? [op : ir.CompilerIrBinOp] [tag : i64]) : bool
   (=
     tag
@@ -7994,11 +7945,7 @@
     (irt.instr "%9 = sub 0, %0 : i64")
     (irt.instr "%10 = sub 0, %0 : i32")
     (ir.ir-binop 11 (Add) (F64 (opt-test-f64-bits "2.0")) (Var 0) (F64))
-    (irt.instr "%12 = sub 0, 5 : i64")
-    (ir.ir-binop 13 (Add) (Global (opt-cc-g)) (Var 0) (I64))
-    (ir.ir-binop 14 (Add) (Global (opt-cc-g)) (Global (opt-cc-h)) (I64))
-    (ir.ir-binop 15 (Add) (Global (opt-cc-g)) (Var 0) (I64))
-    (ir.CompilerIrInstr.Store (opt-cc-g) (Var 15) (I64))))
+    (irt.instr "%12 = sub 0, 5 : i64")))
 
 ;; 0 when `instr` has the shape the rule prescribes for its dst, else the code
 ;; naming the case that broke.
@@ -8048,27 +7995,6 @@
             0
             11)]
         [(= dst 12) 22]
-        [(= dst 13)
-          (if (and
-            (opt-cc-op-is? op 1)
-            (opt-cc-var? l 0)
-            (opt-cc-global? r (opt-cc-g)))
-            0
-            13)]
-        [(= dst 14)
-          (if (and
-            (opt-cc-op-is? op 1)
-            (opt-cc-global? l (opt-cc-g))
-            (opt-cc-global? r (opt-cc-h)))
-            0
-            14)]
-        [(= dst 15)
-          (if (and
-            (opt-cc-op-is? op 1)
-            (opt-cc-global? l (opt-cc-g))
-            (opt-cc-var? r 0))
-            0
-            15)]
         [else 30])]
     [(UnOp dst op src _)
       (cond
@@ -8087,7 +8013,6 @@
             0
             12)]
         [else 32])]
-    [(Store _ _ _) 0]
     [_ 33]))
 
 (define (opt-cc-check-from [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
@@ -8297,7 +8222,7 @@
 
 (define (opt-dce-used-alloc-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs "%0 = alloc i64
-     %1 = addr_of %0
+     %1 = addr_of %0 storage 1
      return %1"))
 
 (define (opt-dce-alloc-run-instrs) : ir.CompilerIrInstrSeq
@@ -8980,7 +8905,7 @@
 ;;
 ;; REFUSED: `mut` (a `Store` anywhere in the program), `borrowed` (a `GlobalAddr`
 ;; anywhere), `uninit` and `runtime` (no literal initialiser -- `runtime` carries
-;; the `CompilerIrValue.RuntimeGlobal` form that lowering gives a global whose
+;; the `CompilerIrGlobalInit.Runtime` form that lowering gives a global whose
 ;; initialiser is evaluated by a startup `__global_init_*` function, so a
 ;; startup-initialised global can never be folded), and `big` (wider than an
 ;; imm32: `global_cell` already keeps such a constant in one hoisted register,
@@ -9034,11 +8959,11 @@
     ;; The shape lowering gives a global whose initialiser is not a
     ;; compile-time constant: the value is the startup initialiser function,
     ;; not a literal, so the table can never see a value to fold.
-    (opt-test-global-builder-push!
+    (opt-test-global-builder-push-init!
       (&mut builder)
       symbols.runtime
       (I64)
-      (RuntimeGlobal (opt-test-symbol "__global_init_runtime")))
+      (Runtime (opt-test-symbol "__global_init_runtime")))
     (ir.compiler-ir-global-builder-to-seq builder)))
 
 (define (opt-const-divisor-test-blocks [symbols : OptConstDivisorTestSymbols]) : ir.CompilerIrBlockList
@@ -9046,23 +8971,33 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.ir-binop 10 (Mod) (Var 0) (Global symbols.konst) (I64))
-        (ir.ir-binop 11 (Mod) (Var 0) (Global symbols.mutable) (I64))
-        (ir.ir-binop 12 (Div) (Var 0) (Global symbols.uninit) (I64))
-        (ir.ir-binop 13 (Add) (Var 0) (Global symbols.konst) (I64))
-        (ir.ir-binop 14 (BitAnd) (Var 0) (Global symbols.borrowed) (I64))
-        (ir.ir-binop 15 (BitAnd) (Var 0) (Global symbols.zero) (I64))
-        (ir.ir-binop 16 (BitAnd) (Var 0) (Global symbols.big) (I64))
-        (ir.CompilerIrInstr.Mov 17 (Global symbols.konst) (I64))
+        (ir.CompilerIrInstr.Load 40 (GlobalAddr symbols.konst) (I64))
+        (ir.ir-binop 10 (Mod) (Var 0) (Var 40) (I64))
+        (ir.CompilerIrInstr.Load 41 (GlobalAddr symbols.mutable) (I64))
+        (ir.ir-binop 11 (Mod) (Var 0) (Var 41) (I64))
+        (ir.CompilerIrInstr.Load 42 (GlobalAddr symbols.uninit) (I64))
+        (ir.ir-binop 12 (Div) (Var 0) (Var 42) (I64))
+        (ir.CompilerIrInstr.Load 43 (GlobalAddr symbols.konst) (I64))
+        (ir.ir-binop 13 (Add) (Var 0) (Var 43) (I64))
+        (ir.CompilerIrInstr.Load 44 (GlobalAddr symbols.borrowed) (I64))
+        (ir.ir-binop 14 (BitAnd) (Var 0) (Var 44) (I64))
+        (ir.CompilerIrInstr.Load 45 (GlobalAddr symbols.zero) (I64))
+        (ir.ir-binop 15 (BitAnd) (Var 0) (Var 45) (I64))
+        (ir.CompilerIrInstr.Load 46 (GlobalAddr symbols.big) (I64))
+        (ir.ir-binop 16 (BitAnd) (Var 0) (Var 46) (I64))
+        (ir.CompilerIrInstr.Load 17 (GlobalAddr symbols.konst) (I64))
         (irt.instr "%18 = bit_xor %17, 1 : i64")
-        (ir.CompilerIrInstr.Mov 19 (Global symbols.konst) (I64))
+        (ir.CompilerIrInstr.Load 19 (GlobalAddr symbols.konst) (I64))
         (irt.instr "%21 = lt %0, %19 : i64")
-        ;; A zero-valued constant global in a DIVISOR position keeps its load.
-        (ir.ir-binop 22 (Mod) (Var 0) (Global symbols.zero) (I64))
+        ;; A zero-valued constant global as a divisor still traps.
+        (ir.CompilerIrInstr.Load 52 (GlobalAddr symbols.zero) (I64))
+        (ir.ir-binop 22 (Mod) (Var 0) (Var 52) (I64))
         ;; A wide constant global is refused on profitability, everywhere.
-        (ir.ir-binop 23 (Div) (Var 0) (Global symbols.big) (I64))
+        (ir.CompilerIrInstr.Load 53 (GlobalAddr symbols.big) (I64))
+        (ir.ir-binop 23 (Div) (Var 0) (Var 53) (I64))
         ;; A startup-initialised global is not foldable in any position.
-        (ir.ir-binop 24 (BitAnd) (Var 0) (Global symbols.runtime) (I64))
+        (ir.CompilerIrInstr.Load 54 (GlobalAddr symbols.runtime) (I64))
+        (ir.ir-binop 24 (BitAnd) (Var 0) (Var 54) (I64))
         (ir.CompilerIrInstr.Mov 20 (GlobalAddr symbols.borrowed) (U64))
         (ir.CompilerIrInstr.Store symbols.mutable (I64 9) (I64))
         (irt.instr "return %10")))))
@@ -9085,10 +9020,25 @@
     [(slice block & _)
       (match block
         [(Block _ instrs)
-          (opt-const-divisor-test-rhs-in-seq
+          (opt-const-divisor-test-source
             instrs
-            (ir.compiler-ir-instr-seq-count instrs)
-            dst)])]))
+            (opt-const-divisor-test-rhs-in-seq
+              instrs
+              (ir.compiler-ir-instr-seq-count instrs)
+              dst))])]))
+
+;; What a var stands for: its literal, or the address of the global it was loaded
+;; from.
+(define (opt-const-divisor-test-source
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [value : ir.CompilerIrValue]) : ir.CompilerIrValue
+  (match value
+    [(Var id)
+      (opt-const-divisor-test-mov-src-in-seq
+        instrs
+        (ir.compiler-ir-instr-seq-count instrs)
+        id)]
+    [_ value]))
 
 (define (opt-const-divisor-test-mov-src-in-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -9096,7 +9046,7 @@
   [dst : i64]) : ir.CompilerIrValue
   (for [index (iterator.range 0 count)]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
-      [(Mov d src _) (when (= d dst) (return src))]
+      [(or (Mov d src _) (Load d src _)) (when (= d dst) (return src))]
       [_ unit]))
   (Unit))
 
@@ -9124,10 +9074,11 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Mov 30 (Global symbols.konst) (I64))
+        (ir.CompilerIrInstr.Load 30 (GlobalAddr symbols.konst) (I64))
         (irt.instr "%31 = lt %30, 2000000000 : i64")
+        (ir.CompilerIrInstr.Load 32 (GlobalAddr symbols.zero) (I64))
         (ir.CompilerIrInstr.BoundsCheck
-          (Global symbols.zero)
+          (Var 32)
           (I64 3)
           (ir.compiler-ir-label "bounds_ok"))
         (irt.instr "return %31")))))
@@ -9162,7 +9113,8 @@
   [count : i64]) : ir.CompilerIrValue
   (for [index (iterator.range 0 count)]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
-      [(BoundsCheck idx _ _) (return idx)]
+      [(BoundsCheck idx _ _)
+        (return (opt-const-divisor-test-source instrs idx))]
       [_ unit]))
   (Unit))
 
@@ -9198,7 +9150,7 @@
   [v : ir.CompilerIrValue]
   [name : String]) : bool
   (match v
-    [(Global m) (string.eq (ir.compiler-ir-symbol-text m) name)]
+    [(GlobalAddr m) (string.eq (ir.compiler-ir-symbol-text m) name)]
     [_ false]))
 
 (define (compiler-optimize-const-divisor-self-test) : i64
@@ -9217,9 +9169,11 @@
           Ordinary
           false)
         (ir.compiler-ir-function-seq-empty))]
-    [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
+    [table : opt_i64_i64_map.Map
+      (opt-test-const-divisors (& globals) functions)]
     [rewritten : ir.CompilerIrBlockList
       (opt-const-divisor-rewrite-blocks
+        (& globals)
         table
         (ir.clone-compiler-ir-block-list (& blocks)))]
     ;; The P6 leg: run the same rewrite the pipeline runs at the top of the
@@ -9227,6 +9181,7 @@
     ;; sccp slot does.
     [sccp-input : ir.CompilerIrBlockList
       (opt-const-divisor-rewrite-blocks
+        (& globals)
         table
         (opt-const-divisor-test-sccp-blocks symbols))]
     [sccp-folded : ir.CompilerIrBlockList
@@ -9319,14 +9274,13 @@
               19)
             1000000007))
         16]
-      ;; A zero divisor is the one position an admitted global is NOT
-      ;; substituted into.
+      ;; A zero divisor is the literal too: the division stays and traps on it.
       [(not
-          (opt-const-divisor-test-is-global?
+          (opt-const-divisor-test-is-i64?
             (opt-const-divisor-test-rhs
               (ir.compiler-ir-block-list-view rewritten)
               22)
-            "zero"))
+            0))
         17]
       ;; ... and so is a wide constant, in a divisor position like any other.
       [(not
@@ -9764,16 +9718,18 @@
        %18 = bit_or %11, %5 : i64
        return %18"))
 
-;; v21 is the address of v`taken`. With v20 address-taken, the def of v20 between
-;; the pair and its consumer writes the cell the load reads (#8913), so the pair
-;; stays above it; with another var's address taken the pair reaches its
-;; consumer.
-(define (opt-load-sink-addr-taken-def-blocks [taken : i64]) : ir.CompilerIrBlockList
+;; After an `alloc` its storage holds nothing yet, so no read moves past it: the
+;; load may be one of that storage from the previous round of a loop.
+(define (opt-load-sink-alloc-blocks) : ir.CompilerIrBlockList
   (irt.blocks
-    (str_cat.str-cat
-      "loop:\n%20 = add %3, 40 : i64\n%22 = add %3, 2 : i64\n%21 = addr_of %"
-      (string.int->string taken)
-      "\n%10 = gep %21, 0 : i64\n%11 = load %10 : i64\n%20 = mov 3 : i64\n%18 = bit_or %11, %20 : i64\nreturn %18")))
+    "loop:
+       %10 = gep %0, %3 : i64
+       %11 = load %10 : i64
+       %20 = alloc i64
+       %21 = addr_of %20 storage 1
+       %18 = bit_or %11, %5 : i64
+       store_ptr %21, %18 : i64
+       return %18"))
 
 ;; A call between the load and its consumer may store anywhere.
 (define (opt-load-sink-call-blocks) : ir.CompilerIrBlockList
@@ -9827,8 +9783,6 @@
 
 (define (opt-load-sink-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlock
   (let
-    ;; A raw walk is off-pipeline: it installs the set for its own fixture.
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
     [sunk : ir.CompilerIrBlockList
       (opt.opt-load-sink-blocks 32 (&mut (opt.opt-use-cache-new)) blocks)]
     (match (ir.compiler-ir-block-list-view sunk)
@@ -9919,35 +9873,9 @@
         [block (opt-load-sink-run (opt-load-sink-bounds-blocks))]
         (opt-load-sink-order? block bounds-expected))
       (return 7))
-    (let
-      [kept : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      [moved : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      (set! (array-ref kept 0) 20)
-      (set! (array-ref kept 1) 22)
-      (set! (array-ref kept 2) 21)
-      (set! (array-ref kept 3) 10)
-      (set! (array-ref kept 4) 11)
-      (set! (array-ref kept 5) 20)
-      (set! (array-ref kept 6) 18)
-      (set! (array-ref kept 7) (- 0 1))
-      (unless
-        (let
-          [block (opt-load-sink-run (opt-load-sink-addr-taken-def-blocks 20))]
-          (opt-load-sink-order? block kept))
-        (return 8))
-      (set! (array-ref moved 0) 20)
-      (set! (array-ref moved 1) 22)
-      (set! (array-ref moved 2) 21)
-      (set! (array-ref moved 3) 20)
-      (set! (array-ref moved 4) 10)
-      (set! (array-ref moved 5) 11)
-      (set! (array-ref moved 6) 18)
-      (set! (array-ref moved 7) (- 0 1))
-      (unless
-        (let
-          [block (opt-load-sink-run (opt-load-sink-addr-taken-def-blocks 22))]
-          (opt-load-sink-order? block moved))
-        (return 9)))
+    (unless
+      (opt-load-sink-pair-stayed? (opt-load-sink-alloc-blocks))
+      (return 8))
     42))
 
 ;; --- store address sinking ----------------------------------------------------
@@ -9986,27 +9914,6 @@
        store_ptr %10, %5 : i64
        return %5"))
 
-;; v20 is address-taken, so the gep's index reads its storage (#8913): the store
-;; through v21 rewrites it, and the gep may not move below that store.
-(define (opt-store-addr-sink-addr-taken-blocks [taken : i64]) : ir.CompilerIrBlockList
-  (irt.blocks
-    (str_cat.str-cat
-      "loop:\n%20 = add %3, 1 : i64\n%22 = add %3, 2 : i64\n%21 = addr_of %"
-      (string.int->string taken)
-      "\n%10 = gep %0, %20 : i64\nstore_ptr %21, 9 : i64\n%12 = add %5, 1 : i64\nstore_ptr %10, %12 : i64\nreturn %12")))
-
-;; With the store above it, the same gep has nothing left to cross but the add.
-(define (opt-store-addr-sink-addr-taken-clear-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "loop:
-       %20 = add %3, 1 : i64
-       %21 = addr_of %20
-       store_ptr %21, 9 : i64
-       %10 = gep %0, %20 : i64
-       %12 = add %5, 1 : i64
-       store_ptr %10, %12 : i64
-       return %12"))
-
 ;; The gep is the stored VALUE, not the address: nothing to fold.
 (define (opt-store-addr-sink-value-blocks) : ir.CompilerIrBlockList
   (irt.blocks
@@ -10019,8 +9926,6 @@
 
 (define (opt-store-addr-sink-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlock
   (let
-    ;; A raw walk is off-pipeline: it installs the set for its own fixture.
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
     [sunk : ir.CompilerIrBlockList
       (opt.opt-store-addr-sink-blocks 32 (&mut (opt.opt-use-cache-new)) blocks)]
     (match (ir.compiler-ir-block-list-view sunk)
@@ -10085,49 +9990,6 @@
     (unless
       (opt-store-addr-sink-order? (opt-store-addr-sink-value-blocks) (& value))
       (return 5))
-    (let
-      [kept : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      [crossed : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      [clear : (__tl_dyn-array i64) (__tl_make-array i64 7)]
-      (set! (array-ref kept 0) 20)
-      (set! (array-ref kept 1) 22)
-      (set! (array-ref kept 2) 21)
-      (set! (array-ref kept 3) 10)
-      (set! (array-ref kept 4) (- 0 1))
-      (set! (array-ref kept 5) 12)
-      (set! (array-ref kept 6) (- 0 1))
-      (set! (array-ref kept 7) (- 0 1))
-      (unless
-        (opt-store-addr-sink-order?
-          (opt-store-addr-sink-addr-taken-blocks 20)
-          (& kept))
-        (return 6))
-      ;; Over a var whose address is not taken the same gep reaches its store.
-      (set! (array-ref crossed 0) 20)
-      (set! (array-ref crossed 1) 22)
-      (set! (array-ref crossed 2) 21)
-      (set! (array-ref crossed 3) (- 0 1))
-      (set! (array-ref crossed 4) 12)
-      (set! (array-ref crossed 5) 10)
-      (set! (array-ref crossed 6) (- 0 1))
-      (set! (array-ref crossed 7) (- 0 1))
-      (unless
-        (opt-store-addr-sink-order?
-          (opt-store-addr-sink-addr-taken-blocks 22)
-          (& crossed))
-        (return 7))
-      (set! (array-ref clear 0) 20)
-      (set! (array-ref clear 1) 21)
-      (set! (array-ref clear 2) (- 0 1))
-      (set! (array-ref clear 3) 12)
-      (set! (array-ref clear 4) 10)
-      (set! (array-ref clear 5) (- 0 1))
-      (set! (array-ref clear 6) (- 0 1))
-      (unless
-        (opt-store-addr-sink-order?
-          (opt-store-addr-sink-addr-taken-clear-blocks)
-          (& clear))
-        (return 8)))
     42))
 
 (test
@@ -10233,8 +10095,6 @@
         [text (string.copy (array-ref refused index))]
         [expected (irt.blocks (string.copy text))]
         [fixture (irt.blocks text)]
-        [_addr-taken : unit
-          (opt.opt-function-addr-taken-install! 32 (& fixture))]
         [actual
           (opt.opt-load-sink-blocks
             32
@@ -10476,14 +10336,16 @@
           (Var 0)
           false)
         64)]
-    ;; An operand that is not a stable single definition refuses: a `Global` is
-    ;; an implicit mutable read, so a second evaluation may see another value.
+    ;; An operand that is not a stable single definition refuses: two loads define
+    ;; %7, so a second evaluation may see another value.
     [global-operand : ir.CompilerIrFunction
       (opt-cmp-dup-run
         "cmp_dup_global"
         (opt-cmp-dup-shared-blocks
-          (ir.compiler-ir-instr-seq-empty)
-          (Global 7)
+          (irt.instrs
+            "%7 = load &@cmp_dup_a : i64
+             %7 = load &@cmp_dup_b : i64")
+          (Var 7)
           false)
         64)]
     ;; Idempotence: the copies are single-use, so a second round finds nothing.
@@ -10591,15 +10453,12 @@
     (unless (= (opt.opt-function-frame capped) 16) (return 7))
     (unless (= (opt.opt-function-frame uncapped) 18) (return 8))
     ;; Operand admission, stated directly: literals and single-definition
-    ;; variables are re-evaluable; the compare's own destination, a
-    ;; multiply-defined variable, and implicit global reads are not.
+    ;; variables are re-evaluable; the compare's own destination and a
+    ;; multiply-defined variable are not.
     (unless (opt.opt-cmp-dup-operand-ok? (& (I64 3)) 5 defs) (return 9))
     (unless (opt.opt-cmp-dup-operand-ok? (& (Var 0)) 5 defs) (return 10))
     (when (opt.opt-cmp-dup-operand-ok? (& (Var 3)) 5 defs) (return 11))
     (when (opt.opt-cmp-dup-operand-ok? (& (Var 5)) 5 defs) (return 12))
-    (when
-      (opt.opt-cmp-dup-operand-ok? (& (RuntimeGlobal 2)) 5 defs)
-      (return 13))
     ;; Both extra readers refuse outright: nothing is copied and the phi
     ;; input still names the shared comparison.
     (unless (= (opt.opt-function-frame stored) 16) (return 14))
@@ -10907,8 +10766,8 @@
   "entry:
      branch %0, guard, done
    guard:
-     %1 = mov @pos : i64
-     %2 = gep @buf, 1 : i64
+     %1 = load &@pos : i64
+     %2 = gep &@buf, 1 : i64
      %3 = load %2 : i64
      %4 = ge %1, %3 : i64
      branch %4, change, skip
@@ -10920,9 +10779,9 @@
      jump check
    check:
      %7 = phi [%5, change], [%6, skip] : unit
-     %8 = mov @pos : i64
+     %8 = load &@pos : i64
      %9 = mov %8 : i64
-     %10 = gep @buf, 1 : i64
+     %10 = gep &@buf, 1 : i64
      %11 = load %10 : i64
      bounds_check %8, %11 message \"keep\"
      jump done
@@ -10936,7 +10795,7 @@
     [cells
       (match (irt.program
         "global @pos : i64 = 0
-         global @buf : (__tl_dyn-array i64) = 0
+         global @buf : (__tl_dyn-array i64) = 0 inline 16 8
          function @mutate() -> unit vars 0 {
          entry:
            store @pos, -1 : i64
@@ -10951,16 +10810,12 @@
           "function @append(flag=%0:bool) -> i64 vars 16 {\n"
           body
           "\n}"))]
-    (test.assert-true
-      (opt.opt-verify-ok? (& (opt.opt-verify-function (& input))))
-      "valid input")
+    (opt-assert-verdict (& input) "valid input")
     (let
       [result
         (opt.opt-bounds-bypass (& cells) (&mut (opt.opt-use-cache-new)) input)]
       [ssa (opt.opt-ssa-construct-function bases (& result))]
-      (test.assert-true
-        (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa))))
-        "valid split and successor phis")
+      (opt-assert-verdict (& ssa) "valid split and successor phis")
       (test.assert-true
         (opt.opt-block-list-eq
           bases
@@ -10975,8 +10830,8 @@
     "entry:
        branch %0, guard, done
      guard:
-       %1 = mov @pos : i64
-       %2 = gep @buf, 1 : i64
+       %1 = load &@pos : i64
+       %2 = gep &@buf, 1 : i64
        %3 = load %2 : i64
        %8 = mov %1 : i64
        %16 = cast %1 : i64 to u64
@@ -10994,13 +10849,61 @@
        jump check
      check:
        %7 = phi [%5, change], [%6, skip] : unit
-       %8 = mov @pos : i64
-       %9 = mov %8 : i64
-       %10 = gep @buf, 1 : i64
+       %8 = load &@pos : i64
+       %10 = gep &@buf, 1 : i64
        %11 = load %10 : i64
        bounds_check %8, %11 message \"keep\"
        jump guard__ok
      guard__ok:
+       %9 = mov %8 : i64
+       jump done
+     done:
+       %12 = phi [0, entry], [%8, guard__ok] : i64
+       return %12"))
+
+;; A `let` names the reload: one use reads the load, another its copy.
+(test
+  bounds-bypass-named-reload
+  (opt-check-bounds-bypass
+    (string.replace
+      (string.replace
+        (opt-bounds-bypass-fixture)
+        "%9 = mov %8 : i64"
+        "%9 = mov %8 : i64\n%14 = mov %8 : i64")
+      "jump done\n   done"
+      "%13 = add %8, 1 : i64\nstore @pos, %9 : i64\njump done\n   done")
+    "entry:
+       branch %0, guard, done
+     guard:
+       %1 = load &@pos : i64
+       %2 = gep &@buf, 1 : i64
+       %3 = load %2 : i64
+       %8 = mov %1 : i64
+       %16 = cast %1 : i64 to u64
+       %17 = cast %3 : i64 to u64
+       %18 = lt %16, %17 : u64
+       branch %18, guard__ok, guard__slow
+     guard__slow:
+       %4 = ge %1, 0 : i64
+       branch %4, change, skip
+     change:
+       %5 = call mutate() : unit
+       jump check
+     skip:
+       %6 = mov unit : unit
+       jump check
+     check:
+       %7 = phi [%5, change], [%6, skip] : unit
+       %8 = load &@pos : i64
+       %10 = gep &@buf, 1 : i64
+       %11 = load %10 : i64
+       bounds_check %8, %11 message \"keep\"
+       jump guard__ok
+     guard__ok:
+       %9 = mov %8 : i64
+       %14 = mov %8 : i64
+       %13 = add %8, 1 : i64
+       store @pos, %9 : i64
        jump done
      done:
        %12 = phi [0, entry], [%8, guard__ok] : i64
@@ -11016,27 +10919,21 @@
   (opt-refuse-bounds-bypass "bounds_check %8" "bounds_check -1")
   (opt-refuse-bounds-bypass "call mutate()" "call change(%1)")
   (opt-refuse-bounds-bypass "ge %1, %3" "gt %1, %3")
-  (opt-refuse-bounds-bypass "gep @buf, 1" "gep @buf, 2")
-  (opt-refuse-bounds-bypass "%2 = gep @buf" "%2 = gep @pos")
-  (opt-refuse-bounds-bypass "%8 = mov @pos" "%8 = mov @other")
-  (opt-refuse-bounds-bypass "%10 = gep @buf" "%10 = gep @other")
+  (opt-refuse-bounds-bypass "gep &@buf, 1" "gep &@buf, 2")
+  (opt-refuse-bounds-bypass "%2 = gep &@buf" "%2 = gep &@pos")
+  (opt-refuse-bounds-bypass "%8 = load &@pos" "%8 = load &@other")
+  (opt-refuse-bounds-bypass "%10 = gep &@buf" "%10 = gep &@other")
   (opt-refuse-bounds-bypass
     "%6 = mov unit"
     "store @pos, 7 : i64\n%6 = mov unit")
   (opt-refuse-bounds-bypass "%9 = mov %8" "%9 = div 42, %8")
-  (opt-refuse-bounds-bypass "[%8, check]" "[%9, check]")
-  (opt-refuse-bounds-bypass "jump done" "%13 = add %11, 1 : i64\njump done")
-  (opt-refuse-bounds-bypass
-    "jump done"
-    "%13 = addr_of %8\nstore_ptr %13, 0 : i64\njump done")
-  (opt-refuse-bounds-bypass
-    "jump done"
-    "%13 = addr_of %3\nstore_ptr %13, 0 : i64\njump done"))
+  (opt-refuse-bounds-bypass "bounds_check %8" "bounds_check %9")
+  (opt-refuse-bounds-bypass "jump done" "%13 = add %11, 1 : i64\njump done"))
 
 (define (opt-inline-address-test-cells) : opt.OptGlobalCellSummary
   (match (irt.program
     "global @fixed : (__tl_dyn-array i64) = runtime-init@init_fixed inline 16 8
-     global @slot : (__tl_dyn-array i64) = 0
+     global @slot : u64 = 0
      function @init_fixed(out=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) cold {
      entry:
        return %0
@@ -11057,16 +10954,16 @@
         "read"
         (irt.blocks
           "entry:
-             %1 = mov @fixed : (__tl_dyn-array i64)
+             %1 = mov &@fixed : (__tl_dyn-array i64)
              %13 = gep %0, 0 : u8
              %14 = gep %13, 0 : u8
              jump body
            body:
              %2 = gep %1, 1 : i64
              %3 = load %2 : i64
-             store_ptr @fixed, %14 : i64
+             store_ptr &@fixed, %14 : i64
              %4 = load %1 : u64
-             %5 = gep @fixed, 0 : u8
+             %5 = gep &@fixed, 0 : u8
              %12 = gep %5, 0 : i64
              %6 = load %12 : i64
              %7 = gep %5, 8 : u8
@@ -11080,12 +10977,12 @@
         "entry:
            jump body
          body:
-           %2 = gep @fixed, 1 : i64
+           %2 = gep &@fixed, 1 : i64
            %3 = load %2 : i64
-           store_ptr @fixed, %0 : i64
-           %4 = load @fixed : u64
-           %6 = load @fixed : i64
-           %7 = gep @fixed, 8 : u8
+           store_ptr &@fixed, %0 : i64
+           %4 = load &@fixed : u64
+           %6 = load &@fixed : i64
+           %7 = gep &@fixed, 8 : u8
            %8 = load %7 : i64
            %9 = add %3, %4 : i64
            %10 = add %6, %8 : i64
@@ -11110,49 +11007,49 @@
     [params (irt.params "a=%0:i64")]
     [refused
       (array
-        "%1 = mov @slot : (__tl_dyn-array i64)
-         store @slot, 0 : (__tl_dyn-array i64)"
-        "%1 = gep @slot, 0 : u8"
-        "%1 = gep @imported, 0 : u8"
-        "%1 = mov @fixed : u8"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = load &@slot : u64
+         store @slot, 0 : u64"
+        "%1 = gep &@slot, 0 : u8"
+        "%1 = gep &@imported, 0 : u8"
+        "%1 = mov &@fixed : u8"
+        "%1 = gep &@fixed, 0 : u8
          %1 = mov %0 : u64"
-        "%1 = gep @fixed, 0 : u8
-         %6 = addr_of %1"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
+         %6 = addr_of %1 storage 1"
+        "%1 = gep &@fixed, 0 : u8
          %6 = call escape(%1) : i64"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
          %6 = gep %1, %0 : i64
          %7 = load %6 : i64"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
          %6 = gep %1, 1 : i64
          %7 = load %6 : i64
          store_ptr %6, %0 : i64"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
          %6 = gep %1, 1 : i64
          %7 = load %6 : i64
-         %8 = addr_of %6"
-        "%1 = gep @fixed, 0 : u8
+         %8 = addr_of %6 storage 1"
+        "%1 = gep &@fixed, 0 : u8
          %6 = gep %1, 1 : i64
-         store_ptr @fixed, %0 : i64
+         store_ptr &@fixed, %0 : i64
          %7 = load %6 : i64"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
          %6 = gep %1, -1 : i64
          %7 = load %6 : i64"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
          %6 = gep %1, 9 : u8
          %7 = load %6 : i64"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
          %6 = gep %1, 2305843009213693952 : i64
          %7 = load %6 : i64"
-        "%1 = gep @fixed, 0 : u8
+        "%1 = gep &@fixed, 0 : u8
          %6 = load %1 : u32"
         "%6 = load %1 : i64
-         %1 = gep @fixed, 0 : u8"
+         %1 = gep &@fixed, 0 : u8"
         "%6 = lt %0, 0 : i64
          branch %6, take, join
        take:
-         %1 = gep @fixed, 0 : u8
+         %1 = gep &@fixed, 0 : u8
          jump join
        join:")]
     (for [i (iterator.range 0 (array-length refused))]
@@ -11515,41 +11412,24 @@
      other:
        return 0"))
 
-;; SafeDiv still has language-level abort semantics and must not be scheduled
+;; A divide still has language-level abort semantics and must not be scheduled
 ;; conditionally, despite otherwise looking like a pure binary definition.
 (define (opt-successor-sink-trapping-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       %2 = safe_div %1, 2 : i64
+       %2 = div %1, 2 : i64
        branch %0, use, other
      use:
        return %2
      other:
        return 0"))
 
-;; v2 is address-taken, so the Mov reads its storage (#8913): the StorePtr
-;; through v3 rewrites what it reads, and the Mov must stay above it.
-(define (opt-successor-sink-addr-taken-store-blocks) : ir.CompilerIrBlockList
+;; A lent value is no memory: a copy of it has nothing to cross.
+(define (opt-successor-sink-lent-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
        %2 = add %1, 40 : i64
-       %3 = addr_of %2
-       %4 = mov %2 : i64
-       store_ptr %3, 3 : i64
-       branch %0, use, other
-     use:
-       %5 = add %4, %2 : i64
-       return %5
-     other:
-       return 0"))
-
-;; The same read placed after the store has nothing left to cross.
-(define (opt-successor-sink-addr-taken-clear-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = add %1, 40 : i64
-       %3 = addr_of %2
-       store_ptr %3, 3 : i64
+       %3 = lend %2 : i64
        %4 = mov %2 : i64
        branch %0, use, other
      use:
@@ -11558,60 +11438,25 @@
      other:
        return 0"))
 
-;; Sinking v5 needs a clone of v4, which would read v2's storage after the
-;; store instead of before it, so v5 stays. v2 is already live in `use`, so
-;; nothing but that read stops the clone.
-(define (opt-successor-sink-addr-taken-remat-read-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = add %1, 40 : i64
-       %3 = addr_of %2
-       %4 = add %2, 8 : i64
-       store_ptr %3, 3 : i64
-       %5 = add %4, 1 : i64
-       %6 = gt %4, 0 : bool
-       branch %6, use, other
-     use:
-       %7 = add %5, %2 : i64
-       return %7
-     other:
-       return 0"))
-
-;; v4 may move, but its operand v2 is the address-taken var itself: a clone of
-;; v2's def would recompute 40 + v1 where v4 must read the stored 3.
-(define (opt-successor-sink-addr-taken-remat-def-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = add %1, 40 : i64
-       %3 = addr_of %2
-       store_ptr %3, 3 : i64
-       %4 = add %2, 1 : i64
-       branch %0, use, other
-     use:
-       return %4
-     other:
-       return 0"))
-
-;; From the second iteration v5 points at v3's storage, which the def of v3
-;; overwrites: the def is a store, and the Load must stay above it.
-(define (opt-successor-sink-addr-taken-def-blocks) : ir.CompilerIrBlockList
+;; From the second iteration v5 points at the storage of v3, whose content its
+;; `alloc` ends: the Load must stay above the `alloc`.
+(define (opt-successor-sink-alloc-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
        jump header
      header:
        %5 = phi [%1, entry], [%4, latch] : i64
-       %6 = phi [0, entry], [%3, latch] : i64
        %2 = load %5 : i64
-       %3 = add %6, 1 : i64
-       %4 = addr_of %3
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
        branch %0, use, latch
      use:
        return %2
      latch:
        jump header"))
 
-;; The same Load placed after the def has nothing left to cross.
-(define (opt-successor-sink-addr-taken-def-clear-blocks) : ir.CompilerIrBlockList
+;; Nor is its def a store: the Load placed after it sinks.
+(define (opt-successor-sink-lent-def-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
        jump header
@@ -11619,7 +11464,7 @@
        %5 = phi [%1, entry], [%4, latch] : i64
        %6 = phi [0, entry], [%3, latch] : i64
        %3 = add %6, 1 : i64
-       %4 = addr_of %3
+       %4 = lend %3 : i64
        %2 = load %5 : i64
        branch %0, use, latch
      use:
@@ -11659,11 +11504,6 @@
   (let
     [func : ir.CompilerIrFunction
       (opt-successor-sink-test-function name blocks)]
-    ;; A raw walk is off-pipeline: it installs the set for its own fixture.
-    [_addr-taken : unit
-      (opt.opt-function-addr-taken-install!
-        (opt.opt-function-frame func)
-        (opt.opt-function-blocks func))]
     (match (opt-successor-sink-function-with-context-result
       (ast.ast-node-pool-reader-type-segment-bases)
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))
@@ -11742,6 +11582,10 @@
       (opt-successor-sink-run
         "successor_sink_store_barrier"
         (opt-successor-sink-store-barrier-blocks))]
+    [alloc-barrier : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "successor_sink_alloc"
+        (opt-successor-sink-alloc-blocks))]
     [trapping : ir.CompilerIrBlockList
       (opt-successor-sink-run
         "successor_sink_trapping"
@@ -11794,6 +11638,14 @@
           (ir.compiler-ir-label-none))
         (ir.compiler-ir-label "entry"))
       (return 6))
+    (unless
+      (=
+        (opt-successor-sink-def-label
+          (ir.compiler-ir-block-list-view alloc-barrier)
+          2
+          (ir.compiler-ir-label-none))
+        (ir.compiler-ir-label "header"))
+      (return 22))
     (unless (= (opt.opt-function-frame remat-function) 18) (return 7))
     (unless
       (and
@@ -11976,40 +11828,14 @@
         (ir.compiler-ir-label "use"))
       (return 17))
     (let
-      [store : ir.CompilerIrBlockList
-        (opt-successor-sink-run
-          "successor_sink_addr_taken_store"
-          (opt-successor-sink-addr-taken-store-blocks))]
       [clear : ir.CompilerIrBlockList
         (opt-successor-sink-run
-          "successor_sink_addr_taken_clear"
-          (opt-successor-sink-addr-taken-clear-blocks))]
-      [remat-read-function : ir.CompilerIrFunction
-        (opt-successor-sink-run-function
-          "successor_sink_addr_taken_remat_read"
-          (opt-successor-sink-addr-taken-remat-read-blocks))]
-      [remat-read (opt.opt-function-blocks remat-read-function)]
-      [remat-def-function : ir.CompilerIrFunction
-        (opt-successor-sink-run-function
-          "successor_sink_addr_taken_remat_def"
-          (opt-successor-sink-addr-taken-remat-def-blocks))]
-      [remat-def (opt.opt-function-blocks remat-def-function)]
-      [def : ir.CompilerIrBlockList
-        (opt-successor-sink-run
-          "successor_sink_addr_taken_def"
-          (opt-successor-sink-addr-taken-def-blocks))]
+          "successor_sink_lent"
+          (opt-successor-sink-lent-blocks))]
       [def-clear : ir.CompilerIrBlockList
         (opt-successor-sink-run
-          "successor_sink_addr_taken_def_clear"
-          (opt-successor-sink-addr-taken-def-clear-blocks))]
-      (unless
-        (=
-          (opt-successor-sink-def-label
-            (ir.compiler-ir-block-list-view store)
-            4
-            (ir.compiler-ir-label-none))
-          (ir.compiler-ir-label "entry"))
-        (return 18))
+          "successor_sink_lent_def"
+          (opt-successor-sink-lent-def-blocks))]
       (unless
         (=
           (opt-successor-sink-def-label
@@ -12018,34 +11844,6 @@
             (ir.compiler-ir-label-none))
           (ir.compiler-ir-label "use"))
         (return 19))
-      (unless
-        (and
-          (= (opt.opt-function-frame remat-read-function) 16)
-          (=
-            (opt-successor-sink-def-label
-              (ir.compiler-ir-block-list-view remat-read)
-              5
-              (ir.compiler-ir-label-none))
-            (ir.compiler-ir-label "entry")))
-        (return 20))
-      (unless
-        (and
-          (= (opt.opt-function-frame remat-def-function) 16)
-          (=
-            (opt-successor-sink-def-label
-              (ir.compiler-ir-block-list-view remat-def)
-              4
-              (ir.compiler-ir-label-none))
-            (ir.compiler-ir-label "entry")))
-        (return 21))
-      (unless
-        (=
-          (opt-successor-sink-def-label
-            (ir.compiler-ir-block-list-view def)
-            2
-            (ir.compiler-ir-label-none))
-          (ir.compiler-ir-label "header"))
-        (return 22))
       (unless
         (=
           (opt-successor-sink-def-label
@@ -12144,10 +11942,6 @@
       (opt.opt-verify-ok?
         (& (opt.opt-verify-function-with-context (& func) (& ctx))))]
     [_v : unit (test.assert-true verified? "phi_pre fixture must verify")]
-    [_at : unit
-      (opt.opt-function-addr-taken-install!
-        frame
-        (opt.opt-function-blocks (& func)))]
     (match (opt.opt-phi-pre-function-with-context-result
       (ast.ast-node-pool-reader-type-segment-bases)
       ctx
@@ -12193,7 +11987,6 @@
     [_v : unit (test.assert-true verified? "gvn fixture must verify")]
     (match func
       [(Function _ p _ _ b _ _)
-        (opt.opt-function-addr-taken-install! frame (& b))
         (match (opt-test-dom-load-cse-blocks
           profile
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -12205,33 +11998,6 @@
           frame
           b)
           [(Result out _ _) out])])))
-
-(define (opt-c179-install-struct-masks!) : unit
-  (let
-    [index : ir.CompilerIrRepresentationIndex
-      (ir.compiler-ir-representation-index-empty)]
-    [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179Counts"))
-      3)
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179Small"))
-      1)
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179HalfStable"))
-      1)
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179TagEnum"))
-      1)
-    (set! opt-test-representations index)
-    (opt.opt-licm-deref-program-facts!
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (& globals)
-      (& opt-test-representations))))
 
 (define (opt-c179-test-phi-pre-join-loop) : unit
   ;; 1c + 1a + 1b: sift-down diamond with right evaluated before left, empty
@@ -12529,99 +12295,7 @@
     (test.assert-i64-eq
       (opt-c179-count-block-loads (& vdiv-guard) "join")
       1
-      "phi_pre keeps load in join behind faulting VectorBinOp"))
-  ;; Regression 4: address-taken bc-len blocks BoundsCheck + Load hoisting.
-  (let
-    [addr-bc-len : ir.CompilerIrBlockList
-      (opt-c179-run-phi-pre
-        "base=%0:u64, len=%1:i64, a=%2:i64, b=%3:i64, c=%4:bool"
-        20
-        "entry:
-           %12 = addr_of %1
-           branch %4, left, right
-         left:
-           bounds_check %2, %1 message \"bc_ok\"
-           %5 = mul %2, 56 : i64
-           %6 = gep %0, %5 : u8
-           %7 = load %6 : i64
-           jump join
-         right:
-           jump join
-         join:
-           %8 = phi [%2, left], [%3, right] : i64
-           bounds_check %8, %1 message \"bc_ok\"
-           %9 = mul %8, 56 : i64
-           %10 = gep %0, %9 : u8
-           %11 = load %10 : i64
-           return %11")]
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-bc-len) "right")
-      0
-      "phi_pre must not hoist bounds_check/load when bc-len is address-taken")
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-bc-len) "join")
-      1
-      "phi_pre keeps join load when bc-len is address-taken"))
-  ;; Regression 5: address-taken phi input value blocks rewrite.
-  (let
-    [addr-inp : ir.CompilerIrBlockList
-      (opt-c179-run-phi-pre
-        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
-        20
-        "entry:
-           %11 = addr_of %1
-           branch %3, left, right
-         left:
-           %4 = mul %1, 56 : i64
-           %5 = gep %0, %4 : u8
-           %6 = load %5 : i64
-           jump join
-         right:
-           jump join
-         join:
-           %7 = phi [%1, left], [%2, right] : i64
-           %8 = mul %7, 56 : i64
-           %9 = gep %0, %8 : u8
-           %10 = load %9 : i64
-           return %10")]
-    (test.assert-i64-eq
-      (opt-c179-count-block-phis (& addr-inp) "join")
-      1
-      "phi_pre refuses rewrite when phi input value is address-taken")
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-inp) "join")
-      1
-      "phi_pre keeps join load when phi input value is address-taken"))
-  ;; Regression 6: address-taken mul-var blocks rewrite.
-  (let
-    [addr-mul : ir.CompilerIrBlockList
-      (opt-c179-run-phi-pre
-        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
-        20
-        "entry:
-           branch %3, left, right
-         left:
-           %4 = mul %1, 56 : i64
-           %5 = gep %0, %4 : u8
-           %6 = load %5 : i64
-           jump join
-         right:
-           jump join
-         join:
-           %7 = phi [%1, left], [%2, right] : i64
-           %8 = mul %7, 56 : i64
-           %11 = addr_of %8
-           %9 = gep %0, %8 : u8
-           %10 = load %9 : i64
-           return %10")]
-    (test.assert-i64-eq
-      (opt-c179-count-block-phis (& addr-mul) "join")
-      1
-      "phi_pre refuses rewrite when mul-var is address-taken")
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-mul) "join")
-      1
-      "phi_pre keeps join load when mul-var is address-taken")))
+      "phi_pre keeps load in join behind faulting VectorBinOp")))
 
 (test
   c364-phi-pre-kind3-arg3-guard-and-uninit-recipes
@@ -12684,10 +12358,9 @@
       "kind-1 stride-add gep rewrites via base+56 after kind-3 addr-vars")))
 
 (test
-  c179-load-cse-typed-struct-non-overlay
-  (opt-c179-install-struct-masks!)
-  ;; Positive 1: i32 Slice store inside a loop (with hoisted `word s, 0` and
-  ;; hoisted `gep c, 8`) preserves 8B `i64` field at stable slot of `&mut Struct`.
+  c179-load-cse-element-store-kills-struct-field
+  ;; An i32 Slice store inside a loop (with hoisted `word s, 0` and hoisted
+  ;; `gep c, 8`): the slice may view the struct's bytes.
   (let
     [pos-loop : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12695,7 +12368,7 @@
           "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), n=%2:i64")
         24
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 4)
            %4 = gep %1, 8 : u8
            jump loop
          loop:
@@ -12712,9 +12385,9 @@
            return %9")]
     (test.assert-i64-eq
       (opt-c179-count-loads (& pos-loop))
-      1
-      "i32 Slice store preserves stable i64 struct field across loop hoisted ptrs"))
-  ;; Positive 2: u16 Slice store preserves f64 struct field at offset 0.
+      2
+      "i32 Slice store must invalidate an i64 struct field across loop hoisted ptrs"))
+  ;; A u16 Slice store and an f64 struct field at offset 0.
   (let
     [pos-u16 : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12722,7 +12395,7 @@
           "s=%0:(&mut a (Slice u16)), c=%1:(&mut b C179Counts), idx=%2:i64")
         16
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 2)
            %4 = load %1 : f64
            %5 = gep %3, %2 : u16
            store_ptr %5, 7 : u16
@@ -12732,9 +12405,9 @@
            return %8")]
     (test.assert-i64-eq
       (opt-c179-count-loads (& pos-u16))
-      1
-      "u16 Slice store preserves stable f64 struct field"))
-  ;; Negative 1: u8 Slice store MUST NOT preserve struct field (byte aliasing).
+      2
+      "u16 Slice store must invalidate an f64 struct field"))
+  ;; A u8 Slice store.
   (let
     [neg-u8 : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12742,7 +12415,7 @@
           "s=%0:(&mut a (Slice u8)), c=%1:(&mut b C179Counts), idx=%2:i64")
         16
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 1)
            %4 = gep %1, 8 : u8
            %5 = load %4 : i64
            %6 = gep %3, %2 : u8
@@ -12754,99 +12427,7 @@
       (opt-c179-count-loads (& neg-u8))
       2
       "u8 Slice store must invalidate struct i64 field"))
-  ;; Negative 2: aggregate-element Slice (`Slice C179Small`) MUST NOT apply.
-  (let
-    [neg-agg-slice : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (irt.params
-          "s=%0:(&mut a (Slice C179Small)), c=%1:(&mut b C179Counts), idx=%2:i64")
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = gep %1, 8 : u8
-           %5 = load %4 : i64
-           %6 = gep %3, %2 : i32
-           store_ptr %6, 1 : i32
-           %7 = load %4 : i64
-           %8 = add %5, %7 : i64
-           return %8")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-agg-slice))
-      2
-      "Slice of aggregate element must not trigger scalar-subword non-overlay"))
-  ;; Negative 3: unstable struct slot (mask bit 1 clear) MUST NOT apply.
-  (let
-    [neg-unstable : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (irt.params
-          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179HalfStable), idx=%2:i64")
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = gep %1, 8 : u8
-           %5 = load %4 : i64
-           %6 = gep %3, %2 : i32
-           store_ptr %6, 1 : i32
-           %7 = load %4 : i64
-           %8 = add %5, %7 : i64
-           return %8")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-unstable))
-      2
-      "unstable struct word must not survive subword element store"))
-  ;; Negative 4: explicit Enum reference MUST NOT apply even at word 0.
-  (let
-    [pb : ir.CompilerIrParamBuilder
-      (ir.compiler-ir-param-builder-with-capacity 3)]
-    [p0-seq : ir.CompilerIrParamSeq
-      (irt.params "s=%0:(&mut a (Slice i32)), idx=%2:i64")]
-    [enum-ref : ast.AstType
-      (ast.ast-ty-mut-ref 0 (& (ast.AstType.Enum (ci.intern "C179TagEnum"))))]
-    [_p0 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.clone-compiler-ir-param (ir.compiler-ir-param-seq-borrow p0-seq 0)))]
-    [_p1 : unit
-      (ir.compiler-ir-param-builder-push! (&mut pb) (Param "e" enum-ref 1))]
-    [_p2 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.clone-compiler-ir-param (ir.compiler-ir-param-seq-borrow p0-seq 1)))]
-    [neg-enum : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (ir.compiler-ir-param-builder-to-seq pb)
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = load %1 : i64
-           %5 = gep %3, %2 : i32
-           store_ptr %5, 1 : i32
-           %6 = load %1 : i64
-           %7 = add %4, %6 : i64
-           return %7")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-enum))
-      2
-      "Enum reference must never trigger struct non-overlay rule"))
-  ;; Negative 5: raw MutPtr base MUST NOT apply.
-  (let
-    [neg-raw-ptr : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (irt.params "s=%0:(&mut a (Slice i32)), p=%1:(MutPtr u8), idx=%2:i64")
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = load %1 : i64
-           %5 = gep %3, %2 : i32
-           store_ptr %5, 1 : i32
-           %6 = load %1 : i64
-           %7 = add %4, %6 : i64
-           return %7")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-raw-ptr))
-      2
-      "raw MutPtr must never trigger struct non-overlay rule"))
-  ;; Negative 6: ALIAS-3 — two `Slice i32` params may alias each other.
+  ;; Two `Slice i32` params may alias each other.
   (let
     [neg-alias3 : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12854,8 +12435,8 @@
           "a=%0:(&mut r (Slice i32)), b=%1:(&mut s (Slice i32)), i=%2:i64, j=%3:i64")
         16
         "entry:
-           %4 = word %0, 0 : u64
-           %5 = word %1, 0 : u64
+           %4 = word %0, 0 : (ElemPtr 4)
+           %5 = word %1, 0 : (ElemPtr 4)
            %6 = gep %5, %3 : i32
            %7 = load %6 : i32
            %8 = gep %4, %2 : i32
@@ -12868,8 +12449,8 @@
     (test.assert-i64-eq
       (opt-c179-count-loads (& neg-alias3))
       2
-      "ALIAS-3: two Slice i32 params must still invalidate each other"))
-  ;; Negative 7: CopyBytes into Slice i32 MUST invalidate struct field.
+      "two Slice i32 params must invalidate each other"))
+  ;; CopyBytes into Slice i32 MUST invalidate struct field.
   (let
     [neg-copy : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12877,7 +12458,7 @@
           "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), src=%2:(MutPtr u8)")
         16
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 4)
            %4 = gep %1, 8 : u8
            %5 = load %4 : i64
            copy_bytes %3, %2, 8
@@ -13018,57 +12599,6 @@
         (ir.compiler-ir-label-none))
       (ir.compiler-ir-label "pre")
       "load may sink to same-depth preheader but never into deeper loop"))
-  ;; Negative 5: addr-taken store pointer mutated through addr_of blocks load sink.
-  (let
-    [neg-addr-taken-sptr : ir.CompilerIrBlockList
-      (opt-successor-sink-run
-        "c179_sink_load_addr_taken_sptr"
-        (irt.blocks
-          "entry:
-             %2 = gep %0, 8 : u8
-             %3 = addr_of %2
-             store_ptr %3, %0 : u64
-             %4 = load %0 : i64
-             store_ptr %2, 99 : i64
-             %5 = eq %1, 0 : i64
-             branch %5, fast, cold
-           fast:
-             return 0
-           cold:
-             return %4"))]
-    (test.assert-i64-eq
-      (opt-successor-sink-def-label
-        (ir.compiler-ir-block-list-view neg-addr-taken-sptr)
-        4
-        (ir.compiler-ir-label-none))
-      (ir.compiler-ir-label "entry")
-      "addr-taken store pointer must block disjoint-offset load sink"))
-  ;; Negative 6: addr-taken intermediate base in load pointer chain blocks sink.
-  (let
-    [neg-addr-taken-mid : ir.CompilerIrBlockList
-      (opt-successor-sink-run
-        "c179_sink_load_addr_taken_mid"
-        (irt.blocks
-          "entry:
-             %2 = gep %0, 8 : u8
-             %3 = addr_of %2
-             store_ptr %3, %0 : u64
-             %4 = gep %2, 0 : u8
-             %5 = load %4 : i64
-             store_ptr %0, 99 : i64
-             %6 = eq %1, 0 : i64
-             branch %6, fast, cold
-           fast:
-             return 0
-           cold:
-             return %5"))]
-    (test.assert-i64-eq
-      (opt-successor-sink-def-label
-        (ir.compiler-ir-block-list-view neg-addr-taken-mid)
-        5
-        (ir.compiler-ir-label-none))
-      (ir.compiler-ir-label "entry")
-      "addr-taken intermediate gep base must block disjoint-offset load sink"))
   ;; Negative 7: redefined base between gep and load blocks disjoint-offset sink.
   (let
     [neg-redef-base : ir.CompilerIrBlockList
@@ -13483,12 +13013,12 @@
          bounds_check %2, %4 message \"slice_entry_ok\"
          jump mid")]
     (if address-taken?
-      (opt-test-instrs-with-tail tail (ir.CompilerIrInstr.AddrOf 10 0 0))
+      (opt-test-instrs-with-tail tail (ir.CompilerIrInstr.AddrOf 10 0 1))
       tail)))
 
 (define (opt-bounds-dom-slice-mid-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
-    "%5 = word %0, 0 : u64
+    "%5 = word %0, 0 : (ElemPtr 8)
      %6 = gep %5, %2 : i64
      store_ptr %6, 9 : i64
      %7 = word %0, 1 : i64
@@ -13557,84 +13087,6 @@
             4))
         4]
       [(not (opt.opt-cfg-successor-targets-known? after)) 5]
-      [else 42])))
-
-;; An address-taken local is not one value (#8672): `%2`'s address is `%3`, so
-;; the store through `%3` redefines `%2` without naming it, and neither `%2` nor
-;; its copy `%4` keeps a checked pair or a branch fact across that store. `%7`
-;; and its copy `%8` are the same shape on a local whose address is never
-;; taken: the second check of that pair is dropped and the inner branch decided.
-(define (opt-bounds-dom-addr-taken-params) : ir.CompilerIrParamSeq
-  (irt.params "idx=%0:i64, len=%1:i64"))
-
-(define (opt-bounds-dom-addr-taken-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = mov %0 : i64
-       %3 = addr_of %2
-       %4 = mov %2 : i64
-       bounds_check %4, %1 message \"taken_copy_ok\"
-       store_ptr %3, 9 : i64
-       bounds_check %2, %1 message \"taken_ok\"
-       %7 = mov %0 : i64
-       %8 = mov %7 : i64
-       bounds_check %8, %1 message \"plain_copy_ok\"
-       bounds_check %7, %1 message \"plain_ok\"
-       %5 = eq %4, 3 : i64
-       branch %5, taken, exit
-     taken:
-       store_ptr %3, 9 : i64
-       %6 = eq %2, 3 : i64
-       branch %6, plain, exit
-     plain:
-       %9 = eq %8, 3 : i64
-       branch %9, inner, exit
-     inner:
-       %10 = eq %7, 3 : i64
-       branch %10, done, exit
-     done:
-       return %2
-     exit:
-       return %0"))
-
-(define (compiler-optimize-bounds-dom-addr-taken-self-test) : i64
-  (let
-    [blocks : ir.CompilerIrBlockList (opt-bounds-dom-addr-taken-blocks)]
-    ;; A raw walk is off-pipeline: it installs the set for its own fixture.
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 12 (& blocks))]
-    [before : i64
-      (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view blocks))]
-    [after : ir.CompilerIrBlockList
-      (let
-        [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
-        [bd : ir.CompilerIrBlockList
-          (opt.opt-bounds-dom-blocks-with-context
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (&mut ctx)
-            (& (opt-bounds-dom-addr-taken-params))
-            12
-            (ir.clone-compiler-ir-block-list (& blocks))
-            (& opt-test-representations))]
-        (match (opt.opt-cvp-range-blocks-with-context
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (&mut ctx)
-          (& (opt-bounds-dom-addr-taken-params))
-          12
-          (& (opt.opt-sym-map-empty))
-          bd)
-          [(Result out _) out]))]
-    (cond
-      [(not (= before 4)) 1]
-      ;; Kept: both checks of the address-taken pair and the first plain one.
-      [(not
-          (=
-            (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view after))
-            3))
-        2]
-      ;; Only `%10` is decided: `%6` reads `%2` after the store.
-      [(not (opt-branch-fold-count-is? (& after) 1 1)) 3]
-      [(not (opt-branch-fold-count-is? (& after) 0 0)) 4]
-      [(not (opt-branch-fold-block-count-is? (& after) 6)) 5]
       [else 42])))
 
 ;; --- unsigned range-check merge ----------------------------------------------
@@ -14887,7 +14339,7 @@
 ;;
 ;;   lit      <- 5                    literal, non-negative       ADMITTED
 ;;   neg      <- -3                   literal, negative           refused
-;;   len      <- load (gep @text, 1)  a descriptor length word    ADMITTED
+;;   len      <- load (gep &@text, 1)  a descriptor length word    ADMITTED
 ;;   plen     <- load (gep %p, 1)     a header PARAMETER's length ADMITTED
 ;;   counter  <- add @counter, 1      arithmetic can overflow     refused
 ;;   masked   <- bit-and %x, 63       mask clears the sign bit    ADMITTED
@@ -14963,16 +14415,20 @@
     (ir.CompilerIrInstr.Mov 5 (Var 4) (I64))
     (ir.CompilerIrInstr.Store symbols.plen (Var 5) (I64))
     ;; counter <- counter + 1
-    (ir.ir-binop 6 (Add) (Global symbols.counter) (I64 1) (I64))
+    (ir.CompilerIrInstr.Load 9 (GlobalAddr symbols.counter) (I64))
+    (ir.ir-binop 6 (Add) (Var 9) (I64 1) (I64))
     (ir.CompilerIrInstr.Store symbols.counter (Var 6) (I64))
     ;; masked <- (bit-and opaque 63)
     (irt.instr "%7 = bit_and %4, 63 : i64")
     (ir.CompilerIrInstr.Store symbols.masked (Var 7) (I64))
     ;; alias-a <- @alias-b, alias-b <- @alias-a
-    (ir.CompilerIrInstr.Store symbols.alias-a (Global symbols.alias-b) (I64))
-    (ir.CompilerIrInstr.Store symbols.alias-b (Global symbols.alias-a) (I64))
+    (ir.CompilerIrInstr.Load 10 (GlobalAddr symbols.alias-b) (I64))
+    (ir.CompilerIrInstr.Store symbols.alias-a (Var 10) (I64))
+    (ir.CompilerIrInstr.Load 11 (GlobalAddr symbols.alias-a) (I64))
+    (ir.CompilerIrInstr.Store symbols.alias-b (Var 11) (I64))
     ;; tainted <- @counter
-    (ir.CompilerIrInstr.Store symbols.tainted (Global symbols.counter) (I64))
+    (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.counter) (I64))
+    (ir.CompilerIrInstr.Store symbols.tainted (Var 12) (I64))
     ;; &escaped
     (ir.CompilerIrInstr.Mov 8 (GlobalAddr symbols.escaped) (U64))
     (irt.instr "return %2")))
@@ -16571,7 +16027,6 @@
 
 (define (opt-branch-fold-run [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 12 blocks)]
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
     [bd : ir.CompilerIrBlockList
       (opt.opt-bounds-dom-blocks-with-context
@@ -16834,6 +16289,23 @@
     (< (cli_option.cli-option-opt-level "4") 0)
     (< (cli_option.cli-option-opt-level "10") 0)))
 
+(define (opt-test-global-init-eq
+  [a : (& ir.CompilerIrGlobalInit)]
+  [b : (& ir.CompilerIrGlobalInit)]) : bool
+  (match a
+    [(Const left)
+      (match b
+        [(Const right) (opt.opt-value-eq (& left) (& right))]
+        [_ false])]
+    [(Runtime left)
+      (match b
+        [(Runtime right) (ir.compiler-ir-symbol-eq? left right)]
+        [_ false])]
+    [(StaticArray left)
+      (match b
+        [(StaticArray right) (= left right)]
+        [_ false])]))
+
 ;; Whole-program structural equality: globals, functions and externs pairwise.
 (define (opt-test-program-eq
   [type-segment-bases : i64]
@@ -16852,15 +16324,15 @@
               [same? : bool true]
               (while (and same? (< index aglobals.len))
                 (match (ir.compiler-ir-global-seq-borrow aglobals index)
-                  [(Global aname aty avalue _)
+                  [(Global aname aty ainit _)
                     (match (ir.compiler-ir-global-seq-borrow bglobals index)
-                      [(Global bname bty bvalue _)
+                      [(Global bname bty binit _)
                         (set!
                           same?
                           (and
                             (ir.compiler-ir-symbol-eq? aname bname)
                             (opt.opt-type-eq type-segment-bases aty (& bty))
-                            (opt.opt-value-eq (& avalue) (& bvalue))))])])
+                            (opt-test-global-init-eq (& ainit) (& binit))))])])
                 (+= index 1))
               (set! index 0)
               (while (and same? (< index afunctions.len))
@@ -17046,7 +16518,7 @@
 
 (define (opt-global-dce-main-instrs [symbols : OptGlobalDceTestSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Mov 3 (Global symbols.used-global) (I64))
+    (ir.CompilerIrInstr.Load 3 (GlobalAddr symbols.used-global) (I64))
     (ir.CompilerIrInstr.Store symbols.stored-global (I64 99) (I64))
     (ir.ir-call 1 symbols.helper (Nil) (I64))
     (irt.instr "%2 = call tl_substring(0, 0, 0) : i64")
@@ -17086,7 +16558,7 @@
       (&mut builder)
       symbols.callback
       (I64)
-      (Global symbols.callback-target))
+      (GlobalAddr symbols.callback-target))
     (opt-test-global-builder-push!
       (&mut builder)
       symbols.used-global
@@ -17217,7 +16689,7 @@
         "entry")
       "() -> i64 vars 2 {
        entry:
-         %0 = mov @direct : (Array u64 0)
+         %0 = load &@direct : (Array u64 0)
          %1 = call opaque(&@opaque_argument) : i64
          return 42
        }
@@ -17236,19 +16708,19 @@
         [builder (ir.compiler-ir-global-builder-with-capacity globals.len)]
         (for [index (iterator.range 0 globals.len)]
           (match (ir.compiler-ir-global-seq-take! (&mut globals) index)
-            [(Global name ty value _)
+            [(Global name ty init _)
               (let
                 [static?
                   (match (& ty)
                     [(Array _ _) true]
                     [_ false])]
-                (opt-test-global-builder-push!
+                (opt-test-global-builder-push-init!
                   (&mut builder)
                   name
                   ty
                   (if static?
                     (StaticArray (ir.compiler-ir-payload ""))
-                    value)))]))
+                    init)))]))
         (Program
           (ir.compiler-ir-global-builder-to-seq builder)
           functions
@@ -17362,7 +16834,7 @@
     (ir.ir-call 0 symbols.a Nil (I64))
     (ir.ir-call 1 symbols.external Nil (I64))
     (ir.ir-instr-call-indirect 2 (Function symbols.c) Nil (I64) (Unit))
-    (ir.CompilerIrInstr.Mov 3 (Global symbols.address-taken) (I64))
+    (ir.CompilerIrInstr.Load 3 (GlobalAddr symbols.address-taken) (I64))
     (ir.CompilerIrInstr.TailCall symbols.b Nil (I64))))
 
 (define (opt-callgraph-call-instrs [name : i64]) : ir.CompilerIrInstrSeq
@@ -21080,7 +20552,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Load 0 (Global symbols.inline-nonleaf) (I64))
+          (ir.CompilerIrInstr.Load 0 (GlobalAddr symbols.inline-nonleaf) (I64))
           (irt.instr "tailcall* %0() : i64"))))
     Ordinary
     false))
@@ -21363,7 +20835,7 @@
                       (match value
                         [(I64 k) (set! result.value k)]
                         [_ unit])]
-                    [(AddrOf _ storage words)
+                    [(AddrOf _ _ words)
                       (when
                         (opt.opt-inline-checked-addr-of-string-literal-indexed?
                           (&
@@ -21372,8 +20844,18 @@
                               -1))
                           blocks
                           var
-                          storage
                           words)
+                        (set! result.literal 2))]
+                    [(Lend _ value _)
+                      (when
+                        (opt.opt-inline-checked-resolve-string-literal-indexed
+                          (&
+                            (opt.opt-inline-checked-literal-table-build
+                              blocks
+                              -1))
+                          blocks
+                          value
+                          4)
                         (set! result.literal 2))]
                     [_ unit])))]))])
     result))
@@ -21507,11 +20989,11 @@
           (ir.compiler-ir-label "entry")
           (opt-test-instrs-with-tail
             (irt.instrs
-              "%1 = addr_of %0
+              "%1 = lend %0 : i64
                %2 = addr_of %4 storage 2
                %3 = gep %2, 0 : i64
                store_ptr %3, %0 : i64
-               %5 = addr_of %0
+               %5 = addr_of %0 storage 1
                store_ptr %5, %0 : i64
                return %1")
             (ir.CompilerIrInstr.Mov
@@ -24618,7 +24100,7 @@
         "function @sb_local_alloc(a=%0:i64) -> i64 vars 4 {
          entry:
            %1 = alloc i64
-           %2 = addr_of %1
+           %2 = addr_of %1 storage 1
            store_ptr %2, %0 : i64
            %3 = load %2 : i64
            return %3
@@ -24627,7 +24109,7 @@
       (irt.func
         "function @sb_param_addrof(a=%0:i64) -> i64 vars 3 {
          entry:
-           %1 = addr_of %0
+           %1 = lend %0 : i64
            %2 = load %1 : i64
            return %2
          }")]
@@ -30664,7 +30146,7 @@ tailcall pos_other() : i64"))]
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "call")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Load 0 (Global symbols.external-helper) (I64))
+          (ir.CompilerIrInstr.Load 0 (GlobalAddr symbols.external-helper) (I64))
           (irt.instr "tailcall* %0() : i64"))))
     Ordinary
     false))
@@ -30833,7 +30315,7 @@ tailcall pos_other() : i64"))]
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Load 0 (Global symbols.external-helper) (I64))
+          (ir.CompilerIrInstr.Load 0 (GlobalAddr symbols.external-helper) (I64))
           (irt.instr "tailcall* %0() : i64"))))
     Ordinary
     false))
@@ -31110,7 +30592,7 @@ tailcall pos_other() : i64"))]
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Load 0 (Global symbols.inline-nonleaf) (I64))
+          (ir.CompilerIrInstr.Load 0 (GlobalAddr symbols.inline-nonleaf) (I64))
           (irt.instr "tailcall* %0() : i64"))))
     Ordinary
     false))
@@ -31948,7 +31430,7 @@ tailcall pos_other() : i64"))]
   (irt.blocks
     "alloc_sret.only:
        %2 = alloc i64
-       %6 = addr_of %2
+       %6 = addr_of %2 storage 1
        copy_bytes %1, %6, 8
        return %1"))
 
@@ -31964,7 +31446,7 @@ tailcall pos_other() : i64"))]
       (ir.compiler-ir-label "alloc_store.entry")
       (opt-test-instrs
         (ir.CompilerIrInstr.Alloc 2 (I64))
-        (ir.CompilerIrInstr.AddrOf 6 2 0)
+        (ir.CompilerIrInstr.AddrOf 6 2 1)
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "alloc_store.cont"))))
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "alloc_store.cont")
@@ -32939,7 +32421,7 @@ tailcall pos_other() : i64"))]
       (cond
         [(= mode 0)
           (irt.instrs
-            "%2 = addr_of %0
+            "%2 = addr_of %0 storage 1
              %3 = mov %2 : u64
              %4 = gep %3, 0 : i64
              %5 = cast %4 : u64 to i64
@@ -33079,6 +32561,11 @@ tailcall pos_other() : i64"))]
             -1
             (& claims))))]))
 
+(define (opt-assert-verdict [func : (& ir.CompilerIrFunction)] [what : String]) : unit
+  (test.assert-true
+    (opt.opt-verify-ok? (& (opt.opt-verify-function func)))
+    what))
+
 ;; The error the address-taken rule gives a function of `body`, or "" when it
 ;; holds.
 (define (opt-verify-taken-test [body : (& str)]) : String
@@ -33093,6 +32580,257 @@ tailcall pos_other() : i64"))]
   (match (opt.opt-verify-address-taken (& func))
     [(Ok) ""]
     [(Err reason) reason]))
+
+;; `%7` is defined twice in each function, so dominance is not asked.
+(define (opt-verify-defined-test [body : String]) : String
+  (match (opt.opt-verify-final-function
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @paths(x=%0:i64, c=%1:bool) -> i64 vars 8 {\nentry:\n%7 = mov 1 : i64\n%7 = mov 2 : i64\n"
+          body
+          "}"))))
+    [(Ok) ""]
+    [(Err reason) reason]))
+
+(test
+  opt-verify-definition-on-every-path
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "jump head\nhead:\n%3 = lt %2, 8 : i64\nbranch %3, body, done\nbody:\n%2 = add %7, 1 : i64\njump head\ndone:\nreturn %7\n")
+    "block head instruction 0: optimizer verify: a path reaches the use of %2 before any definition"
+    "a loop's own definition comes after the first test")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, join\nleft:\n%2 = mov %0 : i64\njump join\njoin:\nreturn %2\n")
+    "block join instruction 0: optimizer verify: a path reaches the use of %2 before any definition"
+    "one of two paths defines the var")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, right\nleft:\n%2 = mov %0 : i64\njump join\nright:\n%2 = mov %7 : i64\njump join\njoin:\nreturn %2\n")
+    ""
+    "both paths define the var")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "%3 = add %2, 1 : i64\n%2 = mov %0 : i64\nreturn %3\n")
+    "block entry instruction 2: optimizer verify: a path reaches the use of %2 before any definition"
+    "a definition later in the block")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "%2 = mov %0 : i64\njump head\nhead:\n%3 = lt %2, 8 : i64\nbranch %3, body, done\nbody:\n%2 = add %2, 1 : i64\njump head\ndone:\nreturn %2\n")
+    ""
+    "a loop variable")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, right\nleft:\n%2 = mov %0 : i64\njump join\nright:\njump join\njoin:\n%3 = phi [%2, left], [%2, right] : i64\nreturn %3\n")
+    "block join instruction 0: optimizer verify: a path reaches the use of %2 before any definition"
+    "a phi reads the var at the end of each edge's block")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, right\nleft:\n%2 = mov %0 : i64\njump join\nright:\njump join\njoin:\n%3 = phi [%2, left], [%7, right] : i64\nreturn %3\n")
+    ""
+    "a phi reads no var of another edge"))
+
+;; The error the ElemPtr rule gives a function of `body`, or "" when it holds.
+(define (opt-verify-elem-ptr-test [body : (& str)]) : String
+  (match (opt.opt-verify-elem-ptrs
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @elems(a=%0:(& a (__tl_dyn-array i64)), s=%1:(& a (Slice i64)), i=%2:i64, c=%3:bool, w=%4:u64) -> i64 vars 16 {\nentry:\n"
+          body
+          "}"))))
+    [(Ok) ""]
+    [(Err reason) reason]))
+
+(test
+  opt-verify-elem-ptr-accepts
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = gep %10, %2 : i64\n%12 = load %11 : i64\nreturn %12\n")
+    ""
+    "a load through an array header")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test "%10 = word %1, 0 : (ElemPtr 8)\nreturn 0\n")
+    ""
+    "word 0 of a slice")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = call tl_alloc(%2) : u64\nstore_ptr %4, %10 : (ElemPtr 8)\nreturn 0\n")
+    ""
+    "a new header's first word")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\nbranch %3, left, right\nleft:\njump join\nright:\njump join\njoin:\n%12 = phi [%10, left], [%4, right] : u64\n%13 = mov %12 : u64\nreturn 0\n")
+    ""
+    "where paths meet the word is u64")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 0 : u8\n%12 = load %11 : i64\nreturn %12\n")
+    ""
+    "a dead access to an empty array inside an empty element"))
+
+(test
+  opt-verify-elem-ptr-refuses
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test "%10 = cast %4 : u64 to (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a cast from a raw word")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = bitcast %4 : u64 to (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a bitcast from a raw word")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = cast %10 : (ElemPtr 8) to i64\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a cast that names its source")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = call tl_alloc(%2) : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a call result")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = add %10, 8 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "arithmetic")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = mov %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a mov")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = lend %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a lend")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = mov %10 : u64\nstore_ptr %4, %11 : u64\nreturn 0\n")
+    "block entry instruction 2: optimizer verify: misplaced ElemPtr: a u64 store would hide it from the load that reads the word"
+    "a store that gives it away as a raw word")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\nbranch %3, left, right\nleft:\njump join\nright:\njump join\njoin:\n%12 = phi [%10, left], [%4, right] : (ElemPtr 8)\nreturn 0\n")
+    "block join instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a phi of a safe and a raw pointer")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test "%10 = word %1, 1 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: word 1 of a slice is its length"
+    "the length word of a slice")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = gep %0, 1 : i64\n%11 = load %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: the word is an array's length"
+    "the length word of a header")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = gep %0, 8 : u8\n%11 = load %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: the word is an array's length"
+    "the length word by its byte offset"))
+
+;; Every predicate a load, word or store asks its type takes `ElemPtr`
+;; for `U64`: one that does not makes its pass silently skip array data pointers.
+(test
+  elem-ptr-answers-as-u64
+  (let
+    [elem : ast.AstType (ElemPtr 24)]
+    [word : ast.AstType (U64)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [same : (-> (& str) bool bool unit)
+      (lambda ([name : (& str)] [a : bool] [b : bool]) : unit
+        (test.assert-bool-eq a b (string.copy name)))]
+    [width : (-> (& str) i64 i64 unit)
+      (lambda ([name : (& str)] [a : i64] [b : i64]) : unit
+        (test.assert-i64-eq a b (string.copy name)))]
+    (same "u64" (ir.ir-type-ref-u64? (& elem)) (ir.ir-type-ref-u64? (& word)))
+    (same
+      "opt-integer-type?"
+      (opt.opt-integer-type? (& elem))
+      (opt.opt-integer-type? (& word)))
+    (same
+      "opt-signed-integer-type?"
+      (opt.opt-signed-integer-type? (& elem))
+      (opt.opt-signed-integer-type? (& word)))
+    (same
+      "opt-unsigned-integer-type?"
+      (opt.opt-unsigned-integer-type? (& elem))
+      (opt.opt-unsigned-integer-type? (& word)))
+    (same
+      "opt-int-or-char-type?"
+      (opt.opt-int-or-char-type? (& elem))
+      (opt.opt-int-or-char-type? (& word)))
+    (same
+      "opt-affine-64bit-type?"
+      (opt.opt-affine-64bit-type? (& elem))
+      (opt.opt-affine-64bit-type? (& word)))
+    (same
+      "opt-aggregate-split-word-type?"
+      (opt.opt-aggregate-split-word-type? (& elem))
+      (opt.opt-aggregate-split-word-type? (& word)))
+    (same
+      "opt-ssa-fixed-register-value-type?"
+      (opt.opt-ssa-fixed-register-value-type? (& elem))
+      (opt.opt-ssa-fixed-register-value-type? (& word)))
+    (same
+      "opt-licm-data-pointer-type?"
+      (opt.opt-licm-data-pointer-type? (& elem))
+      (opt.opt-licm-data-pointer-type? (& word)))
+    (width
+      "opt-int-width"
+      (opt.opt-int-width (& elem))
+      (opt.opt-int-width (& word)))
+    (test.assert-i64-eq
+      (opt.opt-loop-promote-type-code (& elem))
+      0
+      "loop promotion would write the lane back as u64")
+    (width
+      "opt-ctor-fwd-store-byte-size"
+      (opt.opt-ctor-fwd-store-byte-size (& elem))
+      (opt.opt-ctor-fwd-store-byte-size (& word)))
+    (width
+      "opt-slot-fwd-scalar-width"
+      (opt.opt-slot-fwd-scalar-width (& elem))
+      (opt.opt-slot-fwd-scalar-width (& word)))
+    (width
+      "opt-load-loc-type-size"
+      (opt.opt-load-loc-type-size bases (& elem))
+      (opt.opt-load-loc-type-size bases (& word)))
+    (same
+      "opt-range-type-unsigned?"
+      (opt_range.opt-range-type-unsigned? (& elem))
+      (opt_range.opt-range-type-unsigned? (& word)))
+    (width
+      "opt-range-type-int-width"
+      (opt_range.opt-range-type-int-width (& elem))
+      (opt_range.opt-range-type-int-width (& word)))
+    (same
+      "opt-global-obj-scalar-type?"
+      (opt.opt-global-obj-scalar-type? (& elem))
+      (opt.opt-global-obj-scalar-type? (& word)))
+    (same
+      "opt-global-cell-word-type?"
+      (opt.opt-global-cell-word-type? (& elem))
+      (opt.opt-global-cell-word-type? (& word)))
+    (same
+      "compiler-reg-scalar-type?"
+      (reg.compiler-reg-scalar-type? (& elem))
+      (reg.compiler-reg-scalar-type? (& word)))
+    (width
+      "opt-switch-type-tag"
+      (opt.opt-switch-type-tag (& elem))
+      (opt.opt-switch-type-tag (& word)))
+    (width
+      "opt-copy-call-elem-width"
+      (opt.opt-copy-call-elem-width (& elem))
+      (opt.opt-copy-call-elem-width (& word)))
+    (same
+      "allocator scalar"
+      (reg.compiler-reg-scalar-type? (& elem))
+      (reg.compiler-reg-scalar-type? (& word)))))
 
 (test
   opt-verify-address-taken-storage
@@ -33118,43 +32856,130 @@ tailcall pos_other() : i64"))]
     "a second definition"))
 
 (test
-  opt-verify-address-taken-lent
+  opt-verify-address-taken-extent
+  (test.assert-string-eq
+    (opt-verify-address-taken-reason
+      (Function
+        (opt-test-symbol "taken")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq3
+              (Alloc 0 (I64))
+              (AddrOf 1 0 0)
+              (Return (Some (I64 0))))))
+        (Ordinary)
+        false))
+    "optimizer verify: address-taken var %0 is addressed without an extent"
+    "an addr_of of extent 0"))
+
+;; The rule is part of the check each rewrite is asserted with, and not of the
+;; context form, which also decides whether a pass runs.
+(test
+  opt-verify-function-holds-the-lend-rule
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @f(x=%0:i64) -> i64 vars 2 {\nentry:\n%1 = lend %0 : i64\nstore_ptr %1, 1 : i64\nreturn 0\n}")]
+    [context (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))]
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& func)))))
+      "the full check")
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-function-with-context (& func) (& context))))
+      "the context form")))
+
+(test
+  opt-verify-lend
   (test.assert-string-eq
     (opt-verify-taken-test
-      "%2 = mov %0 : i64\n%3 = addr_of %2\n%4 = load %3 : i64\n%5 = add %2, %4 : i64\nreturn %5\n")
+      "%2 = mov %0 : i64\n%3 = lend %2 : i64\n%4 = load %3 : i64\n%5 = add %2, %4 : i64\nreturn %5\n")
     ""
     "a lent value is an ordinary operand")
   (test.assert-string-eq
-    (opt-verify-taken-test "%3 = addr_of %0\n%4 = load %3 : i64\nreturn %4\n")
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\n%4 = load %3 : i64\nreturn %4\n")
     ""
     "a parameter has one definition")
   (test.assert-string-eq
+    (opt-verify-taken-test "%3 = lend 5 : i64\n%4 = load %3 : i64\nreturn %4\n")
+    "optimizer verify: %3 is the address of a constant"
+    "a constant has no home")
+  (test.assert-string-eq
     (opt-verify-taken-test
-      "%2 = mov 1 : i64\n%3 = addr_of %2\n%2 = mov 2 : i64\nreturn 0\n")
-    "optimizer verify: address-taken var %2 is defined twice"
+      "%2 = lend %0 : i64\n%3 = lend %2 : u64\n%4 = load %3 : u64\n%5 = load %4 : i64\nreturn %5\n")
+    ""
+    "a lent address of a lent value")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = lend %0 : i64\nstore_ptr %1, %2 : u64\nreturn 0\n")
+    ""
+    "the address stored elsewhere")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%3 = addr_of %2 storage 1\n%4 = lend %2 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is read as a value"
+    "storage is no value to lend")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov 1 : i64\n%3 = lend %2 : i64\n%2 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: %2 is lent without one definition"
     "a redefined value")
   (test.assert-string-eq
-    (opt-verify-taken-test "%3 = addr_of %0\n%0 = mov 2 : i64\nreturn 0\n")
-    "optimizer verify: address-taken var %0 is defined twice"
+    (opt-verify-taken-test "%3 = lend %0 : i64\n%0 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: %0 is lent without one definition"
     "a redefined parameter")
   (test.assert-string-eq
-    (opt-verify-taken-test "%3 = addr_of %0\nstore_ptr %3, 1 : i64\nreturn 0\n")
-    "optimizer verify: address-taken var %0 is lent, but written through its address"
+    (opt-verify-taken-test "%3 = lend %2 : i64\n%2 = mov 1 : i64\nreturn 0\n")
+    "optimizer verify: %2 is lent where its definition does not dominate"
+    "a lend above the definition in one block")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %2 : i64\njump loop\nloop:\n%2 = mov %0 : i64\n%4 = load %3 : i64\n%5 = lt %4, 9 : i64\nbranch %5, loop, done\ndone:\nreturn %4\n")
+    "optimizer verify: %2 is lent where its definition does not dominate"
+    "a lend hoisted out of the loop that defines the value"))
+
+(test
+  opt-verify-lend-is-read-only
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\nstore_ptr %3, 1 : i64\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
     "a store through the address")
   (test.assert-string-eq
     (opt-verify-taken-test
-      "%3 = addr_of %0\n%4 = gep %3, 0 : u8\n%5 = mov %4 : u64\nstore_ptr %5, 1 : i64\nreturn 0\n")
-    "optimizer verify: address-taken var %0 is lent, but written through its address"
-    "a store through a copy of a gep of the address")
-  (test.assert-string-eq
-    (opt-verify-taken-test "%3 = addr_of %2\n%2 = mov 1 : i64\nreturn 0\n")
-    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
-    "an address above the definition in one block")
+      "%3 = lend %0 : i64\ncopy_bytes %3, %1, 8\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
+    "a copy to the address")
   (test.assert-string-eq
     (opt-verify-taken-test
-      "%3 = addr_of %2\njump loop\nloop:\n%2 = mov %0 : i64\n%4 = load %3 : i64\n%5 = lt %4, 9 : i64\nbranch %5, loop, done\ndone:\nreturn %4\n")
-    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
-    "an address hoisted out of the loop that defines the value"))
+      "%3 = lend %0 : i64\ncopy_bytes %1, %3, 8\nreturn 0\n")
+    ""
+    "a copy from the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\n%4 = gep %3, 0 : u8\n%5 = mov %4 : u64\nstore_ptr %5, 1 : i64\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
+    "a store through a copy of a gep of the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\n%4 = cast %3 : u64 to i64\nstore_ptr %4, 1 : i64\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
+    "a store through a cast of the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\n%2 = gt %0, 1 : i64\nbranch %2, left, join\nleft:\njump join\njoin:\n%4 = phi [%1, entry], [%3, left] : u64\nstore_ptr %4, 1 : i64\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
+    "a store through a phi that may be the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = lend %0 : i64\n%2 = gt %0, 1 : i64\n%4 = select %2, %1, %3 lanes 0 : u64\nstore_ptr %4, 1 : i64\nreturn 0\n")
+    "optimizer verify: %3 is written through its address"
+    "a store through a select that may be the address"))
 
 ;; `last` borrows its parameter on the way out only, and its self tail call
 ;; gives the parameter a new value: the loop joins both in one phi, and the
@@ -33166,7 +32991,7 @@ tailcall pos_other() : i64"))]
       (str_cat.str-cat
         "function @last(x=%0:i64, n=%1:i64) -> i64 vars 8 {\nentry:\n%2 = gt %1, 0 : i64\nbranch %2, more, done\nmore:\n%3 = sub %1, 1 : i64\n%4 = add %0, %1 : i64\ntailcall last("
         argument
-        ", %3) : i64\ndone:\n%5 = addr_of %0\n%6 = load %5 : i64\nreturn %6\n}"))))
+        ", %3) : i64\ndone:\n%5 = lend %0 : i64\n%6 = load %5 : i64\nreturn %6\n}"))))
 
 (define (opt-tailrec-lent-phis [func : (& ir.CompilerIrFunction)]) : i64
   (let
@@ -34887,45 +34712,6 @@ tailcall pos_other() : i64"))]
        %5 = gt %4, %0 : i64
        return %5"))
 
-;; Shapes where a `word` must NOT be read from a pack (#8901). In each one the
-;; word reads `%5` and the compare keeps reading it.
-;;
-;; The pack group's own storage is written through its address before the
-;; dominated read, by a store or by a call handed the address. A group whose
-;; address is taken is memory, not a value: neither its words nor its copies
-;; give a fact.
-(define (opt-global-pack-word-addr-taken-blocks [write : String]) : ir.CompilerIrBlockList
-  (irt.blocks
-    (str_cat.str-cat
-      "entry:
-         %2 = pack [%0, %1] : Pair
-         %3 = addr_of %2
-         %4 = gep %3, 8 : u8
-         "
-      write
-      "
-         jump use
-       use:
-         %5 = word %2, 1 : i64
-         %6 = gt %5, %0 : i64
-         return %6")))
-
-;; A packed var whose own address is taken: the store after the pack changes
-;; the var, not the word the pack already holds, so the word may not be read
-;; as the var.
-(define (opt-global-pack-word-value-addr-taken-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %7 = mov 3 : i64
-       %8 = addr_of %7
-       %2 = pack [%0, %7] : Pair
-       store_ptr %8, 9 : i64
-       jump use
-     use:
-       %5 = word %2, 1 : i64
-       %6 = gt %5, %0 : i64
-       return %6"))
-
 ;; The group is loop-carried: a phi joins the entry pack and a pack rebuilt in
 ;; the body, and the header reads a word of a copy of the phi. The phi is no
 ;; pack, so the copy resolves to it and the word stays.
@@ -34963,8 +34749,7 @@ tailcall pos_other() : i64"))]
 ;; any pure op within its call-free span: the second `word %2, 1` of `entry`
 ;; becomes a copy of the first, while `word %2, 0` (another index) and the
 ;; `word %2, 1` of `use` (another block) stay. `between` is spliced after the
-;; first read: a redefinition of `%2`, a store through its address, or a call
-;; must keep both reads of word 1 in `entry`.
+;; first read: a redefinition of `%2` or a call must keep both reads of word 1 in `entry`.
 (define (opt-global-word-blocks [between : String]) : ir.CompilerIrBlockList
   (irt.blocks
     (str_cat.str-cat
@@ -35678,7 +35463,9 @@ tailcall pos_other() : i64"))]
 
 (define (opt-gsf-read-twice-tail [symbols : OptGsfSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.ir-binop 6 (Add) (Global symbols.cell) (Global symbols.cell) (I64))
+    (ir.CompilerIrInstr.Load 7 (GlobalAddr symbols.cell) (I64))
+    (ir.CompilerIrInstr.Load 8 (GlobalAddr symbols.cell) (I64))
+    (ir.ir-binop 6 (Add) (Var 7) (Var 8) (I64))
     (opt-load-subst-return 6)))
 
 (define (opt-gsf-blocks [symbols : OptGsfSymbols] [call? : bool]) : ir.CompilerIrBlockList
@@ -35776,7 +35563,7 @@ tailcall pos_other() : i64"))]
 
 ;; --- GDP-1: identical element reads through a global's data pointer -----------
 ;;
-;; `gep @arr 0` is the descriptor's own address, so the u64 loaded through it is
+;; `gep &@arr 0` is the descriptor's own address, so the u64 loaded through it is
 ;; the data pointer. The two element reads are the same gep of that pointer:
 ;; GVN numbers them one address, so the second read is a copy of the first,
 ;; whether or not the global's declared type is a header type.
@@ -35807,7 +35594,7 @@ tailcall pos_other() : i64"))]
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.ir-gep 10 (Global symbols.arr) (I64 0) (I64))
+        (ir.ir-gep 10 (GlobalAddr symbols.arr) (I64 0) (I64))
         (irt.instr "%11 = load %10 : u64")
         (irt.instr "%12 = gep %11, %1 : i64")
         (irt.instr "%13 = load %12 : i64")
@@ -35888,7 +35675,7 @@ tailcall pos_other() : i64"))]
 (define (opt-gvn-element-field-blocks [mode : i64]) : ir.CompilerIrBlockList
   (irt.blocks
     (str_cat.str-cat
-      "entry:\n%1 = word %0, 0 : u64\n%2 = mul %20, 16 : i64\n%3 = gep %1, %2 : u8\nstore_ptr %3, 7 : i64\n%4 = gep %3, 8 : u8\nstore_ptr %4, 9 : i64\njump use\nuse:\n%5 = word %0, 0 : u64\n%6 = gep %5, %2 : u8\n"
+      "entry:\n%1 = word %0, 0 : (ElemPtr 16)\n%2 = mul %20, 16 : i64\n%3 = gep %1, %2 : u8\nstore_ptr %3, 7 : i64\n%4 = gep %3, 8 : u8\nstore_ptr %4, 9 : i64\njump use\nuse:\n%5 = word %0, 0 : (ElemPtr 16)\n%6 = gep %5, %2 : u8\n"
       (str_cat.str-cat
         (cond
           [(= mode 1) "%11 = gep %5, %21 : u8\nstore_ptr %11, 5 : i64\n"]
@@ -36416,19 +36203,6 @@ tailcall pos_other() : i64"))]
       (opt-global-pack-word-run
         "global_pack_word_copied"
         (opt-global-pack-word-copied-blocks))]
-    [pack-word-stored : ir.CompilerIrBlockList
-      (opt-global-pack-word-run
-        "global_pack_word_stored"
-        (opt-global-pack-word-addr-taken-blocks "store_ptr %4, 7 : i64"))]
-    [pack-word-called : ir.CompilerIrBlockList
-      (opt-global-pack-word-run
-        "global_pack_word_called"
-        (opt-global-pack-word-addr-taken-blocks
-          "%9 = call pack_word_clobber(%3) : unit"))]
-    [pack-word-value-stored : ir.CompilerIrBlockList
-      (opt-global-pack-word-run
-        "global_pack_word_value_stored"
-        (opt-global-pack-word-value-addr-taken-blocks))]
     [pack-word-phi : ir.CompilerIrBlockList
       (opt-global-pack-word-run
         "global_pack_word_phi"
@@ -36605,7 +36379,7 @@ tailcall pos_other() : i64"))]
             1))
         27]
       [(match (let
-          [instr (irt.instr "%9 = gep @pool, 8 : i64")]
+          [instr (irt.instr "%9 = gep &@pool, 8 : i64")]
           (opt.opt-global-key-for-instr instr))
           [(Some _) true]
           [(No) false])
@@ -36706,30 +36480,17 @@ tailcall pos_other() : i64"))]
               (ir.compiler-ir-block-list-view pack-word-copied))
             0))
         40]
-      ;; No fold through a group whose storage a store or a call can write, a
-      ;; loop-carried phi, a load, or a packed var written after the pack.
-      [(not (opt-global-pack-word-kept? pack-word-stored)) 49]
-      [(not (opt-global-pack-word-kept? pack-word-called)) 50]
       [(not (opt-global-pack-word-kept? pack-word-phi)) 51]
       [(not (opt-global-pack-word-kept? pack-word-load)) 52]
-      [(not (opt-global-pack-word-kept? pack-word-value-stored)) 53]
       ;; An earlier Word of the same group and index in the same block
-      ;; merges; another index, another block, a redefined group, a group
-      ;; written through its address, or a call between does not.
+      ;; merges; another index, another block, a redefined group, or a call
+      ;; between does not.
       [(not (= (opt-global-word-count "global_word" "%8 = mov 0 : i64") 3)) 54]
       [(not
           (=
             (opt-global-word-count "global_word_redef" "%2 = load %1 : Pair")
             4))
         55]
-      [(not
-          (=
-            (opt-global-word-count
-              "global_word_stored"
-              "%8 = addr_of %2
-               store_ptr %8, 7 : i64")
-            4))
-        56]
       [(not
           (=
             (opt-global-word-count
@@ -36768,14 +36529,14 @@ tailcall pos_other() : i64"))]
 (define (opt-gvn-global-gep-call-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       %3 = gep @pool, 8 : i64
+       %3 = gep &@pool, 8 : i64
        %4 = load %3 : i64
        branch %0, grow, use
      grow:
        %5 = call grow_pool() : unit
        jump use
      use:
-       %6 = gep @pool, 8 : i64
+       %6 = gep &@pool, 8 : i64
        %7 = load %6 : i64
        return %7"))
 
@@ -36876,41 +36637,42 @@ tailcall pos_other() : i64"))]
        return %3"))
 
 ;; A local whose address escapes into a call can be written through that
-;; address, so its single `mov` is not its only definition (#7972). sccp must
-;; keep the `le %0, 0` read after the call and the `add` on the else arm
-;; instead of folding both through the initializer.
+;; address (#7972). sccp must keep the `le` on what is loaded after the call and
+;; the `add` on the else arm instead of folding both through the initializer.
 (define (opt-sccp-addr-of-call-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       %0 = mov 0 : i64
-       %1 = addr_of %0
+       %0 = alloc i64
+       %1 = addr_of %0 storage 1
+       store_ptr %1, 0 : i64
        %2 = call write-through(%1) : i64
-       %3 = le %0, 0 : bool
+       %5 = load %1 : i64
+       %3 = le %5, 0 : bool
        branch %3, then, else
      then:
        return 2
      else:
-       %4 = add %0, 35 : i64
+       %4 = add %5, 35 : i64
        return %4"))
 
-;; The same escape, but the loop header reads the local before the body takes
-;; its address. The first sweep still sees the initializer and marks only the
-;; body executable; the body's `addr_of` must then lower the local so the next
-;; sweep keeps the header branch and the exit.
+;; The same escape, but the loop header reads the local before the body hands
+;; its address to the call: the header branch and the exit stay.
 (define (opt-sccp-addr-of-loop-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       %0 = mov 0 : i64
+       %0 = alloc i64
+       %2 = addr_of %0 storage 1
+       store_ptr %2, 0 : i64
        jump loop
      loop:
-       %1 = eq %0, 0 : bool
+       %4 = load %2 : i64
+       %1 = eq %4, 0 : bool
        branch %1, body, exit
      body:
-       %2 = addr_of %0
        %3 = call write-through(%2) : i64
        jump loop
      exit:
-       return %0"))
+       return %4"))
 
 (define (compiler-optimize-sccp-self-test) : i64
   (let
@@ -37114,153 +36876,6 @@ tailcall pos_other() : i64"))]
             (ir.compiler-ir-block-list-view addr-of-loop)
             (ir.compiler-ir-label "exit")))
         29]
-      [else 42])))
-
-;; --- address-taken locals are never forwarded (#7972) -----------------------
-;;
-;; `%3` copies the `lhs` parameter and then has its address passed to a call,
-;; which may store through it. The global copy must not forward `%1` into `%3`'s
-;; later reads, nor `%3` into the copy `%4` made before the call; global CSE must
-;; not reuse the pre-call `mul %3, 3` for the post-call one; and affine folding
-;; must not rewrite `add %3, 1` through `%3 = mov %1`. `%11`/`%12` are the same
-;; shapes on the untouched `rhs` parameter, which both passes still forward.
-(define (opt-addr-taken-gvn-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = mov %1 : i64
-       %4 = mov %3 : i64
-       %5 = mul %3, 3 : i64
-       %11 = mov %2 : i64
-       %6 = addr_of %3
-       %7 = call write-through(%6) : i64
-       jump next
-     next:
-       %8 = mul %3, 3 : i64
-       %9 = add %3, %4 : i64
-       %12 = add %11, %9 : i64
-       %10 = add %8, %12 : i64
-       return %10"))
-
-(define (opt-addr-taken-affine-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = mov %1 : i64
-       %10 = mov %2 : i64
-       %5 = addr_of %3
-       %6 = call write-through(%5) : i64
-       %7 = add %3, 1 : i64
-       %11 = add %10, 4 : i64
-       %9 = add %7, %11 : i64
-       return %9"))
-
-;; Block-local fold (#7973): `%3 = mov 5` is a `set!` after the address was
-;; taken and `%8` copies `%3` before a second call, so neither the constant 5
-;; nor the copy `%8 -> %3` survives the call that may rewrite `%3`. `%11` is the
-;; same constant on a local whose address is never taken, which still folds.
-(define (opt-addr-taken-fold-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = mov %1 : i64
-       %5 = addr_of %3
-       %3 = mov 5 : i64
-       %6 = call write-through(%5) : i64
-       %7 = add %3, 1 : i64
-       %8 = mov %3 : i64
-       %9 = call write-through(%5) : i64
-       %10 = add %8, %7 : i64
-       %11 = mov 4 : i64
-       %12 = add %11, 1 : i64
-       %13 = add %10, %12 : i64
-       return %13"))
-
-(define (compiler-optimize-addr-taken-forwarding-self-test) : i64
-  (let
-    [global : ir.CompilerIrBlockList
-      (let
-        [func
-          (opt-global-value-number-function
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (opt-gvn-function
-              "addr_taken_gvn"
-              (opt-gvn-scalar-params)
-              (I64)
-              (opt-addr-taken-gvn-blocks)))]
-        (opt.opt-function-take-blocks! (&mut func)))]
-    [affine : ir.CompilerIrBlockList
-      (opt.opt-affine-fold-blocks
-        16
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 16 (opt-addr-taken-affine-blocks)))]
-    [fold : ir.CompilerIrBlockList
-      (opt.opt-blocks-build
-        (opt-addr-taken-fold-blocks)
-        opt-test-optimize-block-list!
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases))]
-    (cond
-      ;; Global CSE kept the post-call multiply ...
-      [(not
-          (=
-            (opt-count-mov-dst-blocks (ir.compiler-ir-block-list-view global) 8)
-            0))
-        1]
-      ;; ... and the global copy left every read of %3, and the pre-call copy
-      ;; %4, in place.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view global) 8)
-            3))
-        2]
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view global) 9)
-            3))
-        3]
-      [(not
-          (=
-            (opt-wide-literal-rhs-var (ir.compiler-ir-block-list-view global) 9)
-            4))
-        4]
-      ;; Control: the untouched copy %11 of `rhs` is still forwarded.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var
-              (ir.compiler-ir-block-list-view global)
-              12)
-            2))
-        5]
-      ;; Affine folding left the post-call read of %3 alone ...
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view affine) 7)
-            3))
-        6]
-      ;; ... and still folded the control chain through %10 = mov %2.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var
-              (ir.compiler-ir-block-list-view affine)
-              11)
-            2))
-        7]
-      ;; Fold kept the post-call read of %3 rather than folding 5 + 1 ...
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view fold) 7)
-            3))
-        8]
-      ;; ... and the pre-call copy %8 rather than forwarding %3 into it.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view fold) 10)
-            8))
-        9]
-      ;; Control: the constant of the untaken %11 still folds %12 away.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view fold) 12)
-            (- 0 2)))
-        10]
       [else 42])))
 
 ;; --- sccp honours the wide-literal left-operand refusal ----------------------
@@ -38038,18 +37653,14 @@ tailcall pos_other() : i64"))]
     [func (opt-bool-branch-chain-capture (string.copy body))]
     [types (ast.ast-node-pool-reader-type-segment-bases)]
     [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
-    (test.assert-true
-      (opt.opt-verify-ok? (& (opt.opt-verify-function func)))
-      "valid input")
+    (opt-assert-verdict func "valid input")
     (match (opt-bool-branch-chain-function-with-context-result
       types
       (& ctx)
       false
       (& func))
       [(Result next _ changed?)
-        (test.assert-true
-          (opt.opt-verify-ok? (& (opt.opt-verify-function next)))
-          "valid output")
+        (opt-assert-verdict next "valid output")
         (test.assert-true (= changed? (!= branch 4)) (string.copy body))
         (test.assert-true
           (=
@@ -38072,81 +37683,37 @@ tailcall pos_other() : i64"))]
             "refusal preserves the whole input"))])))
 
 (test
-  bool-branch-chain-taken-left
-  (opt-bool-branch-chain-check
-    "%1 = mov 0 : i64
-     %2 = addr_of %1
-     %3 = eq %1, 0 : i64
-     store_ptr %2, 1 : i64
-     %4 = and %3, %3 : bool"
-    4))
-
-(test
-  bool-branch-chain-taken-right-clone
-  (opt-bool-branch-chain-check
-    "%1 = mov 0 : i64
-     %2 = addr_of %1
-     %3 = eq 0, %1 : i64
-     %5 = mov %3 : bool
-     store_ptr %2, 1 : i64
-     %4 = and %3, %3 : bool"
-    4))
-
-(test
-  bool-branch-chain-taken-comparison
-  (opt-bool-branch-chain-check
-    "%3 = eq %0, 0 : i64
-     %2 = addr_of %3
-     store_ptr %2, false : bool
-     %4 = and %3, %3 : bool"
-    4))
-
-(test
-  bool-branch-chain-taken-and
-  (opt-bool-branch-chain-check
-    "%3 = eq %0, 0 : i64
-     %4 = and %3, %3 : bool
-     %2 = addr_of %4
-     store_ptr %2, false : bool"
-    4))
-
-(test
   bool-branch-chain-mutable-global
   (opt-bool-branch-chain-check
-    "%3 = eq @g, 0 : i64
+    "%1 = load &@g : i64
+     %3 = eq %1, 0 : i64
      store @g, 1 : i64
      %4 = and %3, %3 : bool"
-    4))
-
-(test
-  bool-branch-chain-runtime-global
-  ;; Full verification rejects this initializer marker as an operand.
-  ;; Exercise the rewrite itself as on the single-definition fast path.
-  (let
-    [func
+    3)
+  ;; the comparison moves past the store, on the value loaded before it
+  (match (opt-bool-branch-chain-function-with-context-result
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt.opt-cfg-context-empty))
+    false
+    (&
       (opt-bool-branch-chain-capture
-        "%3 = eq 0, runtime-init@g : i64
-       %5 = mov %3 : bool
-       store @g, 1 : i64
-       %4 = and %3, %3 : bool")]
-    [frame (opt.opt-function-frame func)]
-    (test.assert-true
-      (opt.opt-function-single-defs? func)
-      "passes production entry check")
-    (test.assert-true
-      (not (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
-      "invalid marker")
-    (let
-      [blocks (opt.opt-function-take-blocks! (&mut func))]
-      (opt.opt-function-addr-taken-install! frame (& blocks))
-      (match (opt.opt-bool-branch-chain-blocks-raw
-        (ast.ast-node-pool-reader-type-segment-bases)
-        blocks
-        frame
-        64
-        (&mut (opt.opt-use-cache-new)))
-        [(Result _ _ changed?)
-          (test.assert-true (not changed?) "never clone a runtime global")]))))
+        "%1 = load &@g : i64
+         %3 = eq %1, 0 : i64
+         store @g, 1 : i64
+         %4 = and %3, %3 : bool")))
+    [(Result next _ _)
+      (let
+        [blocks (opt.opt-function-blocks (& next))]
+        (test.assert-true
+          (match (opt-gc-test-instr-at blocks 0 0)
+            [(Load 1 (GlobalAddr _) _) true]
+            [_ false])
+          "the load stays in front of the store")
+        (test.assert-true
+          (match (opt-gc-test-instr-at blocks 0 1)
+            [(Store _ _ _) true]
+            [_ false])
+          "and the store is next"))]))
 
 (test
   bool-branch-chain-redefined
@@ -38172,14 +37739,14 @@ tailcall pos_other() : i64"))]
 (test
   bool-branch-chain-stable-controls
   (opt-bool-branch-chain-check
-    "%1 = mov 0 : i64
-     %2 = addr_of %1
+    "%1 = alloc i64
+     %2 = addr_of %1 storage 1
      %3 = eq %0, 0 : i64
      store_ptr %2, 1 : i64
      %4 = and %3, %3 : bool"
     3)
   (opt-bool-branch-chain-check
-    "%1 = mov @g : i64
+    "%1 = load &@g : i64
      %3 = eq 0, %1 : i64
      %5 = mov %3 : bool
      store @g, 1 : i64
@@ -38497,84 +38064,6 @@ tailcall pos_other() : i64"))]
        exit:
          return %3")
     "parallel loop-carried phis cannot fold backedges or bypass entry"))
-
-(test
-  opt-thread-addr-taken-guards
-  (opt-thread-assert-preserved
-    (irt.blocks
-      "entry:
-         %3 = mov true : bool
-         %4 = addr_of %3
-         store_ptr %4, false : bool
-         jump header
-       header:
-         branch %3, body, exit
-       body:
-         return 1
-       exit:
-         return 0")
-    "constant-move forwarding must not bypass a store to an address-taken var")
-  (opt-thread-assert-preserved
-    (irt.blocks
-      "entry:
-         %3 = mov true : bool
-         branch %3, if_then, if_else
-       if_then:
-         %4 = addr_of %3
-         store_ptr %4, false : bool
-         jump if_merge
-       if_else:
-         jump if_merge
-       if_merge:
-         %5 = phi [7, if_then], [12, if_else] : i64
-         branch %3, bad, ok
-       bad:
-         return 1
-       ok:
-         return %5")
-    "dominating branch facts must not trust an address-taken condition")
-  (opt-thread-assert-preserved
-    (irt.blocks
-      "entry:
-         %3 = mov 0 : i64
-         %4 = eq %3, 0 : i64
-         branch %4, if_then, if_else
-       if_then:
-         %5 = addr_of %3
-         store_ptr %5, 1 : i64
-         jump if_merge
-       if_else:
-         jump if_merge
-       if_merge:
-         %6 = phi [7, if_then], [12, if_else] : i64
-         jump link
-       link:
-         %7 = eq %3, 0 : i64
-         branch %7, bad, ok
-       bad:
-         return 1
-       ok:
-         return %6")
-    "phi-chain branch facts must not trust comparisons of an address-taken var")
-  (opt-thread-assert-preserved
-    (irt.blocks
-      "entry:
-         branch %0, a, b
-       a:
-         jump merge
-       b:
-         jump merge
-       merge:
-         %5 = phi [false, a], [%1, b] : bool
-         %3 = mov 9 : i64
-         branch %5, yes, no
-       yes:
-         %4 = addr_of %3
-         %6 = load %4 : i64
-         return %6
-       no:
-         return 0")
-    "merge body mov writing an address-taken var must not be bypassed"))
 
 (define (opt-thread-first-phi-input
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -39495,24 +38984,6 @@ tailcall pos_other() : i64"))]
     Ordinary
     false))
 
-(define (opt-ssa-construct-address-taken-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %1 = mov 1 : i64
-       %2 = addr_of %1
-       %1 = mov 2 : i64
-       return %1"))
-
-(define (opt-ssa-construct-address-taken-function) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol "ssa_construct_address_taken")
-    (ir.compiler-ir-param-seq-empty)
-    (I64)
-    3
-    (opt-ssa-construct-address-taken-blocks)
-    Ordinary
-    false))
-
 (define (opt-ssa-fixed-handle-params [ty : ast.AstType]) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
     (Param "cond" (Bool) 0)
@@ -39614,25 +39085,6 @@ tailcall pos_other() : i64"))]
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-block-list-view blocks)
         ty))))
-
-(define (opt-ssa-fixed-handle-address-taken-function [ty : ast.AstType]) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol "ssa_fixed_handle_address_taken")
-    (ir.compiler-ir-param-seq-prepend
-      (Param "value" (deref (& ty)) 0)
-      (ir.compiler-ir-param-seq-empty))
-    (deref (& ty))
-    3
-    (ir.compiler-ir-blocks
-      (ir.CompilerIrBlock.Block
-        (ir.compiler-ir-label "entry")
-        (opt-test-instrs
-          (ir.CompilerIrInstr.Mov 1 (Var 0) (deref (& ty)))
-          (ir.CompilerIrInstr.AddrOf 2 1 0)
-          (ir.CompilerIrInstr.Mov 1 (Var 0) ty)
-          (irt.instr "return %1"))))
-    Ordinary
-    false))
 
 (define (opt-ssa-fixed-handle-unsupported-dst-function [ty : ast.AstType]) : ir.CompilerIrFunction
   (Function
@@ -40043,7 +39495,7 @@ tailcall pos_other() : i64"))]
    entry:
      %1 = pack [0, 0] : MaybeId
      %2 = mov %1 : MaybeId
-     %6 = addr_of %2
+     %6 = lend %2 : MaybeId
      branch %0, then, exit
    then:
      %5 = pack [1, %0] : MaybeId
@@ -40233,10 +39685,6 @@ tailcall pos_other() : i64"))]
             (ir.compiler-ir-function-seq-empty))))]
     [missing-index : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
-    [nominal-address-taken : ir.CompilerIrFunction
-      (opt-ssa-fixed-handle-address-taken-function (deref (& nominal-ty)))]
-    [nominal-address-index : ir.CompilerIrRepresentationIndex
-      (opt-ssa-representation-index-for-function nominal-address-taken)]
     [nominal-unsupported : ir.CompilerIrFunction
       (opt-ssa-fixed-handle-unsupported-dst-function (deref (& nominal-ty)))]
     [nominal-unsupported-index : ir.CompilerIrRepresentationIndex
@@ -40247,12 +39695,6 @@ tailcall pos_other() : i64"))]
         (ast.ast-node-pool-reader-type-segment-bases)
         (& over-budget))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [address-taken : ir.CompilerIrFunction
-      (opt-ssa-fixed-handle-address-taken-function (deref (& box-ty)))]
-    [address-taken-out : ir.CompilerIrFunction
-      (opt.opt-ssa-construct-function
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& address-taken))]
     [unsupported-dst : ir.CompilerIrFunction
       (opt-ssa-fixed-handle-unsupported-dst-function (deref (& dyn-array-ty)))]
     [unsupported-dst-out : ir.CompilerIrFunction
@@ -40268,12 +39710,6 @@ tailcall pos_other() : i64"))]
       [(not (opt-ssa-fixed-handle-diamond-ok? box-ty)) 7]
       [(not (opt-ssa-fixed-handle-loop-ok? (Str))) 8]
       [(not (opt-ssa-fixed-handle-loop-ok? func-ty)) 9]
-      [(not
-          (opt.opt-function-eq
-            (ast.ast-node-pool-reader-type-segment-bases)
-            address-taken
-            address-taken-out))
-        10]
       [(not
           (opt.opt-function-eq
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -40320,11 +39756,6 @@ tailcall pos_other() : i64"))]
       [(not
           (opt-ssa-representation-aware-rejected? nominal-diamond missing-index))
         20]
-      [(not
-          (opt-ssa-representation-aware-rejected?
-            nominal-address-taken
-            nominal-address-index))
-        21]
       [(not
           (opt-ssa-representation-aware-rejected?
             nominal-unsupported
@@ -40771,7 +40202,7 @@ tailcall pos_other() : i64"))]
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
         (ir.CompilerIrInstr.Alloc 3 (I64))
-        (irt.instr "%10 = addr_of %3")
+        (irt.instr "%10 = addr_of %3 storage 1")
         (irt.instr "store_ptr %10, 7 : i64")
         (ir.CompilerIrInstr.Jump
           (if non-entry-preheader?
@@ -40835,7 +40266,7 @@ tailcall pos_other() : i64"))]
                   64
                   (&mut (opt.opt-use-cache-new))
                   false
-                  (&mut (opt.opt-licm-pressure-scratch-empty)))]
+                  (&mut (opt.opt-licm-hot-scratch-empty)))]
               (cond
                 [(opt.opt-used-array-contains hot 10) 3]
                 [(not (opt.opt-used-array-contains hot 11)) 4]
@@ -41367,7 +40798,7 @@ tailcall pos_other() : i64"))]
     "entry:
        %3 = mov 0 : i64
        %6 = alloc i64
-       %10 = addr_of %6
+       %10 = addr_of %6 storage 1
        store_ptr %10, 99 : i64
        jump loop
      loop:
@@ -41386,7 +40817,7 @@ tailcall pos_other() : i64"))]
     "entry:
        %3 = mov 0 : i64
        %6 = alloc i64
-       %10 = addr_of %6
+       %10 = addr_of %6 storage 1
        store_ptr %10, 99 : i64
        jump loop
      loop:
@@ -41401,12 +40832,53 @@ tailcall pos_other() : i64"))]
      exit:
        return %8"))
 
+;; From the second round of `outer` the loaded address is the storage that the
+;; `alloc` in the inner loop starts again.
+(define (opt-licm-load-alloc-blocks [alloc? : bool]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         %3 = alloc i64
+         %4 = addr_of %3 storage 1
+         store_ptr %4, 99 : i64
+         jump outer
+       outer:
+         %5 = phi [%4, entry], [%7, latch] : u64
+         jump loop
+       loop:
+         %6 = load %5 : i64\n"
+      (if alloc?
+        "%8 = alloc i64\n%7 = addr_of %8 storage 1\n"
+        "%7 = gep %4, 0 : i64\n")
+      "branch %0, loop, latch
+       latch:
+         branch %0, outer, exit
+       exit:
+         return %6")))
+
+(test
+  licm-load-stays-below-alloc-in-loop
+  (for [round (iterator.range 0 2)]
+    (let
+      [out
+        (opt-licm-optimized-function (opt-licm-load-alloc-blocks (= round 1)))]
+      (test.assert-i64-eq
+        (opt-successor-sink-def-label
+          (ir.compiler-ir-block-list-view (opt.opt-function-blocks out))
+          6
+          (ir.compiler-ir-label-none))
+        (ir.compiler-ir-label
+          (if (= round 1)
+            "loop"
+            "outer"))
+        "a load leaves a loop only if no `alloc` in it ends what the address holds"))))
+
 (define (opt-licm-load-call-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
        %3 = mov 0 : i64
        %6 = alloc i64
-       %10 = addr_of %6
+       %10 = addr_of %6 storage 1
        store_ptr %10, 99 : i64
        jump loop
      loop:
@@ -41426,7 +40898,7 @@ tailcall pos_other() : i64"))]
     "entry:
        %3 = mov 0 : i64
        %6 = alloc i64
-       %10 = addr_of %6
+       %10 = addr_of %6 storage 1
        store_ptr %10, 99 : i64
        jump loop
      loop:
@@ -41469,7 +40941,7 @@ tailcall pos_other() : i64"))]
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
       (irt.instr "%9 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 10 (Var 9) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 9) (ElemPtr 8))
       (irt.instr "%11 = gep %10, %4 : i64")
       (irt.instr "store_ptr %11, 100 : i64"))
     8))
@@ -41484,7 +40956,7 @@ tailcall pos_other() : i64"))]
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
       (irt.instr "%9 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 10 (Var 9) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 9) (ElemPtr 8))
       (irt.instr "%11 = gep %10, %4 : i64")
       (irt.instr "%12 = gep %11, 8 : u8")
       (irt.instr "store_ptr %12, 100 : i64"))
@@ -41499,7 +40971,7 @@ tailcall pos_other() : i64"))]
       (opt-licm-loop-finish-instrs)
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
-      (ir.CompilerIrInstr.Load 10 (Var 1) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 1) (ElemPtr 8))
       (if (= mode 1)
         (ir.ir-instr-predicated-store
           (Var 10)
@@ -41562,7 +41034,7 @@ tailcall pos_other() : i64"))]
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
       (irt.instr "%9 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 10 (Var 9) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 9) (ElemPtr 8))
       (irt.instr "%11 = gep %10, %4 : i64")
       (irt.instr "store_ptr %11, 100 : i64")
       (ir.ir-call 12 symbols.touch (Nil) (I64)))
@@ -41578,7 +41050,7 @@ tailcall pos_other() : i64"))]
   (opt-licm-loop-blocks-with-body
     (opt-test-instrs-with-tail
       (opt-licm-loop-finish-instrs)
-      (ir.CompilerIrInstr.Load 8 (Var 1) (U64))
+      (ir.CompilerIrInstr.Load 8 (Var 1) (ElemPtr 8))
       (irt.instr "%9 = gep %8, %4 : i64")
       (irt.instr "store_ptr %9, 100 : i64")
       (ir.ir-call 12 symbols.touch (Nil) (I64)))
@@ -41610,7 +41082,7 @@ tailcall pos_other() : i64"))]
     (opt-test-instrs-with-tail
       (opt-licm-loop-finish-instrs)
       (irt.instr "%7 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 8 (Var 7) (U64))
+      (ir.CompilerIrInstr.Load 8 (Var 7) (ElemPtr 8))
       (irt.instr "%9 = gep %8, %4 : i64")
       (ir.CompilerIrInstr.Load 10 (Var 9) (I64))
       (irt.instr "store_ptr %9, 100 : i64"))
@@ -41620,13 +41092,10 @@ tailcall pos_other() : i64"))]
   (let
     [builder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 1)]
+    [storage (opt-test-global-storage (& ty))]
     (ir.compiler-ir-global-builder-push!
       (&mut builder)
-      (ir.CompilerIrGlobal.Global
-        name
-        ty
-        (I64 0)
-        (ir.CompilerIrGlobalStorage.Word)))
+      (ir.CompilerIrGlobal.Global name ty (Const (I64 0)) storage))
     (let
       [globals : ir.CompilerIrGlobalSeq
         (ir.compiler-ir-global-builder-to-seq builder)]
@@ -41635,10 +41104,9 @@ tailcall pos_other() : i64"))]
         (& globals)
         (& opt-test-representations)))))
 
-;; R7: a `Global` operand is a hidden rip-relative load of that global's cell,
-;; so the descriptor chain rooted at one is loop-invariant exactly when the body
-;; cannot write the cell. `tail` selects what else the body does: 0 nothing,
-;; 1 a `Store` back into the same global, 2 a call whose effects are unknown,
+;; R7: a word of a global aggregate is loop-invariant exactly when the body cannot
+;; write the global. Its address always is. `tail` selects what else the body does:
+;; 0 nothing, 1 a copy back into the same global, 2 a call whose effects are unknown,
 ;; 3 a call to the NON-RETURNING oob-abort helper -- which must read exactly
 ;; like 0, because nothing it could do is observable on the continuing path.
 (define (opt-licm-global-cell-load-blocks
@@ -41651,7 +41119,7 @@ tailcall pos_other() : i64"))]
         [(= tail 1)
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
-            (ir.CompilerIrInstr.Store cell (I64 104) (I64)))]
+            (CopyBytes (GlobalAddr cell) (Var 1) 16))]
         [(= tail 2)
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
@@ -41661,7 +41129,7 @@ tailcall pos_other() : i64"))]
             (opt-licm-loop-finish-instrs)
             (ir.ir-call 12 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit)))]
         [else (opt-licm-loop-finish-instrs)])
-      (ir.ir-gep 7 (Global cell) (I64 0) (U8))
+      (ir.ir-gep 7 (GlobalAddr cell) (I64 0) (U8))
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64)))
     8))
 
@@ -41815,7 +41283,7 @@ tailcall pos_other() : i64"))]
           (irt.instr "%8 = gep %12, 1 : i64")
           (irt.instr "%9 = load %8 : i64")
           (irt.instr "%10 = gep %12, 0 : u8")
-          (irt.instr "%11 = load %10 : u64")
+          (irt.instr "%11 = load %10 : (ElemPtr 8)")
           (irt.instr "%13 = gep %11, %6 : i64")
           (irt.instr "store_ptr %13, 9 : i64"))))))
 
@@ -41978,7 +41446,7 @@ tailcall pos_other() : i64"))]
         "%2 = gep %1, 0 : u8
          store_ptr %2, %0 : i64
          %3 = alloc i64
-         %4 = addr_of %3
+         %4 = addr_of %3 storage 1
          store_ptr %4, 5 : i64")]))
 
 ;; The callee's call-memory row, or -1 when the builder left it unresolved.
@@ -42054,6 +41522,7 @@ tailcall pos_other() : i64"))]
       "entry:
          %5 = mov 0 : i64
          %12 = alloc i64
+         %13 = addr_of %12 storage 1
          jump loop")
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "loop")
@@ -42061,7 +41530,6 @@ tailcall pos_other() : i64"))]
         (irt.instr "%6 = phi [%5, entry], [%7, body] : i64")
         (irt.instr "%8 = gep %1, 0 : i64")
         (irt.instr "%9 = load %8 : i64")
-        (ir.CompilerIrInstr.AddrOf 13 12 0)
         ;; mode 0: the call; 1 and 2: a store into the frame object
         ;; instead (FRAME-STORE); 2 also reads that word back below
         (if (= mode 0)
@@ -42606,49 +42074,6 @@ tailcall pos_other() : i64"))]
         3]
       [else 42])))
 
-(test
-  opt-licm-address-taken-high-var
-  (let
-    [frame : i64 16]
-    [blocks : ir.CompilerIrBlockList
-      (irt.blocks
-        "entry:
-           %14 = mov 0 : i64
-           %15 = addr_of %14
-           jump loop
-         loop:
-           store_ptr %15, 100 : i64
-           %1 = add %14, 1 : i64
-           branch %0, loop, exit
-         exit:
-           return %1")]
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! frame (& blocks))]
-    [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops blocks)]
-    (match (opt_natural_loop_vec.view loops)
-      [(slice loop)
-        (let
-          [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
-          [body (opt.opt-natural-loop-body-info loop)]
-          [body-instrs : i64
-            (opt.opt-loop-body-instruction-count (& blocks) (& index) body)]
-          [defs : (__tl_dyn-array i32)
-            (opt.opt-licm-loop-def-rows (& blocks) (& index) body body-instrs)]
-          (test.assert-true
-            (opt.opt-used-array-contains (& defs) 14)
-            "LICM def rows grow to include an address-taken local")
-          (test.assert-true
-            (not
-              (opt-licm-loop-may-change?
-                frame
-                false
-                false
-                (& blocks)
-                (& index)
-                loop))
-            "a read after a pointer store cannot seed a hoist"))]
-      [_ (test.assert-true false "fixture has one natural loop")])
-    (opt.opt-function-addr-taken-invalidate!)))
-
 (define (compiler-optimize-licm-self-test) : i64
   (let
     [symbols : OptLicmTestSymbols (opt-licm-test-symbols)]
@@ -42792,8 +42217,7 @@ tailcall pos_other() : i64"))]
     [call-summary : opt.OptLicmStoreSummary
       (opt-licm-summary-for-instr (ir.ir-call 81 symbols.touch (Nil) (I64)))]
     [element-summary : opt.OptLicmStoreSummary
-      (opt.opt-licm-store-summary-element-only-store
-        (opt.opt-licm-element-class-any))]
+      (opt.opt-licm-store-summary-element-only-store false)]
     ;; The clean map that feeds the clean-callee LICM refinement, read off the
     ;; call-memory rows of three fixtures: `leaf` writes no memory at all, so
     ;; its packed summary is exactly 0 and the map admits it; `writer` carries a
@@ -42979,22 +42403,16 @@ tailcall pos_other() : i64"))]
               (ir.compiler-ir-label "loop"))
             1))
         25]
-      ;; A global operand is a hidden rip-relative load of that global's cell:
-      ;; variant when the body may write globals, invariant when it provably
-      ;; cannot.
-      [(let
-          [loop-defs (opt.opt-used-array-new 0)]
-          [hoisted (opt.opt-used-array-new 0)]
-          [value (ir.CompilerIrValue.Global (opt-test-symbol "g"))]
-          (opt.opt-licm-value-invariant? false loop-defs hoisted value))
-        26]
+      ;; An operand never reads a cell: the address of a global is invariant,
+      ;; whether or not the body may write globals. A load of the cell is not
+      ;; (compiler-optimize-licm-explicit-global-load-self-test).
       [(not
           (let
             [loop-defs (opt.opt-used-array-new 0)]
             [hoisted (opt.opt-used-array-new 0)]
-            [value (ir.CompilerIrValue.Global (opt-test-symbol "g"))]
-            (opt.opt-licm-value-invariant? true loop-defs hoisted value)))
-        126]
+            [value (ir.CompilerIrValue.GlobalAddr (opt-test-symbol "g"))]
+            (opt.opt-licm-value-invariant? loop-defs hoisted value)))
+        26]
       [(opt.opt-licm-globals-clean? true) 127]
       [(not (opt.opt-licm-globals-clean? false)) 128]
       ;; The per-summary contribution to that flag: an unknown-or-header store
@@ -43010,8 +42428,7 @@ tailcall pos_other() : i64"))]
       ;; Element-only stores write element storage, which the memory model
       ;; keeps disjoint from named global cells.
       [(opt.opt-licm-store-summary-global-write?
-          (opt.opt-licm-store-summary-element-only-store
-            (opt.opt-licm-element-class-any)))
+          (opt.opt-licm-store-summary-element-only-store false))
         131]
       [(opt.opt-licm-store-summary-global-write?
           (opt.opt-licm-store-summary-empty))
@@ -43042,17 +42459,17 @@ tailcall pos_other() : i64"))]
               (ir.compiler-ir-label "loop"))
             0))
         135]
-      ;; A `Store` back into the same cell inside the body keeps the chain in.
+      ;; A copy into the same global inside the body keeps the load in. The address
+      ;; leaves.
       [(not
           (opt.opt-verify-ok?
             (& (opt.opt-verify-function (& global-store-func)))))
         136]
-      [(not
-          (=
-            (opt-count-gep-label-blocks
-              (ir.compiler-ir-block-list-view global-store)
-              (ir.compiler-ir-label "loop"))
-            1))
+      [(!=
+          (opt-count-gep-label-blocks
+            (ir.compiler-ir-block-list-view global-store)
+            (ir.compiler-ir-label "loop"))
+          0)
         137]
       [(not
           (=
@@ -43476,7 +42893,7 @@ tailcall pos_other() : i64"))]
   (opt-test-instr-seq-prepend
     (opt-licm-ls-gep 9 1 0 (U8))
     (opt-test-instr-seq-prepend
-      (opt-licm-ls-load 10 9 (U64))
+      (opt-licm-ls-load 10 9 (ElemPtr 8))
       (opt-test-instr-seq-prepend
         (irt.instr "%11 = gep %10, %4 : i64")
         (opt-test-instr-seq-prepend (irt.instr "store_ptr %11, 100 : i64") rest)))))
@@ -43500,12 +42917,12 @@ tailcall pos_other() : i64"))]
 (define (opt-licm-ls-local-object-type) : ast.AstType
   (Struct (ci.intern "LicmLocalObject")))
 
-;; `%3 = mov 0 ; %20 = alloc T ; %21 = addr_of %20 ; jump loop`
+;; `%3 = mov 0 ; %20 = alloc T ; %21 = addr_of %20 storage 1 ; jump loop`
 (define (opt-licm-ls-alloc-entry) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%3 = mov 0 : i64
      %20 = alloc LicmLocalObject
-     %21 = addr_of %20
+     %21 = addr_of %20 storage 1
      jump loop"))
 
 ;; The same, plus the sret-shaped call whose result IS `%21`.
@@ -43515,7 +42932,7 @@ tailcall pos_other() : i64"))]
     (opt-test-instr-seq-prepend
       (Alloc 20 (opt-licm-ls-local-object-type))
       (opt-test-instr-seq-prepend
-        (AddrOf 21 20 0)
+        (AddrOf 21 20 1)
         (opt-test-instr-seq-prepend
           (ir.ir-call
             22
@@ -43568,7 +42985,7 @@ tailcall pos_other() : i64"))]
   (opt-test-instr-seq-prepend
     (opt-licm-ls-gep 9 1 0 (U8))
     (opt-test-instr-seq-prepend
-      (opt-licm-ls-load 10 9 (U64))
+      (opt-licm-ls-load 10 9 (ElemPtr 8))
       (opt-test-instr-seq-prepend
         (opt-licm-ls-gep 14 10 0 (I64))
         (opt-test-instr-seq-prepend
@@ -43712,9 +43129,12 @@ tailcall pos_other() : i64"))]
       (opt-licm-ls-alias-index
         (irt.blocks
           "entry:
-         %2 = addr_of %0
-         store_ptr %2, %1 : u64
-         return %0"))
+         %2 = alloc i64
+         %3 = addr_of %2 storage 1
+         store_ptr %3, %0 : u64
+         store_ptr %3, %1 : u64
+         %4 = load %3 : u64
+         return %4"))
       -1)
     (=
       (opt-licm-ls-alias-index
@@ -43773,7 +43193,7 @@ tailcall pos_other() : i64"))]
           (opt-test-instrs
             (Mov 3 (I64 0) (I64))
             (Alloc 20 (opt-licm-ls-local-object-type))
-            (AddrOf 21 20 0)
+            (AddrOf 21 20 1)
             (ir.ir-gep 23 (Var 1) (I64 0) (U8))
             (Load 24 (Var 23) (U64))
             (ir.ir-call
@@ -44491,7 +43911,7 @@ tailcall pos_other() : i64"))]
                   (= at 0)
                   (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
-                    (ir.CompilerIrInstr.AddrOf frame var 0)))
+                    (ir.CompilerIrInstr.Lend frame (Var var) (I64))))
                 (for [index
                   (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
                   (ir.compiler-ir-instr-builder-push!
@@ -44764,7 +44184,7 @@ exit:
     (str_cat.str-cat
       "function @unswitch_exit_param(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64) -> i64 vars 13 {
 entry:
-  %4 = addr_of %3
+  %4 = lend %3 : i64
   %5 = lt 0, %0 : i64
   branch %5, pre, exit
 
@@ -44836,7 +44256,7 @@ exit:
   (test.assert-string-eq
     (opt-verify-address-taken-reason
       (opt-licm-unswitch-exit-parameters-test-function "store_ptr %4, %6 : i64"))
-    "optimizer verify: address-taken var %3 is lent, but written through its address"
+    "optimizer verify: %4 is written through its address"
     "the verifier rejects a store through the parameter's address"))
 
 ;; The var a phi reads on the edge from `label`, or -1.
@@ -44854,10 +44274,10 @@ exit:
       -1]
     [_ -1]))
 
-;; Rotation replaces reads of a header phi after the loop with an exit phi. When
-;; the phi's address is taken there, the pointer would still name the header
-;; phi, which does not dominate the exit any more.
-(define (opt-rotate-ssa-addr-taken-rotated? [taken : i64]) : bool
+;; Rotation replaces reads of a header phi after the loop with an exit phi, and a
+;; `lend` of it there is such a read: the header phi does not dominate the exit any
+;; more.
+(define (opt-rotate-ssa-lent-rotated? [taken : i64]) : bool
   (let
     [func : ir.CompilerIrFunction
       (irt.func
@@ -44879,17 +44299,16 @@ body:
   jump head
 
 exit:
-  %5 = addr_of %"
+  %5 = lend %"
           (string.int->string taken)
-          "
-  store_ptr %5, 77 : i64
+          " : i64
+  %7 = load %5 : i64
   %6 = add %2, %1 : i64
   return %6
 }"))]
     [context : opt.OptCfgContext
       (match (& func)
-        [(Function _ _ _ frame blocks _ _)
-          (opt.opt-function-addr-taken-install! frame blocks)
+        [(Function _ _ _ _ blocks _ _)
           (opt.opt-cfg-context-build-borrowed blocks)])]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
@@ -44904,13 +44323,11 @@ exit:
           (ir.compiler-ir-label "head__rotate_land"))])))
 
 (test
-  opt-rotate-ssa-refuses-an-address-taken-header-phi
+  opt-rotate-ssa-renames-a-lent-header-phi
   (test.assert-true
-    (opt-rotate-ssa-addr-taken-rotated? 1)
-    "another address-taken value does not stop the rotation")
-  (test.assert-true
-    (not (opt-rotate-ssa-addr-taken-rotated? 2))
-    "an address-taken header phi does"))
+    (opt-rotate-ssa-lent-rotated? 1)
+    "another lent value does not stop the rotation")
+  (test.assert-true (opt-rotate-ssa-lent-rotated? 2) "nor does the header phi"))
 
 ;; --- the invariant dispatch chain -------------------------------------------
 ;;
@@ -45215,7 +44632,7 @@ exit:
      body:
        %4 = gep %2, %3 : u8
        %6 = load %4 : u8
-       %7 = gep @other_base, %3 : i64
+       %7 = gep &@other_base, %3 : i64
        %8 = load %7 : i64
        %5 = add %3, 1 : i64
        jump loop
@@ -46917,6 +46334,403 @@ exit:
           [result-blocks (opt.opt-function-blocks (& result))]
           (opt.opt-block-list-eq type-bases (& blocks) result-blocks))])))
 
+(define (opt-test-simd-unroll-latch
+  [total? : bool]
+  [initial : String]
+  [after : String]
+  [body : (& str)]
+  [latch : (& str)]
+  [guard? : bool]) : unit
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq5
+          (irt.instr "%3 = mov -12 : i64")
+          (irt.instr initial)
+          (irt.instr after)
+          (irt.instr "%5 = eq %0, 0 : i64")
+          (if total?
+            (TotalEnumBranch
+              (Var 5)
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "exit"))
+            (Branch
+              (Var 5)
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "exit")))))]
+    [input : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "simd_latch")
+        (irt.params "tag=%0:i64, src=%1:i64, dst=%2:i64")
+        (I64)
+        10
+        (ir.compiler-ir-blocks-with-tail
+          (irt.blocks
+            (str_cat.str-cat
+              "body:
+                 %6 = vector_load %1, %3 lanes 4 : i64
+                 %7 = vector_add %6, %6 lanes 4 : i64
+                 vector_store %2, %3, %7 lanes 4 : i64
+                 "
+              body
+              "
+                 %3 = mov %4 : i64
+                 %4 = add %3, 4 : i64
+                 %8 = "
+              latch
+              "
+                 branch %8, body, exit
+               exit:
+                 return %3"))
+          entry)
+        Ordinary
+        false)]
+    (match (opt.opt-verify-final-function (& input))
+      [(Err message) (test.assert-true false message)]
+      [(Ok) unit])
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      [blocks (opt.opt-function-blocks out)]
+      [instrs (opt-unroll-done-test-instrs blocks "entry")]
+      (match (opt.opt-verify-final-function (& out))
+        [(Err message) (test.assert-true false message)]
+        [(Ok) unit])
+      (opt.compiler-opt-debug-leave! debug)
+      (test.assert-true
+        (= (opt-unr-has-block? blocks "body__unroll_body") guard?)
+        (string.copy latch))
+      (test.assert-true
+        (match (opt.opt-switch-branch
+          (ir.compiler-ir-instr-seq-borrow instrs 4))
+          [(Some (Var 5) yes no total)
+            (and
+              (= total total?)
+              (=
+                yes
+                (ir.compiler-ir-label
+                  (if guard?
+                    "body__unroll_guard"
+                    "body")))
+              (= no (ir.compiler-ir-label "exit")))]
+          [_ false])
+        (string.copy latch)))))
+
+(test
+  simd-unroll-latch-order
+  (let
+    [orders (array "lt %4, 100" "le %4, 100" "gt 100, %4" "ge 100, %4")]
+    (for [total? (array false true)]
+      (for [order (& orders)]
+        (opt-test-simd-unroll-latch
+          total?
+          "%4 = add %3, 4 : i64"
+          "%9 = mov 100 : i64"
+          ""
+          (str_cat.str-cat order " : u64")
+          false)
+        (opt-test-simd-unroll-latch
+          total?
+          "%4 = add %3, 4 : i64"
+          "%9 = mov 100 : i64"
+          ""
+          (str_cat.str-cat order " : i64")
+          true)))))
+
+(test
+  simd-unroll-counter-definitions
+  (opt-test-simd-unroll-latch
+    false
+    "%4 = mov 100 : i64"
+    "%9 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    false
+    "%4 = mov -8 : i64"
+    "%9 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    true)
+  (opt-test-simd-unroll-latch
+    false
+    "%4 = add %3, 112 : i64"
+    "%9 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%3 = mov -8 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%4 = mov 100 : i64"
+    ""
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%9 = mov 100 : i64"
+    "%4 = mov 100 : i64"
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%9 = mov 100 : i64"
+    "%3 = mov 0 : i64"
+    "le %4, 100 : i64"
+    false)
+  (opt-test-simd-unroll-latch
+    true
+    "%4 = add %3, 4 : i64"
+    "%9 = mov 100 : i64"
+    "%9 = select %5, -12, 100 lanes 0 : i64"
+    "le %4, %9 : i64"
+    false))
+
+(test
+  simd-unroll-rejects-skipped-inputs
+  (for [extra
+    (array
+      "%9 = add %3, 1 : i64"
+      "%9 = add %4, 1 : i64"
+      "%9 = add %9, 1 : i64"
+      "%7 = vector_add %6, %7 lanes 4 : i64")]
+    (opt-test-simd-unroll-latch
+      false
+      "%4 = add %3, 4 : i64"
+      "%9 = mov 100 : i64"
+      (& extra)
+      "le %4, 100 : i64"
+      false)))
+
+(test
+  simd-unroll-live-out
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    (for [result (array "%8" "%9")]
+      (let
+        [input
+          (irt.func
+            (str_cat.str-cat
+              "function @live_out(tag=%0:i64, src=%1:i64, dst=%2:i64) -> i64 vars 10 {
+             entry:
+               %3 = mov -12 : i64
+               %4 = add %3, 4 : i64
+               %5 = eq %0, 0 : i64
+               %9 = mov 100 : i64
+               branch %5, body, exit
+             body:
+               %6 = vector_load %1, %3 lanes 4 : i64
+               %7 = vector_add %6, %6 lanes 4 : i64
+               vector_store %2, %3, %7 lanes 4 : i64
+               %9 = mov 123 : i64
+               %3 = mov %4 : i64
+               %4 = add %3, 4 : i64
+               %5 = le %4, 100 : i64
+               branch %5, body, exit
+             exit:
+               %8 = select %5, 0, %3 lanes 0 : i64
+               return "
+              (& result)
+              "
+             }"))]
+        [out
+          (opt.opt-unroll-function
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& input)
+            (& opt-test-representations))]
+        [exit
+          (opt-unroll-done-test-instrs
+            (opt.opt-function-blocks out)
+            "body__unroll_exit")]
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-final-function (& input))))
+          "valid input")
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-final-function (& out))))
+          "valid output")
+        (if (string.eq (& result) "%8")
+          (test.assert-true
+            (and
+              (= exit.len 4)
+              (match (ir.compiler-ir-instr-seq-borrow exit 2)
+                [(BinOp 5 (Le) _ _ _) true]
+                [_ false]))
+            "the last group writes the original latch condition")
+          (test.assert-i64-eq
+            exit.len
+            0
+            "a freshened result cannot escape the group"))))
+    (opt.compiler-opt-debug-leave! debug)))
+
+(define (opt-test-simd-unroll-lend
+  [total? : bool]
+  [exit : (& str)]
+  [group? : bool]) : unit
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [body (ir.compiler-ir-label "body")]
+    [other (ir.compiler-ir-label "other")]
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq4
+          (irt.instr "%3 = mov 0 : i64")
+          (irt.instr "%4 = add %3, 2 : i64")
+          (irt.instr "%5 = eq %0, 0 : i64")
+          (if total?
+            (TotalEnumBranch (Var 5) body other)
+            (Branch (Var 5) body other))))]
+    [input : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "simd_lend")
+        (irt.params "tag=%0:i64, src=%1:i64, dst=%2:i64")
+        (Bool)
+        12
+        (ir.compiler-ir-blocks-with-tail
+          (irt.blocks
+            (str_cat.str-cat
+              "body:
+                 %6 = vector_load %1, %3 lanes 2 : i64
+                 %7 = vector_add %6, %6 lanes 2 : i64
+                 vector_store %2, %3, %7 lanes 2 : i64
+                 %3 = mov %4 : i64
+                 %4 = add %3, 2 : i64
+                 %8 = ge 32, %4 : i64
+                 branch %8, body, exit
+               exit:
+                 "
+              exit
+              "
+               other:
+                 return %5"))
+          entry)
+        Ordinary
+        false)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function input)))
+      "valid input")
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-final-function out)))
+        "a lent variable retains one dominating definition")
+      (test.assert-true
+        (=
+          (opt-unr-has-block? (opt.opt-function-blocks out) "body__unroll_body")
+          group?)
+        (string.copy exit)))
+    (opt.compiler-opt-debug-leave! debug)))
+
+(test
+  simd-unroll-lend-latch
+  (opt-test-simd-unroll-lend
+    false
+    "%9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-total-latch
+  (opt-test-simd-unroll-lend
+    true
+    "%9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-downstream
+  (opt-test-simd-unroll-lend
+    false
+    "jump sink
+   sink:
+     %9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-independent
+  (for [total? (array false true)]
+    (opt-test-simd-unroll-lend total? "return %8" true)
+    (opt-test-simd-unroll-lend
+      total?
+      "%9 = lend %5 : bool
+       %10 = load %9 : bool
+       %11 = and %10, %8 : bool
+       return %11"
+      true)))
+
+(test
+  unroll-literal-latch-order
+  (let
+    [orders (array "lt %1, 3" "le %1, 3" "gt 3, %1" "ge 3, %1")]
+    [types (array "i64" "u64")]
+    (for [ty (& types)]
+      (for [order (& orders)]
+        (let
+          [out
+            (opt-test-guarded-unroll
+              (irt.func
+                (str_cat.str-cat
+                  "function @literal_latch() -> i64 vars 3 {
+                 entry:
+                   jump body
+                 body:
+                   %0 = phi [-2, entry], [%1, body] : i64
+                   %1 = add %0, 1 : i64
+                   %2 = "
+                  order
+                  " : "
+                  ty
+                  "
+                   branch %2, body, exit
+                 exit:
+                   return %1
+                 }"))
+              false)]
+          [instrs (opt-unroll-done-test-instrs (& out) "body")]
+          (test.assert-true
+            (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+              [(Jump label) (= label (ir.compiler-ir-label "exit"))]
+              [_ false])
+            "the exact trip count uses the comparison type"))))))
+
 (test
   simd-unroll-rejects-recurrent-shuffle
   (test.assert-true
@@ -47040,7 +46854,7 @@ exit:
             "copy 0 VectorStore stays at index 5 (1 Phi + 2 Geps + 2 ops) before its trailing VectorLoad (not deferred by store pipelining)"))])))
 
 (test
-  simd-unroll-store-pipelines-pure-128bit-map
+  simd-unroll-preserves-store-order-in-pure-128bit-map
   (let
     [func : ir.CompilerIrFunction
       (irt.func
@@ -47072,16 +46886,78 @@ exit:
       [(Result result _)
         (test.assert-true
           (opt.opt-verify-ok? (& (opt.opt-verify-final-function result)))
-          "store-pipelined 128-bit map passes IR verification")
+          "unrolled 128-bit map passes IR verification")
         (let
           [out (opt.opt-function-blocks result)]
           (test.assert-true
             (=
-              19
+              7
               (opt-unroll-test-first-vector-store-index
                 out
                 (ir.compiler-ir-label "body__unroll_body")))
-            "copy 0 VectorStore is deferred to index 19 (1 Phi + 3 Geps + 5 gangs of 3 non-store ops, depth 4)"))])))
+            "copy 0 stores after its two loads and add, before copy 1 loads"))])))
+
+(test
+  simd-unroll-preserves-overlapping-128bit-map
+  (let
+    [input
+      (irt.func
+        "function @overlap(n=%0:i64, src=%1:i64) -> i64 vars 9 {
+entry:
+  %2 = gep %1, 2 : i64
+  %3 = mov 0 : i64
+  %4 = add %3, 2 : i64
+  %5 = le %4, %0 : i64
+  branch %5, body, exit
+body:
+  %6 = vector_load %1, %3 lanes 2 : i64
+  %7 = vector_load %1, %3 lanes 2 : i64
+  %8 = vector_add %6, %7 lanes 2 : i64
+  vector_store %2, %3, %8 lanes 2 : i64
+  %3 = mov %4 : i64
+  %4 = add %3, 2 : i64
+  %5 = ge %0, %4 : i64
+  branch %5, body, exit
+exit:
+  return %3
+}")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function input)))
+      "overlapping map passes IR verification")
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      [body
+        (opt-unroll-done-test-instrs
+          (opt.opt-function-blocks out)
+          "body__unroll_body")]
+      [offset : i64 0]
+      [loads : i64 0]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-final-function out)))
+        "unrolled overlapping map passes IR verification")
+      (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count body))]
+        (match (ir.compiler-ir-instr-seq-borrow body i)
+          [(VectorLoad _ _ (I64 index) _ _)
+            (test.assert-true
+              (= index offset)
+              "the previous store feeds this load")
+            (+= loads 1)]
+          [(VectorStore store)
+            (test.assert-true
+              (match (& store.index)
+                [(I64 index) (and (= index offset) (= loads 2))]
+                [_ false])
+              "each copy stores after both loads at the same offset")
+            (set! loads 0)
+            (+= offset 2)]
+          [_ unit]))
+      (test.assert-true
+        (and (> offset 2) (= loads 0))
+        "unrolled multiple complete copies"))))
 
 (define (opt-unroll-test-count-add-instr-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -47732,10 +47608,10 @@ exit:
       [(Some _) true]
       [(No) false])))
 
-;; A `Global` operand reads a cell the loop's stores can change, so a copy that
-;; carried it as an operand would read the cell at another time.
+;; No operand reads memory, so a copy may carry any of them: a var, a literal or the
+;; address of a global.
 (test
-  unroll-refuses-carried-global
+  unroll-carried-values
   (test.assert-true
     (opt-unroll-carried-value-unrolls? "%7")
     "a carried var unrolls")
@@ -47743,8 +47619,8 @@ exit:
     (opt-unroll-carried-value-unrolls? "3")
     "a carried literal unrolls")
   (test.assert-true
-    (not (opt-unroll-carried-value-unrolls? "@carried_cell"))
-    "a carried global cell is refused"))
+    (opt-unroll-carried-value-unrolls? "&@carried_cell")
+    "a carried address unrolls: it is the same on every trip"))
 
 (define (opt-unroll-done-test-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -47955,7 +47831,7 @@ exit:
         "function @update() -> i64 vars 15 {
 entry:
   %0 = alloc (Array u8 8)
-  %1 = addr_of %0
+  %1 = addr_of %0 storage 1
   %2 = entry_argc
   jump body
 body:
@@ -48004,7 +47880,7 @@ exit:
           "function @carry() -> i64 vars 13 {
 entry:
   %0 = alloc (Array u8 32)
-  %1 = addr_of %0
+  %1 = addr_of %0 storage 1
   jump body
 body:
   %2 = phi [0, entry], [%3, body] : i64
@@ -48110,6 +47986,330 @@ exit:
     (opt.opt-unroll-set-icache-scale! 4)
     (opt-unroll-test-trip-group "0" "16" "1" 4)
     (opt.opt-unroll-set-icache-scale! 0)))
+
+(define (opt-test-guarded-unroll [func : ir.CompilerIrFunction] [guard? : bool]) : ir.CompilerIrBlockList
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [functions (ir.compiler-ir-function-seq1 func)]
+    [input (ir.compiler-ir-function-seq-borrow (& functions) 0)]
+    [cell (exec.exec-new)]
+    [x (&mut (array-ref cell 0))]
+    (match (opt.opt-verify-function input)
+      [(Err message) (test.assert-true false message)]
+      [(Ok) unit])
+    (exec.program!
+      x
+      bases
+      (& (ir.compiler-ir-global-seq-empty))
+      (& functions)
+      (& (ir.compiler-ir-extern-seq-empty)))
+    (let
+      [out (opt.opt-unroll-function bases input (& opt-test-representations))]
+      (match (opt.opt-verify-function (& out))
+        [(Err message) (test.assert-true false message)]
+        [(Ok) unit])
+      (opt.compiler-opt-debug-leave! debug)
+      (test.assert-string-eq
+        (exec.pass! x bases "unroll" (& out))
+        ""
+        "unrolling preserves the result")
+      (test.assert-i64-eq
+        x.unknown
+        0
+        "the interpreter can compare both results")
+      (test.assert-true
+        (=
+          (opt-unr-has-block?
+            (opt.opt-function-blocks out)
+            "body__unroll_guard")
+          guard?)
+        "only a legal loop gets a guard")
+      (opt.opt-function-take-blocks! (&mut out)))))
+
+(define (opt-test-unroll-latch
+  [step-ty : (& str)]
+  [limit : (& str)]
+  [body : (& str)]) : unit
+  (let
+    [types (array "i64" "u64")]
+    (for [order-ty (& types)]
+      (opt-test-guarded-unroll
+        (irt.func
+          (str_cat.str-cat
+            "function @latch() -> "
+            step-ty
+            " vars 5 {
+entry:
+  %0 = mov "
+            limit
+            " : "
+            order-ty
+            "
+  jump body
+body:
+  "
+            body
+            " : "
+            order-ty
+            "
+  branch %4, body, exit
+exit:
+  return %2
+}"))
+        (string.eq step-ty order-ty)))))
+
+(test
+  unroll-guard-latch-types
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%2, body] : i64
+     %2 = add %1, 1 : i64
+     %4 = lt %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "100"
+    "%1 = phi [-2, entry], [%3, body] : u64
+     %2 = add %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "u64"
+    "-9223372036854775708"
+    "%1 = phi [9223372036854775805, entry], [%2, body] : u64
+     %2 = add %1, 1 : u64
+     %3 = mov %2 : i64
+     %4 = lt %3, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = gt %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = ge %2, %0")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %3 = mov %2 : u64
+     %4 = le %0, %3")
+  (opt-test-unroll-latch
+    "i64"
+    "-1"
+    "%1 = phi [100, entry], [%2, body] : i64
+     %2 = sub %1, 1 : i64
+     %4 = lt %0, %2"))
+
+(define (opt-test-unroll-select [step : (& str)] [latch : (& str)]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @select_bound(flag=%0:bool) -> i64 vars 7 {
+entry:
+  %1 = select %0, 100, 20 lanes 0 : i64
+  jump body
+body:
+  %2 = phi [0, entry], [%3, body] : i64
+  %3 = "
+      step
+      " %2, 1 : i64
+  %4 = lt %3, 25 : i64
+  %5 = select %4, 100, 20 lanes 0 : i64
+  "
+      latch
+      " : i64
+  branch %6, body, exit
+exit:
+  return %3
+}")))
+
+(test
+  unroll-guard-select-bound
+  (opt-test-guarded-unroll (opt-test-unroll-select "add" "%6 = lt %3, %1") true)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "add" "%6 = lt %3, %5")
+    false)
+  (opt-test-guarded-unroll (opt-test-unroll-select "sub" "%6 = lt %1, %3") true)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "sub" "%6 = lt %5, %3")
+    false)
+  (opt-test-guarded-unroll
+    (opt-test-unroll-select "sub" "%6 = le %5, %3")
+    false)
+  unit)
+
+(test
+  unroll-guard-select-length
+  (let
+    [lengths (array "%1" "%5")]
+    (for [length (& lengths)]
+      (let
+        [out
+          (opt-test-guarded-unroll
+            (opt-test-unroll-select
+              "add"
+              (str_cat.str-cat
+                "bounds_check %2, "
+                length
+                " message \"check\"\n  %6 = lt %3, 8"))
+            false)]
+        (test.assert-true
+          (=
+            (opt-unr-has-block? (& out) "body__bce_guard")
+            (string.eq length "%1"))
+          "only a length defined outside the loop can feed the bounds guard")))))
+
+(define (opt-test-unroll-entry
+  [terminator : ir.CompilerIrInstr]
+  [guard? : bool]) : ir.CompilerIrInstrSeq
+  (let
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq2 (irt.instr "%1 = eq %0, 0 : i64") terminator))]
+    [blocks
+      (ir.compiler-ir-blocks-with-tail
+        (irt.blocks
+          "body:
+             %2 = phi [0, entry], [%3, body] : i64
+             %3 = add %2, 1 : i64
+             %4 = lt %3, 100 : i64
+             branch %4, body, exit
+           exit:
+             return %3
+           other:
+             return 1")
+        entry)]
+    [out
+      (opt-test-guarded-unroll
+        (ir.CompilerIrFunction.Function
+          (ir.compiler-ir-symbol "dispatch")
+          (irt.params "tag=%0:i64")
+          (I64)
+          5
+          blocks
+          Ordinary
+          false)
+        guard?)]
+    (opt-unroll-done-test-instrs (& out) "entry")))
+
+(define (opt-test-unroll-dispatch [total? : bool] [first? : bool]) : unit
+  (let
+    [body (ir.compiler-ir-label "body")]
+    [other (ir.compiler-ir-label "other")]
+    [guard (ir.compiler-ir-label "body__unroll_guard")]
+    [yes
+      (if first?
+        body
+        other)]
+    [no
+      (if first?
+        other
+        body)]
+    [instrs
+      (opt-test-unroll-entry
+        (if total?
+          (TotalEnumBranch (Var 1) yes no)
+          (Branch (Var 1) yes no))
+        true)]
+    (test.assert-true
+      (match (opt.opt-switch-branch (ir.compiler-ir-instr-seq-borrow instrs 1))
+        [(Some (Var 1) t f total)
+          (and
+            (= total total?)
+            (=
+              t
+              (if first?
+                guard
+                other))
+            (=
+              f
+              (if first?
+                other
+                guard)))]
+        [_ false])
+      "only the loop edge changes, preserving the branch kind")))
+
+(test
+  unroll-guard-dispatch
+  (opt-test-unroll-dispatch false true)
+  (opt-test-unroll-dispatch false false)
+  (opt-test-unroll-dispatch true true)
+  (opt-test-unroll-dispatch true false)
+  (opt-test-unroll-entry
+    (irt.instr "switch %0 base 0 [0:body] default other : i64")
+    false)
+  (opt-test-unroll-entry
+    (TotalEnumSwitch
+      (Var 0)
+      0
+      (ir.compiler-ir-switch-case-seq1 (Case 0 (ir.compiler-ir-label "body")))
+      (ir.compiler-ir-label "other")
+      (ir.compiler-ir-label-none))
+    false)
+  unit)
+
+(define (opt-test-unroll-counter-types
+  [phi : (& str)]
+  [step : (& str)]
+  [copy : (& str)]
+  [order : (& str)]
+  [accepted? : bool]) : unit
+  (let
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             jump body
+           body:
+             %1 = phi [0, entry], [%2, body] : "
+          phi
+          "
+             %2 = add %1, 1 : "
+          step
+          "
+             %3 = mov %2 : "
+          copy
+          "
+             %4 = lt %3, %0 : "
+          order
+          "
+             branch %4, body, exit
+           exit:
+             return %2"))]
+    [view (ir.compiler-ir-block-list-view (& blocks))]
+    (test.assert-true
+      (=
+        (match (opt.opt-unroll-block-shape
+          (& blocks)
+          (ir.compiler-ir-label "entry")
+          (& (array-ref view 1)))
+          [(Some _) true]
+          [(No) false])
+        accepted?)
+      (str_cat.str-cat phi "/" step "/" copy "/" order))))
+
+(test
+  unroll-guard-counter-types
+  (opt-test-unroll-counter-types "i64" "i64" "u64" "bool" true)
+  (opt-test-unroll-counter-types "u64" "u64" "u64" "bool" false)
+  (opt-test-unroll-counter-types "i64" "u64" "i64" "u64" true)
+  (opt-test-unroll-counter-types "i32" "i64" "i64" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i32" "i64" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "i32" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "bool" "i64" false)
+  (opt-test-unroll-counter-types "i64" "i64" "i64" "i32" false))
 
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
@@ -50082,8 +50282,6 @@ exit:
 (test
   gep-offset-exit-gep-base-must-reach-preheader
   (for [mode (iterator.range 0 2)]
-    (opt.opt-function-addr-taken-install! 0 (& (irt.blocks "entry:\nreturn")))
-    (opt.opt-loop-taint-install! 0 (& (irt.blocks "entry:\nreturn")))
     (let
       [after? : bool (= mode 1)]
       [func (opt-gep-exit-base-test-function after?)]
@@ -50732,7 +50930,6 @@ exit:
 (define (compiler-optimize-flag-facts-self-test) : i64
   (let
     [blocks : ir.CompilerIrBlockList (opt-flag-facts-test-blocks)]
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 8 (& blocks))]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build-borrowed (& blocks))]
     [sources : opt.OptValueSources
@@ -50865,7 +51062,6 @@ exit:
         (Ordinary)
         false)]
     [valid : bool (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))]
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 2 (& blocks))]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build-borrowed (& blocks))]
     [out : ir.CompilerIrBlockList
@@ -51831,14 +52027,12 @@ exit:
 (define (opt-gep-split-mutable-source-check
   [base : String]
   [offset : String]
-  [call? : bool]
-  [split? : bool]
-  [valid? : bool]) : bool
+  [call? : bool]) : bool
   (let
     [blocks : ir.CompilerIrBlockList
       (irt.blocks
         (str_cat.str-cat
-          "entry:\n%2 = gep "
+          "entry:\n%5 = load &@g : u64\n%6 = load &@offset : i64\n%2 = gep "
           base
           ", "
           offset
@@ -51852,7 +52046,7 @@ exit:
         (opt-test-symbol "gep_mutable_capture")
         (irt.params "base=%0:u64, value=%1:i64")
         (I64)
-        5
+        7
         (ir.clone-compiler-ir-block-list (& blocks))
         Ordinary
         false)]
@@ -51862,100 +52056,31 @@ exit:
         (& function))]
     [actual (opt.opt-function-blocks (& rewritten))]
     (and
-      ;; RuntimeGlobal is invalid as an instruction operand: refusal must
-      ;; retain that verifier rejection instead of turning it into a read.
-      (= (opt.opt-verify-ok? (& (opt.opt-verify-function (& function)))) valid?)
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& function))))
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& rewritten))))
+      ;; No rewrite reads a cell again: two captures and the pointee.
+      (= (opt-count-load-blocks (ir.compiler-ir-block-list-view actual)) 3)
       (=
-        (opt.opt-verify-ok? (& (opt.opt-verify-function (& rewritten))))
-        valid?)
-      (if split?
-        (=
-          (opt-gep-split-test-gep-count (ir.compiler-ir-block-list-view actual))
-          3)
-        (opt.opt-block-list-eq
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (& blocks)
-          actual)))))
+        (opt-gep-split-test-gep-count (ir.compiler-ir-block-list-view actual))
+        3))))
 
 (test
   gep-split-mutable-global-capture
   (let
-    [bases : (Array String 9)
-      (array "@g" "runtime-init@g" "%0" "%0" "@g" "&@g" "4096" "%0" "%0")]
-    [offsets : (Array String 9)
-      (array
-        "0"
-        "0"
-        "@offset"
-        "runtime-init@offset"
-        "@offset"
-        "0"
-        "1"
-        "-1"
-        "%1")]
-    (for [mode (iterator.range 0 9)]
+    [bases : (Array String 7) (array "%5" "%0" "%5" "&@g" "4096" "%0" "%0")]
+    [offsets : (Array String 7) (array "0" "%6" "%6" "0" "1" "-1" "%1")]
+    (for [mode (iterator.range 0 7)]
       (for [effect (iterator.range 0 2)]
         (test.assert-true
           (opt-gep-split-mutable-source-check
             (string.copy (array-ref bases mode))
             (string.copy (array-ref offsets mode))
-            (= effect 1)
-            (>= mode 5)
-            (not (or (= mode 1) (= mode 3))))
+            (= effect 1))
           (str_cat.str-cat
-            "GEP capture keeps mutable operands across effects, case "
+            "a gep over a loaded cell never reads it again, case "
             (string.int->string mode)
             "/"
             (string.int->string effect)))))))
-
-;; An index naming an address-taken var reads its storage (#8913). The store
-;; through its address sits between the gep and both uses, so per-use clones
-;; would read the stored value: the gep stays shared. Over a var whose address
-;; is not taken the same gep splits.
-(test
-  gep-split-addr-taken-capture
-  (for [taken (iterator.range 2 4)]
-    (let
-      [blocks : ir.CompilerIrBlockList
-        (irt.blocks
-          (str_cat.str-cat
-            "entry:\n%2 = add %1, 1 : i64\n%3 = add %1, 2 : i64\n%4 = addr_of %"
-            (string.int->string taken)
-            "\n%5 = gep %0, %2 : i64\nstore_ptr %4, 3 : i64\n%6 = load %5 : i64\nstore_ptr %5, %1 : i64\nreturn %6"))]
-      [function : ir.CompilerIrFunction
-        (Function
-          (opt-test-symbol "gep_split_addr_taken")
-          (irt.params "base=%0:u64, value=%1:i64")
-          (I64)
-          7
-          (ir.clone-compiler-ir-block-list (& blocks))
-          Ordinary
-          false)]
-      [_addr-taken : unit
-        (opt.opt-function-addr-taken-install!
-          (opt.opt-function-frame function)
-          (opt.opt-function-blocks function))]
-      [rewritten : ir.CompilerIrFunction
-        (opt-gep-split-function
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (& function))]
-      [actual (opt.opt-function-blocks (& rewritten))]
-      (test.assert-true
-        (opt.opt-verify-ok? (& (opt.opt-verify-function (& rewritten))))
-        "gep split over an address-taken index keeps valid IR")
-      (test.assert-true
-        (if (= taken 2)
-          (opt.opt-block-list-eq
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (& blocks)
-            actual)
-          (=
-            (opt-gep-split-test-gep-count
-              (ir.compiler-ir-block-list-view actual))
-            3))
-        (str_cat.str-cat
-          "gep split re-evaluates an index only when its address is not taken, case "
-          (string.int->string taken))))))
 
 ;; Compare the whole block list, including access order, fresh operands and
 ;; widths. An empty expectation means the original function must survive.
@@ -52054,12 +52179,6 @@ exit:
         "store_owned %4 -> %3 : i64"
         "%6 = load %5 : i64"
         "%6 = mov %3 : u64"
-        "%6 = addr_of %0\nstore_ptr %6, 9 : u64"
-        "%6 = addr_of %0\n%7 = call mutate(%6) : unit"
-        "%6 = addr_of %1\nstore_ptr %6, 9 : i64"
-        "%6 = addr_of %2\nstore_ptr %6, 9 : i64"
-        "%6 = addr_of %3\nstore_ptr %6, 9 : u64"
-        "%6 = addr_of %5\nstore_ptr %6, 9 : u64"
         "%2 = mov 0 : i64"
         "%0 = mov 0 : u64"
         "%3 = mov 0 : u64"
@@ -52072,11 +52191,11 @@ exit:
           "\nstore_ptr %5, %4 : i64")
         "")))
   (let
-    [bases (array "@g" "%9" "%8")]
+    [bases (array "%10" "%9" "%8")]
     (for [base (& bases)]
       (opt-check-gep-fields
         (str_cat.str-cat
-          "%8 = addr_of %0\n%2 = mul %1, 24 : i64\n%3 = gep "
+          "%8 = lend %0 : u64\n%10 = load &@g : u64\n%10 = load &@h : u64\n%2 = mul %1, 24 : i64\n%3 = gep "
           (string.copy base)
           ", %2 : u8\n%4 = load %3 : i64\nstore @g, 9 : u64\n%5 = gep %3, 8 : u8\nstore_ptr %5, %4 : i64")
         ""))))
@@ -53494,7 +53613,7 @@ exit:
 (test
   loop-counter-recovery
   (let
-    [rows : (Array String 45)
+    [rows : (Array String 60)
       (array
         "0"
         "%8 = add %3, 1 : i64\n%9 = lt %8, %0 : i64"
@@ -53510,6 +53629,21 @@ exit:
         "0"
         "%8 = add %3, 1 : i64\n%6 = add %3, 3 : i64\n%7 = sub %6, 2 : i64\n%9 = lt %7, %0 : i64"
         "%3 0 %8 %0"
+        "%2"
+        "%4 = cast %3 : i64 to u64\n%5 = cast %4 : u64 to i64\n%6 = add %5, 1 : i64\n%8 = mov %6 : i64\n%7 = cast %0 : u64 to i64\n%9 = lt %8, %7 : bool"
+        "%3 %2 %6 %0"
+        "0"
+        "%8 = add %3, 1 : i64\n%7 = add 1, %3 : i64\n%9 = lt %7, %0 : i64"
+        "%3 0 %8 %0"
+        "0"
+        "%8 = add 1, %3 : i64\n%9 = lt %8, %0 : i64"
+        "no"
+        "0"
+        "%8 = add %1, 1 : i64\n%7 = add %3, 1 : i64\n%9 = lt %7, %0 : i64"
+        "no"
+        "0"
+        "%8 = add %3, 1 : i64\n%7 = cast %0 : i64 to i32\n%9 = lt %8, %7 : i64"
+        "no"
         ;; the counter before its step, or after another one
         "0"
         "%8 = add %3, 1 : i64\n%9 = lt %3, %0 : i64"
@@ -54105,9 +54239,12 @@ exit:
        jump l__bce_fast
        l__bce_fast:
        %15 = add %9, 1 : i64\n"
-      (if (= mode 4)
-        "%16 = add %15, 1 : i64\n%17 = le %16, %0 : i64\n"
-        "%17 = lt %15, %0 : i64\n")
+      (cond
+        [(= mode 4) "%16 = add %15, 1 : i64\n%17 = le %16, %0 : i64\n"]
+        [(= mode 6) "%17 = lt %15, %0 : u64\n"]
+        [(= mode 7) "%16 = mov %10 : i64\n%17 = lt %15, %16 : i64\n"]
+        [(= mode 8) "%16 = mov %0 : i64\n%17 = lt %15, %16 : i64\n"]
+        [else "%17 = lt %15, %0 : i64\n"])
       (if (= mode 5)
         "branch %17, h__bce_fast, again
        again:
@@ -54117,6 +54254,34 @@ exit:
       "exit:
        return 0
        }")))
+
+(test
+  unroll-multi-block-latch-order-and-bound
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    (for [mode (iterator.range 6 9)]
+      (let
+        [func (opt-unroll-mb-entry-function mode)]
+        [out
+          (opt.opt-unroll-function
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& func)
+            (& opt-test-representations))]
+        (test.assert-true (opt-gm-verified? (& func)) "valid multi-block input")
+        (test.assert-true (opt-gm-verified? (& out)) "valid multi-block output")
+        (test.assert-true
+          (=
+            (opt-unr-has-block?
+              (opt.opt-function-blocks out)
+              "h__bce_fast__unroll2_guard")
+            (= mode 8))
+          "only a signed latch with a loop-invariant limit admits a pair")))
+    (opt.compiler-opt-debug-leave! debug)))
 
 (define (compiler-optimize-unroll-mb-entry-self-test) : i64
   (for [mode (iterator.range 0 6)]
@@ -55037,21 +55202,19 @@ exit:
             "  %21 = gep %26, 16 : u8\n  %18 = load %21 : i64")
           kept)
         16]
-      [(not
-          (=
-            (opt-licm-deref-case
-              (opt-licm-deref-pair)
-              "  %26 = addr_of %2"
-              "  %18 = load %26 : i64")
-            hoisted))
+      [(!=
+          (opt-licm-deref-case
+            (opt-licm-deref-pair)
+            "  %26 = lend %2 : i64"
+            "  %18 = load %26 : i64")
+          hoisted)
         17]
-      [(not
-          (=
-            (opt-licm-deref-case
-              (opt-licm-deref-pair)
-              "  %26 = addr_of %2"
-              "  %21 = gep %26, 8 : u8\n  %18 = load %21 : i64")
-            kept))
+      [(!=
+          (opt-licm-deref-case
+            (opt-licm-deref-pair)
+            "  %26 = lend %2 : i64"
+            "  %21 = gep %26, 8 : u8\n  %18 = load %21 : i64")
+          kept)
         25]
       ;; An enum may be a nullary variant's 8-byte tag object: only the tag.
       [(not
@@ -55088,23 +55251,21 @@ exit:
           (opt-licm-declare-global
             (opt-test-symbol "deref_table")
             (ast.ast-ty-dyn-array (& (I64))))
-          (not
-            (=
-              (opt-licm-deref-case
-                (opt-licm-deref-xs)
-                ""
-                "  %21 = gep @deref_table, 1 : i64\n  %18 = load %21 : i64")
-              hoisted)))
+          (!=
+            (opt-licm-deref-case
+              (opt-licm-deref-xs)
+              ""
+              "  %21 = gep &@deref_table, 1 : i64\n  %18 = load %21 : i64")
+            hoisted))
         22]
       [(begin
           (opt-licm-declare-global (opt-test-symbol "deref_raw") (U64))
-          (not
-            (=
-              (opt-licm-deref-case
-                (opt-licm-deref-xs)
-                ""
-                "  %18 = load @deref_raw : i64")
-              kept)))
+          (!=
+            (opt-licm-deref-case
+              (opt-licm-deref-xs)
+              ""
+              "  %18 = load &@deref_raw : i64")
+            kept))
         23]
       ;; A second, late visit sees the first one's preheader and still finds
       ;; no evidence for a raw read.
@@ -55339,7 +55500,7 @@ exit:
             0))
         (I64 0)
         (I64))
-      (ir.CompilerIrInstr.Load 9 (Var 8) (I64))
+      (ir.CompilerIrInstr.Load 9 (Var 8) (ElemPtr 8))
       (irt.instr "%12 = gep %9, %3 : i64")
       (ir.CompilerIrInstr.Load 13 (Var 12) (I64))
       (irt.instr "%14 = eq %13, %1 : bool")
@@ -55958,7 +56119,6 @@ exit:
           [(No) false])]
       [readonly? : bool
         (let
-          [no-addr-taken : (__tl_dyn-array bool) (__tl_make-array bool 0)]
           [ok? : bool true]
           (for [block (ir.compiler-ir-block-list-view opt-blocks)]
             (match block
@@ -55966,7 +56126,6 @@ exit:
                 (unless
                   (opt.opt-loop-call-readonly-instrs?
                     (& summaries.call-memory)
-                    (& no-addr-taken)
                     instrs)
                   (set! ok? false))]))
           ok?)]
@@ -56025,7 +56184,7 @@ exit:
         "loop calling trap-only bounds-check helper is classified read-only"))
     (opt.opt-external-summaries-clear!)))
 
-;; --- ALIAS-3: the typed-word rule --------------------------------------------
+;; --- a store of another type keeps the load in the loop (#12919) ---------------
 ;;
 ;; The shape the memory-root census is made of, in the smallest program that
 ;; has it. One loop, one write, and a descriptor chain reached through a
@@ -56041,20 +56200,9 @@ exit:
 ;;
 ;; `%6` is NOT a header-slot address: `%2` is a `(&mut ...)` parameter, not a
 ;; descriptor handle, not an `Alloc` of this function and not a global, so
-;; every other disjointness proof declines it and would leave `%7` in the loop
-;; with the whole chain behind it. What moves it is the ONLY fact that
-;; holds here without an aliasing rule: the store writes an `i64` word and `%7`
-;; reads a descriptor-handle word, and a store of one alias class cannot write
-;; a word of another.
-;;
-;; The negatives are the boundary of exactly that claim. The first is the one
-;; the packet's parameter-root rule would have moved and this one must not: a
-;; SAME-CLASS load off the same parameter (`out.len`, an i64, against an i64
-;; element store) is refused, because separating those two words needs the
-;; objects to be disjoint and this language does not make two borrows disjoint
-;; (see opt-licm-root-disjoint-store?). It is also the control that proves the
-;; positive comes from the class rule and not from some header-slot path: if
-;; `%6` were classified as a descriptor word, this load would move too.
+;; every disjointness proof declines it. The store writes an `i64` word and `%7`
+;; reads a descriptor-handle word, which proves nothing: a raw pointer may touch
+;; memory of any type. So `%7` stays in the loop, with the chain behind it.
 (define (opt-ec-params) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
     (Param "cond" (Bool) 0)
@@ -56112,7 +56260,7 @@ exit:
 ;;           %7  = load %6 : <load-ty>          THE CANDIDATE
 ;;           %12 = load %11 : (__tl_dyn-array i64)
 ;;           %8  = gep %12, 0 : i64             the descriptor's data slot
-;;           %9  = load %8 : u64                the element buffer
+;;           %9  = load %8 : (ElemPtr 8)        the element buffer
 ;;           %10 = gep %9, %4 : i64             one element of it
 ;;           <write>
 ;;           %5  = add %4, 1 ; branch %0, body, exit
@@ -56149,7 +56297,7 @@ exit:
           (ir.CompilerIrInstr.Load 7 (Var 6) load-ty)
           (ir.CompilerIrInstr.Load 12 (Var 11) (opt-ec-descriptor-handle-type))
           (irt.instr "%8 = gep %12, 0 : i64")
-          (irt.instr "%9 = load %8 : u64")
+          (irt.instr "%9 = load %8 : (ElemPtr 8)")
           (irt.instr "%10 = gep %9, %4 : i64")
           pre
           write)
@@ -56162,7 +56310,7 @@ exit:
   (opt-ec-loop-blocks-general head-offset load-ty (Mov 14 (I64 0) (I64)) write))
 
 ;; The same loop with an INDIRECT call in front of the write: it may land on
-;; any function of the program, so it writes words no static type bounds.
+;; any function of the program.
 (define (opt-ec-loop-blocks-with-call
   [load-ty : ast.AstType]
   [write : ir.CompilerIrInstr]) : ir.CompilerIrBlockList
@@ -56172,12 +56320,11 @@ exit:
     (irt.instr "%13 = call* %20() : i64")
     write))
 
-;; One scalar element store of class i64: the write the whole rule is about.
+;; One scalar element store.
 (define (opt-ec-element-store-i64) : ir.CompilerIrInstr
   (irt.instr "store_ptr %10, 100 : i64"))
 
-;; The same element store writing a DESCRIPTOR HANDLE -- the candidate's own
-;; class -- which the rule must refuse.
+;; The same element store writing a DESCRIPTOR HANDLE, the candidate's own type.
 (define (opt-ec-element-store-handle) : ir.CompilerIrInstr
   (ir.CompilerIrInstr.StorePtr
     (Var 10)
@@ -56185,13 +56332,12 @@ exit:
     (opt-ec-descriptor-handle-type)))
 
 ;; A store through the `raw` parameter: a pointer whose provenance the walk
-;; cannot place, so it is a header-or-unknown store and no class bounds it.
+;; cannot place, so it is a header-or-unknown store.
 (define (opt-ec-raw-store) : ir.CompilerIrInstr
   (irt.instr "store_ptr %20, 100 : i64"))
 
 ;; A write to a GLOBAL CELL. The cell may hold the very object the parameter
-;; borrows, and `(set! g v)` copies a whole aggregate over it, so it names no
-;; class at all.
+;; borrows, and `(set! g v)` copies a whole aggregate over it.
 (define (opt-ec-cell-store [global : i64]) : ir.CompilerIrInstr
   (Store global (Var 12) (opt-ec-descriptor-handle-type)))
 
@@ -56235,63 +56381,55 @@ exit:
     (ir.compiler-ir-label "loop")
     7))
 
-(define (compiler-optimize-licm-element-class-self-test) : i64
+(define (compiler-optimize-licm-store-type-self-test) : i64
   (let
-    ;; positive: a descriptor-handle word off `out`, against an i64 element
-    ;; store. Different classes, so the load and the two links behind it leave.
-    [moved : ir.CompilerIrBlockList
+    ;; a descriptor-handle word off `out`, against an i64 element store.
+    [other-type : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-element-store-i64)))]
-    ;; negative 1 -- the packet's rule, refused: a SAME-CLASS i64 word off the
-    ;; same parameter (`out.len`) against the same i64 element store.
+    ;; an i64 word off the same parameter (`out.len`) against the same store.
     [same-class : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks 8 (I64) (opt-ec-element-store-i64)))]
-    ;; negative 2: the store writes the candidate's OWN class.
+    ;; the store writes the candidate's own type.
     [same-word : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-element-store-handle)))]
-    ;; negative 3: a store through a pointer of unknown provenance.
+    ;; a store through a pointer of unknown provenance.
     [raw : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-raw-store)))]
-    ;; negative 4: an indirect call in the loop.
+    ;; an indirect call in the loop.
     [indirect : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks-with-call
           (opt-ec-descriptor-handle-type)
           (opt-ec-element-store-i64)))]
-    ;; negative 5: a write to a global cell that may hold this very object.
+    ;; a write to a global cell that may hold this very object.
     [cell : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-cell-store (opt-test-symbol "ec_cell"))))]
-    ;; negative 6: an i64 word against an i32 element store. The classes
-    ;; differ, but a register-resident aggregate's i64 word holds i32 fields.
+    ;; an i64 word against an i32 element store.
     [register-word : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks 8 (I64) (irt.instr "store_ptr %10, 100 : i32")))]
     (cond
-      ;; the candidate moved to the preheader...
-      [(not (opt-ec-hoisted? moved)) 1]
-      ;; ...and is gone from the body
-      [(opt-ec-kept? moved) 2]
-      ;; and the data slot and the buffer behind it came out with it: three
-      ;; loads in the preheader, none left in the loop
-      [(not (= (opt-fz-preheader-loads moved) 3)) 3]
-      [(!= (opt-fz-body-loads (& moved)) 0) 4]
-      ;; every negative keeps the candidate in the loop
+      ;; every write keeps the candidate in the loop, and the chain with it
+      [(opt-ec-hoisted? other-type) 1]
+      [(not (opt-ec-kept? other-type)) 2]
+      [(!= (opt-fz-preheader-loads other-type) 0) 3]
       [(opt-ec-hoisted? same-class) 5]
       [(not (opt-ec-kept? same-class)) 6]
       [(opt-ec-hoisted? same-word) 7]
@@ -56302,19 +56440,19 @@ exit:
       [(opt-ec-hoisted? cell) 12]
       ;; and a refused candidate takes the whole chain down with it: nothing
       ;; behind it reaches the preheader either
-      [(not (= (opt-fz-preheader-loads raw) 0)) 13]
-      [(not (= (opt-fz-preheader-loads indirect) 0)) 14]
-      [(not (= (opt-fz-preheader-loads cell) 0)) 15]
+      [(!= (opt-fz-preheader-loads raw) 0) 13]
+      [(!= (opt-fz-preheader-loads indirect) 0) 14]
+      [(!= (opt-fz-preheader-loads cell) 0) 15]
       [(opt-ec-hoisted? register-word) 16]
       [(not (opt-ec-kept? register-word)) 17]
       [else 42])))
 
 (test
-  licm-element-class-typed-word
+  licm-store-of-another-type-keeps-load
   (test.assert-i64-eq
-    (compiler-optimize-licm-element-class-self-test)
+    (compiler-optimize-licm-store-type-self-test)
     42
-    "a load of a descriptor-handle word off a `(&mut ...)` parameter leaves a loop whose only write is an i64 element store, and the descriptor's data slot and buffer leave with it; a same-class i64 word off that same parameter, an element store of the candidate's own class, a store through a pointer of unknown provenance, an indirect call in the loop, a whole-cell global write, and an i32 element store against an i64 register word each keep the chain inside"))
+    "a load of a word off a `(&mut ...)` parameter stays in a loop with an element store of its own or another type, a store through a pointer of unknown provenance, an indirect call or a whole-cell global write"))
 
 (test
   licm-root-disjointness
@@ -56567,10 +56705,6 @@ exit:
 
 (define (compiler-optimize-affine-env-reference-self-test) : i64
   (let
-    ;; The env reads the address-taken set the pass manager installed; this
-    ;; fixture takes no address.
-    [_addr-taken : unit
-      (opt.opt-function-addr-taken-install! 0 (& (ir.compiler-ir-blocks)))]
     [frame : i64 33]
     [env : opt.OptAffineEnv (opt.opt-affine-env-new frame)]
     [expected : (__tl_dyn-array opt.OptAffineRec)
@@ -56634,10 +56768,6 @@ exit:
 
 (define (compiler-optimize-affine-env-boundary-self-test) : i64
   (let
-    ;; The env reads the address-taken set the pass manager installed; this
-    ;; fixture takes no address.
-    [_addr-taken : unit
-      (opt.opt-function-addr-taken-install! 0 (& (ir.compiler-ir-blocks)))]
     [env : opt.OptAffineEnv (opt.opt-affine-env-new 1100)]
     [other : opt.OptAffineEnv (opt.opt-affine-env-new 4)]
     [empty : opt.OptAffineEnv (opt.opt-affine-env-new 0)]
@@ -56803,8 +56933,7 @@ exit:
 
 (define (opt-affine-sums [input : String]) : String
   (let
-    [func
-      (opt-cfg-test-function (opt-test-addr-taken-blocks 16 (irt.blocks input)))]
+    [func (opt-cfg-test-function (irt.blocks input))]
     [cache (opt.opt-use-cache-new)]
     [blocks
       (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))]
@@ -56965,13 +57094,13 @@ exit:
         "%13 = add %12, %9 : i64"
         "%13 = add %12, %10 : i64"
         "%13 = add %12, %11 : i64"
-        "%13 = addr_of %4"
-        "%13 = addr_of %5"
-        "%13 = addr_of %6"
-        "%13 = addr_of %7"
-        "%13 = addr_of %9"
-        "%13 = addr_of %10"
-        "%13 = addr_of %11")]
+        "%13 = addr_of %4 storage 1"
+        "%13 = addr_of %5 storage 1"
+        "%13 = addr_of %6 storage 1"
+        "%13 = addr_of %7 storage 1"
+        "%13 = addr_of %9 storage 1"
+        "%13 = addr_of %10 storage 1"
+        "%13 = addr_of %11 storage 1")]
     (for [i (iterator.range 0 (array-length tails))]
       (let
         [input
@@ -57114,20 +57243,6 @@ exit:
              return %4"
         "entry:
              %2 = add %0, %1 : i64
-             %3 = add %0, 9 : i64
-             %5 = addr_of %1
-             store_ptr %5, 23 : i64
-             %4 = add %3, %1 : i64
-             return %4"
-        "entry:
-             %2 = add %0, %1 : i64
-             %3 = add %0, 9 : i64
-             %5 = addr_of %2
-             store_ptr %5, 23 : i64
-             %4 = add %3, %1 : i64
-             return %4"
-        "entry:
-             %2 = add %0, %1 : i64
              %3 = add %0, 9 : i32
            %5 = add %1, 21 : i64
            %6 = add %0, 11 : i64
@@ -57166,19 +57281,19 @@ exit:
       (opt.opt-affine-fold-blocks
         16
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 16 (opt-affine-lcg-test-blocks)))]
+        (opt-affine-lcg-test-blocks))]
     [lcg-block : ir.CompilerIrBlock (opt-affine-test-first-block lcg)]
     [counter : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 16 (opt-affine-counter-test-blocks)))]
+        (opt-affine-counter-test-blocks))]
     [counter-block : ir.CompilerIrBlock (opt-affine-test-first-block counter)]
     [two-use : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 16 (opt-affine-two-use-test-blocks)))]
+        (opt-affine-two-use-test-blocks))]
     [two-use-block : ir.CompilerIrBlock (opt-affine-test-first-block two-use)]
     (cond
       ;; ((x*5+3)*5+3)*5+3 == x*125 + 93: the second pair reads x*25 + 18 ...
@@ -57280,19 +57395,6 @@ exit:
      entry:
        return %9
      }"))
-
-(define (opt-ssa-runtime-global-operand-function) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol "ssa_runtime_global_operand")
-    (ir.compiler-ir-param-seq-empty)
-    (I64)
-    0
-    (ir.compiler-ir-blocks
-      (ir.CompilerIrBlock.Block
-        (ir.compiler-ir-label "entry")
-        (opt-test-instrs (ir.CompilerIrInstr.Return (Some (RuntimeGlobal 2))))))
-    Ordinary
-    false))
 
 (define (opt-ssa-dominance-fail-function) : ir.CompilerIrFunction
   (Function
@@ -57405,6 +57507,7 @@ exit:
     [conflict-reason : i64
       (opt.opt-loop-preheaders-header-reason
         (& conflict-input)
+        (& (opt.opt-cfg-index-build (& conflict-input)))
         (ir.compiler-ir-label "loop")
         (opt-preheader-two-entry-outside))]
     [conflict-blocks : ir.CompilerIrBlockList
@@ -57462,6 +57565,7 @@ exit:
     [agree-reason : i64
       (opt.opt-loop-preheaders-header-reason
         (& agree-input)
+        (& (opt.opt-cfg-index-build (& agree-input)))
         (ir.compiler-ir-label "loop")
         (opt-preheader-two-entry-outside))]
     [agree-blocks : ir.CompilerIrBlockList
@@ -57628,6 +57732,194 @@ exit:
                 [_ false])
               "agreeing header phi reads constant 10 directly from loop__preheader")])]
       [(No) (test.assert-true false "loop header block must exist")])))
+
+(define (opt-check-preheaders [source : String] [result : String]) : unit
+  (let
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [input (irt.func source)]
+    [expected (irt.func result)]
+    [borrowed (opt-loop-preheaders-function (& input))]
+    [context
+      (opt.opt-cfg-context-build-borrowed (opt.opt-function-blocks (& input)))]
+    (opt-assert-verdict (& input) "preheader input verifies")
+    (opt-assert-verdict (& borrowed) "synthesized preheaders verify")
+    (test.assert-true
+      (opt.opt-function-eq bases (& borrowed) (& expected))
+      "borrowed preheader synthesis matches the expected CFG and frame")
+    (match (opt.opt-loop-preheaders-function-with-context-result
+      context
+      true
+      input)
+      [(Result next fresh)
+        (test.assert-true
+          (opt.opt-function-eq bases (& next) (& expected))
+          "consuming preheader synthesis matches the expected CFG and frame")
+        (match (opt.opt-loop-preheaders-function-with-context-result
+          fresh
+          true
+          next)
+          [(Result twice _)
+            (test.assert-true
+              (opt.opt-function-eq bases (& twice) (& expected))
+              "the returned CFG recognizes all synthesized preheaders")])])))
+
+(test
+  preheaders-shared-edges-and-phi-order
+  (opt-check-preheaders
+    "function @shared(x=%0:i64, c=%1:bool) -> i64 vars 4 {
+     entry:
+       branch %1, left, right
+     left:
+       switch %0 base 0 [0:first, 1:second, 2:first] default second : i64
+     right:
+       branch %1, second, first
+     first:
+       %2 = phi [1, left], [2, right], [3, back1] : i64
+       branch %1, back1, first__preheader
+     second:
+       %3 = phi [4, left], [5, right], [6, back2] : i64
+       branch %1, back2, first__preheader
+     back2:
+       jump second
+     back1:
+       jump first
+     first__preheader:
+       return 0
+     }"
+    "function @shared(x=%0:i64, c=%1:bool) -> i64 vars 6 {
+     entry:
+       branch %1, left, right
+     left:
+       switch %0 base 0 [0:first__preheader1, 1:second__preheader, 2:first__preheader1] default second__preheader : i64
+     right:
+       branch %1, second__preheader, first__preheader1
+     first__preheader1:
+       %5 = phi [1, left], [2, right] : i64
+       jump first
+     first:
+       %2 = phi [%5, first__preheader1], [3, back1] : i64
+       branch %1, back1, first__preheader
+     second__preheader:
+       %4 = phi [4, left], [5, right] : i64
+       jump second
+     second:
+       %3 = phi [%4, second__preheader], [6, back2] : i64
+       branch %1, back2, first__preheader
+     back2:
+       jump second
+     back1:
+       jump first
+     first__preheader:
+       return 0
+     }"))
+
+(test
+  preheaders-nested-fallthrough-and-multiple-latches
+  (opt-check-preheaders
+    "function @nested(c=%0:bool) -> i64 vars 5 {
+     entry:
+       branch %0, outer, side
+     side:
+       %1 = mov 2 : i64
+     outer:
+       %2 = phi [1, entry], [%1, side], [4, latch] : i64
+       branch %0, inner, exit
+     back:
+       %3 = add %2, 1 : i64
+     inner:
+       %4 = phi [%2, outer], [%3, back], [0, inner] : i64
+       switch %4 base 0 [0:inner, 1:back] default latch : i64
+     latch:
+       jump outer
+     exit:
+       return %2
+     }"
+    "function @nested(c=%0:bool) -> i64 vars 6 {
+     entry:
+       branch %0, outer__preheader, side
+     side:
+       %1 = mov 2 : i64
+       jump outer__preheader
+     outer__preheader:
+       %5 = phi [1, entry], [%1, side] : i64
+       jump outer
+     outer:
+       %2 = phi [%5, outer__preheader], [4, latch] : i64
+       branch %0, inner__preheader, exit
+     back:
+       %3 = add %2, 1 : i64
+       jump inner
+     inner__preheader:
+       jump inner
+     inner:
+       %4 = phi [%2, inner__preheader], [%3, back], [0, inner] : i64
+       switch %4 base 0 [0:inner, 1:back] default latch : i64
+     latch:
+       jump outer
+     exit:
+       return %2
+     }"))
+
+(test
+  preheaders-mixed-switch-and-unreachable-fallthrough
+  (opt-check-preheaders
+    "function @mixed(x=%0:i64, c=%1:bool) -> i64 vars 3 {
+     entry:
+       branch %1, first, exit
+     dead:
+       %2 = mov 1 : i64
+     first:
+       switch %0 base 0 [0:first, 1:second, 2:first] default second : i64
+     second:
+       branch %1, second, exit
+     exit:
+       return 0
+     }"
+    "function @mixed(x=%0:i64, c=%1:bool) -> i64 vars 3 {
+     entry:
+       branch %1, first__preheader, exit
+     dead:
+       %2 = mov 1 : i64
+       jump first
+     first__preheader:
+       jump first
+     first:
+       switch %0 base 0 [0:first, 1:second__preheader, 2:first] default second__preheader : i64
+     second__preheader:
+       jump second
+     second:
+       branch %1, second, exit
+     exit:
+       return 0
+     }"))
+
+(test
+  preheaders-entry-and-self-edges
+  (opt-check-preheaders
+    "function @entry_loop(c=%0:bool) -> i64 vars 1 {
+     entry:
+       branch %0, entry, loop
+     loop:
+       branch %0, loop, tail
+     tail:
+       branch %0, tail, exit
+     exit:
+       return 0
+     }"
+    "function @entry_loop(c=%0:bool) -> i64 vars 1 {
+     entry:
+       branch %0, entry, loop__preheader
+     loop__preheader:
+       jump loop
+     loop:
+       branch %0, loop, tail__preheader
+     tail__preheader:
+       jump tail
+     tail:
+       branch %0, tail, exit
+     exit:
+       return 0
+     }"))
 
 (test
   preheader-synthesis-refuses-remainder-and-simd-tail-header-phis
@@ -58480,7 +58772,6 @@ done:
     [raw : ir.CompilerIrBlockList
       (opt-loop-rotation-top-test-blocks
         (irt.instrs "%1 = mov 0 : i64\n jump loop"))]
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 0 (& raw))]
     [rotated : ir.CompilerIrBlockList
       (opt-loop-rotation-blocks
         (ast.ast-node-pool-reader-context-current)
@@ -58754,7 +59045,6 @@ done:
 (define (opt-rotate-ssa-test-run [side-exit : bool]) : ir.CompilerIrFunction
   (let
     [blocks : ir.CompilerIrBlockList (opt-rotate-ssa-test-blocks side-exit)]
-    (opt.opt-function-addr-taken-install! 4 (& blocks))
     (match (opt.opt-rotate-ssa-function-with-context-result
       (opt.opt-cfg-context-build-borrowed (& blocks))
       false
@@ -58863,7 +59153,6 @@ done:
 (define (opt-rotate-ssa-test-siblings-run) : ir.CompilerIrFunction
   (let
     [blocks : ir.CompilerIrBlockList (opt-rotate-ssa-test-siblings)]
-    (opt.opt-function-addr-taken-install! 7 (& blocks))
     (match (opt.opt-rotate-ssa-function-with-context-result
       (opt.opt-cfg-context-build-borrowed (& blocks))
       false
@@ -58930,7 +59219,6 @@ done:
   (let
     [blocks : ir.CompilerIrBlockList
       (opt-rotate-ssa-test-second-exit-blocks live-out)]
-    (opt.opt-function-addr-taken-install! 6 (& blocks))
     (match (opt.opt-rotate-ssa-function-with-context-result
       (opt.opt-cfg-context-build-borrowed (& blocks))
       false
@@ -59027,7 +59315,6 @@ done:
 (define (opt-rotate-ssa-test-flag-loop-run) : ir.CompilerIrFunction
   (let
     [blocks : ir.CompilerIrBlockList (opt-rotate-ssa-test-flag-loop-blocks)]
-    (opt.opt-function-addr-taken-install! 10 (& blocks))
     (match (opt.opt-rotate-ssa-function-with-context-result
       (opt.opt-cfg-context-build blocks)
       false
@@ -59184,7 +59471,6 @@ done:
   (let
     [blocks : ir.CompilerIrBlockList
       (opt-rotate-ssa-test-shared-exit-blocks merge-phi)]
-    (opt.opt-function-addr-taken-install! 11 (& blocks))
     (match (opt.opt-rotate-ssa-function-with-context-result
       (opt.opt-cfg-context-build-borrowed (& blocks))
       false
@@ -59250,7 +59536,6 @@ done:
   (let
     [blocks : ir.CompilerIrBlockList
       (opt-rotate-ssa-test-scan-past-refusal-blocks)]
-    (opt.opt-function-addr-taken-install! 9 (& blocks))
     (match (opt.opt-rotate-ssa-function-with-context-result
       (opt.opt-cfg-context-build-borrowed (& blocks))
       false
@@ -59268,9 +59553,6 @@ done:
 ;; jump, so `opt-loop-rotation-edge-compatible?` refuses it and a second run
 ;; changes nothing.
 (define (opt-rotate-ssa-test-rerun [once : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (opt.opt-function-addr-taken-install!
-    (opt.opt-function-frame once)
-    (opt.opt-function-blocks once))
   (match (opt.opt-rotate-ssa-function-with-context-result
     (opt.opt-cfg-context-build (opt.opt-function-blocks once))
     false
@@ -59360,9 +59642,6 @@ done:
     [func : ir.CompilerIrFunction (opt-rotate-ssa-many-siblings-function loops)]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
-    (opt.opt-function-addr-taken-install!
-      (opt.opt-function-frame func)
-      (opt.opt-function-blocks func))
     (match (opt.opt-rotate-ssa-rounds func context fuel)
       [(Result next _) next])))
 
@@ -59516,9 +59795,6 @@ done:
               (opt.opt-verify-ok?
                 (& (opt.opt-verify-function-with-context func context)))
               (return 1))
-            (opt.opt-function-addr-taken-install!
-              (opt.opt-function-frame func)
-              (& original-blocks))
             (match (opt.opt-rotate-ssa-rounds func context fuel)
               [(Result result kept-context)
                 (opt-round-regions-test-clobber!)
@@ -59568,10 +59844,6 @@ done:
         (opt-rotate-ssa-many-siblings-function loops)]
       [context : opt.OptCfgContext
         (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
-      [_addr-taken : unit
-        (opt.opt-function-addr-taken-install!
-          (opt.opt-function-frame func)
-          (opt.opt-function-blocks func))]
       [start : i64
         (allocation_profile.compiler-allocation-profile-arena-bump-bytes
           scratch-id)]
@@ -59585,9 +59857,6 @@ done:
           start)]
       (unsafe
         (arena.tl_arena_set home))
-      (opt.opt-function-addr-taken-install!
-        0
-        (& (ir.compiler-ir-block-list-empty)))
       (arena.destroy-safe! scratch)
       (if returned?
         bytes
@@ -59721,7 +59990,6 @@ done:
   opt-rotate-ssa-later-round-scans-past-refusal
   (let
     [blocks : ir.CompilerIrBlockList (opt-rotate-ssa-later-refusal-blocks)]
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 12 (& blocks))]
     [rotated : ir.CompilerIrFunction
       (match (opt.opt-rotate-ssa-function-with-context-result
         (opt.opt-cfg-context-build-borrowed (& blocks))
@@ -59790,7 +60058,6 @@ done:
       (opt.opt-cfg-natural-loops-with-context
         (opt.opt-function-blocks func)
         (& context))]
-    (opt.opt-function-addr-taken-install! frame (opt.opt-function-blocks func))
     (opt-test-rotate-ssa-loops
       regions
       true
@@ -59847,9 +60114,6 @@ done:
       [banked-in-work? : bool
         (= (arena.tl_arena_current) (array-ref regions.arenas 0))]
       (opt.opt-round-regions-leave! (& regions))
-      (opt.opt-function-addr-taken-install!
-        0
-        (& (ir.compiler-ir-block-list-empty)))
       (opt.compiler-opt-debug-leave! debug)
       (test.assert-true
         (match failed
@@ -60298,12 +60562,6 @@ done:
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-ssa-construct-mutated-param-function)))]
     [constructed-param-blocks (opt.opt-function-blocks constructed-param)]
-    [address-taken : ir.CompilerIrFunction
-      (opt-ssa-construct-address-taken-function)]
-    [address-taken-out : ir.CompilerIrFunction
-      (opt.opt-ssa-construct-function
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& address-taken))]
     [existing-phi : ir.CompilerIrFunction
       (opt-cfg-test-function (opt-cfg-phi-blocks))]
     [existing-phi-out : ir.CompilerIrFunction
@@ -60467,12 +60725,6 @@ done:
         25]
       [(not
           (opt-verify-error-ok?
-            (opt.opt-verify-function
-              (& (opt-ssa-runtime-global-operand-function)))
-            "optimizer verify: runtime-global marker used as an instruction value"))
-        63]
-      [(not
-          (opt-verify-error-ok?
             (opt.opt-verify-function (& (opt-ssa-dominance-fail-function)))
             "optimizer verify: use is not dominated by definition"))
         26]
@@ -60559,12 +60811,6 @@ done:
               0)
             0))
         48]
-      [(not
-          (opt.opt-function-eq
-            (ast.ast-node-pool-reader-type-segment-bases)
-            address-taken
-            address-taken-out))
-        49]
       [(not
           (opt.opt-function-eq
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -60711,11 +60957,11 @@ done:
           (& (opt-uniform-phi-mixed-join-blocks))))]
     [mixed-join-block : ir.CompilerIrBlock
       (opt-uniform-phi-block-of mixed-join (ir.compiler-ir-label "join"))]
-    ;; A global's cell may change between trips, so a self input keeps the phi.
+    ;; The address of a global is the same on every trip, so the phi folds.
     [global-self : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
         (opt-uniform-phi-loop-from-blocks
-          (Global (ir.compiler-ir-test-symbol "cell"))
+          (GlobalAddr (ir.compiler-ir-test-symbol "cell"))
           (Var 1)))]
     ;; A var folds, lent or not. One that a store reaches through its address
     ;; would have to stay, but the verifier rejects it.
@@ -60726,13 +60972,15 @@ done:
         (I64)
         5
         (opt-uniform-phi-var-loop-blocks
-          "%3 = addr_of %2"
+          "%3 = lend %2 : i64"
           "store_ptr %3, 7 : i64")
         Ordinary
         false)]
     [lent-self : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (opt-uniform-phi-var-loop-blocks "%3 = addr_of %2" "%4 = load %3 : i64"))]
+        (opt-uniform-phi-var-loop-blocks
+          "%3 = lend %2 : i64"
+          "%4 = load %3 : i64"))]
     [plain-self : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
         (opt-uniform-phi-var-loop-blocks
@@ -60742,7 +60990,7 @@ done:
       (opt.opt-cfg-simplify-blocks
         (irt.blocks
           "entry:
-             %3 = addr_of %2
+             %3 = addr_of %2 storage 1
              branch %0, then, else
            then:
              store_ptr %3, 7 : i64
@@ -60762,7 +61010,7 @@ done:
            else:
              jump join
            join:
-             %1 = phi [@cell, then], [@cell, else] : i64
+             %1 = phi [&@cell, then], [&@cell, else] : i64
              return %1"))]
     [chain-pipeline : ir.CompilerIrFunction
       (opt-test-optimize-function
@@ -60889,27 +61137,28 @@ done:
             (opt-count-phi-blocks (ir.compiler-ir-block-list-view mixed-join))
             1))
         21]
-      ;; (d) a global: the phi that carries itself stays, the join still folds.
+      ;; (d) a global's address: both the phi that carries itself and the join
+      ;; fold.
       [(!=
           (opt-count-phi-blocks (ir.compiler-ir-block-list-view global-self))
-          1)
-        22]
-      [(!=
-          (opt-count-mov-dst-blocks
-            (ir.compiler-ir-block-list-view global-self)
-            1)
           0)
+        22]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view global-self)
+            1
+            (GlobalAddr (ir.compiler-ir-test-symbol "cell"))))
         23]
       [(not
           (opt-uniform-phi-folded?
             (ir.compiler-ir-block-list-view global-join)
             1
-            (Global (ir.compiler-ir-test-symbol "cell"))))
+            (GlobalAddr (ir.compiler-ir-test-symbol "cell"))))
         24]
       [(not
           (string.eq
             (opt-verify-address-taken-reason taken-self)
-            "optimizer verify: address-taken var %2 is lent, but written through its address"))
+            "optimizer verify: %3 is written through its address"))
         25]
       [(not
           (opt-uniform-phi-folded?
@@ -62384,7 +62633,7 @@ done:
         (set! i 0)
         (while (< i globals.len)
           (match (& (array-ref globals.slots i))
-            [(Global _ _ (ir.CompilerIrValue.RuntimeGlobal init) _)
+            [(Global _ _ (Runtime init) _)
               (set!
                 out
                 (str_cat.str-cat
@@ -62398,7 +62647,7 @@ done:
 
 (define (opt-merge-test-run-value
   [texts : (& texts (__tl_dyn-array String))]
-  [init : ir.CompilerIrValue]) : String
+  [init : ir.CompilerIrGlobalInit]) : String
   (let
     [globals : (__tl_dyn-array ir.CompilerIrGlobal)
       (__tl_make-array ir.CompilerIrGlobal 1)]
@@ -62420,9 +62669,7 @@ done:
 (define (opt-merge-test-run
   [texts : (& texts (__tl_dyn-array String))]
   [init : String]) : String
-  (opt-merge-test-run-value
-    texts
-    (ir.CompilerIrValue.RuntimeGlobal (opt-test-symbol init))))
+  (opt-merge-test-run-value texts (Runtime (opt-test-symbol init))))
 
 ;; Refuse either twin as a representative as well as a dropped candidate.
 ;; Closure code addresses occur in stores, while global code addresses must
@@ -62453,7 +62700,7 @@ done:
           (string.eq
             (opt-merge-test-run-value
               (& texts)
-              (ir.CompilerIrValue.GlobalAddr (opt-test-symbol name)))
+              (Const (GlobalAddr (opt-test-symbol name))))
             "a b main call:a call:b ")
           (return false))))
     true))
@@ -62521,39 +62768,46 @@ done:
       [else 42])))
 
 ;; --- noalias fact model self-test -------------------------------------------
+;; The runtime's allocation call, a fresh root. IR text cannot name it: there
+;; `tl_alloc` is a user's symbol of that name.
+(define (opt-alias-test-alloc [dst : i64]) : ir.CompilerIrInstr
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (ir.ir-call dst cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64)))
+
 (define (opt-alias-test-unique-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%0 = alloc i64
-     %1 = gep %0, 8 : i64
-     %2 = add 1, 2 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%1 = gep %0, 8 : i64")
+    (irt.instr "%2 = add 1, 2 : i64")))
 
 (define (opt-alias-test-transitive-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%0 = alloc i64
-     %1 = gep %0, 8 : i64
-     %2 = gep %1, 8 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%1 = gep %0, 8 : i64")
+    (irt.instr "%2 = gep %1, 8 : i64")))
 
 (define (opt-alias-test-load-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %1 = load %0 : i64"))
+  (opt-test-instrs (opt-alias-test-alloc 0) (irt.instr "%1 = load %0 : i64")))
 
 (define (opt-alias-test-store-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     store_ptr %0, 5 : i64"))
+  (opt-test-instrs (opt-alias-test-alloc 0) (irt.instr "store_ptr %0, 5 : i64")))
 
 (define (opt-alias-test-call-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %9 = call tl_noop() : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%9 = call tl_noop() : i64")))
 
 (define (opt-alias-test-epoch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %1 = alloc i64
-     %2 = mov %0 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (opt-alias-test-alloc 1)
+    (irt.instr "%2 = mov %0 : i64")))
 
 (define (opt-alias-test-copy-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %1 = mov %0 : i64
-     %2 = mov 7 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%1 = mov %0 : i64")
+    (irt.instr "%2 = mov 7 : i64")))
 
 (define (opt-alias-sample-store) : ir.CompilerIrInstr
   (irt.instr "store_ptr %0, 5 : i64"))
@@ -62566,13 +62820,6 @@ done:
 
 (define (compiler-optimize-alias-self-test) : i64
   (let
-    [marks
-      (opt-test-instr-marks
-        (&
-          (opt-test-instrs
-            (opt-alias-sample-store)
-            (opt-alias-sample-tail-call)
-            (opt-alias-sample-binop))))]
     [unique : opt.OptAliasFacts (opt-alias-run (opt-alias-test-unique-instrs))]
     [transitive : opt.OptAliasFacts
       (opt-alias-run (opt-alias-test-transitive-instrs))]
@@ -62602,25 +62849,17 @@ done:
       ;; Facts are pointer provenance, not memory contents: a store or a call
       ;; leaves the root in place (the load table, not the facts, is cleared).
       [(not (opt-alias-contains? stored 0 (Unique 1))) 8]
-      [(not
-          (opt.opt-alias-instr-clears-all?
-            (& marks)
-            (& (opt-alias-sample-store))))
-        9]
+      [(not (opt.opt-alias-instr-clears-all? (& (opt-alias-sample-store)))) 9]
       [(not (opt-alias-contains? called 0 (Unique 1))) 10]
       [(not (opt-alias-absent? called 9)) 14]
-      [(not
-          (opt.opt-alias-instr-clears-all?
-            (& marks)
-            (& (opt-alias-sample-tail-call))))
+      [(not (opt.opt-alias-instr-clears-all? (& (opt-alias-sample-tail-call))))
         11]
       [(not (opt-alias-contains? copied 1 (Derived 0))) 12]
       [(not (opt-alias-absent? copied 2)) 13]
       ;; Each allocation opens a new epoch, so two roots stay distinguishable.
       [(not (opt-alias-contains? epochs 1 (Unique 2))) 15]
       [(not (opt-alias-contains? epochs 2 (Derived 0))) 16]
-      [(opt.opt-alias-instr-clears-all? (& marks) (& (opt-alias-sample-binop)))
-        17]
+      [(opt.opt-alias-instr-clears-all? (& (opt-alias-sample-binop))) 17]
       [(not (opt-alias-contains? invalidated 0 (Invalidated))) 18]
       [(not (opt-alias-contains? seeded 0 (SharedRef))) 19]
       [(not (opt-alias-contains? seeded 1 (ExclusiveRef))) 20]
@@ -62677,7 +62916,6 @@ done:
   (opt-load-cse-instrs
     (ast.ast-node-pool-reader-type-segment-bases)
     (let
-      [_taken : unit (opt-test-install-instr-taken! (& instrs))]
       [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
       [blocks
         (ir.compiler-ir-blocks
@@ -62714,10 +62952,6 @@ done:
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
           (ir.clone-compiler-ir-instr-seq (& instrs))))]
-    [_addr-taken : unit
-      (opt.opt-function-addr-taken-install!
-        (opt-test-addr-of-bound (ir.compiler-ir-block-list-view blocks))
-        (& blocks))]
     [hs : opt.OptLoadHeaderSet
       (opt.opt-load-header-set-from-function
         type-segment-bases
@@ -62751,7 +62985,6 @@ done:
   (opt-load-cse-instrs-from
     (ast.ast-node-pool-reader-type-segment-bases)
     (let
-      [_taken : unit (opt-test-install-instr-taken! (& instrs))]
       [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
       [blocks
         (ir.compiler-ir-blocks
@@ -63159,7 +63392,7 @@ done:
     "%2 = gep %0, 1 : i64
      %3 = load %2 : i64
      %4 = gep %0, 0 : i64
-     %5 = load %4 : i64
+     %5 = load %4 : (ElemPtr 8)
      %6 = gep %5, 2 : i64
      store_ptr %6, 7 : i64
      %7 = gep %0, 1 : i64
@@ -63169,7 +63402,7 @@ done:
 (define (opt-load-cse-element-invalidate-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %0, 0 : i64
-     %3 = load %2 : i64
+     %3 = load %2 : (ElemPtr 8)
      %4 = gep %3, 1 : i64
      %5 = load %4 : i64
      %6 = gep %3, 2 : i64
@@ -63246,25 +63479,25 @@ done:
 ;; still cached BEFORE var 4 was allocated, so the store through var 4's storage
 ;; provably misses it and the re-load forwards.
 (define (opt-load-cse-fresh-alloc-epoch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%2 = gep %0, 0 : i64
-     %3 = load %2 : i64
-     %4 = alloc i64
-     %5 = gep %4, 0 : i64
-     store_ptr %5, 9 : i64
-     %6 = load %2 : i64"))
+  (opt-test-instrs
+    (irt.instr "%2 = gep %0, 0 : i64")
+    (irt.instr "%3 = load %2 : i64")
+    (opt-alias-test-alloc 4)
+    (irt.instr "%5 = gep %4, 0 : i64")
+    (irt.instr "store_ptr %5, 9 : i64")
+    (irt.instr "%6 = load %2 : i64")))
 
 ;; Same shape with the allocation moved FIRST: the cached load now happens in
 ;; var 4's epoch, so it may address that very allocation and the store must
 ;; still drop it. Guards the strict `<` in the epoch comparison.
 (define (opt-load-cse-fresh-alloc-epoch-tie-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%4 = alloc i64
-     %2 = gep %0, 0 : i64
-     %3 = load %2 : i64
-     %5 = gep %4, 0 : i64
-     store_ptr %5, 9 : i64
-     %6 = load %2 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 4)
+    (irt.instr "%2 = gep %0, 0 : i64")
+    (irt.instr "%3 = load %2 : i64")
+    (irt.instr "%5 = gep %4, 0 : i64")
+    (irt.instr "store_ptr %5, 9 : i64")
+    (irt.instr "%6 = load %2 : i64")))
 
 (define (opt-load-cse-disjoint-copybytes-root-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
@@ -63289,7 +63522,7 @@ done:
 (define (opt-load-cse-descriptor-data-root-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %0, 0 : u64
-     %3 = load %2 : u64
+     %3 = load %2 : (ElemPtr 8)
      %4 = gep %3, 0 : i64
      %5 = load %4 : i64
      %6 = gep %1, 0 : i64
@@ -63326,11 +63559,11 @@ done:
 ;; cannot hide an incorrect alias verdict.
 (define (opt-load-cse-slice-same-store-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
-    "%2 = word %0, 0 : u64
+    "%2 = word %0, 0 : (ElemPtr 8)
      %3 = gep %2, %20 : i64
      %4 = load %3 : i64
      copy_bytes %3, %99, 8
-     %5 = word %0, 0 : u64
+     %5 = word %0, 0 : (ElemPtr 8)
      %6 = gep %5, %20 : i64
      %7 = load %6 : i64"))
 
@@ -63357,7 +63590,7 @@ done:
 (define (opt-load-cse-slice-address-store-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = word %0, 0 : u64
-     %3 = addr_of %0
+     %3 = addr_of %0 storage 1
      store_ptr %3, 9 : u64
      %4 = word %0, 0 : u64"))
 
@@ -63377,14 +63610,14 @@ done:
     "%2 = gep %0, 1 : i64
      %3 = load %2 : i64
      %4 = gep %0, 0 : u64
-     %5 = load %4 : u64
+     %5 = load %4 : (ElemPtr 1)
      %6 = gep %5, %3 : u8
      %7 = gep %6, 8 : u8
      store_ptr %7, 9 : i64
      %8 = gep %0, 1 : i64
      %9 = load %8 : i64"))
 
-;; Canonical GLOBAL-base keys: the descriptor fetch group `gep @g, 1` spends a
+;; Canonical GLOBAL-base keys: the descriptor fetch group `gep &@g, 1` spends a
 ;; fresh temp per copy, and a BoundsCheck (effect ControlFlow) sits between the
 ;; copies. The second load must fold to a Mov of the first.
 (define (opt-load-cse-global-canonical-gep-instrs [global : i64]) : ir.CompilerIrInstrSeq
@@ -63408,7 +63641,7 @@ done:
     (ir.ir-gep 3 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
-;; Chained const offsets sum: `gep (gep @g 1) 1` and the flat `gep @g 2` are one
+;; Chained const offsets sum: `gep (gep &@g 1) 1` and the flat `gep &@g 2` are one
 ;; canonical key, so the second load folds.
 (define (opt-load-cse-global-gep-chain-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
@@ -63443,7 +63676,7 @@ done:
       (ir.CompilerIrGlobal.Global
         name
         ty
-        (I64 0)
+        (Const (I64 0))
         (if inline?
           (ir.CompilerIrGlobalStorage.Inline 32 8)
           (ir.CompilerIrGlobalStorage.Word))))
@@ -63456,30 +63689,30 @@ done:
         2
         (& opt-test-representations)))))
 
-;; The shape every access to a global array emits: the gep base is the POINTER
-;; STORED IN the global (`Global`, a fresh `movq g(%rip)` per copy), not the
-;; global's address. Distinct temps of one slot must fold across a BoundsCheck.
-(define (opt-load-cse-global-value-base-instrs [global : i64]) : ir.CompilerIrInstrSeq
+;; The shape every access to a global array emits: the gep base is the global's
+;; address. Distinct temps of one slot must fold across a BoundsCheck.
+(define (opt-load-cse-global-base-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.ir-gep 1 (Global global) (I64 1) (I64))
+    (ir.ir-gep 1 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
     (ir.CompilerIrInstr.BoundsCheck
       (I64 0)
       (Var 2)
       (opt-test-symbol "bounds_ok"))
-    (ir.ir-gep 3 (Global global) (I64 1) (I64))
+    (ir.ir-gep 3 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
-;; MUST-INVALIDATE, and the reason the value-base map is dropped by every write:
-;; a Store to the global replaces the pointer the gep base reads, so the second
-;; group addresses a DIFFERENT descriptor and the re-load must stay a load.
-(define (opt-load-cse-global-value-base-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
+;; MUST-INVALIDATE: a Store to the global writes its storage, so both later loads
+;; of the slot must stay loads.
+(define (opt-load-cse-global-base-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.ir-gep 1 (Global global) (I64 1) (I64))
+    (ir.CompilerIrInstr.Load 6 (GlobalAddr global) (MutPtr 0))
+    (ir.ir-gep 1 (Var 6) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
-    (ir.CompilerIrInstr.Store global (I64 9) (I64))
+    (ir.CompilerIrInstr.Store global (Var 0) (MutPtr 0))
     (ir.CompilerIrInstr.Load 5 (Var 1) (I64))
-    (ir.ir-gep 3 (Global global) (I64 1) (I64))
+    (ir.CompilerIrInstr.Load 7 (GlobalAddr global) (MutPtr 0))
+    (ir.ir-gep 3 (Var 7) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
 ;; A named-cell write leaves DESCRIPTOR HEADER words alone: the cell holds the
@@ -63499,42 +63732,22 @@ done:
 ;; pointer roots the element address.
 (define (opt-load-cse-global-cell-element-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.ir-gep 2 (Global global) (I64 1) (I64))
+    (ir.ir-gep 2 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
     (irt.instr "%4 = gep %0, 0 : i64")
-    (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
+    (ir.CompilerIrInstr.Load 5 (Var 4) (ElemPtr 8))
     (irt.instr "%6 = gep %5, 2 : i64")
     (irt.instr "store_ptr %6, 7 : i64")
-    (ir.ir-gep 7 (Global global) (I64 1) (I64))
+    (ir.ir-gep 7 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 8 (Var 7) (I64))))
 
-;; The two spellings are DIFFERENT addresses -- `Global g` is [g]+8, `GlobalAddr
-;; g` is &g+8 -- so one offset off one symbol must not fold across them.
-(define (opt-load-cse-global-base-form-mismatch-instrs [global : i64]) : ir.CompilerIrInstrSeq
+;; Two offsets off one symbol are different words and must not fold.
+(define (opt-load-cse-global-offset-mismatch-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.ir-gep 1 (Global global) (I64 1) (I64))
+    (ir.ir-gep 1 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
-    (ir.ir-gep 3 (GlobalAddr global) (I64 1) (I64))
+    (ir.ir-gep 3 (GlobalAddr global) (I64 2) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
-
-(define (opt-load-global-base-test-eq?
-  [base : opt.OptMaybeGlobalBase]
-  [global : i64]
-  [off : i64]
-  [value-base? : bool]) : bool
-  (match base
-    [(Some actual-global actual-off actual-value-base?)
-      (and
-        (= actual-global global)
-        (= actual-off off)
-        (=
-          (if actual-value-base?
-            1
-            0)
-          (if value-base?
-            1
-            0)))]
-    [(No) false]))
 
 (define (opt-load-cse-cap-self-test?) : bool
   (let
@@ -63585,14 +63798,14 @@ done:
         (&mut run)
         (&mut kinds1)
         1
-        (OptLoadLocElement true false))]
+        (OptLoadLocElement true))]
     [kinds2 : opt.OptLoadPtrKinds kinds1]
     [_kbind2 : unit
       (opt.opt-load-kinds-bind!
         (&mut run)
         (&mut kinds2)
         2
-        (OptLoadLocElement true false))]
+        (OptLoadLocElement true))]
     [field-ok : opt.OptLoadLocKind
       (opt.opt-load-loc-field-checked
         (&mut run.profile-state)
@@ -63637,7 +63850,7 @@ done:
             [_ false])]
         [(No) false])
       (match (opt.opt-load-kinds-lookup (& run.work) (& kinds2) 1)
-        [(OptLoadLocElement true false) true]
+        [(OptLoadLocElement true) true]
         [_ false])
       (match (opt.opt-load-kinds-lookup (& run.work) (& kinds2) 2)
         [(OptLoadLocUnknown) true]
@@ -63698,7 +63911,6 @@ done:
                         (U64))
                       (ir.clone-compiler-ir-instr instr))]
                   [_ (ir.clone-compiler-ir-instr instr)]))))]))
-    (opt.opt-function-addr-taken-invalidate!)
     (match (opt.optimize-block-list-for-function
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new))
@@ -63719,6 +63931,46 @@ done:
               (+= shape (opt-count-storeptr-instrs instrs))]))])
     shape))
 
+;; The loads that the load CSE stage leaves of `instrs`, whose vars are below 16.
+;; The stage names a reused load by its first value in what follows, so the second
+;; address off a reloaded pointer is the first one.
+(define (opt-load-cse-stage-loads
+  [params : ir.CompilerIrParamSeq]
+  [instrs : ir.CompilerIrInstrSeq]) : i64
+  (let
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [body : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len 1))]
+    [_append : unit
+      (ir.compiler-ir-instr-builder-append-seq-range!
+        (&mut body)
+        (&mut instrs)
+        0
+        instrs.len)]
+    [_return : unit
+      (ir.compiler-ir-instr-builder-push! (&mut body) (Return (No)))]
+    [blocks : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-builder-to-seq body)))]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
+    (match (opt.opt-dom-load-cse-blocks-with-analysis
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (&mut ctx)
+      (& params)
+      (& summaries.call-memory)
+      (& summaries.global-cell)
+      true
+      16
+      blocks
+      (& opt-test-representations))
+      [(opt.OptDomLoadCseResult.Result out _ _ _)
+        (match (opt-gc-test-block-at (& out) 0)
+          [(Block _ left) (opt-count-load-instr-seq left)])])))
+
 ;; The loads that load CSE leaves of `instrs`, for a program whose global `name`
 ;; has type `ty`.
 (define (opt-load-cse-global-loads
@@ -63727,8 +63979,9 @@ done:
   [instrs : ir.CompilerIrInstrSeq]) : i64
   (opt-test-declare-global! name ty false)
   (let
-    [left (opt-load-cse-run-with-array-param instrs)]
-    (opt-count-load-instr-seq left)))
+    [params
+      (irt.params "xs=%0:(__tl_dyn-array i64), ys=%9:(__tl_dyn-array i64)")]
+    (opt-load-cse-stage-loads params instrs)))
 
 ;; #12611: a word behind a global that holds a raw pointer can be an element or
 ;; another global. It keeps its value only while nothing is written.
@@ -63740,27 +63993,44 @@ done:
       (opt-load-cse-global-loads
         name
         (MutPtr 0)
-        (opt-load-cse-global-value-base-instrs name))
-      1
-      "without a write the second load reuses the first")
+        (irt.instrs
+          "%10 = load &@gvn_pointer : (MutPtr i64)
+           %1 = gep %10, 1 : i64
+           %2 = load %1 : i64
+           bounds_check 0, %2 message \"bounds_ok\"
+           %11 = load &@gvn_pointer : (MutPtr i64)
+           %3 = gep %11, 1 : i64
+           %4 = load %3 : i64"))
+      2
+      "without a write the second loads of the pointer and the word reuse the first")
     (test.assert-i64-eq
       (opt-load-cse-global-loads
         name
         (MutPtr 0)
-        (opt-load-cse-global-cell-element-store-instrs name))
-      3
+        (irt.instrs
+          "%10 = load &@gvn_pointer : (MutPtr i64)
+           %2 = gep %10, 1 : i64
+           %3 = load %2 : i64
+           %4 = gep %0, 0 : i64
+           %5 = load %4 : (ElemPtr 8)
+           %6 = gep %5, 2 : i64
+           store_ptr %6, 7 : i64
+           %7 = gep %10, 1 : i64
+           %8 = load %7 : i64"))
+      4
       "an element store can change the word")
     (test.assert-i64-eq
       (opt-load-cse-global-loads
         name
         (MutPtr 0)
         (irt.instrs
-          "%2 = gep @gvn_pointer, 1 : i64
+          "%10 = load &@gvn_pointer : (MutPtr i64)
+           %2 = gep %10, 1 : i64
            %3 = load %2 : i64
            store @gvn_other, 9 : i64
-           %4 = gep @gvn_pointer, 1 : i64
+           %4 = gep %10, 1 : i64
            %5 = load %4 : i64"))
-      2
+      3
       "a store in another global can change the word")
     (test.assert-i64-eq
       (opt-load-cse-global-loads
@@ -63773,23 +64043,20 @@ done:
 ;; #12611: the pointer itself sits in a cell, and a store through another pointer
 ;; can write that. `store` writes at %1, whose origin is unknown.
 (define (opt-load-cse-global-cell-store-loads [store : String]) : i64
-  (let
-    [name : i64 (opt-test-symbol "gvn_pointer")]
-    (opt-test-declare-global! name (MutPtr 0) false)
-    (let
-      [left
-        (opt-load-cse-run-with-params
-          (irt.params "p=%0:(MutPtr u8), i=%1:i64, q=%9:(MutPtr i32), x=%8:f64")
-          (irt.instrs
-            (str_cat.str-cat
-              "%2 = gep @gvn_pointer, 0 : i32
-               %3 = load %2 : i32
-               "
-              store
-              "
-               %6 = gep @gvn_pointer, 0 : i32
-               %7 = load %6 : i32")))]
-      (opt-count-load-instr-seq left))))
+  (opt-test-declare-global! (opt-test-symbol "gvn_pointer") (MutPtr 0) false)
+  (opt-load-cse-stage-loads
+    (irt.params "p=%0:(MutPtr u8), i=%1:i64, q=%9:(MutPtr i32), x=%8:f64")
+    (irt.instrs
+      (str_cat.str-cat
+        "%10 = load &@gvn_pointer : (MutPtr i32)
+         %2 = gep %10, 0 : i32
+         %3 = load %2 : i32
+         "
+        store
+        "
+         %11 = load &@gvn_pointer : (MutPtr i32)
+         %6 = gep %11, 0 : i32
+         %7 = load %6 : i32"))))
 
 (test
   opt-load-cse-global-pointer-own-cell
@@ -63797,20 +64064,20 @@ done:
     (opt-load-cse-global-cell-store-loads
       "%4 = gep %0, 0 : i64
        store_ptr %4, %9 : (MutPtr i32)")
-    2
+    4
     "a field store can change the pointer")
   (test.assert-i64-eq
     (opt-load-cse-global-cell-store-loads
       "%4 = gep %0, %1 : i64
        store_ptr %4, %9 : (MutPtr i32)")
-    2
+    4
     "so can a store at an unknown offset")
   (test.assert-i64-eq
     (opt-load-cse-global-cell-store-loads
       "%4 = gep %0, 0 : i64
        store_ptr %4, %8 : f64")
-    1
-    "a float changes neither the pointer nor the i32 behind it"))
+    4
+    "so can a store of a float"))
 
 ;; #12722: a slice can view an array in a global, so an element store through a
 ;; slice can write the global's own words, but not the length of a global array.
@@ -63825,14 +64092,14 @@ done:
         (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64")
         (irt.instrs
           (str_cat.str-cat
-            "%2 = gep @gvn_array, 1 : i64
+            "%2 = gep &@gvn_array, 1 : i64
              %3 = load %2 : "
             word
             "
-             %4 = word %0, 0 : u64
+             %4 = word %0, 0 : (ElemPtr 8)
              %5 = gep %4, %1 : i64
              store_ptr %5, 7 : i64
-             %6 = gep @gvn_array, 1 : i64
+             %6 = gep &@gvn_array, 1 : i64
              %7 = load %6 : "
             word)))]
     (opt-count-load-instr-seq left)))
@@ -63845,8 +64112,8 @@ done:
     "the store can write a word of a global array of i64")
   (test.assert-i64-eq
     (opt-load-cse-global-slice-store-loads (Array 0 4) true "f64")
-    1
-    "it writes no f64")
+    2
+    "also a word that is read as f64")
   (test.assert-i64-eq
     (opt-load-cse-global-slice-store-loads (DynArray 0) false "i64")
     1
@@ -63869,7 +64136,7 @@ done:
         (irt.instrs
           "%2 = gep &@gvn_array, 1 : i64
            %3 = load %2 : i64
-           %4 = word %0, 0 : u64
+           %4 = word %0, 0 : (ElemPtr 8)
            %5 = gep %4, %1 : i64
            store_ptr %5, 7 : i64
            %6 = gep &@gvn_array, 1 : i64
@@ -63887,75 +64154,40 @@ done:
     2
     "and one of a global that another object defines"))
 
-;; #12573: a pointer whose own address is taken can be made to point elsewhere,
-;; so its definition gives no address for load CSE or dead-store removal.
+;; #12573: a pointer in memory can be made to point elsewhere, so a read of it
+;; gives the new address to load CSE and dead-store removal.
 (test
   opt-load-cse-re-pointed-pointer
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
        %3 = addr_of %2 storage 1
-       %4 = gep %3, 0 : u8
-       %5 = addr_of %4
-       store_ptr %5, %1 : (MutPtr i64)
-       %6 = mov %4 : u64
+       %4 = alloc (MutPtr i64)
+       %5 = addr_of %4 storage 1
+       store_ptr %5, %3 : (MutPtr i64)
+       %9 = call unseen(%5) : unit
+       %6 = load %5 : (MutPtr i64)
        store_ptr %6, 7 : i64
        %7 = gep %3, 0 : u8
        %8 = load %7 : i64
        return %8")
-    12
+    22
     "the store went to the new target, so the local is read")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
        %3 = addr_of %2 storage 1
-       %4 = gep %3, 0 : u8
-       %5 = addr_of %4
-       store_ptr %5, %1 : (MutPtr i64)
-       %6 = mov %4 : u64
+       %4 = alloc (MutPtr i64)
+       %5 = addr_of %4 storage 1
+       store_ptr %5, %3 : (MutPtr i64)
+       %9 = call unseen(%5) : unit
+       %6 = load %5 : (MutPtr i64)
        store_ptr %6, 7 : i64
        %7 = gep %3, 0 : u8
        store_ptr %7, 8 : i64
        return 0")
-    3
+    13
     "the store to the new target is not dead")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%2 = gep %0, 0 : u8
-       %3 = addr_of %0
-       store_ptr %3, %1 : (MutPtr i64)
-       store_ptr %2, 7 : i64
-       %4 = gep %0, 0 : u8
-       %5 = load %4 : i64
-       return %5")
-    12
-    "a parameter's field is another word once the parameter is moved")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%2 = call fresh(16) : u64
-       %3 = addr_of %0
-       store_ptr %3, %2 : u64
-       %4 = load %2 : i64
-       %5 = gep %0, 0 : u8
-       store_ptr %5, 7 : i64
-       %6 = load %2 : i64
-       %7 = add %4, %6 : i64
-       return %7")
-    22
-    "a moved parameter can point at an allocation of this function")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%2 = call fresh(16) : u64
-       %3 = gep %0, 0 : u8
-       %4 = addr_of %3
-       store_ptr %4, %2 : u64
-       %5 = load %2 : i64
-       store_ptr %3, 7 : i64
-       %6 = load %2 : i64
-       %7 = add %5, %6 : i64
-       return %7")
-    22
-    "so can a pointer taken from the parameter")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = call fresh(16) : u64
@@ -63969,31 +64201,17 @@ done:
     "an ordinary parameter cannot point at such an allocation")
   (test.assert-i64-eq
     (opt-taken-fold-shape
-      "%2 = load %1 : f64
-       %3 = addr_of %2
-       %4 = gep %3, 0 : u8
-       store_ptr %4, 5 : i64
-       %5 = load %1 : f64
-       %6 = cast %2 : f64 to i64
-       %7 = cast %5 : f64 to i64
-       %8 = add %6, %7 : i64
-       return %8")
-    21
-    "a loaded value whose own address is taken is not reused")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%3 = alloc i64
-       %4 = addr_of %3 storage 1
+      "%4 = call fresh(16) : u64
        %9 = gep %4, 0 : u8
-       %2 = load %1 : f64
+       %2 = load %0 : f64
        store_ptr %9, 5 : i64
-       %5 = load %1 : f64
+       %5 = load %0 : f64
        %6 = cast %2 : f64 to i64
        %7 = cast %5 : f64 to i64
        %8 = add %6, %7 : i64
        return %8")
     11
-    "an ordinary loaded value is, past the same kind of store")
+    "a loaded value is reused past a store in a new allocation")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
@@ -64030,7 +64248,7 @@ done:
 (define (opt-load-cse-element-call-instrs [name : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%2 = gep %0, 0 : i64")
-    (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
+    (ir.CompilerIrInstr.Load 3 (Var 2) (ElemPtr 8))
     (irt.instr "%4 = gep %3, 2 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
     (ir.ir-call 6 name (One (Var 1)) (Unit))
@@ -64462,7 +64680,7 @@ done:
         (opt-call-memory-cycle-tail callee)
         (ir.CompilerIrInstr.Store cell (I64 9) (I64)))
       (opt-call-memory-cycle-tail callee))
-    (ir.CompilerIrInstr.Load 2 (Var 0) (U64))
+    (ir.CompilerIrInstr.Load 2 (Var 0) (ElemPtr 8))
     (irt.instr "%3 = gep %2, 4 : u64")
     (irt.instr "store_ptr %3, 7 : u64")))
 
@@ -64540,9 +64758,9 @@ done:
     [(LookupFound summary) (not (= (bit-and summary flag) 0))]
     [(LookupMissing) false]))
 
-;; #12574: a pointer whose own address is taken can be made to point elsewhere,
-;; so a write through it, or through a call it is passed to, is `unknown`. A
-;; write to the frame itself still leaves no trace.
+;; #12574: a pointer kept in storage can be made to point elsewhere, so a write
+;; through what is loaded from there, or through a call it is passed to, is
+;; `unknown`. A write to the frame itself still leaves no trace.
 (test
   opt-call-memory-re-pointed-pointer
   (match (irt.program
@@ -64550,29 +64768,36 @@ done:
      entry:
        %1 = alloc i64
        %2 = addr_of %1 storage 1
-       %3 = gep %2, 0 : u8
-       %4 = addr_of %3
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
+       store_ptr %4, %2 : (MutPtr i64)
        store_ptr %4, %0 : (MutPtr i64)
-       store_ptr %3, 5 : i64
+       %5 = load %4 : (MutPtr i64)
+       store_ptr %5, 5 : i64
        return
      }
      function @other(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
      entry:
-       %2 = gep %0, 0 : u8
-       %3 = addr_of %2
+       %2 = alloc i64
+       %3 = addr_of %2 storage 1
+       store_ptr %3, %0 : (MutPtr i64)
        store_ptr %3, %1 : (MutPtr i64)
-       store_ptr %2, 5 : i64
+       %4 = load %3 : (MutPtr i64)
+       store_ptr %4, 5 : i64
        return
      }
      function @param(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
      entry:
-       %2 = addr_of %0
-       store_ptr %2, %1 : (MutPtr i64)
-       %3 = gep %0, 8 : u8
-       store_ptr %3, 5 : i64
+       %2 = alloc i64
+       %3 = addr_of %2 storage 1
+       store_ptr %3, %0 : (MutPtr i64)
+       store_ptr %3, %1 : (MutPtr i64)
+       %4 = load %3 : (MutPtr i64)
+       %5 = gep %4, 8 : u8
+       store_ptr %5, 5 : i64
        return
      }
-     function @self(q=%0:(&mut r i64), b=%1:(MutPtr i64), go=%2:bool) -> unit vars 8 {
+     function @self(q=%0:(&mut r i64), b=%1:(MutPtr i64), go=%2:bool) -> unit vars 10 {
      entry:
        branch %2, write, call
      write:
@@ -64581,20 +64806,24 @@ done:
      call:
        %3 = alloc i64
        %4 = addr_of %3 storage 1
-       %5 = gep %4, 0 : u8
-       %6 = addr_of %5
+       %5 = alloc i64
+       %6 = addr_of %5 storage 1
+       store_ptr %6, %4 : (MutPtr i64)
        store_ptr %6, %1 : (MutPtr i64)
-       %7 = call self(%5, %1, true) : unit
+       %8 = load %6 : (MutPtr i64)
+       %7 = call self(%8, %1, true) : unit
        return
      }
-     function @ping(q=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     function @ping(q=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 10 {
      entry:
        %3 = alloc i64
        %4 = addr_of %3 storage 1
-       %5 = gep %4, 0 : u8
-       %6 = addr_of %5
+       %5 = alloc i64
+       %6 = addr_of %5 storage 1
+       store_ptr %6, %4 : (MutPtr i64)
        store_ptr %6, %1 : (MutPtr i64)
-       %7 = call pong(%5, %1) : unit
+       %8 = load %6 : (MutPtr i64)
+       %7 = call pong(%8, %1) : unit
        return
      }
      function @pong(q=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
@@ -64608,8 +64837,8 @@ done:
        %1 = alloc i64
        %2 = addr_of %1 storage 1
        store_ptr %2, 5 : i64
-       %3 = mov %0 : (&mut r i64)
-       %4 = addr_of %3
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
        store_ptr %4, %0 : (&mut r i64)
        %5 = load %2 : i64
        return %5
@@ -64636,7 +64865,7 @@ done:
           "a pointer that starts in one parameter and is moved to another")
         (test.assert-true
           (opt-call-memory-summary-has? rows (opt-test-symbol "param") unknown)
-          "a parameter whose own address is taken")
+          "a parameter copied to its home and changed there")
         (test.assert-true
           (opt-call-memory-summary-has? rows (opt-test-symbol "self") unknown)
           "such a pointer passed to a recursive call")
@@ -64694,7 +64923,7 @@ done:
         (if (= rung writer)
           (opt-test-instrs-with-tail
             (opt-call-memory-ladder-calls rung rungs)
-            (ir.CompilerIrInstr.Load 2 (Var 0) (U64))
+            (ir.CompilerIrInstr.Load 2 (Var 0) (ElemPtr 8))
             (irt.instr "%3 = gep %2, 4 : u64")
             (irt.instr "store_ptr %3, 7 : u64"))
           (opt-call-memory-ladder-calls rung rungs)))
@@ -64822,8 +65051,8 @@ done:
       writer
       (ir.compiler-ir-param-seq-empty)
       (opt-test-instrs
-        (ir.ir-gep 0 (Global array) (I64 0) (U64))
-        (ir.CompilerIrInstr.Load 1 (Var 0) (U64))
+        (ir.ir-gep 0 (GlobalAddr array) (I64 0) (U64))
+        (ir.CompilerIrInstr.Load 1 (Var 0) (ElemPtr 8))
         (irt.instr "%2 = gep %1, 4 : u64")
         (irt.instr "store_ptr %2, 7 : u64")
         (ir.CompilerIrInstr.Return (No))))
@@ -64925,7 +65154,7 @@ done:
 
 ;; The data slot points back at the descriptor instead of at the distinct fresh
 ;; buffer. A later ordinary data-slot load would then expose the length word to
-;; mutation without another `Global` occurrence, invalidating CL-1's use-count
+;; mutation without naming the global again, invalidating CL-1's use-count
 ;; proof. The initializer recognizer must pin the exact fresh buffer value.
 (define (opt-cl-test-init-self-data-function [name : i64]) : ir.CompilerIrFunction
   (opt-call-memory-test-function
@@ -64945,7 +65174,7 @@ done:
       (ir.CompilerIrInstr.Return (Some (Var 7))))))
 
 (define (opt-cl-test-length-gep [dst : i64] [global : i64]) : ir.CompilerIrInstr
-  (ir.ir-gep dst (Global global) (I64 1) (I64)))
+  (ir.ir-gep dst (GlobalAddr global) (I64 1) (I64)))
 
 ;; One reader: the four globals' lengths read the same way, and then the
 ;; three refusals -- the second global's cell is stored, the third's handle is
@@ -64965,15 +65194,15 @@ done:
       (ir.CompilerIrInstr.Load 1 (Var 0) (I64))
       (opt-cl-test-length-gep 2 stored)
       (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-      (ir.CompilerIrInstr.Store stored (Global stored) (DynArray 0))
+      (ir.CompilerIrInstr.CopyBytes (GlobalAddr stored) (GlobalAddr escaped) 16)
       (opt-cl-test-length-gep 4 escaped)
       (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
       (ir.ir-call
         6
         sink
-        (ir.compiler-ir-call-args-two (Global escaped) (Global escaped))
+        (ir.compiler-ir-call-args-two (GlobalAddr escaped) (GlobalAddr escaped))
         (Unit))
-      (ir.ir-gep 7 (Global header) (I64 8) (U8))
+      (ir.ir-gep 7 (GlobalAddr header) (I64 8) (U8))
       (irt.instr "store_ptr %7, 3 : i64")
       (ir.CompilerIrInstr.Return (No)))))
 
@@ -65006,26 +65235,26 @@ done:
   (let
     [builder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 4)]
-    (opt-test-global-builder-push!
+    (opt-test-global-builder-push-init!
       (&mut builder)
       symbols.array
       (DynArray 0)
-      (RuntimeGlobal symbols.init-array))
-    (opt-test-global-builder-push!
+      (Runtime symbols.init-array))
+    (opt-test-global-builder-push-init!
       (&mut builder)
       symbols.stored
       (DynArray 0)
-      (RuntimeGlobal symbols.init-stored))
-    (opt-test-global-builder-push!
+      (Runtime symbols.init-stored))
+    (opt-test-global-builder-push-init!
       (&mut builder)
       symbols.escaped
       (DynArray 0)
-      (RuntimeGlobal symbols.init-escaped))
-    (opt-test-global-builder-push!
+      (Runtime symbols.init-escaped))
+    (opt-test-global-builder-push-init!
       (&mut builder)
       symbols.header
       (DynArray 0)
-      (RuntimeGlobal symbols.init-header))
+      (Runtime symbols.init-header))
     (ir.compiler-ir-global-builder-to-seq builder)))
 
 (define (opt-cl-test-functions [symbols : OptClTestSymbols]) : ir.CompilerIrFunctionSeq
@@ -65051,6 +65280,56 @@ done:
                 (opt-load-cse-descriptor-params)
                 (irt.instrs "return"))
               (ir.compiler-ir-function-seq-empty))))))))
+
+;; The length CL-1 gives the global `cl_array` of 16 elements when a second function
+;; also holds `instr`, or -1.
+(define (opt-cl-test-length-beside [instr : String]) : i64
+  (let
+    [symbols (opt-cl-test-symbols)]
+    [globals (opt-cl-test-globals symbols)]
+    [functions
+      (ir.compiler-ir-function-seq-prepend
+        (irt.func
+          (str_cat.str-cat
+            "function @cl_beside() -> unit vars 2 {\nentry:\n"
+            instr
+            "\nreturn\n}"))
+        (opt-cl-test-functions symbols))]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
+        (& functions))]
+    [lengths
+      (opt.opt-cl-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& globals)
+        (& functions)
+        facts.disq
+        8)]
+    (opt_i64_i64_map.get-value-or
+      (& lengths.lengths)
+      (ir.compiler-ir-symbol-id symbols.array)
+      -1)))
+
+;; Anything but a read through a literal offset may hand the header's address on, a
+;; word of a register group included.
+(test
+  constant-length-counts-every-address
+  (test.assert-i64-eq
+    (opt-cl-test-length-beside "%0 = gep &@cl_array, 1 : i64")
+    16
+    "one more length address")
+  (test.assert-i64-eq
+    (opt-cl-test-length-beside "%0 = mov &@cl_array : u64")
+    -1
+    "a copy of the address")
+  (test.assert-i64-eq
+    (opt-cl-test-length-beside "%0 = pack [&@cl_array, 1] : String")
+    -1
+    "the address in a group"))
 
 (define (compiler-optimize-load-cse-self-test) : i64
   (let
@@ -65152,7 +65431,7 @@ done:
     [cycle-clean : opt_i64_i64_map.Map
       (opt-call-memory-cycle-clean-bits cycle-a cycle-b cycle-cell)]
     ;; SUM-3: an element store through a descriptor-typed GLOBAL's data slot
-    ;; (`gep @g, 0` -> load -> gep -> store_ptr) is an element write, and the
+    ;; (`gep &@g, 0` -> load -> gep -> store_ptr) is an element write, and the
     ;; same store with the global unknown to the builder stays `unknown`.
     [global-element-writer : i64
       (opt-test-symbol "call_memory_global_element_writer")]
@@ -65221,8 +65500,7 @@ done:
           (& globals)
           functions
           facts.disq
-          8
-          (& (opt.opt-sym-map-empty))))]
+          8))]
     [cl-call-length : i64
       (opt.opt-cl-init-length
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -65236,15 +65514,8 @@ done:
         (&
           (opt-cl-test-init-self-data-function
             (opt-test-symbol "__global_init_cl_self_data"))))]
-    ;; The whole summary of an element-only member of the cycle. Its one write
-    ;; is `store_ptr <buffer>, 7 : u64`, so besides the element bit the summary
-    ;; carries the ALIAS CLASS that write stores (packet T2-2 / MF-4 ii,
-    ;; opt-call-memory-element-class-bit): u64 is class 1. Before that field
-    ;; existed the element bit stood alone, which is what these assertions used
-    ;; to spell -- the summaries below are compared for EQUALITY, so the class
-    ;; has to be part of them.
-    [cycle-element-summary : i64
-      (opt.opt-call-memory-summary-add-element-class 0 1)]
+    ;; The whole summary of an element-only member of the cycle.
+    [cycle-element-summary : i64 (opt.opt-call-memory-summary-add-element 0)]
     ;; GAP4: a store through an UNKNOWN pointer still clears everything.
     [store : bool
       (opt-load-cse-barrier-blocked? (irt.instr "store_ptr %99, 9 : i64"))]
@@ -65288,10 +65559,19 @@ done:
       (opt-load-cse-run-with-params
         (opt-load-cse-mixed-ref-params)
         (opt-load-cse-fresh-tl-alloc-root-instrs))]
+    ;; As the call-memory summaries have it: the allocation writes nothing.
+    [alloc-summary : opt_i64_i64_map.Map
+      (opt-call-memory-test-map cbi.compiler-builtin-id-tl-alloc 0)]
     [fresh-alloc-epoch : ir.CompilerIrInstrSeq
-      (opt-load-cse-run (opt-load-cse-fresh-alloc-epoch-instrs))]
+      (opt-load-cse-run-with-params-and-call-memory
+        (ir.compiler-ir-param-seq-empty)
+        (& alloc-summary)
+        (opt-load-cse-fresh-alloc-epoch-instrs))]
     [fresh-alloc-epoch-tie : ir.CompilerIrInstrSeq
-      (opt-load-cse-run (opt-load-cse-fresh-alloc-epoch-tie-instrs))]
+      (opt-load-cse-run-with-params-and-call-memory
+        (ir.compiler-ir-param-seq-empty)
+        (& alloc-summary)
+        (opt-load-cse-fresh-alloc-epoch-tie-instrs))]
     [checked-copybytes : ir.CompilerIrInstrSeq
       (opt-load-cse-run-with-params
         (opt-load-cse-mixed-ref-params)
@@ -65344,20 +65624,19 @@ done:
     [global-var-offset : ir.CompilerIrInstrSeq
       (opt-load-cse-run (opt-load-cse-global-var-offset-instrs global-tokens))]
     [global-value-base : ir.CompilerIrInstrSeq
-      (opt-load-cse-run (opt-load-cse-global-value-base-instrs global-tokens))]
-    [global-value-base-store : ir.CompilerIrInstrSeq
+      (opt-load-cse-run (opt-load-cse-global-base-instrs global-tokens))]
+    [global-base-store : ir.CompilerIrInstrSeq
+      (opt-load-cse-run (opt-load-cse-global-base-store-instrs global-tokens))]
+    [global-offset-mismatch : ir.CompilerIrInstrSeq
       (opt-load-cse-run
-        (opt-load-cse-global-value-base-store-instrs global-tokens))]
-    [global-base-form-mismatch : ir.CompilerIrInstrSeq
-      (opt-load-cse-run
-        (opt-load-cse-global-base-form-mismatch-instrs global-tokens))]
+        (opt-load-cse-global-offset-mismatch-instrs global-tokens))]
     [global-cell-other-store : ir.CompilerIrInstrSeq
       (opt-load-cse-run
         (irt.instrs
-          "%1 = gep @gvn_tokens, 1 : i64
+          "%1 = gep &@gvn_tokens, 1 : i64
            %2 = load %1 : i64
            store @gvn_offsets, 9 : i64
-           %3 = gep @gvn_tokens, 1 : i64
+           %3 = gep &@gvn_tokens, 1 : i64
            %4 = load %3 : i64"))]
     [global-cell-header-store : ir.CompilerIrInstrSeq
       (opt-load-cse-run-with-array-param
@@ -65585,12 +65864,12 @@ done:
           (ir.compiler-ir-symbol-id global-element-scalar))
         237]
       ;; ...so a store through the array's own data slot is an element write of
-      ;; its class (u64 -> class 1) and nothing else...
+      ;; that array and nothing else...
       [(not
           (opt-call-memory-summary-is?
             global-element-summaries
             global-element-writer
-            (opt.opt-call-memory-summary-add-element-class 0 1)))
+            (opt.opt-call-memory-summary-add-element 0)))
         238]
       ;; ...while the descriptor-global-free builder still answers `unknown`.
       [(not
@@ -65672,20 +65951,22 @@ done:
       [(not (= (opt-count-load-instr-seq global-var-offset) 2)) 88]
       [(not (= (opt-count-mov-dst-var-src global-var-offset 3 2 (I64)) 1)) 89]
       [(not (= (opt-count-mov-dst-instr-seq global-var-offset 6) 0)) 90]
-      ;; The `Global` (value) base form: folds within a write-free run, and the
+      ;; The base of a gep loaded from the cell: folds within a write-free run, and the
       ;; fold dies the moment the global slot is written.
       [(not (= (opt-count-load-instr-seq global-value-base) 1)) 91]
       [(not (= (opt-count-mov-dst-var-src global-value-base 4 2 (I64)) 1)) 92]
-      [(not (= (opt-count-load-instr-seq global-value-base-store) 3)) 93]
-      [(not (= (opt-count-mov-dst-instr-seq global-value-base-store 4) 0)) 94]
-      [(not (= (opt-count-mov-dst-instr-seq global-value-base-store 5) 0)) 95]
-      [(not (= (opt-count-load-instr-seq global-base-form-mismatch) 2)) 96]
-      [(not (= (opt-count-mov-dst-instr-seq global-base-form-mismatch 4) 0)) 97]
+      ;; the cell itself reads back as the stored value: the word behind it is
+      ;; loaded each time
+      [(!= (opt-count-load-instr-seq global-base-store) 4) 93]
+      [(!= (opt-count-mov-dst-instr-seq global-base-store 4) 0) 94]
+      [(!= (opt-count-mov-dst-instr-seq global-base-store 5) 0) 95]
+      [(!= (opt-count-load-instr-seq global-offset-mismatch) 2) 96]
+      [(!= (opt-count-mov-dst-instr-seq global-offset-mismatch 4) 0) 97]
       ;; Region-stable descriptor chain roots. A named-cell `Store` kills only
       ;; the cell it names: a write to an unrelated global folds the chain-root
       ;; re-derivation, a descriptor header word survives one outright, and an
       ;; element store (data-buffer payload) leaves every cell word alone. The
-      ;; same-cell case stays refused above (global-value-base-store, code 93).
+      ;; same-cell case stays refused above (global-base-store, code 93).
       [(not (= (opt-count-load-instr-seq global-cell-other-store) 1)) 98]
       [(not (= (opt-count-mov-dst-var-src global-cell-other-store 4 2 (I64)) 1))
         99]
@@ -66383,59 +66664,57 @@ done:
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 0)))]
+        (opt-lc-compose-test-blocks 0))]
     [m0-again : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          400
-          (ir.clone-compiler-ir-block-list (& m0))))]
+        (ir.clone-compiler-ir-block-list (& m0)))]
     [m1 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 1)))]
+        (opt-lc-compose-test-blocks 1))]
     [m2 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 2)))]
+        (opt-lc-compose-test-blocks 2))]
     [m3 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 3)))]
+        (opt-lc-compose-test-blocks 3))]
     [m4 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 4)))]
+        (opt-lc-compose-test-blocks 4))]
     [m5 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 5)))]
+        (opt-lc-compose-test-blocks 5))]
     [m6 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 6)))]
+        (opt-lc-compose-test-blocks 6))]
     [m7 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 7)))]
+        (opt-lc-compose-test-blocks 7))]
     [m8 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 8)))]
+        (opt-lc-compose-test-blocks 8))]
     [m9 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 9)))]
+        (opt-lc-compose-test-blocks 9))]
     [word-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
@@ -66446,9 +66725,7 @@ done:
       (opt.opt-load-combine-blocks
         word-frame
         (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          word-frame
-          (opt.opt-function-take-blocks! (&mut word-func))))]
+        (opt.opt-function-take-blocks! (&mut word-func)))]
     (cond
       ;; The exact compose folds: one i64 load, the chain elements deleted by
       ;; the pass itself (shifts are trapping per `ir.compiler-ir-binop-may-fault?`, so DCE
@@ -66588,9 +66865,7 @@ done:
 ;;   mode 3: a bounds check between the stores -> stores stay
 ;;   mode 4: byte 1's `bit_and` also feeds a dead mov -> the stores still
 ;;           fold; that `bit_and` and its `shr` stay
-;;   mode 5: a pure add reading an address-taken local between the stores
-;;           (a load of its storage) -> stores stay
-;;   mode 6: a mov from a global cell between the stores -> stores stay
+;;   mode 5: a mov from a global cell between the stores -> stores stay
 (define (opt-sc-test-store-text [mode : i64] [byte : i64] [off : String]) : String
   (let
     [v : String
@@ -66636,10 +66911,7 @@ done:
         "bounds_check %1, %2 message \"sc_b\"\n"
         "")
       (if (and (= mode 5) (= byte 1))
-        "%72 = add %70, 1 : u32\n"
-        "")
-      (if (and (= mode 6) (= byte 1))
-        "%73 = mov @sc_g : u32\n"
+        "%73 = load &@sc_g : u32\n"
         ""))))
 
 (define (opt-sc-test-store-offset [mode : i64] [byte : i64]) : String
@@ -66656,9 +66928,6 @@ done:
   (irt.blocks
     (str_cat.str-cat
       "sc_main:\n"
-      (if (= mode 5)
-        "%70 = mov 7 : u32\n%71 = addr_of %70\n"
-        "")
       "%10 = gep %0, %1 : u8\n%11 = load %10 : u8\n%12 = cast %11 : u8 to u32\n"
       "%101 = add %1, 1 : i64\n%13 = gep %0, %101 : u8\n%14 = load %13 : u8\n"
       "%15 = cast %14 : u8 to u32\n%16 = shl %15, 8 : u32\n%17 = bit_or %12, %16 : u32\n"
@@ -66712,7 +66981,7 @@ done:
   (opt.opt-load-combine-blocks
     700
     (&mut (opt.opt-use-cache-new))
-    (opt-test-addr-taken-blocks 700 (opt-sc-test-blocks mode))))
+    (opt-sc-test-blocks mode)))
 
 (define (opt-sc-test-verifies? [blocks : ir.CompilerIrBlockList]) : bool
   (opt.opt-verify-ok?
@@ -66736,7 +67005,6 @@ done:
     [m3 : ir.CompilerIrBlockList (opt-sc-test-run 3)]
     [m4 : ir.CompilerIrBlockList (opt-sc-test-run 4)]
     [m5 : ir.CompilerIrBlockList (opt-sc-test-run 5)]
-    [m6 : ir.CompilerIrBlockList (opt-sc-test-run 6)]
     (cond
       ;; The u32 compose is one u32 load; the four byte stores one u32 store
       ;; through the byte-0 gep, and the shr/bit_and extraction is gone.
@@ -66761,12 +67029,10 @@ done:
       [(not (= (opt-sc-test-count (& m4) true 4) 1)) 11]
       [(not (= (opt-sc-test-count (& m4) true 1) 0)) 12]
       [(not (opt-sc-test-verifies? m4)) 13]
-      ;; A read of an address-taken local or of a global cell between the
-      ;; stores is a memory read: the four byte stores stay.
+      ;; A read of a global cell between the stores is a memory read: the four
+      ;; byte stores stay.
       [(not (= (opt-sc-test-count (& m5) true 1) 4)) 14]
       [(not (= (opt-sc-test-count (& m5) true 4) 0)) 15]
-      [(not (= (opt-sc-test-count (& m6) true 1) 4)) 16]
-      [(not (= (opt-sc-test-count (& m6) true 4) 0)) 17]
       [else 42])))
 
 (define (compiler-optimize-unroll-const-pipeline-self-test) : i64
@@ -67108,248 +67374,6 @@ done:
     42
     "8-byte little-endian compose folds to one wide load with all bounds checks retained"))
 
-;; Addr-taken GEP base/offset and Mov-chain rejection: when a pointer `p` is
-;; address-taken, `g0 = gep p, 0; store_ptr (addr_of p), buf2; g1..g7 = gep p,
-;; 1..7; b0..b7 = load g0..g7; w = (bit-or ...)` has NO write after `b0`, yet
-;; `g0` points into `buf1` while `g1..g7` point into `buf2`. `load_combine`
-;; must reject any leaf whose base, offset, Add operand, or resolved Mov chain
-;; touches an address-taken var.
-(test
-  load-combine-rejects-addr-taken-gep-operands
-  (let
-    [plain : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        64
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          64
-          (irt.blocks
-            "lc_main:
-               %2 = mov %0 : i64
-               %10 = gep %2, 0 : u8
-               %11 = gep %2, 1 : u8
-               %12 = gep %2, 2 : u8
-               %13 = gep %2, 3 : u8
-               %14 = gep %2, 4 : u8
-               %15 = gep %2, 5 : u8
-               %16 = gep %2, 6 : u8
-               %17 = gep %2, 7 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    [mutated-base : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        64
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          64
-          (irt.blocks
-            "lc_main:
-               %2 = mov %0 : i64
-               %3 = addr_of %2
-               %10 = gep %2, 0 : u8
-               store_ptr %3, %1 : i64
-               %11 = gep %2, 1 : u8
-               %12 = gep %2, 2 : u8
-               %13 = gep %2, 3 : u8
-               %14 = gep %2, 4 : u8
-               %15 = gep %2, 5 : u8
-               %16 = gep %2, 6 : u8
-               %17 = gep %2, 7 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    [mutated-mov-chain : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        64
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          64
-          (irt.blocks
-            "lc_main:
-               %2 = mov %0 : i64
-               %3 = addr_of %2
-               %4 = mov %2 : i64
-               %10 = gep %4, 0 : u8
-               store_ptr %3, %1 : i64
-               %5 = mov %2 : i64
-               %11 = gep %5, 1 : u8
-               %12 = gep %5, 2 : u8
-               %13 = gep %5, 3 : u8
-               %14 = gep %5, 4 : u8
-               %15 = gep %5, 5 : u8
-               %16 = gep %5, 6 : u8
-               %17 = gep %5, 7 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    [mutated-offset : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        80
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          80
-          (irt.blocks
-            "lc_main:
-               %2 = mov 0 : i64
-               %3 = addr_of %2
-               %60 = add %2, 0 : i64
-               %10 = gep %0, %60 : u8
-               store_ptr %3, 8 : i64
-               %61 = add %2, 1 : i64
-               %62 = add %2, 2 : i64
-               %63 = add %2, 3 : i64
-               %64 = add %2, 4 : i64
-               %65 = add %2, 5 : i64
-               %66 = add %2, 6 : i64
-               %67 = add %2, 7 : i64
-               %11 = gep %0, %61 : u8
-               %12 = gep %0, %62 : u8
-               %13 = gep %0, %63 : u8
-               %14 = gep %0, %64 : u8
-               %15 = gep %0, %65 : u8
-               %16 = gep %0, %66 : u8
-               %17 = gep %0, %67 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks (ir.compiler-ir-block-list-view plain) 1)
-      1
-      "non-addr-taken GEP base compose folds to one wide load")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks (ir.compiler-ir-block-list-view mutated-base) 1)
-      0
-      "addr-taken GEP base mutated before byte loads must not combine")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks (ir.compiler-ir-block-list-view mutated-base) 0)
-      8
-      "all eight byte loads remain when GEP base is addr-taken")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks
-        (ir.compiler-ir-block-list-view mutated-mov-chain)
-        1)
-      0
-      "addr-taken GEP base reached via Mov chain must not combine")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks
-        (ir.compiler-ir-block-list-view mutated-offset)
-        1)
-      0
-      "addr-taken Add offset operand mutated before byte loads must not combine")))
-
 (test
   unroll-const-trip-pipeline
   (test.assert-i64-eq
@@ -67405,7 +67429,7 @@ done:
 ;; Self-test: the early const-global rewrite now covers every scalar operand
 ;; position (compare operands feeding branches, Mov sources, UnOp sources,
 ;; Cast sources), not just BinOp operands, and still leaves globals
-;; disqualified by a store or an address-take as hidden loads.
+;; disqualified by a store or an address-take as loads.
 (define (opt-const-global-early-test-unop-src-in-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [count : i64]
@@ -67424,10 +67448,12 @@ done:
     [(slice block & _)
       (match block
         [(Block _ instrs)
-          (opt-const-global-early-test-unop-src-in-seq
+          (opt-const-divisor-test-source
             instrs
-            (ir.compiler-ir-instr-seq-count instrs)
-            dst)])]))
+            (opt-const-global-early-test-unop-src-in-seq
+              instrs
+              (ir.compiler-ir-instr-seq-count instrs)
+              dst))])]))
 
 (define (opt-const-global-early-test-cast-src-in-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -67447,10 +67473,12 @@ done:
     [(slice block & _)
       (match block
         [(Block _ instrs)
-          (opt-const-global-early-test-cast-src-in-seq
+          (opt-const-divisor-test-source
             instrs
-            (ir.compiler-ir-instr-seq-count instrs)
-            dst)])]))
+            (opt-const-global-early-test-cast-src-in-seq
+              instrs
+              (ir.compiler-ir-instr-seq-count instrs)
+              dst))])]))
 
 (define (opt-const-global-early-test-blocks
   [symbols : OptConstDivisorTestSymbols]) : ir.CompilerIrBlockList
@@ -67462,14 +67490,14 @@ done:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Mov 11 (Global symbols.konst) (I64))
-        (ir.CompilerIrInstr.UnOp 12 (Neg) (Global symbols.konst) (I64))
-        (ir.ir-cast 13 (Global symbols.konst) (I64) (U64))
-        (ir.CompilerIrInstr.Mov 14 (Global symbols.mutable) (I64))
-        (ir.CompilerIrInstr.Mov 15 (Global symbols.borrowed) (I64))
+        (ir.CompilerIrInstr.Load 11 (GlobalAddr symbols.konst) (I64))
+        (ir.CompilerIrInstr.UnOp 12 (Neg) (Var 11) (I64))
+        (ir.ir-cast 13 (Var 11) (I64) (U64))
+        (ir.CompilerIrInstr.Load 14 (GlobalAddr symbols.mutable) (I64))
+        (ir.CompilerIrInstr.Load 15 (GlobalAddr symbols.borrowed) (I64))
         (ir.CompilerIrInstr.Mov 16 (GlobalAddr symbols.borrowed) (U64))
         (ir.CompilerIrInstr.Store symbols.mutable (I64 9) (I64))
-        (ir.ir-binop 10 (Lt) (Var 0) (Global symbols.konst) (I64))
+        (ir.ir-binop 10 (Lt) (Var 0) (Var 11) (I64))
         (irt.instr "branch %10, then, else")))))
 
 (define (compiler-optimize-const-global-early-self-test) : i64
@@ -67489,9 +67517,11 @@ done:
           Ordinary
           false)
         (ir.compiler-ir-function-seq-empty))]
-    [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
+    [table : opt_i64_i64_map.Map
+      (opt-test-const-divisors (& globals) functions)]
     [rewritten : ir.CompilerIrBlockList
       (opt-const-divisor-rewrite-blocks
+        (& globals)
         table
         (ir.clone-compiler-ir-block-list (& blocks)))]
     (cond
@@ -67567,11 +67597,7 @@ done:
   (let
     [builder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 4)]
-    (opt-test-global-builder-push!
-      (&mut builder)
-      symbols.arr
-      (DynArray 0)
-      (Unit))
+    (opt-test-global-builder-push! (&mut builder) symbols.arr (MutPtr 0) (Unit))
     (opt-test-global-builder-push! (&mut builder) symbols.k (I64) (I64 5))
     ;; Non-word-cell globals are never register-hoisted.
     (opt-test-global-builder-push!
@@ -67621,17 +67647,17 @@ done:
           (ir.CompilerIrInstr.Store symbols.k (Var 5) (I64))
           (irt.instr "return %5"))]
       [else (irt.instrs "return %5")])
-    (ir.CompilerIrInstr.Mov 6 (Global symbols.agg) (Struct symbols.agg))
-    ;; second @gc_arr reference (var 0 is otherwise unused in this fixture, so
-    ;; the frame is unchanged). The hoist trades N per-use loads for one entry
+    (ir.CompilerIrInstr.Mov 6 (GlobalAddr symbols.agg) (Struct symbols.agg))
+    ;; second @gc_arr read. The hoist trades N per-use loads for one entry
     ;; load, so opt-global-cell-promotion-pays? admits a cell only at N >= 2;
     ;; this fixture is about LEGALITY (store / call / address-taken), and one
     ;; reference would now be refused on profitability before legality was
     ;; ever exercised. The single-reference refusal is fixture H below.
-    (ir.ir-gep 0 (Global symbols.arr) (I64 0) (I64))))
+    (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.arr) (MutPtr 0))
+    (ir.ir-gep 0 (Var 12) (I64 0) (I64))))
 
-;; reader fixture: descriptor gep off @gc_arr, a scalar operand @gc_k, a
-;; Mov of @gc_k, and a Mov of the non-word-cell @gc_agg.
+;; reader fixture: two reads of the pointer cell @gc_arr, two of the scalar
+;; @gc_k, and a Mov of the address of @gc_agg, which is not a word cell.
 (define (opt-gc-test-reader-blocks
   [symbols : OptGcTestSymbols]
   [store-k? : bool]
@@ -67647,10 +67673,12 @@ done:
       (ir.compiler-ir-label "body")
       (opt-test-instrs-with-tail
         (opt-gc-test-reader-tail symbols store-k? call-mode)
-        (ir.ir-gep 1 (Global symbols.arr) (I64 1) (I64))
+        (ir.CompilerIrInstr.Load 11 (GlobalAddr symbols.arr) (MutPtr 0))
+        (ir.ir-gep 1 (Var 11) (I64 1) (I64))
         (irt.instr "%2 = load %1 : i64")
-        (ir.ir-binop 3 (Add) (Var 2) (Global symbols.k) (I64))
-        (ir.CompilerIrInstr.Mov 4 (Global symbols.k) (I64))
+        (ir.CompilerIrInstr.Load 10 (GlobalAddr symbols.k) (I64))
+        (ir.ir-binop 3 (Add) (Var 2) (Var 10) (I64))
+        (ir.CompilerIrInstr.Load 4 (GlobalAddr symbols.k) (I64))
         (irt.instr "%5 = add %3, %4 : i64")))))
 
 (define (opt-gc-test-reader-function
@@ -67661,9 +67689,7 @@ done:
     symbols.reader
     (ir.compiler-ir-param-seq-empty)
     (I64)
-    (if (> call-mode 0)
-      10
-      7)
+    13
     (opt-gc-test-reader-blocks symbols store-k? call-mode)
     Ordinary
     false))
@@ -67758,13 +67784,11 @@ done:
   (match (opt-gc-test-block-at blocks block-index)
     [(Block _ instrs) (ir.compiler-ir-instr-seq-count instrs)]))
 
-;; count of Mov/Gep/Load/BinOp instructions still carrying a global operand,
+;; count of Mov/Gep/Load/BinOp instructions still naming a global,
 ;; in all blocks after the first (the entry block's exempt Movs are skipped)
 (define (opt-gc-test-stray-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Mov _ (Global _) _) (Gep _ (Global _) _ _) (Load _ (Global _) _)
-         (BinOp _ _ (Global _) _ _) (BinOp _ _ _ (Global _) _))
-      true]
+    [(or (Gep _ (GlobalAddr _) _ _) (Load _ (GlobalAddr _) _)) true]
     [_ false]))
 
 (define (opt-gc-test-stray-seq
@@ -67795,29 +67819,25 @@ done:
               acc
               (opt-gc-test-stray-seq instrs acc)))])]))
 
-;; The global-cell pass's signature output: an entry `Mov <fresh> @G` that every
-;; later use reads instead of the cell. No other pass produces one -- LICM only
-;; relocates instructions that already exist -- so counting them separates "the
-;; cell was hoisted into a value" from "the cell is still read where it is
-;; used".
-(define (opt-gc-test-global-mov-instr? [instr : (& ir.CompilerIrInstr)]) : bool
+;; Loads of a global cell, wherever they stand.
+(define (opt-gc-test-cell-load-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(Mov _ (Global _) _) true]
+    [(Load _ (GlobalAddr _) _) true]
     [_ false]))
 
-(define (opt-gc-test-global-mov-seq
+(define (opt-gc-test-cell-load-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [acc : i64]) : i64
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
     (set!
       acc
-      (if (opt-gc-test-global-mov-instr?
+      (if (opt-gc-test-cell-load-instr?
         (ir.compiler-ir-instr-seq-borrow instrs index))
         (+ acc 1)
         acc)))
   acc)
 
-(define (opt-gc-test-global-mov-blocks
+(define (opt-gc-test-cell-load-blocks
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [acc : i64]) : i64
   (match blocks
@@ -67825,13 +67845,13 @@ done:
     [(slice block & rest)
       (match block
         [(Block _ instrs)
-          (opt-gc-test-global-mov-blocks
+          (opt-gc-test-cell-load-blocks
             rest
-            (opt-gc-test-global-mov-seq instrs acc))])]))
+            (opt-gc-test-cell-load-seq instrs acc))])]))
 
 (define (opt-gc-test-is-global-named? [v : ir.CompilerIrValue] [name : String]) : bool
   (match v
-    [(Global g) (string.eq (ir.compiler-ir-symbol-text g) name)]
+    [(GlobalAddr g) (string.eq (ir.compiler-ir-symbol-text g) name)]
     [_ false]))
 
 (define (opt-gc-test-is-var? [v : ir.CompilerIrValue] [id : i64]) : bool
@@ -67839,134 +67859,95 @@ done:
     [(Var v2) (= v2 id)]
     [_ false]))
 
+;; the entry load `%dst = load &@name`
+(define (opt-gc-test-loads?
+  [instr : (& ir.CompilerIrInstr)]
+  [dst : i64]
+  [name : String]) : bool
+  (match instr
+    [(Load d src _) (and (= d dst) (opt-gc-test-is-global-named? src name))]
+    [_ false]))
+
+;; a read of the cell that now copies the entry-loaded value
+(define (opt-gc-test-copies? [instr : (& ir.CompilerIrInstr)] [value : i64]) : bool
+  (match instr
+    [(Mov _ src _) (opt-gc-test-is-var? src value)]
+    [_ false]))
+
 ;; checks shared by the plain-hoist and loader-pattern fixtures: gc_k and
-;; gc_arr hoisted (fresh vars 7 and 8), uses rewritten, gc_agg left alone
+;; gc_arr hoisted (fresh vars 13 and 14), reads rewritten, gc_agg left alone
 (define (opt-gc-test-plain-hoist-ok? [out : (& ir.CompilerIrFunction)]) : i64
   (let
     [blocks (opt.opt-function-blocks out)]
     (cond
-      [(not (= (opt.opt-function-frame out) 9)) 1]
+      [(!= (opt.opt-function-frame out) 15) 1]
       [(not (= (opt-gc-test-block-instr-count blocks 0) 3)) 2]
-      [(match (opt-gc-test-instr-at blocks 0 0)
-          [(Mov d src _)
-            (not (and (= d 7) (opt-gc-test-is-global-named? src "gc_k")))]
-          [_ true])
-        3]
-      [(match (opt-gc-test-instr-at blocks 0 1)
-          [(Mov d src _)
-            (not (and (= d 8) (opt-gc-test-is-global-named? src "gc_arr")))]
-          [_ true])
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 0) 13 "gc_k")) 3]
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 1) 14 "gc_arr"))
         4]
-      [(match (opt-gc-test-instr-at blocks 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-var? base 8))]
-          [_ true])
-        5]
-      [(match (opt-gc-test-instr-at blocks 1 2)
-          [(BinOp _ _ _ rhs _) (not (opt-gc-test-is-var? rhs 7))]
-          [_ true])
-        6]
-      [(match (opt-gc-test-instr-at blocks 1 3)
-          [(BinOp d (Add) lhs rhs _)
-            (not
-              (and
-                (= d 5)
-                (opt-gc-test-is-var? lhs 3)
-                (opt-gc-test-is-var? rhs 7)))]
-          [_ true])
-        7]
-      [(match (opt-gc-test-instr-at blocks 1 4)
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 0) 14)) 5]
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 3) 13)) 6]
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 5) 13)) 7]
+      [(match (opt-gc-test-instr-at blocks 1 7)
           [(Mov _ src _) (not (opt-gc-test-is-global-named? src "gc_agg"))]
           [_ true])
         8]
-      [(not
-          (=
-            (opt-gc-test-stray-blocks
-              (ir.compiler-ir-block-list-view blocks)
-              true
-              0)
-            1))
+      [(!=
+          (opt-gc-test-stray-blocks
+            (ir.compiler-ir-block-list-view blocks)
+            true
+            0)
+          0)
         9]
       [else 42])))
 
 ;; Same shape as opt-gc-test-plain-hoist-ok?, for the fixtures that keep a call
 ;; and still hoist BOTH word cells: the NON-RETURNING oob-abort helper, and a
-;; returning callee whose mod-ref row names neither cell. Their frame starts at
-;; 10 (the call defines var 9), so the two fresh hoist vars are 10 and 11.
+;; returning callee whose mod-ref row names neither cell.
 (define (opt-gc-test-call-hoist-ok?
   [out : ir.CompilerIrFunction]
   [callee : i64]) : i64
   (let
     [blocks (opt.opt-function-blocks out)]
     (cond
-      [(not (= (opt.opt-function-frame out) 12)) 1]
+      [(!= (opt.opt-function-frame out) 15) 1]
       [(not (= (opt-gc-test-block-instr-count blocks 0) 3)) 2]
-      [(match (opt-gc-test-instr-at blocks 0 0)
-          [(Mov d src _)
-            (not (and (= d 10) (opt-gc-test-is-global-named? src "gc_k")))]
-          [_ true])
-        3]
-      [(match (opt-gc-test-instr-at blocks 0 1)
-          [(Mov d src _)
-            (not (and (= d 11) (opt-gc-test-is-global-named? src "gc_arr")))]
-          [_ true])
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 0) 13 "gc_k")) 3]
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 1) 14 "gc_arr"))
         4]
-      [(match (opt-gc-test-instr-at blocks 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-var? base 11))]
-          [_ true])
-        5]
-      [(match (opt-gc-test-instr-at blocks 1 2)
-          [(BinOp _ _ _ rhs _) (not (opt-gc-test-is-var? rhs 10))]
-          [_ true])
-        6]
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 0) 14)) 5]
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 3) 13)) 6]
       ;; the call itself is untouched -- this is a classification, not check,
       ;; trap or call motion
-      [(match (opt-gc-test-instr-at blocks 1 6)
-          [(Call _ target _ _) (not (= target callee))]
+      [(match (opt-gc-test-instr-at blocks 1 10)
+          [(Call _ target _ _) (!= target callee)]
           [_ true])
         7]
       [else 42])))
 
 ;; The fixture shape where condition (c) refuses ONE cell: `gc_k` is written by
 ;; a returning callee and keeps per-use semantics, while `gc_arr` -- which no
-;; callee writes -- takes the single entry load (fresh var 10, the frame's
+;; callee writes -- takes the single entry load (fresh var 13, the frame's
 ;; first free slot). Everything else is opt-gc-test-call-hoist-ok?.
 (define (opt-gc-test-arr-only-hoist-ok? [out : ir.CompilerIrFunction]) : i64
   (let
     [blocks (opt.opt-function-blocks out)]
     (cond
-      [(not (= (opt.opt-function-frame out) 11)) 1]
+      [(!= (opt.opt-function-frame out) 14) 1]
       [(not (= (opt-gc-test-block-instr-count blocks 0) 2)) 2]
-      [(match (opt-gc-test-instr-at blocks 0 0)
-          [(Mov d src _)
-            (not (and (= d 10) (opt-gc-test-is-global-named? src "gc_arr")))]
-          [_ true])
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 0) 13 "gc_arr"))
         3]
-      [(match (opt-gc-test-instr-at blocks 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-var? base 10))]
-          [_ true])
-        4]
-      ;; both `@gc_k` reads still name the cell
-      [(match (opt-gc-test-instr-at blocks 1 2)
-          [(BinOp _ _ _ rhs _) (not (opt-gc-test-is-global-named? rhs "gc_k"))]
-          [_ true])
-        5]
-      [(match (opt-gc-test-instr-at blocks 1 3)
-          [(BinOp d (Add) lhs rhs _)
-            (not
-              (and
-                (= d 5)
-                (opt-gc-test-is-var? lhs 3)
-                (opt-gc-test-is-global-named? rhs "gc_k")))]
-          [_ true])
-        6]
-      ;; exactly those two, plus the non-word aggregate Mov
-      [(not
-          (=
-            (opt-gc-test-stray-blocks
-              (ir.compiler-ir-block-list-view blocks)
-              true
-              0)
-            3))
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 0) 13)) 4]
+      ;; both `@gc_k` reads still load the cell
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks 1 3) 10 "gc_k")) 5]
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks 1 5) 4 "gc_k")) 6]
+      ;; exactly those two
+      [(!=
+          (opt-gc-test-stray-blocks
+            (ir.compiler-ir-block-list-view blocks)
+            true
+            0)
+          2)
         7]
       [else 42])))
 
@@ -68027,7 +68008,7 @@ done:
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "body")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Mov 0 (Global symbols.k) (I64))
+          (ir.CompilerIrInstr.Load 0 (GlobalAddr symbols.k) (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -68041,9 +68022,10 @@ done:
 ;; is declined, because the copy would have to live in a frame slot across the
 ;; call.
 ;;
-;; Vars: 10 the descriptor gep, 11 its load, 12..(11+live-ins) the chain,
-;; (12+live-ins) the second `@gc_arr` read, (13+live-ins) the call result, so
-;; the frame is (14+live-ins) and the single hoist would take it.
+;; Vars: 10 the gep, 11 its load, 12..(11+live-ins) the chain, (12+live-ins) the
+;; second gep, (13+live-ins) the call result, (14+live-ins) and (15+live-ins) the
+;; two `@gc_arr` reads, so the frame is (16+live-ins) and the single hoist would
+;; take it.
 (define (opt-gc-test-pressure-chain
   [acc : i64]
   [next : i64]
@@ -68064,22 +68046,24 @@ done:
       symbols.reader
       (ir.compiler-ir-param-seq-empty)
       (I64)
-      (+ 14 live-ins)
+      (+ 16 live-ins)
       (ir.compiler-ir-blocks
         (irt.block "entry:
              jump body")
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "body")
-          (opt-test-instr-seq-prepend
-            (ir.ir-gep 10 (Global symbols.arr) (I64 1) (I64))
-            (opt-test-instr-seq-prepend
-              (irt.instr "%11 = load %10 : i64")
-              (opt-gc-test-pressure-chain
-                11
-                0
-                live-ins
+          (opt-test-instrs-with-tail
+            (opt-gc-test-pressure-chain
+              11
+              0
+              live-ins
+              (opt-test-instr-seq-prepend
+                (ir.CompilerIrInstr.Load
+                  (+ acc 4)
+                  (GlobalAddr symbols.arr)
+                  (MutPtr 0))
                 (opt-test-instr-seq-prepend
-                  (ir.ir-gep (+ acc 1) (Global symbols.arr) (I64 0) (U8))
+                  (ir.ir-gep (+ acc 1) (Var (+ acc 4)) (I64 0) (U8))
                   (opt-test-instr-seq-prepend
                     (ir.ir-call (+ acc 2) symbols.callee (One (Var acc)) (I64))
                     (opt-test-instr-seq-prepend
@@ -68087,7 +68071,13 @@ done:
                         (Var acc)
                         (ir.compiler-ir-label "body")
                         (ir.compiler-ir-label "exit"))
-                      (ir.compiler-ir-instr-seq-empty))))))))
+                      (ir.compiler-ir-instr-seq-empty))))))
+            (ir.CompilerIrInstr.Load
+              (+ acc 3)
+              (GlobalAddr symbols.arr)
+              (MutPtr 0))
+            (ir.ir-gep 10 (Var (+ acc 3)) (I64 1) (I64))
+            (irt.instr "%11 = load %10 : i64")))
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "exit")
           (opt-test-instr-seq-prepend
@@ -68096,18 +68086,17 @@ done:
       Ordinary
       false)))
 
-;; The snapshot rewrite and then the function-scope entry loads, as the
-;; `global_snapshot` stage runs them.
+;; The forwarding of copied addresses and then the function-scope entry loads, as
+;; the `global_entry_loads` stage runs them.
 (define (opt-gc-entry-loads
   [summaries : (& opt.OptProgramSummaries)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (let
-    [snapshot : ir.CompilerIrFunction
-      (opt.opt-global-snapshot-entry-function
-        summaries
+    [forwarded : ir.CompilerIrFunction
+      (opt.opt-global-address-forward-function
         (&mut (opt.opt-use-cache-new))
         func)]
-    (opt.opt-global-entry-loads summaries false snapshot)))
+    (opt.opt-global-entry-loads summaries false forwarded)))
 
 (define (opt-gc-test-pressure-run [symbols : OptGcTestSymbols] [live-ins : i64]) : ir.CompilerIrFunction
   (let
@@ -68229,48 +68218,54 @@ done:
         indirect-reader)]
     [blocks-indirect (opt.opt-function-blocks out-indirect)]
     (cond
-      [(not (= (opt.opt-function-frame out-extern) 10)) 1]
+      [(!= (opt.opt-function-frame out-extern) 13) 1]
       [(not (= (opt-gc-test-block-instr-count blocks-extern 0) 1)) 17]
-      [(match (opt-gc-test-instr-at blocks-extern 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-global-named? base "gc_arr"))]
-          [_ true])
+      [(not
+          (opt-gc-test-loads?
+            (opt-gc-test-instr-at blocks-extern 1 0)
+            11
+            "gc_arr"))
         18]
       [(not (= (opt-gc-test-call-hoist-ok? out-other symbols.callee) 42)) 2]
       [(not (= (opt-gc-test-arr-only-hoist-ok? out-k) 42)) 3]
       [(not (= (opt-gc-test-arr-only-hoist-ok? out-trans) 42)) 4]
-      ;; N3 is untouched: same frame, no entry load, the global base intact
-      [(not (= (opt.opt-function-frame out-indirect) 10)) 5]
+      ;; N3 is untouched: same frame, no entry load, the cell still read in place
+      [(!= (opt.opt-function-frame out-indirect) 13) 5]
       [(not (= (opt-gc-test-block-instr-count blocks-indirect 0) 1)) 6]
-      [(match (opt-gc-test-instr-at blocks-indirect 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-global-named? base "gc_arr"))]
-          [_ true])
+      [(not
+          (opt-gc-test-loads?
+            (opt-gc-test-instr-at blocks-indirect 1 0)
+            11
+            "gc_arr"))
         7]
       ;; N4 is untouched for the same three reasons, on price rather than
       ;; legality
-      [(not (= (opt.opt-function-frame out-flat) 10)) 8]
+      [(!= (opt.opt-function-frame out-flat) 13) 8]
       [(not (= (opt-gc-test-block-instr-count blocks-flat 0) 1)) 9]
-      [(match (opt-gc-test-instr-at blocks-flat 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-global-named? base "gc_arr"))]
-          [_ true])
+      [(not
+          (opt-gc-test-loads?
+            (opt-gc-test-instr-at blocks-flat 1 0)
+            11
+            "gc_arr"))
         10]
       ;; P3: at the budget the single entry load appears and the loop's first
-      ;; `@gc_arr` read becomes the fresh var (frame 20 -> 21)
-      [(not (= (opt.opt-function-frame out-fits) 21)) 11]
-      [(match (opt-gc-test-instr-at blocks-fits 0 0)
-          [(Mov d src _)
-            (not (and (= d 20) (opt-gc-test-is-global-named? src "gc_arr")))]
-          [_ true])
+      ;; `@gc_arr` read becomes the fresh var (frame 22 -> 23)
+      [(!= (opt.opt-function-frame out-fits) 23) 11]
+      [(not
+          (opt-gc-test-loads?
+            (opt-gc-test-instr-at blocks-fits 0 0)
+            22
+            "gc_arr"))
         12]
-      [(match (opt-gc-test-instr-at blocks-fits 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-var? base 20))]
-          [_ true])
-        13]
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks-fits 1 0) 22)) 13]
       ;; N5: one live-in more and the function is untouched
-      [(not (= (opt.opt-function-frame out-pressured) 21)) 14]
+      [(!= (opt.opt-function-frame out-pressured) 23) 14]
       [(not (= (opt-gc-test-block-instr-count blocks-pressured 0) 1)) 15]
-      [(match (opt-gc-test-instr-at blocks-pressured 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-global-named? base "gc_arr"))]
-          [_ true])
+      [(not
+          (opt-gc-test-loads?
+            (opt-gc-test-instr-at blocks-pressured 1 0)
+            21
+            "gc_arr"))
         16]
       [else 42])))
 
@@ -68354,13 +68349,13 @@ done:
     [cell-d : opt.OptGlobalCellSummary summaries-d.global-cell]
     (cond
       ;; summary-level checks: declared types resolve, the word-cell count
-      ;; excludes the aggregate global and (for D) the address-taken array
+      ;; excludes the aggregate global and (for D) the address-taken pointer cell
       [(match (opt.opt-global-cell-type-lookup cell-a symbols.k)
           [(Some (I64)) false]
           [_ true])
         10]
       [(match (opt.opt-global-cell-type-lookup cell-a symbols.arr)
-          [(Some (DynArray _)) false]
+          [(Some (MutPtr _)) false]
           [_ true])
         11]
       [(not (= cell-a.word-cell 3)) 12]
@@ -68372,37 +68367,31 @@ done:
       ;; store, not per function, and B hoists exactly like A. The store itself
       ;; survives (the pass rewrites reads only). The negatives that DO bite
       ;; live in compiler-optimize-global-cell-observable-store-self-test.
-      [(not (= (opt-gc-test-plain-hoist-ok? out-b) 42)) 20]
-      [(match (opt-gc-test-instr-at blocks-b 1 6)
+      [(!= (opt-gc-test-plain-hoist-ok? out-b) 42) 20]
+      [(match (opt-gc-test-instr-at blocks-b 1 10)
           [(Store _ _ _) false]
           [_ true])
         27]
       ;; fixture C: untouched (same frame, no hoists, global base intact)
-      [(not (= (opt.opt-function-frame out-c) 10)) 30]
+      [(!= (opt.opt-function-frame out-c) 13) 30]
       [(not (= (opt-gc-test-block-instr-count blocks-c 0) 1)) 31]
-      [(match (opt-gc-test-instr-at blocks-c 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-global-named? base "gc_arr"))]
-          [_ true])
+      [(not
+          (opt-gc-test-loads? (opt-gc-test-instr-at blocks-c 1 0) 11 "gc_arr"))
         32]
       ;; fixture D: gc_k hoists, gc_arr stays a direct global
-      [(not (= (opt.opt-function-frame out-d) 8)) 40]
+      [(!= (opt.opt-function-frame out-d) 14) 40]
       [(not (= (opt-gc-test-block-instr-count blocks-d 0) 2)) 41]
-      [(match (opt-gc-test-instr-at blocks-d 0 0)
-          [(Mov d src _)
-            (not (and (= d 7) (opt-gc-test-is-global-named? src "gc_k")))]
-          [_ true])
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks-d 0 0) 13 "gc_k"))
         42]
-      [(match (opt-gc-test-instr-at blocks-d 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-global-named? base "gc_arr"))]
-          [_ true])
-        43]
       [(not
-          (=
-            (opt-gc-test-stray-blocks
-              (ir.compiler-ir-block-list-view blocks-d)
-              true
-              0)
-            3))
+          (opt-gc-test-loads? (opt-gc-test-instr-at blocks-d 1 0) 11 "gc_arr"))
+        43]
+      [(!=
+          (opt-gc-test-stray-blocks
+            (ir.compiler-ir-block-list-view blocks-d)
+            true
+            0)
+          2)
         44]
       ;; fixture E: loader pattern hoists exactly like fixture A
       [(not (= (opt-gc-test-plain-hoist-ok? out-e) 42)) 50]
@@ -68416,27 +68405,19 @@ done:
             42))
         55]
       ;; fixture F: second run is a no-op
-      [(not (= (opt.opt-function-frame out-f) 9)) 60]
+      [(!= (opt.opt-function-frame out-f) 15) 60]
       [(not (= (opt-gc-test-block-instr-count blocks-f 0) 3)) 61]
-      [(match (opt-gc-test-instr-at blocks-f 0 0)
-          [(Mov d src _)
-            (not (and (= d 7) (opt-gc-test-is-global-named? src "gc_k")))]
-          [_ true])
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks-f 0 0) 13 "gc_k"))
         62]
-      [(match (opt-gc-test-instr-at blocks-f 1 0)
-          [(Gep _ base _ _) (not (opt-gc-test-is-var? base 8))]
-          [_ true])
-        63]
+      [(not (opt-gc-test-copies? (opt-gc-test-instr-at blocks-f 1 0) 14)) 63]
       [(not idempotent?) 64]
-      ;; Fixture H: forwarding removes the capture, but its one remaining
-      ;; read still cannot pay for an entry load or a fresh variable.
+      ;; Fixture H: its one read cannot pay for an entry load or a fresh
+      ;; variable, so it stays where it is.
       [(not (= (opt.opt-function-frame out-h) 2)) 70]
       [(not (= (opt-gc-test-block-instr-count blocks-h 0) 1)) 71]
-      [(match (opt-gc-test-instr-at blocks-h 1 0)
-          [(Return (Some src)) (not (opt-gc-test-is-global-named? src "gc_k"))]
-          [_ true])
+      [(not (opt-gc-test-loads? (opt-gc-test-instr-at blocks-h 1 0) 0 "gc_k"))
         72]
-      [(not (= (opt-gc-test-block-instr-count blocks-h 1) 1)) 73]
+      [(!= (opt-gc-test-block-instr-count blocks-h 1) 2) 73]
       [else 42])))
 
 ;; --- constant fill -> tl_mem_fill8 (fill_call) self-tests ---------------------
@@ -69722,16 +69703,18 @@ done:
       [(not (opt-cc-iv-test-refused? (& step-first))) 30]
       [else 42])))
 
-;; One byte copy loop with its destination, source and index offset as given.
+;; One byte copy loop with its destination, source and index offset as given, with
+;; `cell?` a read of @cell into %14 at the top of its body.
 (define (opt-cc-test-addresses
   [dst : (& str)]
   [src : (& str)]
-  [offset : (& str)]) : ir.CompilerIrFunction
+  [offset : (& str)]
+  [cell? : bool]) : ir.CompilerIrFunction
   (opt-copy-call-function
     (&
       (irt.func
         (str_cat.str-cat
-          "function @cc_fn(src=%0:u64, bound=%1:i64, dst=%2:u64, offset=%3:i64) -> i64 vars 12 {
+          "function @cc_fn(src=%0:u64, bound=%1:i64, dst=%2:u64, offset=%3:i64) -> i64 vars 15 {
        cc.entry:
          jump while_body.35__bce_guard
        while_body.35__bce_guard:
@@ -69739,7 +69722,11 @@ done:
          branch %4, while_body.35__bce_fast, cc.exit
        while_body.35__bce_fast:
          %5 = phi [0, while_body.35__bce_guard], [%10, while_body.35__bce_fast] : i64
-         %6 = add %5, "
+         "
+          (if cell?
+            "%14 = load &@cell : i64\n"
+            "")
+          "%6 = add %5, "
           offset
           " : i64
          %7 = gep "
@@ -69757,27 +69744,27 @@ done:
          return 0
        }")))))
 
-;; A `Global` operand reads a cell that the copy itself may overwrite, so a loop
-;; whose addresses need one stays a loop (#12488). This calls the pass directly:
+;; %14 is a cell read on every trip, and the copy itself may overwrite the cell, so
+;; a loop whose addresses need it stays a loop (#12488). This calls the pass directly:
 ;; the source tests in tests/codegen/runtime.d/copy-global-pointer.cases reach it
 ;; only while a versioning pass makes `__bce_fast` loops.
 (define (compiler-optimize-copy-call-global-self-test) : i64
   (cond
     [(not
         (opt-cc-iv-test-has?
-          (& (opt-cc-test-addresses "%2" "%0" "%3"))
+          (& (opt-cc-test-addresses "%2" "%0" "%3" false))
           opt-cc-iv-test-copy-call?))
       1]
     [(opt-cc-iv-test-has?
-        (& (opt-cc-test-addresses "@cell" "%0" "%3"))
+        (& (opt-cc-test-addresses "%14" "%0" "%3" true))
         opt-cc-iv-test-copy-call?)
       2]
     [(opt-cc-iv-test-has?
-        (& (opt-cc-test-addresses "%2" "@cell" "%3"))
+        (& (opt-cc-test-addresses "%2" "%14" "%3" true))
         opt-cc-iv-test-copy-call?)
       3]
     [(opt-cc-iv-test-has?
-        (& (opt-cc-test-addresses "%2" "%0" "@cell"))
+        (& (opt-cc-test-addresses "%2" "%0" "%14" true))
         opt-cc-iv-test-copy-call?)
       4]
     [else 42]))
@@ -70029,9 +70016,6 @@ done:
            %4 = load %3 : i64
            %6 = gep %5, 1 : i64
            %7 = load %6 : i64
-           %9 = addr_of %8
-           %10 = gep %8, 1 : i64
-           %11 = load %10 : i64
            %12 = gep %0, 0 : u8
            %13 = load %12 : u64
            %15 = gep %0, 8 : u8
@@ -70047,9 +70031,6 @@ done:
            %25 = load %24 : i64
            %27 = gep %26, 1 : i64
            %28 = load %27 : i64
-           %29 = gep %0, 1 : i64
-           %30 = addr_of %29
-           %31 = load %29 : i64
            %33 = gep %0, 2 : i64
            %34 = load %33 : i64
            %36 = gep %35, 1 : i64
@@ -70066,10 +70047,6 @@ done:
           (I64))
         (ir.CompilerIrInstr.Mov 5 (String (ir.compiler-ir-payload "ab")) (Str))
         (ir.CompilerIrInstr.Mov 5 (String (ir.compiler-ir-payload "abc")) (Str))
-        (ir.CompilerIrInstr.Mov
-          8
-          (String (ir.compiler-ir-payload "abcd"))
-          (Str))
         (ir.CompilerIrInstr.Mov 20 (String (ir.compiler-ir-payload "")) (Str))
         (ir.CompilerIrInstr.Mov
           23
@@ -70155,13 +70132,12 @@ done:
         (& summaries)
         (& (irt.params "overlap=%26:str, unknown=%35:str"))
         38
-        (opt-test-addr-taken-blocks 38 (opt-sl-test-blocks)))]
+        (opt-sl-test-blocks))]
     (cond
       [(not (= (opt-sl-test-folded (& rewritten) 2) 4)) 10]
       [(not (= (opt-sl-test-folded (& rewritten) 4) 9)) 20]
       [(not (= (opt-sl-test-folded (& rewritten) 14) 4)) 30]
       [(not (= (opt-sl-test-folded (& rewritten) 7) -1)) 40]
-      [(not (= (opt-sl-test-folded (& rewritten) 11) -1)) 50]
       [(not (= (opt-sl-test-folded (& rewritten) 13) -1)) 60]
       [(not (= (opt-sl-test-folded (& rewritten) 17) -1)) 70]
       [(not (= (opt-sl-test-folded (& rewritten) 18) -1)) 80]
@@ -70169,7 +70145,6 @@ done:
       [(not (= (opt-sl-test-folded (& rewritten) 22) 0)) 100]
       [(not (= (opt-sl-test-folded (& rewritten) 25) 6)) 110]
       [(not (= (opt-sl-test-folded (& rewritten) 28) -1)) 120]
-      [(not (= (opt-sl-test-folded (& rewritten) 31) -1)) 130]
       [(not (= (opt-sl-test-folded (& rewritten) 34) -1)) 140]
       [(not (= (opt-sl-test-folded (& rewritten) 37) -1)) 150]
       [else (opt-sl-test-literal-reset)])))
@@ -70196,7 +70171,7 @@ done:
         (& summaries)
         (& (irt.params params))
         96
-        (opt-test-addr-taken-blocks 96 blocks))]
+        blocks)]
     [expected : ir.CompilerIrInstr (irt.instr expected-text)]
     (test.assert-true
       (=
@@ -70394,23 +70369,11 @@ done:
           "overlap=%0:str"
           "%4 = load %3 : u32")
         (OptSlDataCase
-          "descriptor address taken"
+          "a lent descriptor"
           "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%6 = addr_of %0\n%4 = load %3 : u32\nreturn"
+          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%6 = lend %0 : str\n%4 = load %3 : u32\nreturn"
           ""
-          "%4 = load %3 : u32")
-        (OptSlDataCase
-          "pointer address taken"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%6 = addr_of %2\n%4 = load %3 : u32\nreturn"
-          ""
-          "%4 = load %3 : u32")
-        (OptSlDataCase
-          "load destination address taken"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%6 = addr_of %4\n%4 = load %3 : u32\nreturn"
-          ""
-          "%4 = load %3 : u32")
+          "%4 = mov 1684234849 : u32")
         (OptSlDataCase
           "duplicate data pointer"
           "abcd"
@@ -70465,18 +70428,6 @@ done:
           "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 9 : u8\n%4 = load %3 : i64\nreturn"
           ""
           "%4 = mov 8174155843750357866 : i64")
-        (OptSlDataCase
-          "descriptor alias write"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%6 = addr_of %0\nstore_ptr %6, %5 : u64\n%3 = gep %2, 0 : u8\n%4 = load %3 : u32\nreturn"
-          "other=%5:u64"
-          "%4 = load %3 : u32")
-        (OptSlDataCase
-          "data pointer alias write"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%6 = addr_of %2\nstore_ptr %6, %5 : u64\n%3 = gep %2, 0 : u8\n%4 = load %3 : u32\nreturn"
-          "other=%5:u64"
-          "%4 = load %3 : u32")
         (OptSlDataCase
           "nonliteral parameter"
           "abcd"
@@ -70648,7 +70599,6 @@ done:
 (define (opt-cs-test-apply [func : ir.CompilerIrFunction]) : OptCsTestResult
   (match func
     [(Function name params ret-ty frame blocks function-abi cold?)
-      (opt.opt-function-addr-taken-install! frame (& blocks))
       (match (opt.opt-counter-sink-blocks
         (& params)
         frame
@@ -70943,7 +70893,7 @@ done:
        %5 = mov %2 : i64
        %6 = add %2, 1 : i64
        %2 = mov %6 : i64
-       %8 = addr_of %5
+       %8 = lend %5 : i64
        %7 = add %1, %5 : i64
        %1 = mov %7 : i64
        jump head
@@ -71201,12 +71151,13 @@ done:
        %0 = mov 0 : i64
        jump head"))
 
-;; head: %1 = lt %0, @gc_k ; branch %1 body exit
+;; head: %4 = load &@gc_k ; %1 = lt %0, %4 ; branch %1 body exit
 (define (opt-gc-obs-head-block [symbols : OptGcTestSymbols]) : ir.CompilerIrBlock
   (Block
     (ir.compiler-ir-label "head")
     (opt-test-instrs
-      (ir.ir-binop 1 (Lt) (Var 0) (Global symbols.k) (Bool))
+      (ir.CompilerIrInstr.Load 4 (GlobalAddr symbols.k) (I64))
+      (ir.ir-binop 1 (Lt) (Var 0) (Var 4) (Bool))
       (irt.instr "branch %1, body, exit"))))
 
 ;; body: [store gc_k when in-loop?] %2 = add %0, 1 ; jump head
@@ -71242,7 +71193,7 @@ done:
           [(= mode 1)
             (opt-test-instrs-with-tail
               (opt-gc-obs-read-k-return)
-              (ir.CompilerIrInstr.Mov 3 (Global symbols.k) (I64)))]
+              (ir.CompilerIrInstr.Load 3 (GlobalAddr symbols.k) (I64)))]
           [(= mode 2) (irt.instrs "jump tail")]
           [else (irt.instrs "return %0")])
         (ir.CompilerIrInstr.Store symbols.k (I64 5) (I64))))))
@@ -71252,7 +71203,7 @@ done:
     (ir.compiler-ir-label "tail")
     (opt-test-instrs-with-tail
       (opt-gc-obs-read-k-return)
-      (ir.CompilerIrInstr.Mov 3 (Global symbols.k) (I64)))))
+      (ir.CompilerIrInstr.Load 3 (GlobalAddr symbols.k) (I64)))))
 
 (define (opt-gc-obs-blocks [symbols : OptGcTestSymbols] [mode : i64]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
@@ -71270,7 +71221,7 @@ done:
     symbols.reader
     (ir.compiler-ir-param-seq-empty)
     (I64)
-    4
+    5
     (opt-gc-obs-blocks symbols mode)
     Ordinary
     false))
@@ -71282,21 +71233,17 @@ done:
       (& (opt-gc-test-summaries symbols (opt-gc-test-functions1 func)))
       func)))
 
-;; the head block's `lt` right-hand side after the pass: hoisted (Var 4) or
-;; still a direct cell read (Global gc_k)
-(define (opt-gc-obs-head-rhs-hoisted? [out : (& out ir.CompilerIrFunction)]) : bool
-  (match (let
+;; the head block's read of the cell after the pass: a copy of the entry load
+;; (var 5) or still a load of its own
+(define (opt-gc-obs-head-read-hoisted? [out : (& out ir.CompilerIrFunction)]) : bool
+  (let
     [blocks (opt.opt-function-blocks out)]
-    (opt-gc-test-instr-at blocks 1 0))
-    [(BinOp _ _ _ rhs _) (opt-gc-test-is-var? rhs 4)]
-    [_ false]))
+    (opt-gc-test-copies? (opt-gc-test-instr-at blocks 1 0) 5)))
 
-(define (opt-gc-obs-head-rhs-direct? [out : ir.CompilerIrFunction]) : bool
-  (match (let
+(define (opt-gc-obs-head-read-direct? [out : ir.CompilerIrFunction]) : bool
+  (let
     [blocks (opt.opt-function-blocks out)]
-    (opt-gc-test-instr-at blocks 1 0))
-    [(BinOp _ _ _ rhs _) (opt-gc-test-is-global-named? rhs "gc_k")]
-    [_ false]))
+    (opt-gc-test-loads? (opt-gc-test-instr-at blocks 1 0) 4 "gc_k")))
 
 (define (compiler-optimize-global-cell-observable-store-self-test) : i64
   (let
@@ -71306,8 +71253,8 @@ done:
     [g3 : ir.CompilerIrFunction (opt-gc-obs-run symbols 2)]
     [g4 : ir.CompilerIrFunction (opt-gc-obs-run symbols 3)]
     (cond
-      ;; G1: gc_k hoists to a fresh entry Mov and the loop bound reads it
-      [(not (= (opt.opt-function-frame g1) 5)) 1]
+      ;; G1: gc_k hoists to a fresh entry load and the loop bound reads it
+      [(!= (opt.opt-function-frame g1) 6) 1]
       [(not
           (=
             (let
@@ -71315,14 +71262,12 @@ done:
               (opt-gc-test-block-instr-count blocks 0))
             3))
         2]
-      [(match (let
-          [blocks (opt.opt-function-blocks g1)]
-          (opt-gc-test-instr-at blocks 0 0))
-          [(Mov d src _)
-            (not (and (= d 4) (opt-gc-test-is-global-named? src "gc_k")))]
-          [_ true])
+      [(not
+          (let
+            [blocks (opt.opt-function-blocks g1)]
+            (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 0) 5 "gc_k")))
         3]
-      [(not (opt-gc-obs-head-rhs-hoisted? g1)) 4]
+      [(not (opt-gc-obs-head-read-hoisted? g1)) 4]
       ;; the set! itself survives untouched (only reads are rewritten)
       [(match (let
           [blocks (opt.opt-function-blocks g1)]
@@ -71331,7 +71276,7 @@ done:
           [_ true])
         5]
       ;; G2: a read after the set! in the SAME block keeps the cell direct
-      [(not (= (opt.opt-function-frame g2) 4)) 10]
+      [(!= (opt.opt-function-frame g2) 5) 10]
       [(not
           (=
             (let
@@ -71339,9 +71284,9 @@ done:
               (opt-gc-test-block-instr-count blocks 0))
             2))
         11]
-      [(not (opt-gc-obs-head-rhs-direct? g2)) 12]
+      [(not (opt-gc-obs-head-read-direct? g2)) 12]
       ;; G3: a read in a block reachable from the set! keeps the cell direct
-      [(not (= (opt.opt-function-frame g3) 4)) 20]
+      [(!= (opt.opt-function-frame g3) 5) 20]
       [(not
           (=
             (let
@@ -71349,10 +71294,10 @@ done:
               (opt-gc-test-block-instr-count blocks 0))
             2))
         21]
-      [(not (opt-gc-obs-head-rhs-direct? g3)) 22]
+      [(not (opt-gc-obs-head-read-direct? g3)) 22]
       ;; G4: the set! inside the loop is observed by the header's earlier read
-      [(not (= (opt.opt-function-frame g4) 4)) 30]
-      [(not (opt-gc-obs-head-rhs-direct? g4)) 31]
+      [(!= (opt.opt-function-frame g4) 5) 30]
+      [(not (opt-gc-obs-head-read-direct? g4)) 31]
       [else 42])))
 
 ;; --- global-cell pipeline self-test --------------------------------------------
@@ -71360,7 +71305,7 @@ done:
   (irt.params "n=%0:i64"))
 
 ;; A counted loop over the GLOBAL array: the check length and the data pointer
-;; both come from `gep @gc_arr, ...; load` inside the loop body, so without
+;; both come from `gep &@gc_arr, ...; load` inside the loop body, so without
 ;; global-cell invariance neither is an invariant SSA value and the loop never
 ;; versions. The entry load turns them into preheader values and the versioner
 ;; fires.
@@ -71380,10 +71325,12 @@ done:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
       (opt-test-instrs
-        (ir.ir-gep 11 (Global symbols.arr) (I64 1) (I64))
+        (ir.CompilerIrInstr.Load 15 (GlobalAddr symbols.arr) (MutPtr 0))
+        (ir.ir-gep 11 (Var 15) (I64 1) (I64))
         (irt.instr "%12 = load %11 : i64")
         (irt.instr "bounds_check %4, %12 message \"gc_while_ok\"")
-        (ir.ir-gep 13 (Global symbols.arr) (I64 0) (I64))
+        (ir.CompilerIrInstr.Load 16 (GlobalAddr symbols.arr) (MutPtr 0))
+        (ir.ir-gep 13 (Var 16) (I64 0) (I64))
         (irt.instr "%14 = load %13 : u64")
         (irt.instr "%6 = gep %14, %4 : i64")
         (irt.instr "%7 = load %6 : i64")
@@ -71456,26 +71403,24 @@ done:
     [control-blocks (opt.opt-function-blocks control)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& pipeline))))) 8]
-      [(<
-          (opt-gc-test-global-mov-blocks
+      ;; one load of the cell in the whole function, ahead of the loops
+      [(!=
+          (opt-gc-test-cell-load-blocks
             (ir.compiler-ir-block-list-view (opt.opt-function-blocks pipeline))
             0)
           1)
         9]
-      ;; The control (pass disabled) leaves the cell read where it is used. LICM
-      ;; may still hoist the two descriptor loads on its own; what only the
-      ;; global-cell pass does is turn `@G` itself into a value.
+      ;; The control (pass disabled) reads the cell in each of its loops.
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& control))))) 6]
-      [(not
-          (=
-            (opt-gc-test-global-mov-blocks
-              (ir.compiler-ir-block-list-view control-blocks)
-              0)
-            0))
+      [(<=
+          (opt-gc-test-cell-load-blocks
+            (ir.compiler-ir-block-list-view control-blocks)
+            0)
+          1)
         7]
       [else 42])))
 
-;; --- loop-scope global operand promotion (LICM) ------------------------------
+;; --- loop-scope global-cell promotion (LICM) ---------------------------------
 ;;
 ;; `lp_g1`/`lp_g2` are i64 cells the `lp_writer` function stores, which keeps
 ;; them out of the proven-constant global table (so they stay symbolic operands)
@@ -71561,31 +71506,15 @@ done:
     Ordinary
     false))
 
-(define (opt-lp-value-global? [v : ir.CompilerIrValue]) : bool
-  (match v
-    [(Global _) true]
-    [_ false]))
-
-;; Global operands in the instruction shapes these fixtures use.
+;; A read of a cell, or a copy of an aggregate's address.
 (define (opt-lp-instr-global-operands [instr : (& instr ir.CompilerIrInstr)]) : i64
   (match instr
-    [(or (Mov _ src _) (Store _ src _))
-      (if (opt-lp-value-global? src)
-        1
-        0)]
-    [(BinOp _ _ lhs rhs _)
-      (+
-        (if (opt-lp-value-global? lhs)
-          1
-          0)
-        (if (opt-lp-value-global? rhs)
-          1
-          0))]
+    [(or (Load _ (GlobalAddr _) _) (Mov _ (GlobalAddr _) _)) 1]
     [_ 0]))
 
 (define (opt-lp-count-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [movs? : bool]
+  [loads? : bool]
   [acc : i64]) : i64
   (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
     (set!
@@ -71594,29 +71523,27 @@ done:
         acc
         (let
           [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-          (if movs?
+          (if loads?
             (match instr
-              [(Mov _ src _)
-                (if (opt-lp-value-global? src)
-                  1
-                  0)]
+              [(Load _ (GlobalAddr _) _) 1]
               [_ 0])
             (opt-lp-instr-global-operands instr))))))
   acc)
 
-;; `movs?` counts `Mov dst @g` cell loads; otherwise every Global OPERAND.
+;; `loads?` counts the loads of a cell alone; otherwise also each copy of an
+;; aggregate's address.
 (define (opt-lp-count-label
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [label : i64]
-  [movs? : bool]) : i64
+  [loads? : bool]) : i64
   (match blocks
     [(slice) 0]
     [(slice block & rest)
       (match block
         [(Block block-label instrs)
           (if (= block-label label)
-            (opt-lp-count-seq instrs movs? 0)
-            (opt-lp-count-label rest label movs?))])]))
+            (opt-lp-count-seq instrs loads? 0)
+            (opt-lp-count-label rest label loads?))])]))
 
 (define (opt-lp-binop-rhs-var-seq
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -71658,9 +71585,11 @@ done:
           (opt-licm-loop-finish-instrs)
           (ir.CompilerIrInstr.Store symbols.g1 (I64 104) (I64)))
         (opt-licm-loop-finish-instrs))
-      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
-      (ir.ir-binop 9 (Add) (Var 8) (Global symbols.g2) (I64))
-      (ir.CompilerIrInstr.Mov 10 (Global symbols.agg) (Struct symbols.agg)))
+      (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.g1) (I64))
+      (ir.ir-binop 8 (Mul) (Var 4) (Var 12) (I64))
+      (ir.CompilerIrInstr.Load 13 (GlobalAddr symbols.g2) (I64))
+      (ir.ir-binop 9 (Add) (Var 8) (Var 13) (I64))
+      (ir.CompilerIrInstr.Mov 10 (GlobalAddr symbols.agg) (Struct symbols.agg)))
     9))
 
 ;; A loop the guard can skip entirely. The preheader cell load still runs, which
@@ -71683,7 +71612,8 @@ done:
       (ir.compiler-ir-label "loop")
       (opt-test-instrs
         (irt.instr "%4 = phi [%3, pre], [%5, body] : i64")
-        (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+        (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.g1) (I64))
+        (ir.ir-binop 8 (Mul) (Var 4) (Var 12) (I64))
         (irt.instr "branch %0, body, exit")))))
 
 ;; A RETURNING call in the entry block: the function-scope global_cell pass
@@ -71709,7 +71639,8 @@ done:
       (ir.compiler-ir-label "loop")
       (opt-test-instrs
         (irt.instr "%4 = phi [%3, entry], [%5, body] : i64")
-        (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+        (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.g1) (I64))
+        (ir.ir-binop 8 (Mul) (Var 4) (Var 12) (I64))
         (irt.instr "branch %0, body, exit")))))
 
 (define (opt-lp-test-call-function [symbols : OptLpTestSymbols]) : ir.CompilerIrFunction
@@ -71727,7 +71658,7 @@ done:
 
 ;; A counted loop over a PARAMETER array whose only non-invariant guard operand
 ;; is the global bound. The versioner accepts literals and vars defined outside
-;; the loop and rejects a `Global` operand outright, so the fast clone appears
+;; the loop and rejects a load the body repeats, so the fast clone appears
 ;; exactly when the bound has been promoted to a preheader value.
 (define (opt-lp-test-version-blocks [symbols : OptLpTestSymbols]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
@@ -71757,7 +71688,8 @@ done:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "header")
       (opt-test-instrs
-        (ir.ir-binop 5 (Lt) (Var 4) (Global symbols.g1) (Bool))
+        (ir.CompilerIrInstr.Load 16 (GlobalAddr symbols.g1) (I64))
+        (ir.ir-binop 5 (Lt) (Var 4) (Var 16) (Bool))
         (irt.instr "branch %5, body, exit")))))
 
 (define (opt-lp-test-version-function [symbols : OptLpTestSymbols]) : ir.CompilerIrFunction
@@ -71800,9 +71732,11 @@ done:
   (opt-licm-loop-blocks-with-body
     (opt-test-instrs-with-tail
       (opt-licm-loop-finish-instrs)
-      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+      (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.g1) (I64))
+      (ir.ir-binop 8 (Mul) (Var 4) (Var 12) (I64))
       (ir.ir-call 11 symbols.callee (ir.clone-compiler-ir-call-args args) (I64))
-      (ir.ir-binop 9 (Add) (Var 8) (Global symbols.g2) (I64)))
+      (ir.CompilerIrInstr.Load 13 (GlobalAddr symbols.g2) (I64))
+      (ir.ir-binop 9 (Add) (Var 8) (Var 13) (I64)))
     9))
 
 ;; The same call body under REGISTER PRESSURE. `opt-licm-global-promote-live-in-budget`
@@ -71861,9 +71795,11 @@ done:
           4
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
-            (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+            (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.g1) (I64))
+            (ir.ir-binop 8 (Mul) (Var 4) (Var 12) (I64))
             (ir.ir-call 11 symbols.callee args (I64))
-            (ir.ir-binop 9 (Add) (Var 8) (Global symbols.g2) (I64))))
+            (ir.CompilerIrInstr.Load 13 (GlobalAddr symbols.g2) (I64))
+            (ir.ir-binop 9 (Add) (Var 8) (Var 13) (I64))))
         (irt.instr "%4 = phi [%3, entry], [%5, body] : i64")))))
 
 ;; Same as opt-lp-promoted-with-clean, but the function declares enough vars for
@@ -72274,24 +72210,32 @@ done:
 (define (opt-mr-call-body-blocks [symbols : OptMrTestSymbols] [callee : i64]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
     (opt-test-instr-seq-prepend
-      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.a) (I64))
+      (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.a) (I64))
       (opt-test-instr-seq-prepend
-        (ir.ir-call 11 callee Nil (I64))
+        (ir.ir-binop 8 (Mul) (Var 4) (Var 12) (I64))
         (opt-test-instr-seq-prepend
-          (ir.ir-binop 9 (Add) (Var 8) (Global symbols.b) (I64))
-          (opt-licm-loop-finish-instrs))))
+          (ir.ir-call 11 callee Nil (I64))
+          (opt-test-instr-seq-prepend
+            (ir.CompilerIrInstr.Load 13 (GlobalAddr symbols.b) (I64))
+            (opt-test-instr-seq-prepend
+              (ir.ir-binop 9 (Add) (Var 8) (Var 13) (I64))
+              (opt-licm-loop-finish-instrs))))))
     9))
 
 ;; The same two operands with the loop itself storing `mr_a`.
 (define (opt-mr-store-body-blocks [symbols : OptMrTestSymbols]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
     (opt-test-instr-seq-prepend
-      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.a) (I64))
+      (ir.CompilerIrInstr.Load 12 (GlobalAddr symbols.a) (I64))
       (opt-test-instr-seq-prepend
-        (Store symbols.a (I64 5) (I64))
+        (ir.ir-binop 8 (Mul) (Var 4) (Var 12) (I64))
         (opt-test-instr-seq-prepend
-          (ir.ir-binop 9 (Add) (Var 8) (Global symbols.b) (I64))
-          (opt-licm-loop-finish-instrs))))
+          (Store symbols.a (I64 5) (I64))
+          (opt-test-instr-seq-prepend
+            (ir.CompilerIrInstr.Load 13 (GlobalAddr symbols.b) (I64))
+            (opt-test-instr-seq-prepend
+              (ir.ir-binop 9 (Add) (Var 8) (Var 13) (I64))
+              (opt-licm-loop-finish-instrs))))))
     9))
 
 ;; The loop under an EMPTY direct-call-clean map: the loop-wide gate always
@@ -72356,8 +72300,10 @@ done:
         (if (= (% at 2) 0)
           (DynArray 0)
           (I64))
-        (I64 at)
-        (ir.CompilerIrGlobalStorage.Word)))
+        (Const (I64 at))
+        (if (= (% at 2) 0)
+          (Inline 16 8)
+          (Word))))
     unit))
 
 (define (opt-mr-mixed-bit [count : i64] [at : i64]) : i64
@@ -72776,7 +72722,7 @@ done:
             tail))))))
 
 (define (opt-le-store-instr [cell : i64] [var : i64]) : ir.CompilerIrInstr
-  (Store cell (Var var) (I64)))
+  (CopyBytes (GlobalAddr cell) (Var var) 16))
 
 (define (opt-le-init-function [name : i64] [ctor : i64]) : ir.CompilerIrFunction
   (opt-le-function
@@ -72875,7 +72821,7 @@ done:
     symbols.pass-c
     (opt-le-params 0)
     (opt-test-instr-seq-prepend
-      (ir.ir-call 1 symbols.grow (One (Global symbols.c)) (I64))
+      (ir.ir-call 1 symbols.grow (One (GlobalAddr symbols.c)) (I64))
       (opt-mr-return-zero))))
 
 ;; Reads a member's length: a call to this between two of a family's stores is
@@ -72884,7 +72830,7 @@ done:
   (opt-le-function
     symbols.reader
     (opt-le-params 0)
-    (opt-fz-chain-instrs (Global symbols.a) 1 (opt-fz-return-var 4))))
+    (opt-fz-chain-instrs (GlobalAddr symbols.a) 1 (opt-fz-return-var 4))))
 
 (define (opt-le-nop-function [symbols : OptLeTestSymbols]) : ir.CompilerIrFunction
   (opt-le-function symbols.nop (opt-le-params 0) (opt-mr-return-zero)))
@@ -72893,7 +72839,14 @@ done:
   [builder : (&mut builder ir.CompilerIrGlobalBuilder)]
   [name : i64]
   [init : i64]) : unit
-  (opt-test-global-builder-push! builder name (I64) (RuntimeGlobal init)))
+  ;; a Vec record of two words, stored inline
+  (ir.compiler-ir-global-builder-push!
+    builder
+    (ir.CompilerIrGlobal.Global
+      name
+      (Struct name)
+      (Runtime init)
+      (ir.CompilerIrGlobalStorage.Inline 16 8))))
 
 (define (opt-le-test-globals [symbols : OptLeTestSymbols]) : ir.CompilerIrGlobalSeq
   (let
@@ -72972,10 +72925,14 @@ done:
     map))
 
 (define (opt-le-test-cells [symbols : OptLeTestSymbols]) : opt.OptGlobalCellSummary
+  (opt-le-test-cells-of symbols (opt-le-test-functions symbols)))
+
+(define (opt-le-test-cells-of
+  [symbols : OptLeTestSymbols]
+  [functions : ir.CompilerIrFunctionSeq]) : opt.OptGlobalCellSummary
   (let
     [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
     [globals (opt-le-test-globals symbols)]
-    [functions (opt-le-test-functions symbols)]
     [facts
       (opt.opt-program-facts-build
         (&
@@ -73007,12 +72964,12 @@ done:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-fz-chain-instrs
-        (Global first-cell)
+        (GlobalAddr first-cell)
         1
         (opt-test-instr-seq-prepend
           (BoundsCheck (Var 0) (Var 4) 0)
           (opt-fz-chain-instrs
-            (Global second-cell)
+            (GlobalAddr second-cell)
             5
             (opt-test-instr-seq-prepend
               (BoundsCheck (Var 0) (Var 8) 0)
@@ -73028,12 +72985,12 @@ done:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
       (opt-fz-chain-instrs
-        (Global first-cell)
+        (GlobalAddr first-cell)
         1
         (opt-test-instr-seq-prepend
           (BoundsCheck (Var 0) (Var 4) 0)
           (opt-fz-chain-instrs
-            (Global second-cell)
+            (GlobalAddr second-cell)
             5
             (opt-test-instr-seq-prepend
               (BoundsCheck (Var 0) (Var 8) 0)
@@ -73143,8 +73100,8 @@ done:
   [length : i64]) : opt.OptGlobalCellSummary
   (match (irt.program
     (str_cat.str-cat
-      "global @raw-a : (__tl_dyn-array i64) = runtime-init@init-a
-       global @raw-b : (__tl_dyn-array i64) = runtime-init@init-b
+      "global @raw-a : (__tl_dyn-array i64) = runtime-init@init-a inline 16 8
+       global @raw-b : (__tl_dyn-array i64) = runtime-init@init-b inline 16 8
        function @init-a() -> (__tl_dyn-array i64) vars 4 {
        entry:
          %0 = call tl_alloc(64) : u64
@@ -73199,9 +73156,7 @@ done:
         (match (opt-function-seq-find functions "read-raw")
           [(No) (test.assert-true false "missing read-raw fixture")]
           [(Some func)
-            (test.assert-true
-              (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
-              "valid input to bounds_dom")])
+            (opt-assert-verdict (& func) "valid input to bounds_dom")])
         cells)]))
 
 (define (opt-le-raw-test-checks [writer : String] [checks : String]) : i64
@@ -73241,10 +73196,10 @@ done:
          return
        }"
       "entry:
-         %1 = gep @raw-a, 1 : i64
+         %1 = gep &@raw-a, 1 : i64
          %2 = load %1 : i64
          bounds_check %0, %2 message \"first\"
-         %3 = mov @raw-b : (__tl_dyn-array i64)
+         %3 = mov &@raw-b : (__tl_dyn-array i64)
          %4 = gep %3, 1 : i64
          %5 = load %4 : i64
          bounds_check %0, %5 message \"second\"
@@ -73259,9 +73214,9 @@ done:
       (array
         "function @push() -> unit vars 2 {
          entry:
-           %0 = gep @raw-b, 0 : u8
+           %0 = gep &@raw-b, 0 : u8
            store_ptr %0, 0 : u64
-           %1 = gep @raw-b, 8 : u8
+           %1 = gep &@raw-b, 8 : u8
            store_ptr %1, 1 : i64
            return
          }"
@@ -73271,22 +73226,22 @@ done:
            store_ptr %1, 1 : i64
            return
          }
-         function @push() -> unit vars 1 {
+         function @push() -> unit vars 11 {
          entry:
-           %0 = call change-header(@raw-b) : unit
+           %0 = call change-header(&@raw-b) : unit
            return
          }"
         "function @copy-header() -> unit vars 2 {
          entry:
-           %0 = gep @raw-b, 8 : u8
+           %0 = gep &@raw-b, 8 : u8
            %1 = call tl_alloc(8) : u64
            store_ptr %1, 1 : i64
            copy_bytes %0, %1, 8
            return
          }"
-        "function @opaque() -> unit vars 1 {
+        "function @opaque() -> unit vars 12 {
          entry:
-           %0 = call unknown(@raw-b) : unit
+           %0 = call unknown(&@raw-b) : unit
            return
          }")]
     (for [i (iterator.range 0 (array-length writers))]
@@ -73294,10 +73249,10 @@ done:
         (opt-le-raw-test-checks
           (string.copy (& (array-ref writers i)))
           "entry:
-             %1 = gep @raw-a, 1 : i64
+             %1 = gep &@raw-a, 1 : i64
              %2 = load %1 : i64
              bounds_check %0, %2 message \"first\"
-             %3 = gep @raw-b, 1 : i64
+             %3 = gep &@raw-b, 1 : i64
              %4 = load %3 : i64
              bounds_check %0, %4 message \"second\"
              return %0")
@@ -73309,7 +73264,7 @@ done:
   (let
     [in-range : String
       "entry:
-         %1 = gep @raw-a, 1 : i64
+         %1 = gep &@raw-a, 1 : i64
          %2 = load %1 : i64
          bounds_check 7, %2 message \"in-range\"
          return %0"]
@@ -73337,7 +73292,7 @@ done:
       (opt-le-raw-test-checks
         ""
         "entry:
-           %1 = gep @raw-a, 1 : i64
+           %1 = gep &@raw-a, 1 : i64
            %2 = load %1 : i64
            bounds_check 8, %2 message \"at-end\"
            return %0")
@@ -73350,11 +73305,14 @@ done:
     (opt-le-raw-test-checks
       ""
       "entry:
-         %1 = gep @raw-a, 1 : i64
+         %1 = gep &@raw-a, 1 : i64
          %2 = load %1 : i64
-         %3 = addr_of %2
-         store_ptr %3, 0 : i64
-         bounds_check 7, %2 message \"must-trap\"
+         %3 = alloc i64
+         %4 = addr_of %3 storage 1
+         store_ptr %4, %2 : i64
+         store_ptr %4, 0 : i64
+         %5 = load %4 : i64
+         bounds_check 7, %5 message \"must-trap\"
          return %0")
     1
     "store_ptr changed the local length to zero"))
@@ -73365,12 +73323,17 @@ done:
     (opt-le-raw-test-checks
       ""
       "entry:
-         %1 = gep @raw-a, 1 : i64
-         %2 = addr_of %1
-         %3 = addr_of %0
-         store_ptr %2, %3 : u64
-         %4 = load %1 : i64
-         bounds_check 7, %4 message \"check-argument\"
+         %1 = gep &@raw-a, 1 : i64
+         %2 = alloc i64
+         %3 = addr_of %2 storage 1
+         store_ptr %3, %1 : u64
+         %4 = alloc i64
+         %5 = addr_of %4 storage 1
+         store_ptr %5, %0 : i64
+         store_ptr %3, %5 : u64
+         %6 = load %3 : u64
+         %7 = load %6 : i64
+         bounds_check 7, %7 message \"check-argument\"
          return %0")
     1
     "the load now reads the argument instead of the descriptor length"))
@@ -73381,13 +73344,15 @@ done:
     (opt-le-raw-test-checks
       ""
       "entry:
-         %1 = mov @raw-a : (__tl_dyn-array i64)
-         %2 = addr_of %1
+         %1 = alloc i64
+         %2 = addr_of %1 storage 1
+         store_ptr %2, &@raw-a : (__tl_dyn-array i64)
          %3 = call tl_alloc(16) : u64
          %4 = gep %3, 8 : u8
          store_ptr %4, 0 : i64
          store_ptr %2, %3 : u64
-         %5 = gep %1, 1 : i64
+         %7 = load %2 : (__tl_dyn-array i64)
+         %5 = gep %7, 1 : i64
          %6 = load %5 : i64
          bounds_check 7, %6 message \"empty\"
          return %0")
@@ -73400,7 +73365,7 @@ done:
     (opt-le-raw-test-checks
       ""
       "entry:
-         %1 = mov @raw-a : (__tl_dyn-array i64)
+         %1 = mov &@raw-a : (__tl_dyn-array i64)
          %2 = gep %1, 1 : i64
          %3 = load %2 : i64
          %4 = mov %3 : i64
@@ -73408,6 +73373,45 @@ done:
          return %0")
     0
     "a stable descriptor and a copy of its length retain the constant bound"))
+
+;; #13036: a function that writes a length through the array it loads from le_a is
+;; seen, also when the load's type has one more reference than the array needs.
+(test
+  len-eq-write-through-loaded-reference
+  (let
+    [symbols (opt-le-test-symbols)]
+    [plain (opt-le-test-cells symbols)]
+    [types : (Array String 3)
+      (array
+        "(__tl_dyn-array i64)"
+        "(& a (__tl_dyn-array i64))"
+        "(& a (& b (__tl_dyn-array i64)))")]
+    (test.assert-true
+      (!= (opt-le-family plain symbols.a) 0)
+      "without the writer, le_a and le_b are reset together")
+    (for [i (iterator.range 0 (array-length types))]
+      (let
+        [name (string.copy (& (array-ref types i)))]
+        [writer
+          (irt.func
+            (str_cat.str-cat
+              "function @le_shrink() -> i64 vars 4 {
+               entry:
+                 %0 = gep &@le_a, 0 : u8
+                 %1 = load %0 : "
+              (string.copy (& name))
+              "
+                 %2 = gep %1, 8 : u8
+                 store_ptr %2, 1 : i64
+                 return 0
+               }"))]
+        [cells
+          (opt-le-test-cells-of
+            symbols
+            (ir.compiler-ir-function-seq-prepend
+              writer
+              (opt-le-test-functions symbols)))]
+        (test.assert-i64-eq (opt-le-family cells symbols.a) 0 name)))))
 
 ;; le_a can be reset to different lengths. Only the guard on its Vec.len
 ;; field proves that index 7 fits the slots length loaded into %6.
@@ -73419,12 +73423,12 @@ done:
       (irt.blocks
         (str_cat.str-cat
           "entry:
-             %1 = gep @le_a, 8 : u8
+             %1 = gep &@le_a, 8 : u8
              %2 = load %1 : i64
              %9 = lt 7, %2 : i64
              branch %9, guarded, exit
            guarded:
-             %3 = gep @le_a, 0 : u8
+             %3 = gep &@le_a, 0 : u8
              %4 = load %3 : (__tl_dyn-array i64)
              %5 = gep %4, 1 : i64
              %6 = load %5 : i64
@@ -73435,9 +73439,7 @@ done:
            exit:
              return %0"))]
     [func (opt-le-blocks-function symbols.reader blocks)]
-    (test.assert-true
-      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
-      "valid field guard input to bounds_dom")
+    (opt-assert-verdict (& func) "valid field guard input to bounds_dom")
     (opt-le-check-count
       (opt-le-bounds-dom
         (& cells)
@@ -73449,9 +73451,12 @@ done:
   (test.assert-i64-eq
     (opt-le-field-cast-checks
       "%7 = cast %6 : i64 to u64
-       %8 = addr_of %7
-       store_ptr %8, 0 : u64
-       bounds_check 7, %7 message \"must-trap\"")
+       %8 = alloc i64
+       %10 = addr_of %8 storage 1
+       store_ptr %10, %7 : u64
+       store_ptr %10, 0 : u64
+       %11 = load %10 : u64
+       bounds_check 7, %11 message \"must-trap\"")
     1
     "the field guard cannot cover a cast result overwritten with zero"))
 
@@ -73459,10 +73464,13 @@ done:
   len-eq-mutated-cast-operand
   (test.assert-i64-eq
     (opt-le-field-cast-checks
-      "%7 = addr_of %6
-       store_ptr %7, 0 : i64
-       %8 = cast %6 : i64 to u64
-       bounds_check 7, %8 message \"must-trap\"")
+      "%7 = alloc i64
+       %8 = addr_of %7 storage 1
+       store_ptr %8, %6 : i64
+       store_ptr %8, 0 : i64
+       %10 = load %8 : i64
+       %11 = cast %10 : i64 to u64
+       bounds_check 7, %11 message \"must-trap\"")
     1
     "the cast reads zero after the store to the loaded length"))
 
@@ -73480,7 +73488,7 @@ done:
 (define (opt-le-record-text [scale : i64] [first : i64] [second : i64]) : String
   (str_cat.str-cat
     "entry:
-       %1 = gep @raw-a, 1 : i64
+       %1 = gep &@raw-a, 1 : i64
        %2 = load %1 : i64
        %3 = mul %0, "
     (string.int->string scale)
@@ -73491,7 +73499,7 @@ done:
        bounds_check %4, %2 message \"first\"
        jump next
      next:
-       %5 = mov @raw-a : (__tl_dyn-array i64)
+       %5 = mov &@raw-a : (__tl_dyn-array i64)
        %6 = gep %5, 8 : u8
        %7 = load %6 : i64
        %8 = cast %7 : i64 to u64
@@ -73538,23 +73546,7 @@ done:
     (opt-le-record-kept (opt-le-record-text 4 4 0) 8 "")
     (opt-le-record-kept (opt-le-record-text 4 0 -1) 8 "")
     (opt-le-record-kept
-      (string.replace
-        (string.copy (& run))
-        "return %0"
-        "%10 = addr_of %3
-       return %0")
-      8
-      "")
-    (opt-le-record-kept
-      (string.replace
-        (string.copy (& run))
-        "return %0"
-        "%10 = addr_of %9
-       return %0")
-      8
-      "")
-    (opt-le-record-kept
-      (string.replace (string.copy (& run)) "gep @raw-a" "gep @raw-b")
+      (string.replace (string.copy (& run)) "gep &@raw-a" "gep &@raw-b")
       4
       "")
     (opt-le-record-kept
@@ -73569,30 +73561,6 @@ done:
       (string.replace
         (string.copy (& run))
         "jump next"
-        "%10 = addr_of %2
-       jump next")
-      8
-      "")
-    (opt-le-record-kept
-      (string.replace
-        (string.copy (& run))
-        "return %0"
-        "%10 = addr_of %6
-       return %0")
-      8
-      "")
-    (opt-le-record-kept
-      (string.replace
-        (string.copy (& run))
-        "return %0"
-        "%10 = addr_of %8
-       return %0")
-      8
-      "")
-    (opt-le-record-kept
-      (string.replace
-        (string.copy (& run))
-        "jump next"
         "%10 = call unknown() : unit
        jump next")
       8
@@ -73600,9 +73568,9 @@ done:
     (opt-le-record-kept
       (string.copy (& run))
       8
-      "function @escape() -> unit vars 1 {
+      "function @escape() -> unit vars 12 {
        entry:
-         %0 = call unknown(@raw-a) : unit
+         %0 = call unknown(&@raw-a) : unit
          return
        }")
     (opt-le-record-kept
@@ -73624,7 +73592,7 @@ done:
       8
       "function @shrink() -> unit vars 1 {
        entry:
-         %0 = gep @raw-a, 1 : i64
+         %0 = gep &@raw-a, 1 : i64
          store_ptr %0, 3 : i64
          return
        }")))
@@ -73634,7 +73602,7 @@ done:
   (let
     [loop
       "entry:
-             %1 = gep @raw-a, 1 : i64
+             %1 = gep &@raw-a, 1 : i64
              %2 = load %1 : i64
              %3 = mul %0, 4 : i64
              bounds_check %3, %2 message \"outside\"
@@ -73659,7 +73627,7 @@ done:
       "the late sweep can use the dominating word")
     (opt-le-record-kept
       "entry:
-         %1 = gep @raw-a, 1 : i64
+         %1 = gep &@raw-a, 1 : i64
          %2 = load %1 : i64
          %3 = mul %0, 4 : i64
          %4 = lt %0, 3 : i64
@@ -73803,19 +73771,19 @@ done:
         1
         len-cell
         (opt-fz-chain-instrs
-          (Global array-cell)
+          (GlobalAddr array-cell)
           3
           (opt-test-instr-seq-prepend
             (BoundsCheck (Var 0) (Var 6) 0)
             (opt-mr-return-zero)))))))
 
-;; `load (gep @cell, 1)`: the Vec's own `.len` field.
+;; `load (gep &@cell, 1)`: the Vec's own `.len` field.
 (define (opt-le-word-load
   [first : i64]
   [cell : i64]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (ir.ir-gep first (Global cell) (I64 8) (U8))
+    (ir.ir-gep first (GlobalAddr cell) (I64 8) (U8))
     (opt-test-instr-seq-prepend (Load (+ first 1) (Var first) (I64)) tail)))
 
 (define (opt-le-field-guarded?
@@ -73918,6 +73886,16 @@ done:
       symbols.c
       (DynArray 0)
       (I64 3))
+    (opt-test-global-builder-push!
+      (&mut builder)
+      (opt-test-symbol "og_word")
+      (I64)
+      (I64 4))
+    (opt-test-global-builder-push!
+      (&mut builder)
+      (opt-test-symbol "og_ref")
+      (ast.ast-ty-ref 0 (& (ast.ast-ty-dyn-array (& (I64)))))
+      (I64 0))
     (ir.compiler-ir-global-builder-to-seq builder)))
 
 (define (opt-og-ref-param [shared? : bool]) : ir.CompilerIrParamSeq
@@ -73956,7 +73934,7 @@ done:
   (opt-mr-one-block-function
     name
     (opt-test-instr-seq-prepend
-      (opt-og-one-arg-call dst callee (Global global))
+      (opt-og-one-arg-call dst callee (GlobalAddr global))
       (opt-mr-return-zero))))
 
 ;; A write through a pointer this walk cannot resolve at all. The packet asked
@@ -73984,7 +73962,7 @@ done:
   (opt-mr-one-block-function
     symbols.escape
     (opt-test-instr-seq-prepend
-      (StorePtr (Var 1) (Global symbols.c) (U64))
+      (StorePtr (Var 1) (GlobalAddr symbols.c) (U64))
       (opt-mr-return-zero))))
 
 ;; `GlobalAddr` anywhere withdraws the table's precondition.
@@ -73992,7 +73970,7 @@ done:
   (opt-mr-one-block-function
     symbols.addr
     (opt-test-instr-seq-prepend
-      (Mov 41 (GlobalAddr symbols.c) (U64))
+      (Mov 41 (GlobalAddr (opt-test-symbol "og_word")) (U64))
       (opt-mr-return-zero))))
 
 (define (opt-og-base-functions [symbols : OptOgTestSymbols]) : ir.CompilerIrFunctionSeq
@@ -74087,216 +74065,246 @@ done:
     Ordinary
     false))
 
-(define (opt-snapshot-test-ok?
-  [before : String]
-  [after : String]
-  [address-taken : bool]) : bool
+(define (opt-snapshot-test-ok? [before : String] [after : String]) : bool
   (let
-    [symbols (opt-mr-test-symbols)]
-    [fixture (opt-snapshot-test-function before)]
-    [functions
-      (ir.compiler-ir-function-seq-prepend
-        (opt-test-closed-world-main)
-        (ir.compiler-ir-function-seq-prepend
-          (ir.clone-compiler-ir-function (& fixture))
-          (if address-taken
-            (opt-mr-addr-functions symbols)
-            (opt-mr-test-functions symbols))))]
-    [bases (ast.ast-node-pool-reader-type-segment-bases)]
-    [summaries
-      (opt.opt-build-program-summaries
-        bases
-        (& (opt-mr-test-globals symbols))
-        (& (ir.compiler-ir-extern-seq-empty))
-        functions
-        2
-        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [optimized
-      (opt.opt-global-snapshot-function
-        (& summaries)
-        (& summaries.call-memory)
-        (opt.OptGlobalSnapshotPolicy false false)
+      (opt.opt-global-address-forward-function
         (&mut (opt.opt-use-cache-new))
-        fixture)]
+        (opt-snapshot-test-function before))]
     [expected (opt-snapshot-test-function after)]
-    (opt.opt-function-eq bases (& optimized) (& expected))))
+    (opt.opt-function-eq
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& optimized)
+      (& expected))))
 
 (defstruct OptSnapshotTestCase
   (before String)
-  (after String)
-  (address-taken bool))
+  (after String))
 
+;; `mov %v, &@g` is a constant: its uses name the address, across any write.
 (test
-  global-snapshot-rematerialization
+  global-address-forwarding
   (let
     [cases
       (array
         (OptSnapshotTestCase
           "entry:
-             %0 = mov @mr_a : i64
-             %1 = call mr_write_b() : i64
-             return %0"
-          "entry:
-             %1 = call mr_write_b() : i64
-             return @mr_a"
-          false)
-        (OptSnapshotTestCase
-          "entry:
-             %0 = mov @mr_a : i64
+             %0 = mov &@mr_a : u64
              store @mr_b, 9 : i64
-             return %0"
+             %1 = gep %0, 1 : i64
+             %2 = load %1 : i64
+             return %2"
           "entry:
              store @mr_b, 9 : i64
-             return @mr_a"
-          false)
+             %1 = gep &@mr_a, 1 : i64
+             %2 = load %1 : i64
+             return %2")
         (OptSnapshotTestCase
           "entry:
-             %0 = mov @mr_a : i64
-             %1 = add 2, 3 : i64
-             return %0"
+             %0 = mov &@mr_a : u64
+             %1 = call unknown_writer(%0) : i64
+             return %1"
           "entry:
-             %1 = add 2, 3 : i64
-             return @mr_a"
-          false))]
-    (for [index (iterator.range 0 (array-length cases))]
-      (let
-        [case (& (array-ref cases index))]
-        (test.assert-true
-          (opt-snapshot-test-ok?
-            (string.copy (& case.before))
-            (string.copy (& case.after))
-            case.address-taken)
-          (string.copy (& case.before)))))))
+             %1 = call unknown_writer(&@mr_a) : i64
+             return %1")
+        ;; Two calls would each form the address again.
+        (OptSnapshotTestCase
+          "entry:
+             %0 = mov &@mr_a : u64
+             %1 = call unknown_writer(%0) : i64
+             %2 = call unknown_writer(%0) : i64
+             return %2"
+          "entry:
+             %0 = mov &@mr_a : u64
+             %1 = call unknown_writer(%0) : i64
+             %2 = call unknown_writer(%0) : i64
+             return %2")
+        ;; An indexed access wants its base in a register.
+        (OptSnapshotTestCase
+          "entry:
+             %0 = mov &@mr_a : u64
+             %2 = gep %0, %1 : i64
+             %3 = load %2 : i64
+             return %3"
+          "entry:
+             %0 = mov &@mr_a : u64
+             %2 = gep %0, %1 : i64
+             %3 = load %2 : i64
+             return %3")
+        ;; A var with a second definition, or whose own address is taken.
+        (OptSnapshotTestCase
+          "entry:
+             %0 = mov &@mr_a : u64
+             %0 = mov 9 : u64
+             %1 = load %0 : i64
+             return %1"
+          "entry:
+             %0 = mov &@mr_a : u64
+             %0 = mov 9 : u64
+             %1 = load %0 : i64
+             return %1")
+        (OptSnapshotTestCase
+          "entry:
+             %0 = mov &@mr_a : u64
+             %1 = lend %0 : u64
+             %2 = load %0 : i64
+             return %2"
+          "entry:
+             %0 = mov &@mr_a : u64
+             %1 = lend %0 : u64
+             %2 = load %0 : i64
+             return %2")
+        ;; A lend's address stands for the var, so the var keeps its definition.
+        (OptSnapshotTestCase
+          "entry:
+             %0 = mov &@mr_a : u64
+             %1 = lend %0 : u64
+             %2 = call unknown_writer(%1) : i64
+             return %2"
+          "entry:
+             %0 = mov &@mr_a : u64
+             %1 = lend %0 : u64
+             %2 = call unknown_writer(%1) : i64
+             return %2")
+        ;; A phi input keeps its var.
+        (OptSnapshotTestCase
+          "entry:
+             %0 = mov &@mr_a : u64
+             jump exit
+           exit:
+             %1 = phi [%0, entry] : u64
+             %2 = load %1 : i64
+             return %2"
+          "entry:
+             %0 = mov &@mr_a : u64
+             jump exit
+           exit:
+             %1 = phi [%0, entry] : u64
+             %2 = load %1 : i64
+             return %2"))]
+    (for [case (& cases)]
+      (test.assert-true
+        (opt-snapshot-test-ok?
+          (string.copy (& case.before))
+          (string.copy (& case.after)))
+        (string.copy (& case.before))))))
 
+;; A loaded value stays where it was read: no use reads the cell again, whether or
+;; not something between the two may write it.
 (test
-  global-snapshot-barriers
+  global-load-stays-where-it-was-read
   (let
     [cases
       (array
         "entry:
-           %0 = mov @mr_a : i64
+             %0 = load &@mr_a : i64
+             %1 = call mr_write_b() : i64
+             return %0"
+        "entry:
+             %0 = load &@mr_a : i64
+             store @mr_b, 9 : i64
+             return %0"
+        "entry:
+             %0 = load &@mr_a : i64
+             %1 = add 2, 3 : i64
+             return %0"
+        "entry:
+           %0 = load &@mr_a : i64
            %1 = call unknown_writer(%0) : i64
            return %1"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            tailcall unknown_writer(%0) : i64"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = call mr_write_b() : i64
            %2 = call unknown_writer(%0) : i64
            return %2"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = call mr_write_b() : i64
            tailcall unknown_writer(%0) : i64"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = call mr_write_a() : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = call mr_write_via() : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            store @mr_a, 9 : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = call mr_opaque() : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = call unknown_writer() : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = mov 0 : u64
            %2 = call* %1() : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = mov 0 : u64
            store_ptr %1, 9 : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %1 = add %0, %0 : i64
            return %1"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            %0 = mov 9 : i64
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
-           %1 = addr_of %0
+           %0 = load &@mr_a : i64
+           %1 = addr_of %0 storage 1
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            jump exit
          exit:
            return %0"
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = load &@mr_a : i64
            jump exit
          exit:
            %1 = phi [%0, entry] : i64
-           return %1")]
-    (for [index (iterator.range 0 (array-length cases))]
-      (let
-        [text (string.copy (array-ref cases index))]
-        (test.assert-true
-          (opt-snapshot-test-ok? (string.copy text) (string.copy text) false)
-          text))))
-  (let
-    [cases
-      (array
+           return %1"
         "entry:
-           %0 = mov @mr_c : i64
+           %0 = load &@mr_c : i64
            return %0"
         "entry:
-           %0 = mov @mr_c : i64
+           %0 = load &@mr_c : i64
            %1 = call mr_write_b() : i64
            return %0")]
-    (for [index (iterator.range 0 (array-length cases))]
-      (let
-        [text (string.copy (array-ref cases index))]
-        (test.assert-true
-          (opt-snapshot-test-ok? (string.copy text) text true)
-          "an address-taken global preserves its snapshot")))))
+    (for [text (& cases)]
+      (test.assert-true
+        (opt-snapshot-test-ok? (string.copy text) (string.copy text))
+        (string.copy text)))))
 
-;; An operand reads a whole word, which a narrow C data symbol does not have.
+;; A narrow C data symbol has only the bytes of its type: its load keeps that type.
 (test
-  global-snapshot-narrow-foreign-symbol
-  (let
-    [types (array "bool" "i8" "u8" "i16" "u16" "i32" "u32" "char")]
-    (for [ty types]
+  global-load-keeps-its-type
+  (for [ty (array "bool" "i8" "u8" "i16" "u16" "i32" "u32" "char" "i64")]
+    (for [name (array "foreign" "mr_a")]
       (let
-        [foreign
+        [text
           (str_cat.str-cat
-            "entry:\n  %0 = mov @foreign : "
-            (string.copy (& ty))
-            "\n  return %0")]
-        [own
-          (str_cat.str-cat
-            "entry:\n  %0 = mov @mr_a : "
-            (string.copy (& ty))
+            "entry:\n  %0 = load &@"
+            (string.copy name)
+            " : "
+            (string.copy ty)
             "\n  return %0")]
         (test.assert-true
-          (opt-snapshot-test-ok? (string.copy foreign) foreign false)
-          "a narrow foreign read keeps its type")
-        (test.assert-true
-          (opt-snapshot-test-ok? own "entry:\n  return @mr_a" false)
-          "a word cell of this program forwards at any type"))))
-  (test.assert-true
-    (opt-snapshot-test-ok?
-      "entry:
-         %0 = mov @foreign : i64
-         return %0"
-      "entry:
-         return @foreign"
-      false)
-    "a foreign word forwards"))
+          (opt-snapshot-test-ok? (string.copy (& text)) (string.copy (& text)))
+          text)))))
 
 (define (opt-shared-cell-summaries [text : String]) : opt.OptProgramSummaries
   (match (irt.program text)
@@ -74320,9 +74328,9 @@ done:
     [declare-cell
       "extern @shared_cell symbol \"shared_cell\" : i64 abi typelisp"]
     [reader
-      "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"]
+      "\nfunction @main() -> i64 vars 5 {\nentry:\nstore @own_cell, 2 : i64\n%4 = load &@shared_cell : i64\n%0 = add %4, 1 : i64\nreturn %0\n}"]
     [stranger
-      "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @own_cell, 1 : i64\nreturn %0\n}"]
+      "\nfunction @main() -> i64 vars 6 {\nentry:\nstore @own_cell, 2 : i64\n%5 = load &@own_cell : i64\n%0 = add %5, 1 : i64\nreturn %0\n}"]
     [own
       (opt-shared-cell-summaries
         (str_cat.str-cat (& own-cell) (& define-cell) (& reader)))]
@@ -74342,7 +74350,7 @@ done:
       (opt-shared-cell-summaries
         (str_cat.str-cat
           (& declare-cell)
-          "\nfunction @main() -> i64 vars 1 {\nentry:\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"))]
+          "\nfunction @main() -> i64 vars 7 {\nentry:\n%6 = load &@shared_cell : i64\n%0 = add %6, 1 : i64\nreturn %0\n}"))]
     [unnamed
       (opt-shared-cell-summaries
         (str_cat.str-cat (& own-cell) (& declare-cell) (& stranger)))]
@@ -74393,9 +74401,8 @@ done:
           (ir.clone-compiler-ir-function (& reader))
           (ir.compiler-ir-function-seq-empty)))]
     [out
-      (opt-inline-call-memory-normalize
+      (opt-inline-forward-addresses
         (ast.ast-node-pool-reader-context-current)
-        bases
         functions)]
     [expected (opt-snapshot-test-function after)]
     [actual (ir.compiler-ir-function-seq-borrow (& out) 0)]
@@ -74406,15 +74413,15 @@ done:
 ;; a scratch-phase rewrite (#8997): a candidate's body is normalized, and a
 ;; function without a candidate capture is kept as it is.
 (test
-  global-snapshot-retained-normalization-keeps-candidate-free-functions
+  global-address-forwarding-keeps-candidate-free-functions
   (let
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
     [fixture
       (opt-snapshot-test-function
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = mov &@mr_a : u64
            %1 = call snapshot_reader() : i64
-           %2 = add %0, %1 : i64
+           %2 = load %0 : i64
            return %2")]
     [reader : ir.CompilerIrFunction
       (Function
@@ -74433,39 +74440,29 @@ done:
           (ir.clone-compiler-ir-function (& reader))
           (ir.compiler-ir-function-seq-empty)))]
     [out
-      (opt-inline-call-memory-normalize
+      (opt-inline-forward-addresses
         (ast.ast-node-pool-reader-context-current)
-        bases
         (& functions))]
     [expected
       (opt-snapshot-test-function
         "entry:
            %1 = call snapshot_reader() : i64
-           %2 = add @mr_a, %1 : i64
+           %2 = load &@mr_a : i64
            return %2")]
     [rewritten (ir.compiler-ir-function-seq-borrow (& out) 0)]
     [kept (ir.compiler-ir-function-seq-borrow (& out) 1)]
-    [normalized : bool (opt.opt-function-eq bases (& rewritten) (& expected))]
-    [kept-reader : bool (opt.opt-function-eq bases (& kept) (& reader))]
+    [normalized : bool (opt.opt-function-eq bases rewritten (& expected))]
+    [kept-reader : bool (opt.opt-function-eq bases kept (& reader))]
     (test.assert-true normalized "a candidate's rewritten body is normalized")
     (test.assert-true kept-reader "a candidate-free function is kept as is")))
 
 (test
-  global-snapshot-before-inlining
+  global-address-forwarding-before-inlining
   (let
     [cases
       (array
         "entry:
-           %0 = mov @mr_a : i64
-           %1 = call snapshot_reader() : i64
-           %2 = add %0, %1 : i64
-           return %2"
-        "entry:
-           %1 = call snapshot_reader() : i64
-           %2 = add @mr_a, %1 : i64
-           return %2"
-        "entry:
-           %0 = mov @mr_a : u64
+           %0 = mov &@mr_a : u64
            %1 = call snapshot_reader() : i64
            %2 = gep %0, 0 : i64
            %3 = gep %0, 1 : i64
@@ -74475,28 +74472,27 @@ done:
            return %6"
         "entry:
            %1 = call snapshot_reader() : i64
-           %2 = gep @mr_a, 0 : i64
-           %3 = gep @mr_a, 1 : i64
+           %2 = gep &@mr_a, 0 : i64
+           %3 = gep &@mr_a, 1 : i64
            %4 = load %2 : i64
            %5 = load %3 : i64
            %6 = add %4, %5 : i64
            return %6"
         "entry:
-           %0 = mov @mr_a : u64
+           %0 = mov &@mr_a : u64
            %1 = call snapshot_reader() : i64
            %2 = gep %0, 0 : i64
-           store @mr_a, 9 : i64
+           store @mr_b, 9 : i64
            %3 = gep %0, 1 : i64
            %4 = load %2 : i64
            %5 = load %3 : i64
            %6 = add %4, %5 : i64
            return %6"
         "entry:
-           %0 = mov @mr_a : u64
            %1 = call snapshot_reader() : i64
-           %2 = gep @mr_a, 0 : i64
-           store @mr_a, 9 : i64
-           %3 = gep %0, 1 : i64
+           %2 = gep &@mr_a, 0 : i64
+           store @mr_b, 9 : i64
+           %3 = gep &@mr_a, 1 : i64
            %4 = load %2 : i64
            %5 = load %3 : i64
            %6 = add %4, %5 : i64
@@ -74506,18 +74502,19 @@ done:
         (opt-snapshot-early-test-ok?
           (string.copy (array-ref cases (* index 2)))
           (string.copy (array-ref cases (+ (* index 2) 1))))
-        "read-only call facts apply before inlining; address uses stop forwarding at writes"))))
+        "an address is forwarded before inlining, across a call and a write"))))
 
 (test
-  global-snapshot-input-lifetime
+  global-address-forwarding-input-lifetime
   (let
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
     [fixture
       (opt-snapshot-test-function
         "entry:
-           %0 = mov @mr_a : i64
+           %0 = mov &@mr_a : u64
            %1 = call snapshot_reader() : i64
-           return %0")]
+           %2 = load %0 : i64
+           return %2")]
     [reader
       (irt.func
         "function @snapshot_reader() -> i64 vars 0 {
@@ -74533,9 +74530,8 @@ done:
       (in-arena
         (unsafe
           (arena.from-raw-handle scratch))
-        (opt-inline-call-memory-normalize
+        (opt-inline-forward-addresses
           (ast.ast-node-pool-reader-context-current)
-          bases
           (& functions))
         unit)]
     [_destroy : unit
@@ -74543,7 +74539,7 @@ done:
         (arena.tl_arena_destroy scratch))]
     [retained (ir.compiler-ir-function-seq-borrow (& functions) 0)]
     (test.assert-true
-      (opt.opt-function-eq bases (& retained) (& fixture))
+      (opt.opt-function-eq bases retained (& fixture))
       "normalization leaves the borrowed input in its original arena")))
 
 (define (opt-snapshot-length-fold
@@ -74562,7 +74558,7 @@ done:
       (ir.clone-compiler-ir-block-list (opt.opt-function-blocks fixture)))))
 
 (test
-  global-snapshot-constant-length
+  global-address-constant-length
   (let
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
     [symbols (opt-cl-test-symbols)]
@@ -74570,7 +74566,7 @@ done:
     [fixture
       (opt-snapshot-test-function
         "entry:
-           %0 = mov @cl_array : (__tl_dyn-array i64)
+           %0 = mov &@cl_array : (__tl_dyn-array i64)
            %1 = gep %0, 1 : i64
            %2 = load %1 : i64
            return %2")]
@@ -74581,10 +74577,12 @@ done:
           (opt-test-closed-world-main)
           (opt-cl-test-functions symbols)))]
     [before-inline
-      (opt-inline-call-memory-normalize
+      (opt-inline-forward-addresses
         (ast.ast-node-pool-reader-context-current)
-        bases
         functions)]
+    [input
+      (ir.clone-compiler-ir-function
+        (ir.compiler-ir-function-seq-borrow (& before-inline) 0))]
     [summaries
       (opt.opt-build-program-summaries
         bases
@@ -74597,24 +74595,21 @@ done:
       (let
         [retained (ir.compiler-ir-function-seq-borrow (& before-inline) 0)]
         (test.assert-true
-          (opt.opt-function-eq bases (& retained) (& fixture))
+          (opt.opt-function-eq bases retained (& input))
           "the released constant-length analysis leaves its input body intact"))]
-    [normalized
-      (opt.opt-global-snapshot-normalize-functions
-        (& summaries)
-        (& summaries.call-memory)
-        (opt.OptGlobalSnapshotPolicy false false)
-        before-inline)]
+    [actual
+      (opt.opt-global-address-forward-function
+        (&mut (opt.opt-use-cache-new))
+        (ir.clone-compiler-ir-function (& fixture)))]
     [expected
       (opt-snapshot-test-function
         "entry:
-           %1 = gep @cl_array, 1 : i64
+           %1 = gep &@cl_array, 1 : i64
            %2 = load %1 : i64
            return %2")]
-    [actual (ir.compiler-ir-function-seq-borrow (& normalized) 0)]
     (test.assert-true
       (opt.opt-function-eq bases (& actual) (& expected))
-      "a descriptor capture rematerializes before its read and leaves no escape")
+      "the address of an array is forwarded and leaves no escape")
     (test.assert-true
       (=
         (match (opt.opt-sym-map-get (& summaries.const-lengths) symbols.array)
@@ -74627,7 +74622,7 @@ done:
       [expected-fold
         (opt-snapshot-test-function
           "entry:
-             %0 = mov @cl_array : (__tl_dyn-array i64)
+             %0 = mov &@cl_array : (__tl_dyn-array i64)
              %1 = gep %0, 1 : i64
              %2 = mov 16 : i64
              return %2")]
@@ -74637,15 +74632,17 @@ done:
     (for [text
       (array
         "entry:
-           %0 = mov @cl_array : (__tl_dyn-array i64)
-           %0 = mov @cl_stored : (__tl_dyn-array i64)
+           %0 = mov &@cl_array : (__tl_dyn-array i64)
+           %0 = mov &@cl_stored : (__tl_dyn-array i64)
            %1 = gep %0, 1 : i64
            %2 = load %1 : i64
            return %2"
         "entry:
-           %0 = mov @cl_array : (__tl_dyn-array i64)
-           %3 = addr_of %0
+           %5 = alloc i64
+           %3 = addr_of %5 storage 1
+           store_ptr %3, &@cl_array : (__tl_dyn-array i64)
            %4 = call snapshot_pointer_writer(%3) : i64
+           %0 = load %3 : (__tl_dyn-array i64)
            %1 = gep %0, 1 : i64
            %2 = load %1 : i64
            return %2")]
@@ -74655,7 +74652,7 @@ done:
           (opt-snapshot-length-fold bases (& summaries) (& unstable))]
         (test.assert-true
           (opt.opt-function-eq bases (& folded-unstable) (& unstable))
-          "redefined or address-taken descriptor captures retain their loads")))
+          "redefined descriptor captures, and those kept in storage, retain their loads")))
     (opt.opt-sym-map-insert!
       (&mut summaries.init-functions)
       (opt.opt-function-name (& fixture))
@@ -74670,176 +74667,51 @@ done:
         (opt.opt-sym-map-contains? (& summaries.const-lengths) name)
         "rebound, escaping and header-written arrays retain their checks"))))
 
-(define (opt-snapshot-guard-unchanged? [priced? : bool] [body : String]) : bool
-  (let
-    [input (irt.func body)]
-    [output
-      (opt.opt-global-snapshot-entry-function
-        (& (opt.opt-program-summaries-empty-for priced?))
-        (&mut (opt.opt-use-cache-new))
-        (ir.clone-compiler-ir-function (& input)))]
-    (opt.opt-function-eq
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (& input)
-      (& output))))
+;; Two reads off one address, a store of another cell and a store through an
+;; unknown pointer between them.
+(define (opt-projections-text
+  [capture : String]
+  [base : String]
+  [exit : String]) : String
+  (str_cat.str-cat
+    "entry:\n"
+    capture
+    "store @other, 9 : i64
+     %1 = gep "
+    (string.copy (& base))
+    ", 0 : i64
+     %2 = load %1 : i64
+     store_ptr %7, 9 : i64
+     "
+    exit
+    "%3 = gep "
+    base
+    ", 1 : i64
+     %4 = load %3 : i64
+     %5 = add %2, %4 : i64
+     return %5"))
 
 (test
-  global-snapshot-frozen-price
-  (test.assert-true
-    (opt-snapshot-guard-unchanged?
-      true
-      "function @guard() -> i64 vars 8 {
-         entry:
-           %0 = mov @sample : i64
-           store @other, 9 : i64
-           return %0
-       }")
-    "a live normalization cannot change the frozen price pipeline"))
-
-(test
-  global-snapshot-complete-projections
-  (let
-    [cases
-      (array
-        "function @guard(p=%7:u64) -> i64 vars 16 {
-           entry:
-             %0 = mov @sample : u64
-             store @other, 9 : i64
-             %1 = gep %0, 0 : i64
-             %2 = load %1 : i64
-             store_ptr %7, 9 : i64
-             %3 = gep %0, 1 : i64
-             %4 = load %3 : i64
-             %5 = add %2, %4 : i64
-             return %5
-         }"
-        "function @guard() -> i64 vars 16 {
-           entry:
-             %0 = mov @sample : u64
-             store @other, 9 : i64
-             %1 = gep %0, 0 : i64
-             %2 = load %1 : i64
-             jump exit
-           exit:
-             %3 = gep %0, 1 : i64
-             %4 = load %3 : i64
-             %5 = add %2, %4 : i64
-             return %5
-         }")]
-    (for [text cases]
-      (test.assert-true
-        (opt-snapshot-guard-unchanged? false text)
-        "a retained capture must not acquire duplicate descriptor roots")))
-  (let
-    [before
-      (irt.func
-        "function @guard() -> i64 vars 16 {
-           entry:
-             %0 = mov @sample : u64
-             %1 = gep %0, 0 : i64
-             %2 = load %1 : i64
-             %3 = gep %0, 1 : i64
-             %4 = load %3 : i64
-             %5 = add %2, %4 : i64
-             return %5
-         }")]
-    [after
-      (opt.opt-global-snapshot-entry-function
-        (& (opt.opt-program-summaries-empty))
-        (&mut (opt.opt-use-cache-new))
-        before)]
-    [expected
-      (irt.func
-        "function @guard() -> i64 vars 16 {
-           entry:
-             %1 = gep @sample, 0 : i64
-             %2 = load %1 : i64
-             %3 = gep @sample, 1 : i64
-             %4 = load %3 : i64
-             %5 = add %2, %4 : i64
-             return %5
-         }")]
+  global-address-forwarding-projections
+  (for [exit (array "" "jump exit\nexit:\n")]
     (test.assert-true
-      (opt.opt-function-eq
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& after)
-        (& expected))
-      "all local projections can replace their capture")))
-
-(test
-  global-snapshot-scalar-canonical
-  (let
-    [cases
-      (array
-        (OptSnapshotTestCase
-          "function @guard(position=%0:i64) -> i64 vars 8 {
-             entry:
-               %1 = mov @sample : i64
-               %2 = mul %0, 2 : i64
-               %3 = add %1, %2 : i64
-               return %3
-           }"
-          "function @guard(position=%0:i64) -> i64 vars 8 {
-             entry:
-               %2 = mul %0, 2 : i64
-               %3 = add %2, @sample : i64
-               return %3
-           }"
-          false)
-        (OptSnapshotTestCase
-          "function @guard(value=%0:i64) -> i64 vars 8 {
-             entry:
-               %1 = mov @sample : i64
-               %2 = add %1, %0 : i64
-               store @sample, %2 : i64
-               return %2
-           }"
-          "function @guard(value=%0:i64) -> i64 vars 8 {
-             entry:
-               %2 = add @sample, %0 : i64
-               store @sample, %2 : i64
-               return %2
-           }"
-          false)
-        (OptSnapshotTestCase
-          "function @guard(value=%0:f64) -> f64 vars 8 {
-             entry:
-               %1 = mov @sample : f64
-               %2 = add %1, %0 : f64
-               return %2
-           }"
-          "function @guard(value=%0:f64) -> f64 vars 8 {
-             entry:
-               %2 = add @sample, %0 : f64
-               return %2
-           }"
-          false))]
-    (for [index (iterator.range 0 (array-length cases))]
-      (let
-        [case (& (array-ref cases index))]
-        [input (irt.func (string.copy (& case.before)))]
-        [expected (irt.func (string.copy (& case.after)))]
-        [actual
-          (opt.opt-global-snapshot-entry-function
-            (& (opt.opt-program-summaries-empty))
-            (&mut (opt.opt-use-cache-new))
-            input)]
-        (test.assert-true
-          (opt.opt-function-eq
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (& actual)
-            (& expected))
-          (string.copy (& case.before)))))))
+      (opt-snapshot-test-ok?
+        (opt-projections-text
+          "%0 = mov &@sample : u64\n"
+          "%0"
+          (string.copy exit))
+        (opt-projections-text "" "&@sample" (string.copy exit)))
+      "every projection names the global, across writes and blocks")))
 
 ;; --- IAG-2: the header hoist itself -------------------------------------------
 ;;
-;; One descriptor chain -- `gep @g, 0` / `load` / `gep, 1` / `load` -- in a loop
+;; One descriptor chain -- `gep &@g, 0` / `load` / `gep, 1` / `load` -- in a loop
 ;; that calls `callee` every trip, exactly the shape the frozen-chain fixture
 ;; uses. The hoist must take the FIRST TWO out and leave the last two in.
 (define (opt-og-loop-blocks [callee : i64] [global : i64]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
     (opt-fz-chain-instrs
-      (Global global)
+      (GlobalAddr global)
       6
       (opt-test-instr-seq-prepend
         (opt-fz-call-instr 10 callee)
@@ -74935,7 +74807,7 @@ return 0" true)
           (irt.program
             (str_cat.str-cat
               "global @callback_cell : i64 = 0
-               global @callback_object : (__tl_dyn-array i64) = unit
+               global @callback_object : (__tl_dyn-array i64) = unit inline 16 8
                function @wrapper(pointer=%0:u64) -> i64 vars 2 {
                entry:
                  %1 = call cycle_a(%0) : i64
@@ -75104,7 +74976,7 @@ return 0" true)
           (irt.program
             (str_cat.str-cat
               "global @cell : i64 = 0
-               global @object : (__tl_dyn-array i64) = unit
+               global @object : (__tl_dyn-array i64) = unit inline 16 8
                function @wrapper() -> i64 vars 1 {
                entry:
                  %0 = call "
@@ -75189,9 +75061,10 @@ return 0" true)
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
         (Store symbols.a (I64 0) (I64))
-        (Mov 1 (Global symbols.a) (I64))
+        (Load 1 (GlobalAddr symbols.a) (I64))
         (ir.ir-call 2 callee Nil (I64))
-        (ir.ir-binop 3 (Sub) (Global symbols.a) (Var 1) (I64))
+        (ir.CompilerIrInstr.Load 4 (GlobalAddr symbols.a) (I64))
+        (ir.ir-binop 3 (Sub) (Var 4) (Var 1) (I64))
         (irt.instr "return %3")))))
 
 ;; The same shape through a pointer: the second load may reuse the first only if
@@ -75369,13 +75242,13 @@ return 0" true)
   (irt.program
     (str_cat.str-cat
       "global @esc_cell : i64 = 0
-       global @esc_obj : (__tl_dyn-array i64) = unit
+       global @esc_obj : (__tl_dyn-array i64) = unit inline 16 8
        function @esc_writer() -> i64 vars 2 {
        entry:
          store @esc_cell, 1 : i64
 "
       (if escapes?
-        "         %1 = call esc_sink(@esc_obj) : i64
+        "         %1 = call esc_sink(&@esc_obj) : i64
 "
         "         %1 = call esc_sink(0) : i64
 ")
@@ -75788,7 +75661,7 @@ return 0" true)
       ;; including a function with no writes at all
       [(not (opt-og-writes? escaped symbols.plain symbols.c)) 12]
       [(opt-og-writes? escaped symbols.plain symbols.a) 13]
-      ;; `GlobalAddr` withdraws the precondition and the table is not built
+      ;; the address of a word cell withdraws the precondition: no table
       [addr.built? 14]
       [else 42])))
 
@@ -76009,7 +75882,7 @@ return 0" true)
 ;; The whole chain a global vector's element access walks, in a loop whose ONLY
 ;; write is a scalar element store through the loaded data pointer:
 ;;
-;;   %6  = gep @g, 0        the head -- a fixed word of g's own storage
+;;   %6  = gep &@g, 0        the head -- a fixed word of g's own storage
 ;;   %7  = load %6          the descriptor handle the cell holds
 ;;   %8  = gep %7, 1        the length slot          %9  = load %8
 ;;   %10 = gep %7, 0        the data slot            %11 = load %10
@@ -76023,7 +75896,7 @@ return 0" true)
 ;; pointer whose provenance the walk cannot resolve.
 (define (opt-al-chain-instrs [global : i64] [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (ir.ir-gep 6 (Global global) (I64 0) (U8))
+    (ir.ir-gep 6 (GlobalAddr global) (I64 0) (U8))
     (opt-test-instr-seq-prepend
       (irt.instr "%7 = load %6 : (__tl_dyn-array i64)")
       (opt-test-instr-seq-prepend
@@ -76033,7 +75906,7 @@ return 0" true)
           (opt-test-instr-seq-prepend
             (irt.instr "%10 = gep %7, 0 : u8")
             (opt-test-instr-seq-prepend
-              (irt.instr "%11 = load %10 : u64")
+              (irt.instr "%11 = load %10 : (ElemPtr 8)")
               (opt-test-instr-seq-prepend
                 (irt.instr "%12 = gep %11, %4 : i64")
                 tail))))))))
@@ -76451,7 +76324,7 @@ return 0" true)
               (opt-mr-return-zero)))))]
     (if (< reset-cell 0)
       body
-      (opt-test-instr-seq-prepend (Mov 1 (Global reset-cell) (I64)) body))))
+      (opt-test-instr-seq-prepend (Load 1 (GlobalAddr reset-cell) (I64)) body))))
 
 (define (opt-ag-test-functions
   [symbols : OptAgTestSymbols]
@@ -76471,8 +76344,8 @@ return 0" true)
                   (opt-ag-call-instr
                     20
                     symbols.recur
-                    (Global (opt-test-symbol "le_a"))
-                    (Global (opt-test-symbol "le_b")))
+                    (GlobalAddr (opt-test-symbol "le_a"))
+                    (GlobalAddr (opt-test-symbol "le_b")))
                   (opt-mr-return-zero)))
               (ir.compiler-ir-function-seq-prepend
                 (opt-ag-function
@@ -76482,7 +76355,7 @@ return 0" true)
                       20
                       symbols.drift
                       (Var 1)
-                      (Global (opt-test-symbol "le_b")))
+                      (GlobalAddr (opt-test-symbol "le_b")))
                     (opt-mr-return-zero)))
                 (ir.compiler-ir-function-seq-prepend
                   (opt-ag-function symbols.cabi (opt-mr-return-zero))
@@ -76496,8 +76369,8 @@ return 0" true)
             (opt-ag-call-instr
               20
               symbols.helper
-              (Global (opt-test-symbol "le_a"))
-              (Global (opt-test-symbol "le_b")))
+              (GlobalAddr (opt-test-symbol "le_a"))
+              (GlobalAddr (opt-test-symbol "le_b")))
             (opt-mr-return-zero)))
         (ir.compiler-ir-function-seq-prepend
           (opt-ag-function
@@ -76506,14 +76379,14 @@ return 0" true)
               (opt-ag-call-instr
                 20
                 symbols.split
-                (Global (opt-test-symbol "le_a"))
-                (Global (opt-test-symbol "le_b")))
+                (GlobalAddr (opt-test-symbol "le_a"))
+                (GlobalAddr (opt-test-symbol "le_b")))
               (opt-test-instr-seq-prepend
                 (opt-ag-call-instr
                   21
                   symbols.split
                   (Var 30)
-                  (Global (opt-test-symbol "le_b")))
+                  (GlobalAddr (opt-test-symbol "le_b")))
                 (opt-mr-return-zero))))
           (ir.compiler-ir-function-seq-prepend
             (opt-ag-function
@@ -76522,8 +76395,8 @@ return 0" true)
                 (opt-ag-call-instr
                   20
                   symbols.taken
-                  (Global (opt-test-symbol "le_a"))
-                  (Global (opt-test-symbol "le_b")))
+                  (GlobalAddr (opt-test-symbol "le_a"))
+                  (GlobalAddr (opt-test-symbol "le_b")))
                 (opt-test-instr-seq-prepend
                   (Mov 21 (Function symbols.taken) (I64))
                   (opt-mr-return-zero))))
@@ -76534,8 +76407,8 @@ return 0" true)
                   (opt-ag-call-instr
                     20
                     symbols.recur
-                    (Global (opt-test-symbol "le_a"))
-                    (Global (opt-test-symbol "le_b")))
+                    (GlobalAddr (opt-test-symbol "le_a"))
+                    (GlobalAddr (opt-test-symbol "le_b")))
                   (opt-mr-return-zero)))
               (ir.compiler-ir-function-seq-prepend
                 (opt-ag-function
@@ -76544,8 +76417,8 @@ return 0" true)
                     (opt-ag-call-instr
                       20
                       symbols.drift
-                      (Global (opt-test-symbol "le_a"))
-                      (Global (opt-test-symbol "le_b")))
+                      (GlobalAddr (opt-test-symbol "le_a"))
+                      (GlobalAddr (opt-test-symbol "le_b")))
                     (opt-mr-return-zero)))
                 (ir.compiler-ir-function-seq-prepend
                   (opt-ag-function
@@ -76554,15 +76427,15 @@ return 0" true)
                       (opt-ag-call-instr
                         20
                         symbols.cabi
-                        (Global (opt-test-symbol "le_a"))
-                        (Global (opt-test-symbol "le_b")))
+                        (GlobalAddr (opt-test-symbol "le_a"))
+                        (GlobalAddr (opt-test-symbol "le_b")))
                       (opt-test-instr-seq-prepend
                         (ir.ir-instr-call-cabi-store-result
                           (Var 25)
                           symbols.cabi
                           (opt-ag-call-args
-                            (Global (opt-test-symbol "le_a"))
-                            (Global (opt-test-symbol "le_b")))
+                            (GlobalAddr (opt-test-symbol "le_a"))
+                            (GlobalAddr (opt-test-symbol "le_b")))
                           (opt-ag-cabi-slots))
                         (opt-mr-return-zero))))
                   callees)))))))))
@@ -76745,7 +76618,7 @@ return 0" true)
 ;;
 ;; One program carrying every shape the census has to tell apart: a helper two
 ;; sites hand the SAME global (specialized -- the parameter goes and its uses
-;; become `Global @g`), one two sites disagree about, one whose address the
+;; become `&@g`), one two sites disagree about, one whose address the
 ;; program takes, one that reaches a `(set! g ...)` through a direct callee, a
 ;; `(&mut g)` helper that writes through the parameter (specialized, because
 ;; IAG-2's row already models the write), and one that stores the parameter into
@@ -76905,7 +76778,7 @@ return 0" true)
   (opt-mr-one-block-function
     symbols.mixed-caller
     (opt-test-instr-seq-prepend
-      (opt-og-one-arg-call 20 symbols.mixed (Global symbols.a))
+      (opt-og-one-arg-call 20 symbols.mixed (GlobalAddr symbols.a))
       (opt-test-instr-seq-prepend
         (opt-og-one-arg-call 21 symbols.mixed (Var 5))
         (opt-mr-return-zero)))))
@@ -76915,7 +76788,7 @@ return 0" true)
   (opt-mr-one-block-function
     symbols.taken-caller
     (opt-test-instr-seq-prepend
-      (opt-og-one-arg-call 22 symbols.taken (Global symbols.a))
+      (opt-og-one-arg-call 22 symbols.taken (GlobalAddr symbols.a))
       (opt-test-instr-seq-prepend
         (Mov 23 (Function symbols.taken) (U64))
         (opt-mr-return-zero)))))
@@ -77022,11 +76895,11 @@ return 0" true)
   (match (opt-lga-first-instr functions name)
     [(Load _ src _)
       (match src
-        [(Global cell) (ir.compiler-ir-symbol-id cell)]
+        [(GlobalAddr cell) (ir.compiler-ir-symbol-id cell)]
         [_ (- 0 1)])]
     [(StorePtr ptr _ _)
       (match ptr
-        [(Global cell) (ir.compiler-ir-symbol-id cell)]
+        [(GlobalAddr cell) (ir.compiler-ir-symbol-id cell)]
         [_ (- 0 1)])]
     [_ (- 0 1)]))
 
@@ -77116,7 +76989,7 @@ return 0" true)
 (define (opt-cm-elem-element-store-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%4 = gep %3, 0 : i64
-     %5 = load %4 : i64
+     %5 = load %4 : (ElemPtr 8)
      %6 = gep %5, 1 : i64
      store_ptr %6, 5 : i64"))
 
@@ -77206,13 +77079,7 @@ return 0" true)
     [symbols : OptCmElemSymbols (opt-cm-elem-symbols)]
     [lp : OptLpTestSymbols (opt-lp-test-symbols)]
     [element-bit : i64 (opt.opt-call-memory-element-bit)]
-    ;; MF-4 (ii): an element write also records the ALIAS CLASS of its stored
-    ;; type, so the whole summary of this fixture's `i64` slot write is the
-    ;; element bit plus class 1. The bit-level assertions below still read
-    ;; `element-bit` alone: the class field is not a parameter write, not a
-    ;; global write and not an unknown effect, so nothing that already asked
-    ;; about those moves.
-    [element-summary : i64 (opt.opt-call-memory-summary-add-element-class 0 1)]
+    [element-summary : i64 (opt.opt-call-memory-summary-add-element 0)]
     [unknown-bit : i64 (opt.opt-call-memory-unknown-bit)]
     [global-bit : i64 (opt.opt-direct-call-clean-global-bit)]
     [memory-bit : i64 (opt.opt-direct-call-clean-memory-bit)]
@@ -77251,22 +77118,6 @@ return 0" true)
       [(not
           (opt-call-memory-summary-is? summaries symbols.slot element-summary))
         1]
-      ;; the class field reads back as the single class the writes store ...
-      [(not (= (opt.opt-call-memory-summary-element-class element-summary) 1))
-        27]
-      ;; ... and two different classes, or an unmodelled one, read back as 0
-      [(not
-          (=
-            (opt.opt-call-memory-summary-element-class
-              (opt.opt-call-memory-summary-add-element-class element-summary 2))
-            0))
-        28]
-      [(not
-          (=
-            (opt.opt-call-memory-summary-element-class
-              (opt.opt-call-memory-summary-add-element-class 0 0))
-            0))
-        29]
       ;; a header/length-slot write does not
       [(not (opt-call-memory-summary-is? summaries symbols.length unknown-bit))
         2]
@@ -77368,8 +77219,8 @@ return 0" true)
       [(not (= memory-bit 1)) 20]
       [else 42])))
 
-;; The global cells the level-2 pipeline loads into values in `func`.
-(define (opt-lp-test-pipeline-movs
+;; The loads of a global cell the level-2 pipeline leaves in `func`.
+(define (opt-lp-test-pipeline-loads
   [func : (& ir.CompilerIrFunction)]
   [summaries : (&mut opt.OptProgramSummaries)]) : i64
   (let
@@ -77380,7 +77231,7 @@ return 0" true)
         func
         2
         summaries)]
-    (opt-gc-test-global-mov-blocks
+    (opt-gc-test-cell-load-blocks
       (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
       0)))
 
@@ -77439,8 +77290,8 @@ return 0" true)
         (& functions))]
     (opt_i64_i64_map.len (& facts.addr-taken))))
 
-;; A `load &@g` is hoisted under the same proof as a `Global g` operand, and is
-;; not an exposure of g. Every other use of the address is.
+;; A `load &@g` is hoisted when nothing in the loop may write g, and is not an
+;; exposure of g. Every other use of the address is.
 (define (compiler-optimize-licm-explicit-global-load-self-test) : i64
   (let
     [symbols : OptLpTestSymbols (opt-lp-test-symbols)]
@@ -77458,14 +77309,15 @@ return 0" true)
           (irt.instr "%10 = add %6, %7 : i64")
           (irt.instr "%9 = add %10, %8 : i64")
           (ir.CompilerIrInstr.Store symbols.g1 (Var 9) (I64))))]
-    ;; (b) a hidden read and a load of one cell share one preheader load
+    ;; (b) two loads of one cell share one preheader load
     [mixed : ir.CompilerIrBlockList
       (opt-lp-promoted-body
         symbols
         (opt-test-instrs-with-tail
           (opt-licm-loop-finish-instrs)
           (ir.CompilerIrInstr.Load 6 g1 (I64))
-          (ir.ir-binop 9 (Add) (Var 6) (Global symbols.g1) (I64))
+          (ir.CompilerIrInstr.Load 7 (GlobalAddr symbols.g1) (I64))
+          (ir.ir-binop 9 (Add) (Var 6) (Var 7) (I64))
           (ir.CompilerIrInstr.Store symbols.g2 (Var 9) (I64))))]
     ;; (c) a load at another type reads other bytes than the promoted value
     [narrow : ir.CompilerIrBlockList
@@ -77496,10 +77348,11 @@ return 0" true)
       [(!= (opt-lp-count-cell-loads (& called) "loop") 1) 11]
       [(!= (opt-lp-exposed-by symbols (Load 3 g1 (I64))) 0) 12]
       [(!= (opt-lp-exposed-by symbols (Load 3 g1 (U8))) 0) 13]
-      ;; a cell that holds a handle or an aggregate, and a cell of another object
+      ;; An aggregate's address is how every access names it: who writes it is for
+      ;; the storage table to say. A cell of another object is always exposed.
       [(!=
           (opt-lp-exposed-by symbols (Load 3 (GlobalAddr symbols.agg) (I64)))
-          1)
+          0)
         14]
       [(!=
           (opt-lp-exposed-by symbols (Load 3 (GlobalAddr symbols.callee) (I64)))
@@ -77529,7 +77382,7 @@ return 0" true)
     [entry-label : i64 (ir.compiler-ir-label "entry")]
     [loop-label : i64 (ir.compiler-ir-label "loop")]
     [pre-label : i64 (ir.compiler-ir-label "pre")]
-    ;; (a) two inline Global BinOp operands promote; the aggregate cell does not
+    ;; (a) two word cells and the address of the aggregate promote
     [plain-func : ir.CompilerIrFunction
       (opt-lp-promoted-blocks symbols (opt-lp-test-blocks symbols false))]
     [plain (opt.opt-function-blocks plain-func)]
@@ -77606,17 +77459,17 @@ return 0" true)
             version-functions))
         2
         (& (opt.opt-call-inputs (& opt-test-representations))))]
-    ;; what the pipeline itself promotes; without the cell facts, nothing
-    [pipeline-movs : i64
-      (opt-lp-test-pipeline-movs (& version-fixture) (&mut version-summaries))]
+    ;; what the pipeline leaves with the cell facts, and without them
+    [pipeline-loads : i64
+      (opt-lp-test-pipeline-loads (& version-fixture) (&mut version-summaries))]
     [_rotates : unit
       (opt-test-pipeline-rotates! (& version-fixture) (& version-summaries))]
     [cell-free : opt.OptProgramSummaries
       (opt-test-summaries-with-global-cell
         version-summaries
         (opt.opt-global-cell-summary-empty))]
-    [pipeline-control-movs : i64
-      (opt-lp-test-pipeline-movs (& version-fixture) (&mut cell-free))]
+    [pipeline-control-loads : i64
+      (opt-lp-test-pipeline-loads (& version-fixture) (&mut cell-free))]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& plain-func)))))
         1]
@@ -77629,24 +77482,21 @@ return 0" true)
               true)
             2))
         2]
-      ;; the only Global operand left in the body is the aggregate read
-      [(not
-          (=
-            (opt-lp-count-label
-              (ir.compiler-ir-block-list-view plain)
-              loop-label
-              false)
-            1))
+      ;; and the aggregate's address is held there: the body reads no global
+      [(!=
+          (opt-lp-count-label
+            (ir.compiler-ir-block-list-view plain)
+            loop-label
+            false)
+          0)
         3]
-      ;; `%8 = mul %4, @lp_g1` -> the second fresh var, `%9 = add %8, @lp_g2`
-      ;; -> the first: the plan allocates in ref-list order (g2 then g1)
-      [(not
-          (= (opt-lp-binop-rhs-var (ir.compiler-ir-block-list-view plain) 8) 17))
+      ;; `%8 = mul %4, @lp_g1` -> the third fresh var, `%9 = add %8, @lp_g2`
+      ;; -> the second: the plan allocates in ref-list order (agg, g2, g1)
+      [(!= (opt-lp-binop-rhs-var (ir.compiler-ir-block-list-view plain) 8) 18)
         4]
-      [(not
-          (= (opt-lp-binop-rhs-var (ir.compiler-ir-block-list-view plain) 9) 16))
+      [(!= (opt-lp-binop-rhs-var (ir.compiler-ir-block-list-view plain) 9) 17)
         5]
-      [(not (= (opt.opt-function-frame plain-func) 18)) 6]
+      [(!= (opt.opt-function-frame plain-func) 19) 6]
       ;; (b) the store names one cell: the OTHER one still promotes
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& store-func)))))
         7]
@@ -77658,32 +77508,24 @@ return 0" true)
               true)
             1))
         8]
-      ;; what is left in the body: `@lp_g1` (the stored cell) and the aggregate
-      ;; read, which is not a word cell in the first place
-      [(not
-          (=
-            (opt-lp-count-label
-              (ir.compiler-ir-block-list-view store-blocks)
-              loop-label
-              false)
-            2))
+      ;; what is left in the body: `@lp_g1` (the stored cell)
+      [(!=
+          (opt-lp-count-label
+            (ir.compiler-ir-block-list-view store-blocks)
+            loop-label
+            false)
+          1)
         9]
-      ;; and it is `%9 = add %8, @lp_g2` that took the one fresh var
-      [(not
-          (=
-            (opt-lp-binop-rhs-var
-              (ir.compiler-ir-block-list-view store-blocks)
-              9)
-            16))
+      ;; and it is `%9 = add %8, @lp_g2` that took the fresh var after the aggregate's
+      [(!=
+          (opt-lp-binop-rhs-var (ir.compiler-ir-block-list-view store-blocks) 9)
+          17)
         23]
-      [(not
-          (=
-            (opt-lp-binop-rhs-var
-              (ir.compiler-ir-block-list-view store-blocks)
-              8)
-            -1))
+      [(!=
+          (opt-lp-binop-rhs-var (ir.compiler-ir-block-list-view store-blocks) 8)
+          12)
         24]
-      [(not (= (opt.opt-function-frame store-func) 17)) 10]
+      [(!= (opt.opt-function-frame store-func) 18) 10]
       ;; (c) zero-trip-capable loop still promotes into its preheader
       [(not
           (opt.opt-verify-ok? (& (opt.opt-verify-function (& zero-trip-func)))))
@@ -77734,9 +77576,10 @@ return 0" true)
               false)
             0))
         17]
-      ;; (d) the level-2 pipeline promotes the bound on its own
-      [(< pipeline-movs 1) 20]
-      [(!= pipeline-control-movs 0) 21]
+      ;; (d) the level-2 pipeline promotes the bound on its own: one load for the
+      ;; guard and the loop. Without the cell facts the loop has its own.
+      [(!= pipeline-loads 1) 20]
+      [(!= pipeline-control-loads 2) 21]
       [else 42])))
 
 ;; --- dense LICM/induction insertion order witnesses -------------------------
@@ -77930,6 +77773,78 @@ return 0" true)
     42
     "global-cell entry-load + rewrite with store/call/address-taken exclusions and idempotence"))
 
+(define (opt-loop-call-moved-base? [fill? : bool] [pointers? : bool]) : bool
+  (let
+    [text : String
+      (string.replace
+        "function @moved_base(src=%0:(Ptr i64), bound=%1:i64, dst=%2:(MutPtr i64)) -> i64 vars 12 {
+         entry:
+           jump loop__bce_guard
+         loop__bce_guard:
+           %3 = lt 0, %1 : i64
+           branch %3, loop__bce_fast, exit
+         loop__bce_fast:
+           %4 = phi [0, loop__bce_guard], [%8, loop__bce_fast] : i64
+           %10 = mov %2 : (MutPtr i64)
+           %7 = gep %10, %4 : i64
+           BODY
+           %8 = add %4, 1 : i64
+           %9 = lt %8, %1 : i64
+           branch %9, loop__bce_fast, exit
+         exit:
+           return 0
+         }"
+        "BODY"
+        (if fill?
+          "store_ptr %7, 17 : i64"
+          "%11 = mov %0 : (Ptr i64)
+           %5 = gep %11, %4 : i64
+           %6 = load %5 : i64
+           store_ptr %7, %6 : i64"))]
+    (unless
+      pointers?
+      (while (string.contains (& text) "(Ptr i64)")
+        (set! text (string.replace text "(Ptr i64)" "u64")))
+      (while (string.contains (& text) "(MutPtr i64)")
+        (set! text (string.replace text "(MutPtr i64)" "u64"))))
+    (let
+      [source : ir.CompilerIrFunction (irt.func text)]
+      [out : ir.CompilerIrFunction
+        (if fill?
+          (opt-fill-call-function (& source))
+          (opt-copy-call-function (& source)))]
+      (test.assert-true (opt-gm-verified? (& source)) "valid moved-base loop")
+      (and
+        (opt-gm-verified? (& out))
+        (opt-cc-test-loop-ends-in-jump? (& out))
+        (if fill?
+          (opt-fc-test-loop-has-call? (& out) 3)
+          (opt-cc-test-loop-has-call8? (& out) 6))))))
+
+(test
+  fill-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? true true)
+    "fill through a copied MutPtr"))
+
+(test
+  copy-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? false true)
+    "copy through copied pointers"))
+
+(test
+  fill-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? true false)
+    "fill through a copied u64"))
+
+(test
+  copy-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? false false)
+    "copy through copied u64 addresses"))
+
 (test
   fill-call-constant-fill
   (test.assert-i64-eq
@@ -77963,7 +77878,7 @@ return 0" true)
   (test.assert-i64-eq
     (compiler-optimize-string-literal-length-self-test)
     42
-    "a length-slot load off a string literal, directly or through a var whose only definition is a Mov of it, folds to the literal's byte length; a var with two definitions, an address-taken var, the data slot and a twice-defined gep keep their Load"))
+    "a length-slot load off a string literal, directly or through a var whose only definition is a Mov of it, folds to the literal's byte length; a var with two definitions, the data slot and a twice-defined gep keep their Load"))
 
 (test
   counter-increment-sink
@@ -78015,17 +77930,23 @@ return 0" true)
 ;; whole loop. In a quiet loop it leaves. With twelve more values defined
 ;; before the loop and read on every trip (the opt-lp-pressure builders), the
 ;; loop's integer peak already fills the register pool, so the copy would only
-;; spill and the add stays (opt-licm-global-value-invariant?).
-(define (opt-lpc-tail-instrs [symbols : OptMrTestSymbols]) : ir.CompilerIrInstrSeq
+;; spill and the add stays (opt-licm-arithmetic-loads). The same holds for `mr_c`,
+;; which nothing in the program writes.
+(define (opt-lpc-tail-instrs [symbols : OptMrTestSymbols] [cell : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (ir.ir-binop 8 (Add) (Var 1) (Global symbols.b) (I64))
+    (ir.CompilerIrInstr.Load 52 (GlobalAddr cell) (I64))
     (opt-test-instr-seq-prepend
-      (ir.ir-call 11 symbols.write-a Nil (I64))
+      (ir.ir-binop 8 (Add) (Var 1) (Var 52) (I64))
       (opt-test-instr-seq-prepend
-        (ir.ir-binop 9 (Add) (Var 8) (Var 4) (I64))
-        (opt-licm-loop-finish-instrs)))))
+        (ir.ir-call 11 symbols.write-a Nil (I64))
+        (opt-test-instr-seq-prepend
+          (ir.ir-binop 9 (Add) (Var 8) (Var 4) (I64))
+          (opt-licm-loop-finish-instrs))))))
 
-(define (opt-lpc-blocks [symbols : OptMrTestSymbols] [pressured? : bool]) : ir.CompilerIrBlockList
+(define (opt-lpc-blocks
+  [symbols : OptMrTestSymbols]
+  [cell : i64]
+  [pressured? : bool]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
     (irt.blocks
       "body:
@@ -78050,8 +77971,8 @@ return 0" true)
             (opt-lp-pressure-live-in-floor)
             (opt-lp-pressure-live-in-ceiling)
             4
-            (opt-lpc-tail-instrs symbols))
-          (opt-lpc-tail-instrs symbols))
+            (opt-lpc-tail-instrs symbols cell))
+          (opt-lpc-tail-instrs symbols cell))
         (irt.instr "%4 = phi [%3, entry], [%5, body] : i64")))))
 
 (define (opt-lpc-licm
@@ -78102,14 +78023,15 @@ return 0" true)
             found)])]
     [(No) false]))
 
-(define (compiler-optimize-licm-cell-arith-pressure-self-test) : i64
+(define (compiler-optimize-licm-cell-arith-pressure-self-test
+  [symbols : OptMrTestSymbols]
+  [cell : i64]) : i64
   (let
-    [symbols : OptMrTestSymbols (opt-mr-test-symbols)]
     [cells : opt.OptGlobalCellSummary (opt-mr-test-cells symbols)]
     [quiet : ir.CompilerIrBlockList
-      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols false))]
+      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols cell false))]
     [pressured : ir.CompilerIrBlockList
-      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols true))]
+      (opt-lpc-licm (& cells) (opt-lpc-blocks symbols cell true))]
     (cond
       [(not (opt-lpc-defines? (& quiet) (ir.compiler-ir-label "entry") 8)) 1]
       [(opt-lpc-defines? (& quiet) (ir.compiler-ir-label "loop") 8) 2]
@@ -78119,10 +78041,16 @@ return 0" true)
 
 (test
   licm-cell-arith-pressure
-  (test.assert-i64-eq
-    (compiler-optimize-licm-cell-arith-pressure-self-test)
-    42
-    "an add whose global operand is invariant only by the per-global cell-write answer leaves a quiet loop, and stays in the same loop once twelve more values live across it fill the integer register pool"))
+  (let
+    [symbols : OptMrTestSymbols (opt-mr-test-symbols)]
+    (test.assert-i64-eq
+      (compiler-optimize-licm-cell-arith-pressure-self-test symbols symbols.b)
+      42
+      "an add whose global operand is invariant only by the per-global cell-write answer leaves a quiet loop, and stays in the same loop once twelve more values live across it fill the integer register pool")
+    (test.assert-i64-eq
+      (compiler-optimize-licm-cell-arith-pressure-self-test symbols symbols.c)
+      42
+      "the same for a global that nothing in the program writes")))
 
 (test
   licm-global-cell-mod-ref
@@ -78136,7 +78064,397 @@ return 0" true)
   (test.assert-i64-eq
     (compiler-optimize-global-obj-mod-ref-self-test)
     42
-    "a write through a mutable reference parameter every direct call site hands the same global is attributed to that global and to no other, the same write through a shared reference parameter is attributed to nothing, a parameter two sites disagree about and an indirect call are attributed to every global, a caller picks its callee's row up through the call graph, and a cell address put into memory escapes into every row while a GlobalAddr anywhere withdraws the table"))
+    "a write through a mutable reference parameter every direct call site hands the same global is attributed to that global and to no other, the same write through a shared reference parameter is attributed to nothing, a parameter two sites disagree about and an indirect call are attributed to every global, a caller picks its callee's row up through the call graph, and an aggregate address put into memory escapes into every row while the address of a word cell anywhere withdraws the table"))
+
+;; Whether the address of `oe_a`, passed to a parameter of type `ty`, escapes: a
+;; function that writes nothing then may write it too, as far as the table says. The
+;; other global never does.
+(define (opt-og-address-escapes? [ty : String] [run : String]) : bool
+  (match (irt.program
+    (str_cat.str-cat
+      "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_n : i64 = 7
+       global @oe_m : i64 = 8
+       function @oe_put(p=%0:"
+      ty
+      ") -> unit vars 1 {
+       entry:
+         store_ptr %0, 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_run() -> unit vars 4 {
+       entry:
+         "
+      run
+      "
+         return
+       }"))
+    [(Program globals functions _ _)
+      (let
+        [obj : opt.OptGlobalModRef
+          (opt-test-global-obj-build globals functions false 64)]
+        [quiet (irt.ir-text-symbol "oe_quiet")]
+        (test.assert-true obj.built? "the table is there")
+        (test.assert-true
+          (not (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_b")))
+          "nothing writes the other global")
+        (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_a")))]))
+
+(test
+  global-obj-address-escapes-by-default
+  (for [ty
+    (array "(MutPtr i64)" "(Ptr i64)" "u64" "i64" "OeHold" "(Box i64)" "f64")]
+    (for [address
+      (array
+        "%1 = mov &@oe_a : u64"
+        "%1 = gep &@oe_a, 8 : u8"
+        "%1 = cast &@oe_a : (&mut a (__tl_dyn-array i64)) to u64")]
+      (test.assert-true
+        (opt-og-address-escapes?
+          (string.copy ty)
+          (str_cat.str-cat
+            (string.copy address)
+            "\n%0 = call oe_put(%1) : unit"))
+        (string.copy ty))))
+  (for [ty
+    (array
+      "(&mut a (__tl_dyn-array i64))"
+      "(& a (__tl_dyn-array i64))"
+      "(Region a (&mut a (__tl_dyn-array i64)))")]
+    (test.assert-true
+      (not
+        (opt-og-address-escapes?
+          (string.copy ty)
+          "%1 = mov &@oe_a : u64\n%0 = call oe_put(%1) : unit"))
+      "a borrow has an owner, or writes nothing"))
+  (for [run
+    (array
+      "%1 = mov &@oe_a : u64\n%2 = lend %1 : u64\n%3 = load %2 : u64"
+      "%1 = mov &@oe_a : u64\nstore_ptr %1, %1 : u64"
+      "%1 = mov &@oe_a : u64\n%2 = add %1, 8 : u64"
+      "%1 = mov &@oe_a : u64\n%2 = call* fn@oe_put(%1) : unit"
+      "%1 = mov &@oe_a : u64\n%2 = pack [%1, 1] : (Tuple u64 i64)")]
+    (test.assert-true
+      (opt-og-address-escapes?
+        "(&mut a (__tl_dyn-array i64))"
+        (string.copy run))
+      (string.copy run)))
+  (test.assert-true
+    (not
+      (opt-og-address-escapes?
+        "(&mut a (__tl_dyn-array i64))"
+        "%1 = gep &@oe_a, 8 : u8\nstore_ptr %1, 7 : i64\n%2 = load %1 : i64"))
+    "a store through the address and a load are no escape")
+  (for [run
+    (array
+      "%1 = load &@oe_n : i64\n%0 = call oe_put(%1) : unit\n%2 = load &@oe_m : i64\n%3 = call oe_put(%2) : unit"
+      "%1 = load &@oe_n : i64\n%1 = load &@oe_m : i64\n%0 = call oe_put(%1) : unit"
+      "%2 = load &@oe_n : i64\n%3 = load &@oe_m : i64\njump next\nnext:\n%1 = phi [%2, entry], [%3, entry] : i64\n%0 = call oe_put(%1) : unit")]
+    (test.assert-true
+      (not (opt-og-address-escapes? "i64" (string.copy run)))
+      "the values of two scalar globals are no addresses")))
+
+;; A chain of `length` phis in a loop: each turn hands the address of `oe_a` one var on,
+;; and the last var goes to `use`. The phis stand in the order of the chain or against it.
+(define (opt-og-chain-escapes? [length : i64] [against? : bool] [use : String]) : bool
+  (let
+    [phis : String ""]
+    (for [step (iterator.range 0 length)]
+      (let
+        [at : i64
+          (if against?
+            (- length (+ step 1))
+            step)]
+        (set!
+          phis
+          (str_cat.str-cat
+            phis
+            "%"
+            (string.int->string (+ at 1))
+            " = phi [&@oe_b, entry], ["
+            (if (= at 0)
+              "&@oe_a"
+              (str_cat.str-cat "%" (string.int->string at)))
+            ", loop] : u64\n"))))
+    (match (irt.program
+      (str_cat.str-cat
+        "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       function @oe_put(p=%0:(MutPtr i64)) -> unit vars 1 {
+       entry:
+         store_ptr %0, 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_shift() -> u64 vars 80 {
+       entry:
+         jump loop
+       loop:
+         "
+        phis
+        "branch %70, loop, done
+       done:
+         "
+        (string.copy (& use))
+        " %"
+        (string.int->string length)
+        (if (string.eq (string.copy (& use)) "return")
+          ""
+          ") : unit\n return 0")
+        "
+       }"))
+      [(Program globals functions _ _)
+        (let
+          [obj : opt.OptGlobalModRef
+            (opt-test-global-obj-build globals functions false 64)]
+          [quiet (irt.ir-text-symbol "oe_quiet")]
+          (and
+            (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_a"))
+            (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_b"))))])))
+
+(test
+  global-obj-chain-of-any-length-escapes
+  (for [length : i64 (array (ann 1 : i64) 2 7 8 9 10 11 20 60)]
+    (for [against? (array false true)]
+      (for [use (array "return" "%75 = call oe_put(")]
+        (test.assert-true
+          (opt-og-chain-escapes? length against? (string.copy use))
+          (str_cat.str-cat (string.int->string length) " vars"))))))
+
+;; The address at parameter `position` of a function with one parameter more. Up to the
+;; limit the function's `&mut` parameter says who writes; past it the address escapes.
+(define (opt-og-late-parameter-escapes? [position : i64]) : bool
+  (let
+    [params : String ""]
+    [args : String ""]
+    (for [at (iterator.range 0 position)]
+      (set!
+        params
+        (str_cat.str-cat
+          params
+          "z"
+          (string.int->string at)
+          "=%"
+          (string.int->string at)
+          ":i64, "))
+      (set! args (str_cat.str-cat args "1, ")))
+    (match (irt.program
+      (str_cat.str-cat
+        "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       function @oe_put("
+        params
+        "p=%"
+        (string.int->string position)
+        ":(&mut a (__tl_dyn-array i64))) -> unit vars 90 {
+       entry:
+         store_ptr %"
+        (string.int->string position)
+        ", 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_run() -> unit vars 4 {
+       entry:
+         %0 = call oe_put("
+        args
+        "&@oe_a) : unit
+         return
+       }"))
+      [(Program globals functions _ _)
+        (let
+          [obj : opt.OptGlobalModRef
+            (opt-test-global-obj-build globals functions false 64)]
+          (test.assert-true
+            (opt-og-writes?
+              obj
+              (irt.ir-text-symbol "oe_run")
+              (irt.ir-text-symbol "oe_a"))
+            "the caller writes the global on either side of the limit")
+          (opt-og-writes?
+            obj
+            (irt.ir-text-symbol "oe_quiet")
+            (irt.ir-text-symbol "oe_a")))])))
+
+(test
+  global-obj-parameter-past-the-limit-escapes
+  (let
+    [limit : i64 (opt.opt-call-memory-param-limit)]
+    (test.assert-true
+      (not (opt-og-late-parameter-escapes? (- limit 1)))
+      "the last position with an owner")
+    (test.assert-true
+      (opt-og-late-parameter-escapes? limit)
+      "the first one without")))
+
+;; Globals past the mask share a bit: a write of one is a write of all of these, and of
+;; none in front of them.
+(test
+  global-obj-globals-past-the-mask-share-a-bit
+  (let
+    [limit : i64 (opt.opt-global-mod-ref-limit)]
+    (for [count (array limit (+ limit 1) (+ limit 9))]
+      (let
+        [globals-text : String ""]
+        (for [at (iterator.range 0 count)]
+          (set!
+            globals-text
+            (str_cat.str-cat
+              globals-text
+              "global @om_"
+              (string.int->string at)
+              " : (__tl_dyn-array i64) = unit inline 16 8\n")))
+        (match (irt.program
+          (str_cat.str-cat
+            globals-text
+            "function @om_run() -> unit vars 2 {
+             entry:
+               %0 = gep &@om_"
+            (string.int->string (- count 1))
+            ", 0 : u8
+               store_ptr %0, 0 : u64
+               return
+             }"))
+          [(Program globals functions _ _)
+            (let
+              [obj : opt.OptGlobalModRef
+                (opt-test-global-obj-build globals functions false 128)]
+              [run (irt.ir-text-symbol "om_run")]
+              (test.assert-true obj.built? "there is a table for any number")
+              (for [at (iterator.range 0 count)]
+                (test.assert-true
+                  (=
+                    (opt-og-writes?
+                      obj
+                      run
+                      (irt.ir-text-symbol
+                        (str_cat.str-cat "om_" (string.int->string at))))
+                    (if (= count limit)
+                      (= at (- count 1))
+                      (>= at (- limit 1))))
+                  (str_cat.str-cat
+                    "global "
+                    (string.int->string at)
+                    " of "
+                    (string.int->string count)))))])))))
+
+;; A program with more functions than the limit has no table: every call may write.
+(test
+  global-obj-too-many-functions-write-anything
+  (let
+    [limit : i64 (opt.opt-summary-function-limit)]
+    (for [count (array limit (+ limit 1))]
+      (let
+        [text : String "global @ol_a : (__tl_dyn-array i64) = unit inline 16 8"]
+        (for [at (iterator.range 0 count)]
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "\nfunction @ol_"
+              (string.int->string at)
+              "() -> unit vars 0 {\nentry:\nreturn\n}")))
+        (match (irt.program text)
+          [(Program globals functions _ _)
+            (let
+              [obj : opt.OptGlobalModRef
+                (opt-test-global-obj-build globals functions false 64)]
+              (test.assert-true
+                (= obj.built? (= count limit))
+                "the table exists up to the limit")
+              (test.assert-true
+                (=
+                  (opt-og-writes?
+                    obj
+                    (irt.ir-text-symbol "ol_0")
+                    (irt.ir-text-symbol "ol_a"))
+                  (!= count limit))
+                "without it a function that writes nothing may write"))])))))
+
+;; "Nothing writes it" is a fact about the word in a cell. A store of an element of an
+;; aggregate names no cell, so an aggregate never has the fact, written or not.
+(define (opt-never-written-program) : ir.CompilerIrProgram
+  (irt.program
+    "global @nw_word : i64 = 7
+     global @nw_stored : i64 = 7
+     global @nw_lent : i64 = 7
+     global @nw_late : i64 = runtime-init@nw_init
+     global @nw_array : (Array i64 2) = unit inline 16 8
+     global @nw_quiet : (Array i64 2) = unit inline 16 8
+     global @nw_dyn : (__tl_dyn-array i64) = unit inline 16 8
+     function @nw_init() -> i64 vars 1 {
+     entry:
+       return 5
+     }
+     function @nw_use(p=%0:(MutPtr i64)) -> i64 vars 12 {
+     entry:
+       %1 = load &@nw_word : i64
+       store @nw_stored, %1 : i64
+       %2 = gep &@nw_lent, 0 : i64
+       store_ptr %2, 9 : i64
+       %3 = load &@nw_late : i64
+       %4 = load &@nw_array : i64
+       %5 = gep &@nw_array, 1 : i64
+       store_ptr %5, 9 : i64
+       %6 = load &@nw_quiet : i64
+       %7 = load &@nw_dyn : u64
+       return %6
+     }"))
+
+(test
+  never-written-is-a-fact-of-word-cells
+  (match (opt-never-written-program)
+    [(Program globals functions _ _)
+      (let
+        [cells : opt.OptGlobalCellSummary
+          (opt-global-cell-summary-build
+            (ast.ast-node-pool-reader-type-segment-bases)
+            globals
+            functions)]
+        (for [name
+          (array
+            "nw_word"
+            "nw_stored"
+            "nw_lent"
+            "nw_late"
+            "nw_array"
+            "nw_quiet"
+            "nw_dyn")]
+          (let
+            [symbol (irt.ir-text-symbol (string.copy name))]
+            [never? (string.eq (string.copy name) "nw_word")]
+            (test.assert-true
+              (=
+                (opt.opt-global-cell-has?
+                  (& cells)
+                  (ir.compiler-ir-symbol-id symbol)
+                  8)
+                never?)
+              (string.copy name))
+            (test.assert-true
+              (=
+                (opt.opt-immutable-cell-load?
+                  (& cells)
+                  (& (ir.CompilerIrInstr.Load 0 (GlobalAddr symbol) (I64))))
+                never?)
+              (string.copy name))
+            (test.assert-true
+              (not
+                (opt.opt-immutable-cell-load?
+                  (& cells)
+                  (& (ir.CompilerIrInstr.Load 0 (Var 3) (I64)))))
+              "a load through a var names no cell"))))]))
 
 (test
   licm-global-header-hoist-chain-split
@@ -78145,9 +78463,83 @@ return 0" true)
     42
     "the descriptor HANDLE a global's inline cell holds leaves a loop that calls an unknown callee every trip, and the length load behind it stays inside because the descriptor proofs still refuse that callee -- while an element-only callee lets the length load follow it out; a callee that writes that global's storage through a mutable reference parameter refuses the chain, the same callee leaves a different global's chain hoistable, and an indirect call or an absent storage table refuses it"))
 
+;; A global of another object has no bit in the storage table, so a store into it
+;; must not read as "writes nothing": the handle behind its first word stays in a loop
+;; that replaces it. The same loop over a global of this program is the control; there
+;; the table names the store.
+(define (opt-og-store-loop-blocks [global : i64]) : ir.CompilerIrBlockList
+  (opt-licm-loop-blocks-with-body
+    (opt-fz-chain-instrs
+      (GlobalAddr global)
+      6
+      (opt-test-instr-seq-prepend
+        (ir.ir-gep 12 (GlobalAddr global) (I64 0) (U8))
+        (opt-test-instr-seq-prepend
+          (StorePtr (Var 12) (Var 1) (DynArray 0))
+          (opt-test-instr-seq-prepend
+            (irt.instr "%11 = add %4, %9 : i64")
+            (opt-licm-loop-finish-instrs)))))
+    11))
+
+(test
+  licm-foreign-global-header-store
+  (let
+    [symbols : OptOgTestSymbols (opt-og-test-symbols)]
+    [cells : opt.OptGlobalCellSummary
+      (opt-og-cells symbols (opt-og-base-functions symbols))]
+    (for [global (array symbols.a (opt-test-symbol "og_foreign"))]
+      (let
+        [out : ir.CompilerIrBlockList
+          (opt-og-licm-late
+            (opt-og-store-loop-blocks global)
+            (& (opt_i64_i64_map.with-capacity 1))
+            (& cells))]
+        (test.assert-i64-eq
+          (opt-fz-body-loads (& out))
+          2
+          "a loop that replaces the handle loads it on every trip")))))
+
+;; The cell of a global that holds a reference to an array is not that array's
+;; header: the word in it points at the header, and a store through it can write the
+;; length. Through the first word of an array global it writes an element.
+(define (opt-og-through-loop-blocks [array : i64] [through : i64]) : ir.CompilerIrBlockList
+  (opt-licm-loop-blocks-with-body
+    (opt-test-instrs-with-tail
+      (opt-licm-loop-finish-instrs)
+      (ir.ir-gep 6 (GlobalAddr array) (I64 1) (I64))
+      (irt.instr "%9 = load %6 : i64")
+      (ir.ir-gep 12 (GlobalAddr through) (I64 0) (I64))
+      (irt.instr "%13 = load %12 : u64")
+      (irt.instr "%14 = gep %13, 1 : i64")
+      (irt.instr "store_ptr %14, %4 : i64")
+      (irt.instr "%11 = add %4, %9 : i64"))
+    11))
+
+(test
+  licm-reference-global-is-not-a-header
+  (let
+    [symbols : OptOgTestSymbols (opt-og-test-symbols)]
+    [cells : opt.OptGlobalCellSummary
+      (opt-og-cells symbols (opt-og-base-functions symbols))]
+    [entry : i64 (ir.compiler-ir-label "entry")]
+    (for [elements? (array true false)]
+      (let
+        [out : ir.CompilerIrBlockList
+          (opt-og-licm-late
+            (opt-og-through-loop-blocks
+              symbols.a
+              (if elements?
+                symbols.b
+                (opt-test-symbol "og_ref")))
+            (& (opt_i64_i64_map.with-capacity 1))
+            (& cells))]
+        (test.assert-true
+          (= (opt-lpc-defines? (& out) entry 9) elements?)
+          "the length leaves the loop only past an element store")))))
+
 ;; --- LICM-PART: the header hoist is not priced by the loop's live values ------
 ;;
-;; Three chains (`gep @g, 0` / handle / `gep, 1` / length, as opt-og-loop-blocks
+;; Three chains (`gep &@g, 0` / handle / `gep, 1` / length, as opt-og-loop-blocks
 ;; spells one) off `og_a`, `og_b` and `og_c`, with `og_a` named by two more
 ;; literal-offset geps and `og_b` by one more, in a loop that calls `plain`
 ;; every trip and reads `live` parameters besides. A hoisted handle that spills
@@ -78183,19 +78575,19 @@ return 0" true)
   [global : i64]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (ir.ir-gep dst (Global global) (I64 1) (I64))
+    (ir.ir-gep dst (GlobalAddr global) (I64 1) (I64))
     tail))
 
 (define (opt-lpa-loop-blocks [symbols : OptOgTestSymbols] [live : i64]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
     (opt-fz-chain-instrs
-      (Global symbols.a)
+      (GlobalAddr symbols.a)
       11
       (opt-fz-chain-instrs
-        (Global symbols.b)
+        (GlobalAddr symbols.b)
         15
         (opt-fz-chain-instrs
-          (Global symbols.c)
+          (GlobalAddr symbols.c)
           19
           (opt-lpa-extra-gep
             23
@@ -78304,7 +78696,7 @@ return 0" true)
       (opt-mr-return-zero))
     (ir.compiler-ir-function-seq-empty)))
 
-;; One `gep @pk_<at>, 0` / handle load pair per global, from var `first` on.
+;; One `gep &@pk_<at>, 0` / handle load pair per global, from var `first` on.
 (define (opt-pk-chains
   [at : i64]
   [count : i64]
@@ -78313,7 +78705,7 @@ return 0" true)
   (if (>= at count)
     tail
     (opt-test-instr-seq-prepend
-      (ir.ir-gep first (Global (opt-pk-symbol at)) (I64 0) (U8))
+      (ir.ir-gep first (GlobalAddr (opt-pk-symbol at)) (I64 0) (U8))
       (opt-test-instr-seq-prepend
         (Load (+ first 1) (Var first) (DynArray 0))
         (opt-pk-chains (+ at 1) count (+ first 2) tail)))))
@@ -78389,7 +78781,7 @@ return 0" true)
 ;; --- LICM-GDP: an element store through a global array's data pointer ---------
 ;;
 ;; The loop reads og_b's chain (handle, length) and stores through
-;; `gep (load (gep @og_a, 0) : u64), 5` -- the data pointer read out of og_a's
+;; `gep (load (gep &@og_a, 0) : u64), 5` -- the data pointer read out of og_a's
 ;; descriptor, then an element of its buffer -- while calling `plain` every trip.
 ;; The provenance walk saw the loaded word as a pointer of unknown provenance,
 ;; so the store was a write to any global's storage and the loop kept every
@@ -78400,10 +78792,10 @@ return 0" true)
 (define (opt-gdp-loop-blocks [symbols : OptOgTestSymbols]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
     (opt-fz-chain-instrs
-      (Global symbols.b)
+      (GlobalAddr symbols.b)
       6
       (opt-test-instr-seq-prepend
-        (ir.ir-gep 12 (Global symbols.a) (I64 0) (I64))
+        (ir.ir-gep 12 (GlobalAddr symbols.a) (I64 0) (I64))
         (opt-test-instr-seq-prepend
           (irt.instr "%13 = load %12 : u64")
           (opt-test-instr-seq-prepend
@@ -78624,9 +79016,7 @@ return 0" true)
     [nm : bool true]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [blocks : ir.CompilerIrBlockList
-      (opt-test-addr-taken-blocks
-        8
-        (irt.blocks (str_cat.str-cat "entry:\n" (& text))))]
+      (irt.blocks (str_cat.str-cat "entry:\n" (& text)))]
     [before : ir.CompilerIrBlockList
       (ir.clone-compiler-ir-block-list (& blocks))]
     (match (opt.optimize-block-list-for-function-pass
@@ -78692,16 +79082,14 @@ return 0" true)
       8
       (& (ir.compiler-ir-param-seq-empty))
       (&mut nm)
-      (opt-test-addr-taken-blocks
-        8
-        (irt.blocks
-          "entry:
+      (irt.blocks
+        "entry:
            %1 = add %0, 1 : i64
            %4 = add %0, 1 : i64
          b1:
            %2 = add %0, 1 : i64
          %3 = add %0, 1 : i64
-         return %3"))
+         return %3")
       (& opt-test-representations))
       [(Result blocks _)
         (test.assert-i64-eq
@@ -78797,22 +79185,6 @@ return 0" true)
   cse-block-tables-keep-the-first-walk-state
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [previous : arena.Arena (arena.make)]
-    [_preceding-function : unit
-      (in-arena
-        previous
-        (let
-          [blocks : ir.CompilerIrBlockList
-            (unsafe
-              ;; unsafe: interned names live in the persistent intern arena, not this one
-              (irt.blocks
-                "entry:
-                           %1 = addr_of %0
-                           return %0"))]
-          (unsafe
-            ;; unsafe: the next install replaces these tables before they are read
-            (opt.opt-function-addr-taken-install! 2 (& blocks)))))]
-    [_retire-previous : unit (arena.destroy-safe! previous)]
     [tables : opt.OptBlockExprTables (opt.opt-block-expr-tables-new)]
     [no-exprs : ir.CompilerIrInstrSeq (irt.instrs "%1 = mov %0 : i64")]
     [first : ir.CompilerIrInstrSeq
@@ -78821,19 +79193,6 @@ return 0" true)
     [second : ir.CompilerIrInstrSeq
       (irt.instrs "%4 = mul %0, %1 : i64
 %5 = mul %0, %1 : i64")]
-    [own : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "empty")
-          (ir.clone-compiler-ir-instr-seq (& no-exprs)))
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "first")
-          (ir.clone-compiler-ir-instr-seq (& first)))
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "second")
-          (ir.clone-compiler-ir-instr-seq (& second))))]
-    ;; Raw block walks use the enclosing function's address-taken facts.
-    [_own-facts : unit (opt.opt-function-addr-taken-install! 6 (& own))]
     (let
       [no-exprs-copy : ir.CompilerIrInstrSeq
         (ir.clone-compiler-ir-instr-seq (& no-exprs))]
@@ -79253,10 +79612,10 @@ return 0" true)
       "the signed guard selects only the safe arm and removes the invalid load")))
 
 ;; Comparison folds reproduce the backend's comparison of the operand type
-;; (compiler-backend-binop-operand-ty / compiler-backend-type-size): enum tags
-;; and pointers are signed 64-bit words, Region/Invalidate wrappers compare at
-;; the inner width and signedness, and a legacy Bool-typed comparison
-;; reads the lhs value's type.
+;; (compiler-backend-type-size gives the width): enum tags and pointers are
+;; signed 64-bit words, Region/Invalidate wrappers compare at the inner width
+;; and signedness, and a legacy Bool-typed comparison reads the lhs value's
+;; type.
 (define (opt-test-compare-tag) : ast.AstType
   (Enum (opt-test-symbol "OptTestCompareTag")))
 
@@ -79919,11 +80278,7 @@ return 0" true)
       (ir.compiler-ir-function-seq-prepend
         (opt-test-function (ir.compiler-ir-instr-seq-empty))
         (ir.compiler-ir-function-seq-empty))]
-    [_install : unit
-      (opt.opt-inline-owned-state-install!
-        (& functions)
-        (& (ir.compiler-ir-global-seq-empty))
-        (& (ir.compiler-ir-extern-seq-empty)))]
+    [_install : unit (opt.opt-inline-owned-state-install! (& functions))]
     [live-ok : bool
       (let
         [live (& opt.compiler-opt-owned-state.inline-state)]
@@ -80448,7 +80803,7 @@ return 0" true)
 ;; at most the plan's width, which is at most 63, so the mask changes no value --
 ;; it changes what the backend can prove, which is that this shift cannot be out
 ;; of range. That is what lets the lowering drop the shift-count guard in front
-;; of `bt` (compiler-backend-bit-test-masked-count-match).
+;; of `bt`.
 (define (opt-bit-test-shape-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [base : i64]
@@ -81064,13 +81419,19 @@ return 0" true)
     (opt-bn-latch-block sole-use?)
     (opt-bn-exit-block)))
 
-;; The admitted shape with `bound` in both loop tests.
-(define (opt-bn-bound-blocks [bound : ir.CompilerIrValue]) : ir.CompilerIrBlockList
+;; The admitted shape with these bounds in the two loop tests. %11 and %12 are two
+;; loads of one global with a store between them.
+(define (opt-bn-bound-blocks
+  [guard-bound : ir.CompilerIrValue]
+  [latch-bound : ir.CompilerIrValue]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
     (Block
       (opt-bn-label "entry")
       (opt-test-instrs
-        (ir.ir-binop 2 (Lt) (I64 0) bound (I64))
+        (irt.instr "%11 = load &@bn_bound : i64")
+        (irt.instr "store @bn_bound, 1 : i64")
+        (irt.instr "%12 = load &@bn_bound : i64")
+        (ir.ir-binop 2 (Lt) (I64 0) guard-bound (I64))
         (irt.instr "branch %2, pre, exit")))
     (opt-bn-pre-block true)
     (opt-bn-head-block 0 true)
@@ -81080,9 +81441,10 @@ return 0" true)
       (opt-bn-label "latch")
       (opt-test-instrs
         (irt.instr "%9 = phi [%7, arm_a], [%8, arm_b] : i64")
-        (ir.ir-binop 10 (Lt) (Var 9) bound (I64))
+        (ir.ir-binop 10 (Lt) (Var 9) latch-bound (I64))
         (irt.instr "branch %10, head, exit")))
-    (opt-bn-exit-block)))
+    (irt.block "exit:
+         return 0")))
 
 (define (opt-bn-function [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (Function
@@ -81276,16 +81638,16 @@ return 0" true)
         "ubound_ref_seed"
         (opt-bn-blocks true true true true (- 0 1))))
     (return 6))
-  ;; A global bound: the two loop tests name one cell, but each reads it again
-  ;; and the loop may store it (#12618). A var in its place is admitted.
+  ;; A global bound: the two loop tests read one cell, but not one value of it
+  ;; (#12618). One var in both is admitted.
   (unless
-    (opt-bn-changed? "ubound_ref_var" (opt-bn-bound-blocks (Var 0)))
+    (opt-bn-changed? "ubound_ref_var" (opt-bn-bound-blocks (Var 0) (Var 0)))
     (return 7))
   (unless
     (not
       (opt-bn-changed?
         "ubound_ref_global"
-        (opt-bn-bound-blocks (Global (opt-test-symbol "bn_bound")))))
+        (opt-bn-bound-blocks (Var 11) (Var 12))))
     (return 8))
   42)
 
@@ -81679,9 +82041,7 @@ return 0" true)
         [_ false]))))
 
 (define (opt-bg-verified? [func : (& ir.CompilerIrFunction)]) : bool
-  (match (opt.opt-verify-function func)
-    [(Ok) true]
-    [(Err _) false]))
+  (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
 
 ;; Returns 42 only when the two-length group rewrites into preheader bound plus
 ;; filter plus slow arm, and the arm keeps both original checks in order.
@@ -82039,7 +82399,7 @@ return 0" true)
         "entry:
              %2 = sub %0, 1 : i64
              bounds_check %2, 2 message \"bg_div_a\"
-             %4 = safe_mod %1, %0 : i64
+             %4 = mod %1, %0 : i64
              %3 = sub %0, 2 : i64
              bounds_check %3, 2 message \"bg_div_b\"
              %6 = gep %1, %3 : i64
@@ -82117,240 +82477,16 @@ return 0" true)
     "a store, call or division between members, a rebased span over the cap and a bound folding to zero are refused"))
 
 (test
-  bounds-group-addr-of-guards
-  ;; Mode 0 (existing preheader): an address-taken length may be overwritten
-  ;; before the backedge, so `satsub` cannot hoist to `pre`.
-  (let
-    [loop-in
-      (opt-bg-text-function
-        "bg_addr_len"
-        "entry:
-           %2 = gep %1, 1 : i64
-           %3 = load %2 : i64
-           jump pre
-         pre:
-           jump head
-         head:
-           %5 = phi [0, pre], [%11, head] : i64
-           bounds_check %5, %3 message \"a\"
-           %6 = gep %1, %5 : i64
-           %7 = load %6 : i64
-           %8 = add %5, 1 : i64
-           bounds_check %8, %3 message \"b\"
-           %9 = gep %1, %8 : i64
-           %10 = load %9 : i64
-           %12 = addr_of %3
-           store_ptr %12, 0 : i64
-           %11 = add %5, 1 : i64
-           %13 = lt %11, %0 : i64
-           branch %13, head, exit
-         exit:
-           return %10")]
-    (test.assert-true
-      (opt-bg-verified? (& loop-in))
-      "mode 0 loop input verifies")
-    (test.assert-false
-      (match (opt-bg-function-pass (& loop-in))
-        [(Result _ changed) changed])
-      "mode 0 refuses hoisting an address-taken length"))
-  ;; Mode 0 (synthesized preheader): address-taken length also refuses
-  ;; preheader synthesis and hoisting.
-  (let
-    [synth-in
-      (opt-bg-text-function
-        "bg_addr_len_synth"
-        "entry:
-           %2 = gep %1, 1 : i64
-           %3 = load %2 : i64
-           %4 = gt %0, 0 : i64
-           branch %4, head, exit
-         head:
-           %5 = phi [0, entry], [%11, head] : i64
-           bounds_check %5, %3 message \"a\"
-           %6 = gep %1, %5 : i64
-           %7 = load %6 : i64
-           %8 = add %5, 1 : i64
-           bounds_check %8, %3 message \"b\"
-           %9 = gep %1, %8 : i64
-           %10 = load %9 : i64
-           %12 = addr_of %3
-           store_ptr %12, 0 : i64
-           %11 = add %5, 1 : i64
-           %13 = lt %11, %0 : i64
-           branch %13, head, exit
-         exit:
-           %14 = phi [0, entry], [%10, head] : i64
-           return %14")]
-    (test.assert-true
-      (opt-bg-verified? (& synth-in))
-      "mode 0 synth input verifies")
-    (test.assert-false
-      (match (opt-bg-function-pass (& synth-in))
-        [(Result _ changed) changed])
-      "mode 0 refuses synthesizing a preheader for an address-taken length"))
-  ;; Mode 1 (straight-line): a copy from an address-taken base cannot walk
-  ;; across the copy onto the mutated base; grouping stops at `%2`.
-  (let
-    [base-in
-      (opt-bg-text-function
-        "bg_addr_base"
-        "entry:
-           %2 = mov %0 : i64
-           %3 = add %2, 1 : i64
-           %4 = addr_of %0
-           store_ptr %4, 0 : i64
-           bounds_check %2, 4 message \"a\"
-           %5 = gep %1, %2 : i64
-           %6 = load %5 : i64
-           bounds_check %3, 4 message \"b\"
-           %7 = gep %1, %3 : i64
-           %8 = load %7 : i64
-           %9 = add %6, %8 : i64
-           return %9")]
-    (test.assert-true (opt-bg-verified? (& base-in)) "base input verifies")
-    (match (opt-bg-function-pass (& base-in))
-      [(Result out changed)
-        (let
-          [blocks (opt.opt-function-blocks (& out))]
-          [entry (opt-bg-block-of blocks (opt-bg-label "entry"))]
-          [entry-count (opt-block-instr-count entry)]
-          [slow (opt-bg-block-of blocks (opt-bg-label "entry__bg_slow"))]
-          (test.assert-true changed "mode 1 groups on unmutated copy %2")
-          (test.assert-true (opt-bg-verified? (& out)) "base output verifies")
-          (test.assert-true
-            (match (opt-block-instr-at entry (- entry-count 2))
-              [(BinOp _ _ (Var v) _ _) (= v 2)]
-              [_ false])
-            "mode 1 filter checks unmutated copy %2, not address-taken %0")
-          (test.assert-true
-            (match (opt-block-instr-at slow 0)
-              [(BoundsCheck (Var v) _ _) (= v 2)]
-              [_ false])
-            "mode 1 slow arm checks unmutated copy %2, not address-taken %0"))]))
-  ;; Mode 1 (straight-line): an address-taken offset var cannot be canonicalised
-  ;; back to `%0 + 1`.
-  (let
-    [off-in
-      (opt-bg-text-function
-        "bg_addr_off"
-        "entry:
-           %2 = add %0, 1 : i64
-           %3 = addr_of %2
-           store_ptr %3, 100 : i64
-           bounds_check %0, 4 message \"a\"
-           %4 = gep %1, %0 : i64
-           %5 = load %4 : i64
-           bounds_check %2, 4 message \"b\"
-           %6 = gep %1, %2 : i64
-           %7 = load %6 : i64
-           %8 = add %5, %7 : i64
-           return %8")]
-    (test.assert-true (opt-bg-verified? (& off-in)) "offset input verifies")
-    (test.assert-false
-      (match (opt-bg-function-pass (& off-in))
-        [(Result _ changed) changed])
-      "mode 1 refuses an address-taken offset var"))
-  ;; Mode 2 (nested loop with two parallel lengths): an address-taken length
-  ;; written in the outer latch cannot hoist `umin` to `pre`.
-  (let
-    [nested-in
-      (opt-bg-text-function
-        "bg_addr_nested_parallel"
-        "entry:
-           %2 = gep %0, 1 : i64
-           %3 = load %2 : i64
-           %4 = gep %1, 1 : i64
-           %5 = load %4 : i64
-           jump pre
-         pre:
-           jump outer
-         outer:
-           %6 = phi [0, pre], [%16, latch] : i64
-           bounds_check %6, %3 message \"a\"
-           %7 = gep %0, %6 : i64
-           %8 = load %7 : i64
-           bounds_check %6, %5 message \"b\"
-           %9 = gep %1, %6 : i64
-           %10 = load %9 : i64
-           jump start_inner
-         start_inner:
-           jump inner
-         inner:
-           %11 = phi [%8, start_inner], [%12, inner] : i64
-           %12 = add %11, 1 : i64
-           %13 = lt %12, %10 : i64
-           branch %13, inner, latch
-         latch:
-           %14 = addr_of %3
-           store_ptr %14, 0 : i64
-           %16 = add %6, 1 : i64
-           %17 = lt %16, 2 : i64
-           branch %17, outer, exit
-         exit:
-           return %12")]
-    (test.assert-true
-      (opt-bg-verified? (& nested-in))
-      "mode 2 nested parallel input verifies")
-    (test.assert-false
-      (match (opt-bg-function-pass (& nested-in))
-        [(Result _ changed) changed])
-      "mode 2 refuses hoisting an address-taken parallel length"))
-  ;; `opt-def-block-blocks!` with `single-def? = false` must not emit `-2` for
-  ;; `AddrOf`, preserving `opt-gep-offset-build-census` semantics.
-  (let
-    [blocks
-      (irt.blocks
-        "entry:
-           %2 = gep %1, 1 : i64
-           %3 = load %2 : i64
-           %4 = addr_of %0
-           %5 = addr_of %3
-           return %3")]
-    [def-false : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [def-true : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    (opt.opt-gep-offset-fill! (&mut def-false) (- 0 1))
-    (opt.opt-gep-offset-fill! (&mut def-true) (- 0 1))
-    (opt.opt-def-block-blocks!
-      (ir.compiler-ir-block-list-view (& blocks))
-      0
-      (&mut def-false)
-      false)
-    (opt.opt-def-block-blocks!
-      (ir.compiler-ir-block-list-view (& blocks))
-      0
-      (&mut def-true)
-      true)
-    (test.assert-i64-eq
-      (array-ref def-false 0)
-      (- 0 1)
-      "single-def? false keeps address-taken param as -1")
-    (test.assert-i64-eq
-      (array-ref def-false 3)
-      0
-      "single-def? false keeps address-taken def block id")
-    (test.assert-i64-eq
-      (array-ref def-true 0)
-      (opt.opt-def-block-multi-def)
-      "single-def? true marks address-taken param as multi-def")
-    (test.assert-i64-eq
-      (array-ref def-true 3)
-      (opt.opt-def-block-multi-def)
-      "single-def? true marks address-taken def as multi-def")))
-
-(test
   uniform-phi-collapse
   (test.assert-i64-eq
     (compiler-optimize-uniform-phi-self-test)
     42
     "a phi whose surviving inputs all name one value (literal or var, self-references skipped) folds to a Mov of it, disagreeing inputs keep the phi, and a chain collapses in one sweep"))
 
-;; --- P1: typed-word store filtering in the redundant-load CSE ---------------
+;; --- stores and the type they write, in the redundant-load CSE (#12919) -------
 ;;
-;; TypeLisp memory is typed: the word that holds a `(Box i64)`
-;; handle is only ever written by a store of that handle type, so an i64
-;; element store cannot change it. These fixtures pin the survival cases that
-;; buys, and the fences that keep it sound -- same-class stores, byte stores,
-;; CopyBytes, and same-object punning all still drop the entry.
+;; A raw pointer may touch memory of any type, so an element or field store
+;; drops a cached word whatever the two types are.
 ;; Two reads of `(gep param 0) : (Box i64)` with one ELEMENT store of
 ;; `store-ty` in between: var 3 is the handle word, var 5 its data pointer,
 ;; var 6 an element address inside the buffer.
@@ -82359,7 +82495,7 @@ return 0" true)
     (irt.instr "%2 = gep %0, 0 : (Box i64)")
     (irt.instr "%3 = load %2 : (Box i64)")
     (irt.instr "%4 = gep %3, 0 : i64")
-    (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
+    (irt.instr "%5 = load %4 : (ElemPtr 8)")
     (ir.ir-gep 6 (Var 5) (I64 2) (deref (& store-ty)))
     (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty)
     (irt.instr "%8 = gep %0, 0 : (Box i64)")
@@ -82367,9 +82503,8 @@ return 0" true)
 
 ;; A generic FIELD store of `store-ty` through base var `store-base`, between
 ;; two reads of `Field(1, 0, (Box i64))`. With store-base 0 the two
-;; bases are DIFFERENT handles (the typed-word rule is the only thing that can
-;; separate them); with store-base 1 they are the SAME object, where only the
-;; byte-range rule applies.
+;; bases are DIFFERENT handles, which may name one object; with store-base 1 they
+;; are the SAME object, where the byte-range rule applies.
 (define (opt-load-cse-typed-field-store-instrs
   [store-base : i64]
   [store-ty : ast.AstType]) : ir.CompilerIrInstrSeq
@@ -82381,8 +82516,7 @@ return 0" true)
     (irt.instr "%5 = gep %1, 0 : (Box i64)")
     (irt.instr "%6 = load %5 : (Box i64)")))
 
-;; The same shape with a CopyBytes in the store's place: raw bytes carry no
-;; static type, so the generic Field entry must still die.
+;; The same shape with a CopyBytes in the store's place.
 (define (opt-load-cse-typed-copybytes-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %1, 0 : (Box i64)
@@ -82399,7 +82533,7 @@ return 0" true)
     "%2 = gep %1, 8 : u8
      %3 = load %2 : i64
      %4 = gep %0, 0 : u64
-     %5 = load %4 : u64
+     %5 = load %4 : (ElemPtr 16)
      %7 = gep %5, 0 : u8
      copy_bytes %7, %1, 16
      %8 = gep %1, 8 : u8
@@ -82410,15 +82544,6 @@ return 0" true)
 (define (opt-load-cse-typed-run [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-load-cse-run-with-params (opt-load-cse-shared-ref-params) instrs))
 
-(define (opt-load-cse-typed-element-kept? [store-ty : ast.AstType]) : bool
-  (let
-    [out : ir.CompilerIrInstrSeq
-      (opt-load-cse-typed-run
-        (opt-load-cse-typed-element-store-instrs store-ty))]
-    (and
-      (= (opt-count-load-instr-seq out) 2)
-      (= (opt-count-mov-dst-instr-seq out 9) 1))))
-
 (define (opt-load-cse-typed-element-dropped? [store-ty : ast.AstType]) : bool
   (let
     [out : ir.CompilerIrInstrSeq
@@ -82427,17 +82552,6 @@ return 0" true)
     (and
       (= (opt-count-load-instr-seq out) 3)
       (= (opt-count-mov-dst-instr-seq out 9) 0))))
-
-(define (opt-load-cse-typed-field-kept?
-  [store-base : i64]
-  [store-ty : ast.AstType]) : bool
-  (let
-    [out : ir.CompilerIrInstrSeq
-      (opt-load-cse-typed-run
-        (opt-load-cse-typed-field-store-instrs store-base store-ty))]
-    (and
-      (= (opt-count-load-instr-seq out) 1)
-      (= (opt-count-mov-dst-instr-seq out 6) 1))))
 
 (define (opt-load-cse-typed-field-dropped?
   [store-base : i64]
@@ -82450,7 +82564,7 @@ return 0" true)
       (= (opt-count-load-instr-seq out) 2)
       (= (opt-count-mov-dst-instr-seq out 6) 0))))
 
-;; Returns 42 only when every typed-store survival case AND every fence holds.
+;; Returns 42 only when every store drops the entry.
 (define (compiler-optimize-load-cse-typed-store-self-test) : i64
   (let
     [copybytes : ir.CompilerIrInstrSeq
@@ -82458,18 +82572,16 @@ return 0" true)
     [copybytes-header : ir.CompilerIrInstrSeq
       (opt-load-cse-typed-run (opt-load-cse-copybytes-kills-header-instrs))]
     (cond
-      ;; (a) an i64 ELEMENT store cannot write the Box handle word.
-      [(not (opt-load-cse-typed-element-kept? (I64))) 1]
-      ;; (b) an element store of the SAME class (a buffer of handles) can.
+      ;; (a) an i64 ELEMENT store against the Box handle word.
+      [(not (opt-load-cse-typed-element-dropped? (I64))) 1]
+      ;; (b) an element store of the same type (a buffer of handles).
       [(not (opt-load-cse-typed-element-dropped? (ast.ast-ty-box (& (I64))))) 2]
-      ;; (c) a byte store re-types any word it touches: no exemption.
+      ;; (c) a byte store.
       [(not (opt-load-cse-typed-element-dropped? (U8))) 3]
-      ;; (d) a FIELD store of i64 through a DIFFERENT base leaves a handle
-      ;; entry alone; the same store typed as the handle does not.
-      [(not (opt-load-cse-typed-field-kept? 0 (I64))) 4]
+      ;; (d) a FIELD store through a DIFFERENT base, of i64 and of the handle.
+      [(not (opt-load-cse-typed-field-dropped? 0 (I64))) 4]
       [(not (opt-load-cse-typed-field-dropped? 0 (ast.ast-ty-box (& (I64))))) 5]
-      ;; (e) SAME object, overlapping range, different class: still dropped --
-      ;; one object's own storage can be punned through a Bitcast.
+      ;; (e) SAME object, overlapping range, another type.
       [(not (opt-load-cse-typed-field-dropped? 1 (I64))) 6]
       ;; (f) CopyBytes still drops a generic Field entry and kills header loads.
       [(not (= (opt-count-load-instr-seq copybytes) 2)) 7]
@@ -82479,11 +82591,170 @@ return 0" true)
       [else 42])))
 
 (test
-  load-cse-typed-word-store-filter
+  load-cse-store-of-another-type-drops-entry
   (test.assert-i64-eq
     (compiler-optimize-load-cse-typed-store-self-test)
     42
-    "an i64 element or field store keeps a differently typed handle entry alive, while same-class, byte, CopyBytes and same-object stores still drop it"))
+    "element, field, byte, CopyBytes and same-object stores drop a cached handle word, whatever type they write"))
+
+;; `opt-licm-store-summary-at` rests on this: no pass turns the reference stored in a
+;; slot into the raw pointer that is read from it. One check for each pass that can
+;; replace a load by a stored value.
+(define (opt-reference-slot-function
+  [store-ty : (& str)]
+  [read-ty : (& str)]
+  [loop? : bool]) : ir.CompilerIrFunction
+  (irt.func
+    (if loop?
+      (str_cat.str-cat
+        "function @f(h=%0:"
+        store-ty
+        ", n=%1:i64) -> i64 vars 9 {
+entry:
+%2 = alloc u64
+%3 = addr_of %2 storage 1
+store_ptr %3, %0 : "
+        store-ty
+        "
+jump pre
+pre:
+jump head
+head:
+%4 = phi [0, pre], [%7, body] : i64
+%5 = lt %4, %1 : i64
+branch %5, body, exit
+body:
+%6 = load %3 : "
+        read-ty
+        "
+store_ptr %3, %0 : "
+        store-ty
+        "
+%7 = add %4, 1 : i64
+jump head
+exit:
+%8 = load %3 : "
+        read-ty
+        "
+return %4
+}")
+      (str_cat.str-cat
+        "function @f(h=%0:"
+        store-ty
+        ") -> i64 vars 6 {
+entry:
+%2 = alloc u64
+%3 = addr_of %2 storage 1
+store_ptr %3, %0 : "
+        store-ty
+        "
+%4 = load %3 : "
+        read-ty
+        "
+%5 = load %4 : i64
+return %5
+}"))))
+
+(define (opt-reference-slot-loads [func : ir.CompilerIrFunction]) : i64
+  (opt-promote-count (& func) (opt-agsplit-kind-load)))
+
+(define (opt-reference-slot-split [store-ty : (& str)] [read-ty : (& str)]) : i64
+  (opt-reference-slot-loads
+    (opt.opt-aggregate-split-function
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (&mut (opt.opt-use-cache-new))
+      (opt-reference-slot-function store-ty read-ty false))))
+
+(define (opt-reference-slot-load-cse [store-ty : (& str)] [read-ty : (& str)]) : i64
+  (let
+    [out : ir.CompilerIrInstrSeq
+      (opt-load-cse-run-with-params
+        (opt-load-cse-shared-ref-params)
+        (irt.instrs
+          (str_cat.str-cat
+            "%2 = alloc u64
+%3 = addr_of %2 storage 1
+%6 = gep %3, 0 : u8
+store_ptr %6, %0 : "
+            store-ty
+            "
+%7 = gep %3, 0 : u8
+%4 = load %7 : "
+            read-ty
+            "
+%5 = load %4 : i64")))]
+    (opt-count-load-instr-seq out)))
+
+;; A promoted slot gets variables of its own.
+(define (opt-reference-slot-promoted? [store-ty : (& str)] [read-ty : (& str)]) : bool
+  (>
+    (opt.opt-function-frame
+      (&
+        (opt.opt-loop-promote-function
+          (&mut (opt.opt-use-cache-new))
+          false
+          (opt-reference-slot-function store-ty read-ty true))))
+    9))
+
+(test
+  no-pass-reads-a-stored-reference-as-a-raw-pointer
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-i64-eq
+    (opt-reference-slot-split "i64" "i64")
+    1
+    "aggregate_split takes a slot of raw words apart")
+  (test.assert-true
+    (opt-reference-slot-promoted? "i64" "i64")
+    "loop promotion takes a slot of raw words")
+  (test.assert-i64-eq
+    (opt-reference-slot-load-cse "(& r i64)" "(& r i64)")
+    1
+    "the load table gives a stored reference to a load of its type")
+  (for [ty (array "(MutPtr i64)" "(Ptr i64)" "i64" "u64")]
+    (test.assert-i64-eq
+      (opt-reference-slot-split "(& r i64)" (& ty))
+      2
+      "aggregate_split leaves the slot of a reference in memory")
+    (test.assert-false
+      (opt-reference-slot-promoted? "(& r i64)" (& ty))
+      "loop promotion leaves the slot of a reference in memory")
+    (test.assert-i64-eq
+      (opt-reference-slot-load-cse "(& r i64)" (& ty))
+      2
+      "the load table keeps a raw load of the slot")))
+
+;; The length of the array behind parameter `xs-ty`, before and after a raw store into its
+;; buffer: how many loads the load table leaves.
+(define (opt-raw-store-length-loads [xs-ty : ast.AstType]) : i64
+  (let
+    [out : ir.CompilerIrInstrSeq
+      (opt-load-cse-run-with-params
+        (ir.compiler-ir-param-seq-prepend
+          (Param "xs" xs-ty 0)
+          (ir.compiler-ir-param-seq-empty))
+        (irt.instrs
+          "%2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = gep %0, 0 : i64
+           %5 = load %4 : u64
+           %6 = gep %5, 2 : i64
+           store_ptr %6, 7 : i64
+           %7 = gep %0, 1 : i64
+           %8 = load %7 : i64"))]
+    (opt-count-load-instr-seq out)))
+
+(test
+  a-raw-store-keeps-a-header-read-under-a-shared-reference
+  (test.assert-i64-eq
+    (opt-raw-store-length-loads
+      (ast.ast-ty-ref 0 (& (ast.ast-ty-dyn-array (& (I64))))))
+    2
+    "the second read uses the reference, so the length is the same")
+  (test.assert-i64-eq
+    (opt-raw-store-length-loads
+      (ast.ast-ty-mut-ref 0 (& (ast.ast-ty-dyn-array (& (I64))))))
+    3
+    "a `(&mut T)` gives no such promise to the load table"))
 
 ;; --- register words and object-relative scaled stores ------------------------
 ;;
@@ -82493,8 +82764,7 @@ return 0" true)
 ;; reloads the i64 word. The i32 store must kill the i64 entry, whether f's
 ;; address reaches the slot through another base var (a copied reference) or
 ;; through lowering's var-offset field projection `gep (gep slot 0) (add 0 4)`
-;; -- the latter is no data-buffer element address and must not inherit the
-;; element layer's typed-word exemption.
+;; -- the latter is no data-buffer element address.
 (define (opt-load-cse-register-word-other-base-instrs
   [word-ty : ast.AstType]
   [store-ty : ast.AstType]) : ir.CompilerIrInstrSeq
@@ -82522,7 +82792,7 @@ return 0" true)
 
 ;; An object-relative scaled store on base %0 between two reads of a handle
 ;; word through base %1, followed by a re-read of the stored i32 word itself:
-;; the other-base handle entry and the store's own key both survive.
+;; the other-base handle entry dies and the store's own key survives.
 (define (opt-load-cse-object-scaled-keep-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %1, 0 : (Box i64)
@@ -82551,8 +82821,7 @@ return 0" true)
     [keep : ir.CompilerIrInstrSeq
       (opt-load-cse-typed-run (opt-load-cse-object-scaled-keep-instrs))]
     (cond
-      ;; (a) a different base var: i32 and i64 are not distinct classes when
-      ;; the i64 may be a register word over the i32 field.
+      ;; (a) a different base var: the i64 may be a register word over the i32.
       [(not
           (opt-load-cse-register-word-reloaded?
             (opt-load-cse-register-word-other-base-instrs (I64) (I32))))
@@ -82568,17 +82837,16 @@ return 0" true)
           (opt-load-cse-register-word-reloaded?
             (opt-load-cse-object-scaled-store-instrs (I32))))
         3]
-      ;; (d) same base, a class pair the typed-word rule WOULD separate (f32
-      ;; vs i64): only the object fence drops it, as it must for one object.
+      ;; (d) same base, f32 against i64.
       [(not
           (opt-load-cse-register-word-reloaded?
             (opt-load-cse-object-scaled-store-instrs (F32))))
         4]
-      ;; (e) an object store keeps a different base's handle entry, and
+      ;; (e) an object store drops a different base's handle entry, and
       ;; forwards its own value to a re-read of the same address.
-      [(not (= (opt-count-load-instr-seq keep) 1)) 5]
-      [(not (= (opt-count-mov-dst-instr-seq keep 10) 1)) 6]
-      [(not (= (opt-count-mov-dst-instr-seq keep 6) 1)) 7]
+      [(!= (opt-count-load-instr-seq keep) 2) 5]
+      [(!= (opt-count-mov-dst-instr-seq keep 10) 0) 6]
+      [(!= (opt-count-mov-dst-instr-seq keep 6) 1) 7]
       [else 42])))
 
 (test
@@ -82586,7 +82854,7 @@ return 0" true)
   (test.assert-i64-eq
     (compiler-optimize-load-cse-register-word-self-test)
     42
-    "an i64 register word dies at a narrower field store through another base or a var-offset projection of its own base, while an object store keeps other-base handle entries and forwards its own word"))
+    "an i64 register word dies at a narrower field store through another base or a var-offset projection of its own base, while an object store drops other-base handle entries and forwards its own word"))
 
 ;; --- the index scale is part of a ScaledField location -----------------------
 ;;
@@ -82611,7 +82879,7 @@ return 0" true)
 (define (opt-load-cse-scaled-store-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %0, 0 : i64
-     %3 = load %2 : u64
+     %3 = load %2 : (ElemPtr 8)
      %4 = gep %3, %9 : i64
      store_ptr %4, 7 : i64
      %6 = gep %3, %9 : u8
@@ -83922,7 +84190,6 @@ return 0" true)
 
 (define (opt-unr-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
     [bd : ir.CompilerIrBlockList
       (opt.opt-bounds-dom-blocks-with-context
@@ -84218,8 +84485,8 @@ return 0" true)
 (define (opt-flag-exit-sent-entry-instrs [variant : i64]) : ir.CompilerIrInstrSeq
   (if (= variant 1)
     (irt.instrs
-      "%20 = mov @pl_none : i64
-       %21 = mov @pl_none : i64
+      "%20 = load &@pl_none : i64
+       %21 = load &@pl_none : i64
        jump header")
     (opt-test-instrs (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "header")))))
 
@@ -84410,7 +84677,6 @@ return 0" true)
   (let
     [func : ir.CompilerIrFunction (opt-flag-exit-sent-function variant)]
     [blocks (opt.opt-function-blocks func)]
-    (opt.opt-function-addr-taken-install! (opt.opt-function-frame func) blocks)
     (match (opt.opt-rotate-ssa-function-with-context-result
       (opt.opt-cfg-context-build blocks)
       false
@@ -85645,24 +85911,21 @@ exit:
     (irt.instrs "%1 = call* 0() : unit
        return")))
 
-;; `middle` is what stands between the two `Global g` reads: 0 nothing,
+;; `middle` is what stands between the two loads of g: 0 nothing,
 ;; 1 a `Store g`, 2 a call to a callee that stores g, 3 a call to a callee whose
 ;; row holds h alone.
 (define (opt-t22-cell-instrs [symbols : OptT22CellSymbols] [middle : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.ir-binop 2 Add (Global symbols.g) (I64 1) (I64))
+    (ir.CompilerIrInstr.Load 6 (GlobalAddr symbols.g) (I64))
+    (ir.ir-binop 2 Add (Var 6) (I64 1) (I64))
     (cond
       [(= middle 1) (ir.CompilerIrInstr.Store symbols.g (I64 5) (I64))]
       [(= middle 2) (ir.ir-call 4 symbols.writer Nil (Unit))]
       [(= middle 3) (ir.ir-call 4 symbols.clean Nil (Unit))]
       [else (ir.CompilerIrInstr.Mov 5 (I64 3) (I64))])
-    (ir.ir-binop 3 Add (Global symbols.g) (I64 2) (I64))
+    (ir.CompilerIrInstr.Load 7 (GlobalAddr symbols.g) (I64))
+    (ir.ir-binop 3 Add (Var 7) (I64 2) (I64))
     (irt.instr "return %3")))
-
-(define (opt-t22-global-operand? [value : ir.CompilerIrValue] [name : i64]) : bool
-  (match value
-    [(Global g) (= (ir.compiler-ir-symbol-id g) name)]
-    [_ false]))
 
 (define (opt-t22-count-cell-reads-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -85674,14 +85937,10 @@ exit:
       (+
         acc
         (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(BinOp _ _ lhs rhs _)
-            (+
-              (if (opt-t22-global-operand? lhs name)
-                1
-                0)
-              (if (opt-t22-global-operand? rhs name)
-                1
-                0))]
+          [(Load _ (GlobalAddr g) _)
+            (if (= (ir.compiler-ir-symbol-id g) name)
+              1
+              0)]
           [_ 0]))))
   acc)
 
@@ -85724,13 +85983,12 @@ exit:
         (& functions))
       (opt-t22-blocks (opt-t22-cell-instrs symbols middle)))))
 
-;; --- (d)/(e) MF-4: element class and cell rows at a call --------------------
+;; --- (d)/(e) MF-4: element writes and cell rows at a call --------------------
 ;;
 ;; Two shared-ref params, so the alias layer proves nothing and every verdict is
 ;; the location rule's alone (as in the P1 fixtures above). The entry is a
 ;; NON-header `Field(1, 0, (__tl_dyn-array i64))` -- a handle word -- which an
-;; element-only callee can only be separated from by the typed-word rule, i.e.
-;; by MF-4 (ii)'s class field.
+;; element-only callee may write, whatever type it stores.
 (define (opt-t22-element-call-instrs [callee : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%2 = gep %1, 0 : (Box i64)")
@@ -85740,13 +85998,12 @@ exit:
     (irt.instr "%6 = load %5 : (Box i64)")
     (irt.instr "return %6")))
 
-;; The `cm_elem` accessor writer, with the stored element type as a parameter:
-;; i64 gives class 1, u8 gives the unmodelled class 0.
+;; The `cm_elem` accessor writer, with the stored element type as a parameter.
 (define (opt-t22-element-writer-instrs [store-ty : ast.AstType]) : ir.CompilerIrInstrSeq
   (opt-cm-elem-accessor-instrs
     (opt-test-instrs
       (irt.instr "%4 = gep %3, 0 : i64")
-      (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
+      (ir.CompilerIrInstr.Load 5 (Var 4) (ElemPtr 8))
       (ir.ir-gep 6 (Var 5) (I64 1) (deref (& store-ty)))
       (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty))))
 
@@ -85817,8 +86074,8 @@ exit:
 
 ;; --- (d) IAG-2: a `(&mut g)` argument at a parameter-write position ---------
 ;;
-;; After IAG-1 `(&mut g)` for a module-global aggregate lowers to the VALUE
-;; `Global g`, which the alias facts root as `NoRoot`, so the parameter-write
+;; After IAG-1 `(&mut g)` for a module-global aggregate lowers to
+;; `&@g`, which the alias facts root as `NoRoot`, so the parameter-write
 ;; filter summarized the callee's write as an unknown-rooted store and emptied
 ;; the whole table -- including the cached read of a DIFFERENT global's cell
 ;; word. The storage row names exactly which global such a write can reach, so
@@ -85847,10 +86104,10 @@ exit:
   [callee : i64]
   [arg : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.ir-gep 2 (Global symbols.g) (I64 0) (I64))
+    (ir.ir-gep 2 (GlobalAddr symbols.g) (I64 0) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-    (ir.ir-call 4 callee (One (Global arg)) (I64))
-    (ir.ir-gep 5 (Global symbols.g) (I64 0) (I64))
+    (ir.ir-call 4 callee (One (GlobalAddr arg)) (I64))
+    (ir.ir-gep 5 (GlobalAddr symbols.g) (I64 0) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))
     (irt.instr "return %6")))
 
@@ -85900,12 +86157,10 @@ exit:
   (let
     [symbols (opt-t22-cell-symbols)]
     [target : ir.CompilerIrValue
-      (if (= mode 5)
-        (GlobalAddr symbols.g)
-        (Global
-          (if (= mode 1)
-            symbols.h
-            symbols.g)))]
+      (GlobalAddr
+        (if (= mode 1)
+          symbols.h
+          symbols.g))]
     [args : ir.CompilerIrCallArgs
       (cond
         [(= mode 3) (Nil)]
@@ -85928,10 +86183,10 @@ exit:
                 (I64 0))))])]
     [instrs
       (opt-test-instrs
-        (ir.ir-gep 2 (Global symbols.g) (I64 0) (I64))
+        (ir.ir-gep 2 (GlobalAddr symbols.g) (I64 0) (I64))
         (irt.instr "%3 = load %2 : i64")
         (ir.ir-call 4 callee args (Unit))
-        (ir.ir-gep 5 (Global symbols.g) (I64 0) (I64))
+        (ir.ir-gep 5 (GlobalAddr symbols.g) (I64 0) (I64))
         (irt.instr "%6 = load %5 : i64")
         (irt.instr "return %6"))]
     [functions
@@ -85969,11 +86224,11 @@ exit:
   (let
     [callees
       (ir.compiler-ir-value-seq2
-        (Global cbi.compiler-builtin-id-tl-array-zero)
-        (Global cbi.compiler-builtin-id-tl-mem-fill8))]
+        (Function cbi.compiler-builtin-id-tl-array-zero)
+        (Function cbi.compiler-builtin-id-tl-mem-fill8))]
     (for [at (iterator.range 0 2)]
       (match (ir.compiler-ir-value-seq-borrow (& callees) at)
-        [(Global callee)
+        [(Function callee)
           (for [mode (iterator.range 0 8)]
             (test.assert-i64-eq
               (opt-t22-runtime-global-loads callee mode)
@@ -86030,7 +86285,7 @@ exit:
   (let
     [globals (opt-t22-const-globals)]
     [functions (ir.compiler-ir-function-seq-empty)]
-    (opt-test-const-divisors globals functions)))
+    (opt-test-const-divisors (& globals) functions)))
 
 (define (compiler-optimize-t22-load-cse-precision-self-test) : i64
   (let
@@ -86061,10 +86316,9 @@ exit:
               cells.g)
             2))
         7]
-      ;; (d) an element-only callee storing i64 cannot have written a handle
-      ;; word, so the second load of it is CSE'd; the same callee storing bytes
-      ;; has no class and drops the entry.
-      [(not (= (opt-t22-element-call-loads (I64)) 1)) 11]
+      ;; (d) an element-only callee may have written the handle word, whether it
+      ;; stores i64 or bytes, so the word is read again.
+      [(!= (opt-t22-element-call-loads (I64)) 2) 11]
       [(not (= (opt-t22-element-call-loads (U8)) 2)) 12]
       ;; (e) the consumer honors a proven callee row, while the whole-program
       ;; builder refuses that table when the reader takes a stored cell's address.
@@ -86079,13 +86333,10 @@ exit:
             (opt-test-symbol "t22_narrow")))
         15]
       [(not
-          (opt-const-divisor-test-is-global?
-            (let
-              [v (ir.CompilerIrValue.Global (opt-test-symbol "t22_wide"))]
-              (opt.opt-const-global-subst-value
-                (& (opt.opt-sym-map-from-map (& const-table)))
-                v))
-            "t22_wide"))
+          (opt-const-global-load-kept?
+            (& (opt-t22-const-globals))
+            (& const-table)
+            (opt-test-symbol "t22_wide")))
         16]
       ;; (d) IAG-2: a `(&mut h)` argument at a parameter-write position no
       ;; longer empties the table -- the cached word of g survives, because the
@@ -86482,7 +86733,7 @@ exit:
       (ir.compiler-ir-label "entry")
       (if feed?
         (opt-test-instrs
-          (ir.ir-gep 2 (Global global) (Var 1) (U8))
+          (ir.ir-gep 2 (GlobalAddr global) (Var 1) (U8))
           (irt.instr "%3 = load %2 : i64")
           (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "header")))
         (irt.instrs "%3 = mov %1 : i64
@@ -86504,7 +86755,7 @@ exit:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Mov 2 (Global global) (I64))
+        (ir.CompilerIrInstr.Load 2 (GlobalAddr global) (I64))
         (irt.instr "%3 = ge %2, 0 : i64")
         (irt.instr "branch %3, use, done")))
     (ir.CompilerIrBlock.Block
@@ -87612,9 +87863,6 @@ exit:
          exit:
            return 0
          }")]
-    (match (& func)
-      [(Function _ _ _ frame blocks _ _)
-        (opt.opt-function-addr-taken-install! frame blocks)])
     (match (opt.opt-counted-version-function
       (&mut (opt.opt-clone-spans-empty))
       0
@@ -88327,12 +88575,13 @@ exit:
         name
         (I64)
         (I64 (shl 1 power)))]
+    [wide-globals : ir.CompilerIrGlobalSeq
+      (ir.compiler-ir-global-builder-to-seq builder)]
     [table : opt_i64_i64_map.Map
       (let
-        [globals (ir.compiler-ir-global-builder-to-seq builder)]
         [functions (ir.compiler-ir-function-seq-empty)]
-        (opt-test-const-divisors globals functions))]
-    [constant : ir.CompilerIrValue (Global name)]
+        (opt-test-const-divisors (& wide-globals) functions))]
+    [constant : ir.CompilerIrValue (Var 5)]
     [variable : ir.CompilerIrValue (Var 7)]
     [ty : ast.AstType
       (if unsigned?
@@ -88349,41 +88598,28 @@ exit:
           variable
           constant)
         ty)]
-    ;; The early rewrite keeps the product a pure Mul of the Global operand,
-    ;; so LICM, rotation and DCE still see a non-trapping BinOp.
-    [early : ir.CompilerIrInstr
-      (opt-const-divisor-rewrite-instr
-        table
-        (ir.clone-compiler-ir-instr (& product)))]
     [out : ir.CompilerIrInstr
       (let
         [copies (opt_i64_i64_map.with-capacity 1)]
         [counts (opt_i64_i64_map.with-capacity 1)]
+        (opt_i64_i64_map.insert-ref!
+          (&mut copies)
+          5
+          (ir.compiler-ir-symbol-id name))
+        (opt_i64_i64_map.insert-ref! (&mut counts) 5 1)
         (opt.opt-const-global-mul-shift-instr
           (& (opt.opt-sym-map-from-map (& table)))
           copies
           counts
           product))]
     (and
-      (match early
-        [(BinOp 9 (Mul) lhs rhs _)
-          (opt-const-divisor-test-is-global?
-            (if left?
-              lhs
-              rhs)
-            "wide_power")]
-        [_ false])
       (match out
         [(BinOp 9 op (Var 7) (I64 shift) _)
           (and (ir.compiler-ir-binop-shl? (& op)) (= shift power))]
         [_ false])
-      (opt-const-divisor-test-is-global?
-        (let
-          [v (ir.CompilerIrValue.Global name)]
-          (opt.opt-const-global-subst-value
-            (& (opt.opt-sym-map-from-map (& table)))
-            v))
-        "wide_power"))))
+      ;; The early rewrite keeps the load, so LICM, rotation and DCE still see a
+      ;; pure Mul of a var, a non-trapping BinOp.
+      (opt-const-global-load-kept? (& wide-globals) (& table) name))))
 
 ;; `instr` passes through the final slot unchanged, with the wide_power table.
 (define (opt-wide-power-mul-shift-kept?
@@ -88412,9 +88648,9 @@ exit:
     (let
       [globals (ir.compiler-ir-global-builder-to-seq builder)]
       [functions (ir.compiler-ir-function-seq-empty)]
-      (opt-test-const-divisors globals functions))))
+      (opt-test-const-divisors (& globals) functions))))
 
-;; Global-cell promotion leaves `%5 = mov @wide_power` in a preheader and the
+;; Global-cell promotion leaves `%5 = load &@wide_power` in a preheader and the
 ;; product reads %5. With `definitions` copies of %5 in the function.
 (define (opt-wide-power-mul-shift-copy? [definitions : i64]) : bool
   (let
@@ -88436,7 +88672,7 @@ exit:
       [_ false])))
 
 ;; A function SSA construction gave up on: `(set! x big)` on parameter %0 is
-;; `%0 = mov @wide_power` in place, AFTER `%4 = mul %1, %0` read the argument.
+;; `%0 = load &@wide_power` in place, AFTER `%4 = mul %1, %0` read the argument.
 ;; %0 has two definitions -- the parameter and the Mov -- so neither product
 ;; may treat it as the constant.
 (define (opt-wide-power-mul-shift-param-redefined?) : bool
@@ -88446,7 +88682,7 @@ exit:
         "function @wide_power_param(x=%0:i64, y=%1:i64) -> i64 vars 8 {
          entry:
            %4 = mul %1, %0 : i64
-           %0 = mov @wide_power : i64
+           %0 = load &@wide_power : i64
            %5 = mul %1, %0 : i64
            %6 = add %4, %5 : i64
            return %6
@@ -88473,15 +88709,33 @@ exit:
 (define (opt-wide-power-mul-shift-both?) : bool
   (match (let
     [constants (opt-wide-power-table 34)]
-    [copies (opt_i64_i64_map.with-capacity 1)]
-    [counts (opt_i64_i64_map.with-capacity 1)]
+    [copies (opt_i64_i64_map.with-capacity 2)]
+    [counts (opt_i64_i64_map.with-capacity 2)]
+    (for [var (iterator.range 4 6)]
+      (opt_i64_i64_map.insert-ref!
+        (&mut copies)
+        var
+        (ir.compiler-ir-symbol-id (opt-test-symbol "wide_power")))
+      (opt_i64_i64_map.insert-ref! (&mut counts) var 1))
     (opt.opt-const-global-mul-shift-instr
       (& (opt.opt-sym-map-from-map (& constants)))
       copies
       counts
-      (irt.instr "%9 = mul @wide_power, @wide_power : i64")))
-    [(BinOp 9 op (Global _) (I64 34) _) (ir.compiler-ir-binop-shl? (& op))]
+      (irt.instr "%9 = mul %4, %5 : i64")))
+    [(BinOp 9 op (Var 4) (I64 34) _) (ir.compiler-ir-binop-shl? (& op))]
     [_ false]))
+
+;; The tables of a function whose %5 is its one load of the global.
+(define (opt-wide-power-loaded-kept? [instr : ir.CompilerIrInstr]) : bool
+  (let
+    [copies : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    [counts : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    (opt_i64_i64_map.insert-ref!
+      (&mut copies)
+      5
+      (ir.compiler-ir-symbol-id (opt-test-symbol "wide_power")))
+    (opt_i64_i64_map.insert-ref! (&mut counts) 5 1)
+    (opt-wide-power-mul-shift-kept? instr copies counts)))
 
 (test
   wide-power-global-multiply
@@ -88499,31 +88753,16 @@ exit:
       (opt-wide-power-mul-test power true true)
       "unsigned left power becomes a shift"))
   (test.assert-true
-    (match (let
-      [const-divisors (opt-t22-const-table)]
-      (opt-const-divisor-rewrite-instr
-        const-divisors
-        (irt.instr "%9 = mul %7, 281474976710656 : i64")))
-      [(BinOp _ (Mul) _ _ _) true]
-      [_ false])
-    "literal products from unrolling stay in their existing reduction path")
-  (test.assert-true
     (opt-wide-power-mul-shift-kept?
       (irt.instr "%9 = mul %7, 281474976710656 : i64")
       (opt_i64_i64_map.with-capacity 1)
       (opt_i64_i64_map.with-capacity 1))
     "the final slot does not rewrite a literal product either")
   (test.assert-true
-    (opt-wide-power-mul-shift-kept?
-      (irt.instr "%9 = mul %7, @wide_power : i32")
-      (opt_i64_i64_map.with-capacity 1)
-      (opt_i64_i64_map.with-capacity 1))
+    (opt-wide-power-loaded-kept? (irt.instr "%9 = mul %7, %5 : i32"))
     "an i32 multiply is not rewritten")
   (test.assert-true
-    (opt-wide-power-mul-shift-kept?
-      (irt.instr "%9 = mul %7, @wide_power : u32")
-      (opt_i64_i64_map.with-capacity 1)
-      (opt_i64_i64_map.with-capacity 1))
+    (opt-wide-power-loaded-kept? (irt.instr "%9 = mul %7, %5 : u32"))
     "a u32 multiply is not rewritten")
   (test.assert-true
     (opt-wide-power-mul-shift-copy? 1)
@@ -88538,10 +88777,7 @@ exit:
     (opt-wide-power-mul-shift-param-redefined?)
     "a parameter redefined from the global is not a single-definition copy")
   (test.assert-true
-    (opt-wide-power-mul-shift-kept?
-      (irt.instr "%9 = mul 5, @wide_power : i64")
-      (opt_i64_i64_map.with-capacity 1)
-      (opt_i64_i64_map.with-capacity 1))
+    (opt-wide-power-loaded-kept? (irt.instr "%9 = mul 5, %5 : i64"))
     "a constant product stays a multiply, not a wide literal to rematerialize")
   (test.assert-i64-eq
     (opt.opt-const-global-wide-power-shift (& (I64 1099511628211)))
@@ -88645,13 +88881,10 @@ exit:
         (>= mode 6)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (ir.CompilerIrInstr.Mov
-            6
-            (cond
-              [(= mode 8) (Var 1)]
-              [(= mode 9) (Global (opt-test-symbol "literal_call_global"))]
-              [else (I64 1)])
-            (I64))))
+          (cond
+            [(= mode 8) (ir.CompilerIrInstr.Mov 6 (Var 1) (I64))]
+            [(= mode 9) (irt.instr "%6 = load &@literal_call_global : i64")]
+            [else (ir.CompilerIrInstr.Mov 6 (I64 1) (I64))])))
       (when
         (= mode 7)
         (ir.compiler-ir-instr-builder-push!
@@ -89188,12 +89421,9 @@ exit:
                         (I64))))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut b)
-                    (ir.CompilerIrInstr.Mov
-                      2
-                      (if (= mode 10)
-                        (Global (opt-test-symbol "prefix_global"))
-                        (Var 7))
-                      (I64)))
+                    (if (= mode 10)
+                      (irt.instr "%2 = load &@prefix_global : i64")
+                      (ir.CompilerIrInstr.Mov 2 (Var 7) (I64))))
                   (for [index (iterator.range 0 instrs.len)]
                     (ir.compiler-ir-instr-builder-push!
                       (&mut b)
@@ -89656,7 +89886,7 @@ exit:
   [class : ir.CompilerIrSpmdValueClass]
   [value : ir.CompilerIrValue]) : ir.CompilerIrValue
   (match class
-    [(Uniform) (opt.opt-copy-resolve-value env value true)]
+    [(Uniform) (opt.opt-copy-resolve-value env value)]
     [(or (Varying) (Mask)) (opt.opt-copy-resolve-mask env value)]))
 
 (define (opt-copy-subst-spmd-call-args
@@ -89697,10 +89927,7 @@ exit:
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match (& func)
-    [(Function _ _ _ frame blocks _ _)
-      ;; A raw pass fixture is off-pipeline: it installs the set for the body it
-      ;; hands the pass.
-      (opt.opt-function-addr-taken-install! frame blocks)
+    [(Function _ _ _ _ blocks _ _)
       (opt-global-value-number-function-with-context
         type-segment-bases
         (& (opt.opt-cfg-context-build-borrowed blocks))
@@ -89734,17 +89961,12 @@ exit:
     [(Result rewritten _) rewritten]))
 
 (define (opt-switch-form-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (& func)
-    [(Function _ _ _ frame blocks _ _)
-      ;; A raw pass fixture is off-pipeline: it installs the set for the body it
-      ;; hands the pass.
-      (opt.opt-function-addr-taken-install! frame blocks)
-      (match (opt-switch-form-function-pass
-        (ir.clone-compiler-ir-function (& func)))
-        [(Result next changed)
-          (if changed
-            next
-            func)])]))
+  (match (opt-switch-form-function-pass
+    (ir.clone-compiler-ir-function (& func)))
+    [(Result next changed)
+      (if changed
+        next
+        func)]))
 
 (define (opt-fill-call-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (let
@@ -89935,7 +90157,6 @@ exit:
   [store-capacity : i64]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-dead-store-instr-seq-known-with-kinds
-    (& (opt-test-instr-marks (& instrs)))
     (profile_state.compiler-profile-state-metrics
       (profile_state.compiler-profile-state-new))
     type-segment-bases
@@ -89957,7 +90178,7 @@ exit:
 ;; flag_exit's skipped path and fill_call/copy_call's run-once body classify a
 ;; BinOp through the shared DCE fault rule (#8451): a literal in-range shift is
 ;; admissible there, while a dynamic or out-of-range count and a division can
-;; fault. The run-once body also refuses the proven SafeDiv/SafeMod forms.
+;; fault.
 (define (opt-fault-rule-case?
   [op : ir.CompilerIrBinOp]
   [rhs : (& ir.CompilerIrValue)]
@@ -89996,28 +90217,31 @@ exit:
       (opt-fault-rule-case? (Div) (& dynamic) false false)
       "a division can fault")
     (test.assert-true
-      (opt-fault-rule-case? (SafeDiv) (& dynamic) true false)
-      "a proven division is skippable but not run once")
+      (opt-fault-rule-case? (SafeDiv) (& dynamic) false false)
+      "a division whose check the backend drops still can fault")
+    (test.assert-true
+      (opt-fault-rule-case? (Div) (& (I64 10)) true true)
+      "a division by a safe literal cannot fault")
     (test.assert-true
       (opt-fault-rule-case? (Add) (& dynamic) true true)
       "an addition cannot fault")))
 
 (test
-  global-snapshot-inline-census
+  global-address-forwarding-inline-census
   (test.assert-true
     (opt-snapshot-early-test-ok?
       "entry:
          %0 = mov fn@snapshot_reader : (-> i64)
-         %1 = mov @mr_a : i64
+         %1 = mov &@mr_a : u64
          %2 = call snapshot_reader() : i64
-         %3 = add %1, %2 : i64
+         %3 = load %1 : i64
          return %3"
       "entry:
          %0 = mov fn@snapshot_reader : (-> i64)
          %2 = call snapshot_reader() : i64
-         %3 = add @mr_a, %2 : i64
+         %3 = load &@mr_a : i64
          return %3")
-    "snapshot cleanup leaves unrelated pre-inline definitions intact"))
+    "address forwarding leaves unrelated pre-inline definitions intact"))
 
 (define (opt-global-address-facts-case?
   [text : String]
@@ -90089,7 +90313,8 @@ exit:
   (test.assert-true
     (opt-global-address-facts-case?
       "store @address_other, 1 : i64
-       return @address_fact"
+       %8 = load &@address_fact : i64
+       return %8"
       false
       false)
     "reads and stores of other globals do not imply address-taking")
@@ -90336,7 +90561,7 @@ exit:
           "function @licm_home(xs=%0:(&mut r (__tl_dyn-array i64)), n=%1:i64) -> i64 vars 20 {
              entry:
                %2 = gep %0, 0 : u8
-               %3 = addr_of %2
+               %3 = lend %2 : u8
                %5 = mov 0 : i64
                jump loop
              loop:
@@ -90367,7 +90592,7 @@ exit:
   opt-licm-pointer-home-is-not-its-pointee
   (test.assert-i64-eq
     (opt-licm-home-loop-loads
-      "%4 = load %3 : (MutPtr i64)
+      "%4 = load %3 : (ElemPtr 8)
        %7 = gep %4, 1 : i64
        store_ptr %7, %6 : i64")
     2
@@ -90375,7 +90600,7 @@ exit:
   (test.assert-i64-eq
     (opt-licm-home-loop-loads
       "%16 = gep %0, 0 : u8
-       %4 = load %16 : (MutPtr i64)
+       %4 = load %16 : (ElemPtr 8)
        %7 = gep %4, 1 : i64
        store_ptr %7, %6 : i64")
     0
@@ -90454,15 +90679,8 @@ exit:
     "a parameter never points into this frame, so its length still moves")
   (test.assert-i64-eq
     (opt-licm-frame-loop-loads
-      "%17 = addr_of %0
-       %18 = call touch(%17) : unit
-       %12 = gep %0, 8 : u8")
-    1
-    "unless its own address is taken")
-  (test.assert-i64-eq
-    (opt-licm-frame-loop-loads
       "store @gp, %6 : (MutPtr i64)
-       %17 = gep @gp, 0 : u8
+       %17 = gep &@gp, 0 : u8
        %9 = mov %17 : (&mut r (__tl_dyn-array i64))
        %12 = gep %9, 8 : u8")
     1
@@ -90485,8 +90703,7 @@ exit:
     1
     "and for the store in the loop"))
 
-;; A var whose address is taken has no kind and no root, and neither has its
-;; address, unless the var is an `alloc`.
+;; The address of an `alloc` is that object, and a pointer stored in it is not.
 (test
   opt-licm-addr-of-describes-its-own-storage
   (let
@@ -90495,22 +90712,16 @@ exit:
         "function @licm_homes(p=%0:(&mut r i64), q=%7:(&mut s i64), xs=%9:(&mut t (__tl_dyn-array i64))) -> i64 vars 14 {
            entry:
              %1 = alloc i64
-             %2 = addr_of %1
-             %3 = mov %2 : (MutPtr i64)
-             %4 = addr_of %3
-             %5 = mov %0 : (&mut r i64)
-             %6 = addr_of %5
-             %8 = addr_of %7
-             %10 = gep %9, 0 : u8
-             %11 = mov %0 : (&mut r i64)
-             %12 = addr_of %11
-             store_ptr %10, %11 : (&mut r i64)
+             %2 = addr_of %1 storage 1
+             %3 = alloc (MutPtr i64)
+             %4 = addr_of %3 storage 1
+             store_ptr %4, %2 : (MutPtr i64)
+             %5 = load %4 : (MutPtr i64)
              return 0
          }")]
     [params (opt.opt-function-params (& func))]
     [blocks (opt.opt-function-blocks func)]
     [types (opt.opt-licm-type-env-from-function 14 params blocks)]
-    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [state
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -90525,25 +90736,13 @@ exit:
       5001
       "the address of an alloc is the object")
     (test.assert-i64-eq
-      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 3))
-      0
-      "a var whose address is taken may hold another pointer by now")
-    (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 4))
-      0
-      "the home of a pointer to that object is not the object")
+      5003
+      "the home of a pointer to that object is an object of its own")
     (test.assert-i64-eq
-      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 11))
+      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 5))
       0
-      "nor does storing such a var as an array's data give it a kind")
-    (for [var (iterator.range 0 9)]
-      (test.assert-true
-        (=
-          (match (opt.opt-licm-root-env-lookup (& state.roots) var)
-            [(NoRoot) false]
-            [_ true])
-          (<= var 2))
-        "only the parameter, the alloc and its address have a root"))))
+      "a pointer read from the home may be another one by now")))
 
 ;; How many `store_ptr`s the block labelled `label` holds.
 (define (opt-licm-field-label-stores
@@ -90692,12 +90891,11 @@ exit:
           (if heap?
             (ir.ir-call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
             (ir.CompilerIrInstr.Alloc 0 (I64)))
-          (ir.CompilerIrInstr.AddrOf 1 0 0)
+          (ir.CompilerIrInstr.AddrOf 1 0 1)
           (ir.CompilerIrInstr.Return (Some (I64 42)))))]
     [params (opt.opt-function-params (& func))]
     [blocks (opt.opt-function-blocks func)]
     [types (opt.opt-licm-type-env-from-function 0 params blocks)]
-    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [state
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -90725,7 +90923,6 @@ exit:
     [params (opt.opt-function-params (& func))]
     [blocks (opt.opt-function-blocks func)]
     [types (opt.opt-licm-type-env-from-function 0 params blocks)]
-    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [state
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -91238,8 +91435,7 @@ exit:
   (let
     [func : ir.CompilerIrFunction (irt.func text)]
     (match (& func)
-      [(Function _ _ _ frame blocks _ _)
-        (opt.opt-function-addr-taken-install! frame blocks)
+      [(Function _ _ _ _ blocks _ _)
         (let
           [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
           (match (opt.opt-switch-form-function-plan
@@ -91277,8 +91473,7 @@ return 4
 z:
 return 5
 }"]
-    ;; (a) A store through a pointer rewrites the index var after the
-    ;; dominating `Eq`s: single-def cannot see it, address-taken refuses.
+    ;; (a) The `Eq`s of the chain's conds sit in a block above it.
     (test.assert-true
       (opt-switch-plan-forms-var-switch?
         (str_cat.str-cat
@@ -91294,44 +91489,6 @@ branch %8, z, c0
 "
           (string.copy (& chain))))
       "control: dominating Eqs on an unaliased index var form a switch")
-    (test.assert-true
-      (not
-        (opt-switch-plan-forms-var-switch?
-          (str_cat.str-cat
-            "function @sw_addr(tag=%0:i64) -> i64 vars 9 {
-entry:
-%5 = add %0, 0 : i64
-%1 = eq %5, 0 : i64
-%2 = eq %5, 1 : i64
-%3 = eq %5, 2 : i64
-%4 = eq %5, 3 : i64
-%6 = addr_of %5
-store_ptr %6, 2 : i64
-%8 = eq %5, 4 : i64
-branch %8, z, c0
-"
-            (string.copy (& chain)))))
-      "a store through the index var's address between Eq and head refuses")
-    ;; A store through the COND var's address: the lone branch reads the
-    ;; stored bool, not `%0 == 0`. Differs from (a)'s control in that alone.
-    (test.assert-true
-      (not
-        (opt-switch-plan-forms-var-switch?
-          (str_cat.str-cat
-            "function @sw_cond_addr(tag=%0:i64) -> i64 vars 9 {
-entry:
-%5 = add %0, 0 : i64
-%1 = eq %5, 0 : i64
-%2 = eq %5, 1 : i64
-%3 = eq %5, 2 : i64
-%4 = eq %5, 3 : i64
-%6 = addr_of %1
-store_ptr %6, 0 : bool
-%8 = eq %5, 4 : i64
-branch %8, z, c0
-"
-            (string.copy (& chain)))))
-      "a store through the cond var's address refuses")
     ;; The conds' `Eq`s sit in a sibling arm that does not dominate the chain:
     ;; single-def holds, so only the dominance test refuses.
     (test.assert-true
@@ -91453,6 +91610,36 @@ z:
 return 5
 }"))
       "a head whose cond is defined in its own block stays a bool head")))
+
+;; An ordered float compare fuses with its branch, so each branch gets its own.
+;; Float equality tests two flags and stays shared.
+(define (opt-cmp-dup-float-frame [op : (& str)]) : i64
+  (opt.opt-function-frame
+    (&
+      (opt.opt-cmp-dup-function-with-budget
+        (irt.func
+          (str_cat.str-cat
+            "function @floats(x=%0:f64, y=%1:f64) -> i64 vars 3 {
+             entry:
+               %2 = "
+            op
+            " %0, %1 : f64
+               branch %2, mid, exit
+             mid:
+               jump other
+             other:
+               branch %2, tail, exit
+             tail:
+               return 1
+             exit:
+               return 0
+             }"))
+        64))))
+
+(test
+  cmp-dup-float
+  (test.assert-i64-eq (opt-cmp-dup-float-frame "lt") 4 "an ordered compare")
+  (test.assert-i64-eq (opt-cmp-dup-float-frame "eq") 3 "float equality"))
 
 (test
   full-verifier-pass-mutation-coverage
@@ -91615,10 +91802,6 @@ return 5
     42
     "compiler-optimize-bounds-dom-slice-word-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-bounds-dom-addr-taken-self-test)
-    42
-    "compiler-optimize-bounds-dom-addr-taken-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-range-merge-self-test)
     42
     "compiler-optimize-range-merge-self-test")
@@ -91754,10 +91937,6 @@ return 5
     (compiler-optimize-sccp-self-test)
     42
     "compiler-optimize-sccp-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-addr-taken-forwarding-self-test)
-    42
-    "compiler-optimize-addr-taken-forwarding-self-test")
   (test.assert-i64-eq
     (compiler-optimize-sccp-wide-literal-operand-self-test)
     42
@@ -91935,9 +92114,9 @@ return 5
     42
     "compiler-optimize-licm-dh-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-licm-element-class-self-test)
+    (compiler-optimize-licm-store-type-self-test)
     42
-    "compiler-optimize-licm-element-class-self-test")
+    "compiler-optimize-licm-store-type-self-test")
   (test.assert-i64-eq
     (compiler-optimize-affine-pipeline-self-test)
     42
@@ -92347,11 +92526,6 @@ return 3
 e:
 return 4
 }")]
-    (match (& func)
-      [(Function _ _ _ frame blocks _ _)
-        ;; A raw pass fixture is off-pipeline: it installs the set for the body
-        ;; it hands the pass.
-        (opt.opt-function-addr-taken-install! frame blocks)])
     (match (opt-switch-form-function-pass func)
       [(Result _ changed?) (test.assert-true changed? "switch boundary ran")]))
   ;; Cross-block dominating single-def SSA `Eq` vars join the jump table.
@@ -92382,9 +92556,6 @@ return 3
 e:
 return 4
 }")]
-    (match (& func)
-      [(Function _ _ _ frame blocks _ _)
-        (opt.opt-function-addr-taken-install! frame blocks)])
     (match (opt-switch-form-function-pass func)
       [(Result out changed?)
         (test.assert-true
@@ -92622,14 +92793,14 @@ return
     [cases : (Array String 20)
       (array
         "function @branch() -> unit vars 0 {\nentry:\n return\n}"
-        "function @branch() -> unit vars 2 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0\nreturn\n}"
+        "function @branch() -> unit vars 2 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage 1\nreturn\n}"
         "function @branch() -> unit vars 2 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage -1\nreturn\n}"
         "function @branch() -> unit vars 3 {\nentry:\n %1 = alloc i64\n%2 = addr_of %1 storage 2\nreturn\n}"
         "function @branch() -> unit vars 4 {\nentry:\n %1 = alloc i64\n%2 = addr_of %1 storage 2\n%3 = addr_of %1 storage 1\nreturn\n}"
         "function @branch() -> unit vars 1 {\nentry:\n %0 = call make() : u64\nreturn\n}"
         "function @branch() -> unit vars 3 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage 1\n%2 = call make([sret arg 0] %1) : u64\nreturn\n}"
-        "function @branch() -> unit vars 3 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage 1\n%2 = call* @make([sret arg 0] %1) : u64\nreturn\n}"
-        "function @branch() -> unit vars 3 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage 1\n%2 = call_c* @make([sret arg 0] %1) : u64\nreturn\n}"
+        "function @branch() -> unit vars 5 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage 1\n%4 = load &@make : i64\n%2 = call* %4([sret arg 0] %1) : u64\nreturn\n}"
+        "function @branch() -> unit vars 6 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage 1\n%5 = load &@make : i64\n%2 = call_c* %5([sret arg 0] %1) : u64\nreturn\n}"
         "function @branch() -> unit vars 2 {\nentry:\n %0 = mov 0 : u64\n%1 = call make([sret arg 0] %0) : u64\nreturn\n}"
         "function @branch() -> unit vars 1 {\nentry:\n %0 = call make([sret arg 0] 0) : u64\nreturn\n}"
         "function @branch() -> unit vars 1 {\nentry:\n %0 = mov 0 : i64\n%0 = mov 1 : i64\nreturn\n}"
@@ -92640,7 +92811,7 @@ return
         "function @branch() -> unit vars 2 {\nentry:\n %0 = mov %1 : i64\n%0 = mov 1 : i64\nreturn\n}"
         "function @branch() -> unit vars 2 {\nentry:\n %0 = alloc i64\n%1 = addr_of %0 storage -1\nreturn %2\n}"
         "function @branch(output=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {\nentry:\n %1 = mov %2 : i64\nreturn 0\n}"
-        "function @branch() -> unit vars 1 {\nentry:\n %0 = call_c* @make() : u64\nreturn\n}")]
+        "function @branch() -> unit vars 7 {\nentry:\n %6 = load &@make : i64\n%0 = call_c* %6() : u64\nreturn\n}")]
     [expected : (Array String 20)
       (array
         "Ok"
@@ -92930,150 +93101,12 @@ return
             ": "
             (string.copy (& actual))))))))
 
-;; A def of an address-taken local is a store to it; every other instruction
-;; keeps the IR's form-only class (#8514, #8785).
-(test
-  opt-instr-effect-address-taken-local
-  (let
-    [blocks : ir.CompilerIrBlockList
-      (irt.blocks "entry:
-           %1 = addr_of %0
-           return %0")]
-    [scan : opt.OptFunctionAddrTakenScan
-      (opt.opt-function-addr-taken-scan-new 4)]
-    (opt.opt-function-addr-taken-scan-blocks! (&mut scan) (& blocks))
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect (& scan.marks) (& (irt.instr "%0 = mov 5 : i64")))
-        (ir.CompilerIrEffect.MemoryWrite))
-      "a def of an address-taken local writes memory")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect
-          (& scan.marks)
-          (& (irt.instr "%0 = load %3 : i64")))
-        (ir.CompilerIrEffect.MemoryWrite))
-      "a load into an address-taken local writes it")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect
-          (& scan.marks)
-          (& (irt.instr "%3 = add %2, 1 : i64")))
-        (ir.CompilerIrEffect.Pure))
-      "any other local stays pure")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect (& scan.marks) (& (irt.instr "%1 = addr_of %0")))
-        (ir.CompilerIrEffect.Pure))
-      "taking the address reads nothing")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect
-          (&
-            (opt.opt-addr-taken-marks-blocks
-              4
-              (& (irt.blocks "entry:\n return 0"))))
-          (& (irt.instr "%0 = mov 5 : i64")))
-        (ir.CompilerIrEffect.Pure))
-      "a function without an address-taken local keeps the form-only class")))
-
-;; `opt-instr-effect` is the optimizer's one effect classifier: a direct call of
-;; the IR's form-only `compiler-ir-instr-effect` would call a def of an
-;; address-taken local pure (#8514, #8785). So compiler_optimize.tl names it,
-;; qualified, exactly once, inside `opt-instr-effect`.
-(define (opt-test-qualified-instr-effect-count) : i64
-  (let
-    [source : String
-      (byte_buf.to-string (io.read-file "src/compiler_optimize.tl"))]
-    [needle : String ".compiler-ir-instr-effect"]
-    [count : i64 0]
-    (for [start
-      (iterator.range
-        0
-        (+
-          (-
-            (string.string-length (& source))
-            (string.string-length (& needle)))
-          1))]
-      (when
-        (string.is-string-prefix-at (& source) (& needle) start)
-        (+= count 1)))
-    count))
-
-(test
-  opt-instr-effect-sole-classifier
-  (test.assert-i64-eq
-    (opt-test-qualified-instr-effect-count)
-    1
-    "every effect query in compiler_optimize.tl goes through opt-instr-effect"))
-
-;; The per-stage address-taken contract is checked by every stage in a test
-;; build, so a stage that creates an `addr_of` or leaves a stale superset fails
-;; the pipeline that runs it. These are the check's own three failure paths.
-;; A raw pass fixture is off-pipeline: the pass reads the address-taken set the
-;; pass manager installed for its pipeline run, so a direct caller installs it
-;; for the body it hands the pass.
-(define (opt-test-addr-taken-blocks
-  [frame : i64]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (opt.opt-function-addr-taken-install! frame (& blocks))
-  blocks)
-
-(test
-  opt-addr-taken-check-stage-catches-contract-breaks
-  (let
-    [frame : i64 2]
-    [quiet : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump 0))))]
-    [loud : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 1 0 1))))]
-    [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-    ;; The installed set is exact for both fixtures' own bodies.
-    [_quiet : unit (opt.opt-function-addr-taken-install! frame (& quiet))]
-    [_same : unit (opt.opt-addr-taken-check-stage! "fold" frame (& quiet))]
-    [exact? : bool (string.eq (opt.opt-rewrite-ice-last) "")]
-    ;; A stage that creates an `addr_of` is caught.
-    [_created : unit (opt.opt-addr-taken-check-stage! "fold" frame (& loud))]
-    [created? : bool
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `fold` created addr_of")]
-    ;; A stage that deletes one without reinstalling is caught too.
-    [_capture-stale : unit (opt.opt-rewrite-ice-capture! true)]
-    [_loud : unit (opt.opt-function-addr-taken-install! frame (& loud))]
-    [_stale : unit (opt.opt-addr-taken-check-stage! "fold" frame (& quiet))]
-    [stale? : bool
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `fold` left a stale superset without refresh")]
-    [_capture-missing : unit (opt.opt-rewrite-ice-capture! true)]
-    ;; Every pipeline stage needs a row.
-    [_missing : unit
-      (opt.opt-addr-taken-check-stage! "not_a_stage" frame (& quiet))]
-    [missing? : bool
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `not_a_stage` is missing from opt-addr-taken-contract")]
-    (test.assert-true exact? "an exact stage output passes the rescan")
-    (test.assert-true created? "a stage that creates addr_of fails the rescan")
-    (test.assert-true
-      stale?
-      "a stage that deletes addr_of without reinstalling fails")
-    (test.assert-true missing? "a stage without a contract row fails")
-    (opt.opt-rewrite-ice-capture! false)))
-
 ;; --- dead stores to a store-only global --------------------------------------
 ;;
 ;; The store-only rule rides the prune's reachability walk (see OptReachState:
 ;; a global in `globals` but not in `reads` is stored and named nowhere else), so
 ;; every fixture here goes through `opt-prune-unreachable-program` with its
-;; `strip-store-only?` argument. Each refused fact is one fixture: a `Global`
+;; `strip-store-only?` argument. Each refused fact is one fixture: a used
 ;; read, a read that only a `Load` performs, a `prov`ided extern entry (the only
 ;; export marker IR has), `(& g)`, a store through that address, and an address
 ;; held by another global's INITIALIZER, which no body mentions. `ds_store` is
@@ -93167,7 +93200,7 @@ return
     Ordinary
     false))
 
-;; One reader per refused fact: a `Global` read, a read that only a `Load`
+;; One reader per refused fact: a used read, a read that only a `Load`
 ;; performs, `(& g)` (an escape, also what a pointer write goes through), and a
 ;; store through that pointer.
 (define (opt-ds-test-reader [symbols : OptDsTestSymbols]) : ir.CompilerIrFunction
@@ -93180,8 +93213,8 @@ return
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Mov 1 (Global symbols.read) (I64))
-          (ir.CompilerIrInstr.Load 2 (Global symbols.load) (I64))
+          (ir.CompilerIrInstr.Load 1 (GlobalAddr symbols.read) (I64))
+          (ir.CompilerIrInstr.Load 2 (GlobalAddr symbols.load) (I64))
           (ir.ir-gep 3 (GlobalAddr symbols.addressed) (I64 1) (I64))
           (ir.CompilerIrInstr.Mov 4 (GlobalAddr symbols.pointer) (U64))
           (ir.CompilerIrInstr.StorePtr (Var 4) (I64 9) (I64))
@@ -93237,7 +93270,7 @@ return
       (let
         [use : ir.CompilerIrUse (array-ref uses.slots index)]
         (match use.kind
-          [(GlobalUse) (when (= use.id global-name) (+= count 1))]
+          [(GlobalAddrUse) (when (= use.id global-name) (+= count 1))]
           [_ unit])))
     count))
 
@@ -93355,7 +93388,7 @@ return
         true)]
     ;; The read lives ONLY in a function, so the walk has to see it either in
     ;; the callee or, after inlining, in the caller that took the body over;
-    ;; the level-2 inliner really moves the `Global` operand, and the store the
+    ;; the level-2 inliner really moves the read, and the store the
     ;; caller itself performs must survive both spellings.
     [probe : ir.CompilerIrFunction
       (Function
@@ -93367,7 +93400,7 @@ return
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "entry")
             (opt-test-instrs
-              (ir.CompilerIrInstr.Mov 1 (Global symbols.read) (I64))
+              (ir.CompilerIrInstr.Load 1 (GlobalAddr symbols.read) (I64))
               (ir.CompilerIrInstr.Return (Some (Var 1))))))
         Ordinary
         false)]
@@ -93432,7 +93465,7 @@ return
             ;; the definition the dropped store was the only user of is dead too
             [(!= (opt-ds-test-var-defs (& kept-functions) symbols.writer 9) 0)
               3]
-            ;; a `Global` read keeps the cell and its store
+            ;; a read keeps the cell and its store
             [(not (opt-ds-test-global-defines? (& kept-globals) symbols.read))
               4]
             [(!=
@@ -93659,59 +93692,60 @@ return
   [extra : String]
   [expected : String]
   [level : i64]) : bool
-  (opt-inline-actual-case? 2 site body extra expected level))
+  (opt-inline-actual-case? 3 site body extra expected level))
 
 (test
   inline-local-actual-pointer-write
-  ;; #11715: a write through a pointer changes a caller local whose address is
-  ;; taken, so the inlined body reads a copy made at the call.
+  ;; #11715: a write through a pointer changes a caller local, so the inlined
+  ;; body uses the value the caller read before the call.
   (for [level (iterator.range 1 3)]
     (test.assert-true
       (opt-inline-actual-case?
-        3
-        "%1 = addr_of %0\n%2 = call touch(%0, %1) : i64\nreturn %2"
+        5
+        "%3 = alloc i64\n%1 = addr_of %3 storage 1\nstore_ptr %1, %0 : i64\n%4 = load %1 : i64\n%2 = call touch(%4, %1) : i64\nreturn %2"
         "store_ptr %1, 9 : i64\n%2 = add %0, 1 : i64\nreturn %2"
         ""
         "entry:
-  %1 = addr_of %0
-  %3 = mov %0 : i64
+  %3 = alloc i64
+  %1 = addr_of %3 storage 1
+  store_ptr %1, %0 : i64
+  %4 = load %1 : i64
   store_ptr %1, 9 : i64
-  %5 = add %3, 1 : i64
+  %5 = add %4, 1 : i64
   %2 = mov %5 : i64
   return %2
 "
         level)
-      "an address-taken local keeps its call-entry value")))
+      "the argument keeps its call-entry value")))
 
 (test
   inline-local-actual-writing-call
   (test.assert-true
     (opt-inline-actual-case?
       3
-      "%1 = addr_of %0\n%2 = call touch(%0, %1) : i64\nreturn %2"
+      "%1 = lend %0 : i64\n%2 = call touch(%0, %1) : i64\nreturn %2"
       "%2 = call unknown_write(%1) : unit\n%3 = add %0, 1 : i64\nreturn %3"
       ""
       "entry:
-  %1 = addr_of %0
-  %3 = mov %0 : i64
-  %5 = call unknown_write(%1) : unit
-  %6 = add %3, 1 : i64
-  %2 = mov %6 : i64
+  %1 = lend %0 : i64
+  %3 = call unknown_write(%1) : unit
+  %4 = add %0, 1 : i64
+  %2 = mov %4 : i64
   return %2
 "
       2)
-    "a call that may write memory keeps the call-entry value too"))
+    "no call can write a lent value, so the body reads it as it is"))
 
 (test
   inline-local-actual-no-copy
   (test.assert-true
     (opt-inline-actual-case?
       3
-      "%1 = addr_of %0\n%2 = call touch(%0, %1) : i64\nreturn %2"
+      "%1 = lend %0 : i64\n%2 = call touch(%0, %1) : i64\nreturn %2"
       "%2 = call inspect(%1) : i64\nstore @capture_a, %2 : i64\n%3 = add %0, 1 : i64\nreturn %3"
       "function @inspect(p=%0:u64) -> i64 vars 4 {\nentry:\n%1 = entry_argc\n%2 = load %0 : i64\n%3 = add %1, %2 : i64\nreturn %3\n}"
       "entry:
-  %1 = addr_of %0
+  %1 = lend %0 : i64
   %3 = call inspect(%1) : i64
   store @capture_a, %3 : i64
   %4 = add %0, 1 : i64
@@ -93740,127 +93774,129 @@ return
   inline-global-actual-direct-opt1
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "store @capture_a, 9 : i64\n%2 = add %0, %1 : i64\nreturn %2"
       ""
       "entry:
-  %2 = mov @capture_a : i64
+  %2 = load &@capture_a : i64
   store @capture_a, 9 : i64
-  %4 = add %2, %0 : i64
-  %1 = mov %4 : i64
+  %3 = add %2, %0 : i64
+  %1 = mov %3 : i64
   return %1
 "
       1)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-direct-opt2
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "store @capture_a, 9 : i64\n%2 = add %0, %1 : i64\nreturn %2"
       ""
       "entry:
-  %2 = mov @capture_a : i64
+  %2 = load &@capture_a : i64
   store @capture_a, 9 : i64
-  %4 = add %2, %0 : i64
-  %1 = mov %4 : i64
+  %3 = add %2, %0 : i64
+  %1 = mov %3 : i64
   return %1
 "
       2)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-tail-opt2
   (test.assert-true
     (opt-inline-global-actual-case?
-      "tailcall touch(@capture_a, %0) : i64"
+      "%2 = load &@capture_a : i64\ntailcall touch(%2, %0) : i64"
       "store @capture_a, 9 : i64\n%2 = add %0, %1 : i64\nreturn %2"
       ""
       "entry:
-  %2 = mov @capture_a : i64
+  %2 = load &@capture_a : i64
   store @capture_a, 9 : i64
-  %4 = add %2, %0 : i64
-  return %4
+  %3 = add %2, %0 : i64
+  return %3
 "
       2)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-non-writer
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "%2 = add %0, %1 : i64\nreturn %2"
       ""
       "entry:
-  %2 = add @capture_a, %0 : i64
-  %1 = mov %2 : i64
+  %2 = load &@capture_a : i64
+  %3 = add %2, %0 : i64
+  %1 = mov %3 : i64
   return %1
 "
       2)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-different-global
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "store @capture_b, 9 : i64\n%2 = add %0, %1 : i64\nreturn %2"
       ""
       "entry:
+  %2 = load &@capture_a : i64
   store @capture_b, 9 : i64
-  %2 = add @capture_a, %0 : i64
-  %1 = mov %2 : i64
+  %3 = add %2, %0 : i64
+  %1 = mov %3 : i64
   return %1
 "
       2)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-transitive
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "%2 = call write_a() : unit\n%3 = add %0, %1 : i64\nreturn %3"
       "function @write_a() -> unit vars 0 {\nentry:\nstore @capture_a, 9 : i64\nreturn\n}"
       "entry:
-  %2 = mov @capture_a : i64
+  %2 = load &@capture_a : i64
   store @capture_a, 9 : i64
-  %4 = mov unit : unit
-  %5 = add %2, %0 : i64
-  %1 = mov %5 : i64
+  %3 = mov unit : unit
+  %4 = add %2, %0 : i64
+  %1 = mov %4 : i64
   return %1
 "
       2)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-unknown-writer
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "%2 = call unknown_write() : unit\n%3 = add %0, %1 : i64\nreturn %3"
       ""
       "entry:
-  %2 = mov @capture_a : i64
-  %4 = call unknown_write() : unit
-  %5 = add %2, %0 : i64
-  %1 = mov %5 : i64
+  %2 = load &@capture_a : i64
+  %3 = call unknown_write() : unit
+  %4 = add %2, %0 : i64
+  %1 = mov %4 : i64
   return %1
 "
       2)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-conditional
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "branch %1, yes, no\nyes:\nstore @capture_a, 9 : i64\n%2 = add %0, %1 : i64\nreturn %2\nno:\nreturn %0"
       ""
       "entry:
-  %2 = mov @capture_a : i64
+  %2 = load &@capture_a : i64
   jump i0.entry
 
 i0.entry:
@@ -93868,78 +93904,79 @@ i0.entry:
 
 i0.yes:
   store @capture_a, 9 : i64
-  %4 = add %2, %0 : i64
+  %3 = add %2, %0 : i64
   jump i0.cont
 
 i0.no:
   jump i0.cont
 
 i0.cont:
-  %1 = phi [%4, i0.yes], [%2, i0.no] : i64
+  %1 = phi [%3, i0.yes], [%2, i0.no] : i64
   return %1
 "
       2)
-    "global actuals retain call-entry values and non-writers keep direct operands"))
+    "a global actual is loaded at the call and keeps that value"))
 
 (test
   inline-global-actual-call-non-writer
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "%2 = call inspect_args() : i64\n%3 = add %0, %1 : i64\nreturn %3"
       "function @inspect_args() -> i64 vars 1 {\nentry:\n%0 = entry_argc\nreturn %0\n}"
       "entry:
-  %2 = call inspect_args() : i64
-  %3 = add @capture_a, %0 : i64
-  %1 = mov %3 : i64
+  %2 = load &@capture_a : i64
+  %3 = call inspect_args() : i64
+  %4 = add %2, %0 : i64
+  %1 = mov %4 : i64
   return %1
 "
       2)
-    "mod-ref distinguishes the captured cell even when the nested call stays out of line"))
+    "a nested call cannot change a global actual that is already loaded"))
 
 (test
   inline-global-actual-call-different-global
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "%2 = call write_b() : i64\n%3 = add %0, %1 : i64\nreturn %3"
       "function @write_b() -> i64 vars 1 {\nentry:\n%0 = entry_argc\nstore @capture_b, 9 : i64\nreturn %0\n}"
       "entry:
-  %2 = call write_b() : i64
-  %3 = add @capture_a, %0 : i64
-  %1 = mov %3 : i64
+  %2 = load &@capture_a : i64
+  %3 = call write_b() : i64
+  %4 = add %2, %0 : i64
+  %1 = mov %4 : i64
   return %1
 "
       2)
-    "mod-ref distinguishes the captured cell even when the nested call stays out of line"))
+    "a nested call cannot change a global actual that is already loaded"))
 
 (test
   inline-global-actual-call-same-global
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "%2 = call write_a() : i64\n%3 = add %0, %1 : i64\nreturn %3"
       "function @write_a() -> i64 vars 1 {\nentry:\n%0 = entry_argc\nstore @capture_a, 9 : i64\nreturn %0\n}"
       "entry:
-  %2 = mov @capture_a : i64
-  %4 = call write_a() : i64
-  %5 = add %2, %0 : i64
-  %1 = mov %5 : i64
+  %2 = load &@capture_a : i64
+  %3 = call write_a() : i64
+  %4 = add %2, %0 : i64
+  %1 = mov %4 : i64
   return %1
 "
       2)
-    "mod-ref distinguishes the captured cell even when the nested call stays out of line"))
+    "a nested call cannot change a global actual that is already loaded"))
 
 (test
   inline-global-actual-address-and-arity
   (let
     [params (irt.params "a=%0:u64, x=%1:i64")]
-    [blocks (irt.blocks "entry:\nstore @capture_a, 9 : i64\nreturn %0")]
     [name (ir.compiler-ir-symbol "capture_a")]
     [args : (Array ir.CompilerIrCallArgs 3)
       (array
         (Nil)
-        (One (Global name))
+        (One (GlobalAddr name))
         (ir.compiler-ir-call-args-two (GlobalAddr name) (I64 10)))]
     (for [index (iterator.range 0 (array-length args))]
       (let
@@ -93947,29 +93984,23 @@ i0.cont:
           (opt.opt-inline-arg-staging
             (& params)
             (& (array-ref args index))
-            (& blocks)
-            (& (opt.opt-sym-map-empty))
             false
             -1)]
         (test.assert-i64-eq
           plan.count
           0
-          "invalid arity and global addresses are never captured")
-        (test.assert-i64-eq
-          (array-length plan.args)
-          0
-          "no snapshot slots allocated")))))
+          "invalid arity and global addresses are never captured")))))
 
 (test
   inline-global-actual-pointer-write
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, %0) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1"
       "store_ptr %1, 9 : i64\n%2 = add %0, %1 : i64\nreturn %2"
       ""
-      "entry:\nstore_ptr %0, 9 : i64\n%2 = add @capture_a, %0 : i64\n%1 = mov %2 : i64\nreturn %1"
+      "entry:\n%2 = load &@capture_a : i64\nstore_ptr %0, 9 : i64\n%3 = add %2, %0 : i64\n%1 = mov %3 : i64\nreturn %1"
       2)
-    "a pointer write cannot change a scalar cell whose address never exists"))
+    "a pointer write cannot change a global actual that is already loaded"))
 
 ;; #12550: another object can hold the address of a cell it defines, of one this
 ;; program provides to it, and of any global of a library.
@@ -93978,27 +94009,25 @@ i0.cont:
   (let
     [own "global @capture_b : i64 = 11\n"]
     [body
-      "(x=%0:i64) -> i64 vars 2 {\nentry:\n%1 = call touch(@capture_a, %0) : i64\nreturn %1\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\nstore_ptr %1, 9 : i64\nreturn %0\n}\n"]
+      "(x=%0:i64) -> i64 vars 3 {\nentry:\n%2 = load &@capture_a : i64\n%1 = call touch(%2, %0) : i64\nreturn %1\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\nstore_ptr %1, 9 : i64\nreturn %0\n}\n"]
     [define-cell "global @capture_a : i64 = 7\n"]
     [declare-cell "extern @capture_a symbol \"capture_a\" : i64 abi typelisp"]
     [saved
-      "entry:\n%2 = mov @capture_a : i64\nstore_ptr %0, 9 : i64\n%1 = mov %2 : i64\nreturn %1"]
-    [direct
-      "entry:\nstore_ptr %0, 9 : i64\n%1 = mov @capture_a : i64\nreturn %1"]
+      "entry:\n%2 = load &@capture_a : i64\nstore_ptr %0, 9 : i64\n%1 = mov %2 : i64\nreturn %1"]
     (test.assert-true
       (opt-inline-program-case?
         (str_cat.str-cat (& own) (& define-cell) "function @main" (& body))
         "main"
-        (string.copy (& direct))
+        (string.copy (& saved))
         2)
-      "a closed program's own cell needs no copy")
+      "a closed program's own cell is read at the call")
     (test.assert-true
       (opt-inline-program-case?
         (str_cat.str-cat (& own) (& declare-cell) "\nfunction @main" (& body))
         "main"
         (string.copy (& saved))
         2)
-      "a cell of another object is copied at the call")
+      "a cell of another object is read at the call")
     (test.assert-true
       (opt-inline-program-case?
         (str_cat.str-cat
@@ -94010,23 +94039,23 @@ i0.cont:
         "main"
         (string.copy (& saved))
         2)
-      "a cell provided to a linked archive is copied at the call")
+      "a cell provided to a linked archive is read at the call")
     (test.assert-true
       (opt-inline-program-case?
         (str_cat.str-cat (& own) (& define-cell) "function @exported" (& body))
         "exported"
         (string.copy (& saved))
         2)
-      "a library's cell is copied at the call")))
+      "a library's cell is read at the call")))
 
 (test
   inline-global-actual-aliased-pointer-write
   (test.assert-true
     (opt-inline-global-actual-case?
-      "%1 = call touch(@capture_a, &@capture_a) : i64\nreturn %1"
+      "%2 = load &@capture_a : i64\n%1 = call touch(%2, &@capture_a) : i64\nreturn %1"
       "store_ptr %1, 9 : i64\nreturn %0"
       ""
-      "entry:\n%2 = mov @capture_a : i64\nstore_ptr &@capture_a, 9 : i64\n%1 = mov %2 : i64\nreturn %1"
+      "entry:\n%2 = load &@capture_a : i64\nstore_ptr &@capture_a, 9 : i64\n%1 = mov %2 : i64\nreturn %1"
       2)
     "taking the scalar cell address retains its call-entry snapshot"))
 
@@ -94040,14 +94069,13 @@ i0.cont:
         "store @capture_a, 9 : i64\nreturn %0"
         "%2 = call mutate(%1) : unit\nreturn %0"
         "%2 = call opaque(%1) : unit\nreturn %0")]
-    [expected : (Array i64 12) (array 0 0 1 1 1 1 0 0 1 1 1 1)]
     (for [escaped (iterator.range 0 2)]
       (for [ty (iterator.range 0 (array-length types))]
         (match (irt.program
           (str_cat.str-cat
             (if (= ty 0)
               "global @capture_a : i64 = 7\n"
-              "global @capture_a : Cell = runtime-init@init\n")
+              "global @capture_a : Cell = runtime-init@init inline 16 8\n")
             "function @mutate(p=%0:u64) -> unit vars 1 {\nentry:\nstore_ptr %0, 9 : i64\nreturn\n}\n"
             (if (= escaped 0)
               ""
@@ -94055,10 +94083,7 @@ i0.cont:
           [(Program globals functions _ _)
             (let
               [_install : unit
-                (opt.opt-inline-owned-state-install!
-                  (& functions)
-                  (& globals)
-                  (& (ir.compiler-ir-extern-seq-empty)))]
+                (opt.opt-inline-owned-state-install! (& functions))]
               (for [body (iterator.range 0 (array-length bodies))]
                 (let
                   [params
@@ -94067,29 +94092,18 @@ i0.cont:
                         "value=%0:"
                         (string.copy (array-ref types ty))
                         ", ptr=%1:u64"))]
-                  [blocks
-                    (irt.blocks
-                      (str_cat.str-cat
-                        "entry:\n"
-                        (string.copy (array-ref bodies body))))]
                   [args
                     (ir.compiler-ir-call-args-two
-                      (Global (ir.compiler-ir-symbol "capture_a"))
+                      (if (= ty 0)
+                        (Var 1)
+                        (GlobalAddr (ir.compiler-ir-symbol "capture_a")))
                       (Var 0))]
                   [plan
-                    (opt.opt-inline-arg-staging
-                      (& params)
-                      (& args)
-                      (& blocks)
-                      (& (opt.opt-sym-map-empty))
-                      false
-                      -1)]
+                    (opt.opt-inline-arg-staging (& params) (& args) false -1)]
                   (test.assert-i64-eq
                     plan.count
-                    (if (= escaped 1)
-                      1
-                      (array-ref expected (+ (* body 3) ty)))
-                    "cell facts spare word and reference values; payload copies and escaped cells retain snapshots")))
+                    0
+                    "a loaded word and the address of a global hold what the call was given")))
               (opt.opt-inline-owned-state-reset! true))])))))
 
 (test
@@ -94120,21 +94134,23 @@ i0.cont:
     (let
       [lib-src : String
         "global @lib_const_cell : i64 = 7
-         global @lib_arr : (__tl_dyn-array i64) = unit
+         global @lib_arr : (__tl_dyn-array i64) = unit inline 16 8
          function @lib_helper(p=%0:(& r (__tl_dyn-array i64))) -> i64 vars 3 {
          entry:
            %1 = gep %0, 1 : i64
            %2 = load %1 : i64
            return %2
          }
-         function @lib_caller() -> i64 vars 1 {
+         function @lib_caller() -> i64 vars 4 {
          entry:
-           %0 = call lib_helper(@lib_arr) : i64
+           %3 = load &@lib_arr : i64
+           %0 = call lib_helper(%3) : i64
            return %0
          }
-         function @lib_read_global() -> i64 vars 1 {
+         function @lib_read_global() -> i64 vars 5 {
          entry:
-           %0 = add @lib_const_cell, 1 : i64
+           %4 = load &@lib_const_cell : i64
+           %0 = add %4, 1 : i64
            return %0
          }"]
       [lib-prog : ir.CompilerIrProgram (irt.program (string.copy (& lib-src)))]
@@ -94734,13 +94750,13 @@ i0.cont:
            branch %1, pos, done
          pos:
            %2 = add %0, 1 : i64
-           %3 = safe_mod %2, 1000000007 : i64
+           %3 = mod %2, 1000000007 : i64
            return %3
          done:
            return 0
          }")]
     (test.assert-true
-      (string.contains (& wrap-ir) "safe_mod ")
+      (string.contains (& wrap-ir) " = mod ")
       "wrapping add keeps mod")
     (test.assert-true
       (not (string.contains (& wrap-ir) "1000000007 : u64"))
@@ -94785,9 +94801,9 @@ i0.cont:
         "function @div_retype(x=%0:i64) -> i64 vars 7 {
          entry:
            %1 = bit_and %0, 65535 : i64
-           %2 = safe_mod %1, 1000000007 : i64
-           %3 = safe_div %1, 3 : i64
-           %4 = safe_div %1, 7 : i64
+           %2 = mod %1, 1000000007 : i64
+           %3 = div %1, 3 : i64
+           %4 = div %1, 7 : i64
            %5 = add %2, %3 : i64
            %6 = add %5, %4 : i64
            return %6
@@ -95089,7 +95105,7 @@ i0.cont:
         "x=%0:u32"
         6
         "entry:
-           %1 = addr_of %0
+           %1 = addr_of %0 storage 1
            %2 = shr %0, 7 : u32
            store_ptr %1, 0 : u32
            %3 = shl %0, 25 : u32
@@ -95113,7 +95129,7 @@ i0.cont:
      function @ig_ctor(out=%0:u64, n=%1:i64) -> u64 vars 9 {
      entry:
        %7 = alloc i64
-       %2 = addr_of %7
+       %2 = addr_of %7 storage 1
        %3 = gep %2, 0 : u8
        store_ptr %3, 0 : i64
        %4 = gep %2, 8 : u8
@@ -95131,7 +95147,7 @@ i0.cont:
      function @ig_init_copy_a(cell=%0:u64) -> u64 vars 6 {
      entry:
        %1 = alloc i64
-       %2 = addr_of %1
+       %2 = addr_of %1 storage 1
        %3 = call ig_ctor(%2, 4) : u64
        copy_bytes %0, %3, 16
        return %0
@@ -95139,7 +95155,7 @@ i0.cont:
      function @ig_init_copy_b(cell=%0:u64) -> u64 vars 6 {
      entry:
        %1 = alloc i64
-       %2 = addr_of %1
+       %2 = addr_of %1 storage 1
        %3 = call ig_ctor(%2, 4) : u64
        copy_bytes %0, %3, 16
        return %0
@@ -95155,7 +95171,7 @@ i0.cont:
      function @ig_init_mutated(cell=%0:u64) -> u64 vars 8 {
      entry:
        %1 = alloc i64
-       %2 = addr_of %1
+       %2 = addr_of %1 storage 1
        %3 = call ig_ctor(%2, 4) : u64
        copy_bytes %0, %3, 16
        %4 = call ig_nop(%0) : u64
@@ -95166,7 +95182,7 @@ i0.cont:
        branch %1, fast, slow
      fast:
        %2 = alloc i64
-       %3 = addr_of %2
+       %3 = addr_of %2 storage 1
        %4 = call ig_ctor(%3, 4) : u64
        copy_bytes %0, %4, 16
        return %0
@@ -95180,13 +95196,13 @@ i0.cont:
        branch %2, b, tail_arm
      a:
        %3 = alloc i64
-       %4 = addr_of %3
+       %4 = addr_of %3 storage 1
        %5 = call ig_ctor(%4, 4) : u64
        copy_bytes %0, %5, 16
        return %0
      b:
        %6 = alloc i64
-       %7 = addr_of %6
+       %7 = addr_of %6 storage 1
        %8 = call ig_ctor(%7, 7) : u64
        copy_bytes %0, %8, 16
        return %0
@@ -95358,7 +95374,7 @@ i0.cont:
     (test.assert-true
       (opt.opt-verify-ok? (& (opt-verify-program (& ok-program))))
       "valid inline global and matching sret initializer verify"))
-  ;; 1. Word RuntimeGlobal whose initializer declares ReturnStorage is rejected.
+  ;; 1. Word global whose runtime initializer declares ReturnStorage is rejected.
   (test.assert-true
     (opt-verify-program-err-contains?
       "global @word_g : SretValue = runtime-init@word_init
@@ -95614,7 +95630,7 @@ i0.cont:
       (begin
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)
-          (ir.CompilerIrInstr.AddrOf 1 0 0))
+          (ir.CompilerIrInstr.AddrOf 1 0 1))
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)
           (ir.CompilerIrInstr.Jump 1)))]
@@ -95758,7 +95774,7 @@ i0.cont:
       (begin
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)
-          (ir.CompilerIrInstr.AddrOf 3 0 0))
+          (ir.CompilerIrInstr.AddrOf 3 0 1))
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)
           (ir.CompilerIrInstr.Load
@@ -95781,10 +95797,10 @@ i0.cont:
           (ir.CompilerIrInstr.Load 0 (ir.CompilerIrValue.I64 0) dyn-ty))
         (ir.compiler-ir-instr-builder-push!
           (&mut b1-builder)
-          (ir.CompilerIrInstr.AddrOf 4 1 0))
+          (ir.CompilerIrInstr.AddrOf 4 1 1))
         (ir.compiler-ir-instr-builder-push!
           (&mut b1-builder)
-          (ir.CompilerIrInstr.AddrOf 5 2 0))
+          (ir.CompilerIrInstr.AddrOf 5 2 1))
         (ir.compiler-ir-instr-builder-push!
           (&mut b1-builder)
           (ir.CompilerIrInstr.Return
@@ -96379,18 +96395,18 @@ i0.cont:
         (ir.CompilerIrValue.Var 10)
         0)]
     [nested-elem-store : opt.OptLoadStoreClass
-      (opt.OptLoadStoreClass.OptLoadStoreElement (ast.AstType.I64) false)]
+      (opt.OptLoadStoreClass.OptLoadStoreElement false)]
     [scalar-elem-store : opt.OptLoadStoreClass
-      (opt.OptLoadStoreClass.OptLoadStoreElement (ast.AstType.I64) true)]
+      (opt.OptLoadStoreClass.OptLoadStoreElement true)]
     (test.assert-true
       (not
-        (opt-load-entry-survives-store-location?
+        (opt.opt-load-entry-survives-store-location?
           type-segment-bases
           (& nested-elem-store)
           (& header-entry)))
-      "non-header-free OptLoadStoreElement kills same-class header load")
+      "non-header-free OptLoadStoreElement kills header load")
     (test.assert-true
-      (opt-load-entry-survives-store-location?
+      (opt.opt-load-entry-survives-store-location?
         type-segment-bases
         (& scalar-elem-store)
         (& header-entry))
@@ -96778,7 +96794,7 @@ i0.cont:
       (irt.blocks
         "entry:
          %0 = alloc i64
-         %1 = addr_of %0
+         %1 = addr_of %0 storage 1
          %2 = load %1 : i64
          branch %3, left, right
          left:
@@ -97997,7 +98013,7 @@ i0.cont:
 (test
   c215-c193-verify-ir-hardening
   (let
-    ;; 1. Non-SSA final IR: reject OOB def, OOB use, RuntimeGlobal, bad phi pred,
+    ;; 1. Non-SSA final IR: reject OOB def, OOB use, bad phi pred,
     ;;    and dead phi; accept valid non-SSA.
     [non-ssa-oob-def : ir.CompilerIrFunction
       (irt.func
@@ -98008,22 +98024,6 @@ i0.cont:
            %2 = mov 2 : i64
            return
          }")]
-    [non-ssa-rt-global : ir.CompilerIrFunction
-      (Function
-        (ir.compiler-ir-symbol "f_rt")
-        (ir.compiler-ir-param-seq-empty)
-        (Unit)
-        1
-        (ir.compiler-ir-blocks
-          (Block
-            (ir.compiler-ir-label "entry")
-            (ir.compiler-ir-instr-seq4
-              (Mov 0 (I64 0) (I64))
-              (Mov 0 (I64 1) (I64))
-              (StorePtr (RuntimeGlobal 2) (Var 0) (I64))
-              (Return (No)))))
-        (Ordinary)
-        false)]
     [non-ssa-bad-phi-pred : ir.CompilerIrFunction
       (irt.func
         "function @f() -> i64 vars 2 {
@@ -98225,11 +98225,6 @@ i0.cont:
         (opt.opt-verify-final-function (& non-ssa-oob-def))
         "optimizer verify: var out of frame bounds")
       "final verifier rejects out-of-frame def even in non-SSA function")
-    (test.assert-true
-      (not
-        (opt.opt-verify-ok?
-          (& (opt.opt-verify-final-function (& non-ssa-rt-global)))))
-      "final verifier rejects RuntimeGlobal value in non-SSA function")
     (test.assert-true
       (opt-verify-error-ok?
         (opt.opt-verify-final-function (& non-ssa-bad-phi-pred))
@@ -98541,7 +98536,8 @@ i0.cont:
          entry:
            %0 = mov 65537 : i64
            store @g, %0 : i64
-           %1 = cast @g : i64 to u16
+           %5 = load &@g : i64
+           %1 = cast %5 : i64 to u16
            %2 = cast %1 : u16 to i64
            %3 = mov 1 : i64
            %4 = eq %2, %3 : i64
@@ -98621,11 +98617,10 @@ i0.cont:
     [gc-blocks (opt.opt-function-blocks (& gc-func))]
     [gc-doms : opt.OptDomInfo
       (__tl-project-field (opt.opt-cfg-context-build gc-blocks) doms)]
-    [gc-addr : (__tl_dyn-array bool) (__tl_make-array bool 8)]
     [gc-facts : opt.OptGlobalFactTable
       (opt.opt-global-fact-table
         0
-        (& (opt.opt-global-facts-from-blocks (Copy) (& gc-addr) gc-blocks)))]
+        (& (opt.opt-global-facts-from-blocks (Copy) gc-blocks)))]
     [gc-packs : opt.OptGlobalFactTable
       (opt.opt-global-fact-table 0 (& (opt.opt-global-facts-new)))]
     [gc-uses : (__tl_dyn-array i32)
@@ -99051,7 +99046,7 @@ i0.cont:
         "function @sw_local_sroa(x=%0:i64) -> i64 vars 12 {
          entry:
            %1 = alloc i64
-           %2 = addr_of %1
+           %2 = addr_of %1 storage 1
            store_ptr %2, %0 : u8
            %3 = load %2 : u8
            %4 = eq %3, 0 : u8
@@ -100133,64 +100128,108 @@ i0.cont:
      global @wide : i64 = 17179869184
      global @startup : i64 = runtime-init@init
      global @narrow : i8 = 255
-     function @views(data=%0:u64, len=%1:i64) -> i64 vars 9 {
+     function @views(data=%0:u64, len=%1:i64) -> i64 vars 17 {
      entry:
-       %2 = pack [%0, @width] : (& r (Slice i64))
+       %9 = load &@width : i64
+       %2 = pack [%0, %9] : (& r (Slice i64))
        %3 = pack [%0, %1] : (&mut r (Slice i64))
-       %4 = pack [@stored, @taken] : (Tuple i64 i64)
-       %5 = pack [@wide, @startup] : (Tuple i64 i64)
-       %6 = pack [@narrow, @width] : (Tuple i8 i64)
+       %10 = load &@stored : i64
+       %11 = load &@taken : i64
+       %4 = pack [%10, %11] : (Tuple i64 i64)
+       %12 = load &@wide : i64
+       %13 = load &@startup : i64
+       %5 = pack [%12, %13] : (Tuple i64 i64)
+       %14 = load &@narrow : i8
+       %15 = load &@width : i64
+       %6 = pack [%14, %15] : (Tuple i8 i64)
        %7 = word %3, 1 : i64
-       bounds_check @width, %7 message \"short\"
+       %16 = load &@width : i64
+       bounds_check %16, %7 message \"short\"
        %8 = word %2, 1 : i64
        return %8
      }
-     function @init() -> i64 vars 1 {
+     function @init() -> i64 vars 18 {
      entry:
        store @stored, 1 : i64
-       %0 = pack [&@taken, @width] : (Tuple (Ptr i64) i64)
+       %17 = load &@width : i64
+       %0 = pack [&@taken, %17] : (Tuple (Ptr i64) i64)
        return 2
      }")
     [(Program globals functions _ _)
       (let
-        [table (opt-test-const-divisors globals (& functions))]
+        [table (opt-test-const-divisors (& globals) (& functions))]
         [blocks
           (opt.opt-function-blocks
             (ir.compiler-ir-function-seq-borrow (& functions) 0))]
         [text
           (irt.blocks-text
             (opt-const-divisor-rewrite-blocks
+              (& globals)
               table
               (ir.clone-compiler-ir-block-list blocks)))]
         (test.assert-true
           (and
-            (string.contains (& text) "pack [%0, 12] : (& r (Slice i64))")
-            (string.contains (& text) "pack [-1, 12] : (Tuple i8 i64)"))
-          "O2 substitutes normalized integer globals in typed Pack words")
+            (string.contains (& text) "%9 = mov 12 : i64")
+            (string.contains (& text) "%14 = mov -1 : i8")
+            (string.contains (& text) "%15 = mov 12 : i64"))
+          "the words of a Pack come from normalized integer literals")
         (test.assert-true
           (and
-            (string.contains (& text) "pack [@stored, @taken]")
-            (string.contains (& text) "pack [@wide, @startup]"))
+            (string.contains (& text) "%10 = load &@stored : i64")
+            (string.contains (& text) "%11 = load &@taken : i64")
+            (string.contains (& text) "%12 = load &@wide : i64")
+            (string.contains (& text) "%13 = load &@startup : i64"))
           "stores, escaped addresses, wide powers and runtime initializers stay symbolic")
         (test.assert-true
           (and
             (string.contains (& text) "pack [%0, %1] : (&mut r (Slice i64))")
-            (string.contains (& text) "bounds_check 12, %7"))
+            (string.contains (& text) "%16 = mov 12 : i64")
+            (string.contains (& text) "bounds_check %16, %7"))
           "a known index still needs the other view's runtime length"))]))
 
 (test
-  opt-os-const-global-subst-extended-instrs
+  opt-const-global-loads-in-every-position
+  ;; The loads that feed a Pack, a call, a select, a phi, a tail call and a return.
+  ;; A literal takes the place of each load of a constant global at the type of its
+  ;; cell, and copy propagation carries it into the operand.
   (let
+    [builder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 3)]
+    [_const : unit
+      (opt-test-global-builder-push!
+        (&mut builder)
+        (opt-test-symbol "cg_ext_const")
+        (I64)
+        (I64 42))]
+    [_narrow : unit
+      (opt-test-global-builder-push!
+        (&mut builder)
+        (opt-test-symbol "cg_ext_narrow")
+        (I8)
+        (I64 255))]
+    [_mut : unit
+      (opt-test-global-builder-push!
+        (&mut builder)
+        (opt-test-symbol "cg_ext_mut")
+        (I64)
+        (I64 1))]
+    [globals (ir.compiler-ir-global-builder-to-seq builder)]
     [blocks
       (irt.blocks
         "entry:
-           %10 = pack [@cg_ext_const, @cg_ext_mut] : (Tuple i64 i64)
-           %11 = call cg_ext_callee(@cg_ext_const, @cg_ext_mut) : i64
-           %12 = select true, @cg_ext_narrow, @cg_ext_mut lanes 0 : i8
-           %13 = phi [@cg_ext_narrow, entry], [@cg_ext_mut, join] : i8
-           tailcall cg_ext_callee(@cg_ext_const) : i64
+           %1 = load &@cg_ext_const : i64
+           %2 = load &@cg_ext_mut : i64
+           %3 = load &@cg_ext_narrow : i8
+           %10 = pack [%1, %2] : (Tuple i64 i64)
+           %11 = call cg_ext_callee(%1, %2) : i64
+           %12 = select true, %3, %3 lanes 0 : i8
+           branch true, join, tail
+         tail:
+           tailcall cg_ext_callee(%1) : i64
          join:
-           return @cg_ext_const")]
+           %13 = phi [%3, entry] : i8
+           %4 = load &@cg_ext_const : i64
+           return %4")]
     [table (opt_i64_i64_map.with-capacity 8)]
     (opt_i64_i64_map.insert-ref!
       (&mut table)
@@ -100201,36 +100240,26 @@ i0.cont:
       (ir.compiler-ir-symbol-id (opt-test-symbol "cg_ext_narrow"))
       255)
     (let
-      [os-str
-        (irt.blocks-text
-          (opt.opt-const-divisor-rewrite-blocks-for-size
-            (& (opt.opt-sym-map-from-map (& table)))
-            true
-            (& (ast.AstType.I64))
-            (ir.clone-compiler-ir-block-list (& blocks))))]
-      [o2-str
+      [input (irt.blocks-text (ir.clone-compiler-ir-block-list (& blocks)))]
+      [output
         (irt.blocks-text
           (opt-const-divisor-rewrite-blocks
+            (& globals)
             table
             (ir.clone-compiler-ir-block-list (& blocks))))]
-      [input (irt.blocks-text blocks)]
+      (set!
+        input
+        (string.replace input "%1 = load &@cg_ext_const" "%1 = mov 42"))
+      (set!
+        input
+        (string.replace input "%3 = load &@cg_ext_narrow" "%3 = mov -1"))
+      (set!
+        input
+        (string.replace input "%4 = load &@cg_ext_const" "%4 = mov 42"))
       (test.assert-owned-string-eq
-        os-str
-        (irt.blocks-text
-          (irt.blocks
-            "entry:
-               %10 = pack [42, @cg_ext_mut] : (Tuple i64 i64)
-               %11 = call cg_ext_callee(42, @cg_ext_mut) : i64
-               %12 = select true, -1, @cg_ext_mut lanes 0 : i8
-               %13 = phi [-1, entry], [@cg_ext_mut, join] : i8
-               tailcall cg_ext_callee(42) : i64
-             join:
-               return 42"))
-        "size-opt substitutes and normalizes Pack, Call, Select, Phi, TailCall and Return operands")
-      (test.assert-owned-string-eq
-        o2-str
-        (string.replace input "pack [@cg_ext_const," "pack [42,")
-        "only Pack changes among these instructions at O2"))))
+        output
+        input
+        "only the loads of constant globals change, each to its normalized literal"))))
 
 (test
   opt-os-const-global-narrow-cast-normalization
@@ -100244,7 +100273,6 @@ i0.cont:
     [g-u32-wrap : i64 (opt-test-symbol "cg_norm_u32_wrap")]
     [g-char : i64 (opt-test-symbol "cg_norm_char")]
     [g-f64 : i64 (opt-test-symbol "cg_norm_f64")]
-    [f-callee : i64 (opt-test-symbol "cg_norm_callee")]
     [gbuilder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 6)]
     (opt-test-global-builder-push! (&mut gbuilder) g-i8 (I8) (I64 255))
@@ -100297,92 +100325,41 @@ i0.cont:
         (opt_i64_i64_map.contains? (& table) (ir.compiler-ir-symbol-id g-f64))
         "f64 global with I64 initializer is excluded from const-divisors")
       (let
-        [lbl-entry : i64 (ir.compiler-ir-label "entry")]
-        [lbl-r1 : i64 (ir.compiler-ir-label "r1")]
-        [lbl-r2 : i64 (ir.compiler-ir-label "r2")]
-        [lbl-r3 : i64 (ir.compiler-ir-label "r3")]
-        [call-args : (__tl_dyn-array ir.CompilerIrValue)
-          (__tl_make-array ir.CompilerIrValue 5)]
-        [pack-slots : (__tl_dyn-array ir.CompilerIrValue)
-          (__tl_make-array ir.CompilerIrValue 4)]
-        (set! (array-ref call-args 0) (Global g-i8))
-        (set! (array-ref call-args 1) (Global g-u8))
-        (set! (array-ref call-args 2) (Global g-u32-wrap))
-        (set! (array-ref call-args 3) (Global g-u32-neg))
-        (set! (array-ref call-args 4) (Global g-char))
-        (set! (array-ref pack-slots 0) (Global g-i8))
-        (set! (array-ref pack-slots 1) (Global g-u8))
-        (set! (array-ref pack-slots 2) (Global g-u32-neg))
-        (set! (array-ref pack-slots 3) (Global g-f64))
-        (let
-          [blocks : ir.CompilerIrBlockList
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                lbl-entry
-                (opt-test-instrs
-                  (ir.CompilerIrInstr.Pack
-                    10
-                    (ir.CompilerIrValueSeq pack-slots 4)
-                    (I64))
-                  (ir.ir-call 11 f-callee (Array call-args) (I64))
-                  (ir.CompilerIrInstr.TailCall
-                    f-callee
-                    (One (Global g-i8))
-                    (I8))))
-              (ir.CompilerIrBlock.Block
-                lbl-r1
-                (opt-test-instrs
-                  (ir.CompilerIrInstr.Return (Some (Global g-i8)))))
-              (ir.CompilerIrBlock.Block
-                lbl-r2
-                (opt-test-instrs
-                  (ir.CompilerIrInstr.Return (Some (Global g-u8)))))
-              (ir.CompilerIrBlock.Block
-                lbl-r3
-                (opt-test-instrs
-                  (ir.CompilerIrInstr.Return (Some (Global g-u32-neg))))))]
-          [ret-i64 : ast.AstType (I64)]
-          [rewritten : ir.CompilerIrBlockList
-            (opt.opt-const-divisor-rewrite-blocks-for-size
-              (& (opt.opt-sym-map-from-map (& table)))
-              true
-              (& ret-i64)
-              (ir.clone-compiler-ir-block-list (& blocks)))]
-          [rendered : String
-            (opt-test-render-func
-              (&
-                (ir.CompilerIrFunction.Function
-                  (opt-test-symbol "cg_norm_fn")
-                  (ir.compiler-ir-param-seq-empty)
-                  (I64)
-                  16
-                  rewritten
-                  Ordinary
-                  false)))]
-          (test.assert-true
-            (string.contains
-              (& rendered)
-              "pack [-1, 0, @cg_norm_u32_neg, @cg_norm_f64]")
-            "Pack emits normalized narrow values and leaves excluded globals")
-          (test.assert-true
-            (string.contains
-              (& rendered)
-              "call cg_norm_callee(-1, 0, 5, @cg_norm_u32_neg, @cg_norm_char)")
-            "Call emits normalized narrow values and leaves excluded globals")
-          (test.assert-true
-            (string.contains (& rendered) "tailcall cg_norm_callee(-1)")
-            "TailCall emits normalized narrow i8 value")
-          (test.assert-true
-            (string.contains (& rendered) "return -1")
-            "Return emits normalized narrow i8 value")
-          (test.assert-true
-            (string.contains (& rendered) "return 0")
-            "Return emits normalized narrow u8 value")
-          (test.assert-true
-            (string.contains (& rendered) "return @cg_norm_u32_neg")
-            "Return keeps excluded u32 -1 global")))
-      ;; Direct-caller defense-in-depth: Return also normalizes against ret-ty
-      ;; even if a caller passes an unnormalized raw map entry.
+        [blocks : ir.CompilerIrBlockList
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (opt-test-instrs
+                (ir.CompilerIrInstr.Load 0 (GlobalAddr g-i8) (I8))
+                (ir.CompilerIrInstr.Load 1 (GlobalAddr g-u8) (U8))
+                (ir.CompilerIrInstr.Load 2 (GlobalAddr g-u32-wrap) (U32))
+                (ir.CompilerIrInstr.Load 3 (GlobalAddr g-u32-neg) (U32))
+                (ir.CompilerIrInstr.Load 4 (GlobalAddr g-char) (Char))
+                (ir.CompilerIrInstr.Load 5 (GlobalAddr g-f64) (F64))
+                (irt.instr "return 0"))))]
+        [text : String
+          (irt.blocks-text
+            (opt-const-divisor-rewrite-blocks (& globals) table blocks))]
+        (test.assert-true
+          (string.contains (& text) "%0 = mov -1 : i8")
+          "a load of an i8 global becomes its normalized literal")
+        (test.assert-true
+          (string.contains (& text) "%1 = mov 0 : u8")
+          "a load of a u8 global becomes its normalized literal")
+        (test.assert-true
+          (string.contains (& text) "%2 = mov 5 : u32")
+          "a load of a wrapped u32 global becomes its normalized literal")
+        (test.assert-true
+          (string.contains (& text) "%3 = load &@cg_norm_u32_neg : u32")
+          "an excluded u32 -1 global keeps its load")
+        (test.assert-true
+          (string.contains (& text) "%4 = load &@cg_norm_char : char")
+          "a char global keeps its load")
+        (test.assert-true
+          (string.contains (& text) "%5 = load &@cg_norm_f64 : f64")
+          "an f64 global keeps its load"))
+      ;; Defense in depth: the rewrite normalizes even a raw map entry to the
+      ;; type of the load.
       (let
         [raw-table : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
         (opt_i64_i64_map.insert-ref!
@@ -100394,56 +100371,22 @@ i0.cont:
           (ir.compiler-ir-symbol-id g-u8)
           256)
         (let
-          [ret-i8 : ast.AstType (I8)]
-          [ret-u8 : ast.AstType (U8)]
-          [b-i8 : ir.CompilerIrBlockList
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (opt-test-instrs
-                  (ir.CompilerIrInstr.Return (Some (Global g-i8))))))]
-          [b-u8 : ir.CompilerIrBlockList
-            (ir.compiler-ir-blocks
-              (ir.CompilerIrBlock.Block
-                (ir.compiler-ir-label "entry")
-                (opt-test-instrs
-                  (ir.CompilerIrInstr.Return (Some (Global g-u8))))))]
-          [out-i8 : String
-            (opt-test-render-func
-              (&
-                (ir.CompilerIrFunction.Function
-                  (opt-test-symbol "cg_direct_i8")
-                  (ir.compiler-ir-param-seq-empty)
-                  (I8)
-                  4
-                  (opt.opt-const-divisor-rewrite-blocks-for-size
-                    (& (opt.opt-sym-map-from-map (& raw-table)))
-                    true
-                    (& ret-i8)
-                    (ir.clone-compiler-ir-block-list (& b-i8)))
-                  Ordinary
-                  false)))]
-          [out-u8 : String
-            (opt-test-render-func
-              (&
-                (ir.CompilerIrFunction.Function
-                  (opt-test-symbol "cg_direct_u8")
-                  (ir.compiler-ir-param-seq-empty)
-                  (U8)
-                  4
-                  (opt.opt-const-divisor-rewrite-blocks-for-size
-                    (& (opt.opt-sym-map-from-map (& raw-table)))
-                    true
-                    (& ret-u8)
-                    (ir.clone-compiler-ir-block-list (& b-u8)))
-                  Ordinary
-                  false)))]
+          [text : String
+            (irt.blocks-text
+              (opt-const-divisor-rewrite-blocks
+                (& globals)
+                raw-table
+                (irt.blocks
+                  "entry:
+                     %0 = load &@cg_norm_i8 : i8
+                     %1 = load &@cg_norm_u8 : u8
+                     return %0")))]
           (test.assert-true
-            (string.contains (& out-i8) "return -1")
-            "direct Return rewrite normalizes against i8 ret-ty")
+            (string.contains (& text) "%0 = mov -1 : i8")
+            "a raw entry is normalized to i8")
           (test.assert-true
-            (string.contains (& out-u8) "return 0")
-            "direct Return rewrite normalizes against u8 ret-ty"))))))
+            (string.contains (& text) "%1 = mov 0 : u8")
+            "a raw entry is normalized to u8"))))))
 
 ;; --- #7144 caller-owned sret result-place invariant & -Os sole-call relaxation ---
 (define (opt-inline-run-pass-level-size
@@ -100581,42 +100524,12 @@ i0.cont:
   (let
     [params3 (irt.params "$__sret=%0:u64, x=%1:i64, y=%2:i64")]
     [params1 (irt.params "$__sret=%0:u64")]
-    [blocks (irt.blocks "entry:\nreturn %0")]
     [args3 (opt-test-sret-args-3 (Var 3) (Var 0) (Var 1) 0)]
     [args1 : ir.CompilerIrCallArgs (One (Var 3))]
-    [no-calls (opt.opt-sym-map-empty)]
-    [lead-plain
-      (opt.opt-inline-arg-staging
-        (& params3)
-        (& args3)
-        (& blocks)
-        (& no-calls)
-        false
-        0)]
-    [lead-mut
-      (opt.opt-inline-arg-staging
-        (& params3)
-        (& args3)
-        (& blocks)
-        (& no-calls)
-        true
-        0)]
-    [trail-mut
-      (opt.opt-inline-arg-staging
-        (& params3)
-        (& args3)
-        (& blocks)
-        (& no-calls)
-        true
-        2)]
-    [only-sret
-      (opt.opt-inline-arg-staging
-        (& params1)
-        (& args1)
-        (& blocks)
-        (& no-calls)
-        false
-        0)]
+    [lead-plain (opt.opt-inline-arg-staging (& params3) (& args3) false 0)]
+    [lead-mut (opt.opt-inline-arg-staging (& params3) (& args3) true 0)]
+    [trail-mut (opt.opt-inline-arg-staging (& params3) (& args3) true 2)]
+    [only-sret (opt.opt-inline-arg-staging (& params1) (& args1) false 0)]
     (test.assert-i64-eq
       lead-plain.count
       2
@@ -100890,15 +100803,15 @@ i0.cont:
       "mismatched Sret argument index must fail closed")
     (test.assert-true
       (opt.opt-inline-sret-arg-alias-hazard?
-        (& (opt-test-sret-args-2 (GlobalAddr g) (Global g) 0))
+        (& (opt-test-sret-args-2 (GlobalAddr g) (GlobalAddr g) 0))
         0)
-      "GlobalAddr sret aliasing a Global value arg must trigger alias hazard")
+      "a global as sret and as value arg must trigger alias hazard")
     (test.assert-true
       (not
         (opt.opt-inline-sret-arg-alias-hazard?
-          (& (opt-test-sret-args-2 (GlobalAddr g) (Global other) 0))
+          (& (opt-test-sret-args-2 (GlobalAddr g) (GlobalAddr other) 0))
           0))
-      "distinct GlobalAddr sret and Global arg must not trigger alias hazard"))
+      "distinct globals as sret and value arg must not trigger alias hazard"))
   (let
     [alias-text : String
       "function @hazard_sret($__sret=%0:u64, src=%1:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output SretPair result u64 params (u64 u64) source (-> u64 SretPair) {
@@ -102469,7 +102382,7 @@ i0.cont:
          loop:
            %3 = phi [0, pre], [%7, loop] : i64
            %4 = phi [0, pre], [%6, loop] : i64
-           %5 = addr_of %1
+           %5 = lend %1 : i64
            %8 = load %5 : i64
            %6 = add %4, %8 : i64
            %7 = add %3, 1 : i64
@@ -102509,7 +102422,7 @@ i0.cont:
            %3 = gt %1, 0 : i64
            branch %3, ok, done
          ok:
-           %4 = safe_mod %0, %1 : i64
+           %4 = mod %0, %1 : i64
            bounds_check %4, %1 message \"mod_ok\"
            return %4
          done:
@@ -102522,7 +102435,7 @@ i0.cont:
            %2 = gt %1, 0 : i64
            branch %2, ok, done
          ok:
-           %3 = safe_mod %0, %1 : i64
+           %3 = mod %0, %1 : i64
            bounds_check %3, %1 message \"mod_neg\"
            return %3
          done:
@@ -102542,8 +102455,8 @@ i0.cont:
             (opt-gm-verified? (& res))
             "hoisted AddrOf function verifies")
           (test.assert-true
-            (string.contains (& txt) "pre:\n  %5 = addr_of %1")
-            "AddrOf dst src 0 hoists to preheader"))])
+            (string.contains (& txt) "pre:\n  %5 = lend %1 : i64")
+            "a lend of an invariant value hoists to the preheader"))])
     (match (& addrof-ext-prog)
       [(Program _ fns _ _)
         (let
@@ -102559,10 +102472,10 @@ i0.cont:
             "extent-declaring AddrOf (words > 0) must not hoist"))])
     (test.assert-true
       (not (string.contains (& mod-pos-ir) "bounds_check"))
-      "cvp_range discharges safe_mod a, len when a >= 0 and len >= 1")
+      "cvp_range discharges mod a, len when a >= 0 and len >= 1")
     (test.assert-true
       (string.contains (& mod-neg-ir) "bounds_check")
-      "cvp_range keeps safe_mod bounds_check when signed dividend a may be negative")))
+      "cvp_range keeps mod bounds_check when signed dividend a may be negative")))
 
 (test
   c290-bounds-narrow-step1-direct-drop
@@ -102786,12 +102699,11 @@ i0.cont:
         (opt-test-instrs
           (ir.CompilerIrInstr.Alloc 0 (I64))
           (ir.ir-call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
-          (ir.CompilerIrInstr.AddrOf 2 0 0)
+          (ir.CompilerIrInstr.AddrOf 2 0 1)
           (ir.CompilerIrInstr.Return (Some (I64 42)))))]
     [params (opt.opt-function-params (& func))]
     [blocks (opt.opt-function-blocks func)]
     [types (opt.opt-licm-type-env-from-function 0 params blocks)]
-    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [prov
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -102849,9 +102761,9 @@ i0.cont:
         (ir.compiler-ir-param-seq-empty)
         (& mem)
         (opt-test-instrs
-          (irt.instr "%1 = alloc i64")
-          (irt.instr "%2 = alloc i64")
-          (irt.instr "%3 = alloc i64")
+          (ir.ir-call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+          (ir.ir-call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+          (ir.ir-call 3 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
           (irt.instr "%4 = gep %1, 0 : i64")
           (irt.instr "%5 = load %4 : i64")
           (irt.instr "%6 = gep %3, 0 : i64")
@@ -102909,7 +102821,7 @@ i0.cont:
            %3 = phi [0, pre], [%7, loop] : i64
            %4 = phi [0, pre], [%6, loop] : i64
            %1 = add %3, 7 : i64
-           %5 = addr_of %1
+           %5 = lend %1 : i64
            %8 = load %5 : i64
            %6 = add %4, %8 : i64
            %7 = add %3, 1 : i64
@@ -102931,7 +102843,7 @@ i0.cont:
          loop:
            %3 = phi [0, pre], [%7, loop] : i64
            %4 = phi [0, pre], [%6, loop] : i64
-           %5 = addr_of %1
+           %5 = lend %1 : i64
            %8 = load %5 : i64
            %11 = call c290_opaque() : i64
            %6 = add %4, %8 : i64
@@ -102976,13 +102888,13 @@ i0.cont:
              jump loop
            loop:
              %4 = phi [%3, entry], [%5, body] : i64
-             %6 = gep @og_a, 0 : u8
+             %6 = gep &@og_a, 0 : u8
              %7 = load %6 : (__tl_dyn-array i64)
              %8 = gep %7, 1 : i64
              %9 = load %8 : i64
            "
             (if (= chains 2)
-              "%12 = gep @og_a, 0 : u8
+              "%12 = gep &@og_a, 0 : u8
              %13 = load %12 : (__tl_dyn-array i64)
              %14 = gep %13, 1 : i64
              %15 = load %14 : i64
@@ -103042,11 +102954,10 @@ i0.cont:
 (define (opt-fold-instr
   [type-segment-bases : i64]
   [env : opt.OptConstEnv]
-  [instr : ir.CompilerIrInstr]
-  [rmw? : bool]) : opt.OptInstrResult
+  [instr : ir.CompilerIrInstr]) : opt.OptInstrResult
   (let
     [folded
-      (match (opt.opt-fold-instr! type-segment-bases (&mut env) (& instr) rmw?)
+      (match (opt.opt-fold-instr! type-segment-bases (&mut env) (& instr))
         [(Some next) next]
         [(No) instr])]
     (Result env folded)))
@@ -103113,22 +103024,26 @@ i0.cont:
   [outside : opt.OptLabelSet]
   [preheader : i64]) : ir.CompilerIrBlockList
   (let
-    [frame : i64 (opt-loop-preheaders-initial-frame (& blocks))]
-    (opt.opt-loop-preheaders-apply-with-frame
-      blocks
-      header
+    [frame (opt-loop-preheaders-initial-frame (& blocks))]
+    [ctx (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [batch (opt.opt-loop-preheaders-empty)]
+    (opt.opt-loop-preheaders-add!
+      (&mut batch)
+      (& ctx.doms)
+      (opt.opt-global-block-id (& ctx.doms) header)
       outside
-      preheader
-      frame).blocks))
+      preheader)
+    (opt.opt-loop-preheaders-apply blocks (& ctx.doms) (& batch) frame).blocks))
 
 (define (opt-loop-preheaders-blocks [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
-    [frame : i64 (opt-loop-preheaders-initial-frame blocks)]
-    (opt.opt-loop-preheaders-rounds
-      (ir.clone-compiler-ir-block-list blocks)
-      frame
-      (+ 1 (ir.compiler-ir-block-list-count blocks))
-      false).blocks))
+    [frame (opt-loop-preheaders-initial-frame blocks)]
+    [ctx (opt.opt-cfg-context-build-borrowed blocks)]
+    [batch (opt.opt-loop-preheaders-plans blocks (& ctx))]
+    [copy (ir.clone-compiler-ir-block-list blocks)]
+    (if (= (array-length batch.headers) 0)
+      copy
+      (opt.opt-loop-preheaders-apply copy (& ctx.doms) (& batch) frame).blocks)))
 
 (define (opt-loop-preheaders-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
@@ -103175,11 +103090,6 @@ i0.cont:
   (let
     [view : (& blocks (Slice ir.CompilerIrBlock))
       (ir.compiler-ir-block-list-view blocks)]
-    [marks
-      (opt.opt-addr-taken-marks-blocks
-        (+ 1 (opt.opt-sccp-max-var-blocks blocks -1))
-        blocks)]
-    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [types (opt.opt-ssa-var-types-new)]
     [calls (opt.opt-sym-map-empty)]
     [cells (opt.opt-global-cell-summary-empty)]
@@ -103209,7 +103119,6 @@ i0.cont:
               (set!
                 state
                 (opt.opt-licm-store-state-instr
-                  marks
                   type-segment-bases
                   (& provenance)
                   calls
@@ -103220,7 +103129,6 @@ i0.cont:
 
 (define (opt-licm-loop-may-change?
   [frame : i64]
-  [gprom? : bool]
   [late? : bool]
   [blocks : (& ir.CompilerIrBlockList)]
   [index : (& opt.OptCfgIndex)]
@@ -103243,15 +103151,7 @@ i0.cont:
                   late?
                   (& ldefs))
                 (set! seed? true))]))
-        (or
-          seed?
-          (and
-            gprom?
-            (opt.opt-licm-body-has-global-reference?
-              (& opt.opt-load-cse-no-cells)
-              blocks
-              index
-              body))))]))
+        seed?)]))
 
 (define (opt-licm-loops-may-change?
   [frame : i64]
@@ -103274,9 +103174,7 @@ i0.cont:
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      ;; Off-pipeline wrapper: install the set for the function it rewrites.
-      (opt.opt-function-addr-taken-install! frame blocks)
+    [(Function _ _ _ _ blocks _ _)
       (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
         type-segment-bases
         (& (opt.opt-cfg-context-build-borrowed blocks))
@@ -103338,7 +103236,6 @@ i0.cont:
   [_context : (& opt.OptCfgContext)]
   [verified? : bool]
   [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionRewriteResult
-  (opt.opt-function-addr-taken-invalidate!)
   (let
     [cloned : ir.CompilerIrFunction (ir.clone-compiler-ir-function func)]
     [fresh-ctx : opt.OptCfgContext
@@ -103433,7 +103330,6 @@ i0.cont:
       (opt.opt-block-scan-mask
         (&mut scan-work)
         (&mut (ir.compiler-ir-id-list-new))
-        (&mut (opt.opt-function-addr-taken-scan-new -1))
         (& block))]
     (if (= mask 0)
       block
@@ -103646,29 +103542,37 @@ i0.cont:
       capacity
       (& (opt.opt-call-inputs (& opt-test-representations))))))
 
-(define (opt-const-divisor-rewrite-instr
-  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
-  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (let
-    [ret-ty : ast.AstType (I64)]
-    [changed? : bool false]
-    (opt.opt-const-divisor-rewrite-instr-with-size
-      (& (opt.opt-sym-map-from-map const-divisors))
-      false
-      (& ret-ty)
-      instr
-      (&mut changed?))))
+(define (opt-test-word-cells [globals : (& ir.CompilerIrGlobalSeq)]) : opt.OptGlobalCellSummary
+  (opt-global-cell-summary-build
+    (ast.ast-node-pool-reader-type-segment-bases)
+    globals
+    (& (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-const-divisor-rewrite-blocks
+  [globals : (& ir.CompilerIrGlobalSeq)]
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
-    [ret-ty : ast.AstType (I64)]
-    (opt.opt-const-divisor-rewrite-blocks-for-size
-      (& (opt.opt-sym-map-from-map const-divisors))
-      false
-      (& ret-ty)
-      blocks)))
+    [cells : opt.OptGlobalCellSummary (opt-test-word-cells globals)]
+    [constants (opt.opt-sym-map-from-map const-divisors)]
+    (opt.opt-blocks-map-seq
+      blocks
+      opt.opt-const-global-load-seq
+      (& cells)
+      (& constants))))
+
+;; A load of `name` that stays, because no operand can encode its literal.
+(define (opt-const-global-load-kept?
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [name : i64]) : bool
+  (let
+    [cells : opt.OptGlobalCellSummary (opt-test-word-cells globals)]
+    (not
+      (opt.opt-const-global-load?
+        (& cells)
+        (& (opt.opt-sym-map-from-map const-divisors))
+        (& (ir.CompilerIrInstr.Load 0 (GlobalAddr name) (I64)))))))
 
 (define (opt-arg-global-args-count [args : (& ir.CompilerIrCallArgs)]) : i64
   (ir.compiler-ir-call-args-count args))
@@ -103706,20 +103610,7 @@ i0.cont:
 (define (opt-load-table-len [table : (& opt.OptLoadTable)]) : i64
   table.len)
 
-(define (opt-load-entry-survives-store-location?
-  [type-segment-bases : i64]
-  [class : (& opt.OptLoadStoreClass)]
-  [entry : (& opt.OptLoadEntry)]) : bool
-  (let
-    [empty-hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
-    (opt.opt-load-entry-survives-store-location-with-headers?
-      type-segment-bases
-      (& empty-hs)
-      class
-      entry)))
-
 (define (opt-dead-store-instr-seq-known-with-kinds
-  [marks : (& marks (__tl_dyn-array bool))]
   [profile-state : profile_state.CompilerProfileMetrics]
   [type-segment-bases : i64]
   [hs : (& hs opt.OptLoadHeaderSet)]
@@ -103728,14 +103619,12 @@ i0.cont:
   [instrs-input : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
     [instrs : ir.CompilerIrInstrSeq instrs-input]
-    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [kinds : opt.OptLoadPtrKinds initial-kinds]
     [run : opt.OptLoadRunCtx
       (opt.OptLoadRunCtx
         (opt.opt-load-kinds-dense-work-with-size 0)
         profile-state)]
     (opt.opt-dead-store-instr-seq-known-with-kinds!
-      marks
       (&mut run)
       type-segment-bases
       hs
@@ -103745,7 +103634,6 @@ i0.cont:
     instrs))
 
 (define (opt-load-cse-dispatch!
-  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [type-segment-bases : i64]
   [canon : (&mut canon (__tl_dyn-array i64))]
   [hs : (& hs opt.OptLoadHeaderSet)]
@@ -103766,7 +103654,6 @@ i0.cont:
           (profile_state.compiler-profile-state-new)))]
     [_ : bool
       (opt.opt-load-cse-dispatch-with-facts!
-        rw
         (& load)
         canon
         (&mut run)
@@ -103774,24 +103661,14 @@ i0.cont:
         instr)]
     unit))
 
-(define (opt-inline-call-memory-normalize
+(define (opt-inline-forward-addresses
   [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [functions : (& functions ir.CompilerIrFunctionSeq)]) : ir.CompilerIrFunctionSeq
+  [functions : (& ir.CompilerIrFunctionSeq)]) : ir.CompilerIrFunctionSeq
   (let
-    [program (opt.opt-program-index-build functions)]
-    [call-memory
-      (opt.opt-inline-call-memory-build
-        type-segment-bases
-        (& program)
-        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [index : opt.OptFunctionIndex
       (opt.opt-function-index-build
         (ir.clone-compiler-ir-function-seq functions))]
-    (opt.opt-inline-call-memory-normalize-index!
-      pools
-      (& call-memory)
-      (&mut index))
+    (opt.opt-inline-forward-addresses-index! pools (&mut index))
     (opt.opt-function-index-to-seq index)))
 
 (define (opt-pure-call-table-intersect
@@ -104198,10 +104075,11 @@ i0.cont:
     [(GatherLoad _) 45]
     [(PredicatedStore _) 46]
     [(VectorShuffle _) 47]
-    [(SpmdCall _) 48]))
+    [(SpmdCall _) 48]
+    [(Lend _ _ _) 49]))
 
 (define opt-reach-test-opcode-count : i64
-  49)
+  50)
 
 (define (opt-reach-test-symbol [n : i64]) : i64
   (opt-test-symbol (str_cat.str-cat "reach_f" (string.int->string n))))
@@ -104305,6 +104183,7 @@ i0.cont:
             1
             (opt-test-instrs
               (ir.CompilerIrInstr.Mov 9 (opt-reach-test-value only 0) (I64))
+              (ir.CompilerIrInstr.Lend 9 (opt-reach-test-value only 0) (I64))
               (ir.CompilerIrInstr.Load 9 (opt-reach-test-value only 0) (I64))
               (ir.ir-cast 9 (opt-reach-test-value only 0) (I64) (I64))
               (ir.ir-bitcast 9 (opt-reach-test-value only 0) (I64) (I64))
@@ -104837,8 +104716,8 @@ i0.cont:
           (ir.CompilerIrBlock.Block
             0
             (opt-test-instrs
-              (ir.ir-gep 1 (Global arr) (I64 0) (I64))
-              (Load 2 (Var 1) (I64))
+              (ir.ir-gep 1 (GlobalAddr arr) (I64 0) (I64))
+              (Load 2 (Var 1) (ElemPtr 8))
               (ir.ir-gep 3 (Var 2) (I64 8) (U64))
               (StorePtr (Var 3) (I64 7) (U64))
               (ir.ir-call 4 caller (Nil) (Unit))
@@ -104872,18 +104751,13 @@ i0.cont:
         (& index)
         8
         (& (opt.opt-call-inputs (& opt-test-representations))))]
-    [u64-class : i64
-      (opt.opt-load-type-alias-class
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& (U64)))]
-    [expected-elem : i64
-      (opt.opt-call-memory-summary-add-element-class 0 u64-class)]
+    [expected-elem : i64 (opt.opt-call-memory-summary-add-element 0)]
     (test.assert-true
       (opt-call-memory-summary-is? (& with-desc) writer expected-elem)
-      "cyclic descriptor-global writer must summarize as element class")
+      "cyclic descriptor-global writer must summarize as an element write")
     (test.assert-true
       (opt-call-memory-summary-is? (& with-desc) caller expected-elem)
-      "cyclic caller must inherit descriptor-global element class")
+      "cyclic caller must inherit the descriptor-global element write")
     (test.assert-true
       (opt-call-memory-summary-has?
         (& without-desc)
@@ -104926,7 +104800,9 @@ i0.cont:
           (&mut bb)
           (Block
             2
-            (opt-test-instrs (ir.ir-gep 1 (Global g1) (I64 0) (I64)) (Jump 1))))
+            (opt-test-instrs
+              (ir.ir-gep 1 (GlobalAddr g1) (I64 0) (I64))
+              (Jump 1))))
         (Array (ir.CompilerIrBlockSeq bb.slots bb.len)))]
     ;; fn-b reuses the EXACT same var ids (%1, %2, %3) with no global owner,
     ;; verifying stamped-slot clear does not leak fn-a's owners into fn-b.
@@ -104946,7 +104822,7 @@ i0.cont:
         (ir.CompilerIrBlock.Block
           0
           (opt-test-instrs
-            (ir.ir-gep 1 (Global g2) (I64 0) (I64))
+            (ir.ir-gep 1 (GlobalAddr g2) (I64 0) (I64))
             (ir.ir-binop 2 (Add) (Var 1) (I64 8) (I64))
             (Return (Some (Var 2))))))]
     [functions-clean : ir.CompilerIrFunctionSeq
@@ -105881,8 +105757,10 @@ i0.cont:
           "function @gvn_narrow_lit(a=%0:i64) -> i64 vars 6 {
              entry:
                store @gvn_narrow_cell, %0 : i64
+               %4 = load &@gvn_narrow_cell : i64
                %2 = mov 256 : u8
-               %3 = cast %2 : u8 to i64
+               %5 = cast %2 : u8 to i64
+               %3 = add %5, %4 : i64
                return %3
            }")]
       [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
@@ -106099,7 +105977,6 @@ i0.cont:
   [body : String]) : ir.CompilerIrFunction
   (let
     [in-blocks (irt.blocks body)]
-    [_at : unit (opt.opt-function-addr-taken-install! 48 (& in-blocks))]
     [in-fn
       (ir.CompilerIrFunction.Function
         (opt-test-symbol "c319_copy_fwd_fixture")
@@ -106436,51 +106313,34 @@ i0.cont:
     ;; (3c) 1-pred straight-line cross-block slot_fwd (Sret call in entry -> copy in exit).
     (let
       [sf-params (irt.params "$__sret=%0:u64, x=%1:i64")]
-      [sf-blocks
-        (irt.blocks
-          (str_cat.str-cat
-            "entry:\n"
-            (opt-c319-a9)
-            "%30 = call c319_sret_prod([sret arg 0] %29, %1) : u64\njump exit\nexit:\ncopy_bytes %0, %29, 72\nreturn %0"))]
-      [sf-in
+      [sf-out-blks
+        (opt-test-slot-fwd-function-blocks-with-clean
+          40
+          0
+          (& sf-params)
+          (& clean)
+          (&mut (opt.opt-use-cache-new))
+          (irt.blocks
+            (str_cat.str-cat
+              "entry:\n"
+              (opt-c319-a9)
+              "%30 = call c319_sret_prod([sret arg 0] %29, %1) : u64\njump exit\nexit:\ncopy_bytes %0, %29, 72\nreturn %0")))]
+      [sf-out
         (ir.CompilerIrFunction.Function
           (opt-test-symbol "c319_slot_fwd_1pred")
-          (ir.clone-compiler-ir-param-seq (& sf-params))
+          sf-params
           (ast.AstType.U64)
           40
-          sf-blocks
+          sf-out-blks
           (ir.CompilerIrFunctionAbi.Ordinary)
           false)]
-      (opt.opt-function-addr-taken-install! 40 (opt.opt-function-blocks sf-in))
-      (let
-        [sf-out-blks
-          (opt-test-slot-fwd-function-blocks-with-clean
-            40
-            0
-            (& sf-params)
-            (& clean)
-            (&mut (opt.opt-use-cache-new))
-            (irt.blocks
-              (str_cat.str-cat
-                "entry:\n"
-                (opt-c319-a9)
-                "%30 = call c319_sret_prod([sret arg 0] %29, %1) : u64\njump exit\nexit:\ncopy_bytes %0, %29, 72\nreturn %0")))]
-        [sf-out
-          (ir.CompilerIrFunction.Function
-            (opt-test-symbol "c319_slot_fwd_1pred")
-            sf-params
-            (ast.AstType.U64)
-            40
-            sf-out-blks
-            (ir.CompilerIrFunctionAbi.Ordinary)
-            false)]
-        (test.assert-true
-          (opt.opt-verify-ok? (& (opt.opt-verify-function (& sf-out))))
-          "1-pred cross-block slot_fwd output must verify")
-        (test.assert-i64-eq
-          (opt-c319-copy-count (& sf-out))
-          0
-          "1-pred cross-block slot_fwd eliminates sret copy_bytes")))
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& sf-out))))
+        "1-pred cross-block slot_fwd output must verify")
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& sf-out))
+        0
+        "1-pred cross-block slot_fwd eliminates sret copy_bytes"))
     ;; (4a) Negative: intervening store potentially aliasing %src refuses copy sinking.
     (let
       [out
@@ -106547,20 +106407,6 @@ i0.cont:
         (opt-c319-copy-count (& out-t2))
         2
         "negative: tier-2 partial-overlap copy_bytes (%src+8), %local refused"))
-    ;; (4d) Negative (#8190): direct write to addr-taken slot of %src refused.
-    (let
-      [out
-        (opt-c319-run-copy-fwd
-          -1
-          false
-          (ir.clone-compiler-ir-param-seq (& params))
-          (& clean)
-          (& mem)
-          "entry:\n%10 = mov 7 : i64\n%11 = addr_of %10 storage 1\n%4 = alloc i64\n%6 = addr_of %4 storage 1\ncopy_bytes %6, %11, 8\n%10 = mov 99 : i64\n%15 = load %6 : i64\nreturn %15")]
-      (test.assert-i64-eq
-        (opt-c319-copy-count (& out))
-        1
-        "negative (#8190): direct write to addr-taken src slot refuses forwarding"))
     ;; (4e) Negative: pre-sink derived pointer crossing into sink block refused.
     (let
       [out
@@ -107180,11 +107026,12 @@ i0.cont:
 
 (test
   opt-licm-bare-global-header-offset-zero-hoists-unless-addr-taken
-  ;; (b) Bare offset-0 `load @global : u64` on a header-typed global hoists out
-  ;; of loops when !addr-taken and is refused when the global is addr-taken.
+  ;; (b) Bare offset-0 `load &@global : u64` on a header-typed global hoists out
+  ;; of a loop, also when the address leaves the function after it, and stays when
+  ;; the loop writes through an address the function gave away.
   (let
     [clean-src
-      "global @hdr : String = unit
+      "global @hdr : (__tl_dyn-array u8) = unit inline 16 8
        function @main(n=%0:i64) -> unit vars 12 {
        entry:
          %1 = lt 0, %0 : i64
@@ -107193,9 +107040,9 @@ i0.cont:
          jump loop
        loop:
          %2 = phi [0, pre], [%7, loop] : i64
-         %3 = gep @hdr, 1 : i64
+         %3 = gep &@hdr, 1 : i64
          %4 = load %3 : i64
-         %5 = load @hdr : u64
+         %5 = load &@hdr : u64
          bounds_check %2, %4 message \"oob\"
          %6 = gep %5, %2 : u8
          store_ptr %6, 65 : u8
@@ -107206,8 +107053,8 @@ i0.cont:
          return
        }"]
     [taken-src
-      "global @hdr : String = unit
-       extern @ext_take symbol \"ext_take\" : (-> (Ptr String) unit) abi c
+      "global @hdr : (__tl_dyn-array u8) = unit inline 16 8
+       extern @ext_take symbol \"ext_take\" : (-> (Ptr (__tl_dyn-array u8)) unit) abi c
        function @main(n=%0:i64) -> unit vars 14 {
        entry:
          %1 = lt 0, %0 : i64
@@ -107216,9 +107063,9 @@ i0.cont:
          jump loop
        loop:
          %2 = phi [0, pre], [%7, loop] : i64
-         %3 = gep @hdr, 1 : i64
+         %3 = gep &@hdr, 1 : i64
          %4 = load %3 : i64
-         %5 = load @hdr : u64
+         %5 = load &@hdr : u64
          bounds_check %2, %4 message \"oob\"
          %6 = gep %5, %2 : u8
          store_ptr %6, 65 : u8
@@ -107226,12 +107073,39 @@ i0.cont:
          %8 = lt %7, %0 : i64
          branch %8, loop, exit
        exit:
-         %9 = mov &@hdr : (Ptr String)
+         %9 = mov &@hdr : (Ptr (__tl_dyn-array u8))
          %10 = call ext_take(%9) : unit
+         return
+       }"]
+    [written-src
+      "global @hdr : (__tl_dyn-array u8) = unit inline 16 8
+       extern @ext_same symbol \"ext_same\" : (-> (Ptr (__tl_dyn-array u8)) (MutPtr u64)) abi c
+       function @main(n=%0:i64) -> unit vars 14 {
+       entry:
+         %1 = lt 0, %0 : i64
+         %9 = call ext_same(&@hdr) : (MutPtr u64)
+         branch %1, pre, exit
+       pre:
+         jump loop
+       loop:
+         %2 = phi [0, pre], [%7, loop] : i64
+         %3 = gep &@hdr, 1 : i64
+         %4 = load %3 : i64
+         %5 = load &@hdr : u64
+         bounds_check %2, %4 message \"oob\"
+         %6 = gep %5, %2 : u8
+         store_ptr %6, 65 : u8
+         store_ptr %9, %5 : u64
+         %7 = add %2, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+       exit:
          return
        }"]
     [clean-fn : ir.CompilerIrFunction (opt-test-find-opt-func clean-src "main")]
     [taken-fn : ir.CompilerIrFunction (opt-test-find-opt-func taken-src "main")]
+    [written-fn : ir.CompilerIrFunction
+      (opt-test-find-opt-func written-src "main")]
     [clean-ir : String (opt-test-render-func (& clean-fn))]
     [taken-ir : String (opt-test-render-func (& taken-fn))]
     [pre-lbl : i64 (ir.compiler-ir-label "pre")]
@@ -107244,18 +107118,23 @@ i0.cont:
       0
       "no header loads may remain in loop when !addr-taken")
     (test.assert-true
-      (string.contains (& clean-ir) "load @hdr : u64")
+      (string.contains (& clean-ir) "load &@hdr : u64")
       "clean function must preserve hoisted bare global header load")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& taken-fn) loop-lbl)
+      0
+      "nothing in the loop writes the header, which is given away after it")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& written-fn) loop-lbl)
+      2
+      "both header loads stay in a loop that writes through the given address")
     (test.assert-true
-      (>= (opt-test-count-loads-in-func (& taken-fn) loop-lbl) 1)
-      "addr-taken bare offset-0 global header load must stay inside loop")
-    (test.assert-true
-      (string.contains (& taken-ir) "load @hdr : u64")
+      (string.contains (& taken-ir) "load &@hdr : u64")
       "addr-taken function must keep bare global header load")))
 
 (test
   opt-immutable-global-hoists-and-cses-while-mutated-refused
-  ;; (c) Strictly immutable globals (never stored, !addr-taken, non-RuntimeGlobal)
+  ;; (c) Strictly immutable globals (never stored, !addr-taken, with a constant)
   ;; hoist out of loops across unknown calls and CSE across calls in global GVN,
   ;; while mutated or addr-taken globals are refused.
   (let
@@ -107272,7 +107151,8 @@ i0.cont:
          %4 = phi [0, pre], [%9, loop] : i64
          %5 = phi [0, pre], [%8, loop] : i64
          %6 = call ext_work(%0) : i64
-         %7 = mul %2, @imm_g : i64
+         %13 = load &@imm_g : i64
+         %7 = mul %2, %13 : i64
          %8 = add %5, %7 : i64
          %9 = add %4, 1 : i64
          %10 = add %8, %6 : i64
@@ -107285,7 +107165,7 @@ i0.cont:
     [loop-mut-src
       "global @mut_g : i64 = 1099511628211
        extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
-       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 14 {
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 17 {
        entry:
          %3 = lt 0, %1 : i64
          branch %3, pre, exit
@@ -107295,7 +107175,8 @@ i0.cont:
          %4 = phi [0, pre], [%9, loop] : i64
          %5 = phi [0, pre], [%8, loop] : i64
          %6 = call ext_work(%0) : i64
-         %7 = mul %2, @mut_g : i64
+         %16 = load &@mut_g : i64
+         %7 = mul %2, %16 : i64
          %8 = add %5, %7 : i64
          %9 = add %4, 1 : i64
          %10 = add %8, %6 : i64
@@ -107309,7 +107190,7 @@ i0.cont:
     [loop-taken-src
       "global @taken_g : i64 = 1099511628211
        extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
-       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 16 {
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 18 {
        entry:
          %3 = lt 0, %1 : i64
          branch %3, pre, exit
@@ -107319,7 +107200,8 @@ i0.cont:
          %4 = phi [0, pre], [%9, loop] : i64
          %5 = phi [0, pre], [%8, loop] : i64
          %6 = call ext_work(%0) : i64
-         %7 = mul %2, @taken_g : i64
+         %17 = load &@taken_g : i64
+         %7 = mul %2, %17 : i64
          %8 = add %5, %7 : i64
          %9 = add %4, 1 : i64
          %10 = add %8, %6 : i64
@@ -107335,11 +107217,13 @@ i0.cont:
     [gvn-imm-src
       "global @imm_g : i64 = 1099511628211
        extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
-       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 20 {
        entry:
-         %2 = mul %0, @imm_g : i64
+         %18 = load &@imm_g : i64
+         %2 = mul %0, %18 : i64
          %3 = call ext_work(%1) : i64
-         %4 = mul %0, @imm_g : i64
+         %19 = load &@imm_g : i64
+         %4 = mul %0, %19 : i64
          %5 = add %2, %4 : i64
          %6 = add %5, %3 : i64
          return %6
@@ -107347,11 +107231,13 @@ i0.cont:
     [gvn-mut-src
       "global @mut_g : i64 = 1099511628211
        extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
-       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 22 {
        entry:
-         %2 = mul %0, @mut_g : i64
+         %20 = load &@mut_g : i64
+         %2 = mul %0, %20 : i64
          %3 = call ext_work(%1) : i64
-         %4 = mul %0, @mut_g : i64
+         %21 = load &@mut_g : i64
+         %4 = mul %0, %21 : i64
          %5 = add %2, %4 : i64
          %6 = add %5, %3 : i64
          store @mut_g, %6 : i64
@@ -107482,7 +107368,6 @@ i0.cont:
     [before-early-blocks (opt.opt-function-blocks (& before-early-fn))]
     [after-blocks (opt.opt-function-blocks (& after-fn))]
     [jump-before-blocks (opt.opt-function-blocks (& jump-before-fn))]
-    [_a1 : unit (opt.opt-function-addr-taken-install! 8 before-blocks)]
     [before-late-out : ir.CompilerIrFunction
       (match (opt.opt-rotate-ssa-function-with-context-mode
         (opt.opt-cfg-context-build-borrowed before-blocks)
@@ -107490,14 +107375,12 @@ i0.cont:
         true
         before-fn)
         [(Result next _) next])]
-    [_a2 : unit (opt.opt-function-addr-taken-install! 8 before-early-blocks)]
     [before-early-out : ir.CompilerIrFunction
       (match (opt.opt-rotate-ssa-function-with-context-result
         (opt.opt-cfg-context-build-borrowed before-early-blocks)
         false
         before-early-fn)
         [(Result next _) next])]
-    [_a3 : unit (opt.opt-function-addr-taken-install! 8 after-blocks)]
     [after-late-out : ir.CompilerIrFunction
       (match (opt.opt-rotate-ssa-function-with-context-mode
         (opt.opt-cfg-context-build-borrowed after-blocks)
@@ -107505,7 +107388,6 @@ i0.cont:
         true
         after-fn)
         [(Result next _) next])]
-    [_a4 : unit (opt.opt-function-addr-taken-install! 8 jump-before-blocks)]
     [jump-before-late-out : ir.CompilerIrFunction
       (match (opt.opt-rotate-ssa-function-with-context-mode
         (opt.opt-cfg-context-build-borrowed jump-before-blocks)
@@ -107568,7 +107450,7 @@ i0.cont:
             (= label want-label)
             (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
               (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                [(Mov _ (Global _) _) (+= count 1)]
+                [(Load _ (GlobalAddr _) _) (+= count 1)]
                 [_ unit])))]))
     count))
 
@@ -108239,7 +108121,7 @@ i0.cont:
               (& expected-orig))
             "slot_fwd join edit must not mutate input blocks in place"))))
     ;; 4. Defensive ctx.index refresh in opt-cvp-range-final-sweep-state when
-    ;;    run-cvp? is false and opt-cell-read-sink-blocks runs on Mov Global.
+    ;;    run-cvp? is false and opt-cell-read-sink-blocks sinks the load of a cell.
     (let
       [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
       [stale-blocks : ir.CompilerIrBlockList
@@ -108254,7 +108136,7 @@ i0.cont:
       [live-blocks : ir.CompilerIrBlockList
         (irt.blocks
           "entry:
-             %1 = mov @sink_cell : i64
+             %1 = load &@sink_cell : i64
              branch %0, left, right
            left:
              return %1
@@ -108278,6 +108160,14 @@ i0.cont:
           false
           func
           false)]
+      (match (irt.program "global @sink_cell : i64 = 7")
+        [(Program globals functions _ _)
+          (set!
+            summaries.global-cell
+            (opt-global-cell-summary-build
+              type-segment-bases
+              (& globals)
+              (& functions)))])
       (set! summaries.global-cell.mod-ref.built? true)
       (set! state.analysis (opt.OptAnalysisCache.Cfg (box stale-ctx)))
       (set! state.cvp-final-needed? false)
@@ -108293,11 +108183,11 @@ i0.cont:
         (test.assert-i64-eq
           (opt-test-count-mov-global-in-label after-blocks entry-label)
           0
-          "cell-read-sink with run-cvp?=false must refresh context.doms.index and sink Mov Global out of entry")
+          "cell-read-sink with run-cvp?=false must refresh context.doms.index and sink the load of a cell out of entry")
         (test.assert-i64-eq
           (opt-test-count-mov-global-in-label after-blocks left-label)
           1
-          "cell-read-sink with run-cvp?=false must place sunk Mov Global into left")))))
+          "cell-read-sink with run-cvp?=false must place the sunk load into left")))))
 
 (test
   opt-cfg-phi-only-cleanup-marks-cvp-final-needed
@@ -108877,6 +108767,43 @@ i0.cont:
           (< (ir.compiler-ir-block-list-count (& merged)) 3)
           "merged block list must have fewer than 3 blocks")])))
 
+(define (opt-ctor-fwd-alloc-test-blocks [alloc? : bool] [forwarded? : bool]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         %1 = alloc i64
+         %2 = addr_of %1 storage 2\n"
+      (if forwarded?
+        "%3 = gep %0, 0 : u8\n"
+        "%3 = gep %2, 0 : u8\n")
+      "store_ptr %3, 11 : i64\n"
+      (if alloc?
+        "%5 = alloc i64\n"
+        "")
+      (if forwarded?
+        "%4 = gep %0, 8 : u8\n"
+        "%4 = gep %2, 8 : u8\n")
+      "store_ptr %4, 31 : i64\n"
+      (if forwarded?
+        ""
+        "copy_bytes %0, %2, 16\n")
+      "return 0")))
+
+(test
+  ctor-fwd-window-stops-at-alloc
+  (for [round (iterator.range 0 2)]
+    (let
+      [blocks (opt-ctor-fwd-alloc-test-blocks (= round 1) false)]
+      [uses (opt.opt-collect-blocks-uses-array 8 (& blocks))]
+      [out (opt.opt-ctor-fwd-blocks (& uses) blocks)]
+      [expected (opt-ctor-fwd-alloc-test-blocks (= round 1) (= round 0))]
+      (test.assert-true
+        (opt.opt-block-list-eq
+          (ast.ast-node-pool-reader-type-segment-bases)
+          out
+          expected)
+        "stores go straight to the destination, but not across an `alloc`"))))
+
 (test
   c316-pr4-ctor-fwd-and-load-combine-preserve-storage-on-noop
   ;; Both `opt-ctor-fwd-blocks` and `opt-load-combine-blocks-walk` must return
@@ -109244,8 +109171,8 @@ i0.cont:
       (Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.ir-binop 0 (Add) (Global symbols.k) (I64 1) (I64))
-          (ir.ir-binop 1 (Add) (Global symbols.k) (I64 2) (I64))
+          (ir.CompilerIrInstr.Load 0 (GlobalAddr symbols.k) (I64))
+          (ir.CompilerIrInstr.Load 1 (GlobalAddr symbols.k) (I64))
           (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "body"))))]
     [body-block : ir.CompilerIrBlock
       (Block
@@ -109278,17 +109205,11 @@ i0.cont:
       3
       "entry block must not gain a hoisted @gc_k load")
     (test.assert-true
-      (match (opt-gc-test-instr-at blocks 0 0)
-        [(BinOp d _ lhs _ _)
-          (and (= d 0) (opt-gc-test-is-global-named? lhs "gc_k"))]
-        [_ false])
-      "first entry read of @gc_k must remain a direct global read")
+      (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 0) 0 "gc_k")
+      "first entry read of @gc_k must stay a load of its own")
     (test.assert-true
-      (match (opt-gc-test-instr-at blocks 0 1)
-        [(BinOp d _ lhs _ _)
-          (and (= d 1) (opt-gc-test-is-global-named? lhs "gc_k"))]
-        [_ false])
-      "second entry read of @gc_k must remain a direct global read")))
+      (opt-gc-test-loads? (opt-gc-test-instr-at blocks 0 1) 1 "gc_k")
+      "second entry read of @gc_k must stay a load of its own")))
 
 (define (opt-c347-block-ends-with-sub-u64-le-branch?
   [blocks : (& ir.CompilerIrBlockList)]
@@ -109673,7 +109594,7 @@ other:
     "function @hdr_check(s=%0:String, a=%1:(__tl_dyn-array i64)) -> i64 vars 8 {
      entry:
        %2 = alloc (__tl_dyn-array i64)
-       %3 = addr_of %2
+       %3 = addr_of %2 storage 1
        %4 = gep %3, 0 : i64
        %5 = word %0, 0 : i64
        %6 = mov %5 : i64
@@ -109879,7 +109800,6 @@ other:
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
   [remaining : i64]) : opt.OptBlockListPassResult
-  (opt.opt-function-addr-taken-install! frame blocks)
   (let
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
     (match (opt.opt-thread-const-branch-blocks-with-context
@@ -109951,10 +109871,9 @@ other:
   [verified? : bool]
   [cache : (&mut opt.OptUseCache)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (opt.opt-global-value-number-function-with-immutable
+  (opt.opt-global-value-number-function
     type-segment-bases
     context
-    (& (opt.opt-global-cell-summary-empty))
     verified?
     cache
     func))
@@ -110005,7 +109924,7 @@ other:
                "
           def
           "
-               %4 = addr_of %3
+               %4 = lend %3 : i64
                %5 = load %4 : i64
                %6 = add %2, %5 : i64
                %7 = lt %6, %0 : i64
@@ -110014,9 +109933,6 @@ other:
                return %6
              }"))]
     [count : i64 0]
-    (opt.opt-function-addr-taken-install!
-      (opt.opt-function-frame (& func))
-      (opt.opt-function-blocks (& func)))
     (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
@@ -110036,26 +109952,26 @@ other:
             [(Block _ instrs)
               (for [i (iterator.range 0 instrs.len)]
                 (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                  [(AddrOf _ _ _) (+= count 1)]
+                  [(Lend _ _ _) (+= count 1)]
                   [_ unit]))]))])
     count))
 
-;; LICM keeps an `addr_of` in the loop only for the definition kinds
-;; `opt-bce-mb-def-index` reports for its storage; other kinds let it hoist.
+;; LICM moves a `lend` out of a loop with its operand, and only then: which kind of
+;; instruction defines the operand makes no difference.
 (test
-  c430-licm-addr-of-loop-storage
+  c430-licm-lend-of-a-loop-value
   (test.assert-i64-eq
     (opt-test-licm-entry-addrs "%3 = add %2, 7 : i64")
     0
-    "an add of the storage keeps its address in the loop")
+    "an add of the loop keeps the lend in the loop")
   (test.assert-i64-eq
     (opt-test-licm-entry-addrs "%3 = select %1, %2, 7 lanes 0 : i64")
-    1
-    "a select of the storage lets its address hoist")
+    0
+    "so does a select")
   (test.assert-i64-eq
-    (opt-test-licm-entry-addrs "%3 = alloc i64")
+    (opt-test-licm-entry-addrs "%3 = add %0, 7 : i64")
     1
-    "an alloc of the storage lets its address hoist"))
+    "an invariant value takes its lend along"))
 
 (define (opt-instr-dead-array?
   [items : (__tl_dyn-array i32)]
@@ -110285,55 +110201,6 @@ other:
       (test.assert-true
         (not (opt.opt-cfg-index-no-mid-term? (& ctx.doms.index)))
         "full scan detects mid-block terminator instead of skipping via tail-only"))))
-
-(test
-  c356-addr-taken-monotonic-superset-within-round
-  (let
-    [frame : i64 2]
-    [quiet : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump 0))))]
-    [loud0 : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 1 0 1))))]
-    [loud1 : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 0 1 1))))]
-    (opt.opt-function-addr-taken-install! frame (& loud0))
-    (test.assert-true
-      (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0)
-      "installed set marks var 0")
-    ;; Effect stage deleting addr_of keeps monotonic superset valid within the round.
-    (opt.opt-addr-taken-stage-effect!)
-    (opt.opt-addr-taken-refresh! frame (& quiet))
-    (test.assert-true
-      (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0)
-      "within-round refresh retains conservative monotonic superset without rescan")
-    ;; Stage check accepts deleted addr_of under monotonic superset, still catches created addr_of.
-    (opt.opt-rewrite-ice-capture! true)
-    (opt.opt-addr-taken-check-stage! "dce" frame (& quiet))
-    (test.assert-true
-      (string.eq (opt.opt-rewrite-ice-last) "")
-      "monotonic superset accepts deleted addr_of after Effect stage")
-    (opt.opt-addr-taken-check-stage! "dce" frame (& loud1))
-    (test.assert-true
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `dce` created addr_of")
-      "monotonic superset still catches newly created addr_of")
-    (opt.opt-rewrite-ice-capture! false)
-    ;; Round/function boundary invalidation clears superset and forces exact rescan.
-    (opt.opt-function-addr-taken-invalidate!)
-    (opt.opt-addr-taken-refresh! frame (& quiet))
-    (test.assert-true
-      (not (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0))
-      "boundary invalidation rescans cleanly and clears dropped addr_of")))
 
 (test
   c356-o1-ctor-adopt-zero-doms-lazy-csr
@@ -110765,51 +110632,6 @@ other:
         [(No) true]
         [(Some _) false])
       "unset slot within grown array stays No")))
-
-(test
-  c356-dom-cell-stored-small-and-spill-parity
-  (let
-    [stored : opt.OptDomStoredGlobals
-      (opt.OptDomStoredGlobals
-        (__tl_make-array i64 0)
-        0
-        (__tl_make-array opt_i64_i64_map.Map 0))]
-    (test.assert-true
-      (not (opt.opt-dom-cell-stored-contains? (& stored) 0))
-      "empty stored set contains nothing")
-    (test.assert-i64-eq (array-length stored.spill) 0 "empty has no spill map")
-    (for [i (iterator.range 0 64)]
-      (opt.opt-dom-cell-stored-insert! (&mut stored) (+ 1000 i))
-      (opt.opt-dom-cell-stored-insert! (&mut stored) (+ 1000 i)))
-    (test.assert-i64-eq stored.len 64 "deduped small set reaches cap 64")
-    (test.assert-i64-eq
-      (array-length stored.spill)
-      0
-      "64 distinct entries stay in small flat array without spilling")
-    (for [i (iterator.range 0 64)]
-      (test.assert-true
-        (opt.opt-dom-cell-stored-contains? (& stored) (+ 1000 i))
-        "all 64 small entries found"))
-    (test.assert-true
-      (not (opt.opt-dom-cell-stored-contains? (& stored) 999))
-      "absent entry false in small mode")
-    ;; 65th..80th distinct stores spill into HashMap.
-    (for [i (iterator.range 64 80)]
-      (opt.opt-dom-cell-stored-insert! (&mut stored) (+ 1000 i)))
-    (test.assert-i64-eq
-      (array-length stored.spill)
-      1
-      "overflow > 64 spills to HashMap")
-    (for [i (iterator.range 0 80)]
-      (test.assert-true
-        (opt.opt-dom-cell-stored-contains? (& stored) (+ 1000 i))
-        "all 80 entries found after spill"))
-    (test.assert-true
-      (not (opt.opt-dom-cell-stored-contains? (& stored) 999))
-      "absent entry false after spill")
-    (test.assert-true
-      (not (opt.opt-dom-cell-stored-contains? (& stored) 1080))
-      "out-of-range entry false after spill")))
 
 (define (c361-instr-slots-ptr [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (unsafe
@@ -112026,8 +111848,8 @@ other:
         "function @c364_addrof(p=%0:i64) -> i64 vars 6 {
          entry:
            %1 = alloc i64
-           %2 = addr_of %1
-           %3 = addr_of %1
+           %2 = addr_of %1 storage 1
+           %3 = addr_of %1 storage 1
            store_ptr %2, %0 : i64
            %4 = load %3 : i64
            %5 = add %4, %0 : i64
@@ -112321,10 +112143,7 @@ other:
            %67 = bit_or %64, %66 : u32
            return %67")]
     [out : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        80
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 80 blocks))]
+      (opt.opt-load-combine-blocks 80 (&mut (opt.opt-use-cache-new)) blocks)]
     [out-seq : ir.CompilerIrBlockSeq (ir.compiler-ir-block-list-seq out)]
     [u8-b0 : i64
       (match (ir.compiler-ir-block-seq-borrow out-seq 0)
@@ -113107,6 +112926,7 @@ return %3"]
       [gb : ir.CompilerIrGlobalBuilder
         (ir.compiler-ir-global-builder-with-capacity 40)]
       [g0 : i64 (opt-test-symbol "dense_licm_hdr_0")]
+      [g1 : i64 (opt-test-symbol "dense_licm_g_1")]
       (for [i (iterator.range 0 36)]
         (ir.compiler-ir-global-builder-push!
           (&mut gb)
@@ -113118,16 +112938,23 @@ return %3"]
             (if (= i 0)
               (DynArray 0)
               (I64))
-            (I64 0)
-            (ir.CompilerIrGlobalStorage.Word))))
+            (Const (I64 0))
+            (if (= i 0)
+              (Inline 16 8)
+              (Word)))))
       (let
         [globals (ir.compiler-ir-global-builder-to-seq gb)]
         [scan : opt.OptGlobalCellScan (opt.opt-global-cell-scan-new)]
-        [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
         [read-instr : ir.CompilerIrInstr
-          (ir.CompilerIrInstr.Load 1 (ir.CompilerIrValue.Global g0) (I64))]
+          (ir.CompilerIrInstr.Load 1 (GlobalAddr g1) (I64))]
         [store-instr : ir.CompilerIrInstr
-          (ir.CompilerIrInstr.Store g0 (ir.CompilerIrValue.I64 1) (I64))]
+          (ir.CompilerIrInstr.Store g1 (ir.CompilerIrValue.I64 1) (I64))]
+        ;; the scan counts reads of the word cells it knows
+        [cells : opt.OptGlobalCellSummary
+          (opt-global-cell-summary-build
+            bases
+            (& globals)
+            (& (ir.compiler-ir-function-seq-empty)))]
         (opt.opt-licm-global-header-tables-fill!
           bases
           (& globals)
@@ -113141,33 +112968,30 @@ return %3"]
           (opt.opt-licm-global-header? (ir.compiler-ir-symbol-id g0))
           "dense LICM header table marks DynArray global")
         (opt.opt-global-cell-scan-instr!
-          (& opt.opt-load-cse-no-cells)
+          (& cells)
           (&mut scan)
-          (&mut uses)
           false
           (& read-instr))
         (opt.opt-global-cell-scan-instr!
-          (& opt.opt-load-cse-no-cells)
+          (& cells)
           (&mut scan)
-          (&mut uses)
           false
           (& read-instr))
         (opt.opt-global-cell-scan-instr!
-          (& opt.opt-load-cse-no-cells)
+          (& cells)
           (&mut scan)
-          (&mut uses)
           false
           (& store-instr))
         (test.assert-i64-eq
           (opt.opt-global-cell-read-count
             (& scan.slots)
-            (ir.compiler-ir-symbol-id g0))
+            (ir.compiler-ir-symbol-id g1))
           2
           "global-cell scan saturating read count in OptSmallSymMap")
         (test.assert-true
           (opt.opt-small-sym-map-contains?
             (& scan.stores)
-            (ir.compiler-ir-symbol-id g0))
+            (ir.compiler-ir-symbol-id g1))
           "global-cell scan records store in OptSmallSymMap")
         (opt.opt-licm-global-headers-reset!)))))
 
@@ -113519,7 +113343,7 @@ return %3"]
                        }")]
     (set! trial.suppressed true)
     (opt.compiler-opt-debug-leave! trial)
-    (opt.opt-inline-owned-state-publish! 1 (opt.opt-global-mod-ref-none))
+    (opt.opt-inline-owned-state-publish! 1)
     (test.assert-true
       (not
         (opt.opt-inline-multiblock-callee-ok-cached?
@@ -113551,7 +113375,7 @@ return %3"]
 
 ;; --- explicit loads of a global's cell ---------------------------------------
 ;;
-;; `load &@g` gets what a `Global g` operand gets. `lp_g1` and `lp_g2` are i64 cells
+;; `lp_g1` and `lp_g2` are i64 cells
 ;; of the program (opt-lp-test-cells); a name no table holds is another object's.
 (define (opt-cell-load-params) : ir.CompilerIrParamSeq
   (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64, c=%2:bool"))
@@ -113568,8 +113392,11 @@ return %3"]
               (+= seen 1)))]))
     seen))
 
-;; The cell loads the dominator walk leaves of `text`, whose vars are below 16.
-(define (opt-cell-loads-left [text : String]) : i64
+;; The dominator walk of `text`, whose vars are below `frame`.
+(define (opt-dom-cse-of
+  [params : (& ir.CompilerIrParamSeq)]
+  [text : String]
+  [frame : i64]) : ir.CompilerIrBlockList
   (let
     [blocks : ir.CompilerIrBlockList (irt.blocks text)]
     [quiet : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 2)]
@@ -113581,15 +113408,18 @@ return %3"]
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-type-segment-bases)
       (&mut ctx)
-      (& (opt-cell-load-params))
+      params
       (& (opt.opt-sym-map-from-map (& quiet)))
       (& (opt-lp-test-cells (opt-lp-test-symbols)))
       true
-      16
+      frame
       blocks
       (& opt-test-representations))
-      [(opt.OptDomLoadCseResult.Result out _ _ _)
-        (opt-count-cell-loads (& out))])))
+      [(opt.OptDomLoadCseResult.Result out _ _ _) out])))
+
+;; The cell loads the walk leaves of `text`, whose vars are below 16.
+(define (opt-cell-loads-left [text : String]) : i64
+  (opt-count-cell-loads (& (opt-dom-cse-of (& (opt-cell-load-params)) text 16))))
 
 (test
   opt-dom-cse-cell-loads
@@ -113714,7 +113544,7 @@ return %3"]
     (opt-cell-loads-left
       "entry:
          %3 = load &@lp_foreign : i64
-         %4 = word %0, 0 : u64
+         %4 = word %0, 0 : (ElemPtr 8)
          %5 = gep %4, %1 : i64
          store_ptr %5, 7 : i64
          %6 = load &@lp_foreign : i64
@@ -113726,7 +113556,7 @@ return %3"]
     (opt-cell-loads-left
       "entry:
          %3 = load &@lp_g1 : i64
-         %4 = word %0, 0 : u64
+         %4 = word %0, 0 : (ElemPtr 8)
          %5 = gep %4, %1 : i64
          store_ptr %5, 7 : i64
          %6 = load &@lp_g1 : i64
@@ -113734,6 +113564,63 @@ return %3"]
          return %7")
     1
     "it writes no cell whose address no one has"))
+
+;; The loads the walk leaves of `text`, whose param %0 refers to an array header.
+(define (opt-header-loads-left [text : String]) : i64
+  (let
+    [params (irt.params "h=%0:(&mut a (__tl_dyn-array i64)), i=%1:i64")]
+    [out : ir.CompilerIrBlockList (opt-dom-cse-of (& params) text 16)]
+    (opt-count-load-blocks (ir.compiler-ir-block-list-view (& out)))))
+
+(test
+  opt-dom-cse-loaded-pointer-root
+  ;; The header points to %3, but the unknown callee hides that.
+  (test.assert-i64-eq
+    (opt-header-loads-left
+      "entry:
+         %12 = alloc i64
+         %3 = addr_of %12 storage 1
+         %13 = alloc i64
+         %4 = addr_of %13 storage 1
+         %11 = bitcast %4 : u64 to (__tl_dyn-array i64)
+         %5 = gep %11, 0 : u64
+         store_ptr %5, %3 : u64
+         %6 = call lp_callee() : i64
+         %7 = load %5 : (ElemPtr 8)
+         %8 = load %3 : i64
+         store_ptr %7, 9 : i64
+         %9 = load %3 : i64
+         %10 = add %8, %9 : i64
+         return %10")
+    3
+    "a pointer read from a new header may be any other pointer")
+  (test.assert-i64-eq
+    (opt-header-loads-left
+      "entry:
+         %12 = alloc i64
+         %3 = addr_of %12 storage 1
+         %5 = gep %0, 0 : u64
+         store_ptr %5, %3 : u64
+         %6 = call lp_callee() : i64
+         %7 = load %5 : (ElemPtr 8)
+         %8 = load %3 : i64
+         store_ptr %7, 9 : i64
+         %9 = load %3 : i64
+         %10 = add %8, %9 : i64
+         return %10")
+    3
+    "so may one read from a header behind a reference")
+  (test.assert-i64-eq
+    (opt-header-loads-left
+      "entry:
+         %12 = alloc i64
+         %3 = addr_of %12 storage 1
+         %8 = load %3 : i64
+         %9 = load %3 : i64
+         %10 = add %8, %9 : i64
+         return %10")
+    1
+    "with no store between them the second load goes"))
 
 ;; A var with a second definition holds a copied value only between the two.
 (define (opt-named-uses [other-def : String]) : i64
@@ -113753,7 +113640,6 @@ return %3"]
         6
         (& (ir.compiler-ir-param-seq-empty))
         (& blocks))]
-    [_taken : unit (opt.opt-function-addr-taken-install! 7 (& blocks))]
     [seen : i64 0]
     [out : ir.CompilerIrBlockList
       (opt.opt-name-cell-copies (& sources) 6 6 blocks)]
@@ -113989,7 +113875,6 @@ return %3"]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
       "the function is valid")
-    (opt.opt-loop-taint-install! 13 blocks)
     (test.assert-true
       (match (opt.opt-bounds-narrow-find-site
         0
@@ -114547,3 +114432,251 @@ entry:
         (& report)
         "lowering delivered function `narrow` invalid: block entry instruction 0: optimizer verify: operand %1 is defined as 1 x i8 but read as 1 x i64")
       report)))
+
+;; What the element tests know of three structs. `ElemSeq` starts with an array of
+;; i64, `ElemRow` with an array of arrays, and `ElemPlain` holds no array.
+(define (opt-licm-element-representations) : ir.CompilerIrRepresentationIndex
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [index (ir.compiler-ir-representation-index-empty)]
+    (opt-licm-element-struct! bases (&mut index) "ElemSeq" 1 1)
+    (opt-licm-element-struct! bases (&mut index) "ElemRow" 1 0)
+    (opt-licm-element-struct! bases (&mut index) "ElemPlain" 0 -1)
+    index))
+
+(define (opt-licm-element-struct!
+  [bases : i64]
+  [index : (&mut ir.CompilerIrRepresentationIndex)]
+  [name : String]
+  [headers : i64]
+  [free : i64]) : unit
+  (match (ast.ast-aggregate-type-key bases (& (Struct (ci.intern name))))
+    [(Some key)
+      (ir.compiler-ir-representation-index-set-header-mask! index key headers)
+      (ir.compiler-ir-representation-index-set-header-free-mask! index key free)]
+    [(None) (test.assert-true false "a struct has a key")]))
+
+;; Loads LICM leaves in a loop that reads the length of the array `%1` and stores
+;; an i64 through `%9`. `buffer` defines `%9` from `%0`, of type `q`, or from
+;; `%3`, an array of raw pointers.
+(define (opt-licm-element-loop-loads [q : String] [buffer : String]) : i64
+  (opt-licm-element-loop-loads-of "(&mut a (__tl_dyn-array i64))" q buffer))
+
+;; The same, where `%1` has the type `a`.
+(define (opt-licm-element-loop-loads-of
+  [a : String]
+  [q : String]
+  [buffer : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @licm_elem(q=%0:"
+          q
+          ", a=%1:"
+          a
+          ", n=%2:i64, p=%3:(&mut p (__tl_dyn-array (MutPtr i64))), c=%4:bool) -> i64 vars 24 {
+             entry:
+               %5 = mov 0 : i64
+               %6 = load %0 : (ElemPtr 8)
+               %7 = load %3 : (ElemPtr 8)
+               branch %4, left, right
+             left:
+               jump pre
+             right:
+               jump pre
+             pre:
+               "
+          buffer
+          "
+               %12 = gep %1, 8 : u8
+               jump loop
+             loop:
+               %10 = phi [%5, pre], [%15, loop] : i64
+               %11 = phi [%5, pre], [%14, loop] : i64
+               %13 = load %12 : i64
+               %14 = add %11, %13 : i64
+               store_ptr %9, %10 : i64
+               %15 = add %10, 1 : i64
+               %16 = lt %15, %2 : i64
+               branch %16, loop, exit
+             exit:
+               return %14
+           }"))]
+    [blocks (opt.opt-function-blocks func)]
+    [next
+      (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt.opt-cfg-context-build-borrowed blocks))
+        false
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-global-cell-summary-empty))
+        false
+        (&mut (opt.opt-use-cache-new))
+        (& func)
+        (& (opt-licm-element-representations)))
+        [(Result next _) next])]
+    [after (opt.opt-function-blocks next)]
+    (opt-count-load-label-blocks
+      (ir.compiler-ir-block-list-view after)
+      (ir.compiler-ir-label "loop"))))
+
+;; #12914: a store in a buffer whose elements hold arrays can change a length.
+(test
+  opt-licm-element-store-may-write-an-array-header
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array (__tl_dyn-array i64)))"
+      "%9 = gep %6, 1 : i64")
+    1
+    "the elements are arrays, so the length is read on every trip")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array (__tl_dyn-array i64)))"
+      "%17 = mov %6 : (MutPtr u8)
+       %9 = gep %17, 8 : u8")
+    1
+    "a cast of the pointer does not change what the buffer holds")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array (__tl_dyn-array i64)))"
+      "%17 = phi [%6, left], [%7, right] : (MutPtr i64)
+       %9 = gep %17, 1 : i64")
+    1
+    "a pointer into one of two buffers may lead to either")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array i64))"
+      "%9 = gep %7, 1 : i64")
+    0
+    "elements without arrays let the length load leave the loop")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array i64))"
+      "%17 = gep %3, 0 : u8
+       %18 = load %17 : (ElemPtr 8)
+       %9 = gep %18, 1 : i64")
+    0
+    "also when the pointer is read through the address of its word")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array i64))"
+      "%17 = load %0 : u64
+       %9 = gep %17, 1 : i64")
+    1
+    "a raw store can write an array header that someone put in the buffer"))
+
+;; The same for elements that are structs, and for an array first in a struct.
+(test
+  opt-licm-struct-element-store-may-write-an-array-header
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array ElemSeq))"
+      "%9 = gep %6, 1 : i64")
+    1
+    "a struct element that holds an array")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array ElemPlain))"
+      "%9 = gep %6, 1 : i64")
+    0
+    "a struct element without one lets the length load leave the loop")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads "(&mut q ElemRow)" "%9 = gep %6, 1 : i64")
+    1
+    "a struct's own array, with arrays for elements")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads "(&mut q ElemSeq)" "%9 = gep %6, 1 : i64")
+    0
+    "a struct's own array of i64")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads-of
+      "(& a ElemSeq)"
+      "(&mut q (__tl_dyn-array i64))"
+      "%9 = gep %6, 1 : i64")
+    0
+    "a length read through a reference to a struct leaves the loop")
+  ;; `%17` points at the struct, so word 1 is the length of its array.
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (&mut s ElemSeq))"
+      "%17 = load %0 : (&mut s ElemSeq)
+       %9 = gep %17, 1 : i64")
+    1
+    "a reference read through a reference is no data pointer"))
+
+;; #13036: an array and one reference to it are the address of its header. One
+;; more reference is the address of a slot, which a store of a reference changes.
+(test
+  opt-reference-to-reference-is-no-array-header
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [reps (opt-licm-element-representations)]
+    [types : (Array String 9)
+      (array
+        "(__tl_dyn-array i64)"
+        "(& a (__tl_dyn-array i64))"
+        "(& a str)"
+        "(& a ElemSeq)"
+        "(& a (& b (__tl_dyn-array i64)))"
+        "(&mut a (& b (__tl_dyn-array i64)))"
+        "(& a (& b str))"
+        "(& a (& b ElemSeq))"
+        "(& a (& b ElemRow))")]
+    (for [i (iterator.range 0 (array-length types))]
+      (let
+        [name (string.copy (& (array-ref types i)))]
+        [params (irt.params (str_cat.str-cat "x=%0:" (string.copy (& name))))]
+        [header? : bool (< i 4)]
+        [struct? : bool (= i 3)]
+        (match (ir.compiler-ir-param-seq-borrow params 0)
+          [(Param _ ty _)
+            (test.assert-true
+              (=
+                (opt.opt-licm-array-header-type? bases (& ty))
+                (and header? (not struct?)))
+              (string.copy (& name)))
+            (test.assert-true
+              (=
+                (opt.opt-licm-array-header-free-type? bases (& ty) (& reps))
+                (and header? (not struct?)))
+              (string.copy (& name)))
+            (test.assert-true
+              (=
+                (!= (opt.opt-licm-nominal-header-mask bases (& ty) (& reps)) 0)
+                struct?)
+              (string.copy (& name)))
+            (test.assert-true
+              (=
+                (!=
+                  (opt.opt-licm-nominal-header-free-mask bases (& ty) (& reps))
+                  0)
+                struct?)
+              (string.copy (& name)))
+            ;; The load table's answer: 6 is a header, 0 is none.
+            (test.assert-i64-eq
+              (opt.opt-load-header-param-code bases (& ty) (& reps))
+              (if header?
+                6
+                0)
+              name)])))))
+
+;; And through a global that holds the array, or whose first field it is.
+(test
+  opt-licm-global-element-store-may-write-an-array-header
+  (let
+    [store "%17 = load &@elem_global : (ElemPtr 8)\n%9 = gep %17, 1 : i64"]
+    [plain : ast.AstType (ast.ast-ty-dyn-array (& (I64)))]
+    [nested : ast.AstType (ast.ast-ty-dyn-array (& plain))]
+    (opt-test-declare-global! (opt-test-symbol "elem_global") nested false)
+    (test.assert-i64-eq
+      (opt-licm-element-loop-loads "i64" (string.copy (& store)))
+      1
+      "a global array of arrays")
+    (opt-test-declare-global! (opt-test-symbol "elem_global") plain false)
+    (test.assert-i64-eq
+      (opt-licm-element-loop-loads "i64" (string.copy (& store)))
+      0
+      "a global array of i64 lets the length load leave the loop"))
+  (opt.opt-licm-global-headers-reset!))

@@ -1,0 +1,146 @@
+# An array header kept in an array's buffer is changed through a raw pointer
+# (#12934). No reference to the header is in use across the store (SPEC 7.4), so
+# every read of the length has to see it.
+target -
+opt 0 1 2 s
+
+# The length is a loop's condition, and the loop moves another header there.
+file raw_store_header_loop.tl
+(import stdlib.io)
+;; Two arrays of i64 lie in a pool of i64. The loop runs while the array in slot 0 has more than i elements, and each
+;; round moves slot 1 to slot 0. A reference to slot 0 exists only inside len0; none is in use across the move.
+;; Right answer: 1 (3 elements before the first move, 1 after it).
+(define (put! [d : (MutPtr i64)] [n : i64]) (:cold) : unit
+  (unsafe (ptr-write! (ptr-cast d : (MutPtr (__tl_dyn-array i64))) (__tl_make-array i64 n))))
+(define (f [q : (&mut (__tl_dyn-array i64))] [d : (MutPtr i64)] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0]
+    (while (< i (let [a : (& z (__tl_dyn-array i64)) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (__tl_dyn-array i64))))))]
+                  (array-length a)))
+      (set! i (+ i 1))
+      (unsafe (let [w : (MutPtr i64) (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64))]
+        (ptr-write! w (ptr-read (ptr-offset w 2))) (ptr-write! (ptr-offset w 1) (ptr-read (ptr-offset w 3))))))
+    i))
+(define (main) : i64
+  (let [q (__tl_make-array i64 256)] [one : i64 1]
+    (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+      (put! d 3) (put! (unsafe (ptr-offset d 2)) 1)
+      (io.println "{}" (f (&mut q) d (& one))) 0)))
+end-file
+
+# The same in a byte buffer.
+file raw_store_header_loop_u8.tl
+(import stdlib.io)
+;; Two arrays of i64 lie in a pool of u8. The loop runs while the array in slot 0 has more than i elements, and each
+;; round moves slot 1 to slot 0. A reference to slot 0 exists only inside len0; none is in use across the move.
+;; Right answer: 1 (3 elements before the first move, 1 after it).
+(define (put! [d : (MutPtr i64)] [n : i64]) (:cold) : unit
+  (unsafe (ptr-write! (ptr-cast d : (MutPtr (__tl_dyn-array i64))) (__tl_make-array i64 n))))
+(define (f [q : (&mut (__tl_dyn-array u8))] [d : (MutPtr i64)] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0]
+    (while (< i (let [a : (& z (__tl_dyn-array i64)) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (__tl_dyn-array i64))))))]
+                  (array-length a)))
+      (set! i (+ i 1))
+      (unsafe (let [w : (MutPtr i64) (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64))]
+        (ptr-write! w (ptr-read (ptr-offset w 2))) (ptr-write! (ptr-offset w 1) (ptr-read (ptr-offset w 3))))))
+    i))
+(define (main) : i64
+  (let [q (__tl_make-array u8 256)] [one : i64 1]
+    (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+      (put! d 3) (put! (unsafe (ptr-offset d 2)) 1)
+      (io.println "{}" (f (&mut q) d (& one))) 0)))
+end-file
+
+# The move is in a function that stays a call.
+file raw_store_header_loop_callee.tl
+(import stdlib.io)
+;; h5-loop-raw with the move in a function that isn't inlined, and the pool's address in a typed local. Right answer: 1.
+;; `main` calls move! too, so that it stays a call at -O2.
+;; The reference to slot 0 lives only in the loop condition; none is in use across the move.
+(define (move! [q : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (unsafe (let [w : (MutPtr i64) (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64))]
+    (ptr-write! w (ptr-read (ptr-offset w 4))) (ptr-write! (ptr-offset w 1) (ptr-read (ptr-offset w 5))))))
+(define (put! [d : (MutPtr i64)] [n : i64]) (:cold) : unit
+  (unsafe (ptr-write! (ptr-cast d : (MutPtr (__tl_dyn-array i64))) (__tl_make-array i64 n))))
+(define (f [q : (&mut (__tl_dyn-array i64))] [d : (MutPtr i64)] [k : (& z i64)]) (:cold) : i64
+  (let [e : (MutPtr (__tl_dyn-array i64)) (unsafe (ptr-cast d : (MutPtr (__tl_dyn-array i64))))]
+    (let [t : i64 0] [i : i64 0]
+      (while (< i (let [a : (& z (__tl_dyn-array i64)) (unsafe (ptr-read (ptr-cast (ptr-addr-of e) : (Ptr (& z (__tl_dyn-array i64))))))]
+                    (array-length a)))
+        (set! i (+ i 1)) (set! t (+ t 1)) (move! q))
+      t)))
+(define (main) : i64
+  (let [q (__tl_make-array i64 256)] [one : i64 1]
+    (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+      (put! d 3) (put! (unsafe (ptr-offset d 4)) 1)
+      (io.print "{}" (f (&mut q) d (& one)))
+      (move! (&mut q)) (move! (&mut q)) (io.println "" ) 0)))
+end-file
+
+# The reference is a field of a struct read from the pool's address.
+file raw_store_header_loop_struct.tl
+(import stdlib.io)
+;; Two arrays of i64 lie in a pool of i64. The loop runs while the array in slot 0 has more than i elements, and each
+;; round moves slot 1 to slot 0. A reference to slot 0 exists only inside len; none is in use across the move.
+;; Right answer: 1 (3 elements before the first move, 1 after it).
+(defstruct H (:lifetimes z) (r (& z (__tl_dyn-array i64))))
+(define (len [s : (H z)]) : i64 (array-length s.r))
+(define (put! [d : (MutPtr i64)] [n : i64]) (:cold) : unit
+  (unsafe (ptr-write! (ptr-cast d : (MutPtr (__tl_dyn-array i64))) (__tl_make-array i64 n))))
+(define (f [q : (&mut (__tl_dyn-array i64))] [d : (MutPtr i64)] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0]
+    (while (< i (len (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (H z)))))))
+      (set! i (+ i 1))
+      (unsafe (let [w : (MutPtr i64) (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64))]
+        (ptr-write! w (ptr-read (ptr-offset w 2))) (ptr-write! (ptr-offset w 1) (ptr-read (ptr-offset w 3))))))
+    i))
+(define (main) : i64
+  (let [q (__tl_make-array i64 256)] [one : i64 1]
+    (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+      (put! d 3) (put! (unsafe (ptr-offset d 2)) 1)
+      (io.println "{}" (f (&mut q) d (& one))) 0)))
+end-file
+
+# A slice is written over the header.
+file raw_store_header_loop_slice.tl
+;; An array header is read through a raw pointer over a slot of an array of slices. The loop writes a slice of one
+;; element to that slot through a raw pointer. Right answer: 11 (10 + one round). 13: the length was read once.
+(import stdlib.io)
+(define (f [q : (__tl_dyn-array (& r (Slice u8)))] [d : (MutPtr i64)] [j : i64] [y : (& r (Slice u8))] [k : (& z i64)]) (:cold) : i64
+  (let [i : i64 0] (while (< i (let [a : (& z (__tl_dyn-array u8)) (unsafe (ptr-read (ptr-cast (ptr-addr-of d) : (Ptr (& z (__tl_dyn-array u8))))))] (array-length a))) (set! i (+ i 1)) (unsafe (ptr-write! (ptr-offset (__tl_array-data q) j) y))) (+ 10 i)))
+(define (main) : i64
+  (let [one : i64 1] [b : (__tl_dyn-array u8) (__tl_make-array u8 8)]
+    (let [q (__tl_make-array (slice-view (& b) 0 3) (slice-view (& b) 0 3))]
+      (let [d : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data q) : (MutPtr i64)))]
+        (io.println "{}" (f q d 0 (slice-view (& b) 0 1) (& one)))))
+    0))
+end-file
+
+case raw-store-header-loop
+source {{work}}/raw_store_header_loop.tl
+do build-run
+exit 0
+stdout match ^1$
+
+case raw-store-header-loop-u8
+source {{work}}/raw_store_header_loop_u8.tl
+do build-run
+exit 0
+stdout match ^1$
+
+case raw-store-header-loop-callee
+source {{work}}/raw_store_header_loop_callee.tl
+do build-run
+exit 0
+stdout match ^1$
+
+case raw-store-header-loop-struct
+source {{work}}/raw_store_header_loop_struct.tl
+do build-run
+exit 0
+stdout match ^1$
+
+case raw-store-header-loop-slice
+source {{work}}/raw_store_header_loop_slice.tl
+do build-run
+exit 0
+stdout match ^11$

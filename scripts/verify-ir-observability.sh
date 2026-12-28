@@ -118,6 +118,29 @@ fi
 grep -F "typelisp-ir v1" "$WORKDIR/optimizer_fold.final.ir" >/dev/null
 grep -F "function @main()" "$WORKDIR/optimizer_fold.final.ir" >/dev/null
 
+# TYPELISP_IR_REPORT writes the same IR beside an ordinary output. Only a real
+# program declares the runtime's externs.
+grep -Ev '^(extern .*)?$' "$WORKDIR/optimizer_fold.final.ir" >"$WORKDIR/report.expected"
+for command in compile build; do
+    report="$WORKDIR/report.$command.ir"
+    TYPELISP_IR_REPORT="$report" "$COMPILER" "$command" "$SOURCE" --opt-level 2 \
+        -o "$WORKDIR/report.out" --stdlib-root "$ROOT/stdlib" \
+        >"$WORKDIR/report.stdout" 2>"$WORKDIR/report.stderr"
+    grep -Ev '^(extern .*)?$' "$report" >"$WORKDIR/report.actual"
+    if ! cmp -s "$WORKDIR/report.expected" "$WORKDIR/report.actual"; then
+        echo "TYPELISP_IR_REPORT differs from --dump-ir for $command" >&2
+        diff -u "$WORKDIR/report.expected" "$WORKDIR/report.actual" >&2 || true
+        exit 1
+    fi
+done
+if TYPELISP_IR_REPORT="$WORKDIR/missing/report.ir" "$COMPILER" build "$SOURCE" \
+    -o "$WORKDIR/report.out" --stdlib-root "$ROOT/stdlib" \
+    >"$WORKDIR/report.stdout" 2>"$WORKDIR/report.stderr"; then
+    echo "an IR report that cannot be written did not stop the build" >&2
+    exit 1
+fi
+grep -F "ir-report: cannot write report" "$WORKDIR/report.stderr" >/dev/null
+
 "$COMPILER" compile "$SOURCE" \
     --dump-ir after-licm \
     --trace-passes \

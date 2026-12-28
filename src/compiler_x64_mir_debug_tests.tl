@@ -1,6 +1,6 @@
 ;; compiler_x64_mir_debug_tests.tl - Direct DWARF & CodeView metadata parity
-;; (module-level and per-MIR-function) and legacy text-directive omission
-;; tests (#7055).
+;; (module-level and per-MIR-function) and the debug directives that
+;; runtime text must omit (#7055).
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
@@ -129,10 +129,10 @@ entry_fn:
           (linux_asm.assemble-linux-x64-object (& legacy-text) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Linux ELF64 DWARF v5 direct metadata must match legacy text assembly byte-for-byte")
+        "Linux ELF64 DWARF v5 direct metadata must match the same input assembled from text byte-for-byte")
       (test.assert-true
         (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-        "Linux ELF64 archive DWARF v5 direct metadata must match legacy text assembly byte-for-byte"))))
+        "Linux ELF64 archive DWARF v5 direct metadata must match the same input assembled from text byte-for-byte"))))
 
 (test
   mir-debug-linux-elf64-dwarf-v4-byte-parity
@@ -169,7 +169,7 @@ f:
           (linux_asm.assemble-linux-x64-object (& legacy-text) false))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Linux ELF64 DWARF v4 direct file metadata must match legacy text assembly byte-for-byte"))))
+        "Linux ELF64 DWARF v4 direct file metadata must match the same input assembled from text byte-for-byte"))))
 
 (test
   mir-debug-windows-coff64-codeview-byte-parity
@@ -240,10 +240,10 @@ f2:
           (windows_asm.assemble-windows-x64-object (& legacy-text) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Windows COFF64 CodeView direct metadata must match legacy text assembly byte-for-byte")
+        "Windows COFF64 CodeView direct metadata must match the same input assembled from text byte-for-byte")
       (test.assert-true
         (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-        "Windows COFF64 archive CodeView direct metadata must match legacy text assembly byte-for-byte"))))
+        "Windows COFF64 archive CodeView direct metadata must match the same input assembled from text byte-for-byte"))))
 
 (test
   mir-debug-validation-errors
@@ -594,54 +594,105 @@ f2:
     (when (string.is-string-prefix-at f prefix 0) (return true)))
   false)
 
-;; MIR and legacy objects of the same program describe each MIR function
-;; alike: the same backtrace-map row, every legacy line row (function, file,
-;; line, column) and no row outside the function's legacy source files. MIR
-;; may hold more rows: legacy fuses a compare into its branch terminator and
-;; emits no `.loc` for the compare's own location, while MIR keeps a row
-;; wherever each IR location's code starts.
-(define (assert-debug-facts-equivalent!
-  [mir : (&mut DebugFacts)]
-  [legacy : (&mut DebugFacts)]
-  [fns : (& names.Vec)]) : unit
+;; Whether function `sym` has a line row whose place ends in `place`.
+(define (has-line? [lines : (& names.Vec)] [sym : (& str)] [place : (& str)]) : bool
   (let
-    [mir-rows : String ""]
-    [legacy-rows : String ""]
-    (name_sort.sort! (&mut mir.rows) sort.string-less?)
-    (name_sort.sort! (&mut legacy.rows) sort.string-less?)
-    (for [f (& mir.rows)]
-      (set! mir-rows (str_cat.str-cat mir-rows f "\n")))
-    (for [f (& legacy.rows)]
-      (set! legacy-rows (str_cat.str-cat legacy-rows f "\n")))
-    (test.assert-owned-string-eq
-      mir-rows
-      legacy-rows
-      "MIR backtrace-map rows must match legacy")
-    (for [name fns]
+    [prefix (str_cat.str-cat (string.copy sym) " ")]
+    [size : i64 (string.string-length place)]
+    (for [f lines]
       (let
-        [prefix (str_cat.str-cat (string.copy name) " ")]
+        [at : i64 (- (string.string-length f) size)]
         (when
-          (has-prefix? (& legacy.files) (& prefix))
+          (and
+            (> at 0)
+            (string.is-string-prefix-at f (& prefix) 0)
+            (string.is-string-prefix-at f place at))
+          (return true))))
+    false))
+
+;; `text` from `at` up to the first `stop`, or to its end.
+(define (part [text : (& str)] [at : i64] [stop : char]) : String
+  (let
+    [end : i64 at]
+    (while (and
+      (< end (string.string-length text))
+      (!= (string.string-ref text end) stop))
+      (+= end 1))
+    (string.substring text at (- end at))))
+
+;; `want` has one line per function of the test's own source: its backtrace-map
+;; row, ` | ` and the places its line rows must include. More rows are fine, one
+;; wherever the code of an IR location starts, but only in the source or in the
+;; core macros it uses. `rows` counts the backtrace-map rows of the whole
+;; program; each that has a place stands at a line row of its function.
+(define (assert-debug-facts!
+  [facts : (& DebugFacts)]
+  [want : (& str)]
+  [rows : i64]) : unit
+  (let
+    [at : i64 0]
+    [own : i64 0]
+    (test.assert-i64-eq facts.rows.len rows "backtrace-map rows")
+    (for [row (& facts.rows)]
+      (let
+        [sym (part row 0 ' ')]
+        [name (part row (+ (string.string-length (& sym)) 1) ' ')]
+        [place : i64
+          (+ (string.string-length (& sym)) (string.string-length (& name)) 2)]
+        (unless
+          (string.is-string-prefix-at row ":0:0" place)
           (test.assert-true
-            (has-prefix? (& mir.files) (& prefix))
-            (str_cat.str-cat
-              "MIR function without line rows: "
-              (string.copy (& prefix)))))
+            (has-line?
+              (& facts.lines)
+              (& sym)
+              (&
+                (string.substring
+                  row
+                  place
+                  (- (string.string-length row) place))))
+            (str_cat.str-cat "no line row at the start of " sym)))
         (when
-          (has-prefix? (& legacy.rows) (& prefix))
-          (test.assert-true
-            (has-prefix? (& mir.rows) (& prefix))
-            (str_cat.str-cat
-              "MIR function without a backtrace-map row: "
-              prefix)))))
-    (for [f (& legacy.lines)]
-      (test.assert-true
-        (listed? (& mir.lines) f)
-        (str_cat.str-cat "legacy line row missing from MIR: " f)))
-    (for [f (& mir.files)]
-      (test.assert-true
-        (listed? (& legacy.files) f)
-        (str_cat.str-cat "MIR line row outside the legacy source files: " f)))))
+          (string.is-string-prefix-at row "debug_parity.tl:" place)
+          (+= own 1))))
+    (while (< at (string.string-length want))
+      (let
+        [line (part want at '\n')]
+        [row (part (& line) 0 '|')]
+        [sym (part (& line) 0 ' ')]
+        [k : i64 (+ (string.string-length (& row)) 2)]
+        (-= own 1)
+        (test.assert-true
+          (listed?
+            (& facts.rows)
+            (&
+              (string.substring (& row) 0 (- (string.string-length (& row)) 1))))
+          (str_cat.str-cat "backtrace-map row " (string.copy (& row))))
+        (while (< k (string.string-length (& line)))
+          (let
+            [place (part (& line) k ' ')]
+            (+= k (+ (string.string-length (& place)) 1))
+            (test.assert-true
+              (has-line?
+                (& facts.lines)
+                (& sym)
+                (& (str_cat.str-cat "debug_parity.tl:" (string.copy (& place)))))
+              (str_cat.str-cat (string.copy (& sym)) " line row " place))))
+        (for [f (& facts.files)]
+          (when
+            (string.is-string-prefix-at
+              f
+              (& (str_cat.str-cat (string.copy (& sym)) " "))
+              0)
+            (test.assert-true
+              (or
+                (string.contains f "debug_parity.tl")
+                (string.contains f "core_macros.tl"))
+              (str_cat.str-cat "line row outside the source: " (string.copy f)))))
+        (+= at (+ (string.string-length (& line)) 1))))
+    (test.assert-i64-eq
+      own
+      0
+      "functions of the source with a backtrace-map row")))
 
 ;; ELF: the (function, file, line, column) set of the `.debug_line` rows and
 ;; the backtrace-map rows (function, name, path, line, column) of `fns`.
@@ -1017,11 +1068,13 @@ f2:
       [_ (io.panic "COFF reader rejected debug object")])
     facts))
 
-(define (emit-debug-source-parity!
+(define (check-debug-source!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [level : i64]
   [mir-count : i64]
+  [want : (& str)]
+  [rows : i64]
   [late : (& str)]) : unit
   (let
     [unoptimized? : bool (= level 0)]
@@ -1099,23 +1152,23 @@ f2:
                       "Windows MirDebugUnit must record CodeView function IDs")
                     (test.assert-true
                       (not (string.contains (& mir-out.legacy-asm) ".cv_file "))
-                      "Windows legacy-asm must omit .cv_file directives")
+                      "Windows runtime text must omit .cv_file directives")
                     (test.assert-true
                       (not
                         (string.contains (& mir-out.legacy-asm) ".cv_func_id "))
-                      "Windows legacy-asm must omit .cv_func_id directives")
+                      "Windows runtime text must omit .cv_func_id directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".cv_stringtable"))
-                      "Windows legacy-asm must omit .cv_stringtable directives")
+                      "Windows runtime text must omit .cv_stringtable directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".cv_filechecksums"))
-                      "Windows legacy-asm must omit .cv_filechecksums directives"))
+                      "Windows runtime text must omit .cv_filechecksums directives"))
                   (begin
                     (test.assert-true
                       (> mir-out.debug.files.len 0)
@@ -1123,31 +1176,31 @@ f2:
                     (test.assert-true
                       (not
                         (string.contains (& mir-out.legacy-asm) "    .file "))
-                      "Linux legacy-asm must omit module .file directives")
+                      "Linux runtime text must omit module .file directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".macro .tl_dwarf_"))
-                      "Linux legacy-asm must omit .macro .tl_dwarf_* definitions")
+                      "Linux runtime text must omit .macro .tl_dwarf_* definitions")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".tl_dwarf_unit "))
-                      "Linux legacy-asm must omit .tl_dwarf_unit directives")
+                      "Linux runtime text must omit .tl_dwarf_unit directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".tl_dwarf_type "))
-                      "Linux legacy-asm must omit .tl_dwarf_type directives")
+                      "Linux runtime text must omit .tl_dwarf_type directives")
                     (test.assert-true
                       (not
                         (string.contains
                           (& mir-out.legacy-asm)
                           ".tl_dwarf_member "))
-                      "Linux legacy-asm must omit .tl_dwarf_member directives")
+                      "Linux runtime text must omit .tl_dwarf_member directives")
                     (when
                       unoptimized?
                       (test.assert-true
@@ -1161,7 +1214,7 @@ f2:
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
                 ;; Debug functions run on MIR, each with its own
                 ;; record (Win64 <=4-word C-entry leaf stubs and synthetic
-                ;; COMDAT abort jump thunks carry none, as in legacy).
+                ;; COMDAT abort jump thunks carry none).
                 (let
                   [expected-dbg : i64 0]
                   (for [k (iterator.range 0 mir-out.fn-units.len)]
@@ -1199,93 +1252,20 @@ f2:
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))
                 obj.bytes))]
-          [(Err _) (io.panic "lower failed in mir debug parity test")])]
-      [legacy-bytes : String
-        (match (lower.lower-compiler-source-with-request
-          "debug_parity.tl"
-          (string.copy source)
-          (& request))
-          [(Ok prog spans owner)
-            (let
-              [pools (ast.ast-node-pool-reader-context-current)]
-              [ps (profile_state.compiler-profile-state-new)]
-              [bs
-                (be_state.compiler-backend-state-new
-                  (ci.intern-compat-state-capture-active))]
-              (be_state.compiler-backend-state-set-opt-level! bs level)
-              (when
-                (and (not coff?) unoptimized?)
-                (be_state.compiler-backend-state-set-debug-formals!
-                  bs
-                  (lower.compiler-lower-state-debug-formals owner)
-                  (be_state.CompilerBackendDebugTypes.Graph
-                    (lower.compiler-lower-state-debug-type-graph owner))))
-              (let
-                [txt-out
-                  (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                    bs
-                    pools
-                    prog
-                    target
-                    (be_state.CompilerBackendMode.Scalar)
-                    spans
-                    (not coff?)
-                    false
-                    ps)
-                    [(Ok s) s]
-                    [(Err _) (io.panic "legacy debug emit failed")])]
-                [obj
-                  (unwrap-object
-                    (if coff?
-                      (windows_asm.assemble-windows-x64-object
-                        (& txt-out)
-                        false)
-                      (linux_asm.assemble-linux-x64-object (& txt-out) false)))]
-                (if coff?
-                  (begin
-                    (test.assert-true
-                      (string.contains (& txt-out) ".cv_stringtable")
-                      "Legacy Windows text assembly must retain .cv_stringtable")
-                    (test.assert-true
-                      (string.contains (& txt-out) ".cv_filechecksums")
-                      "Legacy Windows text assembly must retain .cv_filechecksums"))
-                  (begin
-                    (test.assert-true
-                      (string.contains (& txt-out) "    .file ")
-                      "Legacy Linux text assembly must retain .file")
-                    (when
-                      unoptimized?
-                      (test.assert-true
-                        (string.contains (& txt-out) ".tl_dwarf_unit ")
-                        "Legacy Linux text assembly must retain .tl_dwarf_unit")
-                      (test.assert-true
-                        (string.contains (& txt-out) ".tl_dwarf_type ")
-                        "Legacy Linux text assembly must retain .tl_dwarf_type"))))
-                (lower.compiler-lower-arena-state-release!
-                  (lower.compiler-lower-state-arenas owner))
-                obj.bytes))]
-          [(Err _) (io.panic "lower failed in legacy debug parity test")])]
-      ;; MIR code differs from legacy, so each MIR function's debug metadata is
-      ;; compared instead of its bytes (`assert-debug-facts-equivalent!`), and
-      ;; on ELF one FDE must cover exactly its code.
+          [(Err _) (io.panic "lower failed in the debug test")])]
       (test.assert-i64-eq mir-fns.len mir-count "functions lowered through MIR")
-      (let
-        [direct-facts : DebugFacts
+      (assert-debug-facts!
+        (&
           (if coff?
             (coff-debug-facts (& direct-bytes) (& mir-fns))
-            (elf-debug-facts (& direct-bytes) (& mir-fns)))]
-        [legacy-facts : DebugFacts
-          (if coff?
-            (coff-debug-facts (& legacy-bytes) (& mir-fns))
-            (elf-debug-facts (& legacy-bytes) (& mir-fns)))]
-        (assert-debug-facts-equivalent!
-          (&mut direct-facts)
-          (&mut legacy-facts)
-          (& mir-fns))
-        (unless coff? (elf-check-fn-frames! (& direct-bytes) (& mir-fns) late))))))
+            (elf-debug-facts (& direct-bytes) (& mir-fns))))
+        want
+        rows)
+      ;; On ELF one FDE must cover exactly the code of each function.
+      (unless coff? (elf-check-fn-frames! (& direct-bytes) (& mir-fns) late)))))
 
 (test
-  mir-debug-end-to-end-linux-and-windows-parity
+  mir-debug-end-to-end-linux-and-windows
   (let
     [src
       "(defstruct Pair
@@ -1303,9 +1283,11 @@ f2:
 "]
     ;; The seventh argument forces outgoing stack space. At -O2 both cold
     ;; functions use MIR, not main; nothing but the unwinder reads their %rbp.
+    ;; `pick` compares two parameters: a constant may take the register of one
+    ;; that its frameless path reads, and then the frame is set up first.
     [stack-src
       "(define (pick [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
-  (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
+  (if (= n f) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
 (define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
 (define (main) : i64 (caller 3))
 "]
@@ -1385,81 +1367,122 @@ f2:
       (checked 4 5)
       (shifted 6 3))))
 "]
-    (emit-debug-source-parity!
+    [facts
+      "_tl_sum_pair sum-pair debug_parity.tl:8:3 | 8:3 8:6
+main main debug_parity.tl:10:3 | 10:3 11:17 11:37 12:21 12:24
+"]
+    [line-facts
+      "_tl_choose choose debug_parity.tl:9:3 | 9:3 13:13 15:13
+_tl_last last debug_parity.tl:7:3 | 7:3
+_tl_note note debug_parity.tl:5:3 | 5:3
+main main debug_parity.tl:17:3 | 17:3 17:6 17:14 17:16 17:19 17:31 17:33
+"]
+    [stack-facts
+      "_tl_caller caller debug_parity.tl:3:42 | 3:42 3:45
+_tl_pick pick debug_parity.tl:2:3 | 2:3 2:18 2:20 2:25 2:30 2:35 2:50 2:52 2:58 2:63
+main main debug_parity.tl:4:22 | 4:22 4:30
+"]
+    [o1-facts
+      "_tl_debug_parity_checked debug_parity.tl::checked debug_parity.tl:31:3 | 31:3 32:14 32:23 32:25 33:14 33:23 33:25 34:12 34:20 35:10 37:8 37:12
+_tl_debug_parity_clamp debug_parity.tl::clamp debug_parity.tl:11:3 | 11:3 14:13
+_tl_debug_parity_count_up debug_parity.tl::count-up debug_parity.tl:18:3 | 18:3 19:16 20:14 22:7 23:16 23:23 23:34 23:36 24:13 25:16 26:14
+_tl_debug_parity_die debug_parity.tl::die debug_parity.tl:29:3 | 29:3 29:8 29:16
+_tl_debug_parity_shifted debug_parity.tl::shifted debug_parity.tl:39:3 | 39:3 42:14 42:19
+_tl_debug_parity_sum_pair debug_parity.tl::sum-pair debug_parity.tl:9:3 | 9:3 9:6
+main main debug_parity.tl:44:3 | 44:3 45:17 45:37 47:7 47:23 47:26 48:7 48:17 48:19 49:7 49:16 49:18 50:7 50:16 50:18
+"]
+    (check-debug-source!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       0
       2
+      (& facts)
+      2
       "")
-    (emit-debug-source-parity!
+    (check-debug-source!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
       0
       2
+      (& facts)
+      2
       "")
-    (emit-debug-source-parity!
+    (check-debug-source!
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
       0
-      30
+      31
+      (& o1-facts)
+      31
       "")
-    (emit-debug-source-parity!
+    (check-debug-source!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
       0
-      45
-      "")
-    (emit-debug-source-parity!
-      (& line-src)
-      (be_state.CompilerBackendTarget.Linux)
-      0
-      4
-      "")
-    (emit-debug-source-parity!
-      (& line-src)
-      (be_state.CompilerBackendTarget.Windows)
-      0
-      4
-      "")
-    (emit-debug-source-parity!
-      (& o1-src)
-      (be_state.CompilerBackendTarget.Linux)
-      1
-      30
-      "_tl_debug_parity_clamp=0 _tl_debug_parity_die=0 _tl_stdlib_runtime_stdlib_runtime_string_length=0 _tl_stdlib_runtime_stdlib_runtime_ptr_arg=0 _tl_stdlib_runtime_stdlib_runtime_abort_site_word=0")
-    (emit-debug-source-parity!
-      (& o1-src)
-      (be_state.CompilerBackendTarget.Windows)
-      1
       46
+      (& o1-facts)
+      34
       "")
-    (emit-debug-source-parity!
+    (check-debug-source!
+      (& line-src)
+      (be_state.CompilerBackendTarget.Linux)
+      0
+      4
+      (& line-facts)
+      4
+      "")
+    (check-debug-source!
+      (& line-src)
+      (be_state.CompilerBackendTarget.Windows)
+      0
+      4
+      (& line-facts)
+      4
+      "")
+    (check-debug-source!
+      (& o1-src)
+      (be_state.CompilerBackendTarget.Linux)
+      1
+      31
+      (& o1-facts)
+      31
+      "_tl_debug_parity_clamp=0 _tl_debug_parity_die=0 _tl_stdlib_runtime_stdlib_runtime_string_length=0 _tl_stdlib_runtime_stdlib_runtime_ptr_arg=0 _tl_stdlib_runtime_stdlib_runtime_abort_site_word=0")
+    (check-debug-source!
+      (& o1-src)
+      (be_state.CompilerBackendTarget.Windows)
+      1
+      47
+      (& o1-facts)
+      34
+      "")
+    (check-debug-source!
       (& stack-src)
       (be_state.CompilerBackendTarget.Linux)
       2
       3
+      (& stack-facts)
+      3
       "_tl_pick=1")
-    (emit-debug-source-parity!
+    (check-debug-source!
       (& stack-src)
       (be_state.CompilerBackendTarget.Windows)
       2
+      3
+      (& stack-facts)
       3
       "_tl_pick=1")))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------
 ;; `source` compiled for Linux at -O0 with debug info: the printed MIR unit,
-;; which must assemble to the bytes of the direct object, or the legacy text.
-;; `fallbacks` gets one entry per function the MIR unit left to legacy text.
-(define (o0-debug-asm
-  [source : (& str)]
-  [mode : be_state.CompilerBackendMode]
-  [mir? : bool]
-  [fallbacks : (&mut names.Vec)]) : String
+;; which must assemble to the bytes of the direct object.
+(define (o0-debug-asm [source : (& str)]) : String
   (let
     [target (be_state.CompilerBackendTarget.Linux)]
     [request : lower.CompilerLowerRequest
       (lower.compiler-lower-request
-        (backend.compiler-backend-lower-mode-for-target target mode))]
+        (backend.compiler-backend-lower-mode-for-target
+          target
+          (be_state.CompilerBackendMode.Scalar)))]
     (set! request.executable true)
     (set! request.debug-info true)
     (match (lower.lower-compiler-source-with-request
@@ -1482,47 +1505,29 @@ f2:
               (lower.compiler-lower-state-debug-type-graph owner)))
           (let
             [text : String
-              (if mir?
-                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-                  bs
-                  pools
-                  prog
-                  target
-                  mode
-                  spans
-                  true
-                  false
-                  ps)
-                  [(Err _) (io.panic "mir emit failed")]
-                  [(Ok u)
-                    (let
-                      [obj
-                        (unwrap-object
-                          (mir_obj.mir-object-unit-assemble (& u) false))]
-                      (match (mir_print.mir-object-unit-verify-print-parity
-                        (& u)
-                        false
-                        (& obj.bytes))
-                        [(Ok _) unit]
-                        [(Err reason) (io.panic reason)])
-                      (for [i (iterator.range 0 u.fn-fallbacks.len)]
-                        (names.push-ref!
-                          fallbacks
-                          (string.copy
-                            (& (array-ref u.fn-fallbacks.slots i).symbol))))
-                      (mir_print.mir-object-unit-print-asm (& u)))])
-                (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                  bs
-                  pools
-                  prog
-                  target
-                  mode
-                  spans
-                  true
-                  false
-                  ps)
-                  [(Ok text) text]
-                  [(Err _) (io.panic "legacy emit failed")]))]
+              (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                bs
+                pools
+                prog
+                target
+                (be_state.CompilerBackendMode.Scalar)
+                spans
+                true
+                false
+                ps)
+                [(Err _) (io.panic "mir emit failed")]
+                [(Ok u)
+                  (let
+                    [obj
+                      (unwrap-object
+                        (mir_obj.mir-object-unit-assemble (& u) false))]
+                    (match (mir_print.mir-object-unit-verify-print-parity
+                      (& u)
+                      false
+                      (& obj.bytes))
+                      [(Ok _) unit]
+                      [(Err reason) (io.panic reason)])
+                    (mir_print.mir-object-unit-print-asm (& u)))])]
             (lower.compiler-lower-arena-state-release!
               (lower.compiler-lower-state-arenas owner))
             text))])))
@@ -1670,54 +1675,59 @@ f2:
           0
           (str_cat.str-cat "stores after the home row to " place))))))
 
-;; Formals of `name` in both routes: the same types, names, indirection and
-;; located words, and in MIR `shape`: per formal `v` (value in one word), `g`
-;; (two words), `i` (address of the value), `-` (no location), `h` (hidden).
-(define (assert-formals!
-  [mir : (& str)]
-  [legacy : (& str)]
-  [name : (& str)]
-  [shape : (& str)]) : unit
+;; The name of row `k` of the DWARF type table in `text`.
+(define (dwarf-type-name [text : (& str)] [k : i64]) : String
+  (let
+    [mark : String "\n.tl_dwarf_type "]
+    [left : i64 k]
+    (for [at (iterator.range 0 (string.string-length text))]
+      (when
+        (string.is-string-prefix-at text (& mark) at)
+        (when
+          (= left 0)
+          (let
+            [row (part text (+ at 1) '\n')]
+            [open (part (& row) 0 '"')]
+            (return (part (& row) (+ (string.string-length (& open)) 1) '"'))))
+        (-= left 1)))
+    (io.panic "no such DWARF type")))
+
+;; The formals of `name` are `want`, ` name:type=place` each. The place is `v`
+;; (value in one word), `g` (two words), `i` (address of the value), `-` (no
+;; location) or `h` (hidden); a formal without a type for the debugger has none.
+(define (assert-formals! [mir : (& str)] [name : (& str)] [want : (& str)]) : unit
   (let
     [text (dwarf-fn-text mir name)]
     [got (dwarf-formals (& text))]
-    [want (dwarf-formals (& (dwarf-fn-text legacy name)))]
     [seen : String ""]
-    (test.assert-i64-eq got.len want.len "formal count")
     (for [i (iterator.range 0 got.len)]
       (let
         [g (& (array-ref got.slots i))]
-        [w (& (array-ref want.slots i))]
-        [label
-          (str_cat.str-cat (string.copy name) " " (string.copy (& g.name)))]
-        (test.assert-true
-          (string.eq (& g.name) (& w.name))
-          (string.copy (& label)))
-        (test.assert-i64-eq g.type w.type (string.copy (& label)))
-        (test.assert-i64-eq g.indirect w.indirect (string.copy (& label)))
-        (test.assert-true
-          (= (= g.first 0) (= w.first 0))
-          (string.copy (& label)))
-        (test.assert-true (= (= g.second 0) (= w.second 0)) label)
         (when (!= g.first 0) (assert-home-word! (& text) g.first))
         (when (!= g.second 0) (assert-home-word! (& text) g.second))
         (set!
           seen
           (str_cat.str-cat
             seen
+            " "
+            (string.copy (& g.name))
+            (if (< g.type 0)
+              ""
+              (str_cat.str-cat ":" (dwarf-type-name mir g.type)))
+            "="
             (cond
               [(= g.type -1) "h"]
               [(= g.first 0) "-"]
               [(= g.indirect 1) "i"]
               [(!= g.second 0) "g"]
               [else "v"])))))
-    (test.assert-owned-string-eq seen (string.copy shape) (string.copy name))
+    (test.assert-owned-string-eq seen (string.copy want) (string.copy name))
     ;; Homes end with the `add` of every epilogue.
     (when
       (or
-        (string.contains shape "v")
-        (string.contains shape "g")
-        (string.contains shape "i"))
+        (string.contains want "=v")
+        (string.contains want "=g")
+        (string.contains want "=i"))
       (let
         [frees : i64 (count-text (& text) ", %rsp\n    .tl_dwarf_home_end\n")]
         [exits : i64 (count-text (& text) "    popq %rbp\n")]
@@ -1782,80 +1792,24 @@ f2:
       (count 3 1 2 3 4 5 6)
       (add 4))))
 "]
-    [fallbacks : names.Vec (names.new)]
-    [mir
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Scalar)
-        true
-        (&mut fallbacks))]
-    [legacy
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Scalar)
-        false
-        (&mut fallbacks))]
-    (test.assert-i64-eq fallbacks.len 0 "no function falls back to text")
-    (assert-formals! (& mir) (& legacy) "shapes" "vvvgi")
-    (assert-formals! (& mir) (& legacy) "stacked" "vvvvvvvg")
-    (assert-formals! (& mir) (& legacy) "bump" "-")
-    (assert-formals! (& mir) (& legacy) "exits" "vv")
-    (assert-formals! (& mir) (& legacy) "unstable" "v--")
-    (assert-formals! (& mir) (& legacy) "widen" "hv")
-    (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
-    (assert-formals! (& mir) (& legacy) "__tl_lambda_main_0" "hv")))
-
-;; -O0 `foreach` still goes through legacy text: one object describes both.
-(test
-  mir-debug-o0-unit-mixes-mir-and-text
-  (let
-    [src
-      "(define (scale
-  [xs : (& a (__tl_dyn-array i64))]
-  [out : (&mut out (__tl_dyn-array i64))]
-  [n : i64]
-  [k : i64]) : unit
-  (foreach
-    ([i : i64 0 n])
-    (let
-      [x : i64 (array-ref xs i)]
-      (set! (array-ref out i) (if (> x k) (+ x k) (- x k))))))
-(define (plain [a : i64] [b : i64]) : i64
-  (+ (* a 3) b))
-(define (main) : i64
-  (let
-    [xs : (__tl_dyn-array i64) (__tl_make-array i64 9)]
-    [ys : (__tl_dyn-array i64) (__tl_make-array i64 9)]
-    (scale (& xs) (&mut ys) 9 2)
-    (plain (array-ref ys 8) 5)))
-"]
-    [fallbacks : names.Vec (names.new)]
-    [mir
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Sse2)
-        true
-        (&mut fallbacks))]
-    [legacy
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Sse2)
-        false
-        (&mut fallbacks))]
-    (test.assert-i64-eq fallbacks.len 1 "only the kernel falls back")
-    (test.assert-true
-      (string.contains (& (names.get (& fallbacks) 0 "")) "scale")
-      "the kernel falls back")
-    (assert-formals! (& mir) (& legacy) "plain" "vv")
-    (test.assert-true
-      (string.eq
-        (& (dwarf-fn-text (& mir) "scale"))
-        (& (dwarf-fn-text (& legacy) "scale")))
-      "the fallback keeps its legacy subprogram")
-    (test.assert-i64-eq
-      (count-text (& mir) ".tl_dwarf_function ")
-      (count-text (& legacy) ".tl_dwarf_function ")
-      "each function has one subprogram")))
+    [mir (o0-debug-asm (& src))]
+    (assert-formals!
+      (& mir)
+      "shapes"
+      " n:i64=v small:i8=v node:(& Node)=v pair:Pair=g wide:Wide=i")
+    (assert-formals!
+      (& mir)
+      "stacked"
+      " a:i64=v b:i64=v c:i64=v d:i64=v e:i64=v f:i64=v g:i64=v tail:Pair=g")
+    (assert-formals! (& mir) "bump" " p=-")
+    (assert-formals! (& mir) "exits" " a:i64=v b:i64=v")
+    (assert-formals! (& mir) "unstable" " kept:i64=v written:i64=- taken:i64=-")
+    (assert-formals! (& mir) "widen" " $__sret=h seed:i64=v")
+    (assert-formals!
+      (& mir)
+      "count"
+      " n:i64=v a:i64=v b:i64=v c:i64=v d:i64=v e:i64=v f:i64=v")
+    (assert-formals! (& mir) "__tl_lambda_main_0" " __tl_env=h delta:i64=v")))
 
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64
   (bit-or (shl file 40) (bit-or (shl line 16) col)))
@@ -2556,16 +2510,9 @@ f:
       [p : (MutPtr i64) (int->ptr (cast 4096 : u64) : (MutPtr i64))]
       (runtime.atomic-i64-cas-ptr! p 1 2))))
 "]
-    [fallbacks : names.Vec (names.new)]
-    [text
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Scalar)
-        true
-        (&mut fallbacks))]
+    [text (o0-debug-asm (& src))]
     [found : i64 -1]
     [name "atomic-i64-cas-ptr!"]
-    (test.assert-i64-eq fallbacks.len 0 "every function lowers through MIR")
     (for [at (iterator.range 0 (string.string-length (& text)))]
       (when
         (and

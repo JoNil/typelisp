@@ -163,7 +163,7 @@ step pm-readonly
 sh SNAPSHOT_OUT="{{dir}}/after" sh "{{dir}}/snapshot" "{{dir}}/p" "{{dir}}/util" "{{dir}}/d"
 same "{{dir}}/before" "{{dir}}/after"
 test ! -f "{{dir}}/git.log"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case pm2
@@ -250,7 +250,7 @@ end-if
 if-host windows
 sh jq -e '.native_link.linker_args | index("kernel32.lib") != null and index("/NOLOGO") != null and all(.[]; . != "-Wl,--start-group")' "{{dir}}/m.json" > /dev/null
 end-if
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case pm3

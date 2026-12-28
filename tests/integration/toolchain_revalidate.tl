@@ -1,8 +1,10 @@
 ;; Use-time revalidation of sealed toolchain files beneath logical root
-;; bindings on Linux (#7508): escapes, symlinks, nonregular nodes, wrong
-;; size, kind (a tool must be a host ELF executable) and digest are rejected
-;; by row; two safe roots holding the same bytes validate to the same
-;; inventory; the Linux importer's observations come from the same walk. No installed toolchain is needed.
+;; bindings on Linux (#7508): symlinks (inside root, outside root, chained,
+;; and symlinked directories) admit cleanly; lexical escapes, dangling links,
+;; symlink loops, nonregular nodes, wrong size, kind (a tool must be a host
+;; ELF executable) and digest are rejected by row; two safe roots holding the
+;; same bytes validate to the same inventory; the Linux importer's
+;; observations come from the same walk. No installed toolchain is needed.
 (import native_link_manifest_types as n)
 (import toolchain_profile_linux_import as linux_import)
 (import toolchain_profile_linux_import_types as t)
@@ -224,17 +226,66 @@
       "leaf symlink out of the root"
       (& sys)
       (seal "usr/lib/escape.o" (rv.ElfFile) (crt1))
-      "escapes-root")
+      "admitted")
     (expect-row!
       "leaf symlink inside the root"
       (& sys)
       (seal "usr/lib/alias.o" (rv.ElfFile) (crt1))
-      "escapes-root")
-    ;; The no-follow walk sees a symlinked directory as a non-directory node.
+      "admitted")
     (expect-row!
       "directory symlink out of the root"
       (& sys)
       (seal "usr/outside/crt1.o" (rv.ElfFile) (crt1))
+      "admitted")
+    (expect-row!
+      "dangling symlink"
+      (& sys)
+      (seal "usr/lib/dangling.o" (rv.ElfFile) (crt1))
+      "missing-file")
+    (expect-row!
+      "symlink loop"
+      (& sys)
+      (seal "usr/lib/loop.o" (rv.ElfFile) (crt1))
+      "escapes-root")
+    (expect-row!
+      "symlink to fifo"
+      (& sys)
+      (seal "usr/lib/fifo-link.o" (rv.ElfFile) (crt1))
+      "unexpected-node")
+    (expect-row!
+      "symlink to directory"
+      (& sys)
+      (seal "usr/lib/dir-link.o" (rv.ElfFile) (crt1))
+      "unexpected-node")
+    (expect-row!
+      "symlinked directory node"
+      (& sys)
+      (rv.ToolchainFileSeal
+        "sysroot"
+        "usr/outside"
+        (rv.DirectoryNode)
+        -1
+        (n.UnspecifiedContent))
+      "admitted")
+    (expect-row!
+      "dangling symlinked directory node"
+      (& sys)
+      (rv.ToolchainFileSeal
+        "sysroot"
+        "usr/lib/dir-dangling"
+        (rv.DirectoryNode)
+        -1
+        (n.UnspecifiedContent))
+      "missing-file")
+    (expect-row!
+      "symlinked file as directory node"
+      (& sys)
+      (rv.ToolchainFileSeal
+        "sysroot"
+        "usr/lib/alias.o"
+        (rv.DirectoryNode)
+        -1
+        (n.UnspecifiedContent))
       "unexpected-node")
     (expect-row!
       "fifo"
@@ -386,14 +437,139 @@
             "observed tool size"))]
       [(linux_import.LinuxObserveRejected why)
         (check! false (str_cat.str-cat "observe: " (rv.rejection-text (& why))))])
-    (check!
-      (match (linux_import.observe-linux-files
-        (& (import-request "bin/ld.link"))
-        (& roots))
+    (match (linux_import.observe-linux-files
+      (& (import-request "bin/ld.link"))
+      (& roots))
+      [(linux_import.LinuxObserved binding)
+        (check!
+          (=
+            (cast (array-ref binding.observations 2).size : i64)
+            (byte_buf.len (& (elf-typed 3 " pie linker"))))
+          "observed symlinked tool size")
+        (check!
+          (string.eq
+            (& (kind-name (& (array-ref binding.observations 2).kind)))
+            "executable")
+          "observed symlinked tool kind")]
+      [(linux_import.LinuxObserveRejected why)
+        (check!
+          false
+          (str_cat.str-cat
+            "symlinked tool observe rejected: "
+            (rv.rejection-text (& why))))])))
+
+;; An ordinary Linux layout with chained alternatives `cc`, symlinked `ld`,
+;; symlinked `libc.so` pointing outside the root, and a `lib -> usr/lib`
+;; directory symlink must observe and revalidate cleanly while tampered
+;; digests on symlinked files still fail.
+(define (symlinked-toolchain-cases [dir : (& str)]) : unit
+  (let
+    [roots : (__tl_dyn-array n.NativeRootBinding)
+      (__tl_make-array n.NativeRootBinding 2)]
+    [req-roots : (__tl_dyn-array t.LinuxImportRoot)
+      (__tl_make-array t.LinuxImportRoot 2)]
+    [files : (__tl_dyn-array t.LinuxImportFile)
+      (__tl_make-array t.LinuxImportFile 5)]
+    [search : (__tl_dyn-array n.ProfileSearchRoot)
+      (__tl_make-array n.ProfileSearchRoot 1)]
+    (set!
+      (array-ref roots 0)
+      (n.NativeRootBinding "sysroot" (str_cat.str-cat (string.copy dir) "/sys")))
+    (set!
+      (array-ref roots 1)
+      (n.NativeRootBinding "tools" (str_cat.str-cat (string.copy dir) "/tools")))
+    (set! (array-ref req-roots 0) (t.LinuxImportRoot "sysroot" (t.SysrootRoot)))
+    (set! (array-ref req-roots 1) (t.LinuxImportRoot "tools" (t.ToolsRoot)))
+    (set!
+      (array-ref files 0)
+      (t.LinuxImportFile "cc" (t.Driver) "tools" "bin/cc"))
+    (set!
+      (array-ref files 1)
+      (t.LinuxImportFile "ld" (t.Linker) "tools" "bin/ld.link"))
+    (set!
+      (array-ref files 2)
+      (t.LinuxImportFile "as" (t.Assembler) "tools" "bin/as"))
+    (set!
+      (array-ref files 3)
+      (t.LinuxImportFile "ar" (t.Archiver) "tools" "bin/ar"))
+    (set!
+      (array-ref files 4)
+      (t.LinuxImportFile "libc-so" (t.LibcShared) "sysroot" "lib/libc.so"))
+    (set! (array-ref search 0) (n.ProfileSearchRoot "sysroot" "lib"))
+    (let
+      [req : t.LinuxImportRequest
+        (t.LinuxImportRequest
+          t.linux-import-schema-version
+          "symlinked-toolchain"
+          (cast 1 : u32)
+          (n.LinuxX86_64)
+          "x86_64-unknown-linux-gnu"
+          (n.SysVAMD64)
+          (t.LinuxGlibc)
+          (n.RuntimeVersion (cast 2 : u32) (cast 17 : u32) (cast 0 : u32))
+          req-roots
+          files
+          (__tl_make-array t.LinuxImportMode 0)
+          (__tl_make-array t.LinuxEvidenceRow 0)
+          search
+          (n.DebugPolicy (n.DwarfDebug) (n.NoBuildId) (n.NoPdb) true))]
+      (match (linux_import.observe-linux-files (& req) (& roots))
+        [(linux_import.LinuxObserved binding)
+          (let
+            [kinds : String ""]
+            (for [i (iterator.range 0 (array-length (& binding.observations)))]
+              (set!
+                kinds
+                (str_cat.str-cat
+                  kinds
+                  (kind-name (& (array-ref binding.observations i).kind))
+                  " ")))
+            (check!
+              (string.eq
+                (& kinds)
+                "executable executable executable executable shared ")
+              (str_cat.str-cat "symlinked toolchain kinds: " kinds))
+            (check!
+              (=
+                (cast (array-ref binding.observations 0).size : i64)
+                (byte_buf.len (& (elf-typed 3 " gcc driver"))))
+              "chained symlink cc size")
+            (check!
+              (=
+                (cast (array-ref binding.observations 4).size : i64)
+                (byte_buf.len (& (elf-typed 3 " libc shared"))))
+              "external symlink libc.so size")
+            ;; Tampered digest on symlinked cc must still be rejected.
+            (let
+              [bad : (Array u8 32)
+                (array-ref binding.observations 0).content.sha256]
+              (set!
+                (array-ref bad 0)
+                (bit-xor (array-ref bad 0) (cast 255 : u8)))
+              (expect!
+                "tampered digest on symlinked cc"
+                (rv.revalidate
+                  (&
+                    (rv.ToolchainRootBindings
+                      rv.bindings-version
+                      (rv.copy-roots (& roots))))
+                  (&
+                    (one
+                      (rv.ToolchainFileSeal
+                        "tools"
+                        "bin/cc"
+                        (rv.HostExecutable)
+                        (cast (array-ref binding.observations 0).size : i64)
+                        (n.ExactContent (n.ContentIdentity (cast 1 : u32) bad)))))
+                  true
+                  rv.max-total-bytes)
+                "wrong-digest")))]
         [(linux_import.LinuxObserveRejected why)
-          (string.eq (& (rv.reason-name (& why.reason))) "escapes-root")]
-        [_ false])
-      "a symlinked tool is never observed")))
+          (check!
+            false
+            (str_cat.str-cat
+              "symlinked toolchain rejected: "
+              (rv.rejection-text (& why))))]))))
 
 ;; Rows hashed for import declare no size or digest. Once the earlier rows
 ;; spend the byte budget, a later row is over the limit, never admitted
@@ -432,8 +608,17 @@
           "'; mkdir -p sys/usr/lib copy/usr/lib other sys/usr/lib/dir.o;"
           " ln -s ../../../other/secret.o sys/usr/lib/escape.o;"
           " ln -s crt1.o sys/usr/lib/alias.o;"
+          " ln -s no-such-file.o sys/usr/lib/dangling.o;"
+          " ln -s loop.o sys/usr/lib/loop.o;"
+          " ln -s fifo.o sys/usr/lib/fifo-link.o;"
+          " ln -s dir.o sys/usr/lib/dir-link.o;"
+          " ln -s no-such-dir sys/usr/lib/dir-dangling;"
           " ln -s ../../other sys/usr/outside;"
-          " mkfifo sys/usr/lib/fifo.o; mkdir -p tools/bin;"
+          " ln -s usr/lib sys/lib;"
+          " ln -s ../../../other/libc.so.6 sys/usr/lib/libc.so;"
+          " mkfifo sys/usr/lib/fifo.o; mkdir -p tools/bin alt/etc/alternatives;"
+          " ln -s ../../../other/gcc alt/etc/alternatives/cc;"
+          " ln -s ../../alt/etc/alternatives/cc tools/bin/cc;"
           " ln -s ld tools/bin/ld.link"))
       (write!
         (str_cat.str-cat (string.copy (& dir)) "/sys/usr/lib/rel.o")
@@ -441,6 +626,18 @@
       (write!
         (str_cat.str-cat (string.copy (& dir)) "/tools/bin/ld")
         (elf-typed 3 " pie linker"))
+      (write!
+        (str_cat.str-cat (string.copy (& dir)) "/tools/bin/as")
+        (elf-typed 3 " assembler"))
+      (write!
+        (str_cat.str-cat (string.copy (& dir)) "/tools/bin/ar")
+        (elf-typed 3 " archiver"))
+      (write!
+        (str_cat.str-cat (string.copy (& dir)) "/other/gcc")
+        (elf-typed 3 " gcc driver"))
+      (write!
+        (str_cat.str-cat (string.copy (& dir)) "/other/libc.so.6")
+        (elf-typed 3 " libc shared"))
       (write! (str_cat.str-cat (string.copy (& dir)) "/other/secret.o") (crt1))
       (write! (str_cat.str-cat (string.copy (& dir)) "/other/crt1.o") (crt1))
       (for [i (iterator.range 0 2)]
@@ -461,6 +658,7 @@
       (binding-cases (& dir))
       (path-cases (& dir))
       (observe-cases (& dir))
+      (symlinked-toolchain-cases (& dir))
       (budget-cases (& dir))
       (content-cases (& dir))
       (sh! (str_cat.str-cat "rm -rf '" (string.copy (& dir)) "'"))]

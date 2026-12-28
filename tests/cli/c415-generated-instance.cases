@@ -214,7 +214,7 @@ file dep/src/lib.tl
     [v : svec.Vec (svec.new)]
     (svec.push-ref! (&mut v) "bb")
     (svec.push-ref! (&mut v) "a")
-    (ssort.sort! (&mut v) sort.string-less?)
+    (ssort.sort! (&mut v))
     (string.string-length (svec.get (& v) 0 ""))))
 (define (answer) : i64 (+ 6 (first)))
 end-file

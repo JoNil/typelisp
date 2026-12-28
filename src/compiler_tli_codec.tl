@@ -271,7 +271,7 @@
 (import (stdlib.vector.vector TliOrderKey) as keys)
 (import (stdlib.sort.vec TliOrderKey) as key_sort)
 
-(define (tli-key-less? [a : TliOrderKey] [b : TliOrderKey]) : bool
+(define (tli-key-less? [a : (& a TliOrderKey)] [b : (& b TliOrderKey)]) : bool
   (cond
     [(not (= a.name b.name)) (< a.name b.name)]
     [(not (= a.kind b.kind)) (< a.kind b.kind)]
@@ -325,7 +325,7 @@
                     (string-from-bytes
                       (ptr-cast (__tl_array-data row) : (Ptr u8))
                       length)))))
-            (string_sort.sort! (&mut rows) sort.string-less?)
+            (string_sort.sort! (&mut rows))
             (set! out.len (array-ref starts first))
             (let
               [slots (strings.slots (& rows))]
@@ -889,32 +889,29 @@
     [(tli.TliCompactValue.Var id)
       (tli-write-u8! ctx 0)
       (tli-write-u32! ctx id)]
-    [(tli.TliCompactValue.Global sym)
+    [(tli.TliCompactValue.GlobalAddr sym)
       (tli-write-u8! ctx 1)
       (tli-write-name! ctx sym)]
-    [(tli.TliCompactValue.GlobalAddr sym)
+    [(tli.TliCompactValue.Function sym)
       (tli-write-u8! ctx 2)
       (tli-write-name! ctx sym)]
-    [(tli.TliCompactValue.Function sym)
-      (tli-write-u8! ctx 3)
-      (tli-write-name! ctx sym)]
     [(tli.TliCompactValue.I64 n)
-      (tli-write-u8! ctx 4)
+      (tli-write-u8! ctx 3)
       (tli-write-u64! ctx n)]
     [(tli.TliCompactValue.F64Bits bits)
-      (tli-write-u8! ctx 5)
+      (tli-write-u8! ctx 4)
       (tli-write-u64! ctx bits)]
     [(tli.TliCompactValue.Bool b)
-      (tli-write-u8! ctx 6)
+      (tli-write-u8! ctx 5)
       (tli-write-bool! ctx b)]
     [(tli.TliCompactValue.Char c)
-      (tli-write-u8! ctx 7)
+      (tli-write-u8! ctx 6)
       (tli-write-u32! ctx c)]
     [(tli.TliCompactValue.String s)
-      (tli-write-u8! ctx 8)
+      (tli-write-u8! ctx 7)
       (tli-write-name! ctx s)]
     [(tli.TliCompactValue.StrDesc s)
-      (tli-write-u8! ctx 12)
+      (tli-write-u8! ctx 8)
       (tli-write-name! ctx s)]
     [(tli.TliCompactValue.Bytes raw)
       (tli-write-u8! ctx 9)
@@ -922,8 +919,15 @@
       (when
         (not ctx.collecting?)
         (buf.byte-buf-builder-append-array (&mut ctx.out) raw))]
-    [(tli.TliCompactValue.Unit) (tli-write-u8! ctx 10)]
-    [(tli.TliCompactValue.StaticArray raw)
+    [(tli.TliCompactValue.Unit) (tli-write-u8! ctx 10)]))
+
+(define (tli-write-compact-global-init!
+  [ctx : (&mut ctx TliWriteContext)]
+  [init : (& tli.TliCompactGlobalInit)]) : unit
+  (match init
+    [(tli.TliCompactGlobalInit.Const value)
+      (tli-write-compact-value! ctx value)]
+    [(tli.TliCompactGlobalInit.StaticArray raw)
       (tli-write-u8! ctx 11)
       (tli-write-u32! ctx (array-length raw))
       (when
@@ -1139,7 +1143,7 @@
   (tli-write-name! ctx (& row.symbol))
   (tli-write-type! ctx (& row.ty))
   (tli-write-u8! ctx row.flags)
-  (tli-write-compact-value! ctx (& row.init)))
+  (tli-write-compact-global-init! ctx (& row.init)))
 
 (defstruct TliEncodedCompactIr
   (bytes (__tl_dyn-array u8))
@@ -1237,30 +1241,31 @@
           metas)))))
 
 (define (tli-collect-pool [bundle : (& bundle tli.TliBundle)]) : strings.Vec
-  (let
-    [ctx : TliWriteContext
-      (TliWriteContext
-        true
-        (strings.new)
-        (string_set.with-capacity 256)
-        (pool_index.with-capacity 0)
-        (buf.byte-buf-builder-new)
-        (__tl_make-array TliCompactBodyMeta 0))]
-    (tli-write-name! (&mut ctx) "")
-    (tli-write-name! (&mut ctx) (& bundle.compiler-build))
-    (tli-write-name! (&mut ctx) (& bundle.target-triple))
-    (for [index (iterator.range 0 (array-length bundle.modules))]
-      (tli-write-module! (&mut ctx) (& (array-ref bundle.modules index))))
-    (for [index (iterator.range 0 (array-length bundle.compact-globals))]
-      (tli-write-compact-global!
-        (&mut ctx)
-        (& (array-ref bundle.compact-globals index))))
-    (for [index (iterator.range 0 (array-length bundle.compact-bodies))]
-      (tli-write-compact-body!
-        (&mut ctx)
-        (& (array-ref bundle.compact-bodies index).body)))
-    (string_sort.sort! (&mut ctx.pool) sort.string-less?)
-    ctx.pool))
+  (with-scratch
+    (let
+      [ctx : TliWriteContext
+        (TliWriteContext
+          true
+          (strings.new)
+          (string_set.with-capacity 256)
+          (pool_index.with-capacity 0)
+          (buf.byte-buf-builder-new)
+          (__tl_make-array TliCompactBodyMeta 0))]
+      (tli-write-name! (&mut ctx) "")
+      (tli-write-name! (&mut ctx) (& bundle.compiler-build))
+      (tli-write-name! (&mut ctx) (& bundle.target-triple))
+      (for [index (iterator.range 0 (array-length bundle.modules))]
+        (tli-write-module! (&mut ctx) (& (array-ref bundle.modules index))))
+      (for [index (iterator.range 0 (array-length bundle.compact-globals))]
+        (tli-write-compact-global!
+          (&mut ctx)
+          (& (array-ref bundle.compact-globals index))))
+      (for [index (iterator.range 0 (array-length bundle.compact-bodies))]
+        (tli-write-compact-body!
+          (&mut ctx)
+          (& (array-ref bundle.compact-bodies index).body)))
+      (string_sort.sort! (&mut ctx.pool))
+      ctx.pool)))
 
 (define (tli-copy-digest!
   [out : (&mut out (__tl_dyn-array u8))]
@@ -1273,108 +1278,109 @@
 ;; input arrays and the order of global initializers untouched.
 (define (tli-encode-bundle [bundle : (& bundle tli.TliBundle)]) : (__tl_dyn-array
     u8)
-  (let
-    [pool : strings.Vec (tli-collect-pool bundle)]
-    [has-compact? : bool (tli-bundle-has-compact-ir? bundle)]
-    [encoded-ir : TliEncodedCompactIr
-      (tli-encode-compact-ir-section (& pool) bundle)]
-    [bundle-flags : i64
-      (if has-compact?
-        (bit-or bundle.flags tli.tli-has-compact-ir)
-        bundle.flags)]
-    [ctx : TliWriteContext (tli-write-context-new pool encoded-ir.metas)]
-    [count : i64 (array-length bundle.modules)]
-    [order : keys.Vec (keys.with-capacity count)]
-    (for [index (iterator.range 0 count)]
-      (let
-        [module (& (array-ref bundle.modules index))]
-        (keys.push-ref!
-          (&mut order)
-          (tli-order-key (& ctx) (& module.name) 0 "" index))))
-    (key_sort.sort! (&mut order) tli-key-less?)
-    (for [_ (iterator.range 0 tli.tli-header-size)]
-      (tli-write-u8! (&mut ctx) 0))
-    (tli-write-u32! (&mut ctx) (strings.len (& ctx.pool)))
+  (with-scratch
     (let
-      [slots (strings.slots (& ctx.pool))]
-      [offset : i64 0]
-      (le.push-u32! (&mut ctx.out) 0)
-      (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
-        (+= offset (string.string-length (& (array-ref slots index))))
-        (le.push-u32! (&mut ctx.out) offset))
-      (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
-        (buf.byte-buf-builder-append-string
-          (&mut ctx.out)
-          (string.copy (& (array-ref slots index))))))
-    (let
-      [dir-offset : i64 ctx.out.len]
-      [dir-len : i64 (* count tli.tli-directory-entry-size)]
-      [slots (keys.slots (& order))]
-      (for [_ (iterator.range 0 dir-len)]
-        (tli-write-u8! (&mut ctx) 0))
+      [pool : strings.Vec (tli-collect-pool bundle)]
+      [has-compact? : bool (tli-bundle-has-compact-ir? bundle)]
+      [encoded-ir : TliEncodedCompactIr
+        (tli-encode-compact-ir-section (& pool) bundle)]
+      [bundle-flags : i64
+        (if has-compact?
+          (bit-or bundle.flags tli.tli-has-compact-ir)
+          bundle.flags)]
+      [ctx : TliWriteContext (tli-write-context-new pool encoded-ir.metas)]
+      [count : i64 (array-length bundle.modules)]
+      [order : keys.Vec (keys.with-capacity count)]
       (for [index (iterator.range 0 count)]
         (let
-          [entry : i64 (+ dir-offset (* index tli.tli-directory-entry-size))]
-          [key : TliOrderKey (array-ref slots index)]
-          [module (& (array-ref bundle.modules key.index))]
-          [start : i64 ctx.out.len]
-          (tli-write-module! (&mut ctx) module)
-          (let
-            [length : i64 (- ctx.out.len start)]
-            [digest : (Array u8 32)
-              (tli-module-digest (& ctx.out.slots) start length)]
-            (le.set-u32! (&mut ctx.out.slots) entry key.name)
-            (le.set-u32! (&mut ctx.out.slots) (+ entry 4) module.flags)
-            (le.set-u64! (&mut ctx.out.slots) (+ entry 8) start)
-            (le.set-u64! (&mut ctx.out.slots) (+ entry 16) length)
-            (tli-copy-digest! (&mut ctx.out.slots) (+ entry 24) (& digest)))))
+          [module (& (array-ref bundle.modules index))]
+          (keys.push-ref!
+            (&mut order)
+            (tli-order-key (& ctx) (& module.name) 0 "" index))))
+      (key_sort.sort! (&mut order) tli-key-less?)
+      (for [_ (iterator.range 0 tli.tli-header-size)]
+        (tli-write-u8! (&mut ctx) 0))
+      (tli-write-u32! (&mut ctx) (strings.len (& ctx.pool)))
       (let
-        [ir-offset : i64
-          (if has-compact?
-            ctx.out.len
-            0)]
-        [ir-len : i64 (array-length encoded-ir.bytes)]
-        (when
-          has-compact?
-          (buf.byte-buf-builder-append-array
+        [slots (strings.slots (& ctx.pool))]
+        [offset : i64 0]
+        (le.push-u32! (&mut ctx.out) 0)
+        (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
+          (+= offset (string.string-length (& (array-ref slots index))))
+          (le.push-u32! (&mut ctx.out) offset))
+        (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
+          (buf.byte-buf-builder-append-string
             (&mut ctx.out)
-            (& encoded-ir.bytes)))
+            (string.copy (& (array-ref slots index))))))
+      (let
+        [dir-offset : i64 ctx.out.len]
+        [dir-len : i64 (* count tli.tli-directory-entry-size)]
+        [slots (keys.slots (& order))]
+        (for [_ (iterator.range 0 dir-len)]
+          (tli-write-u8! (&mut ctx) 0))
+        (for [index (iterator.range 0 count)]
+          (let
+            [entry : i64 (+ dir-offset (* index tli.tli-directory-entry-size))]
+            [key : TliOrderKey (array-ref slots index)]
+            [module (& (array-ref bundle.modules key.index))]
+            [start : i64 ctx.out.len]
+            (tli-write-module! (&mut ctx) module)
+            (let
+              [length : i64 (- ctx.out.len start)]
+              [digest : (Array u8 32)
+                (tli-module-digest (& ctx.out.slots) start length)]
+              (le.set-u32! (&mut ctx.out.slots) entry key.name)
+              (le.set-u32! (&mut ctx.out.slots) (+ entry 4) module.flags)
+              (le.set-u64! (&mut ctx.out.slots) (+ entry 8) start)
+              (le.set-u64! (&mut ctx.out.slots) (+ entry 16) length)
+              (tli-copy-digest! (&mut ctx.out.slots) (+ entry 24) (& digest)))))
         (let
-          [bytes : (__tl_dyn-array u8)
-            (buf.byte-buf-builder-finish-array (& ctx.out))]
-          (le.set-u32! (&mut bytes) 0 tli.tli-magic)
-          (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
-          (le.set-u32! (&mut bytes) 8 bundle-flags)
-          (le.set-u32! (&mut bytes) 12 count)
-          (le.set-u64! (&mut bytes) 16 (array-length bytes))
-          (le.set-u64! (&mut bytes) 24 tli.tli-header-size)
-          (le.set-u64! (&mut bytes) 32 (- dir-offset tli.tli-header-size))
-          (le.set-u64! (&mut bytes) 40 dir-offset)
-          (le.set-u64! (&mut bytes) 48 dir-len)
-          (le.set-u64! (&mut bytes) 56 ir-offset)
-          (le.set-u64! (&mut bytes) 64 ir-len)
-          (le.set-u32!
-            (&mut bytes)
-            72
-            (tli-find-string (& ctx) (& bundle.compiler-build)))
-          (le.set-u32!
-            (&mut bytes)
-            76
-            (tli-find-string (& ctx) (& bundle.target-triple)))
+          [ir-offset : i64
+            (if has-compact?
+              ctx.out.len
+              0)]
+          [ir-len : i64 (array-length encoded-ir.bytes)]
+          (when
+            has-compact?
+            (buf.byte-buf-builder-append-array
+              (&mut ctx.out)
+              (& encoded-ir.bytes)))
           (let
-            [index : (Array u8 32)
-              (tli-index-digest (& bytes) (+ dir-offset dir-len))]
-            (tli-copy-digest!
+            [bytes : (__tl_dyn-array u8)
+              (buf.byte-buf-builder-finish-array (& ctx.out))]
+            (le.set-u32! (&mut bytes) 0 tli.tli-magic)
+            (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
+            (le.set-u32! (&mut bytes) 8 bundle-flags)
+            (le.set-u32! (&mut bytes) 12 count)
+            (le.set-u64! (&mut bytes) 16 (array-length bytes))
+            (le.set-u64! (&mut bytes) 24 tli.tli-header-size)
+            (le.set-u64! (&mut bytes) 32 (- dir-offset tli.tli-header-size))
+            (le.set-u64! (&mut bytes) 40 dir-offset)
+            (le.set-u64! (&mut bytes) 48 dir-len)
+            (le.set-u64! (&mut bytes) 56 ir-offset)
+            (le.set-u64! (&mut bytes) 64 ir-len)
+            (le.set-u32!
               (&mut bytes)
-              tli.tli-index-digest-offset
-              (& index)))
-          (let
-            [digest : (Array u8 32) (tli-content-digest (& bytes))]
-            (tli-copy-digest!
+              72
+              (tli-find-string (& ctx) (& bundle.compiler-build)))
+            (le.set-u32!
               (&mut bytes)
-              tli.tli-content-digest-offset
-              (& digest)))
-          bytes)))))
+              76
+              (tli-find-string (& ctx) (& bundle.target-triple)))
+            (let
+              [index : (Array u8 32)
+                (tli-index-digest (& bytes) (+ dir-offset dir-len))]
+              (tli-copy-digest!
+                (&mut bytes)
+                tli.tli-index-digest-offset
+                (& index)))
+            (let
+              [digest : (Array u8 32) (tli-content-digest (& bytes))]
+              (tli-copy-digest!
+                (&mut bytes)
+                tli.tli-content-digest-offset
+                (& digest)))
+            bytes))))))
 
 ;; Reader failures are sticky. The binary reader uses codes 7/8 for its string
 ;; and owned-byte limits, and ByteReader reserves the negative codes.
@@ -1670,7 +1676,8 @@
             (r 34 "MutPtr" tli.TliType.MutPtr box)
             (r 35 "Slice" tli.TliType.Slice box)
             (r 36 "CFunc" tli.TliType.CFunc box tag3)
-            (r 37 "Invalidate" tli.TliType.Invalidate name box))]
+            (r 37 "Invalidate" tli.TliType.Invalidate name box)
+            (r 38 "ElemPtr" tli.TliType.ElemPtr u64))]
         [is-instr?
           `(rows
             (r 0 "Mov" tli.TliCompactInstr.Mov u32 val ty)
@@ -1728,7 +1735,8 @@
               u64
               cases
               u32
-              u64))]
+              u64)
+            (r 27 "Lend" tli.TliCompactInstr.Lend u32 val ty))]
         [is-spmd?
           `(rows
             (r 0 "Literal" tli.TliSpmdExpr.Literal lit)
@@ -1756,26 +1764,27 @@
             (r 2 "Mul" tli.TliCompactBinOp.Mul)
             (r 3 "Div" tli.TliCompactBinOp.Div)
             (r 4 "Mod" tli.TliCompactBinOp.Mod)
-            (r 5 "SafeDiv" tli.TliCompactBinOp.SafeDiv)
-            (r 6 "SafeMod" tli.TliCompactBinOp.SafeMod)
-            (r 7 "Eq" tli.TliCompactBinOp.Eq)
-            (r 8 "Ne" tli.TliCompactBinOp.Ne)
-            (r 9 "Lt" tli.TliCompactBinOp.Lt)
-            (r 10 "Le" tli.TliCompactBinOp.Le)
-            (r 11 "Gt" tli.TliCompactBinOp.Gt)
-            (r 12 "Ge" tli.TliCompactBinOp.Ge)
-            (r 13 "BitTestEq" tli.TliCompactBinOp.BitTestEq)
-            (r 14 "BitTestNe" tli.TliCompactBinOp.BitTestNe)
-            (r 15 "And" tli.TliCompactBinOp.And)
-            (r 16 "Or" tli.TliCompactBinOp.Or)
-            (r 17 "BitAnd" tli.TliCompactBinOp.BitAnd)
-            (r 18 "BitOr" tli.TliCompactBinOp.BitOr)
-            (r 19 "BitXor" tli.TliCompactBinOp.BitXor)
-            (r 20 "Shl" tli.TliCompactBinOp.Shl ty)
-            (r 21 "Shr" tli.TliCompactBinOp.Shr ty)
-            (r 22 "Rotr" tli.TliCompactBinOp.Rotr))])
+            (r 5 "Eq" tli.TliCompactBinOp.Eq)
+            (r 6 "Ne" tli.TliCompactBinOp.Ne)
+            (r 7 "Lt" tli.TliCompactBinOp.Lt)
+            (r 8 "Le" tli.TliCompactBinOp.Le)
+            (r 9 "Gt" tli.TliCompactBinOp.Gt)
+            (r 10 "Ge" tli.TliCompactBinOp.Ge)
+            (r 11 "BitTestEq" tli.TliCompactBinOp.BitTestEq)
+            (r 12 "BitTestNe" tli.TliCompactBinOp.BitTestNe)
+            (r 13 "And" tli.TliCompactBinOp.And)
+            (r 14 "Or" tli.TliCompactBinOp.Or)
+            (r 15 "BitAnd" tli.TliCompactBinOp.BitAnd)
+            (r 16 "BitOr" tli.TliCompactBinOp.BitOr)
+            (r 17 "BitXor" tli.TliCompactBinOp.BitXor)
+            (r 18 "Shl" tli.TliCompactBinOp.Shl ty)
+            (r 19 "Shr" tli.TliCompactBinOp.Shr ty)
+            (r 20 "Rotr" tli.TliCompactBinOp.Rotr))])
         [(comptime.Expr.Call _ items) items]
         [_ (comptime.comptime-error "tli-define-compact-codec-pair: bad rows")])]
+    ;; Tags count up from 0 without a gap.
+    [last-tag : comptime.Expr
+      (comptime.expr-int (- (comptime.expr-list-length rows) 1))]
     [w-arms : comptime.MatchArmList (comptime.match-arm-list-empty)]
     [r-arms : comptime.ExprList
       (comptime.expr-list-cons
@@ -1862,8 +1871,7 @@
                       [else `(tli-write-spmd-let-bindings! ctx ,fvar)])]
                   [rinit : comptime.Expr
                     (cond
-                      [(string-eq k "val")
-                        `(tli-read-compact-value! rd pool false)]
+                      [(string-eq k "val") `(tli-read-compact-value! rd pool)]
                       [(string-eq k "ty") `(tli-read-type! rd pool false 1)]
                       [(string-eq k "u32") `(tli-read-u32! rd)]
                       [(string-eq k "expr")
@@ -1892,7 +1900,7 @@
                         `(tli-read-compact-switch-cases! rd)]
                       [(string-eq k "opt-val")
                         `(if ,(comptime.expr-var "f0")
-                          (tli-read-compact-value! rd pool false)
+                          (tli-read-compact-value! rd pool)
                           (tli.TliCompactValue.Unit))]
                       [(string-eq k "lit") `(tli-read-spmd-literal! rd pool)]
                       [else `(tli-read-spmd-let-bindings! rd pool next)])]
@@ -1950,6 +1958,8 @@
       (cond
         [is-type?
           `(begin
+            (define tli-last-type-tag : i64
+              ,last-tag)
             (define (tli-write-type!
               [ctx : (&mut ctx TliWriteContext)]
               [ty : (& ty tli.TliType)]) : unit
@@ -1970,7 +1980,10 @@
                     "TLI expression type requires a comptime declaration"))
                 (when
                   (and
-                    (or (= tag 19) (and (>= tag 21) (<= tag 26)) (>= tag 33))
+                    (or
+                      (= tag 19)
+                      (and (>= tag 21) (<= tag 26))
+                      (and (>= tag 33) (<= tag 37)))
                     (not
                       (tli-reserve!
                         rd
@@ -1999,7 +2012,7 @@
               [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
               [pool : (& pool TliPool)]) : tli.TliCompactInstr
               (let
-                [tag : i64 (tli-read-tag! rd 26)]
+                [tag : i64 (tli-read-tag! rd ,last-tag)]
                 ,r-match)))]
         [is-spmd?
           `(begin
@@ -2019,7 +2032,7 @@
                     "TLI SPMD expression nesting limit exceeded")
                   (tli.tli-spmd-expr-empty))
                 (let
-                  [tag : i64 (tli-read-tag! rd 17)]
+                  [tag : i64 (tli-read-tag! rd ,last-tag)]
                   [next : i64 (+ depth 1)]
                   (if (if (>= tag 2)
                     (not
@@ -2039,7 +2052,7 @@
               [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
               [pool : (& pool TliPool)]) : tli.TliCompactBinOp
               (let
-                [tag : i64 (tli-read-tag! rd 22)]
+                [tag : i64 (tli-read-tag! rd ,last-tag)]
                 ,r-match)))]))))
 
 (tli-define-compact-codec-pair binop)
@@ -2056,7 +2069,7 @@
     (begin
       (tli-fail! rd tli-error-limit "TLI type nesting limit exceeded")
       15)
-    (tli-read-tag! rd 37)))
+    (tli-read-tag! rd tli-last-type-tag)))
 
 (define (tli-pool-offset-at [pool : (& pool TliPool)] [id : i64]) : i64
   (let
@@ -2659,6 +2672,42 @@
     [ret : tli.TliType (tli-read-type! rd pool true 1)]
     [effect-flags : i64 (tli-read-flags! rd tli.tli-fn-effect-flags-mask)]
     (when
+      (=
+        (bit-and
+          effect-flags
+          (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin sets both static and fresh bits"))
+    (when
+      (=
+        (bit-and
+          effect-flags
+          (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena))
+        (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin cannot be fresh when function may switch arenas"))
+    (when
+      (and
+        extern?
+        (!=
+          (bit-and
+            effect-flags
+            (bit-or
+              (bit-or
+                tli.tli-fn-sync-return-static
+                tli.tli-fn-sync-return-fresh)
+              tli.tli-fn-sync-switches-arena))
+          0))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI extern function cannot carry sync return origin flags"))
+    (when
       (and
         (!= (bit-and effect-flags tli.tli-fn-spmd-scalar) 0)
         (= (bit-and effect-flags tli.tli-fn-spmd-lane-safe) 0))
@@ -2766,6 +2815,29 @@
         [extras : i64 (tli-read-count! rd 4 0)]
         [callbacks : i64
           (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback)]
+        [sync-bits : i64
+          (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+        [sync-fresh-switch : i64
+          (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
+        [sync-all : i64 (bit-or sync-bits tli.tli-fn-sync-switches-arena)]
+        (when
+          (= (bit-and flags sync-bits) sync-bits)
+          (tli-fail!
+            rd
+            tli-error-flags
+            "TLI sync return origin sets both static and fresh bits"))
+        (when
+          (= (bit-and flags sync-fresh-switch) sync-fresh-switch)
+          (tli-fail!
+            rd
+            tli-error-flags
+            "TLI sync return origin cannot be fresh when function may switch arenas"))
+        (when
+          (and (!= extern 0) (!= (bit-and flags sync-all) 0))
+          (tli-fail!
+            rd
+            tli-error-flags
+            "TLI extern function cannot carry sync return origin flags"))
         (tli-skim-bytes! rd (* 4 extras))
         (tli-skim-set! rd (&mut rows.call-sets))
         (for [_set (iterator.range 0 3)]
@@ -3001,23 +3073,43 @@
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]
   [directory : (& directory TliDirectory)]) : tli.TliDispatchDecl
-  (tli.TliDispatchDecl
-    (tli-read-name! rd pool)
-    (tli-read-name! rd pool)
-    (tli-read-name! rd pool)
-    (tli-read-flags! rd 1)
-    (tli-read-type! rd pool false 1)
-    (tli-read-summary-tail!
-      rd
-      pool
+  (let
+    [name : String (tli-read-name! rd pool)]
+    [module-name : String (tli-read-name! rd pool)]
+    [link-symbol : String (tli-read-name! rd pool)]
+    [dispatch-flags : i64 (tli-read-flags! rd 1)]
+    [sig : tli.TliType (tli-read-type! rd pool false 1)]
+    [effect-flags : i64
       (tli-read-flags!
         rd
         (-
           tli.tli-fn-effect-flags-mask
           (bit-or
             (bit-or tli.tli-fn-spmd-scalar tli.tli-fn-spmd-lane-safe)
-            (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))
-      directory)))
+            (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))]
+    [sync-bits : i64
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+    [sync-fresh-switch : i64
+      (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
+    (when
+      (= (bit-and effect-flags sync-bits) sync-bits)
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin sets both static and fresh bits"))
+    (when
+      (= (bit-and effect-flags sync-fresh-switch) sync-fresh-switch)
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin cannot be fresh when function may switch arenas"))
+    (tli.TliDispatchDecl
+      name
+      module-name
+      link-symbol
+      dispatch-flags
+      sig
+      (tli-read-summary-tail! rd pool effect-flags directory))))
 
 (define (tli-read-dispatches!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
@@ -4061,40 +4153,43 @@
             (return false)))))
     true))
 
+;; Tags 0..10 are the values an instruction can name; 11 is a global's static data.
 (define (tli-read-compact-value!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
-  [pool : (& pool TliPool)]
-  [allow-static-array? : bool]) : tli.TliCompactValue
+  [pool : (& pool TliPool)]) : tli.TliCompactValue
+  (tli-read-compact-value-tagged! rd pool (tli-read-tag! rd 10)))
+
+(define (tli-read-compact-global-init!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]) : tli.TliCompactGlobalInit
   (let
-    [max-tag : i64
-      (if allow-static-array?
-        11
-        10)]
-    [tag : i64 (tli-read-tag! rd max-tag)]
-    (match tag
-      [0 (tli.TliCompactValue.Var (cursor.read-u32! (&mut rd.cursor)))]
-      [1 (tli.TliCompactValue.Global (tli-read-name! rd pool))]
-      [2 (tli.TliCompactValue.GlobalAddr (tli-read-name! rd pool))]
-      [3 (tli.TliCompactValue.Function (tli-read-name! rd pool))]
-      [4 (tli.TliCompactValue.I64 (cursor.read-u64! (&mut rd.cursor)))]
-      [5 (tli.TliCompactValue.F64Bits (cursor.read-u64! (&mut rd.cursor)))]
-      [6 (tli.TliCompactValue.Bool (tli-read-bool! rd))]
-      [7 (tli.TliCompactValue.Char (tli-read-char! rd))]
-      [8 (tli.TliCompactValue.String (tli-read-name! rd pool))]
-      [9 (tli.TliCompactValue.Bytes (tli-read-blob! rd))]
-      [10 (tli.TliCompactValue.Unit)]
-      [11 (tli.TliCompactValue.StaticArray (tli-read-blob! rd))]
-      [12 (tli.TliCompactValue.StrDesc (tli-read-name! rd pool))]
-      [_ (tli.TliCompactValue.Unit)])))
+    [tag : i64 (tli-read-tag! rd 11)]
+    (if (= tag 11)
+      (tli.TliCompactGlobalInit.StaticArray (tli-read-blob! rd))
+      (tli.TliCompactGlobalInit.Const
+        (tli-read-compact-value-tagged! rd pool tag)))))
+
+(define (tli-read-compact-value-tagged!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]
+  [tag : i64]) : tli.TliCompactValue
+  (match tag
+    [0 (tli.TliCompactValue.Var (cursor.read-u32! (&mut rd.cursor)))]
+    [1 (tli.TliCompactValue.GlobalAddr (tli-read-name! rd pool))]
+    [2 (tli.TliCompactValue.Function (tli-read-name! rd pool))]
+    [3 (tli.TliCompactValue.I64 (cursor.read-u64! (&mut rd.cursor)))]
+    [4 (tli.TliCompactValue.F64Bits (cursor.read-u64! (&mut rd.cursor)))]
+    [5 (tli.TliCompactValue.Bool (tli-read-bool! rd))]
+    [6 (tli.TliCompactValue.Char (tli-read-char! rd))]
+    [7 (tli.TliCompactValue.String (tli-read-name! rd pool))]
+    [8 (tli.TliCompactValue.StrDesc (tli-read-name! rd pool))]
+    [9 (tli.TliCompactValue.Bytes (tli-read-blob! rd))]
+    [_ (tli.TliCompactValue.Unit)]))
 
 (define (tli-read-compact-values!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]) : (__tl_dyn-array tli.TliCompactValue)
-  (read-counted!
-    rd
-    tli.TliCompactValue
-    1
-    (tli-read-compact-value! rd pool false)))
+  (read-counted! rd tli.TliCompactValue 1 (tli-read-compact-value! rd pool)))
 
 (define (tli-read-compact-call-args!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
@@ -4130,7 +4225,7 @@
     tli.TliCompactPhiInput
     5
     (let
-      [val : tli.TliCompactValue (tli-read-compact-value! rd pool false)]
+      [val : tli.TliCompactValue (tli-read-compact-value! rd pool)]
       [lbl : i64 (tli-read-u32! rd)]
       (tli.TliCompactPhiInput val lbl))))
 
@@ -4349,7 +4444,7 @@
     [sym : String (tli-read-name! rd pool)]
     [ty : tli.TliType (tli-read-type! rd pool false 1)]
     [flags : i64 (cursor.read-u8! (&mut rd.cursor))]
-    [init : tli.TliCompactValue (tli-read-compact-value! rd pool true)]
+    [init : tli.TliCompactGlobalInit (tli-read-compact-global-init! rd pool)]
     (when
       (not (= flags (bit-and flags tli.tli-compact-global-never-written)))
       (tli-fail!
@@ -4358,10 +4453,16 @@
         "TLI compact global flags contain reserved bits"))
     (when
       (match (& init)
-        [(or (tli.TliCompactValue.I64 _) (tli.TliCompactValue.F64Bits _)
-             (tli.TliCompactValue.Bool _) (tli.TliCompactValue.Char _)
-             (tli.TliCompactValue.String _) (tli.TliCompactValue.Bytes _)
-             (tli.TliCompactValue.Unit) (tli.TliCompactValue.StaticArray _))
+        [(or (StaticArray _)
+             (Const
+               (or
+                 (I64 _)
+                 (F64Bits _)
+                 (Bool _)
+                 (Char _)
+                 (String _)
+                 (Bytes _)
+                 (Unit))))
           false]
         [_ true])
       (tli-fail!

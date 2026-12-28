@@ -44,6 +44,7 @@
     [characteristics : i64
       (cond
         [(= s.ty 8) 0xc0000080]
+        [(!= (bit-and s.flags 8) 0) 0x00000a00]
         [(!= (bit-and s.flags 4) 0) 0x60000020]
         [(!= (bit-and s.flags 1) 0) 0xc0000040]
         [else 0x40000040])]

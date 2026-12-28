@@ -175,7 +175,8 @@
   (expr-segment-bases i64)
   (intern-state spec_ci.InternCompatState)
   (generated-symbol-records (__tl_dyn-array SpecGeneratedSymbolRecords))
-  (profile-state profile_state.CompilerProfileState))
+  (profile-state profile_state.CompilerProfileState)
+  (comptime-fuel i64))
 
 (define (spec-owner-context-new-with-profile-state
   [pools : ast.AstNodePoolContext]
@@ -198,7 +199,16 @@
       expr-segment-bases
       owned-intern-state
       records
-      _state)))
+      _state
+      (ctfe.ctfe-fuel-limit))))
+
+(define (spec-owner-context-with-comptime-fuel
+  [owner : SpecOwnerContext]
+  [fuel : i64]) : SpecOwnerContext
+  (let
+    [updated : SpecOwnerContext owner]
+    (set! updated.comptime-fuel fuel)
+    updated))
 
 (define (spec-owner-context-new
   [pools : ast.AstNodePoolContext]
@@ -335,7 +345,8 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defstruct SpecComptimeChecker
-  (start (-> (& ast.AstProgram) (& ast.AstDeclPathList) ResultSpecComptimeEval)))
+  (start (-> (& ast.AstProgram) (& ast.AstDeclPathList) ResultSpecComptimeEval))
+  (comptime-fuel i64))
 
 ;; The specialization cache maps a canonical structural-key handle directly to
 ;; its session-owned generated-symbol handle.
@@ -1810,6 +1821,7 @@
         (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) region)
         "_"
         (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
@@ -1973,9 +1985,17 @@
   ;; The enclosing structural tag defines the value domain. Canonicalizing the
   ;; bytes here deliberately ignores parser/generated provenance, matching the
   ;; old rendered-key equivalence without using a mangled String as identity.
-  (let
-    [intern-state (spec-owner-intern-state-mut owner)]
-    (spec_ci.intern-compat-state-intern intern-state text)))
+  ;; Keep unseen generated spellings out of the source-name pool so later
+  ;; source-name sessions (such as test-harness expansion after discovery
+  ;; expansion) never mistake a generated declaration name for parsed source.
+  (match (spec_ci.intern-compat-state-lookup
+    (spec-owner-intern-state owner)
+    text)
+    [(InternLookupFound id) id]
+    [(InternLookupMissing)
+      (spec_ci.intern-compat-state-generated-canonical-name
+        (spec-owner-intern-state-mut owner)
+        (string.copy text))]))
 
 (define (spec-structural-generated-text-atom-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -1983,14 +2003,16 @@
   (match (spec_ci.intern-compat-state-lookup
     (spec-owner-intern-state owner)
     text)
-    [(InternLookupFound _) unit]
+    [(InternLookupFound id) id]
     [(InternLookupMissing)
       (cfg
         (any compile-profile test)
         (spec-profile-note-generated-text-materialized
           (spec-owner-profile-metrics owner))
-        unit)])
-  (spec_ci.intern-compat-state-intern (spec-owner-intern-state-mut owner) text))
+        unit)
+      (spec_ci.intern-compat-state-generated-canonical-name
+        (spec-owner-intern-state-mut owner)
+        (string.copy text))]))
 
 (define (spec-type-list-structural-key-at-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -2224,6 +2246,7 @@
                 (spec-owner-intern-state owner)
                 region)))
           (spec-structural-key-raw inner-key)))]
+    [(ElemPtr size) (spec-structural-node-with-owner owner -140 size 0)]
     [(Invalidate lifetime inner)
       (let
         [inner-key : SpecStructuralKey
@@ -2603,32 +2626,38 @@
     [(Some name-id) (Some (spec_ci.intern-str name-id))]
     [(None) (None)]))
 
+(define (gen-struct-repr-aligns-eq?
+  [a-align : i64]
+  [a-fields : (& ast.AstFieldAligns)]
+  [b-align : i64]
+  [b-fields : (& ast.AstFieldAligns)]) : bool
+  (let
+    [len : i64 (ast.ast-field-aligns-len a-fields)]
+    (unless
+      (and (= a-align b-align) (= len (ast.ast-field-aligns-len b-fields)))
+      (return false))
+    (for [index (iterator.range 0 len)]
+      (unless
+        (=
+          (ast.ast-field-aligns-ref a-fields index)
+          (ast.ast-field-aligns-ref b-fields index))
+        (return false))
+      unit)
+    true))
+
 (define (gen-struct-repr-eq?
   [a : (& ast.AstStructRepr)]
   [b : (& ast.AstStructRepr)]) : bool
   (match (ast.ast-struct-repr-value-ref a)
-    [(Default)
+    [(Default a-align a-fields)
       (match (ast.ast-struct-repr-value-ref b)
-        [(Default) true]
+        [(Default b-align b-fields)
+          (gen-struct-repr-aligns-eq? a-align a-fields b-align b-fields)]
         [_ false])]
     [(C a-align a-fields)
       (match (ast.ast-struct-repr-value-ref b)
         [(C b-align b-fields)
-          (let
-            [len : i64 (ast.ast-field-aligns-len a-fields)]
-            (unless
-              (and
-                (= a-align b-align)
-                (= len (ast.ast-field-aligns-len b-fields)))
-              (return false))
-            (for [index (iterator.range 0 len)]
-              (unless
-                (=
-                  (ast.ast-field-aligns-ref a-fields index)
-                  (ast.ast-field-aligns-ref b-fields index))
-                (return false))
-              unit)
-            true)]
+          (gen-struct-repr-aligns-eq? a-align a-fields b-align b-fields)]
         [_ false])]))
 
 (define (gen-variant-payload-cleanup-list-eq?
@@ -3291,14 +3320,14 @@
   [env : (&mut env GenLazyCtfeEnv)]
   [program : (& program ast.AstProgram)]) : ResultGenKey
   (if (> (string.string-length meta-key) 0)
-    (Ok (string.copy meta-key) (ctfe.ctfe-fuel-limit))
+    (Ok (string.copy meta-key) owner.comptime-fuel)
     (begin
       (gen-lazy-ctfe-env-force! owner env program)
       (gen-key-exprs-with-owner
         owner
         args
         (& (array-ref env.env 0))
-        (ctfe.ctfe-fuel-limit)))))
+        owner.comptime-fuel))))
 
 (define (gen-rewrite-generated-decl-with-owner
   [owner : (&mut owner SpecOwnerContext)]
@@ -4263,7 +4292,8 @@
           templates
           state
           (spec-template-env-data (SpecTemplateEnv templates.address)).module
-          name)
+          name
+          alias)
           [(Ok values runtime-args)
             (let
               [specialized-name-id : i64
@@ -4290,6 +4320,11 @@
                   runtime-args)))]
           [(Err diag) (Err diag)]))]))
 
+(define (spec-arity-word [count : i64]) : String
+  (if (= count 1)
+    " argument"
+    " arguments"))
+
 (define (spec-rewrite-specialized-args-at
   [params : (& params ast.AstParamList)]
   [args : (& args ast.AstExprList)]
@@ -4298,7 +4333,8 @@
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
   [arg-module : i64]
-  [fn-name : String]) : ResultSpecArgs
+  [fn-name : String]
+  [alias : i64]) : ResultSpecArgs
   (cond
     [(and (>= index (ast.ast-param-list-len params)) (>= index args.len))
       (Ok (spec-value-list-new) (ast.ast-expr-list-new))]
@@ -4308,7 +4344,24 @@
           (if (>= index args.len)
             call-id
             (ast.ast-expr-list-get args index 0))]
-        [message "specialize: arity mismatch"]
+        [called : String
+          (if (< alias 0)
+            (string.copy (& fn-name))
+            (str_cat.str-cat
+              (spec_ci.intern-compat-state-str (spec-state-intern state) alias)
+              "."
+              (string.copy (& fn-name))))]
+        [expected : i64 (ast.ast-param-list-len params)]
+        [message : String
+          (str_cat.str-cat
+            "specialize: arity mismatch: "
+            called
+            " expected "
+            (string.int->string expected)
+            (spec-arity-word expected)
+            ", got "
+            (string.int->string args.len)
+            (spec-arity-word args.len))]
         (Err
           (box
             (cdiag.compiler-diagnostic-emission
@@ -4386,7 +4439,8 @@
                   templates
                   state
                   arg-module
-                  fn-name)
+                  fn-name
+                  alias)
                   [(Ok rest-values rest-runtime)
                     (Ok (spec-value-cons value rest-values) rest-runtime)]
                   [(Err diag) (Err diag)]))
@@ -4401,7 +4455,8 @@
                   templates
                   state
                   arg-module
-                  fn-name)
+                  fn-name
+                  alias)
                   [(Ok values rest-runtime)
                     (Ok
                       values
@@ -5790,10 +5845,12 @@
   [checker : SpecComptimeChecker]) : ResultSpecProgramWithPaths
   (let
     [owner : SpecOwnerContext
-      (spec-owner-context-new-with-profile-state
-        pools
-        intern-state
-        profile-state)]
+      (spec-owner-context-with-comptime-fuel
+        (spec-owner-context-new-with-profile-state
+          pools
+          intern-state
+          profile-state)
+        checker.comptime-fuel)]
     (match (gen-normalize-program-with-paths-and-pools-and-intern-state-mut
       program
       paths

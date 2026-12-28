@@ -1,0 +1,4 @@
+# Float arithmetic follows IEEE-754 at every level (SPEC 5.4).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+float_ieee754|all|0,1,2|tests/integration/float_ieee754.tl|42|-|-|-|-

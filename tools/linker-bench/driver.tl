@@ -24,6 +24,9 @@
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
+(import stdlib.byte_le as le)
+(import stdlib.crypto_sha256 as sha)
+(import stdlib.clone)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.io)
@@ -39,6 +42,7 @@
   (has-out bool)
   (phase-profile bool)
   (strip-debug bool)
+  (build-id String)
   ;; `-r`: write an ET_REL partial link of the ordered objects instead.
   (relocatable bool)
   ;; Where to write the explanation and the trace, or "".
@@ -191,7 +195,7 @@
     [argc : i64 (io.arg-count)]
     [expanded : strings.Vec (strings.new)]
     [cfg : LinkConfig
-      (LinkConfig "" false false false false "" "" (strings.new))]
+      (LinkConfig "" false false false "" false "" "" (strings.new))]
     [i : i64 1]
     (while (< i argc)
       (match (expand-token! (io.arg i) (&mut expanded) 0)
@@ -205,8 +209,17 @@
         (cond
           [(or
               (string.eq (& tok) "-static")
-              (string.eq (& tok) "--gc-sections")
-              (string.eq (& tok) "--build-id=sha256"))
+              (string.eq (& tok) "--gc-sections"))
+            (+= i 1)]
+          [(or
+            (string.eq (& tok) "--build-id=fast")
+            (string.eq (& tok) "--build-id=sha256"))
+            (when
+              (and
+                (not (string.eq (& cfg.build-id) ""))
+                (not (string.eq (& cfg.build-id) (& tok))))
+              (return (ErrConfig "conflicting build ID styles")))
+            (set! cfg.build-id tok)
             (+= i 1)]
           [(or (string.eq (& tok) "-S") (string.eq (& tok) "--strip-debug"))
             (set! cfg.strip-debug true)
@@ -306,6 +319,9 @@
     (unless cfg.has-out (return (ErrConfig "missing required -o <output>")))
     (when (= cfg.inputs.len 0) (return (ErrConfig "no input files")))
     (when
+      (and cfg.relocatable (not (string.eq (& cfg.build-id) "")))
+      (return (ErrConfig "-r takes no --build-id")))
+    (when
       (and cfg.relocatable (or cfg.strip-debug cfg.phase-profile))
       (return (ErrConfig "-r takes no -S or --phase-profile")))
     (when
@@ -386,10 +402,66 @@
     [plan (try (linker.finish-closed-plan events (& profile) (& limits)))]
     (linker.admit-plan plan profile (& limits))))
 
+(define (sha-bytes! [state : (&mut sha.Sha256State)] [data : (& bytes)]) : graph.Status
+  (match (sha.update! state data)
+    [(Sha256UpdateOk) (Ok)]
+    [(Sha256UpdateErr _) (Err "cannot hash ELF build ID transcript")]))
+
+(define (sha-word! [state : (&mut sha.Sha256State)] [value : i64]) : graph.Status
+  (let
+    [word (make-array u8 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref word i) (le.byte-le-byte value (* i 8))))
+    (sha-bytes! state (__tl_bytes-view word 0 8))))
+
+(define (sha-frame! [state : (&mut sha.Sha256State)] [data : (& bytes)]) : graph.Status
+  (try (sha-word! state (byte_buf.bytes-length data)))
+  (sha-bytes! state data))
+
+(define (sha-digest
+  [out : (& (__tl_dyn-array u8))]
+  [_descriptor : i64]
+  [plan : (& bytes)]
+  [profile : (& bytes)]) : build_id.DigestResult
+  (try (build_id.check-transcript-size plan profile (array-length out)))
+  (let
+    [state (sha.new)]
+    (try
+      (sha-frame!
+        (&mut state)
+        (byte_buf.str-as-bytes (& build_id.transcript-domain))))
+    (try (sha-word! (&mut state) build_id.transcript-version))
+    (try (sha-frame! (&mut state) plan))
+    (try (sha-frame! (&mut state) profile))
+    (try
+      (sha-frame!
+        (&mut state)
+        (__tl_bytes-view (deref out) 0 (array-length out))))
+    (match (sha.finalize! (&mut state))
+      [(Sha256FinalizeOk digest) (Ok (sha.digest-bytes (& digest)))]
+      [(Sha256FinalizeErr _) (Err "cannot finalize ELF build ID")])))
+
+(define (sha-requested? [cfg : (& LinkConfig)]) : bool
+  (string.eq (& cfg.build-id) "--build-id=sha256"))
+
+(define (seal!
+  [out : (&mut (__tl_dyn-array u8))]
+  [cfg : (& LinkConfig)]
+  [id : (& linker.BuildIdInput)]) : graph.Status
+  (build_id.seal!
+    out
+    (clone.deep id.policy)
+    (byte_buf.as-bytes (& id.manifest))
+    (byte_buf.as-bytes (& id.profile))
+    (if (sha-requested? cfg)
+      sha-digest
+      build_id.semantic-digest)))
+
 (define (link-normal [cfg : (& c LinkConfig)]) : graph.Status
   ;; Fast path for the canonical single-object (+ optional archive) row.
   (when
     (and
+      (not (sha-requested? cfg))
       (= cfg.inputs.len 1)
       (has-suffix? (& (array-ref cfg.inputs.slots 0)) ".o"))
     (return
@@ -403,6 +475,7 @@
         [(Failed failure) (Err failure.message)])))
   (when
     (and
+      (not (sha-requested? cfg))
       (= cfg.inputs.len 2)
       (has-suffix? (& (array-ref cfg.inputs.slots 0)) ".o")
       (has-suffix? (& (array-ref cfg.inputs.slots 1)) ".a"))
@@ -454,7 +527,8 @@
                         (&mut groups)
                         path
                         (& text)
-                        cfg.strip-debug)))]
+                        cfg.strip-debug
+                        false)))]
                 [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                   (record-input! (&mut events) i false)
                   (try
@@ -481,17 +555,11 @@
           (prepare-image-input
             events
             (and (not cfg.strip-debug) (input.has-dwarf-cu? g))))]
-      (set!
-        (deref out)
-        (byte_buf.from-array
-          (try
-            (image.render!
-              g
-              (& settings.entry)
-              settings.id.policy
-              (byte_buf.as-bytes (& settings.id.manifest))
-              (byte_buf.as-bytes (& settings.id.profile))
-              false))))
+      [raw
+        (try
+          (image.render-unsealed! g (& settings.entry) settings.id.policy false))]
+      (try (seal! (&mut raw) cfg (& settings.id)))
+      (set! (deref out) (byte_buf.from-array raw))
       (Ok))))
 
 ;; `--link-explain`/`--link-trace`: link through the graph with the ledger
@@ -619,7 +687,8 @@
                             (&mut groups)
                             path
                             (& text)
-                            cfg.strip-debug)))
+                            cfg.strip-debug
+                            false)))
                       (+= ns-extract-archives (- (profile.now-ticks) t2)))]
                   [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                     (+= ns-io-read-objs (- t1 t0))
@@ -663,8 +732,6 @@
           (prepare-image-input
             events
             (and (not cfg.strip-debug) (input.has-dwarf-cu? (& g)))))]
-      [manifest-bytes (byte_buf.as-bytes (& settings.id.manifest))]
-      [profile-bytes (byte_buf.as-bytes (& settings.id.profile))]
       [t-render-start : i64 (profile.now-ticks)]
       [entry : i64 (graph.global (& g) (& settings.entry))]
       (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
@@ -689,12 +756,7 @@
         (let
           [t-after-verify : i64 (profile.now-ticks)]
           [ns-verify-structure : i64 (- t-after-verify t-after-emit)]
-          (try
-            (build_id.seal-semantic!
-              (&mut out)
-              settings.id.policy
-              manifest-bytes
-              profile-bytes))
+          (try (seal! (&mut out) cfg (& settings.id)))
           (let
             [t-after-bid-write : i64 (profile.now-ticks)]
             [ns-build-id-write : i64 (- t-after-bid-write t-after-verify)]

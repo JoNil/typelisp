@@ -71,6 +71,22 @@
             [(or (Regular) (Executable)) (string.copy (& entry.object-id))])))))
   "")
 
+(define (git-inventory-dir?
+  [inventory : (& owner GitCheckoutInventory)]
+  [path : (& str)])
+  (:cold) : bool
+  (when (or (string.eq path "") (string.eq path ".")) (return true))
+  (for [i (iterator.range 0 (array-length inventory.entries))]
+    (let
+      [entry : (& owner GitInventoryEntry) (& (array-ref inventory.entries i))]
+      (when
+        (string.eq (& entry.path) path)
+        (return
+          (match (& entry.kind)
+            [(Directory) true]
+            [(or (Regular) (Executable)) false])))))
+  false)
+
 (define (git-inventory-path-valid? [path : (& str)])
   (:cold) : bool
   (let

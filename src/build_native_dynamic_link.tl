@@ -11,6 +11,9 @@
 ;; link's cancel scope) and stores it. Before the link, every sealed file's
 ;; digest is checked against its profile row. Resolution then owns the bytes
 ;; shared by package freshness and the image writer.
+(import package_archive as pa)
+(import linker_input_file as link_input)
+(import stdlib.math)
 (import cli_event_core as events)
 (import native_link_facts as nlf)
 (import native_link_manifest_types as n)
@@ -414,13 +417,22 @@
           (try (read-direct! inputs path row.as-needed))))))
   (Ok))
 
-;; `-lNAME` as GNU ld finds it: `libNAME.so`, then `libNAME.a`, in each
-;; directory of `dirs` in order.
-(define (find-library [dirs : (& svec.Vec)] [name : (& str)]) : String
+;; `-lNAME` as GNU ld finds it: `libNAME.so`, then `libNAME.a` in each
+;; directory of `dirs` in order, or only `libNAME.a` when `static-only` is
+;; active (`-Wl,-Bstatic`).
+(define (find-library
+  [dirs : (& svec.Vec)]
+  [name : (& str)]
+  [static-only : bool]) : String
   (for [i (iterator.range 0 (svec.len dirs))]
     (let
       [dir : String (svec.get dirs i "")]
-      (for [suffix (iterator.range 0 2)]
+      (for [suffix
+        (iterator.range
+          (if static-only
+            1
+            0)
+          2)]
         (let
           [path : String
             (fs.path-join
@@ -433,6 +445,15 @@
                     ".so"
                     ".a"))))]
           (when (regular-file? (& path)) (return path))))))
+  "")
+
+;; `-l:FILENAME` as GNU ld finds it: exact `FILENAME` in each directory of
+;; `dirs` in order.
+(define (find-exact-library [dirs : (& svec.Vec)] [filename : (& str)]) : String
+  (for [i (iterator.range 0 (svec.len dirs))]
+    (let
+      [path : String (fs.path-join (& (svec.get dirs i "")) filename)]
+      (when (regular-file? (& path)) (return path))))
   "")
 
 (define (path-index [files : (& sources.Vec)] [path : (& str)]) : i64
@@ -448,7 +469,7 @@
   [dirs : (& svec.Vec)]
   [input : (& script.LinkerScriptInput)]) : String
   (match input.kind
-    [(script.Library) (find-library dirs (& input.name))]
+    [(script.Library) (find-library dirs (& input.name) false)]
     [(script.Path)
       (when
         (fs.path-absolute? (& input.name))
@@ -544,6 +565,7 @@
 ;; unlike its staging path, is fixed before the package checks freshness.
 (defstruct Plan
   (request driver.Request)
+  (archive-digests svec.Vec)
   (object i64)
   (remaining i64))
 
@@ -552,9 +574,545 @@
   (Ok Plan)
   (Err String))
 
-;; `-l` searches the declared search paths, then `library-path` (the
-;; dispatch-time LIBRARY_PATH, as the C driver appended it to its own
-;; library search path), then the profile's search roots.
+(defenum WlTokensResult
+  (:must-use)
+  (Ok svec.Vec)
+  (Err String))
+
+;; Split a `-Wl,...` argument into its comma-separated linker tokens,
+;; rejecting an empty list or empty elements.
+(define (split-wl-tokens [arg : (& str)]) : WlTokensResult
+  (let
+    [n : i64 (string.string-length arg)]
+    [out : svec.Vec (svec.new)]
+    [start : i64 4]
+    (when
+      (<= n 4)
+      (return
+        (Err
+          (cat.str-cat
+            "--link-arg `"
+            (string.copy arg)
+            "`: empty option list after -Wl,"))))
+    (while (<= start n)
+      (let
+        [end : i64 start]
+        (while (and
+          (< end n)
+          (not (string.char-eq (string.string-ref arg end) ',')))
+          (+= end 1))
+        (when
+          (= end start)
+          (return
+            (Err
+              (cat.str-cat
+                "--link-arg `"
+                (string.copy arg)
+                "`: empty option in -Wl, list"))))
+        (svec.push-ref! (&mut out) (string.substring arg start (- end start)))
+        (set! start (+ end 1))))
+    (Ok out)))
+
+(define (push-search-dir! [dirs : (&mut svec.Vec)] [dir : (& str)]) : unit
+  (unless (svec.contains? dirs dir) (svec.push-ref! dirs (string.copy dir))))
+
+;; Pre-scan `RawArg` rows for `-L` search directories so `-L` applies to every
+;; `-l` in link order before `LIBRARY_PATH` and the profile's search roots,
+;; matching GNU ld.
+(define (collect-raw-search-dirs!
+  [rows : (& nlf.NativeLinkFacts)]
+  [dirs : (&mut svec.Vec)]) : LinkResult
+  (for [row (& rows.rows)]
+    (match (& row.kind)
+      [(RawArg)
+        (let
+          [value (& row.value)]
+          [n : i64 (string.string-length value)]
+          (cond
+            [(string.is-string-prefix-at value "-L" 0)
+              (when
+                (<= n 2)
+                (return
+                  (Err
+                    "--link-arg `-L`: missing search directory (use -L<dir> or --link-search <dir>)")))
+              (push-search-dir! dirs (& (string.substring value 2 (- n 2))))]
+            [(string.is-string-prefix-at value "-Wl," 0)
+              (let
+                [tokens : svec.Vec (try (split-wl-tokens value))]
+                [count : i64 (svec.len (& tokens))]
+                [i : i64 0]
+                (while (< i count)
+                  (let
+                    [tok : String (svec.get (& tokens) i "")]
+                    [tlen : i64 (string.string-length (& tok))]
+                    (cond
+                      [(or
+                        (string.eq (& tok) "-L")
+                        (string.eq (& tok) "--library-path"))
+                        (when
+                          (>= (+ i 1) count)
+                          (return
+                            (Err
+                              (cat.str-cat
+                                "--link-arg `"
+                                (string.copy value)
+                                "`: missing search directory after "
+                                tok))))
+                        (+= i 1)
+                        (push-search-dir! dirs (& (svec.get (& tokens) i "")))]
+                      [(string.is-string-prefix-at (& tok) "-L" 0)
+                        (push-search-dir!
+                          dirs
+                          (& (string.substring (& tok) 2 (- tlen 2))))]
+                      [(string.is-string-prefix-at (& tok) "--library-path=" 0)
+                        (when
+                          (<= tlen 15)
+                          (return
+                            (Err
+                              (cat.str-cat
+                                "--link-arg `"
+                                (string.copy value)
+                                "`: empty directory in --library-path="))))
+                        (push-search-dir!
+                          dirs
+                          (& (string.substring (& tok) 15 (- tlen 15))))]
+                      [(or
+                          (string.eq (& tok) "-l")
+                          (string.eq (& tok) "--library")
+                          (string.eq (& tok) "-rpath")
+                          (string.eq (& tok) "--rpath")
+                          (string.eq (& tok) "-R")
+                          (string.eq (& tok) "-z"))
+                        (+= i 1)]
+                      [else unit]))
+                  (+= i 1)))]
+            [else unit]))]
+      [_ unit]))
+  (Ok))
+
+;; Mutable linker state accumulated across `--link-arg` rows in order.
+(defstruct LinkArgState
+  (as-needed bool)
+  (static-only bool)
+  (export-dynamic bool)
+  (gc-sections bool)
+  (new-dtags bool)
+  (origin bool)
+  ;; 0: none, 1: SHA-1, 2: SHA-256.
+  (build-id i64)
+  (group-depth i64)
+  (rpaths svec.Vec))
+
+(define (resolve-library-arg!
+  [inputs : (&mut Inputs)]
+  [dirs : (& svec.Vec)]
+  [profile : (& n.NativeToolchainProfile)]
+  [spec : (& str)]
+  [as-needed : bool]
+  [static-only : bool]
+  [origin-arg : (& str)]) : LinkResult
+  (let
+    [n : i64 (string.string-length spec)]
+    (when
+      (= n 0)
+      (return
+        (Err
+          (cat.str-cat
+            "--link-arg `"
+            (string.copy origin-arg)
+            "`: missing library name"))))
+    (if (string.is-string-prefix-at spec ":" 0)
+      (let
+        [filename : String (string.substring spec 1 (- n 1))]
+        (when
+          (= (string.string-length (& filename)) 0)
+          (return
+            (Err
+              (cat.str-cat
+                "--link-arg `"
+                (string.copy origin-arg)
+                "`: empty filename in -l:"))))
+        (let
+          [path : String (find-exact-library dirs (& filename))]
+          (when
+            (string.eq (& path) "")
+            (return
+              (Err
+                (cat.str-cat "cannot find -l:" filename " in " (joined dirs)))))
+          (read-searched! inputs dirs path as-needed 0)))
+      (let
+        [path : String (find-library dirs spec static-only)]
+        (when
+          (string.eq (& path) "")
+          (return
+            (Err
+              (cat.str-cat
+                "cannot find -l"
+                (string.copy spec)
+                (if static-only
+                  ": no libNAME.a in "
+                  ": no libNAME.so or libNAME.a in ")
+                (joined dirs)
+                (if (= (array-length profile.search-roots) 0)
+                  " (the toolchain profile declares no library search root)"
+                  "")))))
+        (read-searched! inputs dirs path as-needed 0)))))
+
+(define (apply-rpath!
+  [state : (&mut LinkArgState)]
+  [dir : (& str)]
+  [arg : (& str)]
+  [from-cap-r : bool]) : LinkResult
+  (when
+    (= (string.string-length dir) 0)
+    (return
+      (Err
+        (cat.str-cat
+          "--link-arg `"
+          (string.copy arg)
+          "`: empty runtime search path"))))
+  (when
+    (and from-cap-r (regular-file? dir))
+    (return
+      (Err
+        (cat.str-cat
+          "--link-arg `"
+          (string.copy arg)
+          "`: -R on a regular file (--just-symbols) is not supported"))))
+  (svec.push-ref! (&mut state.rpaths) (string.copy dir))
+  (Ok))
+
+(define (apply-wl-arg!
+  [inputs : (&mut Inputs)]
+  [dirs : (& svec.Vec)]
+  [profile : (& n.NativeToolchainProfile)]
+  [state : (&mut LinkArgState)]
+  [arg : (& str)]) : LinkResult
+  (let
+    [tokens : svec.Vec (try (split-wl-tokens arg))]
+    [count : i64 (svec.len (& tokens))]
+    [i : i64 0]
+    (while (< i count)
+      (let
+        [tok : String (svec.get (& tokens) i "")]
+        [tlen : i64 (string.string-length (& tok))]
+        (cond
+          [(or (string.eq (& tok) "-L") (string.eq (& tok) "--library-path"))
+            ;; Already validated and added in `collect-raw-search-dirs!`.
+            (+= i 1)]
+          [(or
+              (string.is-string-prefix-at (& tok) "-L" 0)
+              (string.is-string-prefix-at (& tok) "--library-path=" 0))
+            unit]
+          [(or (string.eq (& tok) "-l") (string.eq (& tok) "--library"))
+            (when
+              (>= (+ i 1) count)
+              (return
+                (Err
+                  (cat.str-cat
+                    "--link-arg `"
+                    (string.copy arg)
+                    "`: missing library name after "
+                    tok))))
+            (+= i 1)
+            (try
+              (resolve-library-arg!
+                inputs
+                dirs
+                profile
+                (& (svec.get (& tokens) i ""))
+                state.as-needed
+                state.static-only
+                arg))]
+          [(string.is-string-prefix-at (& tok) "-l" 0)
+            (try
+              (resolve-library-arg!
+                inputs
+                dirs
+                profile
+                (& (string.substring (& tok) 2 (- tlen 2)))
+                state.as-needed
+                state.static-only
+                arg))]
+          [(string.is-string-prefix-at (& tok) "--library=" 0)
+            (try
+              (resolve-library-arg!
+                inputs
+                dirs
+                profile
+                (& (string.substring (& tok) 10 (- tlen 10)))
+                state.as-needed
+                state.static-only
+                arg))]
+          [(or (string.eq (& tok) "-rpath") (string.eq (& tok) "--rpath"))
+            (when
+              (>= (+ i 1) count)
+              (return
+                (Err
+                  (cat.str-cat
+                    "--link-arg `"
+                    (string.copy arg)
+                    "`: missing directory after "
+                    tok))))
+            (+= i 1)
+            (try (apply-rpath! state (& (svec.get (& tokens) i "")) arg false))]
+          [(string.is-string-prefix-at (& tok) "-rpath=" 0)
+            (try
+              (apply-rpath!
+                state
+                (& (string.substring (& tok) 7 (- tlen 7)))
+                arg
+                false))]
+          [(string.is-string-prefix-at (& tok) "--rpath=" 0)
+            (try
+              (apply-rpath!
+                state
+                (& (string.substring (& tok) 8 (- tlen 8)))
+                arg
+                false))]
+          [(string.eq (& tok) "-R")
+            (when
+              (>= (+ i 1) count)
+              (return
+                (Err
+                  (cat.str-cat
+                    "--link-arg `"
+                    (string.copy arg)
+                    "`: missing directory after -R"))))
+            (+= i 1)
+            (try (apply-rpath! state (& (svec.get (& tokens) i "")) arg true))]
+          [(string.is-string-prefix-at (& tok) "-R" 0)
+            (try
+              (apply-rpath!
+                state
+                (& (string.substring (& tok) 2 (- tlen 2)))
+                arg
+                true))]
+          [(string.eq (& tok) "--enable-new-dtags") (set! state.new-dtags true)]
+          [(string.eq (& tok) "--disable-new-dtags")
+            (set! state.new-dtags false)]
+          [(string.eq (& tok) "--as-needed") (set! state.as-needed true)]
+          [(string.eq (& tok) "--no-as-needed") (set! state.as-needed false)]
+          [(string.eq (& tok) "--no-undefined") unit]
+          [(or (string.eq (& tok) "--export-dynamic") (string.eq (& tok) "-E"))
+            (set! state.export-dynamic true)]
+          [(string.eq (& tok) "--no-export-dynamic")
+            (set! state.export-dynamic false)]
+          [(or (string.eq (& tok) "--start-group") (string.eq (& tok) "-("))
+            (when
+              (> state.group-depth 0)
+              (return
+                (Err
+                  (cat.str-cat
+                    "--link-arg `"
+                    (string.copy arg)
+                    "`: --start-group may not be nested"))))
+            (set! state.group-depth 1)]
+          [(or (string.eq (& tok) "--end-group") (string.eq (& tok) "-)"))
+            (when
+              (= state.group-depth 0)
+              (return
+                (Err
+                  (cat.str-cat
+                    "--link-arg `"
+                    (string.copy arg)
+                    "`: unmatched --end-group without preceding --start-group"))))
+            (set! state.group-depth 0)]
+          [(string.eq (& tok) "--gc-sections") (set! state.gc-sections true)]
+          [(string.eq (& tok) "--no-gc-sections")
+            (set! state.gc-sections false)]
+          [(string.eq (& tok) "--eh-frame-hdr") unit]
+          [(string.eq (& tok) "-z")
+            (when
+              (>= (+ i 1) count)
+              (return
+                (Err
+                  (cat.str-cat
+                    "--link-arg `"
+                    (string.copy arg)
+                    "`: missing keyword after -z"))))
+            (+= i 1)
+            (let
+              [kw : String (svec.get (& tokens) i "")]
+              (cond
+                [(or
+                    (string.eq (& kw) "defs")
+                    (string.eq (& kw) "relro")
+                    (string.eq (& kw) "now")
+                    (string.eq (& kw) "noexecstack"))
+                  unit]
+                [(string.eq (& kw) "origin") (set! state.origin true)]
+                [else
+                  (return
+                    (Err
+                      (cat.str-cat
+                        "--link-arg `"
+                        (string.copy arg)
+                        "`: unsupported -z option `"
+                        kw
+                        "`")))]))]
+          [(or
+              (string.eq (& tok) "--build-id")
+              (string.eq (& tok) "--build-id=sha1"))
+            (set! state.build-id 1)]
+          [(string.eq (& tok) "--build-id=sha256") (set! state.build-id 2)]
+          [(string.eq (& tok) "--build-id=none") (set! state.build-id 0)]
+          [(string.is-string-prefix-at (& tok) "--build-id=" 0)
+            (return
+              (Err
+                (cat.str-cat
+                  "--link-arg `"
+                  (string.copy arg)
+                  "`: unsupported --build-id style `"
+                  tok
+                  "` (supported: --build-id, --build-id=sha1, --build-id=sha256, --build-id=none)")))]
+          [(string.eq (& tok) "-Bstatic") (set! state.static-only true)]
+          [(string.eq (& tok) "-Bdynamic") (set! state.static-only false)]
+          [(input-path? (& tok))
+            (try (read-direct! inputs tok state.as-needed))]
+          [else
+            (return
+              (Err
+                (cat.str-cat
+                  "--link-arg `"
+                  (string.copy arg)
+                  "`: unsupported linker option `"
+                  tok
+                  "` for Linux dynamic linking")))]))
+      (+= i 1)))
+  (Ok))
+
+(define (apply-raw-arg!
+  [inputs : (&mut Inputs)]
+  [dirs : (& svec.Vec)]
+  [profile : (& n.NativeToolchainProfile)]
+  [state : (&mut LinkArgState)]
+  [value : String]) : LinkResult
+  (let
+    [n : i64 (string.string-length (& value))]
+    (cond
+      [(string.is-string-prefix-at (& value) "-Wl," 0)
+        (apply-wl-arg! inputs dirs profile state (& value))]
+      [(string.is-string-prefix-at (& value) "-L" 0)
+        ;; Already validated and added in `collect-raw-search-dirs!`.
+        (Ok)]
+      [(string.is-string-prefix-at (& value) "-l" 0)
+        (resolve-library-arg!
+          inputs
+          dirs
+          profile
+          (& (string.substring (& value) 2 (- n 2)))
+          state.as-needed
+          state.static-only
+          (& value))]
+      [(string.eq (& value) "-pthread")
+        (let
+          [path : String (find-library dirs "pthread" state.static-only)]
+          (if (string.eq (& path) "")
+            (Ok)
+            (read-searched! inputs dirs path state.as-needed 0)))]
+      [(string.eq (& value) "-rdynamic")
+        (set! state.export-dynamic true)
+        (Ok)]
+      ;; Raw scripts resolve against the driver's explicit inventory.
+      ;; Only -l libraries introduce additional search-path lookups.
+      [(input-path? (& value)) (read-direct! inputs value state.as-needed)]
+      [else
+        (Err
+          (cat.str-cat
+            "--link-arg `"
+            value
+            "` is not supported by the Linux dynamic linker"))])))
+
+(define (manifest-events [state : (& LinkArgState)]) : (__tl_dyn-array
+    n.NativeLinkEvent)
+  (let
+    [rpath-count : i64 (svec.len (& state.rpaths))]
+    [total : i64
+      (+
+        1
+        rpath-count
+        (if state.gc-sections
+          1
+          0)
+        (if state.origin
+          1
+          0)
+        (if (> state.build-id 0)
+          1
+          0))]
+    [out : (__tl_dyn-array n.NativeLinkEvent)
+      (__tl_make-array n.NativeLinkEvent total)]
+    [at : i64 0]
+    (set! (array-ref out at) (relro-default))
+    (+= at 1)
+    (for [i (iterator.range 0 rpath-count)]
+      (let
+        [dir : String (svec.get (& state.rpaths) i "")]
+        [path : n.NativePathRef
+          (n.NativePathRef
+            "external"
+            dir
+            (n.SharedObjectFile)
+            (n.UnspecifiedContent))]
+        (set!
+          (array-ref out at)
+          (n.NativeLinkEvent
+            (cast at : u64)
+            (cat.str-cat "build.rpath." (string.int->string i))
+            (n.CommandLineOrigin (cast at : u64))
+            (n.Control
+              (if state.new-dtags
+                (n.RunpathControl path)
+                (n.RpathControl path)))))
+        (+= at 1)))
+    (when
+      state.gc-sections
+      (set!
+        (array-ref out at)
+        (n.NativeLinkEvent
+          (cast at : u64)
+          "build.section-gc"
+          (n.CommandLineOrigin (cast at : u64))
+          (n.Control (n.SectionGcControl (n.CollectUnusedSections)))))
+      (+= at 1))
+    (when
+      state.origin
+      (set!
+        (array-ref out at)
+        (n.NativeLinkEvent
+          (cast at : u64)
+          "build.z-origin"
+          (n.CommandLineOrigin (cast at : u64))
+          (n.ExternalArgument (n.ExternalCompatibilityArg "-z origin"))))
+      (+= at 1))
+    (cond
+      [(= state.build-id 1)
+        (set!
+          (array-ref out at)
+          (n.NativeLinkEvent
+            (cast at : u64)
+            "build.build-id"
+            (n.CommandLineOrigin (cast at : u64))
+            (n.Control
+              (n.DebugControl
+                (n.DebugPolicy (n.NoDebug) (n.ContentBuildId) (n.NoPdb) true)))))]
+      [(= state.build-id 2)
+        (set!
+          (array-ref out at)
+          (n.NativeLinkEvent
+            (cast at : u64)
+            "build.build-id"
+            (n.CommandLineOrigin (cast at : u64))
+            (n.ExternalArgument
+              (n.ExternalCompatibilityArg "--build-id=sha256"))))]
+      [else unit])
+    out))
+
+;; `-l` searches the declared search paths (including `-L` from `--link-arg`),
+;; then `library-path` (the dispatch-time LIBRARY_PATH, as the C driver
+;; appended it to its own library search path), then the profile's search
+;; roots.
 (define (link-inputs
   [s : (& s SealedProfile)]
   [debug? : bool]
@@ -563,8 +1121,12 @@
   (let
     [inputs : Inputs
       (Inputs driver.max-link-bytes (sources.new) -1 -1 (sources.new) -1)]
+    [digests (svec.new)]
     [dirs : svec.Vec (nlf.native-link-search-paths rows)]
     [listed : svec.Vec (env.path-split-with-separator-vec library-path ":")]
+    [state : LinkArgState
+      (LinkArgState false false false false true false 0 0 (svec.new))]
+    (try (collect-raw-search-dirs! rows (&mut dirs)))
     (for [i (iterator.range 0 (svec.len (& listed)))]
       (let
         [dir : String (svec.get (& listed) i "")]
@@ -592,50 +1154,68 @@
         false
         (driver.SourceData.Err "program object not assembled")))
     ;; The rows form one group, so an archive may need a library named before
-    ;; it. `--as-needed` holds for the rows after it; `--no-undefined` is an
-    ;; executable's own rule.
+    ;; it. `--as-needed` and `-Bstatic` hold for the rows after them;
+    ;; `--no-undefined` / `-z defs` is an executable's own rule.
     (set! inputs.group-start inputs.direct.len)
-    (let
-      [as-needed : bool false]
-      (for [row (& rows.rows)]
-        (let
-          [value : String (string.copy (& row.value))]
-          (match (& row.kind)
-            [(Library)
-              (let
-                [path : String (find-library (& dirs) (& value))]
-                (when
-                  (string.eq (& path) "")
-                  (return
-                    (Err
-                      (cat.str-cat
-                        "cannot find -l"
+    (for [row (& rows.rows)]
+      (let
+        [value : String (string.copy (& row.value))]
+        (match (& row.kind)
+          [(Library)
+            (try
+              (resolve-library-arg!
+                (&mut inputs)
+                (& dirs)
+                (& s.profile)
+                (& value)
+                state.as-needed
+                state.static-only
+                "--link-lib"))]
+          [(Archive)
+            (let
+              [index (pa.find (& rows.archives) (& value))]
+              (if (< index 0)
+                (try (read-direct! (&mut inputs) value state.as-needed))
+                (match (link_input.read-archive
+                  (& rows.archives)
+                  (& value)
+                  (math.i64-min
+                    inputs.remaining
+                    (driver.input-limit driver.kind-archive)))
+                  [(Ok bytes)
+                    (-= inputs.remaining (byte_buf.len (& bytes)))
+                    (while (< digests.len inputs.direct.len)
+                      (svec.push-ref! (&mut digests) ""))
+                    (svec.push-ref!
+                      (&mut digests)
+                      (string.copy
+                        (& (array-ref rows.archives.items.slots index).digest)))
+                    (sources.push-ref!
+                      (&mut inputs.direct)
+                      (driver.Source
                         value
-                        ": no libNAME.so or libNAME.a in "
-                        (joined (& dirs))
-                        (if (= (array-length s.profile.search-roots) 0)
-                          " (the toolchain profile declares no library search root)"
-                          "")))))
-                (try (read-searched! (&mut inputs) (& dirs) path as-needed 0)))]
-            [(Archive) (try (read-direct! (&mut inputs) value as-needed))]
-            [(RawArg)
-              (cond
-                [(string.eq (& value) "-Wl,--as-needed") (set! as-needed true)]
-                [(string.eq (& value) "-Wl,--no-as-needed")
-                  (set! as-needed false)]
-                [(string.eq (& value) "-Wl,--no-undefined") unit]
-                ;; Raw scripts resolve against the driver's explicit inventory.
-                ;; Only -l libraries introduce additional search-path lookups.
-                [(input-path? (& value))
-                  (try (read-direct! (&mut inputs) value as-needed))]
-                [else
-                  (return
-                    (Err
-                      (cat.str-cat
-                        "--link-arg `"
-                        value
-                        "` has no internal dynamic-link rendering: only an existing object, archive or shared object path, -Wl,--as-needed, -Wl,--no-as-needed and -Wl,--no-undefined are linked")))])]
-            [_ unit]))))
+                        state.as-needed
+                        (driver.Binary bytes driver.kind-archive)))]
+                  [(Limit)
+                    (return
+                      (Err
+                        (cat.str-cat
+                          value
+                          ": archive exceeds link input budget")))]
+                  [(Failure why) (return (Err why))])))]
+          [(RawArg)
+            (try
+              (apply-raw-arg!
+                (&mut inputs)
+                (& dirs)
+                (& s.profile)
+                (&mut state)
+                value))]
+          [_ unit])))
+    (when
+      (> state.group-depth 0)
+      (return
+        (Err "--link-arg: unclosed --start-group without matching --end-group")))
     (set! inputs.group-end inputs.direct.len)
     (try (profile-rows! (&mut inputs) s 1))
     (try (profile-rows! (&mut inputs) s 2))
@@ -657,42 +1237,50 @@
                     [(Err why) (return (Err (string.copy why)))]
                     [_ (sources.push-ref! (&mut inputs.named) source)]))))]
           [_ unit])))
-    (Ok
-      (Plan
-        (driver.Request
-          (bind.Policy
-            (bind.DynamicExec)
-            false
-            true
-            (bind.ExportReferenced)
-            (__tl_make-array String 0))
-          (n.NativeLinkSemanticInput
-            (n.NativeLinkManifest
-              (cast 1 : u32)
-              (cast 0 : u32)
-              (n.LinuxX86_64)
-              (string.copy (& s.profile.target-triple))
-              (n.SysVAMD64)
-              (n.DynamicExecutable)
-              "typelisp.build"
-              (n.ProfileIdentity
-                (string.copy (& s.profile.id))
-                s.profile.version
-                (n.ContentIdentity (cast 1 : u32) (make-array u8 32)))
-              (n.HermeticInputs)
-              (__tl_make-array n.LogicalRoot 0)
-              (__tl_make-array (relro-default)))
-            (n.clone-native-toolchain-profile (& s.profile)))
-          inputs.direct
-          inputs.group-start
-          inputs.group-end
-          inputs.named
-          "_start"
-          (if debug?
-            inputs.object
-            -1))
-        inputs.object
-        inputs.remaining))))
+    (let
+      [external? : bool
+        (or (> (svec.len (& state.rpaths)) 0) state.origin (= state.build-id 2))]
+      (Ok
+        (Plan
+          (driver.Request
+            (bind.Policy
+              (bind.DynamicExec)
+              false
+              true
+              (if state.export-dynamic
+                (bind.ExportAll)
+                (bind.ExportReferenced))
+              (__tl_make-array String 0))
+            (n.NativeLinkSemanticInput
+              (n.NativeLinkManifest
+                (cast 1 : u32)
+                (cast 0 : u32)
+                (n.LinuxX86_64)
+                (string.copy (& s.profile.target-triple))
+                (n.SysVAMD64)
+                (n.DynamicExecutable)
+                "typelisp.build"
+                (n.ProfileIdentity
+                  (string.copy (& s.profile.id))
+                  s.profile.version
+                  (n.ContentIdentity (cast 1 : u32) (make-array u8 32)))
+                (if external?
+                  (n.ExplicitExternalCompatibility)
+                  (n.HermeticInputs))
+                (__tl_make-array n.LogicalRoot 0)
+                (manifest-events (& state)))
+              (n.clone-native-toolchain-profile (& s.profile)))
+            inputs.direct
+            inputs.group-start
+            inputs.group-end
+            inputs.named
+            "_start"
+            (if debug?
+              inputs.object
+              -1))
+          digests
+          inputs.object
+          inputs.remaining)))))
 
 ;; Hardening policy (C282): a native dynamic executable has RELRO unless its
 ;; profile explicitly says norelro, so it never has less hardening than the
