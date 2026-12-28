@@ -219,10 +219,9 @@
         (compiler-reg-cold-call-rewrite-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (compiler-reg-cold-call-test-function))]
-      [temp-start : i64
-        (reg.compiler-reg-cold-call-rewrite-temp-start (& rewrite))]
+      [temp-start : i64 (compiler-reg-cold-call-rewrite-temp-start (& rewrite))]
       [rewritten : ir.CompilerIrFunction
-        (reg.compiler-reg-cold-call-rewrite-function-value rewrite)]
+        (compiler-reg-cold-call-rewrite-function-value rewrite)]
       (match (& rewritten)
         [(Function _ _ _ vars blocks _ _)
           (let
@@ -336,7 +335,7 @@
         (reg.compiler-reg-call-hole-flow-degenerate n)
         (let
           [fcfg : reg.CompilerRegCallHoleFlowCfg
-            (reg.compiler-reg-call-hole-flow-cfg-build seq)]
+            (compiler-reg-call-hole-flow-cfg-build seq)]
           (reg.compiler-reg-call-hole-flow-build-with-cfg
             tsb
             seq
@@ -1575,7 +1574,7 @@
   (define (compiler-reg-call-hole-drop-ok?) : bool
     (let
       [orig : reg.CompilerRegIntervalSeq
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 0 0 10))]
       [hp : reg.CompilerRegCallHolePlan
@@ -1605,19 +1604,19 @@
             0
             false)]
         [arg : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& (reg.compiler-reg-interval-seq-empty))
             (reg.CompilerRegInterval 1 2 4))]
         [live-ret : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& (reg.compiler-reg-interval-seq-empty))
             (reg.CompilerRegInterval 2 4 8))]
         [dead-ret : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& (reg.compiler-reg-interval-seq-empty))
             (reg.CompilerRegInterval 3 4 4))]
         [p-orig : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& (reg.compiler-reg-interval-seq-empty))
             (reg.CompilerRegInterval 0 0 6))]
         [p-sub : reg.CompilerRegIntervalSeq
@@ -2536,13 +2535,13 @@
       [_s0 : unit
         (set!
           (array-ref init.base.interval-index.segments 0)
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& (reg.compiler-reg-interval-seq-empty))
             (reg.CompilerRegInterval 0 0 16)))]
       [_s6 : unit
         (set!
           (array-ref init.base.interval-index.segments 6)
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& (reg.compiler-reg-interval-seq-empty))
             (reg.CompilerRegInterval 6 0 16)))]
       [ev : reg.CompilerRegCallEvictSeq
@@ -3088,7 +3087,7 @@
       [def-a : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-assignment-table-make 9)]
       [deff : reg.CompilerRegIntervalIndex
-        (reg.clone-compiler-reg-interval-index (& init.base.interval-index))]
+        (clone-compiler-reg-interval-index (& init.base.interval-index))]
       [s3 : i64 (array-ref init.base.interval-index.starts 3)]
       [e3 : i64 (array-ref init.base.interval-index.ends 3)]
       [_clr : unit
@@ -4177,7 +4176,7 @@
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
       [blocks : ir.CompilerIrBlockList
         (ir.clone-compiler-ir-block-list
-          (reg.compiler-reg-call-hole-split-blocks
+          (compiler-reg-call-hole-split-blocks
             (& split)
             (match (& func)
               [(Function _ _ _ _ orig-blocks _ _) orig-blocks])))]
@@ -4416,7 +4415,7 @@
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
       [blocks : ir.CompilerIrBlockList
         (ir.clone-compiler-ir-block-list
-          (reg.compiler-reg-call-hole-split-blocks
+          (compiler-reg-call-hole-split-blocks
             (& split)
             (match (& func)
               [(Function _ _ _ _ orig-blocks _ _) orig-blocks])))]
@@ -4511,7 +4510,7 @@
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
       [blocks : ir.CompilerIrBlockList
         (ir.clone-compiler-ir-block-list
-          (reg.compiler-reg-call-hole-split-blocks
+          (compiler-reg-call-hole-split-blocks
             (& split)
             (match (& func)
               [(Function _ _ _ _ orig-blocks _ _) orig-blocks])))]
@@ -4545,7 +4544,7 @@
 ;;     one W(exit) per live exit, against W(body) per reference an L-resident
 ;;     makes. On a ladder that flattens, a depth-5 body and a depth-4 boundary
 ;;     weigh the SAME, so the boundary costs at least twice one resident
-;;     reference and `compiler-reg-loop-park-pair!` can never accept -- however
+;;     reference and a park round can never accept -- however
 ;;     hot the loop actually is.
 ;;
 ;;   * the greedy's spill weight (`compiler-reg-loop-depth-weight`). Flattened,
@@ -5075,14 +5074,14 @@
           (set! (array-ref ends 0) 20)
           (set!
             (array-ref segs 0)
-            (reg.compiler-reg-interval-seq-append
+            (compiler-reg-interval-seq-append
               (& (reg.compiler-reg-interval-seq-empty))
               (reg.CompilerRegInterval 0 0 20)))
           (set! (array-ref starts 1) 22)
           (set! (array-ref ends 1) 30)
           (set!
             (array-ref segs 1)
-            (reg.compiler-reg-interval-seq-append
+            (compiler-reg-interval-seq-append
               (& (reg.compiler-reg-interval-seq-empty))
               (reg.CompilerRegInterval 1 22 30))))]
       [idx : reg.CompilerRegIntervalIndex
@@ -5098,23 +5097,23 @@
       [occ : reg.CompilerRegGreedyOccupancy
         (reg.compiler-reg-greedy-occupancy-make asgn idx.segments (& regs) 1)]
       [hole-mid : reg.CompilerRegIntervalSeq
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 0 6 14))]
       [probe-lo : reg.CompilerRegIntervalSeq
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 0 2 5))]
       [probe-hi : reg.CompilerRegIntervalSeq
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 0 15 18))]
       [hole-shared : reg.CompilerRegIntervalSeq
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 0 6 26))]
       [hole-full : reg.CompilerRegIntervalSeq
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 0 0 20))]
       [old0 : reg.CompilerRegIntervalSeq
@@ -8102,7 +8101,7 @@
 ;;            spells straight out of the home slot (`cmpq $0, LEN(%rsp)`), so
 ;;            the spilled form costs no instruction and the rebate applies;
 ;;   false -> the candidate is the bounds check's INDEX, which both arms of
-;;            compiler-backend-emit-bounds-check load into a register, so the
+;;            the check load into a register, so the
 ;;            mention is a genuine reload and must NOT be rebated.
 (cfg
   test
@@ -8525,7 +8524,7 @@
             (not
               (let
                 [call-split-shadows
-                  (reg.compiler-reg-call-split-shadows split-vars)]
+                  (compiler-reg-call-split-shadows split-vars)]
                 (live.compiler-live-set-contains? call-split-shadows 6))))]))))
 
 (cfg
@@ -8547,7 +8546,7 @@
             (not
               (let
                 [call-split-shadows
-                  (reg.compiler-reg-call-split-shadows split-vars)]
+                  (compiler-reg-call-split-shadows split-vars)]
                 (live.compiler-live-set-contains? call-split-shadows 6))))]))))
 
 (cfg
@@ -9558,6 +9557,10 @@
         (reg.compiler-reg-interval-seq-empty)]
       [inserted : reg.CompilerRegIntervalSeq
         (reg.compiler-reg-interval-seq-empty)]
+      [touching-right : reg.CompilerRegIntervalSeq
+        (compiler-reg-interval-seq-append
+          (& (reg.compiler-reg-interval-seq-empty))
+          (reg.CompilerRegInterval 2 4 6))]
       [separated-left : reg.CompilerRegIntervalSeq
         (reg.compiler-reg-interval-seq-empty)]
       [separated-right : reg.CompilerRegIntervalSeq
@@ -9572,7 +9575,7 @@
       (for [i (iterator.range 0 10)]
         (set!
           appended
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& appended)
             (reg.CompilerRegInterval i (* i 2) (+ (* i 2) 1))))
         (set!
@@ -9582,73 +9585,73 @@
             (& prepended))))
       (set!
         inserted
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& inserted)
           (reg.CompilerRegInterval 0 0 1)))
       (set!
         inserted
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& inserted)
           (reg.CompilerRegInterval 2 4 5)))
       (set!
         inserted
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& inserted)
           (reg.CompilerRegInterval 1 2 3)))
       (set! inserted (reg.compiler-reg-candidate-sort inserted))
       (set!
         separated-left
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& separated-left)
           (reg.CompilerRegInterval 0 1 2)))
       (set!
         separated-left
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& separated-left)
           (reg.CompilerRegInterval 0 6 8)))
       (set!
         separated-left
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& separated-left)
           (reg.CompilerRegInterval 0 12 15)))
       (set!
         separated-right
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& separated-right)
           (reg.CompilerRegInterval 1 2 4)))
       (set!
         separated-right
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& separated-right)
           (reg.CompilerRegInterval 1 8 10)))
       (set!
         separated-right
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& separated-right)
           (reg.CompilerRegInterval 1 15 18)))
       (set!
         late-overlap-right
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& late-overlap-right)
           (reg.CompilerRegInterval 1 2 4)))
       (set!
         late-overlap-right
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& late-overlap-right)
           (reg.CompilerRegInterval 1 8 10)))
       (set!
         late-overlap-right
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& late-overlap-right)
           (reg.CompilerRegInterval 1 14 18)))
       (set!
         zero-left
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& zero-left)
           (reg.CompilerRegInterval 0 0 0)))
       (set!
         zero-right
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& zero-right)
           (reg.CompilerRegInterval 1 0 2)))
       (and
@@ -9672,9 +9675,9 @@
           separated-left
           late-overlap-right)
         (not
-          (reg.compiler-reg-interval-seq-overlaps-one?
+          (reg.compiler-reg-interval-seq-overlaps?
             separated-left
-            (reg.CompilerRegInterval 2 4 6)))
+            touching-right))
         ;; Entry-point touches preserve the prologue-home exception.
         (reg.compiler-reg-interval-seq-overlaps? zero-left zero-right)))))
 
@@ -9697,13 +9700,13 @@
       (set! ids (reg.compiler-reg-id-seq-push ids cabi.compiler-reg-id-r13))
       ;; A retained snapshot has an exact logical length and prefix even while
       ;; the continuing builder fills its spare suffix.
-      (set! id-snapshot (reg.clone-compiler-reg-id-seq (& ids)))
+      (set! id-snapshot (clone-compiler-reg-id-seq (& ids)))
       (set! ids (reg.compiler-reg-id-seq-push ids cabi.compiler-reg-id-r12))
       (set!
         id-prepended
         (reg.compiler-reg-id-seq-prepend
           cabi.compiler-reg-id-rbx
-          (reg.clone-compiler-reg-id-seq (& id-snapshot))))
+          (clone-compiler-reg-id-seq (& id-snapshot))))
       (and
         (= (reg.compiler-reg-id-seq-count id-snapshot) 2)
         (= (reg.compiler-reg-id-seq-ref id-snapshot 0) cabi.compiler-reg-id-r12)
@@ -10753,7 +10756,7 @@
         (cabi.compiler-abi-xmm-register-id 0)
         (reg.compiler-reg-id-seq-prepend
           (cabi.compiler-abi-xmm-register-id 1)
-          (reg.clone-compiler-reg-id-seq
+          (clone-compiler-reg-id-seq
             (reg.compiler-reg-xmm-registers-for-abi target-abi))))]
     [registers : reg.CompilerRegIdSeq
       (reg.compiler-reg-id-seq-append
@@ -10765,7 +10768,7 @@
     out))
 
 (define (compiler-reg-live-union-test-seq [var : i64] [start : i64] [end : i64]) : reg.CompilerRegIntervalSeq
-  (reg.compiler-reg-interval-seq-append
+  (compiler-reg-interval-seq-append
     (& (reg.compiler-reg-interval-seq-empty))
     (reg.CompilerRegInterval var start end)))
 
@@ -10841,7 +10844,7 @@
     (set! (array-ref segments 3) (compiler-reg-live-union-test-seq 3 0 0))
     (set!
       (array-ref segments 4)
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (compiler-reg-live-union-test-seq 4 8 9))
         (reg.CompilerRegInterval 4 12 14)))
     (set! (array-ref segments 6) (compiler-reg-live-union-test-seq 6 13 15))
@@ -12357,8 +12360,7 @@
               (live.compiler-live-set-contains? call-split-shadows 5)))
           (not
             (let
-              [call-split-shadows
-                (reg.compiler-reg-call-split-shadows split-vars)]
+              [call-split-shadows (compiler-reg-call-split-shadows split-vars)]
               (live.compiler-live-set-contains? call-split-shadows 6))))])))
 
 (define (compiler-reg-same-location?
@@ -13049,11 +13051,11 @@
           (&mut (__tl_make-array i64 0))
           (&mut guard)))]
     [root-mid : i64
-      (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 0)]
+      (compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 0)]
     [root-hi : i64
-      (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 1)]
+      (compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 1)]
     [root-merge : i64
-      (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 2)]
+      (compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 2)]
     (and (= root-hi root-merge) (!= root-mid root-merge))))
 
 (define (compiler-reg-coalesce-segmented-map-ok?) : bool
@@ -13301,41 +13303,37 @@
             (&mut sv-parents)
             (&mut spilled-guard-sv))]
         [sp-r7 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
+          (compiler-reg-coalesce-map-root-from-parents
             (& spilled-map.parents)
             7)]
         [sp-r9 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
+          (compiler-reg-coalesce-map-root-from-parents
             (& spilled-map.parents)
             9)]
         [sp-r10 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
+          (compiler-reg-coalesce-map-root-from-parents
             (& spilled-map.parents)
             10)]
         [pt-r7 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
+          (compiler-reg-coalesce-map-root-from-parents
             (& partial-map.parents)
             7)]
         [pt-r9 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
+          (compiler-reg-coalesce-map-root-from-parents
             (& partial-map.parents)
             9)]
         [pt-r10 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
+          (compiler-reg-coalesce-map-root-from-parents
             (& partial-map.parents)
             10)]
         [rg-r7 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
-            (& reg-map.parents)
-            7)]
+          (compiler-reg-coalesce-map-root-from-parents (& reg-map.parents) 7)]
         [rg-r9 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
-            (& reg-map.parents)
-            9)]
+          (compiler-reg-coalesce-map-root-from-parents (& reg-map.parents) 9)]
         [sv-r7 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 7)]
+          (compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 7)]
         [sv-r9 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 9)]
+          (compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 9)]
         (and
           ;; Spilled Pass-1 class: inner-loop 9 & 10 stay together, kept apart from 7
           (= sp-r9 sp-r10)
@@ -13435,17 +13433,17 @@
             [head-end : i64 head.end]
             (cond
               [(< head-end merged-start)
-                (set! out (reg.compiler-reg-interval-seq-append (& out) head))]
+                (set! out (compiler-reg-interval-seq-append (& out) head))]
               [(< merged-end head-start)
                 (unless
                   inserted
                   (set!
                     out
-                    (reg.compiler-reg-interval-seq-append
+                    (compiler-reg-interval-seq-append
                       (& out)
                       (reg.CompilerRegInterval var merged-start merged-end)))
                   (set! inserted true))
-                (set! out (reg.compiler-reg-interval-seq-append (& out) head))]
+                (set! out (compiler-reg-interval-seq-append (& out) head))]
               [else
                 (if (< head-start merged-start)
                   (set! merged-start head-start)
@@ -13456,7 +13454,7 @@
           (set! index (+ index 1))))
       (if inserted
         out
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& out)
           (reg.CompilerRegInterval var merged-start merged-end))))))
 
@@ -13577,12 +13575,12 @@
                     [end : i64 (+ start (% state 9))]
                     (set!
                       member
-                      (reg.compiler-reg-interval-seq-append
+                      (compiler-reg-interval-seq-append
                         (& member)
                         (reg.CompilerRegInterval v start end)))
                     (set!
                       snapshot
-                      (reg.compiler-reg-interval-seq-append
+                      (compiler-reg-interval-seq-append
                         (& snapshot)
                         (reg.CompilerRegInterval v start end))))))
               (set! (array-ref segments v) member)
@@ -13681,11 +13679,11 @@
       (for [i (iterator.range 0 6)]
         (set!
           input
-          (reg.compiler-reg-interval-seq-append (& input) (array-ref items i))))
+          (compiler-reg-interval-seq-append (& input) (array-ref items i))))
       (for [i (iterator.range 0 4)]
         (set!
           want
-          (reg.compiler-reg-interval-seq-append (& want) (array-ref expected i))))
+          (compiler-reg-interval-seq-append (& want) (array-ref expected i))))
       (let
         [got : reg.CompilerRegIntervalSeq
           (reg.compiler-reg-sort-root-segments input 7)]
@@ -16528,9 +16526,9 @@
     [right : i64]) : bool
     (let
       [left-root : i64
-        (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) left)]
+        (compiler-reg-coalesce-map-root-from-parents (& map.parents) left)]
       [right-root : i64
-        (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) right)]
+        (compiler-reg-coalesce-map-root-from-parents (& map.parents) right)]
       (if (= left-root right-root)
         false
         (begin
@@ -16566,16 +16564,12 @@
           [scanned : i64 0]
           (for [var (iterator.range 0 n)]
             (if (=
-              (reg.compiler-reg-coalesce-map-root-from-parents
-                (& map.parents)
-                var)
+              (compiler-reg-coalesce-map-root-from-parents (& map.parents) var)
               root)
               (+= scanned 1)
               unit))
           (if (=
-            (reg.compiler-reg-coalesce-map-root-from-parents
-              (& map.parents)
-              root)
+            (compiler-reg-coalesce-map-root-from-parents (& map.parents) root)
             root)
             (let
               [member : i64 root]
@@ -16586,7 +16580,7 @@
                   ok
                   (and
                     (=
-                      (reg.compiler-reg-coalesce-map-root-from-parents
+                      (compiler-reg-coalesce-map-root-from-parents
                         (& map.parents)
                         member)
                       root)
@@ -16687,9 +16681,7 @@
           (array-ref heads third))
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
         (= (array-ref map.sizes 0) 6)
-        (=
-          (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) 5)
-          0)))))
+        (= (compiler-reg-coalesce-map-root-from-parents (& map.parents) 5) 0)))))
 
 (cfg
   test
@@ -17108,35 +17100,6 @@
             (>= mapped-id 0)))]
       [(None) false])))
 
-;; Image-scoped program-map suppression, the contract a STANDALONE plan runs
-;; under. The allocator's group/class/C-call maps describe the image the backend
-;; is emitting and are owned by that image's arena; a caller that plans outside
-;; the backend -- the optimizer's measured inline tier -- must see them missing
-;; instead of reading a previous `compile --batch` entry's freed storage. Two
-;; halves are asserted: while armed every query answers missing, and the flag
-;; does not survive the measurement, because the readers are shared with the
-;; backend's own planning.
-(define (compiler-reg-program-maps-suppression-ok?) : bool
-  (let
-    [name : i64 4242]
-    [idle-before? : bool (compiler-reg-program-maps-suppressed-current?)]
-    [_seed : unit (reg.compiler-reg-add-c-memory-call-name! name)]
-    [installed? : bool (reg.compiler-reg-c-memory-call-name? name)]
-    [_arm : unit (reg.compiler-reg-suppress-program-maps! true)]
-    [armed? : bool (compiler-reg-program-maps-suppressed-current?)]
-    [suppressed? : bool (reg.compiler-reg-c-memory-call-name? name)]
-    [_clear : unit (reg.compiler-reg-suppress-program-maps! false)]
-    [idle-after? : bool (compiler-reg-program-maps-suppressed-current?)]
-    [restored? : bool (reg.compiler-reg-c-memory-call-name? name)]
-    [_reset : unit (reg.compiler-reg-clear-c-memory-call-names!)]
-    (and
-      (not idle-before?)
-      installed?
-      armed?
-      (not suppressed?)
-      (not idle-after?)
-      restored?)))
-
 (define (compiler-reg-loop-nest-depth-at
   [depths : (& depths (__tl_dyn-array i64))]
   [index : i64]) : i64
@@ -17377,8 +17340,8 @@
       (= (reg.compiler-reg-loop-nest-outside-pred nest 3 1) 0)
       ;; The span the members occupy is still what an instruction-point hull
       ;; has to be written in, and it does NOT start at the header.
-      (= (reg.compiler-reg-loop-nest-member-lo nest 3 total) 1)
-      (= (reg.compiler-reg-loop-nest-member-hi nest 3 total) 3)
+      (= (compiler-reg-loop-nest-member-lo nest 3 total) 1)
+      (= (compiler-reg-loop-nest-member-hi nest 3 total) 3)
       ;; And the rotation costs the frequency ranking nothing either.
       (= (compiler-reg-loop-nest-depth-at depths 0) 0)
       (= (compiler-reg-loop-nest-depth-at depths 1) 1)
@@ -17461,7 +17424,7 @@
       (= (reg.compiler-reg-loop-nest-header-count side) 1)
       (reg.compiler-reg-loop-nest-member? side 0 1)
       (not (= side-header 0))
-      (= (reg.compiler-reg-loop-nest-member-lo side side-header side-total) 0))))
+      (= (compiler-reg-loop-nest-member-lo side side-header side-total) 0))))
 
 ;; Two shapes an index-range encoding overcharges, read as membership. `early`
 ;; is laid out inside the loop's span but reaches the exit and never the latch,
@@ -17485,8 +17448,8 @@
       (reg.compiler-reg-loop-nest-member? nest 2 1)
       (reg.compiler-reg-loop-nest-member? nest 4 1)
       (not (reg.compiler-reg-loop-nest-member? nest 3 1))
-      (= (reg.compiler-reg-loop-nest-member-lo nest 1 total) 1)
-      (= (reg.compiler-reg-loop-nest-member-hi nest 1 total) 4)
+      (= (compiler-reg-loop-nest-member-lo nest 1 total) 1)
+      (= (compiler-reg-loop-nest-member-hi nest 1 total) 4)
       (= (reg.compiler-reg-loop-nest-outside-pred nest 1 1) 0)
       (= (reg.compiler-reg-loop-nest-header-count sunk) 0))))
 
@@ -17639,7 +17602,6 @@
     (compiler-reg-loop-nest-consumer-ok?)
     (compiler-reg-loop-nest-regeneration-ok?)
     (compiler-reg-live-in-call-ok?)
-    (compiler-reg-program-maps-suppression-ok?)
     (cfg test (compiler-reg-low-bit-index32-powers-ok? 1) true)
     (compiler-reg-reuse-ok?)
     (compiler-reg-f64-reuse-ok?)
@@ -18624,12 +18586,10 @@
             "fixture keeps the exact ownership-budget boundary")
           (test.assert-true
             (not
-              (reg.compiler-reg-analysis-needs-scratch?
-                87359
-                (ir.clone-compiler-ir-block-list (& blocks))))
+              (reg.compiler-reg-analysis-needs-scratch-ref? 87359 (& blocks)))
             "lower boundary uses the existing owner")
           (test.assert-true
-            (reg.compiler-reg-analysis-needs-scratch? 87360 blocks)
+            (reg.compiler-reg-analysis-needs-scratch-ref? 87360 (& blocks))
             "upper boundary uses an independent scratch owner")])
       (test.assert-true
         (compiler-reg-analysis-owner-homes-ok? Linux)
@@ -19113,7 +19073,7 @@
   [var : i64]) : reg.CompilerRegMaybeLocation
   (let
     [root : i64
-      (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) var)]
+      (compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) var)]
     (if (< root 0)
       No
       (compiler-reg-coalesce-location-from-class-from
@@ -19420,9 +19380,6 @@
     [start : i64]
     [end : i64]) : i64
     (compiler-reg-call-set-count-in-range-words set start end 0)))
-
-(define (compiler-reg-program-maps-suppressed-current?) : bool
-  reg.compiler-reg-program-maps-suppressed?)
 
 ;; Backend-private SysV MEMORY transport values retain a nominal Struct name
 ;; carrying `__tl_internal_abi_mem_s<SIZE>__...`.  Regalloc only needs a
@@ -22878,21 +22835,13 @@
             (&mut (__tl_make-array i64 0))
             (&mut spilled-guard))]
         [r3 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
-            (& split-map.parents)
-            3)]
+          (compiler-reg-coalesce-map-root-from-parents (& split-map.parents) 3)]
         [r5 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
-            (& split-map.parents)
-            5)]
+          (compiler-reg-coalesce-map-root-from-parents (& split-map.parents) 5)]
         [r6 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
-            (& split-map.parents)
-            6)]
+          (compiler-reg-coalesce-map-root-from-parents (& split-map.parents) 6)]
         [r7 : i64
-          (reg.compiler-reg-coalesce-map-root-from-parents
-            (& split-map.parents)
-            7)]
+          (compiler-reg-coalesce-map-root-from-parents (& split-map.parents) 7)]
         (and
           ;; Register-homed class produces empty guard.
           (= (array-length reg-guard.spans-call) 0)
@@ -23778,7 +23727,7 @@
 (define (compiler-reg-test-dirty-interval-capacity-ok? [pattern : u8]) : bool
   (let
     [expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         (reg.CompilerRegInterval 3 5 9))]
     [span : dirty_support.TestDirtyArenaSpan
@@ -23808,13 +23757,13 @@
     [i2 : reg.CompilerRegInterval (reg.CompilerRegInterval 1 6 8)]
     [i3 : reg.CompilerRegInterval (reg.CompilerRegInterval 1 10 12)]
     [e1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         i1)]
     [e2 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& e1) i2)]
+      (compiler-reg-interval-seq-append (& e1) i2)]
     [expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& e2) i3)]
+      (compiler-reg-interval-seq-append (& e2) i3)]
     [span : dirty_support.TestDirtyArenaSpan
       (dirty_support.test-dirty-arena-span 32768 pattern)]
     [actual : reg.CompilerRegIntervalSeq
@@ -23850,27 +23799,27 @@
     [i2 : reg.CompilerRegInterval (reg.CompilerRegInterval 2 6 8)]
     [i3 : reg.CompilerRegInterval (reg.CompilerRegInterval 2 9 12)]
     [r1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         i1)]
     [rest : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& r1) i2)]
+      (compiler-reg-interval-seq-append (& r1) i2)]
     [c1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         i1)]
     [rest-copy : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& c1) i2)]
+      (compiler-reg-interval-seq-append (& c1) i2)]
     [p1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         head)]
     [p2 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& p1) i1)]
+      (compiler-reg-interval-seq-append (& p1) i1)]
     [prepend-expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& p2) i2)]
+      (compiler-reg-interval-seq-append (& p2) i2)]
     [append-expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& rest) i3)]
+      (compiler-reg-interval-seq-append (& rest) i3)]
     [span : dirty_support.TestDirtyArenaSpan
       (dirty_support.test-dirty-arena-span 32768 pattern)]
     [prepended : reg.CompilerRegIntervalSeq
@@ -23878,7 +23827,7 @@
     [prepend-contained? : bool
       (compiler-reg-test-interval-slots-contained? (& span) (& prepended))]
     [appended : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& rest) i3)]
+      (compiler-reg-interval-seq-append (& rest) i3)]
     [append-contained? : bool
       (compiler-reg-test-interval-slots-contained? (& span) (& appended))]
     [ok? : bool
@@ -23905,54 +23854,54 @@
     [seg1 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 0 10)]
     [seg2 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 14 14)]
     [segs1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         seg1)]
     [segs : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& segs1) seg2)]
+      (compiler-reg-interval-seq-append (& segs1) seg2)]
     [h1 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 2 3)]
     [h2 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 5 7)]
     [h3 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 14 15)]
     [hs1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         h1)]
     [hs2 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& hs1) h2)]
+      (compiler-reg-interval-seq-append (& hs1) h2)]
     [holes : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& hs2) h3)]
+      (compiler-reg-interval-seq-append (& hs2) h3)]
     [empty-holes : reg.CompilerRegIntervalSeq
       (reg.compiler-reg-interval-seq-empty)]
     [r1 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 0 2)]
     [r2 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 3 5)]
     [r3 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 7 10)]
     [re1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         r1)]
     [re2 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& re1) r2)]
+      (compiler-reg-interval-seq-append (& re1) r2)]
     [expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& re2) r3)]
+      (compiler-reg-interval-seq-append (& re2) r3)]
     [base1 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 2 4)]
     [base2 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 8 10)]
     [b1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         base1)]
     [base : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& b1) base2)]
+      (compiler-reg-interval-seq-append (& b1) base2)]
     [m1 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 5 7)]
     [me1 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         base1)]
     [me2 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& me1) m1)]
+      (compiler-reg-interval-seq-append (& me1) m1)]
     [merge-expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append (& me2) base2)]
+      (compiler-reg-interval-seq-append (& me2) base2)]
     [orig : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         (reg.CompilerRegInterval 0 0 10))]
     [hp : reg.CompilerRegCallHolePlan
@@ -23976,25 +23925,23 @@
         (set! (array-ref hp.hole-hi 1) 1)
         (set! (array-ref hp.hole-sel 1) 1))]
     [ce0 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         (reg.CompilerRegInterval 7 0 4))]
     [call-expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& ce0)
         (reg.CompilerRegInterval 7 5 10))]
     [p-orig : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         (reg.CompilerRegInterval 0 0 6))]
     [pe0 : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
+      (compiler-reg-interval-seq-append
         (& (reg.compiler-reg-interval-seq-empty))
         (reg.CompilerRegInterval 7 0 0))]
     [param-expected : reg.CompilerRegIntervalSeq
-      (reg.compiler-reg-interval-seq-append
-        (& pe0)
-        (reg.CompilerRegInterval 7 1 6))]
+      (compiler-reg-interval-seq-append (& pe0) (reg.CompilerRegInterval 7 1 6))]
     [span : dirty_support.TestDirtyArenaSpan
       (dirty_support.test-dirty-arena-span 32768 pattern)]
     [punched : reg.CompilerRegIntervalSeq
@@ -24328,7 +24275,7 @@
         [idx : reg.CompilerRegIntervalIndex
           (reg.CompilerRegIntervalIndex starts ends segs)]
         [cloned : reg.CompilerRegIntervalIndex
-          (reg.clone-compiler-reg-interval-index (& idx))]
+          (clone-compiler-reg-interval-index (& idx))]
         [cmap : reg.CompilerRegCoalesceMap (reg.CompilerRegCoalesceMap parents)]
         [merged : reg.CompilerRegIntervalIndex
           (reg.compiler-reg-merged-root-index (& cmap) (& cloned))]
@@ -24403,27 +24350,27 @@
         (set! (array-ref segs i) (reg.compiler-reg-interval-seq-empty)))
       (set!
         (array-ref segs 1)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 1 2 8)))
       (set!
         (array-ref segs 2)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (&
-            (reg.compiler-reg-interval-seq-append
+            (compiler-reg-interval-seq-append
               (& (reg.compiler-reg-interval-seq-empty))
               (reg.CompilerRegInterval 2 10 12)))
           (reg.CompilerRegInterval 2 15 20)))
       (set!
         (array-ref segs 4)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 4 30 36)))
       (let
         [cloned : (__tl_dyn-array reg.CompilerRegIntervalSeq)
           (reg.clone-compiler-reg-interval-segments (& segs))]
         [appended : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (& (array-ref cloned 1))
             (reg.CompilerRegInterval 1 9 11))]
         [s2a : reg.CompilerRegInterval
@@ -24592,9 +24539,9 @@
       (set! (array-ref ends 1) 10)
       (set!
         (array-ref segs 1)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (&
-            (reg.compiler-reg-interval-seq-append
+            (compiler-reg-interval-seq-append
               (& (reg.compiler-reg-interval-seq-empty))
               (reg.CompilerRegInterval 1 2 4)))
           (reg.CompilerRegInterval 1 6 10)))
@@ -24602,7 +24549,7 @@
       (set! (array-ref ends 3) 18)
       (set!
         (array-ref segs 3)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 3 12 18)))
       (let
@@ -24653,7 +24600,7 @@
       (set! (array-ref ends 1) 9)
       (set!
         (array-ref segs 1)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 0 4 9)))
       ;; Multi-var overlapping class {2, 3} with root 2 forces cc>1 slow path.
@@ -24662,14 +24609,14 @@
       (set! (array-ref ends 2) 16)
       (set!
         (array-ref segs 2)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 2 10 16)))
       (set! (array-ref starts 3) 14)
       (set! (array-ref ends 3) 22)
       (set!
         (array-ref segs 3)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (& (reg.compiler-reg-interval-seq-empty))
           (reg.CompilerRegInterval 3 14 22)))
       (let
@@ -24803,9 +24750,9 @@
       (set! (array-ref ends 2) 600)
       (set!
         (array-ref segs 2)
-        (reg.compiler-reg-interval-seq-append
+        (compiler-reg-interval-seq-append
           (&
-            (reg.compiler-reg-interval-seq-append
+            (compiler-reg-interval-seq-append
               (& (reg.compiler-reg-interval-seq-empty))
               (reg.CompilerRegInterval 2 0 9)))
           (reg.CompilerRegInterval 2 591 600)))
@@ -24845,9 +24792,9 @@
         [idx : reg.CompilerRegIntervalIndex
           (reg.CompilerRegIntervalIndex starts ends segs)]
         [cands : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (&
-              (reg.compiler-reg-interval-seq-append
+              (compiler-reg-interval-seq-append
                 (& (reg.compiler-reg-interval-seq-empty))
                 (reg.CompilerRegInterval 0 0 653)))
             (reg.CompilerRegInterval 1 10 29))]
@@ -24990,9 +24937,9 @@
           (__tl_make-array reg.CompilerRegIntervalSeq 2)]
         [refs-a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
         [cands-a : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (&
-              (reg.compiler-reg-interval-seq-append
+              (compiler-reg-interval-seq-append
                 (& (reg.compiler-reg-interval-seq-empty))
                 (reg.CompilerRegInterval 0 0 653)))
             (reg.CompilerRegInterval 1 10 29))]
@@ -25005,9 +24952,9 @@
           (__tl_make-array reg.CompilerRegIntervalSeq 2)]
         [refs-b : (__tl_dyn-array i64) (__tl_make-array i64 2)]
         [cands-b : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-interval-seq-append
+          (compiler-reg-interval-seq-append
             (&
-              (reg.compiler-reg-interval-seq-append
+              (compiler-reg-interval-seq-append
                 (& (reg.compiler-reg-interval-seq-empty))
                 (reg.CompilerRegInterval 0 0 10)))
             (reg.CompilerRegInterval 1 2 500))]
@@ -25429,3 +25376,117 @@ entry:
           false
           "%4 = add %2, %2 : i64\n  return %4"))
       "the first word of an array")))
+
+(define (clone-compiler-reg-id-seq [value : (& value reg.CompilerRegIdSeq)]) : reg.CompilerRegIdSeq
+  (let
+    [count : i64 value.len]
+    (if (<= count 0)
+      (reg.CompilerRegIdSeq (__tl_make-array i64 0) 0)
+      (let
+        [dst : (__tl_dyn-array i64)
+          (unsafe
+            (__tl_make-array-uninit i64 count))]
+        (for [index (iterator.range 0 count)]
+          (set! (array-ref dst index) (array-ref value.slots index)))
+        (reg.CompilerRegIdSeq dst count)))))
+
+(define (clone-compiler-reg-interval-index
+  [value : (& value reg.CompilerRegIntervalIndex)]) : reg.CompilerRegIntervalIndex
+  (let
+    [starts-len : i64 (array-length value.starts)]
+    [dst-starts : (__tl_dyn-array i64)
+      (reg.compiler-reg-make-i64-uninit starts-len)]
+    [ends-len : i64 (array-length value.ends)]
+    [dst-ends : (__tl_dyn-array i64)
+      (reg.compiler-reg-make-i64-uninit ends-len)]
+    (for [index (iterator.range 0 starts-len)]
+      (set! (array-ref dst-starts index) (array-ref value.starts index)))
+    (for [index (iterator.range 0 ends-len)]
+      (set! (array-ref dst-ends index) (array-ref value.ends index)))
+    (reg.CompilerRegIntervalIndex
+      dst-starts
+      dst-ends
+      (reg.clone-compiler-reg-interval-segments (& value.segments)))))
+
+(define (compiler-reg-call-split-shadows [s : reg.CompilerRegCallSplit]) : live.CompilerLiveI64Set
+  (match s
+    [(reg.CompilerRegCallSplit shadows _ _ _ _) shadows]))
+
+(define (compiler-reg-cold-call-rewrite-function-value
+  [rewrite : reg.CompilerRegColdCallRewrite]) : ir.CompilerIrFunction
+  (match rewrite
+    [(Rewrite func _) func]))
+
+(define (compiler-reg-cold-call-rewrite-temp-start
+  [rewrite : (& reg.CompilerRegColdCallRewrite)]) : i64
+  (match rewrite
+    [(Rewrite _ temp-start) temp-start]))
+
+(define (compiler-reg-interval-seq-append
+  [items : (& reg.CompilerRegIntervalSeq)]
+  [item : reg.CompilerRegInterval]) : reg.CompilerRegIntervalSeq
+  (let
+    [len : i64 items.len]
+    [slots : (__tl_dyn-array reg.CompilerRegIntervalPacked)
+      (unsafe
+        (__tl_make-array-uninit reg.CompilerRegIntervalPacked (+ len 1)))]
+    (for [index (iterator.range 0 len)]
+      (set! (array-ref slots index) (array-ref items.slots index)))
+    (set! (array-ref slots len) (reg.compiler-reg-interval-pack item))
+    (reg.CompilerRegIntervalSeq slots (+ len 1))))
+
+(define (compiler-reg-coalesce-map-root-from-parents
+  [parents : (& (__tl_dyn-array i64))]
+  [var : i64]) : i64
+  (when (or (< var 0) (>= var (array-length parents))) (return -1))
+  (let
+    [root : i64 var]
+    (while (not (= root (array-ref parents root)))
+      (set! root (array-ref parents root)))
+    root))
+
+;; The LAYOUT SPAN of the set just stamped: the lowest and the highest block
+;; index any of its members occupies. A consumer that still has to speak in
+;; indices -- an emission hull, a range to scan -- asks for the span here
+;; rather than assume the members are laid out contiguously.
+(define (compiler-reg-loop-nest-member-lo
+  [nest : (& nest reg.CompilerRegLoopNest)]
+  [header : i64]
+  [total : i64]) : i64
+  (let
+    [members : (__tl_dyn-array i64) nest.members]
+    [lo : i64 header]
+    (for [index (iterator.range 0 total)]
+      (if (< (array-ref members index) lo)
+        (set! lo (array-ref members index))
+        unit))
+    lo))
+
+(define (compiler-reg-loop-nest-member-hi
+  [nest : (& nest reg.CompilerRegLoopNest)]
+  [header : i64]
+  [total : i64]) : i64
+  (let
+    [members : (__tl_dyn-array i64) nest.members]
+    [hi : i64 header]
+    (for [index (iterator.range 0 total)]
+      (if (> (array-ref members index) hi)
+        (set! hi (array-ref members index))
+        unit))
+    hi))
+
+(define (compiler-reg-call-hole-split-blocks
+  [split : (& r reg.CompilerRegCallHoleSplit)]
+  [fallback : (& r ir.CompilerIrBlockList)]) : (& r ir.CompilerIrBlockList)
+  (match split
+    [(Split blocks _ _ _ _)
+      (match blocks
+        [(Unchanged) fallback]
+        [(Rewritten out) out])]))
+
+(define (compiler-reg-call-hole-flow-cfg-build
+  [seq : (& seq ir.CompilerIrBlockSeq)]) : reg.CompilerRegCallHoleFlowCfg
+  (let
+    [ids : live.CompilerLiveLabelMap
+      (live.compiler-live-label-map-build-seq seq)]
+    (reg.compiler-reg-call-hole-flow-cfg-build-with-ids seq (& ids))))

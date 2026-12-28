@@ -104,7 +104,7 @@
     (str_cat.str-cat "encodes: " (string.copy (& expected))))
   (test.assert-string-eq
     (str_cat.str-cat
-      (mir_print.mir-instr-format-placeholder (& ins))
+      (mir_print.format-non-layout-instr (& ins) "sym" 0)
       reads
       " >"
       (spell (fx.mir-instr-writes (& ins))))
@@ -137,7 +137,7 @@
       16]
     [(= op mo.mir-op-jcc-local) (+ mo.mir-cc-jmp-local 1)]
     [(= op mo.mir-op-sys) 5]
-    [(= op mo.mir-op-fp) mo.mir-fp-subop-count]
+    [(= op mo.mir-op-fp) mo.mir-fp-count]
     [else 1]))
 
 (define (register-named [name : (& str)]) : i64
@@ -419,7 +419,7 @@
 ;; general register just when the text has it.
 (define (check-masks [ins : (& mo.MirInstr)]) : String
   (let
-    [text : String (mir_print.mir-instr-format-placeholder ins)]
+    [text : String (mir_print.format-non-layout-instr ins "sym" 0)]
     [named : i64 (named-in (& text))]
     [uses : i64 (fx.mir-instr-uses ins)]
     [writes : i64 (fx.mir-instr-writes ins)]
@@ -776,7 +776,7 @@
   ;; The vector sub-ops and `vzeroupper`, the last three, have no row.
   (test.assert-i64-eq
     (+ (cast (length fx.fp-rows) : i64) 3)
-    mo.mir-fp-subop-count
+    mo.mir-fp-count
     "a row for each fp sub-op")
   (for [i (iterator.range 0 mo.mir-fp-vec)]
     (test.assert-i64-eq (array-ref fx.fp-rows i).op i "fp row"))
@@ -851,7 +851,7 @@
     (match (be_data.compiler-backend-shared-object-assembly
       (str_cat.str-cat
         "    .text\nf:\n    "
-        (mir_print.mir-instr-format-placeholder (& arena))
+        (mir_print.format-non-layout-instr (& arena) "sym" 0)
         "\n"))
       [(Ok text)
         (test.assert-true

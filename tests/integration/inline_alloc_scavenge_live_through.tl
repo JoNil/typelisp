@@ -3,11 +3,11 @@
 ;; FORCING / CORRECTNESS test for inline fast allocation scratch preservation.
 ;;
 ;; `run-alloc` keeps several 16-byte register-group values live across a small
-;; boxed allocation. The backend lowers that allocation through
-;; compiler-backend-emit-inline-fast-alloc, whose fast path scavenges scratch
-;; registers for the active arena and next bump pointer. After the allocation the
-;; checksum reads every pair field, so a scratch pick that clobbers a live group
-;; word makes this path diverge from the scalar reference path.
+;; boxed allocation. The backend lowers that allocation to an inline fast path,
+;; which takes scratch registers for the active arena and next bump pointer.
+;; After the allocation the checksum reads every pair field, so a scratch pick
+;; that clobbers a live group word makes this path diverge from the scalar
+;; reference path.
 ;;
 ;; Inputs come from io.arg-count so the optimizer cannot constant-fold the
 ;; checksum away. The test is also run by verify-integration.sh's opt2 backend

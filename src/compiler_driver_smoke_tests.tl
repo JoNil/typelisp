@@ -1,6 +1,7 @@
 ;; compiler_driver_smoke_tests.tl - Shared driver/lowering integration smokes.
 (import stdlib.arena)
 (import compiler_backend_state as be_state)
+(import compiler_backend_test_support as test_support)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
 (import stdlib.string)
@@ -1121,7 +1122,7 @@
     [intern-state : ci.InternCompatState
       (driver.compiler-driver-state-owned-interns state)]
     (and
-      (= (be_state.compiler-backend-state-size) 8)
+      (= (test_support.compiler-backend-state-size) 8)
       (> (be_state.compiler-backend-state-owner-arena backend-state) 0)
       (=
         (be_state.compiler-backend-state-owner-arena backend-state)
@@ -1132,28 +1133,32 @@
       (=
         (be_state.compiler-backend-state-intern-generation backend-state)
         (ci.intern-compat-state-generation intern-state))
-      (= (be_state.compiler-backend-state-lazy-table-arena backend-state) 0)
-      (= (be_state.compiler-backend-state-slot-cache-capacity backend-state) 0)
+      (= (test_support.compiler-backend-state-lazy-table-arena backend-state) 0)
       (=
-        (be_state.compiler-backend-state-frame-offset-cache-capacity
+        (test_support.compiler-backend-state-slot-cache-capacity backend-state)
+        0)
+      (=
+        (test_support.compiler-backend-state-frame-offset-cache-capacity
           backend-state)
         0)
       (=
-        (be_state.compiler-backend-state-immediate-cache-capacity backend-state)
-        0)
-      (=
-        (be_state.compiler-backend-state-operand-cache-retained-bytes
+        (test_support.compiler-backend-state-immediate-cache-capacity
           backend-state)
         0)
       (=
-        (be_state.compiler-backend-state-user-symbol-cache-count backend-state)
-        0)
-      (=
-        (be_state.compiler-backend-state-user-symbol-cache-capacity
+        (test_support.compiler-backend-state-operand-cache-retained-bytes
           backend-state)
         0)
       (=
-        (be_state.compiler-backend-state-user-symbol-cache-retained-bytes
+        (test_support.compiler-backend-state-user-symbol-cache-count
+          backend-state)
+        0)
+      (=
+        (test_support.compiler-backend-state-user-symbol-cache-capacity
+          backend-state)
+        0)
+      (=
+        (test_support.compiler-backend-state-user-symbol-cache-retained-bytes
           backend-state)
         0)
       (not

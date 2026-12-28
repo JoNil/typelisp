@@ -664,8 +664,8 @@
 (define (emit-word! [image : (&mut asm.Image)] [id : i64] [value : i64]) : asm.Status
   (asm.emit-data-expr! image (sym.Expression id -1 value "") 8))
 
-;; The function's fatal-backtrace map row (`compiler-backend-backtrace-
-;; function-entry`): its text range, display name, path, line and column.
+;; The function's fatal-backtrace map row: its text range, display name, path,
+;; line and column.
 (define (mir-debug-emit-backtrace-row!
   [image : (&mut asm.Image)]
   [st : (& MirDebugEmit)]

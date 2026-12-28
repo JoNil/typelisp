@@ -180,9 +180,6 @@
       (compiler-backend-emit-tail-mask-table-rodata-into target avx512-buf)
       avx512-buf)))
 
-(define (compiler-backend-frame-size [vars : i64]) : i64
-  (be_operand.compiler-backend-round-up-16 (* vars 8)))
-
 ;; Physical words of the lowered signature, including sret and both words of
 ;; register groups. Platform and Internal share positions; only positions 4/5
 ;; move from the incoming stack to registers, and later stack words shift.
@@ -413,11 +410,6 @@
     ".L_tl_bin_data_"
     (be_operand.compiler-backend-string-label-suffix text)))
 
-(define (compiler-backend-f64-label [bits : u64]) : String
-  (let
-    [ty (compiler_ast_types.AstType.F64)]
-    (be_operand.compiler-backend-float-label ty bits)))
-
 (define (compiler-backend-f64-sign-bit-label) : String
   ".L_tl_f64_sign_bit")
 
@@ -641,10 +633,6 @@
                 (compiler_ir_types.compiler-ir-symbol-id link-symbol-id))
               (compiler_regalloc.compiler-reg-add-platform-call-name!
                 link-symbol-id)))
-          (when
-            (compiler-backend-extern-call-info-aggregate-params? call-info)
-            (compiler_regalloc.compiler-reg-add-c-memory-call-name!
-              extern-name-id))
           (compiler-backend-program-index-extern-signature-seq-into
             type-segment-bases
             externs
@@ -819,43 +807,6 @@
   [ty : compiler_ast_types.AstType]) : i64
   (compiler-backend-abi-memory-size-ref type-segment-bases (& ty)))
 
-(define (compiler-backend-param-seq-has-private-memory-from?
-  [type-segment-bases : i64]
-  [params : compiler_ir_types.CompilerIrParamSeq]) : bool
-  (for [position (iterator.range 0 params.len)]
-    (match (compiler_ir_types.compiler-ir-param-seq-borrow (& params) position)
-      [(Param _ ty _)
-        (when
-          (> (compiler-backend-abi-memory-size type-segment-bases ty) 0)
-          (return true))
-        unit]))
-  false)
-
-(define (compiler-backend-param-seq-has-private-memory?
-  [type-segment-bases : i64]
-  [params : compiler_ir_types.CompilerIrParamSeq]) : bool
-  (compiler-backend-param-seq-has-private-memory-from?
-    type-segment-bases
-    params))
-
-(define (compiler-backend-seed-private-memory-call-names-seq
-  [type-segment-bases : i64]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [index : i64]) : unit
-  (unless
-    (>= index (compiler_ir_types.compiler-ir-function-seq-count functions))
-    (match (owned_view.compiler-owned-element-view functions.slots index)
-      [(Function name params _ _ _ _ _)
-        (if (compiler-backend-param-seq-has-private-memory?
-          type-segment-bases
-          params)
-          (compiler_regalloc.compiler-reg-add-c-memory-call-name! name)
-          unit)])
-    (compiler-backend-seed-private-memory-call-names-seq
-      type-segment-bases
-      functions
-      (+ index 1))))
-
 ;; Helpers the backend emits keep the platform contract whether or not the
 ;; program declares an extern alias for them. As for aliases, a function
 ;; definition of the same name takes precedence. Builtin ids name nothing in an
@@ -957,7 +908,7 @@
   [profile-state : profile_state.CompilerProfileState]) : be_state.CompilerBackendProgramIndex
   (let
     [_clear-c-memory-calls : unit
-      (compiler_regalloc.compiler-reg-clear-c-memory-call-names!)]
+      (compiler_regalloc.compiler-reg-clear-call-facts!)]
     ;; W3(c): drop the previous program's frozen-global answer here, so a
     ;; second program emitted in the same process can never read a stale one.
     ;; The whole-program walk below re-seeds and re-publishes it.
@@ -992,11 +943,6 @@
         0)]
     [function-leading-sret : (__tl_dyn-array i64)
       (compiler-backend-program-index-leading-sret functions)]
-    [_seed-private-memory-calls : unit
-      (compiler-backend-seed-private-memory-call-names-seq
-        type-segment-bases
-        functions
-        0)]
     [_seed-runtime-platform-calls : unit
       (compiler-backend-seed-runtime-platform-call-names
         (be_state.compiler-backend-state-host-arena? backend-state)
@@ -1121,12 +1067,6 @@
         ;; TypeLisp externs require known facts at program admission. Other
         ;; IR retains the one-slot fallback without exposing an optimizer proof.
         [_ 1])]))
-
-(define (compiler-backend-group-word-count
-  [type-segment-bases : i64]
-  [index : be_state.CompilerBackendProgramIndex]
-  [ty : compiler_ast_types.AstType]) : i64
-  (compiler-backend-group-word-count-borrowed type-segment-bases index (& ty)))
 
 (define (compiler-backend-group-type?
   [type-segment-bases : i64]
@@ -1324,15 +1264,6 @@
         [(RegisterGroup _ mask) mask]
         [_ 0])]))
 
-(define (compiler-backend-group-word-class-mask
-  [type-segment-bases : i64]
-  [index : be_state.CompilerBackendProgramIndex]
-  [ty : compiler_ast_types.AstType]) : i64
-  (compiler-backend-group-word-class-mask-borrowed
-    type-segment-bases
-    index
-    (& ty)))
-
 (define (compiler-backend-group-word-sse-bit [index : i64]) : i64
   (if (= index 0)
     1
@@ -1352,9 +1283,6 @@
           ty)
         (compiler-backend-group-word-sse-bit word-index))
       0)))
-
-(define (compiler-backend-extern-call-info-aggregate-params? [info : i64]) : bool
-  (>= (% info 4) 2))
 
 ;; May a C call pass a struct in memory? A declared parameter says so; a
 ;; variadic call may also pass one after its declared parameters. Bits 2 and up
@@ -3216,30 +3144,6 @@
          (Lend _ index _))
       (compiler-backend-collect-value-collections! collections index)]))
 
-;; By-value adapter for unit tests that inspect one instruction's facts.
-(define (compiler-backend-collect-instr-collections
-  [collections : be_state.CompilerBackendProgramCollections]
-  [instr : compiler_ir_types.CompilerIrInstr]) : be_state.CompilerBackendProgramCollections
-  (let
-    [out : be_state.CompilerBackendProgramCollections collections]
-    [calls : backend_i64_i64_map.Map (backend_i64_i64_map.with-capacity 1)]
-    [has-returning-call : bool false]
-    [has-switch : bool false]
-    [copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [pending-copy-buckets : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [pending-copy-len : i64 0]
-    (compiler-backend-preemit-scan-instr!
-      (&mut out)
-      (&mut calls)
-      (& instr)
-      (&mut has-returning-call)
-      (&mut has-switch)
-      false
-      (&mut copy-counts)
-      (&mut pending-copy-buckets)
-      (&mut pending-copy-len))
-    out))
-
 ;; The single pre-emission whole-program IR sweep over `functions -> blocks ->
 ;; instrs`. Populates `collections`, `runtime-index.defines`/`calls`,
 ;; `copy-counts` (for functions containing a returning call), SPMD presence
@@ -3420,9 +3324,9 @@
     convention))
 
 ;; A direct call that links to a runtime abort entry. It never returns, so
-;; every emitter ends it with `compiler-backend-plain-abort-call`. A module's own
-;; declaration of the entry has its own callee id, so the link decides: an
-;; extern that redirects the runtime's name elsewhere is an ordinary call.
+;; the emitter ends the path there with `ud2`. A module's own declaration of
+;; the entry has its own callee id, so the link decides: an extern that
+;; redirects the runtime's name elsewhere is an ordinary call.
 (define (compiler-backend-runtime-abort-call?
   [program-index : be_state.CompilerBackendProgramIndex]
   [name : i64]) : bool

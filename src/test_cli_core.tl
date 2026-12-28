@@ -7108,7 +7108,7 @@
       ;; Single-program caches would otherwise hold this entry's typecheck index
       ;; and register-allocation call facts until the next program replaces them.
       (tc_core.tc-bare-variant-index-release!)
-      (regalloc.compiler-reg-clear-c-memory-call-names!)
+      (regalloc.compiler-reg-clear-call-facts!)
       (compiler_load.compiler-load-session-state-dotted-path-cache-reset!
         (& (compiler_load.compiler-load-serial-test-session-state)))
       (compiler_load.compiler-load-session-fresh-reset!)

@@ -226,13 +226,13 @@
 ;; (n = 0 keeps the stage-2 single-bias formulas byte-identical.)
 ;; Soundness of the line classification: the ONLY emitters that reference the
 ;; callee-save slots (offset -(8*(slot-vars+idx+1)), idx in the plan-saved set)
-;; are emit-save-callee-reg / emit-restore-callee-reg / the pop-run leaq --
-;; group word1 slots start at frame-slots+1 (above every reserved CSR slot) and
-;; emergency slots sit below frame-slots-emergency-max, so a saved-CSR-slot
-;; offset is unambiguous. Any OTHER line shape referencing one fails the audit
-;; (keep-rbp fallback on the ORIGINAL text stays correct: mov saves intact).
-;; Win64 uses the same conversion, with every prologue push described by
-;; `.seh_pushreg` and no `.seh_setframe`. Both Internal save maps use slots
+;; are the callee save, the callee restore and the pop-run leaq -- group word1
+;; slots start at frame-slots+1 (above every reserved CSR slot) and emergency
+;; slots sit below frame-slots-emergency-max, so a saved-CSR-slot offset is
+;; unambiguous. Any OTHER line shape referencing one fails the audit (keep-rbp
+;; fallback on the ORIGINAL text stays correct: mov saves intact). Win64 uses
+;; the same conversion, with every prologue push described by `.seh_pushreg`
+;; and no `.seh_setframe`. Both Internal save maps use slots
 ;; 0..4 = r12..r15,rbx and 5 = rbp. "" = not saved.
 (define (compiler-backend-rsp-rebase-make-push-regs) : (__tl_dyn-array String)
   (let
@@ -242,10 +242,6 @@
       (set! (array-ref regs idx) "")
       (+= idx 1))
     regs))
-
-;; Shared no-push array for the stage-1 / adapter / fallback call sites.
-(define compiler-backend-rsp-rebase-no-push : (__tl_dyn-array String)
-  (compiler-backend-rsp-rebase-make-push-regs))
 
 ;; ============================================================================
 ;; T1-6 (a): System V red-zone leaf frames.
@@ -281,8 +277,7 @@
 ;;     would sit. (SIMD staging is a frame region, so it is one of those
 ;;     slots, #7497.) Instead of refusing those functions the slot region is
 ;;     anchored `guard` bytes LOWER, `guard` being the deepest dip the body
-;;     reaches (compiler-backend-text-max-rsp-dip runs the rebase audit's own
-;;     delta walk over the final text). Every transient
+;;     reaches. Every transient
 ;;     push then lands strictly ABOVE every slot -- and still READS the slots it
 ;;     stages from correctly, because the rebase re-biases each reference by the
 ;;     running delta. This is the "push above the red-zone slots" resolution of
@@ -666,54 +661,6 @@
                               2
                               3)]
                           [else 3])))))))))))))
-
-;; Rewrite one function's POST-PROLOGUE text to rsp-relative frame addressing
-;; (`X(%rbp)` -> `(frame+delta+X)(%rsp)`); returns the ORIGINAL text when the
-;; rsp-constancy audit fails (the function keeps rbp addressing).
-;;
-;; With `fpo = true` the function is emitted frame-pointer-free. A no-CSR
-;; prologue uses `subq $(frame+8), %rsp`; a CSR plan uses push saves plus an
-;; aligned sub-allocation. Win64 describes those operations with SEH unwind
-;; codes. Differences from the stage-1 (behavior-neutral) mode:
-;;   * POSITIVE rbp offsets (incoming stack args 16+8k(%rbp), tail-call final
-;;     stack-arg stores) are rebased with the SAME formula -- the virtual rbp
-;;     sits at rsp+frame post-prologue in both worlds.
-;;   * `leave` becomes `addq $(frame+8+delta), %rsp` (there is no rbp frame to
-;;     reset from). Requires a tracked rsp (valid); delta is normally 0.
-;;   * the pop-restore epilogue `leaq slot,%rsp; popq CSR...` is TRACKED instead
-;;     of ending validity: the leaq operand was just rebased on the same line
-;;     (exactly one frame ref), so the new rsp is known (delta goes negative --
-;;     the "epilogue tail"); the pops keep decrementing delta and the final
-;;     `leave` rewrite folds the remainder. Negative delta stays a hard audit
-;;     failure outside this recognized shape.
-;;   * any OTHER rsp write (`movq %rbp,%rsp`, untracked leaq) FAILS the audit
-;;     (stage 1 merely ended validity) -- without a frame pointer there is no
-;;     way to re-establish rsp.
-;; On audit failure the caller either re-runs in stage-1 mode (plan has no %rbp
-;; home -> keep-rbp, byte-identical) or DEMOTES (re-plans the function without
-;; %rbp in the pool and re-emits).
-;;
-;; #rbp-base invariant: in fpo mode every "(%rbp" occurrence is a frame
-;; reference. Emitters structurally distinguish %rbp pool VALUES with a
-;; spaced spelling `( %rbp)` where possible and otherwise stage through
-;; a scratch (see address-base-filter); bare `%rbp` register operands also
-;; contain no "(%rbp".
-;; GAP1: 3-arg spelling for the stage-1 / adapter / fallback call sites (no
-;; push mode).
-(define (compiler-backend-rsp-rebase
-  [text : String]
-  [frame : i64]
-  [fpo : bool]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (compiler-backend-rsp-rebase-full
-    text
-    frame
-    fpo
-    (unsafe
-      (ptr-read (ptr-addr-of compiler-backend-rsp-rebase-no-push)))
-    0
-    0
-    backend-state))
 
 (define (compiler-backend-rsp-rebase-full-result
   [text : String]
@@ -1700,26 +1647,6 @@
           false
           0
           (compiler-backend-rbp-anchor-plan-empty))))))
-
-(define (compiler-backend-rsp-rebase-full
-  [text : String]
-  [frame : i64]
-  [fpo : bool]
-  [push-regs : (__tl_dyn-array String)]
-  [push-count : i64]
-  [slot-vars : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [result : CompilerBackendRspRebaseResult
-      (compiler-backend-rsp-rebase-full-result
-        text
-        frame
-        fpo
-        push-regs
-        push-count
-        slot-vars
-        backend-state)]
-    result.text))
 
 (define (legacy-gp-index [letter : i64]) : i64
   (cond

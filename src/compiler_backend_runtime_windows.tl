@@ -1947,10 +1947,6 @@ tl_tlci_call_macro_entry:
         body))
     ""))
 
-(define (compiler-backend-runtime-functions
-  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String
-  (compiler-backend-runtime-functions-for-executable features false true))
-
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
   [closed : bool]

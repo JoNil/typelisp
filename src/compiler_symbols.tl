@@ -758,15 +758,42 @@
         (& types)
         (compiler-symbol-name-id-key name-id))]))
 
-(defmacro (compiler-symbols-type-map-stamp [symbols : Expr]) : Expr
-  `(match ,symbols
-    [(CompilerSymbols _ types _ _ _ _)
-      (CompilerSymbolsMapStamp
-        (cast
+(defstruct CompilerTypeMapStamp
+  (identity CompilerSymbolMapRevision)
+  (slots u64)
+  (len i64)
+  (decls u64)
+  (decl-count i64))
+
+(define (compiler-symbols-type-map-stamp [symbols : (& CompilerSymbols)]) : CompilerTypeMapStamp
+  (match symbols
+    [(CompilerSymbols _ types _ decls _ count)
+      (CompilerTypeMapStamp
+        (compiler-symbol-map-revision types)
+        (unsafe
+          (ptr->int (__tl_array-data types.slots)))
+        types.len
+        (unsafe
+          (ptr->int (__tl_array-data (deref decls))))
+        count)]))
+
+(define (compiler-symbols-type-map-current?
+  [symbols : (& CompilerSymbols)]
+  [stamp : (& CompilerTypeMapStamp)]) : bool
+  (match symbols
+    [(CompilerSymbols _ types _ decls _ count)
+      (and
+        (compiler-symbol-map-revision-current? types (& stamp.identity))
+        (=
+          stamp.slots
           (unsafe
-            (ptr->int (ptr-cast (__tl_array-data types.slots) : (Ptr i64))))
-          : i64)
-        types.len)]))
+            (ptr->int (__tl_array-data types.slots))))
+        (= stamp.len types.len)
+        (=
+          stamp.decls
+          (unsafe
+            (ptr->int (__tl_array-data (deref decls)))))
+        (= stamp.decl-count count))]))
 
 (defmacro (compiler-symbols-value-map-stamp [symbols : Expr]) : Expr
   `(match ,symbols
@@ -847,6 +874,7 @@
   [module-id : i64]) : CompilerSymbols
   (match symbols
     [(CompilerSymbols values types macros decls owner-module-ids decl-count)
+      (compiler-symbol-map-mutated! (&mut types))
       (set! (array-ref owner-module-ids index) module-id)
       (CompilerSymbols values types macros decls owner-module-ids decl-count)]))
 

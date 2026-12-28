@@ -2,11 +2,11 @@
 ;; folding.
 ;;
 ;; Runs between lowering (`lower-compiler-program`) and backend emission
-;; (`compiler-backend-emit-program-for-target`). It performs conservative, scalar-only
-;; local rewrites: constant folding, algebraic strength reduction, CSE, copy
-;; propagation, conservative global value numbering/cross-block copy
-;; propagation, conservative loop-invariant scalar hoisting, redundant
-;; bounds-check elimination, conservative CFG simplification, and DCE.
+;; (compiler_backend.tl). It performs conservative, scalar-only local rewrites:
+;; constant folding, algebraic strength reduction, CSE, copy propagation,
+;; conservative global value numbering/cross-block copy propagation,
+;; conservative loop-invariant scalar hoisting, redundant bounds-check
+;; elimination, conservative CFG simplification, and DCE.
 ;;
 ;; Safety:
 ;; - Integer `+`, `-`, `*`, bitwise ops, shifts, and `neg` are folded through
@@ -3022,9 +3022,9 @@
 
 ;; Folds a comparison exactly as the backend compares operands typed `ty`:
 ;; compiler-backend-type-size gives the width, and ordering is unsigned only
-;; for U*/Char (compiler-backend-unsigned-rel-ty?). Region and Invalidate
-;; wrappers preserve their inner width and signedness, including nested
-;; wrappers. Integer, Char and word inner types fold; other inner types do not.
+;; for U*/Char. Region and Invalidate wrappers preserve their inner width and
+;; signedness, including nested wrappers. Integer, Char and word inner types
+;; fold; other inner types do not.
 (define (opt-fold-backend-compare
   [type-segment-bases : i64]
   [op : (& ir.CompilerIrBinOp)]
@@ -3776,15 +3776,14 @@
 ;; --- commutative constant-operand canonicalisation ---------------------------
 ;;
 ;; `K + x` and `x + K` compute the same value, but only the second spelling
-;; reaches the backend's immediate forms. `compiler-backend-emit-binop-direct-
-;; immediate` keys entirely off an immediate RHS: with the constant on the
-;; right an integer add becomes `leaq K(%src), %dst` (one instruction, and it
-;; does not need %dst to already hold the source); with the constant on the
-;; left the same add materialises the literal into the destination first and
-;; then adds the register, which costs an extra instruction AND forces a copy
-;; whenever the allocator hands the destination a register the source still
-;; occupies. For example gvn_table's inlined `gvn-facts-slot` tail
-;; `(- 0 (+ 2 slot))` lowers as
+;; reaches the backend's immediate forms. They need an immediate RHS: with the
+;; constant on the right an integer add becomes `leaq K(%src), %dst` (one
+;; instruction, and it does not need %dst to already hold the source); with the
+;; constant on the left the same add materialises the literal into the
+;; destination first and then adds the register, which costs an extra
+;; instruction AND forces a copy whenever the allocator hands the destination a
+;; register the source still occupies. For example gvn_table's inlined
+;; `gvn-facts-slot` tail `(- 0 (+ 2 slot))` lowers as
 ;;     movq %rcx, %r11 / movl $2, %ecx / addq %r11, %rcx
 ;; where the canonical spelling needs only `leaq 2(%r11), %rcx`.
 ;;
@@ -3792,8 +3791,8 @@
 ;; `addsd`/`mulsd` propagate the FIRST operand's NaN payload, so a swap is
 ;; observable; bool `And`/`Or` are excluded because they carry no immediate
 ;; form worth the churn; the compares are handled by the backend's own
-;; operand-commute path (compiler-backend-compare-operands-commute?), which
-;; also has to flip the predicate and therefore stays where it is.
+;; operand-commute path, which also has to flip the predicate and therefore
+;; stays where it is.
 (define (opt-binop-commutative-int-op? [op : (& op ir.CompilerIrBinOp)]) : bool
   (match op
     [(or (Add) (Mul) (BitAnd) (BitOr) (BitXor)) true]
@@ -19722,8 +19721,7 @@
 ;; `movabsq` on every chain entry, sometimes wrapped in a spill pair. Keeping
 ;; the Var costs a register-rich site nothing at all (a bare `bt` against the
 ;; hoisted register) and a register-poor site one reload, which the `bt`
-;; lowering handles by placing a non-register-homed mask
-;; (compiler-backend-bit-test-load-mask).
+;; lowering handles by placing a non-register-homed mask.
 ;;
 ;; Scope: the LEFT operand of a BinOp only. Several lowerings need the right
 ;; operand to still BE a literal to fire at all -- the div/mod magic-multiply
@@ -42125,12 +42123,11 @@
 
 ;; Folding one phi of a block and leaving another would leave a `Mov` INSIDE the
 ;; block's phi prefix, and the backend's edge-copy emitter walks a block from
-;; instruction 0 and stops at the first non-phi
-;; (`compiler-backend-leading-phi-copies-seq-from`, src/compiler_backend.tl):
-;; every phi below the mov would silently lose its incoming copies. The
-;; one-input rewrite alone cannot raise the question -- all phis of a block
-;; carry one input per predecessor, so it fires for all of them or for none --
-;; and `opt-flag-exit-const-inputs` records the same rule.
+;; instruction 0 and stops at the first non-phi: every phi below the mov would
+;; silently lose its incoming copies. The one-input rewrite alone cannot raise
+;; the question -- all phis of a block carry one input per predecessor, so it
+;; fires for all of them or for none -- and `opt-flag-exit-const-inputs`
+;; records the same rule.
 ;;
 ;; Keep the prefix contiguous by hoisting the phis that survived above the movs
 ;; the fold produced. Any order among the two groups is correct: a phi input
@@ -48133,18 +48130,17 @@
           [_ (ir.compiler-ir-label-none)]))]))
 
 ;; A forwarding block whose target is the block right after it in the list costs
-;; nothing: the backend already elides that `jmp` and falls through
-;; (`compiler-backend-jump-target-is-fallthrough?`). Removing it therefore wins
-;; no instruction, and it can lose several. Two backend features want exactly
-;; that shape -- a jump-only block sitting immediately before the code it
-;; guards. `opt-loop-preheaders` emits one per loop, and M-F loop-hoisted
-;; backend constants (the M-F note in compiler_backend.tl) only fire for a loop
-;; whose single out-of-loop predecessor P lies before the loop and ends in an
-;; unconditional Jump to the header. Straightening a preheader away costs the
-;; hoisted `movabsq` constants their register home and puts them back inside the
-;; loop body. Skipping already-fallthrough blocks preserves every preheader and
-;; keeps every arm trampoline, because an arm's join never sits directly behind
-;; it.
+;; nothing: the backend already elides that `jmp` and falls through. Removing
+;; it therefore wins no instruction, and it can lose several. Two backend
+;; features want exactly that shape -- a jump-only block sitting immediately
+;; before the code it guards. `opt-loop-preheaders` emits one per loop, and M-F
+;; loop-hoisted backend constants (the M-F note in compiler_backend.tl) only
+;; fire for a loop whose single out-of-loop predecessor P lies before the loop
+;; and ends in an unconditional Jump to the header. Straightening a preheader
+;; away costs the hoisted `movabsq` constants their register home and puts them
+;; back inside the loop body. Skipping already-fallthrough blocks preserves
+;; every preheader and keeps every arm trampoline, because an arm's join never
+;; sits directly behind it.
 ;;
 ;; Block ids are assigned in list order by `opt-cfg-index-fill-labels!`, so
 ;; id + 1 is the lexically next block.
@@ -49573,14 +49569,12 @@
 ;; Two vars become a `select` on either join when the condition is a compare
 ;; directly ahead of the branch that only the branch reads. The select then
 ;; takes the compare's place as its sole reader, so the backend lowers the pair
-;; off the compare's own flags: one `cmov` for integers
-;; (compiler-backend-emit-select-on-flags), `minss`/`maxss` for f32/f64 when that
-;; is bit-exact and a branchless compare-mask blend otherwise
-;; (compiler-backend-emit-float-select-on-compare). A compare with another
-;; reader would keep its materialised bool and the select would test that, so
-;; it keeps its branch. It is also a loss when the compare reads a load nothing
-;; else reads: the branch folds that load into its `cmp`, the select needs it in
-;; a register.
+;; off the compare's own flags: one `cmov` for integers, `minss`/`maxss` for
+;; f32/f64 when that is bit-exact and a branchless compare-mask blend
+;; otherwise. A compare with another reader would keep its materialised bool
+;; and the select would test that, so it keeps its branch. It is also a loss
+;; when the compare reads a load nothing else reads: the branch folds that load
+;; into its `cmp`, the select needs it in a register.
 ;;
 ;; Each arm must have the branching block as its ONLY predecessor, so it dies
 ;; with the branch and every phi input already dominates the branching block.
@@ -54849,11 +54843,10 @@
 ;; prove: a count masked to 6 bits cannot be an out-of-range shift, so the
 ;; shift-count guard in front of the `bt` (cmp $64/jb, two instructions on the
 ;; hot path) is provably dead and the lowering drops it, folding the mask into
-;; `bt`'s own modulo-64 reading of its offset
-;; (compiler-backend-bit-test-masked-count-match). Written as ordinary IR
-;; rather than as a side-channel fact, so the same relief reaches a hand-written
-;; `(!= (bit-and (shr MASK (bit-and d 63)) 1) 0)` and so every pass between here
-;; and emission keeps reading a total, self-describing instruction.
+;; `bt`'s own modulo-64 reading of its offset. Written as ordinary IR rather
+;; than as a side-channel fact, so the same relief reaches a hand-written `(!=
+;; (bit-and (shr MASK (bit-and d 63)) 1) 0)` and so every pass between here and
+;; emission keeps reading a total, self-describing instruction.
 (define (opt-bit-test-mask-block
   [mask-label : i64]
   [true-label : i64]
@@ -84832,12 +84825,10 @@
 ;; defines is never needed as a VALUE: its fusion gate is not "single use" but
 ;; "every use is free" -- the condition var's total use count must equal its
 ;; count of branch uses whose IMMEDIATELY PRECEDING instruction defines it
-;; (`compiler-backend-var-fuse-safe?` over the tally
-;; `compiler-backend-fuse-free-branch-var` builds, which accepts a comparison
-;; and a boolean `not`). A branch that reads the boolean from ANOTHER BLOCK is
-;; not such a use, so the boolean is materialised -- `cmp`/`setcc`/`movzbq`, in
-;; a hot frame also a spill store -- and every site still pays a `test` or
-;; `cmp [rsp+..],0` ahead of its `jcc`.
+;; as a comparison or a boolean `not`. A branch that reads the boolean from
+;; ANOTHER BLOCK is not such a use, so the boolean is materialised --
+;; `cmp`/`setcc`/`movzbq`, in a hot frame also a spill store -- and every site
+;; still pays a `test` or `cmp [rsp+..],0` ahead of its `jcc`.
 ;;
 ;; Two shapes leave such a reader behind, and one rewrite fixes both: put a copy
 ;; of the condition immediately ahead of every branch that reads it.
@@ -84899,10 +84890,10 @@
 
 ;; `instr` defines `var` in a form the backend can fold into a following branch:
 ;; a comparison, or a boolean `not` (which fuses by exchanging the branch's two
-;; labels). Mirrors `compiler-backend-fuse-free-branch-var`'s two accepted defs
-;; exactly, float compares included -- what that tally counts is what decides
-;; whether a site is already free, and whether COPYING one pays is the separate
-;; question `opt-cmp-dup-recipe?` answers.
+;; labels). These are the two defs the backend's fusion accepts, float
+;; compares included -- what the fusion accepts is what decides whether a site
+;; is already free, and whether COPYING one pays is the separate question
+;; `opt-cmp-dup-recipe?` answers.
 (define (opt-cmp-dup-fusible-def? [instr : (& ir.CompilerIrInstr)] [var : i64]) : bool
   (match instr
     [(BinOp dst op _ _ _)
@@ -88318,13 +88309,10 @@
 ;; same-base disjointness check), so it MUST NOT under-report.
 ;;
 ;; The invariant that makes it exact is a BACKEND one, not a lowering one:
-;; `compiler-backend-emit-store-ptr` routes every `StorePtr` through
-;; `compiler-backend-emit-store-value-to-address`, which emits exactly ONE
-;; register store -- `compiler-backend-emit-store-reg-to-memory` picks
+;; every `StorePtr` is exactly ONE register store -- the backend picks
 ;; `movq`/`movl`/`movw`/`movb` purely from `compiler-backend-type-size ty`
-;; (8/4/2/1 and nothing else; `compiler_backend.tl`, the `type-size` /
-;; `emit-store-reg-to-memory` pair), and the float path emits one xmm store of
-;; the same width. A `StorePtr` therefore writes at most 8 bytes, whatever the
+;; (8/4/2/1 and nothing else), and the float path emits one xmm store of the
+;; same width. A `StorePtr` therefore writes at most 8 bytes, whatever the
 ;; type, and the arms below reproduce `compiler-backend-type-size` exactly for
 ;; every type they accept -- including the ones that look wide at the source
 ;; level (`String`, `Str`, `Bytes`, `DynArray`, `Array`, `Func`, `Tuple`, and
@@ -107294,8 +107282,7 @@
 ;;      the caller's own loop test, and a compare with two readers cannot fold
 ;;      into either branch. Compare duplication and flags-reuse branch emission
 ;;      rematerialise the compare at each branch and emit the branch off the
-;;      live flags (compiler-backend-emit-flags-reuse-branch-rest and the
-;;      window rule above it), so a second reader does not cost the first one
+;;      live flags, so a second reader does not cost the first one
 ;;      its fusion.
 ;;   2. THE IMPORTED CHECK RETIRES. The copy lands among checks that already
 ;;      prove its condition. The guard-fact implication algebra folds a

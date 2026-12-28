@@ -67,20 +67,6 @@
             (compiler_abi.compiler-abi-register-spelling id)
             size)]))))
 
-;; Reserve enough space for either group-home mode. Functions with exposed
-;; group addresses need the canonical pair region, with word0 at base and
-;; word1 at base+8; without exposed groups only word1 leaves the var region, in
-;; the compact map. Both regions are dense: one word per group var in the
-;; compact map, two per group var in the canonical pair region, indexed by the
-;; dense per-function group rank rather than by the raw var id.
-(define (compiler-backend-frame-slots-with-groups
-  [vars : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [backend-state : be_state.CompilerBackendState]) : i64
-  (+
-    (be_operand.compiler-backend-frame-slots vars assignments backend-state)
-    (compiler-backend-group-pair-reserve backend-state)))
-
 (define (compiler-backend-win64-xmm-callee-slot-offset
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -225,27 +211,6 @@
             tail))
         tail))))
 
-(define (compiler-backend-emit-save-win64-xmm-callee-regs
-  [target : be_state.CompilerBackendTarget]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [frame : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (if (>
-    (compiler_abi.compiler-abi-callee-saved-xmm-register-count
-      (be_state.compiler-backend-target-abi target)
-      (Internal))
-    0)
-    (compiler-backend-emit-win64-xmm-callee-regs-at
-      assignments
-      vars
-      frame
-      0
-      1
-      true
-      backend-state)
-    ""))
-
 (define (compiler-backend-emit-windows-seh-prologue-tail
   [target : be_state.CompilerBackendTarget]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -296,9 +261,8 @@
         target-policy.linux)
         "    .cfi_def_cfa_register %rbp\n"
         "")
-      ;; A described prologue names no frame register (see
-      ;; compiler-backend-windows-framed-describe-saves?) and leaves its end
-      ;; marker to compiler-backend-windows-framed-save-splice.
+      ;; A prologue that describes its saves names no frame register and leaves
+      ;; its end marker to the code that adds those saves.
       (if describe-saves
         ""
         (compiler-backend-emit-windows-seh-set-rbp target))
@@ -310,26 +274,6 @@
         frame
         (not describe-saves)
         backend-state))))
-
-;; True once a branch terminator has already emitted its emergency restore INLINE
-;; (right after the flag-setting compare/test, before the conditional jumps) -- so
-;; the per-instruction emergency-wrap must NOT append a trailing restore after the
-;; branch. A trailing restore would land after the jumps (dead code when both edges
-;; jump away, e.g. critical-edge phi blocks), leaving the scavenged register's
-;; live-out value never restored. Owned by the active function and consumed by
-;; emergency-wrap.
-;; The clang-shaped signed-divmod SRC keeps %r10 as its normal free fallback,
-;; but a saturated site must not emergency-borrow it.  %r10 is also the generic
-;; staging fallback immediately after divmod; restoring an emergency-owned %r10
-;; there makes the emitted restore target-dependent (Win64 and SysV have
-;; different occupied pools) and leaves a redundant reload on Win64.  This flag
-;; affects only the emergency tier -- a genuinely free %r10 remains the
-;; preferred choice.
-;; One emergency slot must preserve the widest physical register bank the
-;; current backend can expose. GP saves use the first 8 bytes; XMM-family saves
-;; use 16/32/64 bytes in scalar/AVX2/AVX-512 mode respectively.
-(define (compiler-backend-emergency-slot-size) : i64
-  64)
 
 (define (compiler-backend-cycle-temp-use-slots!
   [function-state : be_state.CompilerBackendFunctionState]
@@ -363,56 +307,6 @@
     (compiler-backend-cycle-temp-slot-offset
       (be_state.compiler-backend-state-function-state backend-state)
       index)))
-
-(define (compiler-backend-emergency-reg-offset
-  [function-state : be_state.CompilerBackendFunctionState]
-  [index : i64]) : i64
-  (-
-    (be_state.compiler-backend-function-scratch-i64
-      function-state
-      be_state.compiler-backend-scratch-i64-emergency-slot-offset)
-    (* (compiler-backend-emergency-slot-size) index)))
-
-;; ============================================================================
-;; T1-6 (b): frame-free emergency scratch saves.
-;;
-;; The address/global-materialisation sites hand the scavenger a fixed
-;; preferred scratch (`%r10` for a base, `%r9` for a length, ...). When the
-;; occupancy at that point leaves NO free, non-excluded, caller-saved register,
-;; the scavenger borrows an occupied one and `compiler-backend-emergency-wrap`
-;; brackets the instruction with a save/restore. Saving to a 64-byte FRAME slot
-;; names a frame slot, and naming a frame slot is exactly what forces a
-;; function to have a frame at all: a call-free leaf would pay a `subq`/`addq`
-;; of %rsp on every call for one `movq %r9,(%rsp)` pair.
-;;
-;; Park the value in a free XMM register instead. `movq %rGP, %xmmN` /
-;; `movq %xmmN, %rGP` is the same two instructions, touches no memory, needs no
-;; slot -- so the function keeps a dead slot region and (with T1-6 (a) or the
-;; existing bare-frame rule) no stack adjustment at all.
-;;
-;; The park register must be provably untouched between the save and the
-;; restore, which bracket ONE instruction's emission. Four conditions give that:
-;;   * the pool is {%xmm4, %xmm5}. Those two spellings appear nowhere in the
-;;     emitters except in the scavenge candidate pool, so the only ways they can
-;;     reach the text are the register allocator's plan and the XMM scavenger;
-;;   * the PLAN never homes a value in that family anywhere in this function
-;;     (`scavenge-plan-reg-mask`, which folds vec ids onto their xmm sibling, so
-;;     a ymm/zmm home is caught too) -- this rules out the allocator;
-;;   * the bit is added to the instruction's RESERVED mask the moment it is
-;;     picked, so a later XMM scavenge inside the same instruction cannot pick
-;;     it -- this rules out the scavenger;
-;;   * it is free in the occupancy mask at this point.
-;; Scalar mode only: in AVX2/AVX-512 bodies a legacy-SSE `movq` next to VEX code
-;; would pay an AVX/SSE transition, and those bodies have live wide registers
-;; anyway. Win64 keeps the frame slot (its own callee-save discipline for
-;; %xmm6.. is unrelated, but the parking pool is not worth two ABIs of proof).
-(define compiler-backend-emergency-park-candidate-count : i64
-  2)
-
-(define (compiler-backend-emergency-park-candidate [index : i64]) : i64
-  (if (= index 0)
-    (compiler_abi.compiler-abi-xmm-register-id 4)
-    (compiler_abi.compiler-abi-xmm-register-id 5)))
 
 ;; A borrowed register the bracketed text provably leaves alone.
 ;;
@@ -613,185 +507,6 @@
               (compiler-backend-emergency-mnemonic-is? text start len "btr")
               (compiler-backend-emergency-mnemonic-is? text start len "btc"))])))))
 
-;; Is `xmm` already parking another pending save in this wrap?
-(define (compiler-backend-emergency-park-taken?
-  [function-state : be_state.CompilerBackendFunctionState]
-  [count : i64]
-  [xmm : i64]) : bool
-  (let
-    [i : i64 0]
-    [found : bool false]
-    (while (and (< i count) (not found))
-      (if (=
-        (be_operand.compiler-backend-emergency-save-loc function-state i)
-        xmm)
-        (set! found true)
-        unit)
-      (set! i (+ i 1)))
-    found))
-
-;; Number of pending saves already charged a FRAME slot (their dense index).
-(define (compiler-backend-emergency-slot-form-count
-  [function-state : be_state.CompilerBackendFunctionState]
-  [count : i64]) : i64
-  (let
-    [i : i64 0]
-    [n : i64 0]
-    (while (< i count)
-      (if (be_operand.compiler-backend-emergency-loc-slot-form?
-        (be_operand.compiler-backend-emergency-save-loc function-state i))
-        (set! n (+ n 1))
-        unit)
-      (set! i (+ i 1)))
-    n))
-
-;; Does the bracketed text leave `xmm` alone? The three vector spellings of the
-;; family are the ONLY ways a line can name it, so a text that mentions none of
-;; them neither reads nor writes the register.
-(define (compiler-backend-emergency-park-untouched-by-text?
-  [text : (& text str)]
-  [xmm : i64]) : bool
-  (let
-    [family : i64 (compiler_regalloc.compiler-reg-xmm-family-index xmm)]
-    [digits : String (string.int->string family)]
-    (and
-      (not
-        (be_operand.compiler-backend-string-contains?
-          text
-          (str_cat.str-cat "%xmm" digits)))
-      (not
-        (be_operand.compiler-backend-string-contains?
-          text
-          (str_cat.str-cat "%ymm" digits)))
-      (not
-        (be_operand.compiler-backend-string-contains?
-          text
-          (str_cat.str-cat "%zmm" digits))))))
-
-;; The XMM register pending save `index` may park in, or -1 for a frame slot.
-;; See the T1-6 (b) note above for the four conditions.
-(define (compiler-backend-emergency-park-reg
-  [function-state : be_state.CompilerBackendFunctionState]
-  [reg : i64]
-  [count : i64]
-  [text : (& text str)]
-  [park-allowed : bool]) : i64
-  (if (or
-    (not park-allowed)
-    (be_state.compiler-backend-function-state-bool?
-      function-state
-      be_state.compiler-backend-function-bool-current-fn-win64)
-    (>= (compiler_regalloc.compiler-reg-xmm-family-index reg) 0)
-    (not
-      (match (be_state.compiler-backend-function-state-current-mode
-        function-state)
-        [(Scalar) true]
-        [_ false])))
-    -1
-    (let
-      [plan-mask : i64
-        (be_state.compiler-backend-function-scratch-i64
-          function-state
-          be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)]
-      [i : i64 0]
-      [found : i64 -1]
-      (while (and
-        (< i compiler-backend-emergency-park-candidate-count)
-        (< found 0))
-        (let
-          [xmm : i64 (compiler-backend-emergency-park-candidate i)]
-          [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit xmm)]
-          (if (and
-            (not (= bit 0))
-            (= (bit-and plan-mask bit) 0)
-            (not
-              (compiler-backend-emergency-park-taken? function-state count xmm))
-            (compiler-backend-emergency-park-untouched-by-text? text xmm))
-            (set! found xmm)
-            unit)
-          (set! i (+ i 1))))
-      found)))
-
-;; Give every still-undecided pending save a park location. `text` is the
-;; bracketed instruction text and `park-allowed` says whether an XMM park may be
-;; considered at all -- false for the INLINE restore paths (a branch's
-;; restore-before-jumps, the divmod address restore, the buffer-splice wrap),
-;; which emit their restore before the bracketed text exists.
-;; Charging a frame slot here rather than at scavenge time is what lets an
-;; XMM-parked function keep a dead slot region: `emergency-used` and the slot
-;; count are the frame's inputs and are read only after the whole body is
-;; emitted.
-(define (compiler-backend-emergency-commit-locs!
-  [function-state : be_state.CompilerBackendFunctionState]
-  [text : (& text str)]
-  [have-text : bool]
-  [park-allowed : bool]) : unit
-  (let
-    [count : i64
-      (be_state.compiler-backend-function-scratch-i64
-        function-state
-        be_state.compiler-backend-scratch-i64-emergency-pending-count)]
-    [i : i64 0]
-    (while (< i count)
-      (if (=
-        (be_operand.compiler-backend-emergency-save-loc function-state i)
-        be_operand.compiler-backend-emergency-loc-undecided)
-        (let
-          [reg : i64
-            (array-ref
-              (be_state.compiler-backend-function-scratch-i64-array
-                function-state
-                be_state.compiler-backend-scratch-i64-array-emergency-regs)
-              i)]
-          [untouched : bool
-            (and
-              have-text
-              (compiler-backend-emergency-reg-untouched-by-text? text reg))]
-          [park : i64
-            (if untouched
-              -1
-              (compiler-backend-emergency-park-reg
-                function-state
-                reg
-                count
-                text
-                park-allowed))]
-          [slot-index : i64
-            (compiler-backend-emergency-slot-form-count function-state count)]
-          [loc : i64
-            (if untouched
-              be_operand.compiler-backend-emergency-loc-elided
-              (if (>= park 0)
-                park
-                (- 0 (+ slot-index 1))))]
-          [locs : (__tl_dyn-array i64)
-            (be_state.compiler-backend-function-scratch-i64-array
-              function-state
-              be_state.compiler-backend-scratch-i64-array-emergency-save-locs)]
-          (set! (array-ref locs i) loc)
-          (be_state.compiler-backend-function-scratch-set-i64-array!
-            function-state
-            be_state.compiler-backend-scratch-i64-array-emergency-save-locs
-            locs)
-          (unless
-            (or untouched (>= park 0))
-            (be_state.compiler-backend-function-scratch-set-bool!
-              function-state
-              be_state.compiler-backend-scratch-bool-emergency-used
-              true)
-            (if (>
-              (+ slot-index 1)
-              (be_state.compiler-backend-function-scratch-i64
-                function-state
-                be_state.compiler-backend-scratch-i64-emergency-used-count))
-              (be_state.compiler-backend-function-scratch-set-i64!
-                function-state
-                be_state.compiler-backend-scratch-i64-emergency-used-count
-                (+ slot-index 1))
-              unit)))
-        unit)
-      (set! i (+ i 1)))))
-
 ;; True when the bracketed text may leave the park register intact: a `call`
 ;; (the substring also covers `syscall`) hands control to code that is free to
 ;; clobber every caller-saved XMM register, so such a bracket keeps the frame
@@ -799,215 +514,6 @@
 ;; costs one frame slot, never correctness.
 (define (compiler-backend-emergency-text-park-allowed? [text : (& text str)]) : bool
   (not (be_operand.compiler-backend-string-contains? text "call")))
-
-;; The spelling an AVX2 emergency park saves and restores XMM-family REG under.
-;; Only a function with the upper-state duty
-;; (compiler-backend-function-bool-vzeroupper-calls) can hold a 256-bit value,
-;; so only it parks the whole %ymm register; anywhere else the VEX-encoded
-;; 128-bit form keeps the upper halves clean, and the function owes no
-;; `vzeroupper`.
-(define (compiler-backend-emergency-avx2-park-reg
-  [backend-state : be_state.CompilerBackendState]
-  [reg : i64]) : String
-  (if (be_state.compiler-backend-function-state-bool?
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-vzeroupper-calls)
-    (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
-    (compiler_abi.compiler-abi-register-spelling reg)))
-
-(define (compiler-backend-emergency-reg-save-asm
-  [reg : i64]
-  [offset : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [slot : String
-      (be_operand.compiler-backend-frame-offset-with-backend-state
-        backend-state
-        offset)]
-    [reg-name : String (compiler_abi.compiler-abi-register-spelling reg)]
-    (if (>= (compiler_regalloc.compiler-reg-xmm-family-index reg) 0)
-      (match (be_state.compiler-backend-function-state-current-mode
-        (be_state.compiler-backend-state-function-state backend-state))
-        [(or (Scalar) (Sse2)) (asm2 "    movdqu " reg-name slot)]
-        [(Avx2)
-          (asm2
-            "    vmovdqu "
-            (& (compiler-backend-emergency-avx2-park-reg backend-state reg))
-            slot)]
-        [(Avx512)
-          (asm2
-            "    vmovdqu64 "
-            (& (be_operand.compiler-backend-vector-home-to-reg reg "zmm"))
-            slot)])
-      (asm2 "    movq " reg-name slot))))
-
-(define (compiler-backend-emergency-reg-restore-asm
-  [reg : i64]
-  [offset : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [slot : String
-      (be_operand.compiler-backend-frame-offset-with-backend-state
-        backend-state
-        offset)]
-    [reg-name : String (compiler_abi.compiler-abi-register-spelling reg)]
-    (if (>= (compiler_regalloc.compiler-reg-xmm-family-index reg) 0)
-      (match (be_state.compiler-backend-function-state-current-mode
-        (be_state.compiler-backend-state-function-state backend-state))
-        [(or (Scalar) (Sse2)) (asm2 "    movdqu " slot reg-name)]
-        [(Avx2)
-          (asm2
-            "    vmovdqu "
-            slot
-            (& (compiler-backend-emergency-avx2-park-reg backend-state reg)))]
-        [(Avx512)
-          (asm2
-            "    vmovdqu64 "
-            slot
-            (& (be_operand.compiler-backend-vector-home-to-reg reg "zmm")))])
-      (asm2 "    movq " slot reg-name))))
-
-;; T1-6 (b): one pending save, at its recorded park location -- an XMM register
-;; (frame-free) or the classic 64-byte frame slot.
-(define (compiler-backend-emergency-entry-reg
-  [function-state : be_state.CompilerBackendFunctionState]
-  [index : i64]) : i64
-  (array-ref
-    (be_state.compiler-backend-function-scratch-i64-array
-      function-state
-      be_state.compiler-backend-scratch-i64-array-emergency-regs)
-    index))
-
-(define (compiler-backend-emergency-entry-save-asm
-  [function-state : be_state.CompilerBackendFunctionState]
-  [index : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [reg : i64 (compiler-backend-emergency-entry-reg function-state index)]
-    [loc : i64
-      (be_operand.compiler-backend-emergency-save-loc function-state index)]
-    (cond
-      [(= loc be_operand.compiler-backend-emergency-loc-elided) ""]
-      [(>= loc 0)
-        (asm2
-          "    movq "
-          (& (compiler_abi.compiler-abi-register-spelling reg))
-          (& (compiler_abi.compiler-abi-register-spelling loc)))]
-      [else
-        (compiler-backend-emergency-reg-save-asm
-          reg
-          (compiler-backend-emergency-reg-offset function-state (- (- 0 loc) 1))
-          backend-state)])))
-
-(define (compiler-backend-emergency-entry-restore-asm
-  [function-state : be_state.CompilerBackendFunctionState]
-  [index : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [reg : i64 (compiler-backend-emergency-entry-reg function-state index)]
-    [loc : i64
-      (be_operand.compiler-backend-emergency-save-loc function-state index)]
-    (cond
-      [(= loc be_operand.compiler-backend-emergency-loc-elided) ""]
-      [(>= loc 0)
-        (asm2
-          "    movq "
-          (& (compiler_abi.compiler-abi-register-spelling loc))
-          (& (compiler_abi.compiler-abi-register-spelling reg)))]
-      [else
-        (compiler-backend-emergency-reg-restore-asm
-          reg
-          (compiler-backend-emergency-reg-offset function-state (- (- 0 loc) 1))
-          backend-state)])))
-
-(define (compiler-backend-emergency-save-asm
-  [function-state : be_state.CompilerBackendFunctionState]
-  [index : i64]
-  [count : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (compiler-backend-emergency-entry-save-asm
-        function-state
-        index
-        backend-state)
-      (compiler-backend-emergency-save-asm
-        function-state
-        (+ index 1)
-        count
-        backend-state))))
-
-(define (compiler-backend-emergency-restore-asm
-  [function-state : be_state.CompilerBackendFunctionState]
-  [index : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (if (< index 0)
-    ""
-    (str_cat.str-cat
-      (compiler-backend-emergency-entry-restore-asm
-        function-state
-        index
-        backend-state)
-      (compiler-backend-emergency-restore-asm
-        function-state
-        (- index 1)
-        backend-state))))
-
-(define (compiler-backend-emergency-wrap
-  [head : String]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    (if (be_state.compiler-backend-function-scratch-bool?
-      function-state
-      be_state.compiler-backend-scratch-bool-emergency-pending)
-      (let
-        [_commit : unit
-          (compiler-backend-emergency-commit-locs!
-            function-state
-            head
-            true
-            (compiler-backend-emergency-text-park-allowed? head))]
-        [count : i64
-          (be_state.compiler-backend-function-scratch-i64
-            function-state
-            be_state.compiler-backend-scratch-i64-emergency-pending-count)]
-        [save-asm : String
-          (compiler-backend-emergency-save-asm
-            function-state
-            0
-            count
-            backend-state)]
-        [restore-asm : String
-          (if (be_state.compiler-backend-function-scratch-bool?
-            function-state
-            be_state.compiler-backend-scratch-bool-emergency-restore-suppressed)
-            ""
-            (compiler-backend-emergency-restore-asm
-              function-state
-              (- count 1)
-              backend-state))]
-        (be_state.compiler-backend-function-scratch-set-bool!
-          function-state
-          be_state.compiler-backend-scratch-bool-emergency-pending
-          false)
-        (be_state.compiler-backend-function-scratch-set-i64!
-          function-state
-          be_state.compiler-backend-scratch-i64-emergency-pending-count
-          0)
-        (be_state.compiler-backend-function-scratch-set-bool!
-          function-state
-          be_state.compiler-backend-scratch-bool-emergency-restore-suppressed
-          false)
-        (str_cat.str-cat save-asm head restore-asm))
-      (begin
-        (be_state.compiler-backend-function-scratch-set-bool!
-          function-state
-          be_state.compiler-backend-scratch-bool-emergency-restore-suppressed
-          false)
-        head))))
 
 (define (compiler-backend-function-readable-symbol
   [index : be_state.CompilerBackendProgramIndex]
@@ -3497,8 +3003,8 @@
 
 ;; The emission's thunk text, in registration order, as a run of leaf
 ;; functions in the ordinary executable section. Debug/backtrace emissions
-;; never register a thunk (`compiler-backend-copy-thunk-applies?`), so no
-;; `.cfi` or backtrace row describes code whose crash site has no source line.
+;; never register a thunk, so no `.cfi` or backtrace row describes code whose
+;; crash site has no source line.
 (define (compiler-backend-copy-thunk-text
   [program-index : be_state.CompilerBackendProgramIndex]) : String
   (if (<=

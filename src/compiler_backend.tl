@@ -25,7 +25,6 @@
 (import compiler_diagnostic)
 (import compiler_abi)
 (import compiler_regalloc)
-(import compiler_liveness)
 (import compiler_profile_state as profile_state)
 (import compiler_backend_runtime_common as runtime_common)
 (import stdlib.text_buf)
@@ -202,12 +201,6 @@
       representation)
     problem))
 
-(define (compiler-backend-emit-windows-seh-endproc
-  [target : be_state.CompilerBackendTarget]) : String
-  (if (be_state.compiler-backend-target-seh-unwind? target)
-    "    .seh_endproc\n"
-    ""))
-
 ;; A fresh emission starts with no thunks: reclaim the previous emission's
 ;; map, keys and bodies with the program's emission, then drop every handle
 ;; into them so no later read can touch the rewound pages, and recreate both
@@ -275,17 +268,6 @@
     (be_state.compiler-backend-state-function-state backend-state)
     be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
     false))
-
-(define (compiler-backend-append-located-instr
-  [buf : text_buf.TextBuf]
-  [location : String]
-  [head : String]
-  [backend-state : be_state.CompilerBackendState]) : text_buf.TextBuf
-  ;; A .loc/.cv_loc directive is metadata, not an instruction. Keep the
-  ;; emergency save/restore pending until the executable head is appended.
-  (text_buf.append
-    (text_buf.append buf location)
-    (be_scalar.compiler-backend-emergency-wrap head backend-state)))
 
 (define (compiler-backend-emit-private-memory-param-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -1203,8 +1185,8 @@
       (& (array-ref compiler-backend-cold-callees 0)))))
 
 ;; ============================================================================
-;; Bottom-up IPRA: Tarjan SCC emission order + 100%-sound final-text
-;; physical GP/XMM clobber scanner + caller-side arg/ret/staging mask builder.
+;; Bottom-up IPRA: callees are emitted before their callers (Tarjan's order of
+;; call cycles), so a call can use the registers its callee really changes.
 ;; ============================================================================
 (defstruct CompilerBackendIpraSccPlan
   (order (__tl_dyn-array i64))
@@ -1213,8 +1195,7 @@
   (scc-max-callee (__tl_dyn-array i64))
   (scc-count i64)
   (scc-id (__tl_dyn-array i64))
-  (has-caller (__tl_dyn-array bool))
-  (has-tail-indirect (__tl_dyn-array bool)))
+  (has-caller (__tl_dyn-array bool)))
 
 (define (compiler-backend-ipra-build-scc
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : CompilerBackendIpraSccPlan
@@ -1228,7 +1209,6 @@
         (__tl_make-array i64 0)
         0
         (__tl_make-array i64 0)
-        (__tl_make-array bool 0)
         (__tl_make-array bool 0))
       (let
         [name-to-idx : backend_label_i64_map.Map
@@ -1237,7 +1217,6 @@
               8
               n))]
         [has-caller : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [has-tail-indirect : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [fn-cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [last-seen : (__tl_dyn-array i64) (__tl_make-array i64 n)]
         [edge-bucket : (__tl_dyn-array i64) (__tl_make-array i64 n)]
@@ -1324,10 +1303,6 @@
                                               [(or (array-ref fn-cold v) bc?) 0]
                                               [bl? 2]
                                               [else 1]))))]
-                                    [(TailCallIndirect _ _ _)
-                                      (set!
-                                        (array-ref has-tail-indirect u)
-                                        true)]
                                     [_ unit])))])))])])
               (unsafe
                 (arena.rewind mark))
@@ -1473,8 +1448,7 @@
                 scc-max-callee
                 scc-count
                 scc-id
-                has-caller
-                has-tail-indirect))))))))
+                has-caller))))))))
 
 (define (compiler-backend-ipra-callee-eligible?
   [backend-state : be_state.CompilerBackendState]
@@ -1912,7 +1886,6 @@
           (__tl_make-array i64 0)
           0
           (__tl_make-array i64 0)
-          (__tl_make-array bool 0)
           (__tl_make-array bool 0)))]
     [sym-to-fn-cell : (__tl_dyn-array backend_string_i64_map.Map)
       (unsafe
@@ -1982,7 +1955,7 @@
       (if ipra-enabled?
         scc-plan.scc-count
         fn-count)]
-    [scc-needs-scan : (__tl_dyn-array bool)
+    [scc-needs-summary : (__tl_dyn-array bool)
       (unsafe
         (in-arena
           (arena.from-raw-handle ipra-arena-handle)
@@ -2049,13 +2022,11 @@
         (unsafe
           (in-arena
             (arena.from-raw-handle ipra-arena-handle)
-            (x64_ipra.mir-ipra-stream-fold-ctx-new
-              (__tl_array-data scc-needs-scan)
+            (x64_ipra.mir-ipra-context-new
               (__tl_array-data scc-gp)
               (__tl_array-data scc-xmm)
               (__tl_array-data scc-fail)
               (__tl_array-data fn-seen)
-              (__tl_array-data scc-plan.has-tail-indirect)
               (__tl_array-data sym-to-fn-cell)
               (__tl_array-data scc-plan.scc-id)
               (__tl_array-data emitted-known)
@@ -2082,7 +2053,7 @@
       (let
         [wave-phase : arena.ArenaPhase (arena.phase wave-arena)]
         [batch-s-hi : i64 (+ batch-s-lo 1)]
-        [batch-any-needs-scan? : bool false]
+        [batch-any-needs-summary? : bool false]
         ;; Extend the batch across consecutive SCCs while each added SCC has no
         ;; direct call edge into [batch-s-lo .. batch-s-hi) (sv < batch-s-lo
         ;; since Tarjan outputs callees before callers).
@@ -2092,7 +2063,9 @@
               (-
                 (array-ref scc-plan.scc-ends batch-s-lo)
                 (array-ref scc-plan.scc-starts batch-s-lo))]
-            (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))
+            (set!
+              batch-any-needs-summary?
+              (array-ref scc-needs-summary batch-s-lo))
             (while (and
               (< batch-s-hi scc-total)
               (< (array-ref scc-plan.scc-max-callee batch-s-hi) batch-s-lo))
@@ -2105,22 +2078,15 @@
                   (begin
                     (+= batch-fns next-fns)
                     (when
-                      (array-ref scc-needs-scan batch-s-hi)
-                      (set! batch-any-needs-scan? true))
+                      (array-ref scc-needs-summary batch-s-hi)
+                      (set! batch-any-needs-summary? true))
                     (+= batch-s-hi 1))
-                  (break))))
-            (when
-              (and streaming? batch-any-needs-scan?)
-              (x64_ipra.mir-ipra-stream-fold-ctx-set-batch!
-                ipra-ctx-addr
-                batch-s-lo
-                batch-s-hi)
-              (be_state.compiler-backend-stream-set-ipra-fold-ctx!
-                stream
-                ipra-ctx-addr)))
+                  (break)))))
           (when
             ipra-enabled?
-            (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))))
+            (set!
+              batch-any-needs-summary?
+              (array-ref scc-needs-summary batch-s-lo))))
         (for [si (iterator.range batch-s-lo batch-s-hi)]
           (let
             [s-lo : i64
@@ -2131,8 +2097,8 @@
               (if ipra-enabled?
                 (array-ref scc-plan.scc-ends si)
                 (+ si 1))]
-            [scc-needs-scan? : bool
-              (and ipra-enabled? (array-ref scc-needs-scan si))]
+            [scc-needs-summary? : bool
+              (and ipra-enabled? (array-ref scc-needs-summary si))]
             [scc-acc : x64_ipra.MirIpraClobberAcc
               (x64_ipra.MirIpraClobberAcc 0 0 false)]
             (for [pos (iterator.range s-lo s-hi)]
@@ -2174,7 +2140,7 @@
                     span-index)
                     [(Some clobber)
                       (when
-                        scc-needs-scan?
+                        scc-needs-summary?
                         (let
                           [gp : i64 (bit-and clobber 0xffff)]
                           [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
@@ -2217,15 +2183,12 @@
                         func))]
                   (when
                     streaming?
-                    (be_state.compiler-backend-stream-set-ipra-fold-ctx!
-                      stream
-                      0)
                     (unsafe
                       (arena.set! caller-arena)))
                   (arena.destroy-safe! wave-arena)
                   (return (Err refusal)))))
             (when
-              (and (not streaming?) scc-needs-scan?)
+              (and (not streaming?) scc-needs-summary?)
               (compiler-backend-ipra-record-scc!
                 type-segment-bases
                 target
@@ -2248,12 +2211,10 @@
         (arena.rewind-safe! wave-phase)
         (set! wave.hi 0)
         (when
-          (and ipra-enabled? streaming? batch-any-needs-scan?)
-          (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-          (be_state.compiler-backend-stream-set-ipra-fold-ctx! stream 0)
+          (and ipra-enabled? streaming? batch-any-needs-summary?)
           (for [si (iterator.range batch-s-lo batch-s-hi)]
             (when
-              (array-ref scc-needs-scan si)
+              (array-ref scc-needs-summary si)
               (let
                 [s-lo : i64 (array-ref scc-plan.scc-starts si)]
                 [s-hi : i64 (array-ref scc-plan.scc-ends si)]
@@ -2337,863 +2298,82 @@
     (arena.destroy-safe! scratch)
     result))
 
-(define (compiler-backend-closure-adapter-outgoing-frame-space
+;; The entry of a function used as a value. A closure call passes the hidden
+;; environment first, so each function named in a descriptor needs a function
+;; `(env, params...)` that is only a tail call of it with the parameters.
+(define (compiler-backend-closure-entry-adapter
   [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [name : i64]
   [param-types : (& compiler_ast_types.AstTypeList)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : i64
-  (be_operand.compiler-backend-round-up-16
-    (match target
-      ;; The adapter's forwarded call does not dip on Linux -> reserve
-      ;; its actual outgoing space in the adapter frame.
-      [(be_state.CompilerBackendTarget.Linux)
-        (be_calls.compiler-backend-call-stack-arg-layout-space
-          type-segment-bases
-          target
-          convention
-          args
-          param-types
-          false
-          program-index)]
-      ;; Two positions per forwarded argument: Win64 passes wider aggregates by
-      ;; reference, so a register group is the widest.
-      [(be_state.CompilerBackendTarget.Windows)
-        (+
-          (be_facts.compiler-backend-outgoing-shadow-space target convention)
-          (* 16 (compiler_ir_types.compiler-ir-call-args-count args)))])))
-
-;; Where a closure entry adapter forwards each argument word. The Internal
-;; closure call delivers a visible argument one ABI position after the hidden
-;; environment (register position 0), and the target expects it at its own
-;; convention's position, so the adapter only moves words; nothing passes
-;; through a frame slot. Per word: SSE class, the incoming register or incoming
-;; stack slot, and the outgoing register or outgoing stack slot (the unused
-;; member of each pair is invalid / -1). `ok` is false for an argument the
-;; plan does not place: an aggregate passed in memory or by reference.
-(defstruct CompilerBackendAdapterWordPlan
-  (ok bool)
-  (len i64)
-  (sse (__tl_dyn-array i64))
-  (src-regs (__tl_dyn-array i64))
-  (src-slots (__tl_dyn-array i64))
-  (dst-regs (__tl_dyn-array i64))
-  (dst-slots (__tl_dyn-array i64)))
-
-(define (compiler-backend-adapter-word-reg
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [sse? : bool]
-  [ints : i64]
-  [floats : i64]
-  [position : i64]) : i64
-  (if sse?
-    (compiler_abi.compiler-abi-float-arg-register-id
-      (be_state.compiler-backend-target-abi target)
-      convention
-      (be_facts.compiler-backend-call-bank-index
-        target
-        convention
-        floats
-        position))
-    (compiler_abi.compiler-abi-gp-arg-register-id
-      (be_state.compiler-backend-target-abi target)
-      convention
-      (be_facts.compiler-backend-call-bank-index
-        target
-        convention
-        ints
-        position))))
-
-;; Place one word on one side of an adapter. `state` holds that side's int
-;; index, float index, position and stack index. A SysV register group that
-;; does not fit its banks goes to the stack whole without consuming a register
-;; index (`whole-stack?`); every other word takes the next register of its
-;; class, or the next stack slot when its bank is exhausted -- the order of
-;; compiler-backend-emit-param-spills-from and the call-argument emitters.
-(define (compiler-backend-adapter-place-word!
-  [state : (&mut state (__tl_dyn-array i64))]
-  [regs : (&mut regs (__tl_dyn-array i64))]
-  [slots : (&mut slots (__tl_dyn-array i64))]
-  [len : i64]
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [sse? : bool]
-  [whole-stack? : bool]) : unit
+  [ret-type : compiler_ast_types.AstType]
+  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ir_types.CompilerIrFunction
   (let
-    [ints : i64 (array-ref state 0)]
-    [floats : i64 (array-ref state 1)]
-    [position : i64 (array-ref state 2)]
-    [stack : i64 (array-ref state 3)]
-    (if (or
-      whole-stack?
-      (be_scalar.compiler-backend-stack-call-arg-for-banks?
-        target
-        convention
-        sse?
-        ints
-        floats
-        position))
-      (begin
-        (set! (array-ref regs len) compiler_abi.compiler-reg-id-invalid)
-        (set! (array-ref slots len) stack)
-        (set! (array-ref state 3) (+ stack 1)))
+    [count : i64 param-types.len]
+    [params : (__tl_dyn-array compiler_ir_types.CompilerIrParam)
+      (__tl_make-array compiler_ir_types.CompilerIrParam (+ count 1))]
+    [_params : unit
       (begin
         (set!
-          (array-ref regs len)
-          (compiler-backend-adapter-word-reg
-            target
-            convention
-            sse?
-            ints
-            floats
-            position))
-        (set! (array-ref slots len) -1)))
-    (cond
-      [whole-stack? unit]
-      [sse? (set! (array-ref state 1) (+ floats 1))]
-      [else (set! (array-ref state 0) (+ ints 1))])
-    (set! (array-ref state 2) (+ position 1))))
-
-(define (compiler-backend-adapter-group-whole-stack?
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [ty : (& ty compiler_ast_types.AstType)]
-  [state : (& state (__tl_dyn-array i64))]) : bool
-  (and
-    (be_state.compiler-backend-target-sysv-aggregates? target convention)
-    (not
-      (be_calls.compiler-backend-linux-group-register-banks-fit?
-        type-segment-bases
-        target
-        convention
-        program-index
-        ty
-        (array-ref state 0)
-        (array-ref state 1)
-        (array-ref state 2)))))
-
-(define (compiler-backend-adapter-word-plan
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [param-types : (& param-types compiler_ast_types.AstTypeList)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : CompilerBackendAdapterWordPlan
-  (let
-    [count : i64 (be_facts.compiler-backend-type-list-count param-types)]
-    [sse : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
-    [src-regs : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
-    [src-slots : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
-    [dst-regs : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
-    [dst-slots : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
-    ;; Incoming: Internal, after the hidden environment word.
-    [in-state : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-    [out-state : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-    [ok : bool true]
-    [len : i64 0]
-    [index : i64 0]
-    (set! (array-ref in-state 0) 1)
-    (set! (array-ref in-state 2) 1)
-    (while (and ok (< index count))
-      (let
-        [ty : compiler_ast_types.AstType
-          (be_calls.compiler-backend-call-arg-type-at
-            type-segment-bases
-            param-types
-            index)]
-        [float? : bool (be_operand.compiler-backend-float-type? (& ty))]
-        [group? : bool
-          (and
-            (not float?)
-            (be_facts.compiler-backend-group-type?
-              type-segment-bases
-              program-index
-              (& ty)))]
-        [in-whole-stack? : bool
-          (and
-            group?
-            (compiler-backend-adapter-group-whole-stack?
-              type-segment-bases
-              target
-              (Internal)
-              program-index
-              (& ty)
-              (& in-state)))]
-        [out-whole-stack? : bool
-          (and
-            group?
-            (compiler-backend-adapter-group-whole-stack?
-              type-segment-bases
-              target
-              convention
-              program-index
-              (& ty)
-              (& out-state)))]
-        [words : i64
-          (if group?
-            2
-            1)]
-        [word : i64 0]
-        (if (or
-          float?
-          group?
-          (=
-            (be_facts.compiler-backend-abi-memory-size type-segment-bases ty)
+          (array-ref params 0)
+          (compiler_ir_types.CompilerIrParam.Param
+            "env"
+            (compiler_ast_types.AstType.I64)
             0))
-          unit
-          (set! ok false))
-        (while (and ok (< word words))
-          (let
-            [sse? : bool
-              (if group?
-                (be_facts.compiler-backend-group-word-sse?
-                  type-segment-bases
-                  program-index
-                  (& ty)
-                  word)
-                float?)]
-            (set!
-              (array-ref sse len)
-              (if sse?
-                1
-                0))
-            (compiler-backend-adapter-place-word!
-              (&mut in-state)
-              (&mut src-regs)
-              (&mut src-slots)
-              len
-              target
-              (Internal)
-              sse?
-              in-whole-stack?)
-            (compiler-backend-adapter-place-word!
-              (&mut out-state)
-              (&mut dst-regs)
-              (&mut dst-slots)
-              len
-              target
-              convention
-              sse?
-              out-whole-stack?)
-            (when
-              (or
-                (and
-                  (< (array-ref src-slots len) 0)
-                  (=
-                    (array-ref src-regs len)
-                    compiler_abi.compiler-reg-id-invalid))
-                (and
-                  (< (array-ref dst-slots len) 0)
-                  (=
-                    (array-ref dst-regs len)
-                    compiler_abi.compiler-reg-id-invalid)))
-              (set! ok false))
-            (set! len (+ len 1))
-            (set! word (+ word 1))))
-        (set! index (+ index 1))))
-    (CompilerBackendAdapterWordPlan
-      ok
-      len
-      sse
-      src-regs
-      src-slots
-      dst-regs
-      dst-slots)))
-
-;; Can the register-to-register moves run in word order? Then no such move
-;; writes a register a later one still reads, so the parallel move never needs a
-;; cycle break (whose XMM temp is a frame slot). Moving each word one position
-;; down always has this shape. Registers loaded from the stack are written
-;; after every register read, so they never conflict.
-(define (compiler-backend-adapter-moves-ordered?
-  [plan : (& plan CompilerBackendAdapterWordPlan)]) : bool
-  (for [k (iterator.range 0 plan.len)]
-    (let
-      [dst : i64 (array-ref plan.dst-regs k)]
-      (when
-        (and
-          (!= dst compiler_abi.compiler-reg-id-invalid)
-          (!= (array-ref plan.src-regs k) compiler_abi.compiler-reg-id-invalid))
-        (for [j (iterator.range (+ k 1) plan.len)]
-          (when
-            (and
-              (= (array-ref plan.src-regs j) dst)
-              (!=
-                (array-ref plan.dst-regs j)
-                compiler_abi.compiler-reg-id-invalid))
-            (return false))))))
-  true)
-
-;; A tail-jumping adapter never touches %rsp, so the target finds its stack
-;; words in the slots the closure call reserved: each outgoing stack word must
-;; come from an incoming stack slot above it, so copying in word order never
-;; overwrites a slot that is still to be read.
-(define (compiler-backend-adapter-stack-words-shift-down?
-  [plan : (& plan CompilerBackendAdapterWordPlan)]) : bool
-  (for [k (iterator.range 0 plan.len)]
-    (let
-      [dst-slot : i64 (array-ref plan.dst-slots k)]
-      [src-slot : i64 (array-ref plan.src-slots k)]
-      (when
-        (and (>= dst-slot 0) (or (< src-slot 0) (<= src-slot dst-slot)))
-        (return false))))
-  true)
-
-(define (compiler-backend-adapter-word-load
-  [sse? : bool]
-  [src : String]
-  [dst : String]) : String
-  (str_cat.str-cat
-    (if sse?
-      "    movsd "
-      "    movq ")
-    src
-    ", "
-    dst
-    "\n"))
-
-;; The forwarded words of a direct adapter, in an order no word clobbers a
-;; source still to be read: stack words read from registers, then the register
-;; words as one parallel move, then the register words read from incoming stack
-;; slots. Stack-to-stack words go through %r11 (never an argument register):
-;; first for a framed adapter, whose outgoing area is its own, and last for a
-;; tail-jumping one, which shifts them down in the caller's area.
-(define (compiler-backend-emit-adapter-words
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [plan : (& plan CompilerBackendAdapterWordPlan)]
-  [tail? : bool]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (let
-    [out : be_state.CompilerBackendAsmBuf
-      (be_state.compiler-backend-asm-buf-with-capacity
-        be_state.compiler-backend-asm-seq-capacity)]
-    [moves : be_calls.CompilerBackendArgMoveSeq
-      (be_calls.compiler-backend-arg-move-seq-with-capacity plan.len)]
-    [stack-copies : be_state.CompilerBackendAsmBuf
-      (be_state.compiler-backend-asm-buf-with-capacity 0)]
-    [loads : be_state.CompilerBackendAsmBuf
-      (be_state.compiler-backend-asm-buf-with-capacity 0)]
-    (for [k (iterator.range 0 plan.len)]
-      (let
-        [sse? : bool (= (array-ref plan.sse k) 1)]
-        [src-reg : i64 (array-ref plan.src-regs k)]
-        [dst-reg : i64 (array-ref plan.dst-regs k)]
-        [src-slot : i64 (array-ref plan.src-slots k)]
-        [dst-slot : i64 (array-ref plan.dst-slots k)]
-        ;; Incoming slots are read relative to the adapter's own %rbp, or to
-        ;; the entry %rsp (one return address above it) without a frame.
-        [src-addr : String
-          (if (< src-slot 0)
-            ""
-            (str_cat.str-cat
-              (string.int->string
-                (if tail?
-                  (-
-                    (be_facts.compiler-backend-incoming-stack-arg-offset
-                      target
-                      src-slot)
-                    8)
-                  (be_facts.compiler-backend-incoming-stack-arg-offset
-                    target
-                    src-slot)))
-              (if tail?
-                "(%rsp)"
-                "(%rbp)")))]
-        [dst-addr : String
-          (if (< dst-slot 0)
-            ""
-            (str_cat.str-cat
-              (string.int->string
-                (if tail?
-                  (-
-                    (be_facts.compiler-backend-incoming-stack-arg-offset
-                      target
-                      dst-slot)
-                    8)
-                  (be_facts.compiler-backend-outgoing-stack-arg-store-offset
-                    target
-                    convention
-                    dst-slot
-                    8
-                    backend-state)))
-              "(%rsp)"))]
-        (cond
-          [(and (>= dst-slot 0) (>= src-slot 0))
-            (be_state.compiler-backend-asm-append
-              (&mut stack-copies)
-              (str_cat.str-cat
-                "    movq "
-                src-addr
-                ", %r11\n    movq %r11, "
-                dst-addr
-                "\n"))]
-          [(>= dst-slot 0)
-            (be_state.compiler-backend-asm-append
-              (&mut out)
-              (compiler-backend-adapter-word-load
-                sse?
-                (compiler_abi.compiler-abi-register-spelling src-reg)
-                dst-addr))]
-          [(>= src-slot 0)
-            (be_state.compiler-backend-asm-append
-              (&mut loads)
-              (compiler-backend-adapter-word-load
-                sse?
-                src-addr
-                (compiler_abi.compiler-abi-register-spelling dst-reg)))]
-          [else
-            (be_calls.compiler-backend-arg-move-push!
-              (&mut moves)
-              (be_calls.CompilerBackendArgMove.BackendArgMove
-                dst-reg
-                (be_calls.CompilerBackendArgMoveSource.BackendArgMoveReg
-                  src-reg)))])))
-    (when
-      (not tail?)
-      (be_state.compiler-backend-asm-append
-        (&mut out)
-        (be_state.compiler-backend-asm-buf-finish (& stack-copies))))
-    (be_state.compiler-backend-asm-append
-      (&mut out)
-      (try
-        (be_calls.compiler-backend-emit-arg-move-list
-          (compiler_regalloc.compiler-reg-assignment-table-empty)
-          moves
-          backend-state)))
-    (be_state.compiler-backend-asm-append
-      (&mut out)
-      (be_state.compiler-backend-asm-buf-finish (& loads)))
-    (when
-      tail?
-      (be_state.compiler-backend-asm-append
-        (&mut out)
-        (be_state.compiler-backend-asm-buf-finish (& stack-copies))))
-    (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
-
-;; An adapter whose words the plan places. Without a result to normalize, a
-;; shadow area to reserve or stack words to place below the caller's, it jumps
-;; to the target with the caller's frame: no frame of its own, no call, and on
-;; Win64 no unwind record, because it never moves %rsp. Otherwise it calls the
-;; target from a frame that holds only the outgoing area.
-(define (compiler-backend-emit-closure-entry-adapter-direct
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [name : i64]
-  [param-types : compiler_ast_types.AstTypeList]
-  [ret-type : (& compiler_ast_types.AstType)]
-  [convention : compiler_abi.CompilerCallConvention]
-  [plan : (& plan CompilerBackendAdapterWordPlan)]
-  [entry : String]
-  [runtime-plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
-  (let
-    [backend-state : be_state.CompilerBackendState program-index.backend-state]
-    [extern-call-info : i64
-      (be_operand.compiler-backend-index-extern-call-info program-index name)]
-    [normalize : String
-      (be_calls.compiler-backend-call-result-normalize
-        (be_operand.compiler-backend-extern-call-info-c-abi? extern-call-info)
-        "%rax"
-        ret-type)]
-    [shadow : i64
-      (be_facts.compiler-backend-outgoing-shadow-space target convention)]
-    [tail? : bool
-      (and
-        (= (string.string-length normalize) 0)
-        (= shadow 0)
-        (compiler-backend-adapter-stack-words-shift-down? plan))]
-    [out-stack : i64 0]
-    [_count : unit
-      (for [k (iterator.range 0 plan.len)]
-        (when
-          (>= (array-ref plan.dst-slots k) 0)
-          (set! out-stack (+ out-stack 1))))]
-    [frame : i64
-      (if tail?
-        0
-        (be_operand.compiler-backend-round-up-16 (+ shadow (* 8 out-stack))))]
-    [words
-      (try
-        (compiler-backend-emit-adapter-words
-          target
-          convention
-          plan
-          tail?
-          backend-state))]
-    [cfi? : bool
-      (and
-        (be_state.compiler-backend-state-debug-info? backend-state)
-        (be_state.compiler-backend-target-elf? target))]
-    [pre-call : String
-      (be_calls.compiler-backend-varargs-pre-call
-        type-segment-bases
-        target
-        extern-call-info
-        param-types)]
-    [symbol : String
-      (be_operand.compiler-backend-call-symbol-index
-        name
-        runtime-plan
-        program-index)]
-    (Ok
-      (if tail?
-        (str_cat.str-cat
-          entry
-          (if cfi?
-            ":\n    .cfi_startproc\n"
-            ":\n")
-          words
-          pre-call
-          "    jmp "
-          symbol
-          (if cfi?
-            "\n    .cfi_endproc\n\n"
-            "\n\n"))
-        (str_cat.str-cat
-          (be_scalar.compiler-backend-emit-function-entry
-            (be_state.compiler-backend-state-emission-target-policy
-              backend-state)
-            entry
-            frame
-            (compiler_regalloc.compiler-reg-assignment-table-empty)
-            0
-            false
-            backend-state)
-          words
-          pre-call
-          "    call "
-          symbol
-          "\n"
-          normalize
-          "    movq %rbp, %rsp\n    popq %rbp\n"
-          (if cfi?
-            "    .cfi_def_cfa_register %rsp\n    .cfi_def_cfa_offset 8\n    ret\n    .cfi_endproc\n"
-            "    ret\n")
-          (compiler-backend-emit-windows-seh-endproc target)
-          "\n")))))
-
-(define (compiler-backend-emit-closure-entry-adapter
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [name : i64]
-  [param-types : compiler_ast_types.AstTypeList]
-  [ret-type : (& compiler_ast_types.AstType)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
-  (let
-    ;; The adapter is entered as an Internal closure, then forwards with its
-    ;; target's own convention: a C extern target receives a Platform call.
-    [convention : compiler_abi.CompilerCallConvention
-      (compiler_regalloc.compiler-reg-direct-call-convention name)]
-    [words : CompilerBackendAdapterWordPlan
-      (compiler-backend-adapter-word-plan
-        type-segment-bases
-        target
-        convention
-        (& param-types)
-        program-index)]
-    (if (and words.ok (compiler-backend-adapter-moves-ordered? (& words)))
-      (let
-        [entry : String
-          (be_facts.compiler-backend-closure-entry-label
-            (be_state.compiler-backend-symbol-text-index program-index name))]
-        [section : String
-          (if (be_state.compiler-backend-state-function-sections?
-            program-index.backend-state
-            target)
-            (be_operand.compiler-backend-shared-function-section
-              target
-              (& entry))
-            "")]
-        [body
-          (try
-            (compiler-backend-emit-closure-entry-adapter-direct
-              type-segment-bases
-              target
-              name
-              param-types
-              ret-type
-              convention
-              (& words)
-              entry
-              plan
-              program-index))]
-        (Ok (str_cat.str-cat section body)))
-      (compiler-backend-emit-closure-entry-adapter-spilled
-        type-segment-bases
-        target
-        name
-        param-types
-        ret-type
-        plan
-        program-index))))
-
-;; An adapter with an aggregate passed in memory or by reference: its
-;; parameters are spilled to frame slots and the call arguments marshalled from
-;; them.
-(define (compiler-backend-emit-closure-entry-adapter-spilled
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [name : i64]
-  [param-types : compiler_ast_types.AstTypeList]
-  [ret-type : (& compiler_ast_types.AstType)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
-  (let
-    [params : compiler_ir_types.CompilerIrParamSeq
-      (be_calls.compiler-backend-param-list-from-types
-        type-segment-bases
-        param-types
-        0)]
-    [vars : i64 (be_facts.compiler-backend-type-list-count param-types)]
+        (for [i (iterator.range 0 count)]
+          (set!
+            (array-ref params (+ i 1))
+            (compiler_ir_types.CompilerIrParam.Param
+              ""
+              (compiler_ast_types.ast-type-segment-bases-get
+                type-segment-bases
+                (array-ref param-types.slots i))
+              (+ i 1)))))]
     [args : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-from-seq
-        (&
-          (compiler-backend-var-value-seq
-            (be_facts.compiler-backend-type-list-count param-types)
-            0)))]
-    [extern-call-info : i64
-      (be_operand.compiler-backend-index-extern-call-info program-index name)]
-    ;; The adapter is entered as an Internal closure, then forwards with its
-    ;; target's own convention: a C extern target receives a Platform call.
-    ;; `lower-c-extern-function-value` wraps an extern with an aggregate or a
-    ;; narrow integer argument instead.
-    [convention : compiler_abi.CompilerCallConvention
-      (compiler_regalloc.compiler-reg-direct-call-convention name)]
-    ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map
-    ;; (no exposed group here), so the frame must cover one word per group
-    ;; param (no red zone on Windows -- the outgoing stack-arg area would
-    ;; clobber them otherwise). The region is sized from the very set the
-    ;; param spills index, so it is installed before the frame is computed.
-    [groups : compiler_liveness.CompilerLiveI64Set
-      (be_calls.compiler-backend-type-list-group-vars
-        type-segment-bases
-        param-types
-        program-index)]
-    [_groups : unit
-      (begin
-        (be_facts.compiler-backend-current-slot-vars-set!
-          program-index.backend-state
-          (be_facts.compiler-backend-type-list-count param-types))
-        (be_facts.compiler-backend-group-vars-enable!
-          program-index.backend-state
-          groups
-          (compiler_liveness.compiler-live-set-empty)
-          (compiler_regalloc.compiler-reg-assignment-table-empty)))]
-    [frame : i64
-      (+
-        (be_facts.compiler-backend-frame-size
-          (be_scalar.compiler-backend-frame-slots-with-groups
-            vars
-            (compiler_regalloc.compiler-reg-assignment-table-empty)
-            program-index.backend-state))
-        (compiler-backend-closure-adapter-outgoing-frame-space
-          type-segment-bases
-          target
-          convention
-          args
-          param-types
-          program-index))]
-    [call-space : i64
-      (be_operand.compiler-backend-call-arg-space
-        target
-        args
-        param-types
-        false
-        program-index)]
-    [diag : compiler_diagnostic.CompilerDiagnostic
-      (compiler_diagnostic.compiler-diagnostic-at-start "" "")]
-    [spills
-      (try
-        (compiler-backend-emit-param-spills
-          type-segment-bases
-          target
-          (compiler_regalloc.compiler-reg-assignment-table-empty)
-          params
-          1
-          0
-          1
-          0
-          false
-          program-index
-          vars
-          program-index.backend-state))]
-    [args-asm
-      (try
-        (be_calls.compiler-backend-emit-call-args
-          type-segment-bases
-          target
-          convention
-          (compiler_regalloc.compiler-reg-assignment-table-empty)
-          args
-          param-types
-          false
-          0
-          0
-          0
-          0
-          0
-          diag
-          program-index
-          vars
-          program-index.backend-state))]
-    [entry : String
-      (be_facts.compiler-backend-closure-entry-label
-        (be_state.compiler-backend-symbol-text-index program-index name))]
-    (Ok
-      (str_cat.str-cat
-        (if (be_state.compiler-backend-state-function-sections?
-          program-index.backend-state
-          target)
-          (be_operand.compiler-backend-shared-function-section target (& entry))
-          "")
-        (be_scalar.compiler-backend-emit-function-entry
-          (be_state.compiler-backend-state-emission-target-policy
-            program-index.backend-state)
-          entry
-          frame
-          (compiler_regalloc.compiler-reg-assignment-table-empty)
-          vars
-          false
-          program-index.backend-state)
-        ;; Adapters rebase frame references but keep the rbp prologue.
-        ;; After the pop, rbp belongs to the caller again.
-        (be_peephole.compiler-backend-rsp-rebase
-          (str_cat.str-cat
-            spills
-            (be_operand.compiler-backend-emit-call-space-sub call-space)
-            args-asm
-            (be_calls.compiler-backend-varargs-pre-call
-              type-segment-bases
-              target
-              extern-call-info
-              param-types)
-            "    call "
-            (be_operand.compiler-backend-call-symbol-index
-              name
-              plan
-              program-index)
-            "\n"
-            (be_calls.compiler-backend-call-result-normalize
-              (be_operand.compiler-backend-extern-call-info-c-abi?
-                extern-call-info)
-              "%rax"
-              ret-type)
-            (be_operand.compiler-backend-emit-call-space-add call-space)
-            "    movq %rbp, %rsp\n    popq %rbp\n"
-            (if (and
-              (be_state.compiler-backend-state-debug-info?
-                program-index.backend-state)
-              (be_state.compiler-backend-target-elf? target))
-              "    .cfi_def_cfa_register %rsp\n    .cfi_def_cfa_offset 8\n    ret\n    .cfi_endproc\n"
-              "    ret\n")
-            (compiler-backend-emit-windows-seh-endproc target)
-            "\n")
-          frame
-          false
-          program-index.backend-state)))))
+        (& (compiler-backend-var-value-seq (+ count 1) 1)))]
+    (compiler_ir_types.CompilerIrFunction.Function
+      (compiler_ir_types.compiler-ir-symbol
+        (be_facts.compiler-backend-closure-entry-label
+          (be_state.compiler-backend-symbol-text-index program-index name)))
+      (compiler_ir_types.CompilerIrParamSeq params (+ count 1))
+      ret-type
+      (+ count 1)
+      (compiler_ir_types.CompilerIrBlockList.Array
+        (compiler_ir_types.CompilerIrBlockSeq
+          (__tl_make-array
+            (compiler_ir_types.compiler-ir-block
+              0
+              (compiler_ir_types.compiler-ir-instr-seq1
+                (compiler_ir_types.CompilerIrInstr.TailCall name args ret-type))))
+          1))
+      (Ordinary)
+      false)))
 
-;; Closure entry adapters are emitted functions too: their argument shuffles can
-;; scavenge and therefore must finish emergency wrapping before their scratch
-;; owner is retired. Preserve a caller-installed owner for focused nested
-;; fixtures, while production enters with no active function owner.
-(define (compiler-backend-emit-closure-entry-adapter-owned
+(define (compiler-backend-closure-entry-adapters
   [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [name : i64]
-  [param-types : compiler_ast_types.AstTypeList]
-  [ret-type : (& compiler_ast_types.AstType)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
+  [names : (& be_state.BackendSymbolSeq)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ir_types.CompilerIrFunctionSeq
   (let
-    [backend-state : be_state.CompilerBackendState program-index.backend-state]
-    [previous-address : i64
-      (be_state.compiler-backend-state-function-state-address backend-state)]
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-function-state-new)]
-    [_install : unit
-      (be_state.compiler-backend-state-install-function-state!
-        backend-state
-        function-state)]
-    [_abi : unit
-      (be_state.compiler-backend-set-current-fn-abi!
-        backend-state
-        (be_state.compiler-backend-state-emission-target-policy backend-state).abi)]
-    [emitted : be_state.ResultCompilerBackend
-      (compiler-backend-emit-closure-entry-adapter
-        type-segment-bases
-        target
-        name
-        param-types
-        ret-type
-        plan
-        program-index)]
-    [wrapped : be_state.ResultCompilerBackend
-      (match emitted
-        [(Ok head)
-          (Ok (be_scalar.compiler-backend-emergency-wrap head backend-state))]
-        [(Err message) (Err message)])]
-    (be_facts.compiler-backend-clear-function-owned-state! backend-state)
-    (be_state.compiler-backend-state-set-function-state-address!
-      backend-state
-      previous-address)
-    wrapped))
-
-(define (compiler-backend-emit-closure-entry-adapters-buffer-into
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [names : be_state.BackendSymbolSeq]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [buf : text_buf.TextBuf]) : be_state.ResultCompilerBackendBuffer
-  (let
-    [backend-state program-index.backend-state]
-    [stream (be_state.compiler-backend-state-stream-state backend-state)]
-    [streaming? (be_facts.compiler-backend-assembly-stream-active? stream)]
-    (for [index (iterator.range 0 names.len)]
+    [adapters : compiler_ir_types.CompilerIrFunctionSeq
+      (compiler_ir_types.CompilerIrFunctionSeq
+        (__tl_make-array compiler_ir_types.CompilerIrFunction names.len)
+        0)]
+    (for [i (iterator.range 0 names.len)]
       (let
-        [name (array-ref names.slots index)]
+        [name : i64 (array-ref names.slots i)]
         (match (be_facts.compiler-backend-index-signature program-index name)
           [(Some param-types ret-type)
-            (let
-              [caller-arena (arena.current)]
-              (when
-                streaming?
-                (compiler-backend-assembly-stream-begin-raw!
-                  backend-state
-                  stream))
-              (match (compiler-backend-emit-closure-entry-adapter-owned
+            (set!
+              (array-ref adapters.slots adapters.len)
+              (compiler-backend-closure-entry-adapter
                 type-segment-bases
-                target
                 name
-                param-types
-                (& ret-type)
-                plan
-                program-index)
-                [(Ok head)
-                  (if streaming?
-                    (begin
-                      (compiler-backend-assembly-stream-process-string!
-                        head
-                        backend-state
-                        stream)
-                      (compiler-backend-assembly-stream-rewind-raw! stream)
-                      (unsafe
-                        (arena.set! caller-arena))
-                      unit)
-                    (set! buf (text_buf.append buf head)))]
-                [(Err message)
-                  (when
-                    streaming?
-                    (unsafe
-                      (arena.set! caller-arena)))
-                  (return (Err message))]))]
+                (& param-types)
+                ret-type
+                program-index))
+            (+= adapters.len 1)]
           [(No) unit])))
-    (Ok buf)))
+    adapters))
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no
@@ -3669,12 +2849,30 @@ tl_shared_object_init:
                           target
                           debug?
                           backend-state)))]
-                  (match (compiler-backend-emit-closure-entry-adapters-buffer-into
+                  [adapters : compiler_ir_types.CompilerIrFunctionSeq
+                    (compiler-backend-closure-entry-adapters
+                      type-segment-bases
+                      (& closure-names)
+                      program-index)]
+                  [no-spans : compiler_ir_types.CompilerSourceSpans
+                    (compiler_ir_types.compiler-source-spans-empty)]
+                  [no-span-index : be_state.CompilerBackendSourceSpanIndex
+                    (be_state.compiler-backend-source-span-index-build-with-backend-state
+                      backend-state
+                      (& no-spans))]
+                  (match (compiler-backend-emit-functions-buffer-into
                     type-segment-bases
                     target
-                    closure-names
+                    mode
+                    (&mut adapters)
+                    globals
+                    externs
                     plan
                     program-index
+                    no-spans
+                    no-span-index
+                    emit-entry
+                    crt-entry
                     (if prune-opt-mir?
                       with-functions
                       (text_buf.append with-functions (emit-trailers))))
@@ -4138,11 +3336,6 @@ tl_shared_object_init:
             (be_peephole.compiler-backend-expand-stack-probes
               (text_buf.render group)
               policy.linux))))]
-    [ipra-ctx : i64 (be_state.compiler-backend-stream-ipra-fold-ctx stream)]
-    [_ipra : unit
-      (when
-        (!= ipra-ctx 0)
-        (x64_ipra.mir-ipra-fold-text! ipra-ctx (& kept) backend-state))]
     [finished : text_buf.TextBuf
       (unsafe
         (in-arena
@@ -4230,29 +3423,6 @@ tl_shared_object_init:
             (deref data).assembly-out
             (text_buf.append (deref data).assembly-out kept)))))))
 
-(define (compiler-backend-assembly-stream-begin-raw!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (let
-    [data : be_state.CompilerBackendStreamStateData
-      (be_state.compiler-backend-stream-state-data stream)]
-    (when
-      data.assembly-active
-      (unsafe
-        (arena.set! data.assembly-raw-arena))
-      (unless
-        data.assembly-raw-ready
-        (unsafe
-          (arena.rewind data.assembly-raw-mark))
-        (compiler-backend-clear-function-emit-state! backend-state)
-        (set! data.assembly-raw-ready true)
-        (be_state.compiler-backend-stream-state-data-set! stream data)))))
-
-(define (compiler-backend-assembly-stream-rewind-raw!
-  [_stream : be_state.CompilerBackendStreamState]) : unit
-  ;; Raw function text stays until its bounded batch is flushed.
-  unit)
-
 ;; Flush the current bounded raw batch, then reclaim its arena before the next
 ;; batch. The output and metadata cursor survive in the home-owned stream.
 (define (compiler-backend-assembly-stream-flush-batch!
@@ -4293,28 +3463,6 @@ tl_shared_object_init:
           (be_state.compiler-backend-stream-state-data-set! stream current)
           (unsafe
             (arena.set! source-arena)))))))
-
-;; Append one function/adapter emission to the bounded raw batch.
-(define (compiler-backend-assembly-stream-process-string!
-  [raw-asm : String]
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (let
-    [data : be_state.CompilerBackendStreamStateData
-      (be_state.compiler-backend-stream-state-data stream)]
-    (when
-      data.assembly-active
-      (set! data.assembly-batch (text_buf.append data.assembly-batch raw-asm))
-      (+= data.assembly-batch-count 1)
-      (let
-        [flush? : bool
-          (>=
-            data.assembly-batch-count
-            be_state.compiler-backend-assembly-stream-batch-function-limit)]
-        (be_state.compiler-backend-stream-state-data-set! stream data)
-        (when
-          flush?
-          (compiler-backend-assembly-stream-flush-batch! backend-state stream))))))
 
 (define (compiler-backend-assembly-stream-output
   [stream : be_state.CompilerBackendStreamState]) : text_buf.TextBuf
@@ -4478,40 +3626,16 @@ tl_shared_object_init:
                       (be_data.compiler-backend-shared-object-assembly
                         (text_buf.render final))
                       (Ok final))]
+                  ;; COFF retains its runtime fragments and unwind records.
                   [(and
                       (be_state.compiler-backend-state-closed-executable?
                         backend-state)
-                      (or
-                        (be_state.compiler-backend-target-elf? target)
-                        (be_state.compiler-backend-state-optimize-for-size?
-                          backend-state)))
+                      (be_state.compiler-backend-target-elf? target))
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
                         (compiler-backend-closed-executable-finish
                           backend-state
-                          target
-                          (& export-hashes)
-                          (text_buf.render final))))]
-                  [(and
-                      emit-entry
-                      (be_state.compiler-backend-state-tail-merging-enabled?
-                        backend-state)
-                      (not
-                        (be_state.compiler-backend-state-optimize-for-size?
-                          backend-state))
-                      (not
-                        (be_state.compiler-backend-state-debug-info?
-                          backend-state))
-                      (be_state.compiler-backend-state-emission-target-policy
-                        backend-state).windows)
-                    (Ok
-                      (text_buf.append
-                        (text_buf.empty)
-                        (compiler-backend-fold-closed-image
-                          backend-state
-                          target
-                          (& export-hashes)
                           (text_buf.render final))))]
                   [else (Ok final)]))]
             [(Err message)
@@ -4886,13 +4010,10 @@ tl_shared_object_init:
     [(Ok buf) (be_state.ResultCompilerBackend.Ok (text_buf.render buf))]
     [(Err diagnostic) (be_state.ResultCompilerBackend.Err diagnostic)]))
 
-;; Last, over the final bodies of a closed image: identical functions share
-;; one body (runtime_prune.fold-identical-functions).
-;; Typed MIR functions are encoded after the closed-image text passes, so
-;; they fold their identical bodies on their own (compiler_x64_mir_shrink), in
-;; every complete native link without debug info, -O1 included. First, in
-;; every compile, located abort calls share their argument staging through
-;; abort thunks (mir_shrink.outline-abort-thunks!).
+;; Last, over the final bodies: identical functions share one body
+;; (compiler_x64_mir_shrink) in every complete native link without debug info,
+;; -O1 included. First, in every compile, located abort calls share their
+;; argument staging through abort thunks (mir_shrink.outline-abort-thunks!).
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
   [export-hashes : (& (__tl_dyn-array i64))]
@@ -4941,20 +4062,6 @@ tl_shared_object_init:
             (mir_shrink.take-image-arg-entries! sink export-hashes))
           (mir_shrink.merge-tails! sink opt-size? false))))))
 
-(define (compiler-backend-fold-closed-image
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [export-hashes : (& (__tl_dyn-array i64))]
-  [asm : String]) : String
-  (if (and
-    (be_state.compiler-backend-state-closed-executable? backend-state)
-    (not (be_state.compiler-backend-state-debug-info? backend-state)))
-    (runtime_prune.fold-identical-functions
-      asm
-      export-hashes
-      (be_state.compiler-backend-target-coff? target))
-    asm))
-
 ;; The closed program is the whole text, so only now are helper fragments
 ;; known dead.
 ;; A program linked against a prebuilt stdlib archive is not the whole text:
@@ -4963,32 +4070,22 @@ tl_shared_object_init:
 ;; GC drops what no object references.
 (define (compiler-backend-closed-executable-finish
   [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [export-hashes : (& (__tl_dyn-array i64))]
   [asm : String]) : String
-  (let
-    [coff? : bool (be_state.compiler-backend-target-coff? target)]
-    ;; COFF retains its runtime fragments and unwind records here.
-    [kept : String
-      (if (or
-        coff?
-        (be_state.compiler-backend-state-archive-runtime? backend-state))
+  (if (be_state.compiler-backend-state-archive-runtime? backend-state)
+    asm
+    (let
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      ;; MIR functions reach helpers through object relocations, not text.
+      [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
+      [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (runtime_prune.prune-with-ranges!
         asm
-        (let
-          [sink-addr : i64
-            (be_state.compiler-backend-state-mir-data-sink-address
-              backend-state)]
-          ;; MIR functions reach helpers through object relocations, not text.
-          [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
-          [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-          [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-          (runtime_prune.prune-with-ranges!
-            asm
-            0
-            (&mut empty-starts)
-            (&mut empty-ends)
-            (& mir-roots))))]
-    (compiler-backend-fold-closed-image backend-state target export-hashes kept)))
+        0
+        (&mut empty-starts)
+        (&mut empty-ends)
+        (& mir-roots)))))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]
@@ -5018,60 +4115,6 @@ tl_shared_object_init:
           (compiler_lower.CompilerLowerMode.LinuxScalar)]
         [(be_state.CompilerBackendTarget.Windows)
           (compiler_lower.CompilerLowerMode.WindowsScalar)])]))
-
-(define (compiler-backend-lower-source-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
-  (when
-    (compiler_lower.lower-resetting-entry-in-live-session?)
-    (return
-      (compiler_lower.lower-resetting-entry-live-session-error
-        "compiler-backend-lower-source-for-target"
-        "<source>")))
-  (let
-    [request : compiler_lower.CompilerLowerRequest
-      (compiler_lower.compiler-lower-request
-        (compiler-backend-lower-mode-for-target target (Scalar)))]
-    (set! request.executable true)
-    (compiler_lower.lower-compiler-source-with-request
-      "<source>"
-      src
-      (& request))))
-
-;; Additive jobs share the enclosing node/name owners and use private import
-;; and typecheck request state; they never reset the enclosing session.
-(define (compiler-backend-lower-source-for-target-in-session
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : compiler_lower.ResultCompilerLower
-  (let
-    [request : compiler_lower.CompilerLowerRequest
-      (compiler_lower.compiler-lower-request
-        (compiler-backend-lower-mode-for-target target (Scalar)))]
-    (set! request.in-session true)
-    (set! request.executable true)
-    (compiler_lower.lower-compiler-source-with-request
-      "<source>"
-      src
-      (& request))))
-
-(define (compiler-backend-string-count
-  [text : (& text str)]
-  [needle : (& needle str)]) : i64
-  (let
-    [text-len : i64 (string.string-length text)]
-    [needle-len : i64 (string.string-length needle)]
-    (if (= needle-len 0)
-      0
-      (let
-        [i : i64 0]
-        [count : i64 0]
-        (while (<= (+ i needle-len) text-len)
-          (if (be_operand.compiler-backend-string-prefix-at? text needle i)
-            (begin
-              (+= count 1)
-              (+= i needle-len))
-            (+= i 1)))
-        count))))
 
 (define compiler-backend-pic-asm-prefix : String
   ".text\n.L_tl_pic_image_base:\n")
@@ -5417,70 +4460,3 @@ tl_shared_object_init:
       (Err
         (box
           (compiler_diagnostic.compiler-diagnostic-internal-at-start message)))]))
-
-(define (compiler-backend-runtime-helper-program) : compiler_ir_types.CompilerIrProgram
-  (Program
-    (compiler_ir_types.compiler-ir-global-seq-empty)
-    (compiler_ir_types.compiler-ir-function-seq-prepend
-      (Function
-        cbi.compiler-builtin-id-fix-main
-        (compiler_ir_types.compiler-ir-param-seq-empty)
-        (I64)
-        4
-        (compiler_ir_types.compiler-ir-blocks
-          (compiler_ir_types.CompilerIrBlock.Block
-            (compiler_ir_types.compiler-ir-label "entry")
-            (compiler_ir_types.compiler-ir-instr-seq4
-              (compiler_ir_types.ir-call
-                0
-                cbi.compiler-builtin-id-tl-alloc
-                (One (I64 8))
-                (I64))
-              (compiler_ir_types.ir-call
-                1
-                cbi.compiler-builtin-id-tl-substring
-                (compiler_ir_types.compiler-ir-call-args-from-seq
-                  (&
-                    (compiler_ir_types.compiler-ir-value-seq3
-                      (I64 0)
-                      (I64 0)
-                      (I64 0))))
-                (I64))
-              (compiler_ir_types.ir-call
-                2
-                cbi.compiler-builtin-id-tl-string-concat
-                (compiler_ir_types.compiler-ir-call-args-from-seq
-                  (&
-                    (compiler_ir_types.compiler-ir-value-seq4
-                      (I64 0)
-                      (I64 0)
-                      (I64 0)
-                      (I64 0))))
-                (I64))
-              (Return (Some (I64 42))))))
-        Ordinary
-        false)
-      (compiler_ir_types.compiler-ir-function-seq-empty))
-    (compiler_ir_types.compiler-ir-extern-seq4
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-alloc
-        "tl_alloc"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-substring
-        "tl_substring"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-string-concat
-        "tl_string_concat"
-        (I64))
-      (compiler_ir_types.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-int-to-string
-        "tl_int_to_string"
-        (String)))
-    (compiler_ir_types.CompilerIrReturnStorageAuthority.None)))
-
-(define (compiler-backend-test-get-compiler-backend-rsp-rebase-no-push) : (__tl_dyn-array
-    String)
-  (unsafe
-    (ptr-read (ptr-addr-of be_peephole.compiler-backend-rsp-rebase-no-push))))
