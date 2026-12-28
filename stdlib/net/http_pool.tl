@@ -1492,39 +1492,7 @@
   [capability : (& (source.HttpBodyCapability cap-life))]) : bool
   (and
     (descriptor-matches-intent? descriptor intent)
-    (match attempt-origin
-      [(HttpBodyFileAttempt) (not (capability-replayable? capability))]
-      [_ true])
-    (match capability
-      [(HttpBodyNoBody)
-        (and
-          (match (& descriptor.framing)
-            [(HttpBodyNone) true]
-            [_ false])
-          (match intent
-            [(HttpRequestBodyNone) true]
-            [_ false]))]
-      [(HttpBodyTrivialZero)
-        (and
-          (match (& descriptor.framing)
-            [(HttpBodyExact 0) true]
-            [_ false])
-          (match intent
-            [(HttpRequestBodyFixed 0) true]
-            [_ false]))]
-      [(HttpBodyOneShot cap-desc)
-        (source.body-descriptors-eq? descriptor (& cap-desc))]
-      [(HttpBodyReplay replay)
-        (let
-          [policy-desc (source.body-replay-descriptor replay)]
-          (and
-            (source.body-descriptors-eq? descriptor (& policy-desc))
-            (match attempt-origin
-              [(HttpBodyFactoryAttempt token)
-                (source.body-replay-token-eq?
-                  token
-                  (source.body-replay-token replay))]
-              [_ false])))])))
+    (source.capability-matches-source? capability descriptor attempt-origin)))
 
 ;: Move-only handle to a live pooled HTTP response stream with deterministic `:cleanup`.
 ;: Abandoning the response closes the underlying connection without returning it to the pool.

@@ -2792,17 +2792,9 @@
 ;: `ErrIoUnit (IoUnsupported ...)`.
 (define (file-close [handle : FileHandle]) : ResultIoUnit
   (let
-    [result (file-close! (&mut handle))]
-    (cleanup-file-handle handle)
-    result))
-
-(define (closed-file) : FileHandle
-  (FileHandle 0))
-
-(define (file-close! [handle : (&mut FileHandle)]) : ResultIoUnit
-  (let
     [token : i64 handle.token]
     [_poisoned : unit (set! handle.token 0)]
+    [_discharged : unit (cleanup-file-handle handle)]
     [status : i64
       (unsafe
         (file-close-status token))]
@@ -2811,6 +2803,28 @@
       (if (= status io-status-unsupported)
         (ErrIoUnit (IoUnsupported (file-handle-invalid-message)))
         (ErrIoUnit (error-from-label "file-close" status))))))
+
+(defstruct FileInput
+  (:cleanup cleanup-file-input)
+  (handle FileHandle (:opaque) (:owned)))
+
+(define (empty-file-input) : FileInput
+  (FileInput (FileHandle 0)))
+
+(define (file-input [handle : FileHandle]) : FileInput
+  (FileInput handle))
+
+(define (file-input-read [input : (& FileInput)] [count : i64]) : ResultIoRead
+  (file-read-chunk (& input.handle) count))
+
+(define (file-input-close! [input : (&mut FileInput)]) : ResultIoUnit
+  (let
+    [token input.handle.token]
+    (when
+      (= token 0)
+      (return (ErrIoUnit (IoUnsupported (file-handle-invalid-message)))))
+    (set! input.handle.token 0)
+    (file-close (FileHandle token))))
 
 ;: Set an open file's position to an absolute byte offset.
 ;:

@@ -228,7 +228,7 @@
   (:cleanup cleanup-body-source)
   (descriptor (HttpBodyDescriptor input) (:opaque))
   (backend (HttpBodyBackend input) (:opaque) (:cleanup cleanup-body-backend))
-  (file io.FileHandle (:opaque) (:owned))
+  (file io.FileInput (:opaque) (:owned))
   (phase HttpBodyPhase (:opaque))
   (counts HttpBodySourceCounts (:opaque))
   (script-index i64 (:opaque))
@@ -277,7 +277,7 @@
       (HttpBodySource
         descriptor
         backend
-        (io.closed-file)
+        (io.empty-file-input)
         (BodyFilling)
         (HttpBodySourceCounts 0 0 0 0)
         0
@@ -372,7 +372,7 @@
         (HttpBodySource
           descriptor
           (BodyBackendFile)
-          handle
+          (io.file-input handle)
           (BodyFilling)
           (HttpBodySourceCounts 0 0 0 0)
           0
@@ -457,7 +457,7 @@
         [backend (replace! source.backend (BodyBackendClosed))]
         (match (& backend)
           [(BodyBackendFile)
-            (match (io.file-close! (&mut source.file))
+            (match (io.file-input-close! (&mut source.file))
               [(OkIoUnit) (HttpBodyClosed)]
               [(ErrIoUnit error) (HttpBodyFileCloseError (file-error error))])]
           [_ (release-body-backend backend)]))]))
@@ -523,11 +523,11 @@
     [_ unit]))
 
 (define (fill-file
-  [handle : (& io.FileHandle)]
+  [input : (& io.FileInput)]
   [output : (&mut bytes)]
   [capacity : i64]) : HttpBodyProducerFill
   (with-scratch
-    (match (io.file-read-chunk handle capacity)
+    (match (io.file-input-read input capacity)
       [(ErrIoRead error) (HttpBodyFileReadFailure (file-error error))]
       [(OkIoRead read)
         (let
@@ -887,6 +887,52 @@
     [(HttpBodyNone) (HttpBodyNoBody)]
     [(HttpBodyExact 0) (HttpBodyTrivialZero)]
     [_ (HttpBodyOneShot descriptor)]))
+
+(define (capability-matches-source?
+  [capability : (& (HttpBodyCapability evidence))]
+  [descriptor : (& (HttpBodyDescriptor input))]
+  [origin : HttpBodyAttemptOrigin]) : bool
+  (let
+    [file?
+      (match origin
+        [(HttpBodyFileAttempt) true]
+        [_ false])]
+    (match capability
+      [(HttpBodyNoBody)
+        (match (& descriptor.framing)
+          [(HttpBodyNone) (not file?)]
+          [_ false])]
+      [(HttpBodyTrivialZero)
+        (match (& descriptor.framing)
+          [(HttpBodyExact 0) (not file?)]
+          [_ false])]
+      [(HttpBodyOneShot wanted)
+        (and
+          (match (& descriptor.framing)
+            [(HttpBodyNone) false]
+            [(HttpBodyExact 0) file?]
+            [_ true])
+          (body-descriptors-eq? descriptor (& wanted)))]
+      [(HttpBodyReplay replay)
+        (match origin
+          [(HttpBodyFactoryAttempt token)
+            (and
+              (body-replay-token-eq? token (body-replay-token replay))
+              (body-descriptors-eq?
+                descriptor
+                (& (body-replay-descriptor replay))))]
+          [_ false])])))
+
+(define (source-matches-plan?
+  [attempt : (& (HttpBodySource input))]
+  [capability : (& (HttpBodyCapability evidence))]
+  [plan : (& http.HttpRequestBodyPlan)]) : bool
+  (and
+    (body-matches-plan? (& attempt.descriptor) plan)
+    (capability-matches-source?
+      capability
+      (& attempt.descriptor)
+      (body-source-origin attempt))))
 
 ;: Raw context and cleanup for an exclusively adopted replay factory.
 (defstruct HttpBodyCustomFactory

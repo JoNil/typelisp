@@ -5,11 +5,17 @@
 (import stdlib.iterator)
 (import stdlib.profile)
 (import stdlib.string)
+(import stdlib.net.http_auth_wire as wire)
 (import stdlib.net.http_body_encode as encode)
 (import stdlib.net.http_body_source as body)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_origin_auth as auth)
 (import stdlib.net.http_pool as pool)
+(import stdlib.net.http_redirect as redirect)
+(import stdlib.net.http_redirect_chain as chain)
 (import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_types as http)
+(import stdlib.net.url)
 (import stdlib.test)
 
 (define (descriptor
@@ -337,9 +343,23 @@
     [out (buf.from-string ".")]
     (io.write-file path (buf.str-as-bytes "x"))
     (with
-      ([held
+      ([input
+          (match (io.file-open path (io.OpenRead))
+            [(OkIoFile handle) (io.file-input handle)]
+            [_ (io.panic "file input")])
+          io.cleanup-file-input]
+        [held
           (ready path (& plan) (body.default-source-limits))
           body.cleanup-body-source])
+      (match (io.file-input-close! (&mut input))
+        [(OkIoUnit) unit]
+        [_ (io.panic "file input close")])
+      (match (io.file-input-read (& input) 1)
+        [(ErrIoRead (IoUnsupported _)) unit]
+        [_ (io.panic "closed input readable")])
+      (match (io.file-input-close! (&mut input))
+        [(ErrIoUnit (IoUnsupported _)) unit]
+        [_ (io.panic "input closed twice")])
       (for [i (iterator.range 0 1100)]
         (with-arena
           scratch
@@ -401,6 +421,92 @@
           (body.source-counts (& attempt)).closes
           1
           "failed close retired file")))))
+
+(define (provide [_request : (& request (auth.ProviderRequest r c))]) : auth.ProviderResult
+  (io.panic "unexpected credentials"))
+
+(define (open-wire [_origin : (& r url.HttpOrigin)] [_target : (& r bytes)]) : wire.OpenResult
+  (io.panic "unexpected open"))
+
+(define (control [_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (exchange.HttpExchangeContinue))
+
+(define (now-ms) : i64
+  0)
+
+(define (reject-before-open
+  [path : (& str)]
+  [bad-limits? : bool]
+  [fail-close? : bool]) : unit
+  (let
+    [plan (http.HttpRequestPlanFixed 1)]
+    [fields (http.headers-empty)]
+    [generated
+      (redirect.HttpRedirectProvenance
+        (redirect.HttpRedirectGenerated)
+        false
+        false)]
+    [sources (array generated generated)]
+    [limits (auth.default-driver-limits)]
+    [target
+      (match (url.parse-http-url
+        "http://unit.test/start"
+        (url.default-url-limits))
+        [(HttpUrlOk value) value]
+        [_ (io.panic "invalid URL")])]
+    (http.headers-push!
+      (&mut fields)
+      (redirect.redirect-generated-field "Host" "unit.test"))
+    (http.headers-push!
+      (&mut fields)
+      (redirect.redirect-generated-field "Expect" "100-continue"))
+    (when bad-limits? (set! limits.operations 0))
+    (let
+      [request
+        (match (redirect.redirect-request
+          target
+          (http.HttpMethod (buf.from-string "POST"))
+          (http.HttpRequestPlanFixed 1)
+          fields
+          (slice-view (& sources) 0 2))
+          [(HttpRedirectRequestOk value) value]
+          [_ (io.panic "invalid request")])]
+      [attempt (ready path (& plan) (body.default-source-limits))]
+      (when fail-close? (file_driver.fail-handle))
+      (match (chain.start-owned
+        request
+        (chain.ChainOneShot attempt)
+        (redirect.default-redirect-policy)
+        limits
+        (encode.default-request-body-limits)
+        (policy.trailer-policy-empty)
+        (chain.ChainDeadline 10 now-ms)
+        (auth.AuthCallbacks provide open-wire control))
+        [(ChainStopped progress reason)
+          (test.assert-true
+            (match reason
+              [(ChainDriverStopped (InvalidLimits)) bad-limits?]
+              [(ChainPreparationFailed (HttpExchangeUnsupportedExpect))
+                (not bad-limits?)]
+              [_ false])
+            "primary rejection preserved")
+          (match progress.last-source
+            [(SourceReport report)
+              (test.assert-i64-eq report.counts.fills 0 "rejected before read")
+              (test.assert-i64-eq report.counts.produced 0 "nothing produced")
+              (test.assert-i64-eq report.counts.finalizes 0 "no finalize")
+              (test.assert-i64-eq
+                report.counts.closes
+                1
+                "one close before admission")
+              (test.assert-true
+                (match report.close
+                  [(HttpBodyClosed) (not fail-close?)]
+                  [(HttpBodyFileCloseError _) fail-close?]
+                  [_ false])
+                "independent close status")]
+            [_ (io.panic "missing retirement report")])]
+        [_ (io.panic "admitted invalid request")]))))
 
 (define factory-path : String
   "")
@@ -470,6 +576,9 @@
         (mismatch (& path) 4 false)
         (mismatch (& path) 3 true)
         (faults (& path))
+        (for [fail-close? (array false true)]
+          (reject-before-open (& path) true fail-close?)
+          (reject-before-open (& path) false fail-close?))
         (reject-factory (& path))
         (cycles (& path))
         (cancel (& path) true)

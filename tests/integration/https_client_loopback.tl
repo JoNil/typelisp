@@ -1123,6 +1123,66 @@
         42
         (fail result "401 over TLS")))))
 
+(define (tls-upload
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [path : (& str)]
+  [served : (& str)]
+  [target : (& str)]
+  [mode : file_driver.Scenario]) : unit
+  (let
+    [early?
+      (match mode
+        [(Early) true]
+        [_ false])]
+    [empty?
+      (match mode
+        [(Zero) true]
+        [_ false])]
+    (io.write-file
+      path
+      (if empty?
+        (buf.str-as-bytes "")
+        (buf.str-as-bytes "abc")))
+    (when
+      early?
+      (write-served
+        served
+        "HTTP/1.1 413 Too Large\r\nContent-Length: 4\r\n\r\nnope")
+      (let
+        [large (buf.from-array (__tl_make-array u8 131072))]
+        (io.write-file path (buf.as-bytes (& large)))))
+    (match (file_driver.send http-client state target path mode true (caps))
+      [(HttpClientFailed error)
+        (io.panic (& (client.client-error-reason (& error))))]
+      [(HttpClientOk response)
+        (let
+          [counts
+            (file_driver.progress mode (client.response-progress (& response)))]
+          (test.assert-i64-eq
+            (client.response-head (& response)).status.code
+            (if early?
+              413
+              200)
+            "verified file status")
+          (if early?
+            (test.assert-true
+              (and (< counts.produced 131072) (= counts.finalizes 0))
+              "early file response")
+            (begin
+              (test.assert-i64-eq
+                counts.produced
+                (if empty?
+                  0
+                  3)
+                "TLS file payload")
+              (test.assert-i64-eq counts.finalizes 1 "TLS file finalized")))
+          (client.response-abandon! http-client response)
+          (test.assert-i64-eq
+            (client.client-pool-stats http-client).idle
+            0
+            "TLS file abandoned"))])))
+
 ;: Verified HTTPS over IPv6 loopback to `localhost`.
 (define (ipv6 [port : i64] [dir : String] [_peer : (&mut process.ProcessChild)]) : i64
   (let
@@ -1133,6 +1193,23 @@
         (&mut http-client)
         (&mut state)
         (& (file-url port (& dir) "body.txt")))]
+    (let
+      [path (fs.path-join (& dir) "upload.in")]
+      [served (fs.path-join (& dir) "body.txt")]
+      [target (file-url port (& dir) "body.txt")]
+      (for [mode
+        (array (file_driver.Exact) (file_driver.Chunked) (file_driver.Zero))]
+        (tls-upload
+          (&mut http-client)
+          (&mut state)
+          (& path)
+          (& served)
+          (& target)
+          mode))
+      (test.assert-i64-eq
+        (fs.remove-file-status (& path))
+        0
+        "remove IPv6 payload"))
     (client.client-close http-client)
     (if (fetched? (& result) "close-delimited body" false false)
       42
@@ -1278,73 +1355,19 @@
         (with
           ([http-client instance client.client-close])
           (write-served (& served) (& (fixed "accepted")))
-          (io.write-file (& path) (buf.str-as-bytes "abc"))
           (for [mode
             (array
               (file_driver.Exact)
               (file_driver.Chunked)
               (file_driver.Zero)
               (file_driver.Early))]
-            (let
-              [early?
-                (match mode
-                  [(Early) true]
-                  [_ false])]
-              [empty?
-                (match mode
-                  [(Zero) true]
-                  [_ false])]
-              (when empty? (io.write-file (& path) (buf.str-as-bytes "")))
-              (when
-                early?
-                (write-served
-                  (& served)
-                  "HTTP/1.1 413 Too Large\r\nContent-Length: 4\r\n\r\nnope")
-                (let
-                  [large (buf.from-array (__tl_make-array u8 131072))]
-                  (io.write-file (& path) (buf.as-bytes (& large)))))
-              (match (file_driver.send
-                (&mut http-client)
-                (&mut state)
-                (& target)
-                (& path)
-                mode
-                true
-                (caps))
-                [(HttpClientFailed error)
-                  (io.panic (& (client.client-error-reason (& error))))]
-                [(HttpClientOk response)
-                  (let
-                    [counts
-                      (file_driver.progress
-                        mode
-                        (client.response-progress (& response)))]
-                    (test.assert-i64-eq
-                      (client.response-head (& response)).status.code
-                      (if early?
-                        413
-                        200)
-                      "verified file status")
-                    (if early?
-                      (test.assert-true
-                        (and (< counts.produced 131072) (= counts.finalizes 0))
-                        "early file response")
-                      (begin
-                        (test.assert-i64-eq
-                          counts.produced
-                          (if empty?
-                            0
-                            3)
-                          "TLS file payload")
-                        (test.assert-i64-eq
-                          counts.finalizes
-                          1
-                          "TLS file finalized")))
-                    (client.response-abandon! (&mut http-client) response)
-                    (test.assert-i64-eq
-                      (client.client-pool-stats (& http-client)).idle
-                      0
-                      "TLS file abandoned"))])))
+            (tls-upload
+              (&mut http-client)
+              (&mut state)
+              (& path)
+              (& served)
+              (& target)
+              mode))
           (io.write-file (& path) (buf.str-as-bytes ""))
           (for [code (array (ann 307 : i64) 308 401)]
             (write-served
@@ -1560,7 +1583,7 @@
       (run-peer
         (&
           (str_cat.str-cat
-            "exec openssl s_server -naccept 1 -HTTP -accept [::1]:0 "
+            "exec openssl s_server -naccept 4 -HTTP -num_tickets 0 -accept [::1]:0 "
             tls13))
         dir
         "ACCEPT [::1]:"

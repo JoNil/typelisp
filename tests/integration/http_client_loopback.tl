@@ -1869,6 +1869,66 @@
         (expect (= counts.produced length) "one payload")
         (expect (= error.progress.redirects 0) "no redirect"))]))
 
+(define (check-zero-policy
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [base : (& str)]) : unit
+  (let
+    [desc
+      (source.HttpBodyDescriptor
+        (source.HttpBodyExact 0)
+        (source.default-source-limits)
+        (http.HttpHeaderPublic))]
+    [before (accepts)]
+    [calls provider-calls]
+    [posts (atomic.atomic-i64-load (& control) 13)]
+    (for [path (array "/temp" "/auth")]
+      (match (source.body-empty desc)
+        [(HttpBodySourceReady attempt)
+          (let
+            [error
+              (fetch-error
+                http-client
+                state
+                "POST"
+                (parse-url (& (str_cat.str-cat base path)))
+                (no-fields)
+                (http.HttpRequestBodyFixed 0)
+                (client.ClientOneShot attempt (source.HttpBodyOneShot desc))
+                "explicit one-shot zero accepted")]
+            [counts (file-progress error.progress)]
+            (expect
+              (same? (& (client.client-error-reason (& error))) "invalid-body")
+              "invalid zero policy")
+            (expect (= counts.fills 0) "zero rejected before fill")
+            (expect (= error.progress.redirects 0) "no redirect"))]
+        [_ (io.panic "empty body")]))
+    (expect (= (accepts) before) "invalid zero never dialed")
+    (expect
+      (= (atomic.atomic-i64-load (& control) 13) posts)
+      "no unauthorized POST")
+    (expect (= provider-calls calls) "no unauthorized credentials")
+    (match (source.body-empty desc)
+      [(HttpBodySourceReady attempt)
+        (let
+          [result
+            (fetch
+              http-client
+              state
+              "POST"
+              (parse-url (& (str_cat.str-cat base "/temp")))
+              (no-fields)
+              (http.HttpRequestBodyFixed 0)
+              (client.ClientOneShot attempt (source.HttpBodyTrivialZero))
+              "trivial zero redirect")]
+          (expect
+            (and
+              (= result.status 200)
+              (= result.redirects 1)
+              (same? (& result.body) "0"))
+            "trivial zero repeated"))]
+      [_ (io.panic "empty body")])))
+
 (define (check-files
   [state : (&mut resolver.Resolver)]
   [base : (& str)]
@@ -1890,6 +1950,7 @@
     (let
       [http-client (make-client cfg)]
       [target (str_cat.str-cat base "/count")]
+      (unless v6? (check-zero-policy (&mut http-client) state base))
       (for [length (iterator.range 0 2)]
         (io.write-file
           (& path)

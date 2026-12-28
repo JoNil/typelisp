@@ -17,7 +17,7 @@
       (& (encode.default-request-body-limits)))
       [(HttpBodyFileReady owner _)
         (let
-          [_closed (io.file-close! (&mut owner.file))]
+          [_closed (io.file-input-close! (&mut owner.file))]
           (body.cleanup-body-source owner)
           42)]
       [_ 0])))

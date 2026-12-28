@@ -1885,6 +1885,33 @@
       [cap-zero : (source.HttpBodyCapability payload)
         (source.HttpBodyTrivialZero)]
       (set! (array-ref sock-write-mode tok) 1)
+      (let
+        [descriptor
+          (source.HttpBodyDescriptor
+            (source.HttpBodyExact 0)
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))]
+        (match (source.body-empty descriptor)
+          [(HttpBodySourceReady attempt)
+            (match (pool.pool-request-source!
+              (&mut p)
+              (&mut state)
+              (http.HttpMethod (byte_buf.from-string "POST"))
+              (& u-a)
+              (http.clone-http-headers (& h-a))
+              (http.HttpRequestBodyFixed 0)
+              ul
+              (trailer_policy.trailer-policy-empty)
+              attempt
+              (& (source.HttpBodyOneShot descriptor))
+              (caps))
+              [(PoolSourceResponseErr
+                (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                report)
+                (expect (= report.counts.fills 0) "no empty body read")
+                (expect (= report.counts.closes 1) "empty source closed")]
+              [_ (io.panic "ordinary zero requires trivial capability")])]
+          [_ (io.panic "empty source")]))
       ;; Non-empty fixed source paired with HttpBodyNoBody -> rejected before I/O.
       (match (source.body-bytes
         (byte_buf.as-bytes (& payload))

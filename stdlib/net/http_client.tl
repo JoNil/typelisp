@@ -649,7 +649,7 @@
   [progress : HttpClientProgress]) : HttpClientResult
   ;; The failure is already terminal, so it outranks a body close status.
   (let
-    [_closed (chain.retire-body owner)]
+    [_closed (chain.retire-body owner (&mut progress.one-shot))]
     (HttpClientFailed (HttpClientError failure progress))))
 
 ;: Follow approved redirects from `response` until a final response. With
@@ -693,7 +693,7 @@
             cap)
           ;; The final response stands; the client reports no body close status.
           (let
-            [_closed (chain.retire-body owner)]
+            [_closed (chain.retire-body owner (&mut progress.one-shot))]
             (HttpClientOk (HttpClientResponse progress response))))]
       [(HttpRedirectRejected reason)
         (pool.pool-response-abandon! (&mut client.pool) response)
@@ -928,8 +928,8 @@
         [(HttpRequestPlanNone) true]
         [(HttpRequestPlanFixed 0) true]
         [_ false])]
-    [(ClientOneShot _ capability)
-      (redirect.capability-matches-plan? capability plan)]
+    [(ClientOneShot attempt capability)
+      (source.source-matches-plan? attempt capability plan)]
     [(ClientReplayable _ capability)
       (redirect.capability-matches-plan? capability plan)]))
 
