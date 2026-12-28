@@ -279,11 +279,13 @@ root=$(dirname "$2")
 [ -d "$root/lib/x86_64-pc-windows-msvc" ] || root=$root/..
 lib=libstdlib.a
 [ "$3" != s ] || lib=libstdlib-s.a
-clang --target=x86_64-pc-windows-msvc -std=c11 -Wall -Wextra -Werror \
-    -I "$1/winpkg/target/dev" "$1/winmain.c" \
-    "$1/winpkg/target/dev/wincabi.lib" \
-    "$root/lib/x86_64-pc-windows-msvc/$lib" -o "$1/wincabi_$3.exe" || exit 1
-"$1/wincabi_$3.exe"
+for linker in link lld; do
+    clang --target=x86_64-pc-windows-msvc "-fuse-ld=$linker" -std=c11 -Wall -Wextra -Werror \
+        -I "$1/winpkg/target/dev" "$1/winmain.c" \
+        "$1/winpkg/target/dev/wincabi.lib" \
+        "$root/lib/x86_64-pc-windows-msvc/$lib" -o "$1/wincabi_${3}_${linker}.exe" || exit 1
+    "$1/wincabi_${3}_${linker}.exe" || exit 1
+done
 end-file
 step win-c-consumer-prebuilt
 exec "{{compiler}}" build --manifest-path "{{dir}}/winpkg/typelisp.pkg" --target windows-x86_64 --opt-level 0
@@ -293,11 +295,13 @@ test -s "{{dir}}/winpkg/target/dev/wincabi.c-abi-manifest"
 in file {{dir}}/winpkg/target/dev/wincabi.h
 contains int32_t wincabi_len(int64_t);
 not-contains wincabi_hidden
+step win-c-consumer-prebuilt-link
 exec sh "{{dir}}/wincheck.sh" "{{native-dir}}" "{{compiler}}" 0
 exit 0
 step win-c-consumer-os
 exec "{{compiler}}" build --manifest-path "{{dir}}/winpkg/typelisp.pkg" --target windows-x86_64 --opt-level s
 exit 0
+step win-c-consumer-os-link
 exec sh "{{dir}}/wincheck.sh" "{{native-dir}}" "{{compiler}}" s
 exit 0
 end-if
