@@ -2,6 +2,13 @@
 ;; source manifest. Macro bodies the native producer cannot lower stay on the
 ;; interpreted path.
 (import compiler_parse_core)
+(import compiler_assemble_windows_x64 as coff)
+(import compiler_backend_runtime_common as common)
+(import compiler_backend_runtime_windows as windows)
+(import compiler_backend_program_data as program)
+(import compiler_backend_state as backend)
+(import compiler_backend_peephole as peephole)
+(import stdlib.arena)
 (import compiler_tlci_native_producer)
 (import compiler_embedded_stdlib_tlci_frames_encoder as frames_encoder)
 (import tlci_core)
@@ -276,6 +283,52 @@
       (set! index (+ index 1)))
     out))
 
+(define (windows-runtime-object) : String
+  (let
+    [features
+      (common.CompilerBackendRuntimeFeatures
+        true
+        true
+        true
+        false
+        false
+        false
+        false
+        false
+        31)]
+    [render
+      (lambda ([size? : bool]) : String
+        (program.compiler-backend-runtime-functions-for-target
+          (backend.CompilerBackendTarget.Windows)
+          features
+          false
+          size?
+          true
+          true))]
+    [body (render false)]
+    [_
+      (unless
+        (string.eq (& body) (& (render true)))
+        (io.panic "inconsistent Windows runtime templates"))]
+    [text
+      (str_cat.str-cat
+        (windows.compiler-backend-runtime-base-data (& features) true true)
+        (windows.compiler-backend-runtime-externs (& features))
+        (common.compiler-backend-runtime-sub2
+          body
+          ".L_tl_argc(%rip)"
+          "__tl_argc(%rip)"
+          ".L_tl_argv(%rip)"
+          "__tl_argv(%rip)"))]
+    [final
+      (peephole.compiler-backend-win64-lower-unwind
+        (backend.compiler-backend-stream-state-new)
+        (peephole.compiler-backend-expand-stack-probes text false)
+        (arena.current))]
+    (match (coff.assemble-windows-x64-object (& final) false)
+      [(Ok object) object.bytes]
+      [(Err message) (io.panic message)])))
+
 (define (embedded-native-write
   [output : String]
   [build-hash : String]
@@ -367,6 +420,10 @@
             (let
               [raw : byte_buf.ByteBuf (byte_buf.from-array ordinary)]
               [packed : byte_buf.ByteBuf (byte_buf.from-array payload)]
+              [runtime (windows-runtime-object)]
+              (io.write-file
+                (str_cat.str-cat (& output) ".obj")
+                (byte_buf.str-as-bytes (& runtime)))
               (io.write-file
                 (string.copy (& output))
                 (byte_buf.as-bytes (& raw)))

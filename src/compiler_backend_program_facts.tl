@@ -1349,37 +1349,50 @@
         (be_operand.compiler-backend-plan-provides-id? plan name-id))
       (be_operand.compiler-backend-plan-provides-id? plan link-symbol-id))))
 
-(define (compiler-backend-validate-global-symbols-from
-  [backend-state : be_state.CompilerBackendState]
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [seen : backend_string_i64_map.Map]
-  [index : i64]) : be_state.ResultCompilerBackendSymbolValidation
-  (if (>= index globals.len)
-    (Ok seen)
-    (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
-      [(Global name _ _ _)
-        (let
-          [symbol : String
-            (be_state.compiler-backend-state-user-symbol-id backend-state name)]
-          (if (backend_string_i64_map.contains-borrowed? (& seen) (& symbol))
-            (compiler-backend-native-symbol-error
-              (str_cat.str-cat
-                "backend: duplicate emitted global symbol "
-                symbol))
-            (let
-              [next-seen : backend_string_i64_map.Map seen]
-              (backend_string_i64_map.insert-ref! (&mut next-seen) symbol 1)
-              (compiler-backend-validate-global-symbols-from
-                backend-state
-                globals
-                next-seen
-                (+ index 1)))))])))
+(define (compiler-backend-check-win64-runtime-symbol!
+  [state : be_state.CompilerBackendState]
+  [symbol : (& str)]) : unit
+  (unsafe
+    (let
+      [p (be_state.compiler-backend-state-ptr state)]
+      (when
+        (and
+          (deref p).win64-runtime
+          (or
+            (string.eq symbol "_tl_start")
+            (string.eq symbol "__chkstk")
+            (string.is-string-prefix-at symbol "tl_" 0)
+            (string.eq symbol "__tl_null_arena")
+            (string.is-string-prefix-at symbol "__tl_xdata_" 0)
+            (string.is-string-prefix-at symbol ".L" 0)))
+        (set! (deref p).win64-runtime false)))))
 
 (define (compiler-backend-validate-global-symbols-into
   [backend-state : be_state.CompilerBackendState]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
-  (compiler-backend-validate-global-symbols-from backend-state globals seen 0))
+  (let
+    [out seen]
+    (for [index (iterator.range 0 globals.len)]
+      (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
+        [(Global name _ _ _)
+          (let
+            [symbol
+              (be_state.compiler-backend-state-user-symbol-id
+                backend-state
+                name)]
+            (compiler-backend-check-win64-runtime-symbol!
+              backend-state
+              (& symbol))
+            (when
+              (backend_string_i64_map.contains-borrowed? (& out) (& symbol))
+              (return
+                (compiler-backend-native-symbol-error
+                  (str_cat.str-cat
+                    "backend: duplicate emitted global symbol "
+                    symbol))))
+            (backend_string_i64_map.insert-ref! (&mut out) symbol 1))]))
+    (Ok out)))
 
 (define (compiler-backend-runtime-prelude-string-helper-export?
   [backend-state : be_state.CompilerBackendState]
@@ -1400,27 +1413,12 @@
         (cbi.compiler-builtin-backend-runtime-atomic-id? symbol-id)
         (cbi.compiler-builtin-backend-tl-int-to-string-id? symbol-id)))))
 
-(define (compiler-backend-validate-function-symbols-into
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [_plan : be_state.CompilerBackendRuntimePlan]
-  [index : be_state.CompilerBackendProgramIndex]
-  [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
-  (compiler-backend-validate-function-symbol-seq-into
-    functions
-    _plan
-    index
-    seen
-    0))
-
 (define (compiler-backend-validate-function-symbol-seq-into
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [_plan : be_state.CompilerBackendRuntimePlan]
   [index : be_state.CompilerBackendProgramIndex]
   [seen : backend_string_i64_map.Map]
   [seq-index : i64]) : be_state.ResultCompilerBackendSymbolValidation
-  (if (>=
-    seq-index
-    (compiler_ir_types.compiler-ir-function-seq-count functions))
+  (if (>= seq-index functions.len)
     (Ok seen)
     (match (owned_view.compiler-owned-element-view functions.slots seq-index)
       [(Function name _ _ _ _ _ _)
@@ -1440,6 +1438,9 @@
             (and
               (> (string.string-length body) 0)
               (not (string.eq body symbol)))]
+          (compiler-backend-check-win64-runtime-symbol!
+            index.backend-state
+            (& symbol))
           (cond
             [(and
                 (string.eq
@@ -1502,35 +1503,37 @@
                   (backend_string_i64_map.insert-ref! (&mut out) body 1))
                 (compiler-backend-validate-function-symbol-seq-into
                   functions
-                  _plan
                   index
                   out
                   (+ seq-index 1)))]))])))
 
-(define (compiler-backend-validate-extern-symbols-into
-  [backend-state : be_state.CompilerBackendState]
+(define (compiler-backend-validate-function-symbols
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
-  [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
-  (compiler-backend-validate-extern-symbol-seq-into
-    backend-state
-    externs
-    plan
-    seen))
-
-(define (compiler-backend-validate-extern-symbol-seq-into
-  [backend-state : be_state.CompilerBackendState]
-  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [referenced : (& backend_i64_i64_map.Map)]) : be_state.ResultCompilerBackendSymbolValidation
   (let
-    [out : backend_string_i64_map.Map seen]
-    (for [seq-index
-      (iterator.range
-        0
-        (compiler_ir_types.compiler-ir-extern-seq-count externs))]
+    [backend-state index.backend-state]
+    [seen
+      (try
+        (compiler-backend-validate-global-symbols-into
+          backend-state
+          globals
+          (backend_string_i64_map.with-capacity
+            (+ (* (+ globals.len functions.len) 2) 1))))]
+    [out
+      (try
+        (compiler-backend-validate-function-symbol-seq-into
+          functions
+          index
+          seen
+          0))]
+    (for [seq-index (iterator.range 0 externs.len)]
       (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
-        [(Extern name-id _ _ ty abi link-symbol-id _ provided _ _ _ _)
+        [(Extern name-id source-id _ ty abi link-symbol-id _ provided _ _ _ _)
           (let
             [c-abi? : bool (compiler_ast_types.ast-extern-abi-c? abi)]
             (when
@@ -1552,6 +1555,27 @@
                           backend-state
                           link-symbol-id))))]
                 [export-body? : bool (> (string.string-length (& export)) 0)]
+                [linked
+                  (be_operand.compiler-backend-link-symbol-id
+                    link-symbol-id
+                    plan
+                    backend-state
+                    c-abi?)]
+                [_
+                  (when
+                    (and
+                      (unsafe
+                        (deref
+                          (be_state.compiler-backend-state-view backend-state)).win64-runtime)
+                      (compiler-backend-extern-symbol-referenced?
+                        runtime-index
+                        referenced
+                        name-id
+                        source-id
+                        link-symbol-id))
+                    (compiler-backend-check-win64-runtime-symbol!
+                      backend-state
+                      (& linked)))]
                 ;; A C export collides by its C symbol, whether a wrapper or the
                 ;; imported function itself defines it.
                 [symbol : String
@@ -1560,11 +1584,7 @@
                       (be_state.compiler-backend-state-emission-target-policy
                         backend-state).abi
                       (compiler_abi.compiler-abi-c-export-body-symbol export))
-                    (be_operand.compiler-backend-link-symbol-id
-                      link-symbol-id
-                      plan
-                      backend-state
-                      c-abi?))]
+                    linked)]
                 (match (backend_string_i64_map.get-borrowed (& out) (& symbol))
                   [(LookupMissing)
                     (when
@@ -1600,39 +1620,6 @@
                               "backend: extern symbol collides with emitted symbol "
                               symbol)))))]))))]))
     (Ok out)))
-
-(define (compiler-backend-validate-function-symbols
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackendSymbolValidation
-  (let
-    [seen
-      (try
-        (compiler-backend-validate-global-symbols-into
-          index.backend-state
-          (& globals)
-          (backend_string_i64_map.with-capacity
-            (+
-              (*
-                (+
-                  (compiler_ir_types.compiler-ir-global-seq-count globals)
-                  (compiler-backend-function-seq-count functions))
-                2)
-              1))))]
-    [function-seen
-      (try
-        (compiler-backend-validate-function-symbols-into
-          functions
-          plan
-          index
-          seen))]
-    (compiler-backend-validate-extern-symbols-into
-      index.backend-state
-      externs
-      plan
-      function-seen)))
 
 ;; Package nominal signatures need positive layout/signature evidence. The
 ;; representation builder preserves missing extern layouts as Unknown.
@@ -1818,7 +1805,9 @@
           functions
           externs
           plan
-          index)])))
+          index
+          runtime-index
+          (& collections.references.seen))])))
 
 (define (compiler-backend-type-list-has-aggregate?
   [type-segment-bases : i64]

@@ -27,6 +27,7 @@
 (import compiler_regalloc)
 (import compiler_profile_state as profile_state)
 (import compiler_backend_runtime_common as runtime_common)
+(import compiler_backend_runtime_windows as runtime_windows)
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
 (import compiler_intern as ci)
@@ -2641,7 +2642,12 @@ tl_shared_object_init:
         backend-state
         (and
           emit-entry
-          target-policy.linux
+          (or
+            target-policy.linux
+            (and
+              (not debug?)
+              (unsafe
+                (deref (be_state.compiler-backend-state-view backend-state)).win64-runtime)))
           (not (or crt-entry target-policy.shared-object))
           (runtime_common.compiler-backend-runtime-default?
             (& runtime-features))))]
@@ -2918,7 +2924,16 @@ tl_shared_object_init:
                                         (or
                                           crt-entry
                                           target-policy.shared-object)))
-                                    "")))
+                                    (if (and
+                                      runtime-member?
+                                      target-policy.windows)
+                                      (be_data.compiler-backend-runtime-sectioned-functions
+                                        target
+                                        (&
+                                          (runtime_windows.compiler-backend-runtime-global-alloc
+                                            (& runtime-features)
+                                            false)))
+                                      ""))))
                               (cond
                                 ;; An archive member's globals belong to the
                                 ;; wrappers among the startup symbols.

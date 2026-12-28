@@ -7452,6 +7452,7 @@ ok:
           (if win?
             (match (pe_link.link
               (& obj)
+              (__tl_make-array u8 0)
               (& (process.args-empty))
               (& (process.args-empty))
               (& (manifest.default))
@@ -22976,6 +22977,7 @@ _tl_start:
       (write-test-file (& obj-path) (buf.str-as-bytes (& assembled.bytes))))
     (match (pe_link.link
       (& obj-path)
+      (__tl_make-array u8 0)
       (& (process.args-empty))
       (& (process.args-empty))
       (& (manifest.default))

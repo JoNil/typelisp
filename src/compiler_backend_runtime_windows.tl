@@ -32,21 +32,20 @@
   (runtime_common.compiler-backend-runtime-region-mark-functions
     (compiler-backend-current-arena-load "%rax")))
 
-(define (compiler-backend-runtime-data
+(define (compiler-backend-runtime-base-data
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
-  [freestanding : bool]) : String
-  (let
-    [data : String
-      (str_cat.str-cat
-        (runtime_common.compiler-backend-runtime-common-data
-          features
-          false
-          (runtime_common.compiler-backend-runtime-arena-poison-data
-            (runtime_common.compiler-backend-runtime-arena-debug-text?
-              features.arena-debug)))
-        (runtime_common.compiler-backend-runtime-null-arena-data
-          (and freestanding (not features.arena-debug)))
-        "    .section .rodata
+  [freestanding : bool]
+  [member? : bool]) : String
+  (str_cat.str-cat
+    (runtime_common.compiler-backend-runtime-common-data
+      features
+      member?
+      (runtime_common.compiler-backend-runtime-arena-poison-data
+        (runtime_common.compiler-backend-runtime-arena-debug-text?
+          features.arena-debug)))
+    (runtime_common.compiler-backend-runtime-null-arena-data
+      (and freestanding (not features.arena-debug)))
+    "    .section .rodata
 .L_tl_main_stack_reservation_msg:
     .ascii \"typelisp runtime: 1 GiB main-stack reservation failed\\n\"
     .set .L_tl_main_stack_reservation_msg_len, . - .L_tl_main_stack_reservation_msg
@@ -59,7 +58,13 @@
 .L_tl_main_stack_written:
     .zero 8
 
-")]
+"))
+
+(define (compiler-backend-runtime-data
+  [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
+  [freestanding : bool]) : String
+  (let
+    [data (compiler-backend-runtime-base-data features freestanding false)]
     (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
       (sanitize.runtime-sanitize-data data)
       data)))
@@ -1947,6 +1952,21 @@ tl_tlci_call_macro_entry:
         body))
     ""))
 
+(define (compiler-backend-runtime-global-alloc
+  [features : (& runtime_common.CompilerBackendRuntimeFeatures)]
+  [closed : bool]) : String
+  (compiler-backend-runtime-windows-render
+    closed
+    (and
+      features.alloc
+      (runtime_common.compiler-backend-runtime-features-leaf? features 32))
+    (WindowsRuntimeGlobalAlloc)
+    (runtime_common.compiler-backend-runtime-global-alloc-functions
+      (compiler-backend-current-arena-load "%r13")
+      (compiler-backend-current-arena-store "%rbx")
+      (compiler-backend-current-arena-store "%r13")
+      false)))
+
 (define (compiler-backend-runtime-functions-for-executable
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
   [closed : bool]
@@ -2035,17 +2055,7 @@ tl_tlci_call_macro_entry:
             debug-text)
           (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
           (compiler-backend-runtime-windows-alloc-tail-functions profile)))
-      (compiler-backend-runtime-windows-render
-        closed
-        (and
-          features.alloc
-          (runtime_common.compiler-backend-runtime-features-leaf? features 32))
-        (WindowsRuntimeGlobalAlloc)
-        (runtime_common.compiler-backend-runtime-global-alloc-functions
-          (compiler-backend-current-arena-load "%r13")
-          (compiler-backend-current-arena-store "%rbx")
-          (compiler-backend-current-arena-store "%r13")
-          false))
+      (compiler-backend-runtime-global-alloc features closed)
       (compiler-backend-runtime-windows-render
         closed
         features.region-mark

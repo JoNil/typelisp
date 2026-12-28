@@ -600,6 +600,7 @@
     [exports (ex.empty)]
     (resolve-graph-with-exports!
       object
+      (__tl_make-array u8 0)
       libraries
       res-files
       manifest
@@ -658,6 +659,7 @@
 
 (define (resolve-graph-with-exports!
   [object : (& str)]
+  [runtime : (__tl_dyn-array u8)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
@@ -720,6 +722,16 @@
             (buf.to-array contents)))]
       [(Limit) (return (Err "COFF object exceeds input limit"))]
       [(Failure why) (return (Err why))])
+    (when
+      (> (array-length runtime) 0)
+      (match (resolve.admit!
+        g
+        (&mut libs.policy)
+        inspect
+        (input.embedded-runtime)
+        runtime)
+        [(Ok) unit]
+        [(Err why) (return (Err (cat.str-cat "embedded Win64 runtime: " why)))]))
     (match (select! g (&mut libs) s inspect (&mut sources) dll? exports)
       [(Err why)
         (let
@@ -802,6 +814,7 @@
 
 (define (link
   [object : (& str)]
+  [runtime : (__tl_dyn-array u8)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
@@ -812,6 +825,7 @@
     [exports (ex.empty)]
     (link-with-exports
       object
+      runtime
       libraries
       res-files
       manifest
@@ -829,6 +843,7 @@
 ;; the import library.
 (define (link-with-exports
   [object : (& str)]
+  [runtime : (__tl_dyn-array u8)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
@@ -846,6 +861,7 @@
     [resolved
       (resolve-graph-with-exports!
         object
+        runtime
         libraries
         res-files
         manifest
@@ -984,6 +1000,7 @@
     [resolved
       (resolve-graph-with-exports!
         object
+        (__tl_make-array u8 0)
         libraries
         res-files
         manifest

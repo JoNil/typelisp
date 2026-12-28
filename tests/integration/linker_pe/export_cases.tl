@@ -98,6 +98,7 @@
   [table : (&mut ex.ExportTable)]) : Outcome
   (match (linker.link-with-exports
     object
+    (__tl_make-array u8 0)
     (& (process.args-empty))
     (& (process.args-empty))
     (& (mf.none))

@@ -144,6 +144,7 @@
     [explained
       (linker.link
         (& in.object)
+        (__tl_make-array u8 0)
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
@@ -526,6 +527,7 @@
     [explained
       (linker.link
         (& in.object)
+        (__tl_make-array u8 0)
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
@@ -614,6 +616,7 @@
         [explained
           (linker.link
             (& object)
+            (__tl_make-array u8 0)
             (& libraries)
             (& (process.args-empty))
             (& (mf.none))

@@ -378,6 +378,7 @@
       (-= i 1))
     (match (linker.link
       (io.arg first)
+      (__tl_make-array u8 0)
       (& libs)
       (& (process.args-empty))
       (& manifest)
@@ -411,6 +412,7 @@
           (set! libs (process.args-cons (string.copy (io.arg 4)) libs)))
         (match (linker.link-with-exports
           (io.arg 2)
+          (__tl_make-array u8 0)
           (& libs)
           (& (process.args-empty))
           (& (mf.default))
