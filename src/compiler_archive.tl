@@ -1333,6 +1333,93 @@
 
 (clone.gen-clone CoffOrder)
 
+(defmacro (coff-name-word [p : Expr] [i : Expr]) : u64
+  `(let
+    [word : u64 0]
+    (ptr-write!
+      (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+      (ptr-read (ptr-cast (ptr-offset ,p ,i) : (Ptr (Array u8 8)))))
+    word))
+
+(define (coff-index-name?
+  [bytes : (& str)]
+  [offset : i64]
+  [at : i64]
+  [width : i64]
+  [previous-width : i64]
+  [allow-tie? : bool]) : bool
+  (let
+    [length (string.string-length bytes)]
+    [limit
+      (if (< previous-width width)
+        previous-width
+        width)]
+    [i : i64 0]
+    (when
+      (or
+        (< width 1)
+        (< previous-width 0)
+        (< offset 0)
+        (> offset (- length width))
+        (< at previous-width)
+        (> at (- length width)))
+      (return false))
+    (unsafe
+      (let
+        [first (ptr-offset (string-data bytes) offset)]
+        [name (ptr-offset (string-data bytes) at)]
+        [prior (ptr-offset name (- 0 previous-width))]
+        (when
+          (< limit 8)
+          (while (< i limit)
+            (let
+              [a (ptr-read (ptr-offset prior i))]
+              [b (ptr-read (ptr-offset name i))]
+              (when (> a b) (return false))
+              (when (< a b) (break)))
+            (+= i 1))
+          (when
+            (and (> previous-width 0) (= i limit) (not allow-tie?))
+            (return false))
+          (return (string.string-bytes-eq first name width)))
+        (let
+          [last (- limit 8)]
+          (while true
+            (let
+              [b (coff-name-word name i)]
+              (unless (= b (coff-name-word first i)) (return false))
+              (let
+                [a (coff-name-word prior i)]
+                (when
+                  (!= a b)
+                  (let
+                    [diff (bit-xor a b)]
+                    [through-first-difference
+                      (*
+                        (bit-and (bit-xor diff (- diff 1)) 0x0101010101010101)
+                        255)]
+                    (when
+                      (>
+                        (bit-and a through-first-difference)
+                        (bit-and b through-first-difference))
+                      (return false)))
+                  (+= i 8)
+                  (break))))
+            (when (= i last) (return (and allow-tie? (= previous-width width))))
+            (+= i 8)
+            (when (> i last) (set! i last))))
+        (while (< i width)
+          (let
+            [pos
+              (if (> i (- width 8))
+                (- width 8)
+                i)]
+            (unless
+              (= (coff-name-word first pos) (coff-name-word name pos))
+              (return false)))
+          (+= i 8))
+        true))))
+
 (define (coff-order [library : (& lib (ar.ArArchive input))] [prefix : i64]) : CoffOrder
   (let
     [directory (& library.directory)]
@@ -1358,15 +1445,17 @@
       [indices (coff-index-rows! (&mut check) bytes start end ordinary count)]
       [name (+ indices (* 2 count))]
       (unless
-        (ar.charge! (&mut check) (* 2 count) indices)
+        (and
+          (ar.charge! (&mut check) (* 2 count) indices)
+          (ar.charge! (&mut check) (* 4 (- end name)) name))
         (return (Unordered)))
+      (string.substring-bounds-check bytes indices (* 2 count))
       (let
         [next (__tl_make-array i64 ordinary)]
         [order (__tl_make-array i32 count)]
         [group : i64 -1]
         [previous : i64 -1]
-        [previous-name : i64 0]
-        [previous-size : i64 0]
+        [previous-width : i64 0]
         (for [i (iterator.range 0 ordinary)]
           (unless
             (=
@@ -1394,47 +1483,38 @@
             [slot
               (let
                 [at (+ indices (* k 2))]
-                (-
-                  (bit-or
-                    (cast (string.string-ref bytes at) : i64)
-                    (shl (cast (string.string-ref bytes (+ at 1)) : i64) 8))
-                  1))]
+                [index : u16 0]
+                (unsafe
+                  (ptr-write!
+                    (ptr-cast (ptr-addr-of index) : (MutPtr (Array u8 2)))
+                    (ptr-read
+                      (ptr-cast
+                        (ptr-offset (string-data bytes) at)
+                        : (Ptr (Array u8 2))))))
+                (- (cast index : i64) 1))]
             (when (or (< slot 0) (>= slot ordinary)) (return (Unordered)))
             (let
               [i (array-ref next slot)]
               (when (>= i count) (return (Unordered)))
               (let
                 [hint (& (array-ref first i))]
-                [size hint.name-size]
-                [width (+ size 1)]
+                [width (+ hint.name-size 1)]
                 (unless
                   (and
                     (= hint.target.ordinal (+ prefix slot))
                     (<= width (- end name))
-                    (string.is-string-prefix-at
+                    (coff-index-name?
                       bytes
-                      (string.substring-view bytes hint.name-offset width)
-                      name))
+                      hint.name-offset
+                      name
+                      width
+                      previous-width
+                      (> slot previous)))
                   (return (Unordered)))
-                (when
-                  (> k 0)
-                  (let
-                    [cmp
-                      (ar.compare-spans!
-                        (&mut check)
-                        bytes
-                        previous-name
-                        previous-size
-                        name
-                        size)]
-                    (when
-                      (or (> cmp 0) (and (= cmp 0) (<= slot previous)))
-                      (return (Unordered)))))
                 (set! (array-ref order k) (cast i : i32))
                 (set! (array-ref next slot) (+ i 1))
                 (set! previous slot)
-                (set! previous-name name)
-                (set! previous-size size)
+                (set! previous-width width)
                 (+= name width)))))
         (ar.check-tail! (&mut check) bytes start name end 2)
         (if check.ok

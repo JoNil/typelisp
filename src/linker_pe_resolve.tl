@@ -23,7 +23,12 @@
 (import (vector.vector HintEntry core) as entries)
 (import (vector.vector Library core) as files)
 (import (vector.vector Object core) as objects)
-(import (vector.vector i64 core) as ints)
+(import (vector.vector Pending core) as requests)
+
+(defstruct Pending
+  (node i64)
+  (ref i64)
+  (rank i64))
 
 (defstruct Object
   (origin input.ObjectOrigin)
@@ -806,11 +811,10 @@
   [s : (&mut imp.State)]
   [inspect : (&mut Inspection)]) : graph.Status
   (let
-    [pending (ints.new)]
+    [pending (requests.new)]
     (while true
       (while (< libs.policy.included libs.policy.includes.len)
-        (ints.push-ref! (&mut pending) -1)
-        (ints.push-ref! (&mut pending) libs.policy.included)
+        (requests.push-ref! (&mut pending) (Pending -1 libs.policy.included -1))
         (+= libs.policy.included 1))
       (let
         [node (gc.next! (&mut g.gc))]
@@ -824,9 +828,7 @@
                 [ref (array-ref g.edges.slots e).symbol]
                 [id (graph.winner g ref)]
                 (if (< id 0)
-                  (begin
-                    (ints.push-ref! (&mut pending) node)
-                    (ints.push-ref! (&mut pending) ref))
+                  (requests.push-ref! (&mut pending) (Pending node ref -1))
                   (try
                     (select-symbol! g s (&mut libs.policy.replaceable) id node)))
                 (set! e (array-ref g.edges.slots e).next))))
@@ -835,18 +837,21 @@
         [kept : i64 0]
         [best : i64 -1]
         [best-rank (+ (* libs.members.len 2) 2)]
-        [i : i64 0]
-        (while (< i pending.len)
+        [stable-ranks?
+          (and
+            (= libs.policy.aliases.len 0)
+            (names.is-empty? (& libs.policy.unsearched)))]
+        (for [i (iterator.range 0 pending.len)]
           (let
-            [node (array-ref pending.slots i)]
-            [ref (array-ref pending.slots (+ i 1))]
+            [request (array-ref pending.slots i)]
+            [node request.node]
+            [ref request.ref]
             [id
               (if (< node 0)
                 (graph.global
                   g
                   (& (array-ref libs.policy.includes.slots ref).name))
                 (graph.winner g ref))]
-            (+= i 2)
             (when
               (>= id 0)
               (try
@@ -854,12 +859,12 @@
                   (root-defined! g libs s id (gc.Forced))
                   (select-symbol! g s (&mut libs.policy.replaceable) id node)))
               (continue))
-            (set! (array-ref pending.slots kept) node)
-            (set! (array-ref pending.slots (+ kept 1)) ref)
             (when
-              (and (= (+ kept 2) i) (> best-rank 0))
-              (let
-                [r
+              (and (= kept i) (> best-rank 0))
+              (when
+                (or (not stable-ranks?) (< request.rank 0))
+                (set!
+                  request.rank
                   (if (< node 0)
                     (rank
                       g
@@ -874,14 +879,18 @@
                       s
                       (& (array-ref g.symbols.slots ref).name)
                       false
-                      0))]
-                (when (< r best-rank) (set! best-rank r) (set! best kept))))
-            (+= kept 2)))
+                      0))))
+              (when
+                (< request.rank best-rank)
+                (set! best-rank request.rank)
+                (set! best kept)))
+            (set! (array-ref pending.slots kept) request)
+            (+= kept 1)))
         (when (< kept pending.len) (set! pending.len kept) (continue))
         (when (< best 0) (return (Ok)))
         (let
-          [node (array-ref pending.slots best)]
-          [ref (array-ref pending.slots (+ best 1))]
+          [node (array-ref pending.slots best).node]
+          [ref (array-ref pending.slots best).ref]
           [name
             (if (< node 0)
               (string.copy (& (array-ref libs.policy.includes.slots ref).name))
