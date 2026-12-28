@@ -46587,6 +46587,115 @@ exit:
             "a freshened result cannot escape the group"))))
     (opt.compiler-opt-debug-leave! debug)))
 
+(define (opt-test-simd-unroll-lend
+  [total? : bool]
+  [exit : (& str)]
+  [group? : bool]) : unit
+  (let
+    [debug
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [body (ir.compiler-ir-label "body")]
+    [other (ir.compiler-ir-label "other")]
+    [entry : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq4
+          (irt.instr "%3 = mov 0 : i64")
+          (irt.instr "%4 = add %3, 2 : i64")
+          (irt.instr "%5 = eq %0, 0 : i64")
+          (if total?
+            (TotalEnumBranch (Var 5) body other)
+            (Branch (Var 5) body other))))]
+    [input : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "simd_lend")
+        (irt.params "tag=%0:i64, src=%1:i64, dst=%2:i64")
+        (Bool)
+        12
+        (ir.compiler-ir-blocks-with-tail
+          (irt.blocks
+            (str_cat.str-cat
+              "body:
+                 %6 = vector_load %1, %3 lanes 2 : i64
+                 %7 = vector_add %6, %6 lanes 2 : i64
+                 vector_store %2, %3, %7 lanes 2 : i64
+                 %3 = mov %4 : i64
+                 %4 = add %3, 2 : i64
+                 %8 = ge 32, %4 : i64
+                 branch %8, body, exit
+               exit:
+                 "
+              exit
+              "
+               other:
+                 return %5"))
+          entry)
+        Ordinary
+        false)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function input)))
+      "valid input")
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-final-function out)))
+        "a lent variable retains one dominating definition")
+      (test.assert-true
+        (=
+          (opt-unr-has-block? (opt.opt-function-blocks out) "body__unroll_body")
+          group?)
+        (string.copy exit)))
+    (opt.compiler-opt-debug-leave! debug)))
+
+(test
+  simd-unroll-lend-latch
+  (opt-test-simd-unroll-lend
+    false
+    "%9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-total-latch
+  (opt-test-simd-unroll-lend
+    true
+    "%9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-downstream
+  (opt-test-simd-unroll-lend
+    false
+    "jump sink
+   sink:
+     %9 = lend %8 : bool
+     %10 = load %9 : bool
+     return %10"
+    false))
+
+(test
+  simd-unroll-lend-independent
+  (for [total? (array false true)]
+    (opt-test-simd-unroll-lend total? "return %8" true)
+    (opt-test-simd-unroll-lend
+      total?
+      "%9 = lend %5 : bool
+       %10 = load %9 : bool
+       %11 = and %10, %8 : bool
+       return %11"
+      true)))
+
 (test
   unroll-literal-latch-order
   (let

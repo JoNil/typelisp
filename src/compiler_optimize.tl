@@ -73795,7 +73795,10 @@
     (not
       (or
         (opt-var-set-contains? (& used) next-var)
-        (opt-var-set-contains? (& used) cond-var)))))
+        (opt-var-set-contains? (& used) cond-var)
+        (and
+          (opt-var-set-contains? (& outside) cond-var)
+          (opt-var-set-contains? (& (opt-lent-vars blocks)) cond-var))))))
 
 (define (opt-unroll-simd-body-has-vector?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
