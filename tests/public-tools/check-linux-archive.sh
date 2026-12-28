@@ -7,6 +7,7 @@ manifest="$case_dir/pkg with spaces/typelisp.pkg"
 output_dir="$case_dir/pkg with spaces/target/dev"
 archive="$output_dir/libarchive_probe.a"
 stamp="$archive.runtime-inputs"
+selector="$archive.generation"
 original_path=$PATH
 ar_tool=$(command -v ar)
 llvm_tool=$(command -v llvm-ar || :)
@@ -39,10 +40,17 @@ for mode in scalar avx2; do
     build 077
     grep -q '^Built ' "$tool_dir/stdout"
     cp "$archive" "$tool_dir/expected.a"
+    cp "$selector" "$tool_dir/expected.selector"
     sleep 1
     rm -f "$archive" "$stamp" "$output_dir/archive_probe.o" "$output_dir/archive_probe.s"
     build 022
+    grep -q '^Fresh ' "$tool_dir/stdout"
+    cmp "$selector" "$tool_dir/expected.selector"
+    test ! -e "$archive" && test ! -e "$stamp"
+    rm "$selector"
+    build 022
     grep -q '^Built ' "$tool_dir/stdout"
+    cmp "$selector" "$tool_dir/expected.selector"
     cmp "$tool_dir/expected.a" "$archive"
     grep -qx 'archive-profile 9:gnu-ar-v1' "$stamp"
     if grep -q '^runtime artifact tool' "$stamp"; then
@@ -51,11 +59,14 @@ for mode in scalar avx2; do
     fi
 
     # Invalidate a legacy external-archiver freshness record once.
-    sed 's/^archive-profile 9:gnu-ar-v1$/arg 4:rcsD/' "$stamp" > "$tool_dir/legacy-inputs"
-    mv "$tool_dir/legacy-inputs" "$stamp"
+    selected="$output_dir/.generations/$(awk '$1 == "metadata" { print $2 }' "$selector")/f.runtime-inputs"
+    cmp "$selected" "$stamp"
+    sed 's/^archive-profile 9:gnu-ar-v1$/arg 4:rcsD/' "$selected" > "$tool_dir/legacy-inputs"
+    mv "$tool_dir/legacy-inputs" "$selected"
     build 022
     grep -q '^Built ' "$tool_dir/stdout"
-    grep -qx 'archive-profile 9:gnu-ar-v1' "$stamp"
+    grep -qx 'archive-profile 9:gnu-ar-v1' "$selected"
+    cmp "$selected" "$stamp"
     cmp "$tool_dir/expected.a" "$archive"
     build 022
     grep -q '^Fresh ' "$tool_dir/stdout"

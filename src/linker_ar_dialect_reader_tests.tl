@@ -881,6 +881,46 @@
     work
     0))
 
+(test
+  archive-first-unequal-byte-and-work
+  (for [i (iterator.range 0 23)]
+    (let
+      [pair (buf.with-capacity 47)]
+      [cost (* 2 (+ i 1))]
+      (for [j (iterator.range 0 47)]
+        (set!
+          pair
+          (buf.push
+            pair
+            (cast (cond [(= j (+ 24 i)) 255] [(> j (+ 24 i)) 0] [else 65]) : u8))))
+      (let
+        [data (buf.to-string pair)]
+        [full (nul-check 46)]
+        [exact (nul-check cost)]
+        [short (nul-check (- cost 1))]
+        (test.assert-i64-eq
+          (ar.compare-spans! (&mut full) (& data) 1 23 24 23)
+          -190
+          "unsigned first mismatch")
+        (test.assert-i64-eq
+          full.work-left
+          (- 46 cost)
+          "debit through first mismatch")
+        (test.assert-i64-eq
+          (ar.compare-spans! (&mut exact) (& data) 24 23 1 23)
+          190
+          "reverse comparison with exact budget")
+        (test.assert-i64-eq exact.work-left 0 "exact debit")
+        (ar.compare-spans! (&mut short) (& data) 1 23 24 23)
+        (test.assert-false short.ok "cannot inspect a half-paid byte pair")
+        (test.assert-i64-eq (code short.error.kind) 107 "comparison work limit")
+        (test.assert-i64-eq short.error.offset 24 "second name offset")
+        (test.assert-i64-eq
+          (cast short.error.value : i64)
+          cost
+          "required charge")
+        (test.assert-i64-eq short.work-left (- cost 1) "no partial charge")))))
+
 ;; Expect what a one-byte-per-unit scan of [start, end) leaves behind.
 (define (expect-nul-end
   [data : (& str)]

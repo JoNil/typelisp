@@ -1,7 +1,6 @@
 ;; The configured cache root and its ancestors are caller-trusted. The cache
 ;; owns the staging namespace. Cooperating writers never mutate another
 ;; attempt and serialize every destination mutation through the same guard.
-(import git_checkout_materialize_core as writer)
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
 (import stdlib.byte_buf)
@@ -67,11 +66,6 @@
 (defstruct Stage
   (:cleanup drop-stage)
   (directory rooted.Directory (:opaque) (:owned))
-  (identities writer.Identities (:opaque) (:owned))
-  (commit i64 (:opaque))
-  (inventory i64 (:opaque))
-  (metadata i64 (:opaque))
-  (marker i64 (:opaque))
   (name String (:opaque))
   (path String (:opaque))
   (state StageState (:opaque)))
@@ -198,7 +192,7 @@
       [(Ok)
         (let
           [path : String (fs.path-join parent-path (& name))]
-          (Ok (Stage dir (writer.new-identities) -1 -1 -1 -1 name path Active)))]
+          (Ok (Stage dir name path Active)))]
       [_
         (rooted.drop-directory dir)
         (let
@@ -241,8 +235,8 @@
 (define (stage-path [stage : (& stage Stage)]) : (& stage str)
   (& stage.path))
 
-(define (stage-target [stage : (&mut owner Stage)]) : (writer.Target owner)
-  (writer.Target (& stage.directory) (&mut stage.identities)))
+(define (stage-directory [stage : (& owner Stage)]) : (& owner rooted.Directory)
+  (& stage.directory))
 
 (define (committed? [stage : (& Stage)]) : bool
   (match stage.state
@@ -255,15 +249,13 @@
   [phase : Checkpoint]) : (inventory.Checkout owner)
   (inventory.Checkout
     (& stage.directory)
-    (inventory.Created (& stage.identities))
+    (inventory.Staged)
     (lambda ([_step : fs.RootedReadStep]) : bool
       (cancel phase))))
 
 (define (write-proof!
   [dir : (& rooted.Directory)]
-  [pins : (&mut writer.Identities)]
   [name : (& str)]
-  [identity : (&mut i64)]
   [contents : (& str)]
   [phase : Checkpoint]
   [cancel : (-> Checkpoint bool)]) : String
@@ -282,31 +274,17 @@
           (rooted.ok? opened.operation)
           (return (status-error (& action) opened)))
         (let
-          [recorded (writer.pin-file! pins dir name (& file) identity)]
-          (unless
-            (and
-              (rooted.ok? recorded.operation)
-              (not (inventory.close-failed? recorded.close)))
-            (return
-              (join-errors
-                (& (status-error (& action) recorded))
-                (&
-                  (status-error
-                    (& action)
-                    (rooted.Status rooted.Ok (rooted.close-file! (&mut file))))))))
-          (let
-            [result
-              (rooted.finish!
-                (&mut file)
-                (byte_buf.str-as-bytes contents)
-                (string.string-length contents)
-                rooted.PrivateFile
-                true
-                stop)]
-            (status-error (& action) result.status)))))))
+          [result
+            (rooted.finish!
+              (&mut file)
+              (byte_buf.str-as-bytes contents)
+              (string.string-length contents)
+              rooted.PrivateFile
+              true
+              stop)]
+          (status-error (& action) result.status))))))
 
-;; The marker is always last. Each identity belongs to this attempt until
-;; release, including on a failed write or a second rename after quarantine.
+;; The marker is always last.
 (define (write-proofs!
   [stage : (&mut Stage)]
   [key : (& cache.PackageCacheKey)]
@@ -316,14 +294,12 @@
   (:cold) : String
   (unless
     (cache.package-cache-valid-key? key)
-    (return "invalid GitHub cache identity"))
+    (return "invalid Git cache identity"))
   (let
     [commit
       (write-proof!
         (& stage.directory)
-        (&mut stage.identities)
         (& inventory.package-cache-commit-proof-name)
-        (&mut stage.commit)
         raw
         Metadata
         cancel)]
@@ -332,9 +308,7 @@
       [records
         (write-proof!
           (& stage.directory)
-          (&mut stage.identities)
           (& inventory.package-cache-inventory-name)
-          (&mut stage.inventory)
           encoded
           Metadata
           cancel)]
@@ -345,30 +319,20 @@
         [problem
           (write-proof!
             (& stage.directory)
-            (&mut stage.identities)
             (& inventory.package-cache-metadata-name)
-            (&mut stage.metadata)
             (& metadata)
             Metadata
             cancel)]
         (unless (string.eq (& problem) "") (return problem))
         (write-proof!
           (& stage.directory)
-          (&mut stage.identities)
           (& inventory.package-cache-complete-marker-name)
-          (&mut stage.marker)
           (& (cache.package-cache-complete-marker-content))
           Marker
           cancel)))))
 
-(define (close-entries! [stage : (&mut Stage)]) : String
-  (status-error
-    "checkout identity"
-    (rooted.Status rooted.Ok (writer.close-identities! (&mut stage.identities)))))
-
 (define (finish! [stage : (&mut Stage)] [parent : (& rooted.Directory)]) : String
   (let
-    [entries (close-entries! stage)]
     [cleanup : String
       (match stage.state
         [(Active)
@@ -382,7 +346,7 @@
         [(Finished) (return "")])]
     (set! stage.state Finished)
     (join-errors
-      (& (join-errors (& entries) (& cleanup)))
+      (& cleanup)
       (&
         (status-error
           "cache stage"
@@ -417,42 +381,6 @@
   (:must-use)
   (Occupied)
   (Done ResultPublication))
-
-(define (check-proof [stage : (& Stage)] [name : (& str)] [identity : i64]) : String
-  (let
-    [status
-      (writer.check-file (& stage.identities) (& stage.directory) name identity)]
-    (if (and (rooted.ok? status.operation) (rooted.ok? status.close))
-      ""
-      (status-error
-        (& (str_cat.str-cat-scoped "cache proof identity " (string.copy name)))
-        status))))
-
-;; The four bookkeeping files are outside the Git inventory.
-(define (proof-identity-error [stage : (& Stage)]) : String
-  (let
-    [commit
-      (check-proof
-        stage
-        (& inventory.package-cache-commit-proof-name)
-        stage.commit)]
-    [_ (unless (string.eq (& commit) "") (return commit))]
-    [records
-      (check-proof
-        stage
-        (& inventory.package-cache-inventory-name)
-        stage.inventory)]
-    [_ (unless (string.eq (& records) "") (return records))]
-    [metadata
-      (check-proof
-        stage
-        (& inventory.package-cache-metadata-name)
-        stage.metadata)]
-    [_ (unless (string.eq (& metadata) "") (return metadata))]
-    (check-proof
-      stage
-      (& inventory.package-cache-complete-marker-name)
-      stage.marker)))
 
 ;; The inventory borrows the claimed directory. Manifest reads still use
 ;; stage.path, so check both names against that claim.
@@ -512,7 +440,11 @@
       (match (admit
         (& stage.path)
         key
-        (stage-checkout stage cancel ValidateStage))
+        (inventory.Checkout
+          (& stage.directory)
+          (inventory.Staged)
+          (lambda ([_step : fs.RootedReadStep]) : bool
+            (cancel ValidateStage))))
         [(Admitted proof) proof]
         [(or (Invalid reason) (Unavailable reason))
           (return
@@ -521,37 +453,6 @@
     [_ (when (cancel Rename) (return (Done (Err (cancel-message Rename)))))]
     [after (stage-identity-error stage staging)]
     [_ (unless (string.eq (& after) "") (return (Done (Err after))))]
-    [changed (proof-identity-error stage)]
-    [_ (unless (string.eq (& changed) "") (return (Done (Err changed))))]
-    [_
-      (match (inventory.verify-created
-        (& (stage-checkout stage cancel ValidateStage))
-        (& proof.records))
-        [(Err failure) (return (Done (Err failure.reason)))]
-        [(Ok _) unit])]
-    ;; Closing child handles is required before Windows can rename the
-    ;; directory. Under the slot guard, handle an existing destination first
-    ;; so a repair retry still holds the original pins on both hosts.
-    [_
-      (with
-        ([slot
-            (rooted.reopen-directory destination component)
-            rooted.drop-directory])
-        (let
-          [opened (rooted.directory-status (& slot))]
-          [closed
-            (if (rooted.ok? opened.operation)
-              (rooted.close-directory! (&mut slot))
-              opened.close)]
-          (when
-            (inventory.close-failed? closed)
-            (return (Done (Err "cache slot close failed"))))
-          (match opened.operation
-            [(NotFound) unit]
-            [(or (Ok) (UnsafeResolution) (WrongKind)) (return Occupied)]
-            [_ (return (Done (Err (status-error "inspect cache slot" opened))))])))]
-    [released (close-entries! stage)]
-    [_ (unless (string.eq (& released) "") (return (Done (Err released))))]
     [result : rooted.Mutation
       (rooted.publish-directory!
         staging
@@ -608,11 +509,6 @@
           "cache publish race: could not validate winner: "
           reason))]
     [(PartialOrCorrupt path reason)
-      ;; An unexpected arrival after releasing pins cannot be repaired
-      ;; with this stage. Leave the slot untouched.
-      (when
-        (< (writer.identity-count (& stage.identities)) 0)
-        (return (Err "cache publish race: slot changed during rename")))
       ;; A live lease means another process may still be reading the entry,
       ;; so it is never moved from under that reader.
       (let

@@ -1,9 +1,9 @@
 ;; guarded_safe_div_hoist.tl - a guard-proved division stays below its guard (#10320).
 ;;
-;; Each loop divides by `b` only under a guard that proves `b` nonzero. Range
-;; analysis turns the guarded divide into `SafeDiv`, whose proof holds only
-;; below the guard; the divisor is loop-invariant, so a pass that hoists or
-;; speculates the divide above the guard divides by zero when `b` is 0.
+;; Each loop divides by `b` only under a guard that proves `b` nonzero. The
+;; divisor is loop-invariant and the divide says that it can fault, so no pass
+;; may hoist or speculate it above the guard, where it divides by zero when `b`
+;; is 0. Its check is dropped only after the last pass that moves code.
 ;;
 ;;   mode 0  `(!= b 0)` guard, dividend masked to 16 bits;
 ;;   mode 1  `(> b 0)` guard.

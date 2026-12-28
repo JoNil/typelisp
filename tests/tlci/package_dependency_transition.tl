@@ -37,13 +37,17 @@
 
 (define (package-dependency-transition-prepare!
   [state : (&mut load.CompilerLoadSessionState)]
-  [manifest-path : String]) : i64
+  [manifest-path : String]
+  [artifact-path : String]) : i64
   (let
     [source-set : package_source.PackageSourceSet
       (package-dependency-transition-source-set manifest-path)]
-    (dependency_tlci.compiler-dependency-tlci-prepare-source-set!
+    [image (byte_buf.to-array (io.read-file (string.copy artifact-path)))]
+    (dependency_tlci.compiler-dependency-tlci-prepare-selected!
       state
-      (& source-set))))
+      (& source-set)
+      (& artifact-path)
+      (& image))))
 
 (define (package-dependency-transition-capability
   [state : (& state load.CompilerLoadSessionState)]
@@ -128,7 +132,8 @@
     [old-slot : i64
       (package-dependency-transition-prepare!
         (&mut state)
-        (string.copy manifest-path))]
+        (string.copy manifest-path)
+        (string.copy artifact-path))]
     [old-observed : load.CompilerLoadDependencyCatalogObservation
       (load.compiler-load-dependency-catalog-observe state)]
     [old-capability : load.CompilerLoadDependencyCatalogCapability
@@ -148,7 +153,8 @@
       [stale-slot : i64
         (package-dependency-transition-prepare!
           (&mut state)
-          (string.copy manifest-path))]
+          (string.copy manifest-path)
+          (string.copy artifact-path))]
       [stale-observed : load.CompilerLoadDependencyCatalogObservation
         (load.compiler-load-dependency-catalog-observe state)]
       [stale : PackageDependencyTransitionStale
@@ -168,7 +174,8 @@
         [rebuilt-slot : i64
           (package-dependency-transition-prepare!
             (&mut state)
-            (string.copy manifest-path))]
+            (string.copy manifest-path)
+            (string.copy artifact-path))]
         [rebuilt-observed : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
         [rebuilt-capability : load.CompilerLoadDependencyCatalogCapability
@@ -197,7 +204,8 @@
           [restored-slot : i64
             (package-dependency-transition-prepare!
               (&mut state)
-              (string.copy manifest-path))]
+              (string.copy manifest-path)
+              (string.copy artifact-path))]
           [restored-observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
           [restored-capability : load.CompilerLoadDependencyCatalogCapability
@@ -206,7 +214,10 @@
               restored-slot
               (string.copy identity))]
           [reused-slot : i64
-            (package-dependency-transition-prepare! (&mut state) manifest-path)]
+            (package-dependency-transition-prepare!
+              (&mut state)
+              manifest-path
+              artifact-path)]
           [reused-observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
           (package-dependency-transition-require
@@ -241,6 +252,20 @@
               "|new-image="
               (string.int->string rebuilt-capability.key.image-content-hash)
               "\n"))
+          (dependency_tlci.compiler-dependency-tlci-retire!
+            (& state)
+            restored-capability.key.canonical-root
+            restored-capability.key.package-name
+            restored-capability.key.package-version)
+          (package-dependency-transition-require
+            (and
+              (not
+                (load.compiler-load-dependency-catalog-capability-current?
+                  (& restored-capability)))
+              (=
+                (load.compiler-load-dependency-catalog-observe state).trusted-code
+                0))
+            "package tlci transition: retired host retained its mapped capability")
           (match (load.compiler-load-session-state-dependency-catalog-release!
             (&mut state))
             [(Ok) 0]

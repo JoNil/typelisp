@@ -7,7 +7,6 @@
 (import linker_gc_core as gc)
 (import linker_elf_sframe as sframe)
 (import linker_elf_static_input as input)
-(import linker_elf_static_layout as layout)
 (import compiler_sframe_v3 as sf)
 (import stdlib.iterator)
 
@@ -87,7 +86,6 @@
       [selected : (__tl_dyn-array sframe.Selection)
         (__tl_make-array sframe.Selection live)]
       [n : i64 0]
-      [_ (try (layout.place-class! g input.code 0))]
       [limits : sf.CompilerSframeV3Limits
         (sf.compiler-sframe-v3-default-limits)]
       [policy : sf.CompilerSframeV3Policy (sf.compiler-sframe-v3-policy)]

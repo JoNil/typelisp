@@ -1,0 +1,9 @@
+# Safety corpus cases: C466 four compiler fixes (#12518 unsafe main, #10944 comptime int bounds/types).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c466_unsafe_main_reject|check-fail|tests/safety/c466_unsafe_main_reject.tl|tests/safety/c466_unsafe_main_reject.tl:4:5|error[E0209]: typecheck: `main` cannot be declared `unsafe`; wrap only the unsafe part inside `main`'s body in `(unsafe ...)`
+c466_unsafe_main_body_ok|run-exit|tests/safety/c466_unsafe_main_body_ok.tl|42|-
+c466_comptime_int_u8_overflow_reject|check-fail|tests/safety/c466_comptime_int_u8_overflow_reject.tl|tests/safety/c466_comptime_int_u8_overflow_reject.tl:4:23|error[E0206]: typecheck: integer literal 256 does not fit expected type u8
+c466_comptime_int_u8_neg_reject|check-fail|tests/safety/c466_comptime_int_u8_neg_reject.tl|tests/safety/c466_comptime_int_u8_neg_reject.tl:4:23|error[E0206]: typecheck: integer literal -1 does not fit expected type u8
+c466_comptime_int_i8_range_reject|check-fail|tests/safety/c466_comptime_int_i8_range_reject.tl|tests/safety/c466_comptime_int_i8_range_reject.tl:4:23|error[E0206]: typecheck: integer literal -129 does not fit expected type i8
+c466_comptime_int_mismatch_reject|check-fail|tests/safety/c466_comptime_int_mismatch_reject.tl|tests/safety/c466_comptime_int_mismatch_reject.tl:4:13|error[E0206]: typecheck: let binding `x` type mismatch: expected u8, found i64

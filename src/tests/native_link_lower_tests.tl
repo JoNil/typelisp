@@ -10,11 +10,13 @@
 (import native_link_manifest_records as records)
 (import native_link_manifest_types as n)
 (import stdlib.byte_buf)
+(import stdlib.hashmap)
 (import stdlib.iterator)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.vector)
+(import (hashmap.hashmap String i64) as root_map)
 (import (vector.vector n.NativeRootBinding core) as roots_vec)
 
 (define (number [value : u64]) : String
@@ -556,7 +558,10 @@ profile crt/crtn.o | crt 4
         windows?
         (string.copy root)
         (builder.event-builder 1)
-        (roots_vec.new))]
+        (roots_vec.new)
+        (root_map.new)
+        (root_map.new)
+        (root_map.new))]
     [out : String ""]
     (for [i (iterator.range 0 (array-length paths))]
       (set!
@@ -1222,6 +1227,42 @@ profile crt/crtn.o | crt 4
           lower.max-members
           "each member's directory has a root")]
       [(Err why) (test.assert-true false why)])))
+
+(test
+  native-link-lower-over-8192-members-succeeds-and-over-cap-fails
+  (let
+    [members : (__tl_dyn-array String) (__tl_make-array String 8200)]
+    (for [i (iterator.range 0 8200)]
+      (set!
+        (array-ref members i)
+        (str_cat.str-cat "d/" (string.int->string i) ".o")))
+    (match (lower.lower
+      (& (nlf.native-link-facts-empty))
+      (profiles.freestanding-profile (n.LinuxX86_64))
+      (n.StaticArchive)
+      (& members))
+      [(Ok value)
+        (test.assert-i64-eq
+          (array-length value.input.manifest.events)
+          8216
+          "8200 members plus 16 profile controls")]
+      [(Err why) (test.assert-true false why)]))
+  (let
+    [too-many : (__tl_dyn-array String)
+      (__tl_make-array String (+ lower.max-members 1))]
+    (for [i (iterator.range 0 (array-length too-many))]
+      (set! (array-ref too-many i) "m.o"))
+    (match (lower.lower
+      (& (nlf.native-link-facts-empty))
+      (profiles.freestanding-profile (n.LinuxX86_64))
+      (n.StaticArchive)
+      (& too-many))
+      [(Ok _) (test.assert-true false "one member too many must fail")]
+      [(Err why)
+        (expect-text
+          why
+          "more than 65535 archive members"
+          "over-cap archive fails with updated message")])))
 
 (test
   native-link-fault-counts-the-paths-that-declare-a-row

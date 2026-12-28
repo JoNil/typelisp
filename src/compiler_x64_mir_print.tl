@@ -1092,11 +1092,6 @@
               rip-disp)])]
       [else ""])))
 
-;; Public single-instruction formatter using `"sym"` as placeholder symbol,
-;; shared with `compiler_x64_mir_encode_tests`.
-(define (mir-instr-format-placeholder [ins : (& mir_obj.MirInstr)]) : String
-  (format-non-layout-instr ins "sym" 0))
-
 ;; ---- Pre-scan of legacy assembly & object-level analysis ------------------
 (define (parse-suffix-nonneg [s : (& str)] [prefix : (& str)]) : i64
   (let
@@ -1699,9 +1694,7 @@
   [fn-sym : (& str)]
   [function-section : bool]
   [cold-section? : bool]) : unit
-  (when
-    (or (< st.fn 0) (= (array-ref dbg-unit.fns.slots st.fn).function-id -1))
-    (return unit))
+  (unless (mir_dbg.mir-debug-has-backtrace-row? dbg-unit st.fn) (return unit))
   (let
     [f (& (array-ref dbg-unit.fns.slots st.fn))]
     (if coff
@@ -1844,7 +1837,11 @@
     [(not fn-unit.function-section) (push-str! out ".text\n")]
     [coff
       (mark-symbol-name! interned (& fn-unit.symbol))
-      (push-str! out ".section .text,\"xr\",one_only,")
+      (push-str!
+        out
+        (if (mir_obj.mir-local-function? (& fn-unit.symbol))
+          ".section .text,\"xr\",discard,"
+          ".section .text,\"xr\",one_only,"))
       (push-str! out (& fn-unit.symbol))
       (push-nl! out)]
     [else
@@ -1987,7 +1984,10 @@
           (push-str! out (& fn-unit.readable-symbol))
           (push-nl! out))
         (when
-          (not (string.eq (& fn-sym) "__tl$c_entry"))
+          (not
+            (or
+              (string.eq (& fn-sym) "__tl$c_entry")
+              (mir_obj.mir-local-function? (& fn-sym))))
           (push-str! out ".globl ")
           (push-str! out (& fn-sym))
           (push-nl! out)
@@ -2421,7 +2421,7 @@
         (print-abort-row-macro! out object-unit.coff fsec-rows?)))
     (for [i (iterator.range 0 n)]
       (set! (array-ref inline-folds i) (i64_vec.new)))
-    ;; Pre-classify folded functions matching `mir-emit-all-functions!`.
+    ;; Pre-classify folded functions matching `mir-emit-all-functions-tracked!`.
     (when
       folds?
       (for [i (iterator.range 0 n)]
@@ -2489,6 +2489,10 @@
   (match section
     [(NoSection) unit]
     [(Data) (push-str! out ".data\n")]
+    [(Bss)
+      (if coff
+        (push-str! out ".section .bss,\"bw\"\n")
+        (push-str! out ".section .bss\n"))]
     [(Rodata)
       (if coff
         (push-str! out ".section .rdata,\"dr\"\n")
@@ -2567,11 +2571,6 @@
           (push-str! out ".globl ")
           (push-str! out name)
           (push-nl! out)]
-        [(TypeObject name)
-          (mark-symbol-name! interned name)
-          (push-str! out "    .type ")
-          (push-str! out name)
-          (push-str! out ",@object\n")]
         [(Common name size alignment)
           (mark-symbol-name! interned name)
           (push-str! out ".comm ")

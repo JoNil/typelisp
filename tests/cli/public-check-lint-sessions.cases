@@ -70,12 +70,20 @@ sh grep -q 'warning\[unused-must-use-value\]' "{{dir}}/single-check.err"
 case check-lint-session-counters
 file pkg/typelisp.pkg
 (package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (stdlib-root "../override" "../roots")
   (lint (rule unused-variable warn)))
+end-file
+file roots/replay_value.tl
+(define value : i64 1)
+end-file
+file override/unrelated.tl
+(define value : i64 0)
 end-file
 file pkg/src/main.tl
 (import helper)
+(import stdlib.replay_value as external)
 
-(define (main-value) : i64 (helper.value 1))
+(define (main-value) : i64 (helper.value external.value))
 end-file
 file pkg/src/helper.tl
 (define (value [x : i64]) : i64 x)
@@ -112,11 +120,12 @@ sh grep -q '^Fresh ' "{{dir}}/fresh.out"
 # An archive predicted fresh that its load proves stale is rebuilt with the
 # lint scanned, exactly as a stale build is.
 step build-mispredicted
-sh printf x >> "{{dir}}/pkg/$(sed -n 's/^Fresh //p' "{{dir}}/fresh.out")"
+sh cp "{{dir}}/roots/replay_value.tl" "{{dir}}/override/replay_value.tl"
 exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/rescan.json"
 exit 0
 sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "typecheck")] | length == 1' "{{dir}}/rescan.json" >/dev/null
 sh jq -e -s 'any(.[]; .kind == "compiler-phase" and .phase == "lint-scan")' "{{dir}}/rescan.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .path == "src/main.tl" and (.phase == "load" or .phase == "lint-scan")) | .phase] == ["load","lint-scan","load"]' "{{dir}}/rescan.json" >/dev/null
 step build-mispredicted-fresh-again
 exec "{{compiler}}" build
 exit 0

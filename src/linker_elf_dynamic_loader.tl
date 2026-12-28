@@ -38,8 +38,13 @@
   ;; The PT_INTERP path without its NUL, or "".
   (interpreter String)
   (soname String)
-  ;; The DT_RUNPATH value, entries joined by `:`, or "".
+  ;; The DT_RUNPATH (or DT_RPATH when `use-rpath` is true) value, entries
+  ;; joined by `:`, or "".
   (runpath String)
+  (use-rpath bool)
+  (gc-sections bool)
+  ;; 0: none, 1: SHA-1, 2: SHA-256.
+  (build-id i64)
   (flags u64)
   (flags-1 u64)
   (debug bool)
@@ -64,6 +69,9 @@
     ""
     ""
     ""
+    false
+    false
+    0
     (cast 0 : u64)
     (cast 0 : u64)
     false
@@ -159,6 +167,14 @@
             (Ok plan))))]
     [_
       (fail "a dynamic executable requires the profile's explicit interpreter")]))
+
+;; An explicit external-compatibility rpath/runpath entry: must be non-empty
+;; and contain no NUL byte.
+(define (external-rpath-problem [path : (& str)]) : String
+  (cond
+    [(= (string.string-length path) 0) "empty path"]
+    [(>= (string.index-of-byte path 0 (cast 0 : u8)) 0) "NUL byte inside path"]
+    [else ""]))
 
 ;; $ORIGIN policy: the profile declares a logical root `origin`, and each
 ;; allowed subpath as a profile file under it. Any other root, which would be
@@ -342,6 +358,10 @@
       (match output
         [(bind.Dso) false]
         [_ true])]
+    [external? : bool
+      (match (& semantic.manifest.reproducibility)
+        [(native.ExplicitExternalCompatibility) true]
+        [_ false])]
     [relro : bool (relro? semantic)]
     ;; A control replaces the profile's interpreter; `ProfileInterpreter`
     ;; keeps it.
@@ -350,6 +370,10 @@
     [interpreter-control : bool false]
     [soname : String ""]
     [runpath : String ""]
+    [rpath : String ""]
+    [origin : bool false]
+    [gc-sections : bool false]
+    [build-id : i64 0]
     (for [event (& semantic.manifest.events)]
       (match (& event.payload)
         [(native.Control control)
@@ -360,21 +384,68 @@
                 [(native.ProfileInterpreter) unit]
                 [_ (set! interpreter policy)])]
             [(native.SonameControl name) (set! soname (string.copy name))]
-            [(native.RpathControl _)
-              (return
-                (fail
-                  "DT_RPATH is not supported; the profile must use DT_RUNPATH"))]
+            [(native.RpathControl path)
+              (if (and external? (string.eq (& path.root-id) "external"))
+                (let
+                  [problem : String (external-rpath-problem (& path.relative))]
+                  (when
+                    (> (string.string-length (& problem)) 0)
+                    (return (fail (& (cat.str-cat "rpath: " problem)))))
+                  (set!
+                    rpath
+                    (if (= (string.string-length (& rpath)) 0)
+                      (string.copy (& path.relative))
+                      (cat.str-cat rpath ":" (string.copy (& path.relative))))))
+                (return
+                  (fail
+                    "DT_RPATH is not supported; the profile must use DT_RUNPATH")))]
             [(native.RunpathControl path)
-              (match (runpath-entry (& semantic.profile) path)
-                [(Ok entry)
+              (if (and external? (string.eq (& path.root-id) "external"))
+                (let
+                  [problem : String (external-rpath-problem (& path.relative))]
+                  (when
+                    (> (string.string-length (& problem)) 0)
+                    (return (fail (& (cat.str-cat "runpath: " problem)))))
                   (set!
                     runpath
                     (if (= (string.string-length (& runpath)) 0)
-                      entry.runpath
-                      (cat.str-cat runpath ":" entry.runpath)))]
-                [(Err why) (return (Err why))])]
+                      (string.copy (& path.relative))
+                      (cat.str-cat runpath ":" (string.copy (& path.relative))))))
+                (match (runpath-entry (& semantic.profile) path)
+                  [(Ok entry)
+                    (set!
+                      runpath
+                      (if (= (string.string-length (& runpath)) 0)
+                        entry.runpath
+                        (cat.str-cat runpath ":" entry.runpath)))]
+                  [(Err why) (return (Err why))]))]
+            [(native.SectionGcControl policy)
+              (set!
+                gc-sections
+                (match policy
+                  [(native.CollectUnusedSections) true]
+                  [(native.KeepAllSections) false]))]
+            [(native.DebugControl policy)
+              (match (& policy.build-id)
+                [(native.NoBuildId) (set! build-id 0)]
+                [(native.ContentBuildId) (set! build-id 1)]
+                [(native.ExplicitBuildId _)
+                  (return (fail "explicit build IDs are not supported"))])]
             [_ unit])]
+        [(native.ExternalArgument arg)
+          (when
+            external?
+            (cond
+              [(string.eq (& arg.argv-element) "-z origin") (set! origin true)]
+              [(string.eq (& arg.argv-element) "--build-id=sha256")
+                (set! build-id 2)]
+              [else unit]))]
         [_ unit]))
+    (when
+      (and
+        (> (string.string-length (& rpath)) 0)
+        (> (string.string-length (& runpath)) 0))
+      (return (fail "cannot emit both DT_RPATH and DT_RUNPATH")))
     (when
       (and (not executable) interpreter-control)
       (return (fail "a shared object cannot request an interpreter")))
@@ -396,13 +467,25 @@
           [(bind.DynamicExec) (bind.DynamicExec)]
           [(bind.Dso) (bind.Dso)]))
       (set! plan.soname soname)
-      (set! plan.runpath runpath)
+      (if (> (string.string-length (& rpath)) 0)
+        (begin
+          (set! plan.runpath rpath)
+          (set! plan.use-rpath true))
+        (begin
+          (set! plan.runpath runpath)
+          (set! plan.use-rpath false)))
+      (set! plan.gc-sections gc-sections)
+      (set! plan.build-id build-id)
       (set! plan.relro relro)
       (set! plan.debug executable)
       (when
         relro
         (set! plan.flags dynamic.df-bind-now)
         (set! plan.flags-1 dynamic.df-1-now))
+      (when
+        origin
+        (set! plan.flags (bit-or plan.flags dynamic.df-origin))
+        (set! plan.flags-1 (bit-or plan.flags-1 dynamic.df-1-origin)))
       (when
         (match output
           [(bind.Pie) true]
@@ -467,7 +550,9 @@
         (set!
           (array-ref rows count)
           (dynamic.DynamicEntry
-            dynamic.dt-runpath
+            (if p.use-rpath
+              dynamic.dt-rpath
+              dynamic.dt-runpath)
             (cast (array-ref strings.names 1).offset : u64)))
         (+= count 1))
       (when

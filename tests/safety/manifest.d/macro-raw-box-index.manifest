@@ -1,0 +1,2 @@
+macro_raw_box_index_reject|check-fail|tests/safety/macro_typed_operand/raw_box_index_reject.tl|tests/safety/macro_typed_operand/raw_box_index_reject.tl:9:11|error[E0206]: typecheck: macro operand typecheck failed: typecheck: annotation type mismatch: expected bool, found i32
+macro_raw_box_index_ok|check-ok|tests/safety/macro_typed_operand/raw_box_index_ok.tl|-|-

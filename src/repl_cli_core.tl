@@ -318,6 +318,7 @@
         " "
         (repl-type-render (ast.ty-node-get inner))
         ")")]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "(:invalidate "

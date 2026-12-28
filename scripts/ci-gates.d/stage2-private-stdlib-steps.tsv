@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-private-stdlib-steps	4	all	stage2 steps private to the stdlib	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/private-stdlib-steps.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that only a module loaded from the embedded, the prebuilt or a named stdlib directory may write the steps that move an element out of storage, in every command, package and macro.

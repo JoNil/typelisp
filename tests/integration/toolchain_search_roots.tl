@@ -358,21 +358,33 @@
             (str_cat.str-cat
               "the unchanged tree revalidates: "
               (revalidated (& plan) (& profile))))
-          ;; A search directory replaced by a symlink after import.
+          ;; A search directory replaced by a valid directory symlink still
+          ;; revalidates on Linux.
           (sh!
             (str_cat.str-cat
               "set -e; cd '"
               (string.copy root)
               "'; rmdir usr/lib/extra; ln -s ../../opt/libs usr/lib/extra"))
+          (check!
+            (empty? (& (revalidated (& plan) (& profile))))
+            (str_cat.str-cat
+              "a symlink to a real search directory revalidates: "
+              (revalidated (& plan) (& profile))))
+          ;; A search directory replaced by a dangling symlink is rejected.
+          (sh!
+            (str_cat.str-cat
+              "set -e; cd '"
+              (string.copy root)
+              "'; rm usr/lib/extra; ln -s ../../opt/missing usr/lib/extra"))
           (let
             [why : String (revalidated (& plan) (& profile))]
             (check!
               (and
                 (string.contains (& why) "sysroot/extra")
-                (or
-                  (string.contains (& why) "escapes-root")
-                  (string.contains (& why) "unexpected-node")))
-              (str_cat.str-cat "a symlinked search directory is rejected: " why)))
+                (string.contains (& why) "missing-file"))
+              (str_cat.str-cat
+                "a dangling symlinked search directory is rejected: "
+                why)))
           (check!
             (match (discovery_import.import-plan (& plan))
               [(ErrImportRun message)

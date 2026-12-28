@@ -375,7 +375,13 @@
     (return (process-runtime-hold-stdin)))
   (process-runtime-check-start-stdin)
   (process-runtime-check-stdin
-    (process-runtime-large-stdin-from "stdin\0\r\n!" 0))
+    (process-runtime-large-stdin-from
+      (str_cat.str-cat
+        "stdin"
+        (byte_buf.to-string
+          (byte_buf.from-array (__tl_make-array (cast 0 : u8))))
+        "\r\n!")
+      0))
   (process-runtime-check-stdin "")
   (process-runtime-check-env-removal)
   (if (string.eq (env.path-list-separator) ";")

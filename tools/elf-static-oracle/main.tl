@@ -1,5 +1,6 @@
 ;; Test access to the object route and structural readback for deliberately
 ;; malformed inputs. Public executables use the compiler's ordinary driver.
+(import package_archive as pa)
 (import linker_elf_static as linker)
 (import linker_elf_partial as partial)
 (import driver as bench)
@@ -244,11 +245,13 @@
       (compiler-frames (io.arg 2) true (io.arg 3) (io.arg 4))]
     [(string.eq (io.arg 1) "--compiler-debug-link")
       (match (linker.link-with-debug-sections
+        (& (pa.empty))
         (io.arg 2)
         (io.arg 3)
         (io.arg 4)
         (linker.compiler-link-origins)
         (linker.RequireDwarf)
+        false
         false
         false).result
         [(Linked) (graph.Status.Ok)]
@@ -265,13 +268,15 @@
       (semantic-id (io.arg 2) (io.arg 3) (io.arg 4) (io.arg 5))]
     [else
       (match (linker.link-with-debug-sections
+        (& (pa.empty))
         (io.arg 1)
         (io.arg 2)
         (io.arg 3)
         (cli-origins)
         (linker.Preserve)
         (compact-argument? 4)
-        false).result
+        false
+        (and (> (io.arg-count) 4) (string.eq (io.arg 4) "live"))).result
         [(Linked) (graph.Status.Ok)]
         [(Failed failure) (graph.Status.Err failure.message)])])
     [(Ok) 0]

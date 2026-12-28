@@ -73,6 +73,9 @@
 (define surface-ast-magic : i64
   3544386045472754772)
 (define surface-ast-schema-version : i64
+  ;; 26: `AstStructRepr.Default` carries struct/field `(:align N)` metadata
+  ;; via tag 2 when non-empty (tag 0 remains unaligned Default).
+  ;;
   ;; 25: an extern link row ends with its source span.
   ;;
   ;; 24: AstExpr tag 91 adds private MakeArrayUninit (`__tl_make-array-uninit`).
@@ -146,7 +149,7 @@
   ;; requires TlciProducerIdentityAdmission.ExactMatch and degrades to re-parse),
   ;; so this is a deployment invariant rather than a format-compatibility one --
   ;; but the version still moves whenever the encoding shape does.
-  25)
+  26)
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -299,7 +302,17 @@
     [repr : (& ast.AstStructRepr)])
     (:cold) : unit
     (match (ast.ast-struct-repr-value-ref repr)
-      [(Default) (codec.surface-ast-write-i64! out 0)]
+      [(Default align fields)
+        (if (and (= align 0) (= (ast.ast-field-aligns-len fields) 0))
+          (codec.surface-ast-write-i64! out 0)
+          (begin
+            (codec.surface-ast-write-i64! out 2)
+            (codec.surface-ast-write-i64! out align)
+            (codec.surface-ast-write-i64! out (ast.ast-field-aligns-len fields))
+            (for [index (iterator.range 0 (ast.ast-field-aligns-len fields))]
+              (codec.surface-ast-write-i64!
+                out
+                (ast.ast-field-aligns-ref fields index)))))]
       [(C align fields)
         (codec.surface-ast-write-i64! out 1)
         (codec.surface-ast-write-i64! out align)
@@ -331,13 +344,12 @@
   [fields : (& fields ast.AstFieldDefList)])
   (:cold) : unit
   (match (ast.ast-struct-repr-value-ref repr)
-    [(C _ aligns)
+    [(or (C _ aligns) (Default _ aligns))
       (when
         (> (ast.ast-field-aligns-len aligns) fields.len)
         (codec.surface-ast-reader-fail!
           reader
-          "surface ast: field alignments exceed the struct's fields"))]
-    [(Default) unit]))
+          "surface ast: field alignments exceed the struct's fields"))]))
 
 (define (surface-ast-read-struct-repr!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -346,7 +358,7 @@
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (if (= tag 0)
       (ast.ast-struct-repr-default)
-      (if (= tag 1)
+      (if (or (= tag 1) (= tag 2))
         (let
           [align : i64 (surface-ast-read-declared-align! reader)]
           [count : i64 (codec.surface-ast-read-count! reader)]
@@ -364,7 +376,9 @@
             (codec.surface-ast-reader-fail!
               reader
               "surface ast: field alignment list ends in an absent entry"))
-          (ast.ast-struct-repr-c-with align fields))
+          (if (= tag 1)
+            (ast.ast-struct-repr-c-with align fields)
+            (ast.ast-struct-repr-default-with align fields)))
         (begin
           (codec.surface-ast-reader-fail!
             reader
@@ -469,7 +483,8 @@
           (ast.AstExternLinkInput
             (ast.ast-extern-link-kind-from-tag tag)
             (codec.surface-ast-read-string! reader)
-            (codec.surface-ast-read-span! reader)))))
+            (codec.surface-ast-read-span! reader)
+            false))))
     (ast.AstExternLinkInputList slots count)))
 
 (cfg

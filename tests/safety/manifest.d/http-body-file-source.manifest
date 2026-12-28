@@ -1,0 +1,2 @@
+http_body_file_reuse_reject|check-fail|tests/safety/http_body_file_reuse_reject.tl|-|use of moved value
+http_body_file_handle_reject|check-fail|tests/safety/http_body_file_handle_reject.tl|-|cannot access a private field

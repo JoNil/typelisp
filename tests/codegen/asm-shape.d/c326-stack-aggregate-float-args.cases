@@ -37,5 +37,5 @@ case stack-aggregate-float-args-win64
 target windows-x86_64
 in fn _tl_c_abi_stack_aggregate_float_args_call_f3
 match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
-narrow ranges:movsd .*\(%r[a-z0-9]+\), %xmm0$~call tl_cabi_stack_f3_w24
+narrow ranges:mov(sd .*\(%r[a-z0-9]+\)|aps %xmm[0-9]+), %xmm0$~call tl_cabi_stack_f3_w24
 not-contains movups

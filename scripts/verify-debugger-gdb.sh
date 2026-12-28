@@ -92,12 +92,38 @@ for level in 1 2; do
     ' "$exe.late" || fail "O$level lost a frame around the late prologue of pick"
 done
 
-# A closure entry adapter that must place a register argument below its
-# caller's stack words keeps a frame (gsplit). The only direct call of the
-# target is the adapter's: its frame CFA must hold through that call, and the
-# entry CFA must be back at its ret.
-exe="$WORK/adapter-frame"
+# A closure entry adapter jumps to its target, also when a register argument
+# moves to the stack (gsplit). The target sees the closure call as its caller,
+# and finishing it returns there.
+exe="$WORK/adapter-tail"
 "$COMPILER" build tests/integration/closure_adapter_arity/arity.tl --debug --opt-level 2 -o "$exe"
+objdump -d --no-show-raw-insn "$exe" > "$exe.dis"
+awk '
+    $2 ~ /^callq?$/ && $NF == "<_tl_arity_gsplit>" { calls++ }
+    $2 ~ /^jmpq?$/ && $NF == "<_tl_arity_gsplit>" { jumps++ }
+    END { exit !(calls == 0 && jumps == 1) }
+' "$exe.dis" || fail "the gsplit adapter does not jump to its target"
+gdb -nx -q -batch -ex 'tbreak *_tl_arity_gsplit' -ex run -ex 'bt 2' -ex finish -ex 'bt 1' \
+    "$exe" > "$exe.gdb" 2>&1
+awk '
+    /^#0 / { stop++ }
+    { frame = ($3 == "in") ? $4 : $2 }
+    /^#0 / && stop == 1 { entered = (frame ~ /gsplit$/) }
+    /^#1 / && stop == 1 { caller = frame }
+    /^#0 / && stop == 2 { returned = frame }
+    END { exit !(entered && caller != "" && caller != "??" && returned == caller) }
+' "$exe.gdb" || fail "gsplit does not return to the closure call"
+
+# An adapter that extends the bool of a C function calls it from a frame: its
+# frame CFA must hold through that call, and the entry CFA must be back at its
+# ret. The program only needs an address to call.
+exe="$WORK/adapter-frame"
+printf '%s\n' '(extern (flag [a : i64] [b : f64]) : bool (:symbol "adapter_c_flag"))' \
+    '(define (ask [f : (-> i64 f64 bool)]) (:cold) : i64 (if (f 1 2.0) 1 2))' \
+    '(define (main) : i64 (ask flag))' > "$exe.tl"
+"$COMPILER" compile "$exe.tl" --debug --opt-level 2 -o "$exe.s"
+"$COMPILER" assemble "$exe.s" -o "$exe.o"
+ld -e _tl_start --defsym=adapter_c_flag=0x1000 "$exe.o" -o "$exe"
 objdump -d --no-show-raw-insn "$exe" > "$exe.dis"
 awk '
     function pad(pc) { return substr("0000000000000000", 1, 16 - length(pc)) pc }
@@ -105,11 +131,11 @@ awk '
         pc = pad(substr($1, 1, length($1) - 1))
         if (called) { after = pc; calls++ }
         if (after != "" && ret == "" && $2 ~ /^retq?$/) ret = pc
-        called = ($2 ~ /^callq?$/ && $NF == "<_tl_arity_gsplit>")
+        called = ($2 ~ /^callq?$/ && $NF == "<adapter_c_flag>")
     }
     END { if (calls == 1 && ret != "") print after, ret }
 ' "$exe.dis" > "$exe.pcs"
-read -r after ret < "$exe.pcs" || fail "missing the framed gsplit adapter call and return"
+read -r after ret < "$exe.pcs" || fail "missing the framed adapter call and return"
 check_return_cfa "$exe" "$after" "$ret"
 
 # A package entry's logical owner is empty. Its line table must still use
@@ -421,3 +447,18 @@ for fixture in debug structs; do
     "$WORK/dwarf-inventory" "$WORK/sections" | tee "$WORK/$fixture.scanner.txt"
     grep -q '^units=1 ' "$WORK/$fixture.scanner.txt" || fail "TypeLisp DWARF scanner did not find one unit for $fixture"
 done
+
+for route in prebuilt source; do
+    set --
+    if [ "$route" = source ]; then set -- --no-prebuilt-stdlib; fi
+    exe="$WORK/thread-$route"
+    "$COMPILER" build tests/integration/fatal_backtrace_thread.tl --debug --opt-level 0 "$@" -o "$exe"
+    gdb -nx -q -batch -ex 'break fatal_backtrace_thread.tl:6' -ex run -ex 'info args' -ex bt \
+        -ex 'frame 2' -ex 'info line' "$exe" > "$exe.gdb" 2>&1
+    grep -q '^value = 42$' "$exe.gdb" || fail_with "$exe.gdb" "lost worker argument"
+    grep -q '^#0 .*backtrace-worker-leaf .*fatal_backtrace_thread.tl:6' "$exe.gdb" || fail_with "$exe.gdb" "lost leaf line"
+    grep -q '^#1 .*backtrace-worker .*fatal_backtrace_thread.tl:10' "$exe.gdb" || fail_with "$exe.gdb" "lost caller line"
+    grep -Eq '^#2 .*linux[-_]child[-_]main' "$exe.gdb" || fail_with "$exe.gdb" "lost stdlib thread frame"
+done
+grep -Eq '^Line [0-9]+ of ".*stdlib/thread.tl"' "$WORK/thread-source.gdb" ||
+    fail_with "$WORK/thread-source.gdb" "forcing source did not restore thread source lines"

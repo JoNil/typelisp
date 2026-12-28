@@ -256,7 +256,7 @@
   (irt.instrs
     "%0 = mov %10 : i64
      %1 = add %7, %7 : i64
-     %2 = addr_of %33
+     %2 = addr_of %33 storage 1
      %3 = gep %40, 8 : i64
      %4 = call f(%41, %41) : i64
      %5 = pack [%42, %43] : i64
@@ -438,7 +438,7 @@
       (compiler-live-block-use-def
         (irt.instrs
           "%0 = alloc i64
-           %1 = addr_of %0
+           %1 = addr_of %0 storage 1
            %2 = gep %1, %10 : i64
            %3 = load %2 : i64
            store_ptr %2, %11 : i64

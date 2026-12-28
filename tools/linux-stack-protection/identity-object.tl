@@ -31,6 +31,7 @@
       target
       (string.>int (io.arg 3))
       (be_state.CompilerBackendMode.Scalar)
+      false
       (&mut link-inputs))
       [(Ok object-unit)
         (match (mir_obj.emit-obj (& object-unit) target (io.arg 2) (io.arg 4))

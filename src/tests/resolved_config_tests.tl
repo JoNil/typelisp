@@ -451,10 +451,19 @@
             (env.set! (& key) (& value))
             unit])
         (config-test-check
-          (and
-            (string.eq copy.lock-controls.fault "before-stage")
-            (string.eq (cli.compiler-invocation-origin (& copy) LockFault) key))
-          "lock transactions use the fault and origin captured at submission")))))
+          (cfg
+            package-lock-test-controls
+            (and
+              (string.eq copy.lock-controls.fault "before-stage")
+              (string.eq
+                (cli.compiler-invocation-origin (& copy) LockFault)
+                key))
+            (and
+              (string.eq copy.lock-controls.fault "")
+              (string.eq
+                (cli.compiler-invocation-origin (& copy) LockFault)
+                "compiler default")))
+          "lock controls are captured only when package-lock-test-controls is enabled")))))
 
 (test
   admitted-entry-retains-existing-package-boundary

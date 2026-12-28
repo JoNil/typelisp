@@ -1,6 +1,0 @@
-owner	risk	positive	adversarial
-extern:stdlib.vector/vector-copy-bytes!	abi-callback	-	-
-extern:stdlib.vector/vector-copy-bytes!	aliasing	-	-
-extern:stdlib.vector/vector-copy-bytes!	lifetime-ownership	-	-
-extern:stdlib.vector/vector-copy-bytes!	memory-validity	-	-
-extern:stdlib.vector/vector-copy-bytes!	resource-state	-	-

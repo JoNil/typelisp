@@ -261,6 +261,51 @@ and deadline check. If that check stops a successful connection, the helper
 closes the stream and counts the attempt. `Stopped` also returns the last socket
 error category and the first socket error category for each address family.
 
+## One-shot HTTP file uploads
+
+Use `stdlib.net.http_client.client-request` to validate the request head.
+Choose `(http.HttpRequestBodyFixed n)` for a known, nonnegative byte count.
+For an unknown length, explicitly select
+`(http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))`. The client
+never infers framing from a path or sends a close-delimited request body.
+It rejects `Expect: 100-continue` before sending the request.
+
+With `stdlib.net.http_client` imported as `client` and
+`stdlib.net.http_body_source` as `source`, pass the checked request to
+`(client.client-send-file! (&mut http-client) (&mut resolver) request path (source.default-source-limits) cap)`.
+This opens the file once for reading. The call consumes the request and
+returns the same response owner or failure as `client-send!`. Read a response
+to completion or call `response-abandon!`. The file has already closed by
+the time either result reaches the caller.
+
+For the lower-level exchange API, build a `body-descriptor` from the checked
+plan and call `(source.body-file path descriptor (& upload-limits))`.
+`HttpBodyFileReady` returns the move-only source and its matching
+`HttpBodyOneShot` capability. Use them together. The adapter marks staging
+as sensitive and caps each read at the smallest of the caller's free space,
+the fill limit, the encoder input limit, 65,536 bytes and the remaining byte
+budget. The default source allows 1 GiB and 1,048,576 calls including EOF.
+A short read advances the count. At the declared length, including zero,
+one more one-byte read must observe EOF. A short file, extra data and an I/O
+failure have distinct outcomes. Chunked uploads also probe at the byte cap.
+Each temporary read buffer is released before the next fill.
+
+A path provides no snapshot. Concurrent changes may change the bytes sent.
+Even an empty file cannot be reopened for a preserving redirect, credential
+retry or stale-connection retry. A redirect that discards the body can still
+proceed under the client's policy. Use an immutable byte factory for replay.
+
+Inspect `response-progress` on success or the error's `progress` on failure.
+The `one-shot` field holds `SourceReport` with producer counts and the
+separate close result, or `NoSourceReport` when no source was adopted.
+Open failures carry a sanitized `ClientFileRejected` reason. Read failures
+and length mismatches retain the exchange cause independently of any
+`HttpBodyFileCloseError`. Reports contain no path or payload. An early final
+response stops production and closes the file. Cancellation is checked
+before and after a synchronous read and cannot interrupt a blocking host
+call. Explicit finish or close reports the disposition once. Lexical cleanup
+covers recoverable exits and makes no guarantee after panic or process abort.
+
 ## Checked Rust surface mapping
 
 The issue selects Rust 1.98's stable socket surface as a usability reference

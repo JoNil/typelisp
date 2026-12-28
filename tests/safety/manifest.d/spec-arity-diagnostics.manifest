@@ -1,0 +1,10 @@
+spec_arity_qualified_zero|check-fail|tests/safety/spec_arity/qualified_zero.tl|tests/safety/spec_arity/qualified_zero.tl:4:3|error[E0701]: specialize: arity mismatch: d.pick expected 2 arguments, got 0 arguments
+spec_arity_qualified_few|check-fail|tests/safety/spec_arity/qualified_few.tl|tests/safety/spec_arity/qualified_few.tl:4:3|error[E0701]: specialize: arity mismatch: d.pick expected 2 arguments, got 1 argument
+spec_arity_qualified_many|check-fail|tests/safety/spec_arity/qualified_many.tl|tests/safety/spec_arity/qualified_many.tl:4:24|error[E0701]: specialize: arity mismatch: d.pick expected 2 arguments, got 3 arguments
+spec_arity_module_zero|check-fail|tests/safety/spec_arity/module_zero.tl|tests/safety/spec_arity/module_zero.tl:4:3|error[E0701]: specialize: arity mismatch: dep.pick expected 2 arguments, got 0 arguments
+spec_arity_own_zero|check-fail|tests/safety/spec_arity/own_zero.tl|tests/safety/spec_arity/own_zero.tl:5:3|error[E0701]: specialize: arity mismatch: own-pick expected 2 arguments, got 0 arguments
+spec_arity_single_zero|check-fail|tests/safety/spec_arity/single_zero.tl|tests/safety/spec_arity/single_zero.tl:5:3|error[E0701]: specialize: arity mismatch: single expected 1 argument, got 0 arguments
+spec_arity_single_many|check-fail|tests/safety/spec_arity/single_many.tl|tests/safety/spec_arity/single_many.tl:5:13|error[E0701]: specialize: arity mismatch: single expected 1 argument, got 2 arguments
+spec_arity_valid_ok|run-exit|tests/safety/spec_arity/valid_ok.tl|42|-
+spec_arity_plain_reject|check-fail|tests/safety/spec_arity/plain_reject.tl|tests/safety/spec_arity/plain_reject.tl:4:3|error[E0202]: typecheck: call arity mismatch: d.plain expected 2 arguments, got 1 argument
+spec_arity_bad_comptime|check-fail|tests/safety/spec_arity/bad_comptime.tl|tests/safety/spec_arity/bad_comptime.tl:4:13|error[E0701]: comptime argument 'n' for function 'single' has type bool, expected i64

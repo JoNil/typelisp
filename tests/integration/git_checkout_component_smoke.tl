@@ -98,15 +98,25 @@
           (format.format-debug-string-core input))
         (io.panic "expected rejected component")])))
 
-(define (reject-v1 [input : (& str)] [kind : (& str)] [offset : i64]) : unit
+(define (reject-v1-for
+  [input : (& str)]
+  [kind : (& str)]
+  [offset : i64]
+  [windows? : bool]) : unit
   (let
     [failure : component.AdmissionError
-      (reject input kind offset (component.v1-limits))]
+      (reject input kind offset (component.v1-limits-for windows?))]
     [escaped : String (format.format-debug-string-core input)]
     (require
       (string.eq (& failure.context) (& escaped))
       "rejected escaped context")
     (require (= failure.omitted-context-bytes 0) "complete v1 context")))
+
+(define (reject-v1 [input : (& str)] [kind : (& str)] [offset : i64]) : unit
+  (reject-v1-for input kind offset true))
+
+(define (reject-linux [input : (& str)] [kind : (& str)] [offset : i64]) : unit
+  (reject-v1-for input kind offset false))
 
 (define (reject-utf8
   [input : (& str)]
@@ -115,7 +125,7 @@
   [offset : i64]) : unit
   (let
     [failure : component.AdmissionError
-      (reject input kind offset (component.v1-limits))]
+      (reject input kind offset (component.v1-limits-for true))]
     (match (& failure.kind)
       [(component.UnicodeKey (unicode_key.InvalidUtf8 details))
         (require (= details.sequence-start start) "UTF-8 sequence start")
@@ -166,17 +176,17 @@
   (reject-v1 (octets 120 0xcd 0xb8) "unassigned" 1)
   (reject-v1 (octets 120 0xef 0xb7 0x90) "noncharacter" 1)
   (reject-v1 (octets 120 0xf4 0x8f 0xbf 0xbf) "noncharacter" 1)
-  (accept "é😀" "é😀" 3 (component.v1-limits))
+  (accept "é😀" "é😀" 3 (component.v1-limits-for true))
   (let
     [private-use : String (octets 0xee 0x80 0x80 0xf4 0x8f 0xbf 0xbd)]
-    (accept (& private-use) (& private-use) 3 (component.v1-limits)))
-  (accept "𐐀" "𐐨" 2 (component.v1-limits))
-  (accept "꟎" "꟏" 1 (component.v1-limits)))
+    (accept (& private-use) (& private-use) 3 (component.v1-limits-for true)))
+  (accept "𐐀" "𐐨" 2 (component.v1-limits-for true))
+  (accept "꟎" "꟏" 1 (component.v1-limits-for true)))
 
 (define (assert-forbidden [input : (& str)] [scalar : u32]) : unit
   (let
     [failure : component.AdmissionError
-      (reject input "forbidden" 0 (component.v1-limits))]
+      (reject input "forbidden" 0 (component.v1-limits-for true))]
     (match (& failure.kind)
       [(component.ForbiddenScalar actual)
         (require (= actual scalar) "rejected scalar detail")]
@@ -204,20 +214,20 @@
         [lpt : String (string.concat3-borrowed "LpT" digit "  .txt.log")]
         (reject-v1 (& com) "device" 0)
         (reject-v1 (& lpt) "device" 0))))
-  (accept "COM0" "com0" 4 (component.v1-limits))
-  (accept "COM10" "com10" 5 (component.v1-limits))
-  (accept "COM1x.txt" "com1x.txt" 9 (component.v1-limits))
-  (accept "LPTé.txt" "lpté.txt" 8 (component.v1-limits))
-  (accept "LPT0" "lpt0" 4 (component.v1-limits))
-  (accept "CONIN" "conin" 5 (component.v1-limits))
-  (accept "CONOUT" "conout" 6 (component.v1-limits))
-  (accept "xCON" "xcon" 4 (component.v1-limits))
-  (accept "CONx" "conx" 4 (component.v1-limits))
-  (accept " CON" " con" 4 (component.v1-limits))
-  (accept "CΟN" "cοn" 3 (component.v1-limits))
-  (accept "ＣＯＮ" "con" 3 (component.v1-limits))
-  (accept "CON .txt" "con .txt" 8 (component.v1-limits))
-  (accept "COM⁴" "com4" 4 (component.v1-limits)))
+  (accept "COM0" "com0" 4 (component.v1-limits-for true))
+  (accept "COM10" "com10" 5 (component.v1-limits-for true))
+  (accept "COM1x.txt" "com1x.txt" 9 (component.v1-limits-for true))
+  (accept "LPTé.txt" "lpté.txt" 8 (component.v1-limits-for true))
+  (accept "LPT0" "lpt0" 4 (component.v1-limits-for true))
+  (accept "CONIN" "conin" 5 (component.v1-limits-for true))
+  (accept "CONOUT" "conout" 6 (component.v1-limits-for true))
+  (accept "xCON" "xcon" 4 (component.v1-limits-for true))
+  (accept "CONx" "conx" 4 (component.v1-limits-for true))
+  (accept " CON" " con" 4 (component.v1-limits-for true))
+  (accept "CΟN" "cοn" 3 (component.v1-limits-for true))
+  (accept "ＣＯＮ" "con" 3 (component.v1-limits-for true))
+  (accept "CON .txt" "con .txt" 8 (component.v1-limits-for true))
+  (accept "COM⁴" "com4" 4 (component.v1-limits-for true)))
 
 (define (assert-controls) : unit
   (reject-v1 "" "empty" 0)
@@ -285,15 +295,19 @@
     (for [index (iterator.range 0 (length ordinary))]
       (let
         [name : (& ordinary str) (& (array-ref ordinary index))]
-        (accept name name (string.string-length name) (component.v1-limits)))))
-  (accept (scalar-text 0xad) "" 1 (component.Limits 2 1 0))
-  (accept "／＼：" "/\\:" 3 (component.v1-limits))
-  (accept "．" "." 1 (component.v1-limits))
-  (accept "．．" ".." 2 (component.v1-limits))
-  (accept "／git" "/git" 4 (component.v1-limits))
-  (accept "Å" "å" 1 (component.v1-limits))
-  (accept "Å" "å" 2 (component.v1-limits))
-  (accept "Straße" "strasse" 6 (component.v1-limits)))
+        (accept
+          name
+          name
+          (string.string-length name)
+          (component.v1-limits-for true)))))
+  (accept (scalar-text 0xad) "" 1 (component.Limits 2 1 0 true))
+  (accept "／＼：" "/\\:" 3 (component.v1-limits-for true))
+  (accept "．" "." 1 (component.v1-limits-for true))
+  (accept "．．" ".." 2 (component.v1-limits-for true))
+  (accept "／git" "/git" 4 (component.v1-limits-for true))
+  (accept "Å" "å" 1 (component.v1-limits-for true))
+  (accept "Å" "å" 2 (component.v1-limits-for true))
+  (accept "Straße" "strasse" 6 (component.v1-limits-for true)))
 
 (define (repeated [text : (& str)] [count : i64]) : String
   (let
@@ -309,12 +323,12 @@
     [over-ascii : String (repeated "a" 256)]
     [over : String (repeated (octets 0xff) 256)]
     [bad : component.AdmissionError
-      (reject (& over) "input" 255 (component.v1-limits))]
+      (reject (& over) "input" 255 (component.v1-limits-for true))]
     [shown : String (repeated "\\xff" 255)]
     [expected : String (string.concat3-borrowed "\"" (& shown) "\"")]
-    (accept (& ascii) (& ascii) 255 (component.v1-limits))
+    (accept (& ascii) (& ascii) 255 (component.v1-limits-for true))
     (let
-      [_ (reject (& over-ascii) "input" 255 (component.v1-limits))]
+      [_ (reject (& over-ascii) "input" 255 (component.v1-limits-for true))]
       unit)
     (require
       (string.eq (& bad.context) (& expected))
@@ -325,37 +339,37 @@
     [prefix : String (repeated "a" 254)]
     [input : String (string.concat (& prefix) "é!")]
     [bad : component.AdmissionError
-      (reject (& input) "input" 255 (component.v1-limits))]
+      (reject (& input) "input" 255 (component.v1-limits-for true))]
     [expected : String (string.concat3-borrowed "\"" (& prefix) "\\xc3\"")]
     (require
       (string.eq (& bad.context) (& expected))
       "diagnostic cutoff splits a scalar by byte")
     (require (= bad.omitted-context-bytes 2) "split scalar omission count"))
-  (accept "😀é" "😀é" 3 (component.Limits 6 3 6))
+  (accept "😀é" "😀é" 3 (component.Limits 6 3 6 true))
   (let
-    [_ (reject "😀é" "input" 5 (component.Limits 5 0 0))]
-    [_ (reject "😀é" "utf16" 4 (component.Limits 6 2 6))]
-    [_ (reject "é😀" "utf16" 2 (component.Limits 6 2 6))]
-    [_ (reject "😀é" "key" 4 (component.Limits 6 3 5))]
+    [_ (reject "😀é" "input" 5 (component.Limits 5 0 0 true))]
+    [_ (reject "😀é" "utf16" 4 (component.Limits 6 2 6 true))]
+    [_ (reject "é😀" "utf16" 2 (component.Limits 6 2 6 true))]
+    [_ (reject "😀é" "key" 4 (component.Limits 6 3 5 true))]
     unit)
   (let
     [expanded : String "صلى الله عليه وسلم"]
     [input : String (repeated "ﷺ" 85)]
     [key : String (repeated (& expanded) 85)]
     [size : i64 (string.string-length (& key))]
-    [_ (reject (& input) "key" 252 (component.Limits 255 255 (- size 1)))]
-    (accept (& input) (& key) 85 (component.v1-limits))
-    (accept (& input) (& key) 85 (component.Limits 255 85 size)))
+    [_ (reject (& input) "key" 252 (component.Limits 255 255 (- size 1) true))]
+    (accept (& input) (& key) 85 (component.v1-limits-for true))
+    (accept (& input) (& key) 85 (component.Limits 255 85 size true)))
   (let
     [profiles : (Array component.Limits 7)
       (array
-        (component.Limits -1 1 1)
-        (component.Limits 1 -1 1)
-        (component.Limits 1 1 -1)
-        (component.Limits 256 255 16384)
-        (component.Limits 255 256 16384)
-        (component.Limits 255 255 16385)
-        (component.Limits 9223372036854775807 1 1))]
+        (component.Limits -1 1 1 true)
+        (component.Limits 1 -1 1 true)
+        (component.Limits 1 1 -1 true)
+        (component.Limits 256 255 16384 true)
+        (component.Limits 255 256 16384 true)
+        (component.Limits 255 255 16385 true)
+        (component.Limits 9223372036854775807 1 1 true))]
     (for [profile (& profiles)]
       (let
         [bad : component.AdmissionError (reject "" "profile" 0 (deref profile))]
@@ -373,30 +387,30 @@
   (reject-v1 "con." "trailing" 3)
   (reject-v1 ".git " "trailing" 4)
   (let
-    [_ (reject "" "empty" 0 (component.Limits 0 0 0))]
-    [_ (reject "a/." "key" 0 (component.Limits 3 3 0))]
-    [_ (reject "a/." "forbidden" 1 (component.Limits 3 3 1))]
-    [_ (reject "a/." "utf16" 0 (component.Limits 3 0 1))]
+    [_ (reject "" "empty" 0 (component.Limits 0 0 0 true))]
+    [_ (reject "a/." "key" 0 (component.Limits 3 3 0 true))]
+    [_ (reject "a/." "forbidden" 1 (component.Limits 3 3 1 true))]
+    [_ (reject "a/." "utf16" 0 (component.Limits 3 0 1 true))]
     [_
       (reject
         (octets 120 0xef 0xbf 0xbf)
         "noncharacter"
         1
-        (component.Limits 4 1 16384))]
+        (component.Limits 4 1 16384 true))]
     [_
       (reject
         (octets 120 0xcd 0xb8)
         "unassigned"
         1
-        (component.Limits 3 1 16384))]
-    [_ (reject ".git" "key" 3 (component.Limits 4 4 3))]
-    [_ (reject "CON" "utf16" 2 (component.Limits 3 2 16384))]
+        (component.Limits 3 1 16384 true))]
+    [_ (reject ".git" "key" 3 (component.Limits 4 4 3 true))]
+    [_ (reject "CON" "utf16" 2 (component.Limits 3 2 16384 true))]
     [escaped : component.AdmissionError
       (reject
         (octets 0 9 10 13 92 34 27 0xff)
         "forbidden"
         0
-        (component.v1-limits))]
+        (component.v1-limits-for true))]
     (require
       (string.eq (& escaped.context) "\"\\0\\t\\n\\r\\\\\\\"\\x1b\\xff\"")
       "literal Debug escape oracle")))
@@ -406,22 +420,22 @@
   (let
     [marks : String (octets 0xcc 0x81 0xe0 0xbd 0xb3)]
     [key : String (octets 0xe0 0xbd 0xb1 0xe0 0xbd 0xb2 0xcc 0x81)]
-    [_ (reject (& marks) "key" 2 (component.Limits 5 2 6))]
-    [_ (reject (& marks) "utf16" 2 (component.Limits 5 1 6))]
-    (accept (& marks) (& key) 2 (component.Limits 5 2 8))
+    [_ (reject (& marks) "key" 2 (component.Limits 5 2 6 true))]
+    [_ (reject (& marks) "utf16" 2 (component.Limits 5 1 6 true))]
+    (accept (& marks) (& key) 2 (component.Limits 5 2 8 true))
     (require
       (string.eq (& marks) (octets 0xcc 0x81 0xe0 0xbd 0xb3))
       "admitted combining marks retain their original order"))
   ;; A sharp-s expands to "ss" before the invalid lead byte is reached.
   (let
     [broken : String (octets 0xc3 0x9f 0xff)]
-    [_ (reject (& broken) "key" 0 (component.Limits 3 2 1))]
-    [_ (reject (& broken) "InvalidLead" 2 (component.Limits 3 2 2))]
+    [_ (reject (& broken) "key" 0 (component.Limits 3 2 1 true))]
+    [_ (reject (& broken) "InvalidLead" 2 (component.Limits 3 2 2 true))]
     [slash-first : String (octets 47 0xc3 0x9f 0xff)]
-    [_ (reject (& slash-first) "forbidden" 0 (component.Limits 4 3 2))]
-    [_ (reject (& slash-first) "forbidden" 0 (component.Limits 4 3 3))]
+    [_ (reject (& slash-first) "forbidden" 0 (component.Limits 4 3 2 true))]
+    [_ (reject (& slash-first) "forbidden" 0 (component.Limits 4 3 3 true))]
     ;; At byte two the forbidden slash and the first excess key byte coincide.
-    [_ (reject "ß/" "forbidden" 2 (component.Limits 3 2 2))]
+    [_ (reject "ß/" "forbidden" 2 (component.Limits 3 2 2 true))]
     unit))
 
 (define (overwrite! [text : (& str)] [offset : i64] [value : u8]) : unit
@@ -434,7 +448,7 @@
 (define (assert-ownership) : unit
   (let
     [source : String (string.copy "abc")]
-    (match (component.admit (& source) (component.v1-limits))
+    (match (component.admit (& source) (component.v1-limits-for true))
       [(component.Admitted first)
         (require
           (string.eq (& source) "abc")
@@ -442,7 +456,7 @@
         (overwrite! (& source) 0 0xff)
         (let
           [failure : component.AdmissionError
-            (reject (& source) "InvalidLead" 0 (component.v1-limits))]
+            (reject (& source) "InvalidLead" 0 (component.v1-limits-for true))]
           (require
             (string.eq (& source) (octets 0xff 98 99))
             "rejection leaves input unchanged")
@@ -451,7 +465,7 @@
           (require
             (string.eq (& failure.context) "\"\\xffbc\"")
             "owned error context")
-          (accept (& source) "zbc" 3 (component.v1-limits)))]
+          (accept (& source) "zbc" 3 (component.v1-limits-for true)))]
       [_ (io.panic "mutable source fixture must admit")])))
 
 (define (assert-seeded-corpus) : unit
@@ -472,7 +486,7 @@
           (string.slice-view (& buffer) alignment size)
           (& key)
           size
-          (component.v1-limits))
+          (component.v1-limits-for true))
         (let
           [bad : u8
             (cond [(= (% trial 3) 0) 0xff] [(= (% trial 3) 1) 47] [else 0])]
@@ -488,6 +502,78 @@
             (string.eq (string.slice-view (& buffer) alignment size) (& exact))
             "seeded source restoration"))))))
 
+(define (assert-linux-host) : unit
+  (let
+    [linux : component.Limits (component.v1-limits-for false)]
+    (require
+      (= (component.v1-limits).windows? (cfg windows true false))
+      "default host mode matches target")
+    ;; DOS device names, trailing space/dot, Windows punctuation, and git~1
+    ;; are valid on Linux while still folding keys for collision checks.
+    (accept "CON.tl" "con.tl" 6 linux)
+    (accept "aux.c" "aux.c" 5 linux)
+    (accept "NUL" "nul" 3 linux)
+    (accept "PRN" "prn" 3 linux)
+    (accept "COM1" "com1" 4 linux)
+    (accept "LPT9.log" "lpt9.log" 8 linux)
+    (accept "CONIN$" "conin$" 6 linux)
+    (accept "CONOUT$" "conout$" 7 linux)
+    (accept "file:1.tl" "file:1.tl" 9 linux)
+    (accept "a?b*c\"d<e>f\\g|h" "a?b*c\"d<e>f\\g|h" 15 linux)
+    (accept "x." "x." 2 linux)
+    (accept "x " "x " 2 linux)
+    (accept "con." "con." 4 linux)
+    (accept "git~1" "git~1" 5 linux)
+    (accept "ＧＩＴ～１" "git~1" 5 linux)
+    (let
+      [tab : String (scalar-text 9)]
+      (accept (& tab) (& tab) 1 linux))
+    ;; UTF-16 unit limit is not enforced on Linux.
+    (accept "😀é" "😀é" 3 (component.Limits 6 2 6 false))
+    (accept "CON" "con" 3 (component.Limits 3 2 16384 false))
+    ;; Unicode 17 NFKC_CF key folding stays active for assigned scalars.
+    (accept "Foo.tl" "foo.tl" 6 linux)
+    (accept "foo.tl" "foo.tl" 6 linux)
+    (accept "Å" "å" 1 linux)
+    (accept "Å" "å" 2 linux)
+    (accept "Straße" "strasse" 6 linux)
+    ;; Unassigned and noncharacter scalars fall back to ASCII case folding.
+    (let
+      [upper : String (octets 88 0xcd 0xb8)]
+      [lower : String (octets 120 0xcd 0xb8)]
+      [nonchar : String (octets 120 0xef 0xb7 0x90)]
+      [plane-end : String (octets 0xf4 0x8f 0xbf 0xbf)]
+      (accept (& upper) (& lower) 2 linux)
+      (accept (& lower) (& lower) 2 linux)
+      (accept (& nonchar) (& nonchar) 2 linux)
+      (accept (& plane-end) (& plane-end) 2 linux)
+      (let
+        [_ (reject (& upper) "key" 2 (component.Limits 255 255 2 false))]
+        unit))
+    ;; Universal security invariants remain enforced on Linux.
+    (reject-linux "" "empty" 0)
+    (reject-linux "." "dot" 0)
+    (reject-linux ".." "dot" 0)
+    (reject-linux ".git" "git" 0)
+    (reject-linux ".GIT" "git" 0)
+    (reject-linux "．ＧＩＴ" "git" 0)
+    (let
+      [hidden : String (string.concat (scalar-text 0x200c) ".Git")]
+      (reject-linux (& hidden) "git" 0))
+    (reject-linux (octets 0) "forbidden" 0)
+    (reject-linux "/" "forbidden" 0)
+    (reject-linux "a/b" "forbidden" 1)
+    (reject-linux (octets 0xcd 0xb8 47) "forbidden" 2)
+    (reject-linux (octets 0xcd 0xb8 0) "forbidden" 2)
+    (reject-linux (octets 0xcd 0xb8 0xff) "InvalidLead" 2)
+    (reject-linux (octets 47 0xcd 0xb8 0xff) "forbidden" 0)
+    (reject-linux (octets 0xff) "InvalidLead" 0)
+    (let
+      [over : String (repeated "a" 256)]
+      (let
+        [_ (reject (& over) "input" 255 linux)]
+        unit))))
+
 (define (main) : i64
   (assert-utf8)
   (assert-devices)
@@ -497,4 +583,5 @@
   (assert-key-error-order)
   (assert-ownership)
   (assert-seeded-corpus)
+  (assert-linux-host)
   42)

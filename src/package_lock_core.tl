@@ -19,12 +19,14 @@
 (import read as reader)
 (import package_cache_core)
 (import package_dep_core)
+(import package_git_remote as git_remote)
 
 (defstruct PackageLockEntry
   (alias String)
   (url String)
   (pin-kind package_cache_core.PackageCachePinKind)
   (pin-value String)
+  (subdir String)
   (activation package_dep_core.PackageDepActivation)
   (commit String))
 
@@ -145,15 +147,18 @@
   (:cold) : bool
   (let
     [n : i64 (string.string-length value)]
-    [i : i64 0]
-    [ok : bool (> n 0)]
-    (while ok
-      (if (< i n)
-        (if (package-lock-alias-char? (string.string-ref value i))
-          (+= i 1)
-          (set! ok false))
-        (set! ok false)))
-    (= i n)))
+    [slashes : i64 0]
+    [seg : i64 0]
+    (for [i (iterator.range 0 n)]
+      (let
+        [c : char (string.string-ref value i)]
+        (cond
+          [(package-lock-alias-char? c) (+= seg 1)]
+          [(and (= (cast c : i64) 47) (= slashes 0) (> seg 0))
+            (+= slashes 1)
+            (set! seg 0)]
+          [else (return false)])))
+    (> seg 0)))
 
 (define (package-lock-entry-list-fallback)
   (:cold) : PackageLockEntry
@@ -161,6 +166,7 @@
     ""
     ""
     (Rev)
+    ""
     ""
     (package_dep_core.package-dep-activation-default)
     ""))
@@ -180,6 +186,7 @@
     (string.copy (& entry.url))
     (package-lock-pin-kind-copy (& entry.pin-kind))
     (string.copy (& entry.pin-value))
+    (string.copy (& entry.subdir))
     (package_dep_core.clone-package-dep-activation (& entry.activation))
     (string.copy (& entry.commit))))
 
@@ -321,6 +328,8 @@
   (has-url bool)
   (pin PackageLockPin)
   (has-pin bool)
+  (subdir String)
+  (has-subdir bool)
   (context String)
   (targets String)
   (commit String)
@@ -334,6 +343,8 @@
     ""
     false
     (PackageLockPin (Rev) "")
+    false
+    ""
     false
     ""
     ""
@@ -375,6 +386,9 @@
         "package-lock: dependency alias may only contain ASCII letters, digits, '-' and '_'")]
     [(string.eq (& draft.url) "")
       (Err "package-lock: dependency url must not be empty")]
+    [(and draft.has-subdir (not (git_remote.valid-subdir? (& draft.subdir))))
+      (Err
+        "package-lock: dependency subdir must be a clean relative POSIX path")]
     [(not (package_cache_core.package-cache-canonical-commit? (& draft.commit)))
       (Err
         (str_cat.str-cat
@@ -393,6 +407,7 @@
               draft.url
               draft.pin.kind
               draft.pin.value
+              draft.subdir
               activation
               draft.commit))])]))
 
@@ -445,6 +460,17 @@
                   (return (package-lock-duplicate-field (& fname))))
                 (set! next.pin (try (package-lock-field-pin-value ftail)))
                 (set! next.has-pin true)]
+              [(string.eq (& fname) "subdir")
+                (when
+                  next.has-subdir
+                  (return (package-lock-duplicate-field (& fname))))
+                (set!
+                  next.subdir
+                  (try
+                    (package-lock-field-string-value
+                      ftail
+                      (string.copy (& fname)))))
+                (set! next.has-subdir true)]
               [(string.eq (& fname) "context")
                 (unless
                   (string.eq (& next.context) "")
@@ -675,6 +701,9 @@
       (package-lock-emit-string-field "alias" (& entry.alias))
       (package-lock-emit-string-field "url" (& entry.url))
       (package-lock-emit-pin-field kind-name (& entry.pin-value))
+      (if (string.eq (& entry.subdir) "")
+        ""
+        (package-lock-emit-string-field "subdir" (& entry.subdir)))
       (package-lock-emit-symbol-field
         "context"
         (package_dep_core.package-dep-context-name

@@ -1,6 +1,7 @@
 ;; compiler_ffi_abi_tests.tl - Inline tests for the canonical C ABI records:
 ;; C identifier rules, table canonicalization and serialization.
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.test)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -365,3 +366,68 @@ end
   (ffi-abi-test-decode-rejects
     "typelisp-ffi-abi 1\ntarget linux-x86_64\nmodule m\nstruct S 32 8\nfield a 0 0 i64\nfield b 8 0 i64\nfield c 16 0 i64\nfield d 24 0 i64\nend\nstruct Evil 32 8\nfield x 0 576460752303423489 struct S\nend\nexport function f f\nat 1 1 1 9 m.tl\nret i64\nparam ptr struct Evil\nend\n"
     "struct layout mismatch"))
+
+(test
+  ffi-abi-canonical-projection-is-span-and-path-free
+  (let
+    [a : abi.FfiAbiTable
+      (match (abi.ffi-abi-table-finish (ffi-abi-test-order-table))
+        [(Ok t) t]
+        [(Err _) (io.panic "finish a")])]
+    [relocated-exports : test_export_vec.Vec (test_export_vec.new)]
+    (for [i (iterator.range 0 a.exports.len)]
+      (let
+        [e : abi.FfiAbiExport
+          (abi.ffi-abi-export-clone (& (array-ref a.exports.slots i)))]
+        (set! e.path (string.copy "/relocated/other/path/file.tl"))
+        (set! e.span (abi.FfiAbiSpan (+ 100 i) 5 (+ 120 i) 40))
+        (test_export_vec.push-ref! (&mut relocated-exports) e)))
+    (let
+      [b : abi.FfiAbiTable
+        (abi.FfiAbiTable
+          a.schema
+          a.target
+          (string.copy (& a.module))
+          (abi.ffi-abi-sorted-names (& a.opaques))
+          (abi.ffi-abi-structs-in-dependency-order (& a.structs))
+          relocated-exports)]
+      [ca : String (abi.ffi-abi-table-canonical-serialize (& a))]
+      [cb : String (abi.ffi-abi-table-canonical-serialize (& b))]
+      [da : String (abi.ffi-abi-table-semantic-digest (& a))]
+      [db : String (abi.ffi-abi-table-semantic-digest (& b))]
+      (test.assert-false (string.contains (& ca) "\nat ") "no at lines")
+      (test.assert-false (string.contains (& ca) "order.tl") "no source path")
+      (ffi-abi-test-eq
+        (string.copy (& ca))
+        (string.copy (& cb))
+        "canonical text invariant to relocation and line shifts")
+      (ffi-abi-test-eq
+        (string.copy (& da))
+        (string.copy (& db))
+        "semantic digest invariant to relocation and line shifts")
+      (test.assert-i64-eq (string.string-length (& da)) 64 "sha256 hex length")
+      (match (abi.ffi-abi-table-canonical-deserialize (& ca))
+        [(Err msg) (io.panic msg)]
+        [(Ok back)
+          (ffi-abi-test-eq
+            (abi.ffi-abi-table-canonical-serialize (& back))
+            (string.copy (& ca))
+            "canonical round trip")])
+      ;; Canonical deserializer forbids `at` lines.
+      (match (abi.ffi-abi-table-canonical-deserialize
+        (& (abi.ffi-abi-table-serialize (& a))))
+        [(Ok _) (io.panic "canonical decode accepted at line")]
+        [(Err _) unit])
+      ;; Changing target changes semantic digest.
+      (let
+        [win : abi.FfiAbiTable
+          (abi.FfiAbiTable
+            a.schema
+            compiler_abi.CompilerRegTargetAbi.Windows
+            (string.copy (& a.module))
+            (abi.ffi-abi-sorted-names (& a.opaques))
+            (abi.ffi-abi-structs-in-dependency-order (& a.structs))
+            (abi.ffi-abi-exports-sorted (& a.exports)))]
+        (test.assert-false
+          (string.eq (& da) (& (abi.ffi-abi-table-semantic-digest (& win))))
+          "target edit changes semantic digest")))))
