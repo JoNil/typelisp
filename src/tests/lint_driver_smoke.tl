@@ -1064,6 +1064,110 @@
             false))]
       findings.len)))
 
+(define (lint-driver-smoke-unused-unsafe-finding-count
+  [path : (& str)]
+  [source : String]
+  [invocation : (& lint_driver.SelfhostLintInvocation)]) : i64
+  (let
+    [count : i64
+      (match (lint_driver.selfhost-lint-source-findings
+        path
+        source
+        (& (lint_svec.new))
+        (& (lint_driver.SelfhostLintCheckContext.FileContext))
+        (lint_driver.selfhost-lint-language-cfgs invocation)
+        (& invocation.policy)
+        0)
+        [(Ok findings)
+          (driver_tests.selfhost-lint-findings-rule-count
+            (& findings)
+            (lint_core.lint-rule-unused-unsafe-id))]
+        [(Err _) -1])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    (lint_driver.selfhost-lint-unsafe-surface-cache-release!)
+    count))
+
+(define (lint-driver-smoke-unsafe-surface-large-source [count : i64]) : String
+  (let
+    [source : String "(module lists_large)\n"]
+    (for [index (iterator.range 0 count)]
+      (if (= (% index 2) 0)
+        (set!
+          source
+          (str_cat.str-cat
+            source
+            "(define (bulk-"
+            (string.int->string index)
+            " [x : i64]) : i64 x)\n"))
+        (set!
+          source
+          (str_cat.str-cat
+            source
+            "(unsafe (define (bulk-"
+            (string.int->string index)
+            " [x : i64]) : i64 x))\n"))))
+    source))
+
+(define (lint-driver-smoke-unsafe-surface-lists-self-test) : i64
+  (load.compiler-load-test-mkdir "target/lint_unsafe_surface")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_surface/lists_empty.tl"
+    "(module lists_empty)")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_surface/lists_mixed.tl"
+    "(module lists_mixed)
+(defmacro (identity [x : Expr]) : Expr x)
+(define (safe-value [x : i64]) : i64 x)
+(unsafe (define (unsafe-value [x : i64]) : i64 x))
+(defstruct Thing (value i64))
+(defenum Mode (Ready) (Waiting))
+(test hidden unit)")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_surface/lists_large.tl"
+    (lint-driver-smoke-unsafe-surface-large-source 128))
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [empty-warnings : i64
+      (lint-driver-smoke-unused-unsafe-finding-count
+        (& "target/lint_unsafe_surface/lists_empty_main.tl")
+        "(import lists_empty)
+(define (main) : i64
+  (unsafe (+ 1 2)))"
+        (& invocation))]
+    [mixed-safe-warnings : i64
+      (lint-driver-smoke-unused-unsafe-finding-count
+        (& "target/lint_unsafe_surface/lists_mixed_safe_main.tl")
+        "(import lists_mixed)
+(define (main) : i64
+  (unsafe (lists_mixed.safe-value 1)))"
+        (& invocation))]
+    [mixed-unsafe-warnings : i64
+      (lint-driver-smoke-unused-unsafe-finding-count
+        (& "target/lint_unsafe_surface/lists_mixed_unsafe_main.tl")
+        "(import lists_mixed)
+(define (main) : i64
+  (unsafe (lists_mixed.unsafe-value 1)))"
+        (& invocation))]
+    [large-warnings : i64
+      (lint-driver-smoke-unused-unsafe-finding-count
+        (& "target/lint_unsafe_surface/lists_large_main.tl")
+        "(import lists_large)
+(define (main) : i64
+  (begin
+    (unsafe (lists_large.bulk-0 1))
+    (unsafe (lists_large.bulk-126 1))
+    (unsafe (lists_large.bulk-1 1))
+    (unsafe (lists_large.bulk-127 1))
+    0))"
+        (& invocation))]
+    (cond
+      [(!= empty-warnings 1) 188]
+      [(!= mixed-safe-warnings 1) 189]
+      [(!= mixed-unsafe-warnings 0) 190]
+      [(!= large-warnings 2) 191]
+      [else 42])))
+
 (define (lint-driver-smoke-unsafe-surface-self-test) : i64
   (load.compiler-load-test-mkdir "target/lint_unsafe_surface")
   (lint-driver-smoke-write-text
@@ -2783,6 +2887,10 @@
     [unused-unsafe-result : i64 (lint-driver-smoke-unused-unsafe-self-test)]
     [raw-arena-result : i64 (lint-driver-smoke-raw-arena-op-self-test)]
     [unsafe-surface-result : i64 (lint-driver-smoke-unsafe-surface-self-test)]
+    [unsafe-surface-lists-result : i64
+      (lint-driver-smoke-unsafe-surface-lists-self-test)]
+    [unsafe-surface-copy-lists-result : i64
+      (driver_tests.selfhost-lint-unsafe-surface-lists-self-test)]
     [arena-interop-effect-result : i64
       (lint-driver-smoke-arena-interop-effect-self-test)]
     [copy-result : i64 (lint-driver-smoke-copy-on-update-struct-self-test)]
@@ -2823,6 +2931,9 @@
       [(!= unused-unsafe-result 42) unused-unsafe-result]
       [(!= raw-arena-result 42) raw-arena-result]
       [(!= unsafe-surface-result 42) unsafe-surface-result]
+      [(!= unsafe-surface-lists-result 42) unsafe-surface-lists-result]
+      [(!= unsafe-surface-copy-lists-result 42)
+        unsafe-surface-copy-lists-result]
       [(!= arena-interop-effect-result 42) arena-interop-effect-result]
       [(!= copy-result 42) copy-result]
       [(!= dotted-compat-result 42) dotted-compat-result]

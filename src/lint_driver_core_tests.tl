@@ -1981,6 +1981,188 @@ end
       [(!= (selfhost-lint-batch-self-test) 42) 43]
       [else 42])))
 
+(define (selfhost-lint-surface-summary-from-source [source : String]) : compiler_load.CompilerLoadSurfaceSummary
+  (let
+    [path : String "target/lint_driver_core_tests/unsafe_surface_lists.tl"]
+    (match (parser.parse-ast-source-diagnostic
+      (string.copy (& path))
+      (& source))
+      [(Ok program)
+        (match (compiler_load.compiler-load-surface-summary-build
+          (& path)
+          0
+          ""
+          (& program)
+          0
+          false)
+          [(Ok summary) summary]
+          [(Err _)
+            (io.panic
+              "lint_driver_core_tests: unsafe-surface summary build failed")])]
+      [(Err _) (io.panic "lint_driver_core_tests: unsafe-surface parse failed")])))
+
+(define (selfhost-lint-surface-mark-generated
+  [summary : (&mut summary compiler_load.CompilerLoadSurfaceSummary)]
+  [generated-name : String]) : unit
+  (let
+    [count : i64
+      (compiler_load.compiler-load-surface-decl-list-count (& summary.decls))]
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (&mut (array-ref summary.decls.slots index))]
+        (when
+          (string.eq (ci.intern-str decl.name) generated-name)
+          (set! decl.has-generated-meta true))))))
+
+(define (selfhost-lint-unsafe-surface-fact-at-ok?
+  [names : (& names lint_driver.SelfhostLintUnsafeSurfaceNames)]
+  [index : i64]
+  [want : String]
+  [unsafe : bool]) : bool
+  (let
+    [fact : (& names lint_driver.SelfhostLintUnsafeSurfaceName)
+      (& (array-ref names.slots index))]
+    (and (string.eq fact.name want) (= fact.requires-unsafe unsafe))))
+
+(define (selfhost-lint-unsafe-surface-large-source [count : i64]) : String
+  (let
+    [source : String
+      "(module surface_lists_large)
+(defmacro (ignored-large [x : Expr]) : Expr x)
+"]
+    (for [index (iterator.range 0 count)]
+      (if (= (% index 2) 0)
+        (set!
+          source
+          (str_cat.str-cat
+            source
+            "(define (bulk-"
+            (string.int->string index)
+            " [x : i64]) : i64 x)\n"))
+        (set!
+          source
+          (str_cat.str-cat
+            source
+            "(unsafe (define (bulk-"
+            (string.int->string index)
+            " [x : i64]) : i64 x))\n"))))
+    (str_cat.str-cat source "(define (generated-large [x : i64]) : i64 x)\n")))
+
+(define (selfhost-lint-unsafe-surface-lists-self-test) : i64
+  (let
+    [empty-source : String "(module surface_lists_empty)"]
+    [empty-summary : compiler_load.CompilerLoadSurfaceSummary
+      (selfhost-lint-surface-summary-from-source empty-source)]
+    [empty-names : lint_driver.SelfhostLintUnsafeSurfaceNames
+      (lint_driver.selfhost-lint-unsafe-surface-copy-decls
+        (& empty-summary.decls)
+        empty-summary.declaration-module-id)]
+    [mixed-source : String
+      "(module surface_lists_mixed)
+(define (safe-one [x : i64]) : i64 x)
+(unsafe (define (danger-one [x : i64]) : i64 x))
+(defstruct Pair (x i64))
+(defenum Mode (Ready) (Waiting))
+(defdispatch Select (scalar safe-one) (avx2 safe-one))
+(defmacro (ignored [x : Expr]) : Expr x)
+(test hidden unit)
+(define value : i64 1)
+(define (generated-one [x : i64]) : i64 x)
+(module nested.surface_lists
+  (define (foreign-one [x : i64]) : i64 x))"]
+    [mixed-summary : compiler_load.CompilerLoadSurfaceSummary
+      (selfhost-lint-surface-summary-from-source mixed-source)]
+    [_mark : unit
+      (selfhost-lint-surface-mark-generated
+        (&mut mixed-summary)
+        "generated-one")]
+    [mixed-names : lint_driver.SelfhostLintUnsafeSurfaceNames
+      (lint_driver.selfhost-lint-unsafe-surface-copy-decls
+        (& mixed-summary.decls)
+        mixed-summary.declaration-module-id)]
+    [large-source : String (selfhost-lint-unsafe-surface-large-source 128)]
+    [large-summary : compiler_load.CompilerLoadSurfaceSummary
+      (selfhost-lint-surface-summary-from-source large-source)]
+    [_mark-large : unit
+      (selfhost-lint-surface-mark-generated
+        (&mut large-summary)
+        "generated-large")]
+    [large-names : lint_driver.SelfhostLintUnsafeSurfaceNames
+      (lint_driver.selfhost-lint-unsafe-surface-copy-decls
+        (& large-summary.decls)
+        large-summary.declaration-module-id)]
+    (cond
+      [(!= (array-length empty-names.slots) 0) 601]
+      [(!= empty-names.len 0) 602]
+      [(!= mixed-names.len 5) 603]
+      [(!= (array-length mixed-names.slots) 10) 604]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& mixed-names)
+            0
+            "safe-one"
+            false))
+        605]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& mixed-names)
+            1
+            "danger-one"
+            true))
+        606]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& mixed-names)
+            2
+            "Pair"
+            false))
+        607]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& mixed-names)
+            3
+            "Mode"
+            false))
+        608]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& mixed-names)
+            4
+            "Select"
+            false))
+        609]
+      [(!= large-names.len 128) 610]
+      [(!= (array-length large-names.slots) 130) 611]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& large-names)
+            0
+            "bulk-0"
+            false))
+        612]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& large-names)
+            1
+            "bulk-1"
+            true))
+        613]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& large-names)
+            64
+            "bulk-64"
+            false))
+        614]
+      [(not
+          (selfhost-lint-unsafe-surface-fact-at-ok?
+            (& large-names)
+            127
+            "bulk-127"
+            true))
+        615]
+      [else 42])))
+
 (define (selfhost-lint-unsafe-surface-cache-parse-count) : i64
   lint_driver.selfhost-lint-unsafe-surface-parse-count)
 
