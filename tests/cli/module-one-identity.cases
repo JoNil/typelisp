@@ -91,7 +91,7 @@ frame() { printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -
 } | "$1" lsp
 end-file
 
-case c447-one-identity-files
+case module-one-identity-files
 each alias selected renamed wildcard own-name other-names no-line indirect both-indirect idle-selected idle-wildcard entry entry-indirect
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/plain"
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
@@ -147,7 +147,7 @@ step package-file-ba
 exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" run file/ba.tl
 
 # An idle alias brings no file, and one file reached twice is one source.
-case c447-one-identity-accepted
+case module-one-identity-accepted
 each ok-idle-alias ok-idle-both ok-idle-inside ok-idle-entry ok-twice ok-generated
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/plain"
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
@@ -176,7 +176,7 @@ exec sh "{{work}}/want.sh" 23 "{{compiler}}" run file/ab.tl
 
 # Lying below a stdlib root makes a file neither the stdlib's nor another file's
 # equal: a root supplies the module a file is found as, and nothing else.
-case c447-one-identity-below-root
+case module-one-identity-below-root
 each dot dot-slash absolute variable
 sh sh "{{work}}/program.sh" alias "{{dir}}/p"
 sh sh "{{work}}/program.sh" entry "{{dir}}/e"
@@ -211,7 +211,7 @@ step edited
 exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" root:stdlib.clone "{{compiler}}" check stdlib/clone.tl
 
 # The same through a manifest's root.
-case c447-one-identity-below-manifest-root
+case module-one-identity-below-manifest-root
 sh sh "{{work}}/program.sh" alias "{{dir}}/src" src.
 file ab.pkg
 (package (name "app") (version "1") (kind bin) (entry "src/ab.tl") (stdlib-root "."))
@@ -230,7 +230,7 @@ exec sh "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" run
 
 # A `(module ...)` body belongs to no file: it joins the module of a file with
 # its name, and a name that both declare is an error.
-case c447-one-identity-bodies
+case module-one-identity-bodies
 each file-first body-first
 file b.tl
 (module util)
@@ -275,7 +275,7 @@ stderr contains duplicate value declaration util/two
 # A file outside the stdlib cannot take the name of a stdlib module that the
 # program loads, wherever it is loaded: beside it, below another stdlib module
 # or as part of the prelude.
-case c447-one-identity-stdlib
+case module-one-identity-stdlib
 each named own-first wildcard hidden hidden-first prelude prelude-comptime entry
 file base64.tl
 (module stdlib.base64)
@@ -344,7 +344,7 @@ stdout contains "code":"E0305"
 
 # Every program links the runtime, so no file can take its name: not in a
 # library, whose build loads no runtime, and not in a program that uses it.
-case c447-one-identity-runtime
+case module-one-identity-runtime
 each macro foreach comptime
 sh CCV_name=c254_private_intrinsic_forged_runtime_{{each}}_reject
 sh cp "{{root}}/tests/safety/{{name}}.tl" "{{dir}}/forged.tl"
@@ -354,7 +354,7 @@ exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" check 
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" build forged.tl -o "{{native-dir}}/out{{exe}}"
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" compile forged.tl --no-entry -o "{{native-dir}}/out.s"
 
-case c447-one-identity-runtime-library
+case module-one-identity-runtime-library
 each entry import
 file lib/typelisp.pkg
 (package (name "lib") (version "1") (kind lib) (entry "src/lib.tl"))
@@ -390,7 +390,7 @@ exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" build
 exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" run
 
 # A stdlib name that no loaded module has is the program's own.
-case c447-one-identity-stdlib-free
+case module-one-identity-stdlib-free
 file own.tl
 (module stdlib.base64)
 (define (base64-value [_byte : u8]) : i64 3)
@@ -409,7 +409,7 @@ exec sh "{{work}}/want.sh" 33 "{{compiler}}" run only.tl
 # An edited file of the prelude checked by its name, without its root, is a
 # second file for a module that the compiler already loaded (#12859). `test`
 # loads the named file as the prelude instead, and runs its tests (#8813).
-case c447-one-identity-stdlib-file
+case module-one-identity-stdlib-file
 each clone core_macros comptime runtime
 sh mkdir -p "{{dir}}/stdlib" "{{dir}}/tested/stdlib"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/stdlib/{{each}}.tl"
@@ -434,7 +434,7 @@ stderr contains edited-oops
 
 # Nothing loads these again (see c415-stdlib-entry-conflict for a file that its
 # imports do), so the edited file is the only one and the compiler checks it.
-case c447-one-identity-stdlib-entry
+case module-one-identity-stdlib-entry
 each string eq sync thread
 sh mkdir -p "{{dir}}/stdlib"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/stdlib/{{each}}.tl"
@@ -450,7 +450,7 @@ stderr not-contains E0305
 
 # The file that a named root supplies is the stdlib module however file and root
 # are spelled, edited or not.
-case c447-one-identity-root-spellings
+case module-one-identity-root-spellings
 hosts linux
 each clone runtime eq
 sh mkdir -p "{{dir}}/p" && cp -R "{{root}}/stdlib" "{{dir}}/p/stdlib" && ln -s p "{{dir}}/link"
@@ -468,7 +468,7 @@ step linked
 exec sh -c '! "$1" check "$2" --stdlib-root "$3" 2>&1 | grep E0305' _ "{{compiler}}" stdlib/{{each}}.tl "{{dir}}/link/stdlib"
 
 # An unchanged copy is the stdlib.
-case c447-one-identity-stdlib-copy
+case module-one-identity-stdlib-copy
 each clone core_macros comptime eq sync thread
 sh mkdir -p "{{dir}}/stdlib"
 sh cp "{{root}}/stdlib/{{each}}.tl" "{{dir}}/stdlib/{{each}}.tl"
@@ -478,7 +478,7 @@ exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ./stdlib/{{each}}.tl
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" test --check stdlib/{{each}}.tl
 
 # One file is one source however its path is spelled.
-case c447-one-identity-spellings
+case module-one-identity-spellings
 hosts linux
 file p/main.tl
 (module app)
@@ -547,13 +547,13 @@ exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path "{{dir}}/qlink/
 # An entry file without a (module ...) line that lies in no package holds its
 # file name, however its path is spelled and whatever stdlib root is named. The
 # checkout is a package, so this one runs outside it.
-case c447-one-identity-entry-name
+case module-one-identity-entry-name
 file outside.sh
 # outside.sh: a new folder with no typelisp.pkg above it. TMPDIR may be in one.
 for base in "${TMPDIR:-/tmp}" /tmp "${HOME:-/}" "${USERPROFILE:-/}"; do
   up=$(cd "$base" 2>/dev/null && pwd -P) || continue
   while [ ! -e "$up/typelisp.pkg" ] && [ "$up" != "$(dirname "$up")" ]; do up=$(dirname "$up"); done
-  [ -e "$up/typelisp.pkg" ] || { mktemp -d "$base/c447-outside.XXXXXX"; exit; }
+  [ -e "$up/typelisp.pkg" ] || { mktemp -d "$base/module-one-identity-outside.XXXXXX"; exit; }
 done
 echo "no folder outside every TypeLisp package: tried TMPDIR, /tmp and HOME" >&2
 exit 1
@@ -578,7 +578,7 @@ sh rm -rf "{{out}}"
 
 # In a package a file goes by its path, so its bare name is free for a module of
 # a dependency or of the package, also when the file is run by its path.
-case c447-one-identity-package-file-name
+case module-one-identity-package-file-name
 file json/typelisp.pkg
 (package (name "json") (version "1") (kind lib) (entry "src/json.tl"))
 end-file
@@ -626,7 +626,7 @@ stdout not-contains "code":"E
 
 # Files without a (module ...) line that share a name in different folders of a
 # package, and one file reached under two spellings, stay apart and together.
-case c447-one-identity-folders
+case module-one-identity-folders
 file src/x/util.tl
 (define (two) : i64 3)
 end-file
