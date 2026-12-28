@@ -1216,16 +1216,9 @@
   [mode : String]
   [enum-type : type]
   [nested-alias : comptime.Expr]) : Decls
-  (if (string.eq (comptime.expr-string-value mode) "decode")
-    `(begin
-      (stdlib.serialize.enum-source-import ,enum-type ,nested-alias)
-      (stdlib.serialize.nested-imports-for-enum-payloads
-        ,format-expr
-        ,codec
-        ,mode
-        ,enum-type
-        ,nested-alias))
-    `(stdlib.serialize.nested-imports-for-enum-payloads
+  `(begin
+    (stdlib.serialize.enum-source-import ,enum-type ,nested-alias)
+    (stdlib.serialize.nested-imports-for-enum-payloads
       ,format-expr
       ,codec
       ,mode
@@ -1487,10 +1480,8 @@
         stdlib.serialize.encoder
         "encode"
         ,T)
-      (define (encode-ref [value : (& value ,T)])
-        (:cold) : __serialize_format.Value
+      (define (encode-ref [value : (& value ,T)]) : __serialize_format.Value
         (,object-finish-hook
           (stdlib.serialize.encode-fields ,format-module-expr ,T 0 value)))
-      (define (encode [value : ,T])
-        (:cold) : __serialize_format.Value
+      (define (encode [value : ,T]) : __serialize_format.Value
         (encode-ref (& value))))))
