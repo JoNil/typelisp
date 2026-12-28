@@ -47,6 +47,11 @@
       (= (lower.lower-inline-storage-slot-count 0) 1)
       (= (lower.lower-inline-storage-slot-count 8) 1)
       (= (lower.lower-inline-storage-slot-count 9) 2)
+      (= (lower.lower-aligned-inline-storage-slot-count 1 1) 1)
+      (= (lower.lower-aligned-inline-storage-slot-count 128 64) 23)
+      (=
+        (lower.lower-aligned-inline-storage-slot-count 9223372036854775792 64)
+        -1)
       (= (lower.lower-inline-storage-slot-count 268435456) 33554432)
       (=
         (lower.lower-inline-storage-slot-count 9223372036854775792)
@@ -9075,6 +9080,8 @@
     (lower.lower-compiler-source (compiler-lower-array-take-source)))
     [(Some functions)
       (and
+        (= (lower-test-functions-call-count functions "tl_alloc") 0)
+        (= (lower-test-functions-call-count functions "tl_alloc_aligned") 0)
         (>= (lower-test-count functions "take-item" (Bounds)) 2)
         (>= (lower-test-count functions "take-item" (Branch)) 2)
         (>= (lower-test-count functions "take-item" (StorePtr)) 3)
