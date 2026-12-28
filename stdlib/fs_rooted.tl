@@ -593,6 +593,14 @@
     (directory-status dir).operation
     (linux-outcome (native.linux-rooted-directory-control (& dir.owner)))))
 
+;: Report whether `dir` is on a volume that admits rooted directory publication.
+;: Windows requires a local NTFS or ReFS volume; Linux checks directory control.
+(define (publication-volume [dir : (& Directory)]) : Outcome
+  (cfg
+    windows
+    (windows-outcome (native.publication-volume (& dir.owner)))
+    (directory-control dir)))
+
 ;: Closed means no flush or close was attempted, respectively.
 (defstruct Mutation
   (operation Outcome)
@@ -747,6 +755,36 @@
         (if (ok? opened.operation)
           (remove-owned-tree! parent name (&mut dir))
           opened)))))
+
+(define (remove-child-entry!
+  [d : (& Directory)]
+  [n : (& str)]
+  [dir? : bool]
+  [stop : (-> bool)]) : Status
+  (cfg
+    windows
+    (windows-status (native.remove-entry! (& d.owner) n dir? stop))
+    (let
+      [v : Outcome (linux-component-outcome n)]
+      (Status
+        (if (ok? v)
+          (linux-outcome
+            (if dir?
+              (native.linux-rooted-remove-empty-directory (& d.owner) n stop)
+              (native.linux-rooted-unlink-entry (& d.owner) n stop)))
+          v)
+        Closed))))
+
+;: Remove one non-directory entry (file, symlink, or Windows junction) without following links.
+(define (unlink-entry! [d : (& Directory)] [n : (& str)] [stop : (-> bool)]) : Status
+  (remove-child-entry! d n false stop))
+
+;: Remove one empty physical directory relative to `d` without traversing descendants.
+(define (remove-empty-directory!
+  [d : (& Directory)]
+  [n : (& str)]
+  [stop : (-> bool)]) : Status
+  (remove-child-entry! d n true stop))
 
 ;: Close a directory once. A second call returns Closed.
 (define (close-directory! [dir : (&mut Directory)]) : Outcome
