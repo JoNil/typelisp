@@ -8363,10 +8363,12 @@
     state
     module-path
     stdlib-roots)
-    [(RootFound root-path) (Ok root-path)]
+    [(RootFound root-path)
+      (compiler-load-settle-stdlib-source-with-state state root-path false)]
     [(RootProbeFailed root-path)
       (ManifestError (compiler-load-source-read-diagnostic (& root-path)))]
-    [(RootAbsent) (Ok fallback)]))
+    [(RootAbsent)
+      (compiler-load-settle-stdlib-source-with-state state fallback false)]))
 
 (define (compiler-load-nested-import-root? [root : (& root str)]) : bool
   (or
@@ -8408,7 +8410,8 @@
                 (& module-path)
                 stdlib-roots
                 root-primary))]
-          [(RootFound path) (Ok path)]
+          [(RootFound path)
+            (compiler-load-settle-stdlib-source-with-state state path false)]
           [(RootProbeFailed path)
             (ManifestError (compiler-load-source-read-diagnostic (& path)))])
         (compiler-load-resolve-root-module-path-with-state
@@ -18897,9 +18900,10 @@
             AmbiguousImport
             (cdiag.compiler-diagnostic-at-start
               (ci.intern-str
-                (if (= source source-path-id)
-                  source
-                  holder))
+                (if (compiler-load-synthetic-provenance-path?
+                  (& (ci.intern-str source)))
+                  holder
+                  source))
               (str_cat.str-cat
                 "compiler-load: import gives module '"
                 (ci.intern-str module-id)
