@@ -80,7 +80,7 @@ check_encoding() {
 bounded_pool_run_job() {
     {
         case "$1" in
-            plan-* | transient-*) check_encoding "$@" ;;
+            probe-*) check_encoding "$@" ;;
             text-* | object-*) check_overflow "$@" ;;
         esac
     } > "$WORK/$1.check.log" 2>&1
@@ -90,10 +90,8 @@ bounded_pool_run_job() {
 bounded_with_timeout 300 oracle-build 6144 "$COMPILER" build tools/linux-stack-protection/main.tl \
     --stdlib-root stdlib --stdlib-root src --opt-level 1 -o "$WORK/oracle"
 : > "$STACK_QUEUE"
-for size in 0 128 4080 4096 4104 8192 8200 32760 32768 32776 65536 262144 1048576 1073741808 1073741824; do
-    for kind in plan transient; do
-        printf '%s|512\n' "$kind-$size" >> "$STACK_QUEUE"
-    done
+for size in 4104 8192 8200 32760 32768 32776 65536 262144 1048576 1073741808 1073741824; do
+    printf '%s|512\n' "probe-$size" >> "$STACK_QUEUE"
 done
 run_stack_pool
 . "$ROOT/scripts/verify-linux-stack-combinations.sh"

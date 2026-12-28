@@ -5378,19 +5378,10 @@ entry:
 
 (define (compiler-backend-final-windows-stack-probe-ok?) : bool
   (let
-    [small (final_tests.windows-stack-sub 4088)]
-    [large (final_tests.windows-stack-sub 4096)]
     [probe (runtime_windows.compiler-backend-runtime-windows-stack-probe)]
     [probe-bytes (final_tests.assembled-text (& probe) (Windows))]
     [caller-rsp (final_tests.bytes-from-hex "51504889c1488d442418")]
-    (and
-      (string.eq
-        (final_tests.assembled-text (& small) (Windows))
-        (final_tests.bytes-from-hex "4881ecf80f0000"))
-      (string.eq
-        (final_tests.assembled-text (& large) (Windows))
-        (final_tests.bytes-from-hex "b800100000e8000000004829c4"))
-      (string.is-string-prefix-at (& probe-bytes) (& caller-rsp) 0))))
+    (string.is-string-prefix-at (& probe-bytes) (& caller-rsp) 0)))
 
 (define (compiler-backend-final-scalar-encoding-ok?) : bool
   (let

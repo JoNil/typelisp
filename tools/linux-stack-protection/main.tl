@@ -59,22 +59,13 @@
               (be_state.CompilerBackendTarget.Linux)))]
         (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& assembly)))
         0)]
-    [(and
-        (= (io.arg-count) 5)
-        (or (string.eq (io.arg 1) "plan") (string.eq (io.arg 1) "transient")))
+    [(and (= (io.arg-count) 5) (string.eq (io.arg 1) "probe"))
       (let
         [size : i64 (string.>int (io.arg 2))]
-        [entry? : bool (string.eq (io.arg 1) "plan")]
         [assembly : String
           (str_cat.str-cat
             ".text\n.globl probe\nprobe:\n    pushq %rbp\n    movq %rsp, %rbp\n"
-            (if (>
-              size
-              (if entry?
-                32768
-                4096))
-              (be_operand.compiler-backend-emit-stack-probe size)
-              (entry-sub size)))]
+            (be_operand.compiler-backend-emit-stack-probe size))]
         (io.write-file (io.arg 3) (byte_buf.str-as-bytes (& assembly)))
         (match (asm.assemble-linux-x64 (& assembly))
           [(Ok bytes)

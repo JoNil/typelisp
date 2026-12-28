@@ -2207,13 +2207,6 @@ tl_shared_object_init:
         (be_state.compiler-backend-target-elf? target)))
     (cfg
       test
-      (profile_state.compiler-profile-metrics-reset-range!
-        (be_state.compiler-backend-state-metrics backend-state)
-        be_state.compiler-backend-phi-xmm-cycle-register-metric
-        be_state.compiler-backend-census-metric-end)
-      unit)
-    (cfg
-      test
       (compiler_regalloc.compiler-reg-liveness-census-reset!
         (be_state.compiler-backend-state-metrics backend-state))
       unit)

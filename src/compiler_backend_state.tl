@@ -22,11 +22,6 @@
 (import compiler_str_cat as str_cat)
 (import compiler_owned_view as owned_view)
 
-(define compiler-backend-phi-xmm-cycle-register-metric : i64
-  147)
-(define compiler-backend-census-metric-end : i64
-  162)
-
 ;; Raw active-arena bytes for the assembly-text builder below -- the same
 ;; allocator `stdlib.string`'s concat helpers use for every String they build.
 (unsafe
@@ -985,28 +980,6 @@
   [state : CompilerBackendState]
   [name : i64]) : bool
   (> (compiler-backend-inline-aggregate-global-size state name) 0))
-
-(cfg
-  test
-  (define (compiler-backend-metric-set!
-    [state : CompilerBackendState]
-    [metric : i64]
-    [value : i64]) : unit
-    (profile_state.compiler-profile-metrics-set!
-      (compiler-backend-state-metrics state)
-      metric
-      value)))
-
-(cfg
-  test
-  (define (compiler-backend-metric-add!
-    [state : CompilerBackendState]
-    [metric : i64]
-    [value : i64]) : unit
-    (profile_state.compiler-profile-metrics-add!
-      (compiler-backend-state-metrics state)
-      metric
-      value)))
 
 (define (compiler-backend-state-mir-data-sink-address
   [state : CompilerBackendState]) : i64
