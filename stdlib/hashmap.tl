@@ -141,13 +141,19 @@
       (if (string.eq key-kind "generated")
         `(& key ,K)
         query-key-type)]
+    [slot-key : comptime.Expr
+      (if set?
+        `stored
+        `(__tl-project-field-name slot "key"))]
     [copy-slot-key : comptime.Expr
       (match key-kind
-        ["string"
-          `(stdlib.string.copy (& (__tl-project-field-name slot "key")))]
-        ["i64" `(__tl-project-field-name slot "key")]
-        ["unit" `(__tl-project-field-name slot "key")]
-        [_ `(stdlib.clone.deep (__tl-project-field-name slot "key"))])]
+        ["string" `(stdlib.string.copy (& ,slot-key))]
+        ["i64" slot-key]
+        ["unit" slot-key]
+        [_
+          (if set?
+            `(stdlib.clone.clone-value ,K stored (deref stored) "" "clone.deep")
+            `(stdlib.clone.deep ,slot-key))])]
     [copy-slot-value : comptime.Expr
       (match value-kind
         ["unit" `unit]
@@ -209,14 +215,36 @@
         `key)]
     [probe-key-eq-body : comptime.Expr
       (if (string.eq key-kind "generated")
-        `(key-eq? (& (__tl-project-field-name slot "key")) ,query-arg)
-        `(key-eq? (__tl-project-field-name slot "key") key))]
+        `(key-eq? (& ,slot-key) ,query-arg)
+        `(key-eq? ,slot-key key))]
     [scalar-family : bool
       (if (string.eq key-kind "i64")
         (if set?
           true
           (string.eq value-kind "i64"))
         false)]
+    [rehash-slot : comptime.Expr
+      `(let
+        [hash : i64 slot.hash]
+        [index : i64 (slot-index hash mask)]
+        (while (match (& (array-ref fresh index).state)
+          [GeneratedHashmapSlotState.Empty false]
+          [_ true])
+          (set! index (bit-and (+ index 1) mask)))
+        (publish-occupied!
+          (&mut fresh)
+          index
+          ,copy-slot-key
+          ,copy-slot-value
+          hash))]
+    [rehash-occupied : comptime.Expr
+      (if set?
+        `(match (& slot.state)
+          [(GeneratedHashmapSlotState.Occupied stored) ,rehash-slot]
+          [_ unit])
+        `(match slot.state
+          [GeneratedHashmapSlotState.Occupied ,rehash-slot]
+          [_ unit]))]
     [grow-rehash-body : comptime.Expr
       (if scalar-family
         `(let
@@ -271,24 +299,7 @@
             (let
               [slot : (& map GeneratedHashmapSlot)
                 (& (array-ref old-slots scan))]
-              (match (__tl-project-field-name slot "state")
-                [GeneratedHashmapSlotState.Occupied
-                  (let
-                    [hash : i64 (__tl-project-field-name slot "hash")]
-                    [index : i64 (slot-index hash mask)]
-                    (while (match (__tl-project-field-name
-                      (array-ref fresh index)
-                      "state")
-                      [GeneratedHashmapSlotState.Empty false]
-                      [_ true])
-                      (set! index (bit-and (+ index 1) mask)))
-                    (publish-occupied!
-                      (&mut fresh)
-                      index
-                      ,copy-slot-key
-                      ,copy-slot-value
-                      hash))]
-                [_ unit]))
+              ,rehash-occupied)
             (set! scan (+ scan 1)))))]
     [buckets : comptime.Expr
       (if set?
@@ -315,6 +326,12 @@
           ,sentinel-probe
           (when (< cursor ,buckets) ,scalar-step))
         scalar-step)]
+    [stored-key-eq : comptime.Expr
+      (if set?
+        `(match (& slot.state)
+          [(GeneratedHashmapSlotState.Occupied stored) ,probe-key-eq-body]
+          [_ false])
+        probe-key-eq-body)]
     [probe-step : comptime.Expr
       (if scalar-family
         `(let
@@ -322,19 +339,17 @@
           ,scalar-probe)
         `(let
           [slot : (& slots GeneratedHashmapSlot) (& (array-ref slots cursor))]
-          (match (__tl-project-field-name slot "state")
+          (match (& slot.state)
             [GeneratedHashmapSlotState.Empty
               (return (Absent (insert-slot first cursor)))]
             [GeneratedHashmapSlotState.Tombstone
               (if (< first 0)
                 (set! first cursor)
                 unit)]
-            [GeneratedHashmapSlotState.Occupied
-              (if (and
-                (= (__tl-project-field-name slot "hash") hash)
-                ,probe-key-eq-body)
-                (return (Found cursor))
-                unit)])))]
+            [_
+              (when
+                (and (= slot.hash hash) ,stored-key-eq)
+                (return (Found cursor)))])))]
     [advance : comptime.Expr
       (if set?
         `(next-index cursor capacity)
@@ -455,10 +470,6 @@
                 (__tl_array-data map.slots)
                 : (Ptr GeneratedHashmapSlot)))]
           [raw-len : i64 (__tl_array-length slots)]
-          [index : i64
-            (if (< from 0)
-              0
-              from)]
           (while (< index raw-len)
             (if (=
               (shl
@@ -472,16 +483,12 @@
               (return index)))
           index)
         `(let
-          [index : i64
-            (if (< from 0)
-              0
-              from)]
           [cap : i64 (capacity map)]
-          [found : bool false]
-          (while (and (not found) (< index cap))
-            (match (__tl-project-field-name (array-ref map.slots index) "state")
-              [GeneratedHashmapSlotState.Occupied (set! found true)]
-              [_ (set! index (+ index 1))]))
+          (while (< index cap)
+            (match (& (array-ref map.slots index).state)
+              [GeneratedHashmapSlotState.Empty (+= index 1)]
+              [GeneratedHashmapSlotState.Tombstone (+= index 1)]
+              [_ (return index)]))
           index))]
     [empty-entry : comptime.Expr
       (if set?
@@ -495,12 +502,18 @@
       (if set?
         `(Entry.Some ,entry-key)
         `(EntrySome ,entry-key ,copy-slot-value))]
-    [slot-occupied? : comptime.Expr
+    [read-entry : comptime.Expr
       (if scalar-family
-        `(!= (shl (__tl-project-field-name slot "key") 1) 0)
-        `(match (__tl-project-field-name slot "state")
-          [GeneratedHashmapSlotState.Occupied true]
-          [_ false]))]
+        `(if (!= (shl slot.key 1) 0)
+          ,occupied-entry
+          ,empty-entry)
+        (if set?
+          `(match (& slot.state)
+            [(GeneratedHashmapSlotState.Occupied stored) ,occupied-entry]
+            [_ ,empty-entry])
+          `(match slot.state
+            [GeneratedHashmapSlotState.Occupied ,occupied-entry]
+            [_ ,empty-entry])))]
     [scalar-key-decl : comptime.Expr
       (if scalar-family
         `(define (scalar-key-at [map : (& ,table-type)] [index : i64]) : i64
@@ -512,6 +525,20 @@
                 0
                 (- -9223372036854775807 1)))))
         `(begin))]
+    [occupied-variant : comptime.Expr
+      (if set?
+        `(Occupied ,K)
+        `(Occupied))]
+    [tagged-slot : comptime.Expr
+      (if set?
+        `(defstruct GeneratedHashmapSlot
+          (state GeneratedHashmapSlotState)
+          (hash i64))
+        `(defstruct GeneratedHashmapSlot
+          (state GeneratedHashmapSlotState)
+          (key ,K)
+          (value ,V)
+          (hash i64)))]
     [slot-payload-decl : comptime.Expr
       (if scalar-family
         `(defstruct GeneratedHashmapSlot
@@ -521,12 +548,16 @@
           (defenum GeneratedHashmapSlotState
             (Empty)
             (Tombstone)
-            (Occupied))
-          (defstruct GeneratedHashmapSlot
-            (state GeneratedHashmapSlotState)
-            (key ,K)
-            (value ,V)
-            (hash i64))))]
+            ,occupied-variant)
+          ,tagged-slot))]
+    [occupied-slot : comptime.Expr
+      (if set?
+        `(GeneratedHashmapSlot (GeneratedHashmapSlotState.Occupied key) hash)
+        `(GeneratedHashmapSlot
+          (GeneratedHashmapSlotState.Occupied)
+          key
+          value
+          hash))]
     [publish-occupied-decl : comptime.Expr
       (if scalar-family
         `(define (publish-occupied!
@@ -534,40 +565,20 @@
           [index : i64]
           [key : ,K]
           [value : ,V]) : unit
-          (let
-            [slot : (&mut slots GeneratedHashmapSlot)
-              (&mut (array-ref slots index))]
-            (__tl-project-set-field-name slot "key" key)
-            (__tl-project-set-field-name slot "value" value)))
+          (set! (array-ref slots index) (GeneratedHashmapSlot key value)))
         `(define (publish-occupied!
           [slots : (&mut slots (__tl_dyn-array GeneratedHashmapSlot))]
           [index : i64]
           [key : ,K]
           [value : ,V]
           [hash : i64]) : unit
-          (let
-            [slot : (&mut slots GeneratedHashmapSlot)
-              (&mut (array-ref slots index))]
-            (__tl-project-set-field-name slot "key" key)
-            (__tl-project-set-field-name slot "value" value)
-            (__tl-project-set-field-name slot "hash" hash)
-            (__tl-project-set-field-name
-              slot
-              "state"
-              (GeneratedHashmapSlotState.Occupied)))))]
+          (set! (array-ref slots index) ,occupied-slot)))]
     [mark-occupied-tombstone-body : comptime.Expr
       (if scalar-family
-        `(let
-          [slot : (&mut slots GeneratedHashmapSlot)
-            (&mut (array-ref slots index))]
-          (__tl-project-set-field-name slot "key" (- -9223372036854775807 1)))
-        `(let
-          [slot : (&mut slots GeneratedHashmapSlot)
-            (&mut (array-ref slots index))]
-          (__tl-project-set-field-name
-            slot
-            "state"
-            (GeneratedHashmapSlotState.Tombstone))))]
+        `(set! (array-ref slots index).key (- -9223372036854775807 1))
+        `(set!
+          (array-ref slots index).state
+          (GeneratedHashmapSlotState.Tombstone)))]
     [with-capacity-alloc-count : comptime.Expr
       (if scalar-family
         `(stdlib.checked_size.add cap 2)
@@ -720,21 +731,18 @@
           ;; guard is what makes the proof available rather than decoration.
           [cap : i64 ,grow-cap-expr]
           [mask : i64 (- cap 1)]
-          (if (>= cap 1)
-            ,grow-rehash-body
-            unit)
+          (when (>= cap 1) ,grow-rehash-body)
           (set! map.slots fresh)
           ,reset-limit))
-      (define (next-occupied [map : (& map ,table-type)] [from : i64]) : i64
+      (define (next-occupied [map : (& map ,table-type)] [index : i64]) : i64
+        (when (< index 0) (set! index 0))
         ,next-occupied-body)
       ,scalar-key-decl
       (define (entry-at [map : (& map ,table-type)] [index : i64]) : Entry
         (if (and (>= index 0) (< index (__tl_array-length map.slots)))
           (let
             [slot (& (array-ref map.slots index))]
-            (if ,slot-occupied?
-              ,occupied-entry
-              ,empty-entry))
+            ,read-entry)
           ,empty-entry)))))
 
 ;: Emit a complete hashmap module for every supported key/value pair.

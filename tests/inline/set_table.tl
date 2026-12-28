@@ -1,3 +1,5 @@
+(import stdlib.debug)
+(import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.set)
 (import stdlib.string)
@@ -167,6 +169,7 @@
 (define (hash-label [_key : (& Label)]) : i64
   7)
 
+(import (stdlib.debug.derive Label) as label-debug)
 (import (set.set Label) as labels)
 
 (test
@@ -190,6 +193,11 @@
     (labels.remove! s (Label 3 "remove"))
     (labels.grow (&mut s))
     (test.assert-i64-eq clones 1 "growth clones live keys only")
+    (test.assert-string-eq
+      (format.format "{:?}" s)
+      "{Label { id: 2, text: \"original\" }}"
+      "Debug reads the surviving key")
+    (test.assert-i64-eq clones 1 "Debug borrows the key")
     (match (labels.entry-at (& s) (labels.next-occupied (& s) 0))
       [(labels.Entry.Some key)
         (test.assert-string-eq
@@ -198,6 +206,45 @@
           "first equal key retained")]
       [labels.Entry.None (test.assert-true false "missing key after growth")])
     (test.assert-i64-eq clones 2 "entry-at clones the returned key")))
+
+(defstruct CallbackKey
+  (id i64)
+  (callback (-> i64 i64)))
+
+(define (increment [value : i64]) : i64
+  (+ value 1))
+
+(define (clone-callback-key [key : (& CallbackKey)]) : CallbackKey
+  (CallbackKey key.id key.callback))
+
+(define (eq-callback-key [a : (& CallbackKey)] [b : (& CallbackKey)]) : bool
+  (= a.id b.id))
+
+(define (hash-callback-key [key : (& CallbackKey)]) : i64
+  key.id)
+
+(import (set.set CallbackKey) as callbacks)
+
+(test
+  set-nonzeroable-key
+  (let
+    [s : callbacks.Set (callbacks.new)]
+    [key : CallbackKey (CallbackKey 41 increment)]
+    (callbacks.insert! s (CallbackKey 41 increment))
+    (callbacks.grow (&mut s))
+    (test.assert-true
+      (callbacks.contains-borrowed? (& s) (& key))
+      "after growth")
+    (callbacks.remove-borrowed! s (& key))
+    (test.assert-false (callbacks.contains-borrowed? (& s) (& key)) "removed")
+    (callbacks.insert! s (CallbackKey 41 increment))
+    (test.assert-i64-eq s.deleted 0 "reused tombstone")
+    (match (callbacks.entry-at (& s) (callbacks.next-occupied (& s) 0))
+      [(callbacks.Entry.Some stored)
+        (let
+          [f : (-> i64 i64) stored.callback]
+          (test.assert-i64-eq (f stored.id) 42 "stored callback"))]
+      [callbacks.Entry.None (test.assert-true false "missing callback key")])))
 
 (define (probe-code [result : ints.Probe]) : i64
   (match result
@@ -267,6 +314,32 @@
               (ints.probe-from s capacity key hash (ints.capacity s) seen first))
             0
             "exhaustion precedes past-end index"))))))
+
+(test
+  set-small-probe-capacities
+  (let
+    [s : ints.Set (ints.new)]
+    [minimum : i64 (- -9223372036854775807 1)]
+    [keys : (Array i64 7)
+      (array 1 -1 0 minimum 42 9223372036854775807 (shl 1 48))]
+    (for [pass (iterator.range 0 2)]
+      (when
+        (= pass 1)
+        (ints.insert! s 0)
+        (ints.insert! s minimum)
+        (ints.insert! s 1))
+      (for [cap (iterator.range 1 (+ (ints.capacity (& s)) 1))]
+        (for [key keys]
+          (let
+            [hash : i64 (ints.hash-key key)]
+            [home : i64 (ints.bucket-index hash cap)]
+            (test.assert-true
+              (and (>= home 0) (< home cap))
+              "home in probe window")
+            (test.assert-i64-eq
+              (probe-code (ints.probe (& s) cap key hash))
+              (probe-code (expected-probe (& s) cap key home 0 -1))
+              "probe starts within the caller's capacity")))))))
 
 (define (wrap-key [cap : i64] [after : i64]) : i64
   (let

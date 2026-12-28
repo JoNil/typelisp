@@ -2178,6 +2178,7 @@
     [key-type : comptime.Expr T]
     [value-type : comptime.Expr T]
     [has-slot-state : bool false]
+    [set-payload? : bool false]
     [ready : bool true]
     [index : i64 0]
     [field : i64 0]
@@ -2194,7 +2195,14 @@
       (match (struct-field-name slot field)
         ["key" (set! key-type (struct-field-type slot field))]
         ["value" (set! value-type (struct-field-type slot field))]
-        ["state" (set! has-slot-state true)]
+        ["state"
+          (set! has-slot-state true)
+          (set! set-payload? (not map?))
+          (if set-payload?
+            (set!
+              key-type
+              (enum-variant-payload-type (struct-field-type slot field) 2 0))
+            unit)]
         [_ unit])
       (set! field (+ field 1)))
     (while (if ready
@@ -2292,10 +2300,30 @@
               __tl_debug_unordered_scan))]
         [key-expr : comptime.Expr
           (if has-slot-state
-            `(__tl-project-field-name __tl_debug_unordered_slot "key")
+            (if map?
+              `(__tl-project-field-name __tl_debug_unordered_slot "key")
+              `__tl_debug_unordered_key)
             `(,(comptime.module-value-expr owner "scalar-key-at")
               __tl_debug_unordered_collection
               __tl_debug_unordered_scan))]
+        [render-key : comptime.Expr
+          `(set!
+            (array-ref
+              __tl_debug_unordered_fragments
+              (* __tl_debug_unordered_count ,stride))
+            (stdlib.format.format-materialize-at!
+              stdlib.format.debug-unordered-fragment!
+              ,(comptime.type-expr key-type)
+              ,key-expr
+              __tl_debug_unordered_child
+              __tl_debug_unordered_status))]
+        [read-key : comptime.Expr
+          (if set-payload?
+            `(match (&
+              (__tl-project-field-name __tl_debug_unordered_slot "state"))
+              [(Occupied __tl_debug_unordered_key) ,render-key]
+              [_ unit])
+            render-key)]
         [render-value : comptime.Expr
           (if map?
             `(set!
@@ -2327,16 +2355,7 @@
             false)
             (let
               [__tl_debug_unordered_slot ,slot-expr]
-              (set!
-                (array-ref
-                  __tl_debug_unordered_fragments
-                  (* __tl_debug_unordered_count ,stride))
-                (stdlib.format.format-materialize-at!
-                  stdlib.format.debug-unordered-fragment!
-                  ,(comptime.type-expr key-type)
-                  ,key-expr
-                  __tl_debug_unordered_child
-                  __tl_debug_unordered_status))
+              ,read-key
               ,render-value)
             (set! __tl_debug_unordered_count (+ __tl_debug_unordered_count 1))
             (set!

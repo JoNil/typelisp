@@ -99,7 +99,7 @@
     [slot-deleted? : comptime.Expr
       (if scalar?
         `(!= (__tl-project-field-name (array-ref s.slots index) "key") 0)
-        `(match (__tl-project-field-name (array-ref s.slots index) "state")
+        `(match (& (array-ref s.slots index).state)
           [GeneratedHashmapSlotState.Tombstone true]
           [_ false]))]
     [clear-slot : comptime.Expr
@@ -144,7 +144,11 @@
           0
           (+ index 1)))
       (define (bucket-index [hash : i64] [capacity : i64]) : i64
-        (slot-index hash (- (bucket-count capacity) 1)))
+        (let
+          [buckets : i64 (bucket-count capacity)]
+          (if (> buckets 0)
+            (slot-index hash (- buckets 1))
+            (slot-index hash (- capacity 1)))))
       (define (,probe-from-name
         [s : (& Set)]
         [capacity : i64]
