@@ -36191,6 +36191,7 @@
   [ctx : (& tc_core.TcContext)]
   [s : LowerState]
   [idx : ir.CompilerIrValue]
+  [unsigned-index? : bool]
   [lim : ir.CompilerIrValue]
   [next : i64]
   [origin : i64]) : LowerState
@@ -36200,7 +36201,7 @@
         ctx
         (lower-emit-bounds-check s idx lim)
         origin
-        false))
+        unsigned-index?))
     next))
 
 ;; The first half of a view's range check: branch to PREFIX_bounds_fail unless
@@ -36256,7 +36257,9 @@
   [src-ptr : ir.CompilerIrValue]
   [src-len : ir.CompilerIrValue]
   [start-value : ir.CompilerIrValue]
+  [unsigned-start? : bool]
   [len-value : ir.CompilerIrValue]
+  [unsigned-len? : bool]
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
@@ -36305,10 +36308,12 @@
                                   (& ctx)
                                   fs
                                   start-value
+                                  unsigned-start?
                                   src-len
                                   fail-len
                                   origin)
                                 len-value
+                                unsigned-len?
                                 rem
                                 copy-label
                                 origin)
@@ -36372,7 +36377,9 @@
                             src-ptr
                             src-len
                             start-value
+                            (lower-unsigned-index? (& start-ty))
                             len-value
+                            (lower-unsigned-index? (& len-ty))
                             elem-ty
                             result-ty
                             origin)])])])])]))
@@ -62488,7 +62495,9 @@
             (& (lower-mctx-ctx m))
             s
             index-id
-            false))
+            (match (lower-spmd-scope-expr-type (lower-mctx-scope m) s index-id)
+              [(Ok ty) (lower-unsigned-index? (& ty))]
+              [(Err _) false])))
         (set! s (lower-spmd-end-block s (Jump loop.header) loop.exit)))
       (lower-spmd-jump-to s ok-label))))
 
