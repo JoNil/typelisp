@@ -13839,6 +13839,8 @@
 ;; above a value's own width are unspecified. A type code is `lanes * 256 + tag`,
 ;; without lanes for a scalar, with an `ast.AstType` tag plus 64 for a register
 ;; pair, or a tag below. Tag 0, an i64, is also an address.
+(define opt-vty-unit : i64
+  15)
 (define opt-vty-word : i64
   60)
 (define opt-vty-mask : i64
@@ -13850,6 +13852,7 @@
 ;; its result. `clash` describes two definitions of one variable that disagree.
 (defstruct OptOperandTypes
   (codes (__tl_dyn-array i64))
+  (unit-defs (__tl_dyn-array bool))
   (bases i64)
   (result i64)
   (clash String)
@@ -14028,6 +14031,7 @@
       (let
         [old : i64 (array-ref types.codes dst)]
         [code : i64 (opt-vty-def (& (deref types)) instr)]
+        (when (= code opt-vty-unit) (set! (array-ref types.unit-defs dst) true))
         (cond
           [(= code old) unit]
           [(or
@@ -14066,6 +14070,7 @@
         [types : OptOperandTypes
           (OptOperandTypes
             (__tl_make-array i64 vars)
+            (__tl_make-array bool vars)
             bases
             (if helper?
               opt-vty-unjudged
@@ -14077,11 +14082,13 @@
         (for [at (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow params at)
             [(Param _ ty var)
-              (set!
-                (array-ref types.codes var)
-                (if helper?
-                  opt-vty-unjudged
-                  (opt-vty-of bases ty)))]))
+              (let
+                [code : i64
+                  (if helper?
+                    opt-vty-unjudged
+                    (opt-vty-of bases ty))]
+                (set! (array-ref types.codes var) code)
+                (set! (array-ref types.unit-defs var) (= code opt-vty-unit)))]))
         ;; A phi can come before a vector it reads: repeat while one gains lanes.
         ;; Only the last round, which knows every type, tells a clash.
         (while types.vectors?
@@ -14134,6 +14141,27 @@
     [_ unit])
   (Ok))
 
+(define (opt-verify-compare-unit
+  [types : (& OptOperandTypes)]
+  [stated : i64]
+  [value : (& ir.CompilerIrValue)]) : ResultCompilerOptimizeVerify
+  (match value
+    [(Unit)
+      (Err
+        (str_cat.str-cat
+          "optimizer verify: operand unit is read as "
+          (opt-vty-name stated)))]
+    [(Var var)
+      (if (array-ref types.unit-defs var)
+        (Err
+          (str_cat.str-cat
+            "optimizer verify: operand %"
+            (string.int->string var)
+            " is defined as 1 x unit but read as "
+            (opt-vty-name stated)))
+        (Ok))]
+    [_ (Ok)]))
+
 ;; What an instruction that `opt-verify-instr-types` does not list states for an
 ;; operand in `role`.
 (define (opt-vty-stated
@@ -14185,16 +14213,22 @@
               (opt-vty-masked rhs own)
               own)
             lhs))
-        (opt-verify-operand-type
-          types
-          (cond
-            [and? (opt-vty-masked lhs own)]
-            [(ir.compiler-ir-binop-shift? op)
-              (opt-vty-of
-                types.bases
-                (& (ir.compiler-ir-binop-shift-count-type op)))]
-            [else own])
-          rhs))]
+        (try
+          (opt-verify-operand-type
+            types
+            (cond
+              [and? (opt-vty-masked lhs own)]
+              [(ir.compiler-ir-binop-shift? op)
+                (opt-vty-of
+                  types.bases
+                  (& (ir.compiler-ir-binop-shift-count-type op)))]
+              [else own])
+            rhs))
+        (when
+          (and (<= own 7) (ir.compiler-ir-binop-compare? op))
+          (try (opt-verify-compare-unit types own lhs))
+          (return (opt-verify-compare-unit types own rhs)))
+        (Ok))]
     [(Mov dst value _)
       (opt-verify-operand-type types (array-ref types.codes dst) value)]
     [(or (Load _ value _) (TotalEnumSwitch value _ _ _ _) (Xgetbv _ value))

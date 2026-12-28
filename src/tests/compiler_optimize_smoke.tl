@@ -3495,6 +3495,235 @@
     "IR verifier failures include function, block, and instruction identity"))
 
 (test
+  operand-types-allow-zero-sized-placeholders
+  (ot.opt-operand-type-expect "" "%0 = mov unit : Empty
+return 0" "")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = mov unit : (Array i64 0)
+%1 = mov unit : (Tuple unit unit)
+%2 = cast unit : (Array i64 0) to u64
+return 0"
+    "")
+  (ot.opt-operand-type-expect
+    "b=%0:bool, e=%1:Empty"
+    "branch %0, a, b
+a:
+jump done
+b:
+jump done
+done:
+%2 = phi [unit, a], [%1, b] : Empty
+return 0"
+    "")
+  (ot.opt-operand-type-expect
+    ""
+    "bounds_check 1, 2 message \"in bounds\"
+%0 = gep unit, 1 : unit
+%1 = mul 1, 0 : i64
+%2 = gep unit, %1 : u8
+return 0"
+    ""))
+
+(test
+  operand-types-still-check-variables-in-dead-code
+  (ot.opt-operand-type-expect
+    ""
+    "return 0
+dead:
+store_ptr 0, unit : i64
+return 0"
+    "")
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t() -> i64 vars 1 {
+entry:
+  %0 = mov 0 : i32
+  return 0
+dead:
+  %0 = mov 0 : i32
+  store_ptr %0, unit : i64
+  return 0
+}")]
+    [got : String (ot.opt-operand-type-verdict (& func) true)]
+    (test.assert-true
+      (string.contains
+        (& got)
+        "operand %0 is defined as 1 x i32 but read as 1 x i64")
+      got)))
+
+(test
+  operand-types-after-empty-array-bounds-check
+  (ot.opt-operand-type-expect
+    "i=%0:i64"
+    "bounds_check %0, 0 message \"empty\"
+%1 = gep unit, %0 : i64
+%2 = load %1 : i64
+return %2"
+    "")
+  (ot.opt-operand-type-expect
+    "i=%0:i32"
+    "bounds_check 0, 0 message \"empty\"
+%1 = gep unit, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64"))
+
+(test
+  operand-types-distinguish-an-absent-prefix-carry
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = splat 1 lanes 4 : i64
+%1 = vector_prefix_sum %0, carry unit lanes 4 : i64
+%2 = vector_prefix_splat_last %1, carry unit lanes 4 : i64
+%3 = vector_prefix_sum %0, carry %2 lanes 4 : i64
+return 0"
+    ""))
+
+(test
+  operand-types-reject-unit-literal-in-compare
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = lt unit, 0 : i64
+return 0"
+    "operand unit is read as 1 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = eq unit, 0 : u8
+return 0"
+    "operand unit is read as 1 x i8")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = ge 0, unit : (Region numbers (Invalidate owner u32))
+return 0"
+    "operand unit is read as 1 x i32")
+  (ot.opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = lt %0, unit : i64
+return 0"
+    "operand unit is read as 1 x i64"))
+
+(test
+  operand-types-reject-unit-variable-in-compare
+  (ot.opt-operand-type-expect
+    "p0=%0:unit"
+    "%1 = lt %0, 0 : i64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64")
+  (ot.opt-operand-type-expect
+    ""
+    "%0 = mov unit : unit
+%1 = bit_test_ne %0, 1 : u64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64")
+  (ot.opt-operand-type-expect
+    "p0=%0:(Region values unit)"
+    "%1 = ne %0, 0 : (Invalidate owner i16)
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i16")
+  (ot.opt-operand-type-expect
+    "p0=%0:unit"
+    "%1 = lt 0, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x unit but read as 1 x i64"))
+
+(test
+  operand-types-check-unit-uses
+  (ot.opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = lt unit, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (ot.opt-operand-type-expect "p0=%0:i64" "%1 = lt 0, %0 : i64
+return 0" "")
+  (ot.opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = lt 0, %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (ot.opt-operand-type-expect
+    "p0=%0:unit"
+    "%1 = eq unit, %0 : unit
+%2 = ne %0, unit : unit
+return 0"
+    "")
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t(p0=%0:unit, p1=%1:bool, f=%2:(-> unit unit)) -> unit vars 7 {
+entry:
+  %3 = mov unit : unit
+  branch %1, a, b
+a:
+  %4 = call work(%0, %3) : unit
+  jump done
+b:
+  %5 = call* %2(unit) : unit
+  jump done
+done:
+  %6 = phi [%4, a], [unit, b] : unit
+  return %6
+}")]
+    [got : String (ot.opt-operand-type-verdict (& func) false)]
+    (test.assert-true (string.eq got "") got)))
+
+(define (opt-operand-type-joined
+  [a : (& str)]
+  [b : (& str)]
+  [compare : (& str)]
+  [want : (& str)]) : unit
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @t(c=%0:bool) -> bool vars 3 {
+entry:
+  branch %0, a, b
+a:
+  %1 = mov "
+          a
+          "
+  jump done
+b:
+  %1 = mov "
+          b
+          "
+  jump done
+done:
+  %2 = "
+          compare
+          "
+  return %2
+}"))]
+    [got : String (ot.opt-operand-type-verdict (& func) true)]
+    (test.assert-true
+      (if (string.eq want "")
+        (string.eq got "")
+        (string.contains (& got) want))
+      (str_cat.str-cat a " / " b " in " compare " gave: " (& got)))))
+
+(test
+  operand-types-remember-unit-in-either-definition-order
+  (let
+    [want : String "operand %1 is defined as 1 x unit but read as 1 x i64"]
+    (opt-operand-type-joined "unit : unit" "0 : i64" "lt %1, 0 : i64" (& want))
+    (opt-operand-type-joined "0 : i64" "unit : unit" "lt %1, 0 : i64" (& want))
+    (opt-operand-type-joined "unit : unit" "0 : i64" "lt 0, %1 : i64" (& want))
+    (opt-operand-type-joined "0 : i64" "unit : unit" "lt 0, %1 : i64" (& want)))
+  (opt-operand-type-joined "1 : i64" "0 : i64" "lt %1, 0 : i64" "")
+  (opt-operand-type-joined "unit : unit" "unit : unit" "eq %1, unit : unit" "")
+  (opt-operand-type-joined
+    "unit : unit"
+    "0 : i32"
+    "lt %1, 0 : i32"
+    "operand %1 is defined as 1 x unit but read as 1 x i32")
+  (opt-operand-type-joined
+    "0 : i32"
+    "unit : unit"
+    "lt 0, %1 : i64"
+    "operand %1 is defined as 1 x i32 but read as 1 x i64"))
+
+(test
   gep-use-splitting
   (test.assert-i64-eq
     (ot.compiler-optimize-gep-split-self-test)
