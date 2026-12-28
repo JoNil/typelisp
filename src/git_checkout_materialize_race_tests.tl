@@ -436,7 +436,8 @@
     [(CloseFailure) 16]
     [(Closed) 17]
     [(SharingViolation) 18]
-    [(ReadOnly) 19]))
+    [(ReadOnly) 19]
+    [(CrossDevice) 20]))
 
 ;; A failed create or open either closed its handle or never issued one.
 (define (close-clean? [close : rooted.Outcome]) : bool
