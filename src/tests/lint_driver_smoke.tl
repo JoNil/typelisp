@@ -704,6 +704,35 @@
 
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
   (let
+    [roots (lint_svec.new)]
+    [_stdlib : unit (lint_svec.push-ref! (&mut roots) "stdlib")]
+    [operands
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_unsafe_operands.tl"
+        "(import stdlib.comptime)
+(defmacro (skip [_v : i64]) : i64 `(cast 1 : i64))
+(defmacro (discard [x : Expr] [_v : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64
+  (unsafe (skip (deref p).x)))
+(define (safe [p : (Box Pair)]) : i64
+  (unsafe (skip (deref p).x)))
+(define (scalar [x : i64]) : i64
+  (unsafe (skip x)))
+(define (nested [p : (Ptr Pair)]) : i64
+  (unsafe
+    (unsafe (skip (deref p).x))))
+(define (inner [p : (Ptr Pair)]) : i64
+  (unsafe (skip (unsafe (deref p).x))))
+(define (probe [p : (Ptr Pair)]) : i64
+  (unsafe (discard 1 (+ (unsafe (ann 1 : i64)) (deref p).x))))
+(defmacro (forward [v : Expr]) : Expr `(skip ,v))
+(define (forwarded [p : (Ptr Pair)]) : i64
+  (unsafe (forward (deref p).x)))
+(define (main) : i64 0)"
+        roots
+        false)]
     [reported : lint_core.LintFindings
       (driver_tests.selfhost-lint-source-with-roots-and-options
         "lint_driver_unused_unsafe.tl"
@@ -815,6 +844,17 @@
   (unsafe (deref b).y))"
         (lint_svec.new)
         false)]
+    (let
+      [lines : (Array i64 5) (array 9 11 13 16 18)]
+      (unless (= operands.len (array-length lines)) (return 182))
+      (for [i (iterator.range 0 operands.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            operands
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref lines i))
+          (return 183))))
     (cond
       [(!= reported.len 1) 60]
       [(not
