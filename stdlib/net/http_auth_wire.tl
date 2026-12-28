@@ -296,6 +296,9 @@
     [sent-plan : (& response http.HttpRequestBodyPlan)
       (exchange.response-request-plan response)]
     [source-origin (exchange.response-source-origin response)]
+    (match source-origin
+      [(HttpBodyFileAttempt) (return (ReplayRequired))]
+      [_ unit])
     (when
       (and
         (or (needs-replay? sent-plan) (needs-replay? (& request.body-plan)))

@@ -1021,6 +1021,7 @@
 (define (response-source-origin [response : (& HttpExchangeBody)]) : source.HttpBodyAttemptOrigin
   (match (& response.cursor.source-origin)
     [(HttpBodyIndependentAttempt) (source.HttpBodyIndependentAttempt)]
+    [(HttpBodyFileAttempt) (source.HttpBodyFileAttempt)]
     [(HttpBodyFactoryAttempt token) (source.HttpBodyFactoryAttempt token)]))
 
 ;: Copy the response trailer policy for the next exchange in this request.
@@ -1090,6 +1091,17 @@
     [counts (source.source-counts (& driver.attempt))]
     (close-source-driver driver)
     (HttpExchangeSourceReport counts close)))
+
+(define (source-cancellation
+  [pending : (& (HttpExchangeSourcePending input))]
+  [poll : (-> bool)]) : source.HttpBodyCancellation
+  (match (source.body-source-origin (& pending.driver.attempt))
+    [(HttpBodyFileAttempt) (source.body-cancellation-live poll)]
+    [_ (source.body-cancellation false)]))
+
+(define (retire-pending-source [pending : (HttpExchangeSourcePending input)]) : HttpExchangeSourceReport
+  (exchange-abandon-head pending.pending)
+  (retire-source pending.driver))
 
 ;: Close an attempt before admission and preserve its counters and close result.
 (define (retire-unadmitted-source [attempt : (source.HttpBodySource input)]) : HttpExchangeSourceReport
@@ -2209,12 +2221,18 @@
   [cancel : source.HttpBodyCancellation]) : (HttpExchangeSourceStep input)
   (let
     [driver pending.driver]
-    [step
-      (drive-head
-        pending.pending.cursor
-        control
-        (ExchangeDriven (&mut driver) cancel))]
-    (continue-source step driver)))
+    (when
+      (source.file-eof-due?
+        (& driver.attempt)
+        pending.pending.cursor.counts.request-payload-accepted)
+      (set! pending.pending.cursor.probe-upload false))
+    (let
+      [step
+        (drive-head
+          pending.pending.cursor
+          control
+          (ExchangeDriven (&mut driver) cancel))]
+      (continue-source step driver))))
 
 ;: Drive at most one bounded transport call or producer staging operation.
 ;: A producer's EOF and finalization consume separate steps under caller control.
