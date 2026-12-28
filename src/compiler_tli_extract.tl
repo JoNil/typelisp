@@ -84,6 +84,11 @@
   (Ok TliPartitionedEmitResult)
   (Err String))
 
+(defenum ResultTliPartitionEmitAsm
+  (:must-use)
+  (Ok)
+  (Err String))
+
 (defstruct TliSource
   (module-name String)
   (path String)
@@ -5392,6 +5397,60 @@
     (tli-partition-sanitize-module-filename module-name)
     ".s"))
 
+(define (tli-partition-emit-module-asm!
+  [be-state-mod : be_state.CompilerBackendState]
+  [pools : ast.AstNodePoolContext]
+  [program : ir.CompilerIrProgram]
+  [spans : ir.CompilerSourceSpans]
+  [backend-target : be_state.CompilerBackendTarget]
+  [backend-mode : be_state.CompilerBackendMode]
+  [prof : profile_state.CompilerProfileState]
+  [asm-dir : (& str)]
+  [file-name : (& str)]
+  [windows? : bool]
+  [is-stdlib? : bool])
+  (:cold) : ResultTliPartitionEmitAsm
+  (match (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+    be-state-mod
+    pools
+    program
+    backend-target
+    backend-mode
+    spans
+    false
+    false
+    prof)
+    [(Err diag-box)
+      (let
+        [message : String
+          (diag.compiler-diagnostic-render (& (__tl-box-place diag-box)))]
+        (backend.compiler-backend-state-release-final-arenas! be-state-mod)
+        (Err
+          (str_cat.str-cat
+            "tli-partition: backend failed for module "
+            (string.copy file-name)
+            ": "
+            message)))]
+    [(Ok asm)
+      (let
+        [asm-path : String (fs.path-join asm-dir file-name)]
+        [final-asm : String
+          (if (and
+            (not windows?)
+            (not is-stdlib?)
+            (not (string.contains (& asm) ".note.GNU-stack")))
+            (str_cat.str-cat asm (tli-partition-noexecstack-note))
+            asm)]
+        (match (io.try-write-file
+          (& asm-path)
+          (byte_buf.str-as-bytes (& final-asm)))
+          [(OkIoUnit)
+            (backend.compiler-backend-state-release-final-arenas! be-state-mod)
+            (Ok)]
+          [(ErrIoUnit _)
+            (backend.compiler-backend-state-release-final-arenas! be-state-mod)
+            (Err (str_cat.str-cat "cannot write module asm: " asm-path))]))]))
+
 (define (tli-emit-partitioned-modules!
   [bundle : (&mut tli.TliBundle)]
   [tli-out : (& str)]
@@ -5598,6 +5657,50 @@
               (__tl_make-array String fn-count)]
             [gl-link-syms : (__tl_dyn-array String)
               (__tl_make-array String gl-count)]
+            [provider-slot-of-symbol : i64_map.Map
+              (let
+                [out : i64_map.Map (i64_map.with-capacity 128)]
+                (for [i (iterator.range 0 fn-count)]
+                  (when
+                    (>= (array-ref fn-owners i) module-count)
+                    (match (& (array-ref whole-functions.slots i))
+                      [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
+                        (i64_map.insert-ref!
+                          (&mut out)
+                          (ir.compiler-ir-symbol-id name)
+                          (array-ref fn-owners i))])))
+                (for [i (iterator.range 0 gl-count)]
+                  (when
+                    (>= (array-ref gl-owners i) module-count)
+                    (match (& (array-ref whole-globals.slots i))
+                      [(ir.CompilerIrGlobal.Global name _ _ _)
+                        (i64_map.insert-ref!
+                          (&mut out)
+                          (ir.compiler-ir-symbol-id name)
+                          (array-ref gl-owners i))])))
+                out)]
+            [fn-origin-by-sym : i64_map.Map
+              (let
+                [out : i64_map.Map (i64_map.with-capacity fn-count)]
+                (for [i (iterator.range 0 fn-count)]
+                  (match (& (array-ref whole-functions.slots i))
+                    [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
+                      (i64_map.insert-ref!
+                        (&mut out)
+                        (ir.compiler-ir-symbol-id name)
+                        i)]))
+                out)]
+            [gl-origin-by-sym : i64_map.Map
+              (let
+                [out : i64_map.Map (i64_map.with-capacity gl-count)]
+                (for [i (iterator.range 0 gl-count)]
+                  (match (& (array-ref whole-globals.slots i))
+                    [(ir.CompilerIrGlobal.Global name _ _ _)
+                      (i64_map.insert-ref!
+                        (&mut out)
+                        (ir.compiler-ir-symbol-id name)
+                        i)]))
+                out)]
             [base-reps : ir.CompilerIrRepresentationIndex
               (lower.lower-representation-index-from-layouts
                 type-segment-bases
@@ -5783,8 +5886,17 @@
                           (ir.compiler-ir-symbol-text name))))])))
             ;; Emit each non-empty module independently, then any embedded
             ;; providers.
-            (for [m (iterator.range 0 (+ module-count provider-groups))]
+            (for [m
+              (iterator.range
+                0
+                (+
+                  module-count
+                  (if (> provider-groups 0)
+                    1
+                    0)))]
               (let
+                [combined-providers? : bool
+                  (and (> provider-groups 0) (= m module-count))]
                 [mod-name : String
                   (if (< m module-count)
                     (string.copy (& (array-ref sorted-names m)))
@@ -5794,6 +5906,7 @@
                 ;; builder script reuses the other archive's object.
                 [shared? : bool
                   (and
+                    (not combined-providers?)
                     is-stdlib?
                     (opt_level.opt-level-size? opt-level)
                     (mir_shrink.crypto-symbol?
@@ -5806,7 +5919,9 @@
                   (ir.compiler-ir-function-builder-with-capacity 32)]
                 (for [i (iterator.range 0 gl-count)]
                   (when
-                    (= (array-ref gl-owners i) m)
+                    (if combined-providers?
+                      (>= (array-ref gl-owners i) module-count)
+                      (= (array-ref gl-owners i) m))
                     (ir.compiler-ir-global-builder-push!
                       (&mut g-builder)
                       (ir.compiler-ir-clone-global
@@ -5815,7 +5930,9 @@
                 (for [i (iterator.range 0 fn-count)]
                   (when
                     (and
-                      (= (array-ref fn-owners i) m)
+                      (if combined-providers?
+                        (>= (array-ref fn-owners i) module-count)
+                        (= (array-ref fn-owners i) m))
                       (not (array-ref fn-skip i)))
                     (ir.compiler-ir-function-builder-push!
                       (&mut f-builder)
@@ -5833,9 +5950,6 @@
                           (tli-partition-member-file m (& mod-name) is-stdlib?))
                         "\n")))
                   (let
-                    [be-state-mod : be_state.CompilerBackendState
-                      (be_state.compiler-backend-state-new
-                        (intern.intern-compat-state-capture-active))]
                     [init-globals : ir.CompilerIrGlobalSeq
                       (ir.compiler-ir-global-builder-snapshot-seq (& g-builder))]
                     [init-functions : ir.CompilerIrFunctionSeq
@@ -5898,7 +6012,9 @@
                     (for [i (iterator.range 0 fn-count)]
                       (when
                         (and
-                          (= (array-ref fn-owners i) m)
+                          (if combined-providers?
+                            (>= (array-ref fn-owners i) module-count)
+                            (= (array-ref fn-owners i) m))
                           (not (array-ref fn-skip i)))
                         (match (& (array-ref whole-functions.slots i))
                           [(ir.CompilerIrFunction.Function fn-name _ _ _ _ _ _)
@@ -5964,7 +6080,9 @@
                     ;; 3. Other modules' functions referenced by this module.
                     (for [i (iterator.range 0 fn-count)]
                       (when
-                        (!= (array-ref fn-owners i) m)
+                        (if combined-providers?
+                          (< (array-ref fn-owners i) module-count)
+                          (!= (array-ref fn-owners i) m))
                         (match (& (array-ref whole-functions.slots i))
                           [(ir.CompilerIrFunction.Function fn-name _ _ _ _ _ _)
                             (let
@@ -6023,7 +6141,9 @@
                     ;; 4. Other modules' globals referenced by this module.
                     (for [i (iterator.range 0 gl-count)]
                       (when
-                        (!= (array-ref gl-owners i) m)
+                        (if combined-providers?
+                          (< (array-ref gl-owners i) module-count)
+                          (!= (array-ref gl-owners i) m))
                         (match (& (array-ref whole-globals.slots i))
                           [(ir.CompilerIrGlobal.Global gl-name _ _ _)
                             (let
@@ -6086,17 +6206,6 @@
                           (ir.compiler-ir-clone-representation-index
                             pools
                             (& base-reps)))]
-                      (when
-                        embed-providers?
-                        (be_state.compiler-backend-state-set-startup-init-symbols!
-                          be-state-mod
-                          (tli-partition-strings (& init-symbols))))
-                      (be_state.compiler-backend-state-set-opt-level!
-                        be-state-mod
-                        opt-level)
-                      (be_state.compiler-backend-state-set-optimize-for-size!
-                        be-state-mod
-                        (opt_level.opt-level-size? opt-level))
                       (match (opt.optimize-program-with-representations
                         mod-program
                         (ir.compiler-source-spans-escape (& whole-spans))
@@ -6111,78 +6220,372 @@
                           true)
                         (& mod-reps))
                         [(opt.CompilerOptimizedProgram.Program
-                          opt-program
-                          opt-spans)
-                          (be_state.compiler-backend-state-set-representations-for-pools!
-                            be-state-mod
-                            (& pools)
-                            mod-reps)
-                          (let
-                            [file-name : String
-                              (tli-partition-member-file
-                                m
-                                (& mod-name)
-                                is-stdlib?)]
-                            (match (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
-                              be-state-mod
-                              pools
-                              opt-program
-                              backend-target
-                              backend-mode
-                              opt-spans
-                              false
-                              false
-                              prof)
-                              [(Err diag-box)
-                                (backend.compiler-backend-state-release-final-arenas!
-                                  be-state-mod)
-                                (return
-                                  (Err
-                                    (str_cat.str-cat
-                                      "tli-partition: backend failed for module "
-                                      (string.copy (& mod-name))
-                                      ": "
-                                      (diag.compiler-diagnostic-render
-                                        (& (__tl-box-place diag-box))))))]
-                              [(Ok asm)
-                                (let
-                                  [asm-path : String
-                                    (fs.path-join asm-dir (& file-name))]
-                                  [final-asm : String
-                                    (if (and
-                                      (not windows?)
-                                      (not is-stdlib?)
-                                      (not
-                                        (string.contains
-                                          (& asm)
-                                          ".note.GNU-stack")))
-                                      (str_cat.str-cat
-                                        asm
-                                        (tli-partition-noexecstack-note))
-                                      asm)]
-                                  (match (io.try-write-file
-                                    (& asm-path)
-                                    (byte_buf.str-as-bytes (& final-asm)))
-                                    [(OkIoUnit) unit]
-                                    [(ErrIoUnit _)
-                                      (backend.compiler-backend-state-release-final-arenas!
-                                        be-state-mod)
-                                      (return
-                                        (Err
-                                          (str_cat.str-cat
-                                            "cannot write module asm: "
-                                            asm-path)))])
-                                  (strings.push-ref!
-                                    (&mut emitted-files)
-                                    (string.copy (& file-name)))
-                                  (set!
-                                    manifest-buf
-                                    (text_buf.append
-                                      (text_buf.append manifest-buf file-name)
-                                      "\n"))
-                                  (+= emitted-modules 1))]))])
-                      (backend.compiler-backend-state-release-final-arenas!
-                        be-state-mod))))))
+                            opt-program
+                            opt-spans)
+                          (if combined-providers?
+                            (match (& opt-program)
+                              [(ir.CompilerIrProgram.Program
+                                  opt-globals
+                                  opt-functions
+                                  opt-externs
+                                  _)
+                                (for [group (iterator.range 0 provider-groups)]
+                                  (let
+                                    [group-slot : i64 (+ module-count group)]
+                                    [group-mod-name : String
+                                      (tli-partition-providers-module group)]
+                                    [group-g-builder : ir.CompilerIrGlobalBuilder
+                                      (ir.compiler-ir-global-builder-with-capacity
+                                        16)]
+                                    [group-f-builder : ir.CompilerIrFunctionBuilder
+                                      (ir.compiler-ir-function-builder-with-capacity
+                                        32)]
+                                    (for [gi (iterator.range 0 opt-globals.len)]
+                                      (when
+                                        (=
+                                          (i64_map.get-value-or
+                                            (& provider-slot-of-symbol)
+                                            (match (&
+                                              (array-ref opt-globals.slots gi))
+                                              [(ir.CompilerIrGlobal.Global
+                                                  gl-name
+                                                  _
+                                                  _
+                                                  _)
+                                                (ir.compiler-ir-symbol-id
+                                                  gl-name)])
+                                            -1)
+                                          group-slot)
+                                        (ir.compiler-ir-global-builder-push!
+                                          (&mut group-g-builder)
+                                          (ir.compiler-ir-clone-global
+                                            pools
+                                            (& (array-ref opt-globals.slots gi))))))
+                                    (for [fi
+                                      (iterator.range 0 opt-functions.len)]
+                                      (when
+                                        (=
+                                          (i64_map.get-value-or
+                                            (& provider-slot-of-symbol)
+                                            (match (&
+                                              (array-ref opt-functions.slots fi))
+                                              [(ir.CompilerIrFunction.Function
+                                                  fn-name
+                                                  _
+                                                  _
+                                                  _
+                                                  _
+                                                  _
+                                                  _)
+                                                (ir.compiler-ir-symbol-id
+                                                  fn-name)])
+                                            -1)
+                                          group-slot)
+                                        (ir.compiler-ir-function-builder-push!
+                                          (&mut group-f-builder)
+                                          (ir.compiler-ir-clone-function
+                                            pools
+                                            (&
+                                              (array-ref opt-functions.slots fi))))))
+                                    (let
+                                      [group-globals : ir.CompilerIrGlobalSeq
+                                        (ir.compiler-ir-global-builder-snapshot-seq
+                                          (& group-g-builder))]
+                                      [group-functions : ir.CompilerIrFunctionSeq
+                                        (ir.compiler-ir-function-builder-snapshot
+                                          (& group-f-builder))]
+                                      [group-refs : TliPartitionModuleRefs
+                                        (tli-partition-collect-module-refs
+                                          (& group-globals)
+                                          (& group-functions))]
+                                      [group-e-builder : ir.CompilerIrExternBuilder
+                                        (ir.compiler-ir-extern-builder-with-capacity
+                                          64)]
+                                      [group-added-externs : i64_map.Map
+                                        (i64_map.with-capacity 128)]
+                                      (for [ei
+                                        (iterator.range
+                                          0
+                                          (array-length opt-externs.slots))]
+                                        (match (&
+                                          (array-ref opt-externs.slots ei))
+                                          [(ir.CompilerIrExtern.Extern
+                                              name-id
+                                              src-id
+                                              _
+                                              _
+                                              _
+                                              link-id
+                                              _
+                                              provided
+                                              _
+                                              _
+                                              _
+                                              _)
+                                            (if provided
+                                              (when
+                                                (=
+                                                  (i64_map.get-value-or
+                                                    (& provider-slot-of-symbol)
+                                                    (ir.compiler-ir-symbol-id
+                                                      name-id)
+                                                    -1)
+                                                  group-slot)
+                                                (let
+                                                  [nid : i64
+                                                    (ir.compiler-ir-symbol-id
+                                                      name-id)]
+                                                  (unless
+                                                    (i64_map.contains?
+                                                      (& group-added-externs)
+                                                      nid)
+                                                    (i64_map.insert-ref!
+                                                      (&mut group-added-externs)
+                                                      nid
+                                                      1)
+                                                    (ir.compiler-ir-extern-builder-push!
+                                                      (&mut group-e-builder)
+                                                      (ir.compiler-ir-clone-extern
+                                                        pools
+                                                        (&
+                                                          (array-ref
+                                                            opt-externs.slots
+                                                            ei)))))))
+                                              (let
+                                                [nid : i64
+                                                  (ir.compiler-ir-symbol-id
+                                                    name-id)]
+                                                (when
+                                                  (and
+                                                    (not
+                                                      (i64_map.contains?
+                                                        (& group-added-externs)
+                                                        nid))
+                                                    (or
+                                                      (tli-partition-module-refs-contains?
+                                                        (& group-refs)
+                                                        name-id)
+                                                      (tli-partition-module-refs-contains?
+                                                        (& group-refs)
+                                                        src-id)
+                                                      (tli-partition-module-refs-contains?
+                                                        (& group-refs)
+                                                        link-id)))
+                                                  (i64_map.insert-ref!
+                                                    (&mut group-added-externs)
+                                                    nid
+                                                    1)
+                                                  (ir.compiler-ir-extern-builder-push!
+                                                    (&mut group-e-builder)
+                                                    (ir.compiler-ir-clone-extern
+                                                      pools
+                                                      (&
+                                                        (array-ref
+                                                          opt-externs.slots
+                                                          ei)))))))]))
+                                      (for [at
+                                        (iterator.range
+                                          0
+                                          (i64_map.iter-end (& group-refs.refs)))]
+                                        (match (i64_map.entry-at
+                                          (& group-refs.refs)
+                                          at)
+                                          [(EntrySome symbol-id _)
+                                            (let
+                                              [slot : i64
+                                                (i64_map.get-value-or
+                                                  (& provider-slot-of-symbol)
+                                                  symbol-id
+                                                  -1)]
+                                              (when
+                                                (and
+                                                  (>= slot module-count)
+                                                  (!= slot group-slot)
+                                                  (not
+                                                    (i64_map.contains?
+                                                      (& group-added-externs)
+                                                      symbol-id)))
+                                                (let
+                                                  [fn-idx : i64
+                                                    (i64_map.get-value-or
+                                                      (& fn-origin-by-sym)
+                                                      symbol-id
+                                                      -1)]
+                                                  (if (>= fn-idx 0)
+                                                    (begin
+                                                      (i64_map.insert-ref!
+                                                        (&mut
+                                                          group-added-externs)
+                                                        symbol-id
+                                                        1)
+                                                      (ir.compiler-ir-extern-builder-push!
+                                                        (&mut group-e-builder)
+                                                        (ir.compiler-ir-clone-extern
+                                                          pools
+                                                          (&
+                                                            (array-ref
+                                                              fn-cross-externs
+                                                              fn-idx)))))
+                                                    (let
+                                                      [gl-idx : i64
+                                                        (i64_map.get-value-or
+                                                          (& gl-origin-by-sym)
+                                                          symbol-id
+                                                          -1)]
+                                                      (when
+                                                        (>= gl-idx 0)
+                                                        (i64_map.insert-ref!
+                                                          (&mut
+                                                            group-added-externs)
+                                                          symbol-id
+                                                          1)
+                                                        (ir.compiler-ir-extern-builder-push!
+                                                          (&mut group-e-builder)
+                                                          (ir.compiler-ir-clone-extern
+                                                            pools
+                                                            (&
+                                                              (array-ref
+                                                                gl-cross-externs
+                                                                gl-idx))))))))))]
+                                          [_ unit]))
+                                      (let
+                                        [group-externs : ir.CompilerIrExternSeq
+                                          (ir.compiler-ir-extern-builder-snapshot-seq
+                                            (& group-e-builder))]
+                                        [group-claims : ir.CompilerIrReturnStorageIndex
+                                          (ir.compiler-ir-return-storage-index-claims
+                                            type-segment-bases
+                                            (ir.compiler-ir-type-pool-count
+                                              pools)
+                                            (& group-functions)
+                                            (& group-externs))]
+                                        [group-authority : ir.CompilerIrReturnStorageAuthority
+                                          (ir.compiler-ir-return-storage-authority-capture
+                                            pools
+                                            (& interns)
+                                            (if windows?
+                                              1
+                                              0)
+                                            group-claims)]
+                                        [group-program : ir.CompilerIrProgram
+                                          (ir.CompilerIrProgram.Program
+                                            group-globals
+                                            group-functions
+                                            group-externs
+                                            group-authority)]
+                                        [group-reps : ir.CompilerIrRepresentationIndex
+                                          (ir.compiler-ir-representation-index-with-authority
+                                            pools
+                                            (& interns)
+                                            (if windows?
+                                              1
+                                              0)
+                                            (& group-program)
+                                            (ir.compiler-ir-clone-representation-index
+                                              pools
+                                              (& base-reps)))]
+                                        [group-be-state : be_state.CompilerBackendState
+                                          (be_state.compiler-backend-state-new
+                                            (intern.intern-compat-state-capture-active))]
+                                        [group-prof : profile_state.CompilerProfileState
+                                          (profile_state.compiler-profile-state-new)]
+                                        (when
+                                          embed-providers?
+                                          (be_state.compiler-backend-state-set-startup-init-symbols!
+                                            group-be-state
+                                            (tli-partition-strings
+                                              (& init-symbols))))
+                                        (be_state.compiler-backend-state-set-opt-level!
+                                          group-be-state
+                                          opt-level)
+                                        (be_state.compiler-backend-state-set-optimize-for-size!
+                                          group-be-state
+                                          (opt_level.opt-level-size? opt-level))
+                                        (be_state.compiler-backend-state-set-representations-for-pools!
+                                          group-be-state
+                                          (& pools)
+                                          group-reps)
+                                        (let
+                                          [file-name : String
+                                            (tli-partition-member-file
+                                              group-slot
+                                              (& group-mod-name)
+                                              is-stdlib?)]
+                                          (match (tli-partition-emit-module-asm!
+                                            group-be-state
+                                            pools
+                                            group-program
+                                            (ir.compiler-source-spans-escape
+                                              (& opt-spans))
+                                            backend-target
+                                            backend-mode
+                                            group-prof
+                                            asm-dir
+                                            (& file-name)
+                                            windows?
+                                            is-stdlib?)
+                                            [(Ok)
+                                              (strings.push-ref!
+                                                (&mut emitted-files)
+                                                (string.copy (& file-name)))
+                                              (set!
+                                                manifest-buf
+                                                (text_buf.append
+                                                  (text_buf.append
+                                                    manifest-buf
+                                                    file-name)
+                                                  "\n"))
+                                              (+= emitted-modules 1)]
+                                            [(Err message)
+                                              (return (Err message))]))))))])
+                            (let
+                              [be-state-mod : be_state.CompilerBackendState
+                                (be_state.compiler-backend-state-new
+                                  (intern.intern-compat-state-capture-active))]
+                              (when
+                                embed-providers?
+                                (be_state.compiler-backend-state-set-startup-init-symbols!
+                                  be-state-mod
+                                  (tli-partition-strings (& init-symbols))))
+                              (be_state.compiler-backend-state-set-opt-level!
+                                be-state-mod
+                                opt-level)
+                              (be_state.compiler-backend-state-set-optimize-for-size!
+                                be-state-mod
+                                (opt_level.opt-level-size? opt-level))
+                              (be_state.compiler-backend-state-set-representations-for-pools!
+                                be-state-mod
+                                (& pools)
+                                mod-reps)
+                              (let
+                                [file-name : String
+                                  (tli-partition-member-file
+                                    m
+                                    (& mod-name)
+                                    is-stdlib?)]
+                                (match (tli-partition-emit-module-asm!
+                                  be-state-mod
+                                  pools
+                                  opt-program
+                                  opt-spans
+                                  backend-target
+                                  backend-mode
+                                  prof
+                                  asm-dir
+                                  (& file-name)
+                                  windows?
+                                  is-stdlib?)
+                                  [(Ok)
+                                    (strings.push-ref!
+                                      (&mut emitted-files)
+                                      (string.copy (& file-name)))
+                                    (set!
+                                      manifest-buf
+                                      (text_buf.append
+                                        (text_buf.append manifest-buf file-name)
+                                        "\n"))
+                                    (+= emitted-modules 1)]
+                                  [(Err message) (return (Err message))]))))]))))))
             (when
               (> (string.string-length manifest-out) 0)
               (let

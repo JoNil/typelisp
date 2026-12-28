@@ -567,7 +567,7 @@ end-file
 file u/src/lib.tl
 (import stdlib.string)
 (define (f) (:export-symbol "c417_u") : bool
-  (and (string.eq "x" "x") (string.contains "abc" "b")))
+  (and (string.eq "x" "x") (string.contains-char "abc" 'b')))
 end-file
 file v/typelisp.pkg
 (package (name "c417v") (version "1") (kind staticlib) (entry "src/lib.tl"))
