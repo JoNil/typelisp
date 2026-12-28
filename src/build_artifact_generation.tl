@@ -363,7 +363,7 @@
 (defenum ReadMode
   (:lifetimes r)
   (Keep i64)
-  (Verify (& r Binding)))
+  (Verify (& r Binding) i64))
 
 (define (read-child
   [d : (& rooted.Directory)]
@@ -382,7 +382,11 @@
       [left
         (match m
           [(Keep lim) lim]
-          [(Verify b) b.size])]
+          [(Verify b lim)
+            (when
+              (and (> lim 0) (or (< b.size 0) (> b.size lim)))
+              (return (FileBad "record exceeds its byte limit")))
+            b.size])]
       [cap
         (if (< left chunk-bytes)
           (+ left 1)
@@ -407,7 +411,8 @@
               [b (byte_buf.bytes-slice-view (byte_buf.as-bytes (& buf)) 0 n)]
               (match m
                 [(Keep _) (set! out (byte_buf.append-bytes out b))]
-                [(Verify _)
+                [(Verify _ lim)
+                  (when (> lim 0) (set! out (byte_buf.append-bytes out b)))
                   (match (sha.update! (&mut st) b)
                     [(Sha256UpdateOk) unit]
                     [_ (return (FileFailed "digest overflow"))])]))]))
@@ -416,18 +421,18 @@
         (return (FileFailed "record cannot be closed")))
       (match m
         [(Keep _) (FileBytes (byte_buf.to-array out))]
-        [(Verify b)
+        [(Verify b _)
           (if (and
             (= left 0)
             (match (sha.finalize! (&mut st))
               [(Sha256FinalizeOk dig)
                 (string.eq (& (sha.to-hex (& dig))) (& b.digest))]
               [_ false]))
-            (FileBytes (__tl_make-array u8 0))
+            (FileBytes (byte_buf.to-array out))
             (FileBad "component differs"))]))))
 
 (define (file-holds? [p : (& str)] [b : (& Binding)]) : bool
-  (match (read-path-at (& (host-dirname p)) (& (host-basename p)) (Verify b))
+  (match (read-path-at (& (host-dirname p)) (& (host-basename p)) (Verify b 0))
     [(FileBytes _) true]
     [_ false]))
 
@@ -541,6 +546,7 @@
 (defenum Members
   (:lifetimes r)
   (Bound (& r (__tl_dyn-array Binding)))
+  (BoundBytes (& r (__tl_dyn-array Binding)) i64)
   (Records (& r (Slice String)) i64))
 
 (defenum GenerationRead
@@ -552,6 +558,7 @@
 (define (member-name [members : (Members r)] [i : i64]) : (& r str)
   (match members
     [(Bound bindings) (& (array-ref (deref bindings) i).name)]
+    [(BoundBytes bindings _) (& (array-ref (deref bindings) i).name)]
     [(Records names _) (& (array-ref names i))]))
 
 (define (checked-outcome [status : rooted.Status]) : rooted.Outcome
@@ -650,6 +657,7 @@
     [n
       (match m
         [(Bound bs) (array-length (deref bs))]
+        [(BoundBytes bs _) (array-length (deref bs))]
         [(Records ns _) (length ns)])]
     [l (rooted.list-directory d (* 256 n) n rooted.continue-read)]
     (unless
@@ -670,7 +678,8 @@
         (let
           [mode
             (match m
-              [(Bound bs) (Verify (& (array-ref (deref bs) i)))]
+              [(Bound bs) (Verify (& (array-ref (deref bs) i)) 0)]
+              [(BoundBytes bs lim) (Verify (& (array-ref (deref bs) i)) lim)]
               [(Records _ lim) (Keep lim)])]
           [f (member-name m i)]
           (unless
@@ -939,30 +948,65 @@
           (close-dir! (&mut p)))))
     (close-dir! (&mut r))))
 
+(define (collect-in!
+  [root : (& rooted.Directory)]
+  [child : (& str)]
+  [live : (& svec.Vec)]
+  [rm : (-> (& p rooted.Directory) (& n str) bool)]
+  [only : (& str)]
+  [stages? : bool]
+  [remove-empty? : bool]) : bool
+  (unless (safe-component? child) (return false))
+  (let
+    [ok : bool true]
+    [empty? : bool false]
+    (with
+      ([p (rooted.reopen-directory root child) rooted.drop-directory])
+      (match (dir-outcome (& p))
+        [(NotFound) (return true)]
+        [(Ok)
+          (let
+            [ns
+              (if (string.eq only "")
+                (match (list-names (& p))
+                  [(Listed es) es]
+                  [(Unlisted) (return false)])
+                (__tl_make-array (string.copy only)))]
+            (for [n (& ns)]
+              (when
+                (and
+                  (safe-component? n)
+                  (or
+                    (and
+                      (hex-digest? n)
+                      (not
+                        (any? [i (iterator.range 0 (svec.len live))]
+                          (string.eq (& (svec.get live i "")) n))))
+                    (and
+                      stages?
+                      (string.is-string-prefix-at n (& stage-infix) 0))))
+                (unless (rm (& p) n) (set! ok false))))
+            (when
+              (and ok remove-empty?)
+              (match (list-names (& p))
+                [(Listed left) (set! empty? (= (array-length left) 0))]
+                [(Unlisted) (set! ok false)])))
+          (unless
+            (rooted.ok? (rooted.close-directory! (&mut p)))
+            (set! ok false))]
+        [_ (return false)]))
+    (when
+      (and ok empty?)
+      (unless
+        (ok-or-missing?
+          (rooted.remove-empty-directory! root child rooted.never-cancelled))
+        (set! ok false)))
+    ok))
+
 (define (collect!
   [root : (& rooted.Directory)]
   [child : (& str)]
   [live : (& svec.Vec)]
   [rm : (-> (& p rooted.Directory) (& n str) bool)]
   [only : (& str)]) : unit
-  (unless (safe-component? child) (return unit))
-  (with
-    ([p (rooted.reopen-directory root child) rooted.drop-directory])
-    (unless (rooted.ok? (dir-outcome (& p))) (return unit))
-    (let
-      [ns
-        (if (string.eq only "")
-          (match (list-names (& p))
-            [(Listed es) es]
-            [(Unlisted) (return unit)])
-          (__tl_make-array (string.copy only)))]
-      (for [n (& ns)]
-        (when
-          (and
-            (safe-component? n)
-            (hex-digest? n)
-            (not
-              (any? [i (iterator.range 0 (svec.len live))]
-                (string.eq (& (svec.get live i "")) n))))
-          (ignore (rm (& p) n)))))
-    (close-dir! (&mut p))))
+  (ignore (collect-in! root child live rm only false false)))

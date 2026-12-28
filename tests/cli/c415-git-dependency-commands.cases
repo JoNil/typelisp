@@ -360,51 +360,54 @@ stdout contains Built
 sh if [ -n "{{exe}}" ]; then CCV_lib_name=lib.lib; else CCV_lib_name=liblib.a; fi
 sh CCV_lib_a=$(find "{{dir}}/app/target" -name "$CCV_lib_name" | head -n 1) && test -n "$CCV_lib_a" && test -f "${CCV_lib_a}.runtime-inputs" && test -f "${CCV_lib_a}.lint"
 sh CCV_lib_src="$(dirname "$(dirname "$(dirname "$(dirname "$CCV_lib_a")")")")/src/lib.tl" && test -f "$CCV_lib_src"
-sh touch -t 202001010000 "{{lib_a}}"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step warm-build-linted
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 0
 stdout contains Fresh
 stdout not-contains Built
-sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
-sh touch -t 202001010000 "{{lib_a}}"
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker" && test ! "{{lib_a}}.generation" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step warm-run
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 42
-sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
-sh touch -t 202001010000 "{{lib_a}}"
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker" && test ! "{{lib_a}}.generation" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step warm-check
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 0
-sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
-sh touch -t 202001010000 "{{lib_a}}"
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker" && test ! "{{lib_a}}.generation" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step warm-test
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 0
-sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
-sh sed 's/^producer .*/producer 40:0000000000000000000000000000000000000000/' "{{lib_a}}.runtime-inputs" > "{{dir}}/ri.tmp" && mv "{{dir}}/ri.tmp" "{{lib_a}}.runtime-inputs"
-sh touch -t 202001010000 "{{lib_a}}"
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker" && test ! "{{lib_a}}.generation" -nt "{{dir}}/marker"
+sh CCV_meta="$(dirname "{{lib_a}}")/.generations/$(awk '$1=="metadata"{print $2}' "{{lib_a}}.generation")/f.runtime-inputs" && sed 's/^producer .*/producer 40:0000000000000000000000000000000000000000/' "$CCV_meta" > "{{dir}}/ri.tmp" && mv "{{dir}}/ri.tmp" "$CCV_meta"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step invalidates-on-producer
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 0
-sh test "{{lib_a}}" -nt "{{dir}}/marker"
-sh touch -t 202001010000 "{{lib_a}}"
+stdout contains Built
+sh test "{{lib_a}}.generation" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step invalidates-on-stdlib
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
 exit 0
-sh test "{{lib_a}}" -nt "{{dir}}/marker"
-sh touch -t 202001010000 "{{lib_a}}"
+stdout contains Built
+sh test "{{lib_a}}.generation" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step warm-build-no-prebuilt-stdlib
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
 exit 0
 stdout contains Fresh
 stdout not-contains Built
-sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
-sh touch -t 202001010000 "{{lib_a}}"
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker" && test ! "{{lib_a}}.generation" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}" "{{lib_a}}.generation"
 step invalidates-on-opt-level
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --opt-level 1
 exit 0
-sh test "{{lib_a}}" -nt "{{dir}}/marker"
+stdout contains Built
+sh test "{{lib_a}}.generation" -nt "{{dir}}/marker"
 sh touch -t 202001010000 "{{lib_a}}"
 sh printf '(define (get) : i64 99)\n' > "{{lib_src}}"
 step offline-rejects-edited-checkout

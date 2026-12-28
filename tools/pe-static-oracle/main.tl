@@ -1,5 +1,6 @@
 ;; Exercise raw COFF inputs that public source builds cannot express, and
 ;; independently corrupt verified output while retaining the original claims.
+(import package_archive as pa)
 (import linker_pe_static as linker)
 (import linker_pe_manifest as mf)
 (import linker_pe_exports as ex)
@@ -377,6 +378,7 @@
       (set! libs (process.args-cons (string.copy (io.arg i)) libs))
       (-= i 1))
     (match (linker.link
+      (& (pa.empty))
       (io.arg first)
       (& libs)
       (& (process.args-empty))
@@ -410,6 +412,7 @@
           (> (io.arg-count) 4)
           (set! libs (process.args-cons (string.copy (io.arg 4)) libs)))
         (match (linker.link-with-exports
+          (& (pa.empty))
           (io.arg 2)
           (& libs)
           (& (process.args-empty))

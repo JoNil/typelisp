@@ -5314,11 +5314,22 @@ Example:
   identical host image. Backend configuration also changes `.tlci` when it
   changes emitted compile-time metadata or code. A no-op reports both sides as
   `Fresh`, preserves bytes and modification times, and invokes no assembler,
-  archiver, or linker. Changed sides are staged separately and committed as one
-  rollback-capable transaction, so failure retains the preceding complete
-  runtime/image pair. The adjacent `<runtime-artifact>.runtime-inputs` sidecar
-  binds all material runtime inputs and is removed by `typelisp clean`. An
-  executable package's runtime outputs are instead published as one immutable
+  archiver, or linker.
+  A library publishes a target-specific `<runtime-artifact>.generation` record
+  beside its archive. Dependency builds use the profile's `deps` directory.
+  The record selects immutable metadata containing the interface and a
+  length-framed transcript of the build request, resolved inputs, providers,
+  outputs and any lint evidence. The transcript selects a native generation
+  for archive builds and a host generation when needed. Interface-only
+  checks can omit the native generation. Reuse requires a consistent selection
+  with verified sizes and SHA-256 digests for every selected component.
+  Conventional library outputs, including `.runtime-inputs`, are copies.
+  Library freshness, compile-time admission and dependency links use the
+  selected bytes. A package link uses the archive bound to the same selection
+  as its dependency interface and host image. The archive's SHA-256 digest
+  contributes to executable freshness even when its conventional copy is
+  absent. Metadata and artifact events retain the conventional paths.
+  An executable package publishes its runtime outputs as one immutable
   generation below `target/<profile>/.generations`, bound by size and SHA-256
   and selected by the atomically replaced `<runtime-artifact>.generation`
   record; the conventional outputs are copies written after that record. Each
@@ -8929,10 +8940,14 @@ changes both sides; a runtime configuration/tool/link change can change only
 the runtime side. A backend change also changes `.tlci` when it changes emitted
 compile-time metadata or code.
 
-Changed sides are staged independently, then committed as one rollback-capable
-transaction. A build or commit failure must retain the preceding complete
-runtime/host-image pair. CLI status reports `Built` for committed sides and
-`Fresh` for retained sides.
+A library stages changed sides independently and commits them together by
+atomically replacing its generation record. Failure or cancellation before
+replacement retains the preceding selection. Failure while updating copies
+after replacement leaves the new selection installed. An unchanged build
+does not repair modified copies. Cleaning and rebuilding recreates them.
+Removing the last host entry retires the old catalog when no image is needed.
+Artifact events distinguish retained and rebuilt outputs even when required
+lint work makes the overall build report `Built`.
 
 The container is a custom little-endian binary format shared by Linux and
 Windows. It is not ELF or COFF. The first 176 bytes are a fixed header:
@@ -9380,9 +9395,9 @@ package metadata. Malformed images surface the tlci parse diagnostic.
 
 ##### 5.17.1.3 Package consumer admission and dispatch
 
-Package consumers discover dependency images from the executable root's
-resolved direct dependency set and own their parsed images, keys, mappings, and
-status in one registry per compiler job. Normal source visibility, alias, and
+Package consumers open the selected images while walking the resolved
+dependency graph. They own their parsed images, keys, mappings, and status
+in one registry per compiler job. Normal source visibility, alias, and
 shadowing rules first resolve the macro declaration. Its physical
 defining-source provenance then identifies the
 owning registry slot; a same-named declaration from another package cannot
@@ -9391,13 +9406,11 @@ select that slot.
 Admission validates the container and content hash, package name/version, and
 exact current source-set binding before native use. A code-bearing image must
 also pass format/callback ABI and build-host platform admission. Its imports are
-resolved against the static named host registry before any entry runs. The
-producer-compiler identity is retained in the stable package/image key. Exact
-producer identity with the running compiler is additionally required before
-hydrating compiler-internal frontend surfaces; native callback catalogs are
-governed by their callback/schema checks and do not reinterpret compiler AST
-memory. These checks establish integrity and exact-source trust, not publisher
-authenticity or a security signature for future distributed/prebuilt packages.
+resolved against the static named host registry before any entry runs.
+The selected interface and companion image must match the running compiler's
+producer identity. The package/image key retains that identity. These checks
+establish internal consistency and source binding. They do not authenticate
+the publisher of a distributed package.
 
 A valid metadata-only image is a trusted zero-entry catalog. It is never passed
 to the mapping API and contributes no code, fixup, entry, or import bytes. A

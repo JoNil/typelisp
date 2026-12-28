@@ -13,8 +13,8 @@ file build-package-must-use.tl
 (import package_cache_core as cache)
 (import package_cache_prune as prune)
 (import package_lock_core as lock)
-
-(define (discard-build-commit [commit : (-> build.ResultBuildPackageCommit)])
+(import build_package_generation as pg)
+(define (discard-build-commit [commit : (-> pg.Committed)])
   (commit)
   unit)
 
@@ -30,7 +30,7 @@ file build-package-must-use.tl
   (cache.package-cache-observed-key "root" "slot")
   unit)
 
-(define (acknowledge-results [commit : (-> build.ResultBuildPackageCommit)]) : unit
+(define (acknowledge-results [commit : (-> pg.Committed)]) : unit
   (let
     [_commit (commit)]
     [_status (run.SourceToolCommandStatus.Err "failed")]
@@ -58,7 +58,7 @@ stdout count-fixed = 4 unused must-use value of type
 stdout contains build-package-must-use.tl:20:3: unused must-use value of type package_cache_core/ResultPackageCacheKey
 stdout contains build-package-must-use.tl:16:3: unused must-use value of type package_lock_core/ResultPackageLockFile
 stdout contains build-package-must-use.tl:12:3: unused must-use value of type build_run_core/SourceToolCommandStatus
-stdout contains build-package-must-use.tl:8:3: unused must-use value of type build_cli_core/ResultBuildPackageCommit
+stdout contains build-package-must-use.tl:8:3: unused must-use value of type build_package_generation/Committed
 
 # Configured lint gates build artifacts (#7429, #7430): a build publishes the
 # must-use result of its own production check, as `lint` and `check` do, and

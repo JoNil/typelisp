@@ -6769,15 +6769,15 @@
             TrustedMetadataOnly)]
         [outer-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             outer-entry)]
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             nested-entry)]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             metadata-entry)]
         [nested-provenance : i64
           (ci.intern
@@ -6794,7 +6794,7 @@
               "__dependency_catalog_test-other/src/lib.tl"))]
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             nested-entry-repeat)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
@@ -6908,7 +6908,7 @@
               (load.compiler-load-dependency-catalog-capability-current?
                 (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut state)
+            (& state)
             replacement-entry)
           (set!
             (array-ref checks 0)
@@ -7005,7 +7005,7 @@
         (set!
           (array-ref slots 0)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/first.tlci"
@@ -7013,7 +7013,7 @@
         (set!
           (array-ref slots 1)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (compiler-load-test-catalog-code-entry
               (& root)
               "target/second.tlci"
@@ -7021,7 +7021,7 @@
         (set!
           (array-ref slots 2)
           (load.compiler-load-dependency-catalog-record-owned!
-            (&mut (compiler-load-test-catalog-child (& parent)))
+            (& (compiler-load-test-catalog-child (& parent)))
             (load.CompilerLoadDependencyCatalogEntry
               (load.CompilerLoadDependencyCatalogKey
                 (string.copy (& root))

@@ -296,7 +296,7 @@
           [(Ok loaded)
             (=
               (load.compiler-load-dependency-catalog-record-owned!
-                (&mut state)
+                (& state)
                 (load.CompilerLoadDependencyCatalogEntry
                   (load.CompilerLoadDependencyCatalogKey
                     "target/exp/package-discovery-lifetime/native"

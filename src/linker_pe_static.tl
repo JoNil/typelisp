@@ -1,4 +1,5 @@
 ;; The driver owns staging, cache generation, replacement and rollback.
+(import package_archive as pa)
 (import compiler_runtime_bindings as runtime)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
@@ -599,6 +600,7 @@
   (let
     [exports (ex.empty)]
     (resolve-graph-with-exports!
+      (& (pa.empty))
       object
       libraries
       res-files
@@ -657,6 +659,7 @@
   (resolve.mark! g libs s inspect))
 
 (define (resolve-graph-with-exports!
+  [selected : (& pa.Selections)]
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
@@ -680,7 +683,10 @@
       (let
         [path (process.args-ref libraries i)]
         ;; Like link.exe, a compiled `.res` input is known by its header.
-        (match (link_input.read-bounded (& path) (- input.max-bytes libs.bytes))
+        (match (link_input.read-archive
+          selected
+          (& path)
+          (- input.max-bytes libs.bytes))
           [(Ok contents)
             (if (resources.res? (& contents))
               (svec.push-ref! (&mut named-resources) (string.copy (& path)))
@@ -801,6 +807,7 @@
   (explanation String))
 
 (define (link
+  [selected : (& pa.Selections)]
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
@@ -811,6 +818,7 @@
   (let
     [exports (ex.empty)]
     (link-with-exports
+      selected
       object
       libraries
       res-files
@@ -828,6 +836,7 @@
 ;; `exports` receives the normalized table bound to its targets, ready for
 ;; the import library.
 (define (link-with-exports
+  [selected : (& pa.Selections)]
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
@@ -845,6 +854,7 @@
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved
       (resolve-graph-with-exports!
+        selected
         object
         libraries
         res-files
@@ -967,6 +977,7 @@
   (when explain? (set! (deref rendered).text (explanation g resolved))))
 
 (define (resolve-debug-image
+  [selected : (& pa.Selections)]
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
@@ -983,6 +994,7 @@
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved
       (resolve-graph-with-exports!
+        selected
         object
         libraries
         res-files
@@ -1062,6 +1074,7 @@
 ;; The image's RSDS record names `pdb-name`, which the caller places beside
 ;; the image named `name`.
 (define (link-debug
+  [selected : (& pa.Selections)]
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
@@ -1075,6 +1088,7 @@
     [rendered (Rendered "")]
     [result
       (match (resolve-debug-image
+        selected
         object
         libraries
         res-files

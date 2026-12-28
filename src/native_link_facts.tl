@@ -1,6 +1,7 @@
 ;; native_link_facts.tl - one ordered list of every native link input and who
 ;; declared it. Producers append each declaration and never drop one;
 ;; `native_link_lower` puts them in link order.
+(import package_archive as pa)
 (import cli_event_core as events)
 (import native_link_manifest_types as n)
 (import stdlib.clone as clone_gen)
@@ -60,6 +61,7 @@
 
 (defstruct NativeLinkFacts
   (rows fact_vec.Vec)
+  (archives pa.Selections)
   ;; The root package, or "" for a source build.
   (root-package String)
   ;; The root package's manifest, which tells its rows from a dependency's, or
@@ -68,7 +70,7 @@
 
 (define (native-link-facts-empty)
   (:cold) : NativeLinkFacts
-  (NativeLinkFacts (fact_vec.new) "" ""))
+  (NativeLinkFacts (fact_vec.new) (pa.empty) "" ""))
 
 (define (native-link-facts-len [facts : (& NativeLinkFacts)]) : i64
   (fact_vec.len (& facts.rows)))
@@ -93,6 +95,7 @@
   [right : (& NativeLinkFacts)]
   [rescope? : bool]
   [scope : (& str)]) : unit
+  (pa.extend! (&mut out.archives) (& right.archives))
   (for [i (iterator.range 0 (fact_vec.len (& right.rows)))]
     (let
       [fact : NativeLinkFact
@@ -334,6 +337,7 @@
     [new-dtags : bool true]
     [export-dynamic : bool false]
     [build-id : i64 0]
+    (pa.extend! (&mut out.archives) (& facts.archives))
     (for [i (iterator.range 0 order.len)]
       (let
         [fact (native-link-facts-ref facts (array-ref order.slots i))]

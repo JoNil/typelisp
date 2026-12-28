@@ -7,6 +7,7 @@
 ;; mode still produces a complete live plan. Each goes through the public
 ;; `linker.link`, `linker.link-debug` or `linker.resolve-graph!` over inputs
 ;; written to a scratch directory.
+(import package_archive as pa)
 (import compiler_archive as archives)
 (import compiler_backend_state as target)
 (import compiler_object_archive as summary)
@@ -143,6 +144,7 @@
     [in (inputs! dir primary library)]
     [explained
       (linker.link
+        (& (pa.empty))
         (& in.object)
         (& in.libraries)
         (& (process.args-empty))
@@ -169,6 +171,7 @@
     [in (inputs! dir primary library)]
     [explained
       (linker.link-debug
+        (& (pa.empty))
         (& in.object)
         (& in.libraries)
         (& (process.args-empty))
@@ -525,6 +528,7 @@
     [in (lazy-inputs! dir primary)]
     [explained
       (linker.link
+        (& (pa.empty))
         (& in.object)
         (& in.libraries)
         (& (process.args-empty))
@@ -613,6 +617,7 @@
       (let
         [explained
           (linker.link
+            (& (pa.empty))
             (& object)
             (& libraries)
             (& (process.args-empty))

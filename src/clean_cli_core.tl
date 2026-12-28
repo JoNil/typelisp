@@ -10,14 +10,13 @@
 (import stdlib.fs)
 (import build_cli_core)
 (import build_package_generation as pg)
+(import build_artifact_generation as gen)
 (import build_run_core as build_run)
 (import tli_cli_core as tli_cli)
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
 (import compiler_load as load)
 (import stdlib.string)
-(import stdlib.sort)
-(import (sort.vec String) as clean_sort)
 (import compiler_diagnostic as diagnostic)
 (import source_text_core as source_text)
 (import stdlib.str_cat_runtime as str_cat)
@@ -115,72 +114,6 @@
           (clean-report true path)
           0]
         [else (clean-remove path directory? true)])]))
-
-(define (clean-remove-tree-entry [path : String])
-  (:cold) : i64
-  (if (clean-vcs-metadata-path? path)
-    (begin
-      (events.report-error
-        (str_cat.str-cat "clean: refusing VCS metadata path " path ""))
-      1)
-    (match (fs.try-file-kind-no-follow (& path))
-      [(ErrFsFileKind error)
-        (clean-report-error "clean: failed to inspect " path error)]
-      [(OkFsFileKind kind)
-        (cond
-          [(fs.file-kind-directory? kind) (clean-remove-tree-dir path)]
-          [(fs.file-kind-regular? kind) (clean-remove path false false)]
-          [else
-            (events.report-error
-              (str_cat.str-cat
-                "clean: refusing symbolic link or special filesystem node "
-                path
-                ""))
-            1])])))
-
-(define (clean-remove-tree-entries
-  [root : (& root str)]
-  [entries : fs.FsStringVector])
-  (:cold) : i64
-  (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
-    (let
-      [name : String (fs.string-vector-get (& entries) index "")]
-      [path : String (fs.path-join root (& name))]
-      [status : i64 (clean-remove-tree-entry path)]
-      (unless (= status 0) (return status))))
-  0)
-
-(define (clean-remove-tree-dir [path : String])
-  (:cold) : i64
-  (match (fs.try-read-dir (& path))
-    [(ErrIoStringVector error)
-      (clean-report-error "clean: failed to read directory " path error)]
-    [(OkIoStringVector entries)
-      (let
-        [sorted : fs.FsStringVector entries]
-        (clean_sort.sort! (&mut sorted.items))
-        (let
-          [status : i64 (clean-remove-tree-entries path sorted)]
-          (if (= status 0)
-            (clean-remove path true false)
-            status)))]))
-
-(define (clean-remove-tree [dry-run : bool] [path : String])
-  (:cold) : i64
-  (match (io.try-file-exists? (& path))
-    [(ErrIoBool error)
-      (clean-report-error "clean: failed to inspect " (& path) error)]
-    [(OkIoBool exists)
-      (cond
-        [(not exists) 0]
-        [dry-run
-          (clean-report true path)
-          0]
-        [else
-          (let
-            [status : i64 (clean-remove-tree-entry (string.copy (& path)))]
-            (when (= status 0) (clean-report false path))
-            status)])]))
 
 (define (clean-merge-status [left : i64] [right : i64])
   (:cold) : i64
@@ -374,6 +307,28 @@
         (str_cat.str-cat "clean: refusing unsafe artifact path " path ""))
       1)))
 
+(define (clean-package-directory? [path : (& str)]) : bool
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind) (fs.file-kind-directory? kind)]
+    [(ErrFsFileKind error) (io.error-not-found? error)]))
+
+(define (clean-package-generations [dir : (& str)] [dry-run : bool]) : i64
+  (let
+    [parent (pg.generations-dir dir)]
+    (when (gen.absent? (& parent)) (return 0))
+    (unless
+      (clean-package-directory? (& parent))
+      (events.report-error
+        (str_cat.str-cat "clean: refusing unsafe generations path " parent))
+      (return 1))
+    (when dry-run (clean-report true parent) (return 0))
+    (if (pg.clean-generations! dir)
+      0
+      (begin
+        (events.report-error
+          (str_cat.str-cat "clean: failed to clean generations " parent))
+        1))))
+
 (define (clean-package-profile-outputs
   [manifest-dir : String]
   [name : String]
@@ -381,7 +336,21 @@
   [profile : pkg_profile.PackageProfile])
   (:cold) : i64
   (let
+    [output-dir
+      (build_cli_core.build-package-output-dir-profile
+        (string.copy (& manifest-dir))
+        (& name)
+        profile)]
+    [dep-dir
+      (load.compiler-load-join-root-path (string.copy (& output-dir)) "deps")]
     [status : i64 0]
+    (unless
+      (and
+        (clean-package-directory? (& (fs.dirname (& output-dir))))
+        (clean-package-directory? (& output-dir))
+        (clean-package-directory? (& dep-dir)))
+      (events.report-error "clean: refusing unsafe package output directory")
+      (return 1))
     (set!
       status
       (clean-merge-status
@@ -495,57 +464,39 @@
             (& manifest-dir)
             (& name)
             profile))))
+    (set!
+      status
+      (clean-merge-status
+        status
+        (clean-remove-package-file
+          (string.copy (& manifest-dir))
+          (& name)
+          dry-run
+          (tli_cli.tli-package-dependency-path
+            (&
+              (build_cli_core.build-package-asm-path-profile
+                (& manifest-dir)
+                (& name)
+                profile))))))
     (let
-      [output-dir : String
-        (build_cli_core.build-package-output-dir-profile
-          (string.copy (& manifest-dir))
-          (& name)
-          profile)]
-      [generations : String (pg.generations-dir (& output-dir))]
-      [dependency-asm : String
-        (tli_cli.tli-package-dependency-path
-          (&
-            (build_cli_core.build-package-asm-path-profile
-              (& manifest-dir)
-              (& name)
-              profile)))]
-      (set!
-        status
-        (clean-merge-status
-          status
-          (clean-remove-package-file
-            (string.copy (& manifest-dir))
-            (& name)
-            dry-run
-            (string.copy (& dependency-asm)))))
-      (set!
-        status
-        (clean-merge-status
-          status
-          (clean-remove-package-dir
-            (string.copy (& manifest-dir))
-            (& name)
-            dry-run
-            (fs.dirname (& dependency-asm)))))
-      ;; Generations are directories, removed whole; an unsafe output
-      ;; directory is refused below.
-      (when
-        (clean-package-artifact-safe?
-          (string.copy (& manifest-dir))
-          (& name)
-          (& generations))
+      [dirs (__tl_make-array String 2)]
+      (set! (array-ref dirs 0) dep-dir)
+      (set! (array-ref dirs 1) output-dir)
+      (for [dir (& dirs)]
         (set!
           status
-          (clean-merge-status status (clean-remove-tree dry-run generations))))
-      (set!
-        status
-        (clean-merge-status
-          status
-          (clean-remove-package-dir
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
-            dry-run
-            output-dir))))
+          (clean-merge-status status (clean-package-generations dir dry-run)))
+        (when
+          (or dry-run (pg.dir-empty? dir))
+          (set!
+            status
+            (clean-merge-status
+              status
+              (clean-remove-package-dir
+                (string.copy (& manifest-dir))
+                (& name)
+                dry-run
+                (string.copy dir)))))))
     status))
 
 (define (clean-package-profile
@@ -565,6 +516,10 @@
         (pkg_profile.clone-package-profile (& profile)))]
     [target-dir : String (fs.dirname (& output-dir))]
     ;; A missing target has no outputs. Avoid creating a lock file there.
+    (unless
+      (clean-package-directory? (& target-dir))
+      (events.report-error "clean: refusing unsafe package target directory")
+      (return 1))
     (match (io.try-file-exists? (& target-dir))
       [(ErrIoBool error)
         (return

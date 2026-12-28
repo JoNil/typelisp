@@ -1,6 +1,7 @@
 ;; compiler_x64_mir_leaf_tests.tl - Unit, ELF64/COFF64 object, IPRA, and
 ;; end-to-end native execution parity tests for live typed x86-64 MIR leaf
 ;; functions (`compiler_x64_mir_leaf.tl`).
+(import package_archive as pa)
 (import compiler_abi as abi)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
@@ -7451,6 +7452,7 @@ ok:
               [(ErrIoUnit e) (io.panic (io.error-message e))]))
           (if win?
             (match (pe_link.link
+              (& (pa.empty))
               (& obj)
               (& (process.args-empty))
               (& (process.args-empty))
@@ -22975,6 +22977,7 @@ _tl_start:
       [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
       (write-test-file (& obj-path) (buf.str-as-bytes (& assembled.bytes))))
     (match (pe_link.link
+      (& (pa.empty))
       (& obj-path)
       (& (process.args-empty))
       (& (process.args-empty))

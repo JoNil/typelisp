@@ -1,4 +1,5 @@
 (import cli_event_core as events)
+(import build_artifact_generation as gen)
 
 ;; check_cli_core.tl - Self-hosted `check` (typecheck) command logic.
 ;;
@@ -306,6 +307,7 @@
 ;; renders none.
 (defstruct SelfhostCheckLintReport
   (rendered String)
+  (finding-hashes String)
   (findings i64)
   (denied bool))
 
@@ -324,7 +326,7 @@
         (lint_driver_core.selfhost-lint-must-use-collector-result
           collector
           policy))]
-    [(Disabled) (SelfhostCheckLintReport "" 0 false)]))
+    [(Disabled) (SelfhostCheckLintReport "" "" 0 false)]))
 
 (define (selfhost-check-lint-result-report
   [path : (& str)]
@@ -332,14 +334,24 @@
   [baselined : bool]
   [result : lint_result.LintResult])
   (:cold) : SelfhostCheckLintReport
-  (SelfhostCheckLintReport
-    (lint_driver_core.selfhost-lint-render-result
-      path
-      source
-      (& result)
-      baselined)
-    result.len
-    result.denied))
+  (let
+    [rendered
+      (lint_driver_core.selfhost-lint-render-result
+        path
+        source
+        (& result)
+        baselined)]
+    [hash
+      (if (= result.len 0)
+        ""
+        (gen.bytes-digest (byte_buf.str-as-bytes (& rendered))))]
+    (SelfhostCheckLintReport
+      (if (events.machine?)
+        ""
+        rendered)
+      hash
+      result.len
+      result.denied)))
 
 (define (selfhost-check-file-outcome
   [input-path : String]
@@ -764,7 +776,7 @@
   (:cold) : SelfhostCheckLintReport
   (let
     [owned : lint_driver_core.SelfhostLintMustUseCollector collector]
-    [out : SelfhostCheckLintReport (SelfhostCheckLintReport "" 0 false)]
+    [out : SelfhostCheckLintReport (SelfhostCheckLintReport "" "" 0 false)]
     (match lint
       [(Enabled policy _)
         (when
@@ -792,6 +804,7 @@
                 out
                 (SelfhostCheckLintReport
                   (str_cat.str-cat out.rendered report.rendered)
+                  (str_cat.str-cat out.finding-hashes report.finding-hashes)
                   (+ out.findings report.findings)
                   (or out.denied report.denied)))))
           (return out))]

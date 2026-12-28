@@ -1939,9 +1939,6 @@
           (& findings))))
     policy))
 
-;: Report a composed result for another command in lint's order: emitted as
-;: machine events, otherwise rendered against the source and returned. Under
-;: a `baselined` result recorded debt has dropped out, so every finding is new.
 (define (selfhost-lint-render-result
   [path : (& str)]
   [text : (& str)]
@@ -1958,20 +1955,21 @@
           (lint_result.lint-result-diagnostic
             path
             (& (array-ref result.items (- (- result.len 1) i))))]
-        (if (events.machine?)
+        (when
+          (events.machine?)
           (cdiag.compiler-diagnostic-emit-lint-indexed!
             (& diag)
             (& source)
             (if baselined
               "new"
-              ""))
-          (set!
+              "")))
+        (set!
+          out
+          (str_cat.str-cat
             out
-            (str_cat.str-cat
-              out
-              (cdiag.compiler-diagnostic-render-indexed-source
-                (& diag)
-                (& source)))))))
+            (cdiag.compiler-diagnostic-render-indexed-source
+              (& diag)
+              (& source))))))
     out))
 
 (define (selfhost-lint-has-must-use-finding?
