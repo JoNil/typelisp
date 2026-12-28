@@ -46745,7 +46745,7 @@ exit:
             "copy 0 VectorStore stays at index 5 (1 Phi + 2 Geps + 2 ops) before its trailing VectorLoad (not deferred by store pipelining)"))])))
 
 (test
-  simd-unroll-store-pipelines-pure-128bit-map
+  simd-unroll-preserves-store-order-in-pure-128bit-map
   (let
     [func : ir.CompilerIrFunction
       (irt.func
@@ -46777,16 +46777,78 @@ exit:
       [(Result result _)
         (test.assert-true
           (opt.opt-verify-ok? (& (opt.opt-verify-final-function result)))
-          "store-pipelined 128-bit map passes IR verification")
+          "unrolled 128-bit map passes IR verification")
         (let
           [out (opt.opt-function-blocks result)]
           (test.assert-true
             (=
-              19
+              7
               (opt-unroll-test-first-vector-store-index
                 out
                 (ir.compiler-ir-label "body__unroll_body")))
-            "copy 0 VectorStore is deferred to index 19 (1 Phi + 3 Geps + 5 gangs of 3 non-store ops, depth 4)"))])))
+            "copy 0 stores after its two loads and add, before copy 1 loads"))])))
+
+(test
+  simd-unroll-preserves-overlapping-128bit-map
+  (let
+    [input
+      (irt.func
+        "function @overlap(n=%0:i64, src=%1:i64) -> i64 vars 9 {
+entry:
+  %2 = gep %1, 2 : i64
+  %3 = mov 0 : i64
+  %4 = add %3, 2 : i64
+  %5 = le %4, %0 : i64
+  branch %5, body, exit
+body:
+  %6 = vector_load %1, %3 lanes 2 : i64
+  %7 = vector_load %1, %3 lanes 2 : i64
+  %8 = vector_add %6, %7 lanes 2 : i64
+  vector_store %2, %3, %8 lanes 2 : i64
+  %3 = mov %4 : i64
+  %4 = add %3, 2 : i64
+  %5 = ge %0, %4 : i64
+  branch %5, body, exit
+exit:
+  return %3
+}")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function input)))
+      "overlapping map passes IR verification")
+    (let
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& input)
+          (& opt-test-representations))]
+      [body
+        (opt-unroll-done-test-instrs
+          (opt.opt-function-blocks out)
+          "body__unroll_body")]
+      [offset : i64 0]
+      [loads : i64 0]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-final-function out)))
+        "unrolled overlapping map passes IR verification")
+      (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count body))]
+        (match (ir.compiler-ir-instr-seq-borrow body i)
+          [(VectorLoad _ _ (I64 index) _ _)
+            (test.assert-true
+              (= index offset)
+              "the previous store feeds this load")
+            (+= loads 1)]
+          [(VectorStore store)
+            (test.assert-true
+              (match (& store.index)
+                [(I64 index) (and (= index offset) (= loads 2))]
+                [_ false])
+              "each copy stores after both loads at the same offset")
+            (set! loads 0)
+            (+= offset 2)]
+          [_ unit]))
+      (test.assert-true
+        (and (> offset 2) (= loads 0))
+        "unrolled multiple complete copies"))))
 
 (define (opt-unroll-test-count-add-instr-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]

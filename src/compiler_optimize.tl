@@ -74334,45 +74334,6 @@
             (deref (& payload.ty)))]
         [_ (opt-unroll-clone-instr! edits rw remap cell copy instr)])]))
 
-;; Software-pipeline pure 128-bit SSE2 streaming map gangs (deferring each
-;; gang's VectorStore by 4 gangs behind subsequent gang loads+binops). This
-;; decouples store addresses from nearby loads (avoiding 4K/32K store-to-load
-;; aliasing hazards), keeps loads and stores balanced per cycle on L1D-resident
-;; loops, and uses only 4 live result vector registers so nothing spills.
-;; Require the single VectorStore to sit at (- last 1) so lifting it out of
-;; body-seq cannot move a store past a later VectorLoad in the same gang.
-(define (opt-unroll-simd-store-pipeline-depth
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [last : i64]
-  [gangs : i64]) : i64
-  (if (or (< gangs 8) (> last 6))
-    0
-    (if (not (opt-unroll-simd-128bit? instrs last))
-      0
-      (let
-        [loads : i64 0]
-        [stores : i64 0]
-        (for [index (iterator.range 0 last)]
-          (match (opt-unroll-simd-recurrent-vector-dst
-            (ir.compiler-ir-instr-seq-borrow instrs index))
-            [(Some _) (return 0)]
-            [(None) unit])
-          (match (ir.compiler-ir-instr-seq-borrow instrs index)
-            [(VectorLoad _ _ _ _ _) (+= loads 1)]
-            [(VectorStore _)
-              (if (= index (- last 1))
-                (+= stores 1)
-                (return 0))]
-            [(or (VectorBinOp _) (Mov _ _ _)) unit]
-            [(VectorUnOp payload-box)
-              (match (& (deref payload-box).mask)
-                [(No) unit]
-                [(Some _) (return 0)])]
-            [_ (return 0)]))
-        (if (and (>= loads 2) (= stores 1))
-          4
-          0)))))
-
 ;; Emit sequential remapped copies for the selected group size.
 (define (opt-unroll-simd-copies
   [edits : (&mut edits OptCloneSpans)]
@@ -74386,68 +74347,25 @@
   [step : i64]
   [gangs : i64]) : ir.CompilerIrInstrSeq
   (let
-    [depth : i64 (opt-unroll-simd-store-pipeline-depth instrs last gangs)]
-    [body-builder : ir.CompilerIrInstrBuilder
+    [out : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (* gangs last))]
-    [store-builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity
-        (if (> depth 0)
-          gangs
-          0))]
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     (for [copy (iterator.range 0 gangs)]
       (for [index (iterator.range 0 last)]
-        (let
-          [cloned : ir.CompilerIrInstr
-            (opt-unroll-simd-clone-instr
-              edits
-              (&mut rw)
-              type-segment-bases
-              remap
-              cell
-              memory-bases
-              group-bases
-              step
-              copy
-              (ir.compiler-ir-instr-seq-borrow instrs index))]
-          (if (and
-            (> depth 0)
-            (match (& cloned)
-              [(VectorStore _) true]
-              [_ false]))
-            (ir.compiler-ir-instr-builder-push! (&mut store-builder) cloned)
-            (ir.compiler-ir-instr-builder-push! (&mut body-builder) cloned)))))
-    (if (= depth 0)
-      (ir.compiler-ir-instr-builder-to-seq body-builder)
-      (let
-        [non-store : i64 (- last 1)]
-        [body-seq : ir.CompilerIrInstrSeq
-          (ir.compiler-ir-instr-builder-to-seq body-builder)]
-        [store-seq : ir.CompilerIrInstrSeq
-          (ir.compiler-ir-instr-builder-to-seq store-builder)]
-        [out : ir.CompilerIrInstrBuilder
-          (ir.compiler-ir-instr-builder-with-capacity (* gangs last))]
-        (for [copy (iterator.range 0 gangs)]
-          (ir.compiler-ir-instr-builder-append-seq-range!
-            (&mut out)
-            (&mut body-seq)
-            (* copy non-store)
-            (* (+ copy 1) non-store))
-          (when
-            (>= copy depth)
-            (let
-              [sidx : i64 (- copy depth)]
-              (ir.compiler-ir-instr-builder-append-seq-range!
-                (&mut out)
-                (&mut store-seq)
-                sidx
-                (+ sidx 1)))))
-        (ir.compiler-ir-instr-builder-append-seq-range!
+        (ir.compiler-ir-instr-builder-push!
           (&mut out)
-          (&mut store-seq)
-          (- gangs depth)
-          gangs)
-        (ir.compiler-ir-instr-builder-to-seq out)))))
+          (opt-unroll-simd-clone-instr
+            edits
+            (&mut rw)
+            type-segment-bases
+            remap
+            cell
+            memory-bases
+            group-bases
+            step
+            copy
+            (ir.compiler-ir-instr-seq-borrow instrs index)))))
+    (ir.compiler-ir-instr-builder-to-seq out)))
 
 (define (opt-unroll-simd-group-vars!
   [cell : (&mut cell (__tl_dyn-array i64))]
