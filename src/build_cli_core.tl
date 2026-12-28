@@ -9504,8 +9504,7 @@
                 (return 1)]))))
       (let
         [asm-text : String (text_buf.render combined-asm)]
-        [asm-count : i64 (array-length emitted.asm-files)]
-        [providers? : bool false]
+        [providers? : bool emitted.embedded-providers]
         [hash-buf : text_buf.TextBuf
           (text_buf.append
             (text_buf.empty)
@@ -9521,20 +9520,6 @@
             (build-package-clean-stage (& stage))
             (events.report-error message)
             (return 1)])
-        (when
-          (and request.embed-providers (> asm-count 0))
-          (let
-            [last-asm (& (array-ref emitted.asm-files (- asm-count 1)))]
-            [plen : i64 (- (string.string-length last-asm) 19)]
-            (when
-              (and
-                (> plen 0)
-                (string.is-string-prefix-at last-asm "_stdlib-providers.s" plen))
-              (set! providers? true)
-              (for [i (iterator.range 0 plen)]
-                (let
-                  [ch : char (string.string-ref last-asm i)]
-                  (unless (and (>= ch '0') (<= ch '9')) (set! providers? false)))))))
         (unless providers? (set! identity-entries (cli_svec.new)))
         (while (< pos len)
           (let

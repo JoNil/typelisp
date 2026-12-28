@@ -152,6 +152,11 @@ exec cc "{{dir}}/main.c" "{{dir}}/one/target/dev/libc415one.a" "{{dir}}/two/targ
 step run
 exec "{{dir}}/prog"
 exit 12
+step link-two-first
+exec cc "{{dir}}/main.c" "{{dir}}/two/target/dev/libc415two.a" "{{dir}}/one/target/dev/libc415one.a" -o "{{dir}}/prog2"
+step run-two-first
+exec "{{dir}}/prog2"
+exit 12
 
 # With the prebuilt stdlib, the sysroot's `libstdlib.a` provides the stdlib,
 # as it does for a bin.

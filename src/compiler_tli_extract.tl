@@ -77,7 +77,8 @@
   (asm-files (__tl_dyn-array String))
   (emitted-modules i64)
   (skipped-modules i64)
-  (providers strings.Vec))
+  (providers strings.Vec)
+  (embedded-providers bool))
 
 (defenum ResultTliPartitionedEmit
   (Ok TliPartitionedEmitResult)
@@ -4596,6 +4597,288 @@
         (and (= (array-ref gl-owners i) slot) (not (array-ref gl-kept i)))
         (set! (array-ref gl-owners i) -1)))))
 
+;; Add edges from provider node FROM to the provider nodes named in REFS.
+(define (tli-partition-provider-add-ref-edges!
+  [adj : (&mut (__tl_dyn-array indices.Vec))]
+  [node-of-symbol : (& i64_map.Map)]
+  [from : i64]
+  [refs : (& i64_map.Map)])
+  (:cold) : unit
+  (for [at (iterator.range 0 (i64_map.iter-end refs))]
+    (match (i64_map.entry-at refs at)
+      [(EntrySome symbol-id _)
+        (let
+          [to : i64 (i64_map.get-value-or node-of-symbol symbol-id -1)]
+          (when
+            (>= to 0)
+            (indices.push-ref! (&mut (array-ref (deref adj) from)) to)))]
+      [_ unit])))
+
+;; Give each kept provider item its own SCC slot after PROVIDER-SLOT, one slot
+;; per strongly connected component. Two archives built from the same stdlib
+;; then agree on the member holding every shared provider symbol: a member is
+;; closed under mutual dependencies and no member mixes an SCC shared with
+;; another archive with one only this archive reaches. Returns the group count.
+(define (tli-partition-assign-provider-groups!
+  [fn-owners : (&mut (__tl_dyn-array i64))]
+  [gl-owners : (&mut (__tl_dyn-array i64))]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [provider-slot : i64]
+  [lower-state : lower.CompilerLowerState]
+  [wrappers : (& i64_map.Map)])
+  (:cold) : i64
+  (let
+    [fn-count : i64 functions.len]
+    [gl-count : i64 globals.len]
+    [fn-node : (__tl_dyn-array i64) (__tl_make-array i64 fn-count)]
+    [gl-node : (__tl_dyn-array i64) (__tl_make-array i64 gl-count)]
+    [node-of-symbol : i64_map.Map (i64_map.with-capacity 128)]
+    [texts : strings.Vec (strings.new)]
+    (for [i (iterator.range 0 fn-count)]
+      (set! (array-ref fn-node i) -1))
+    (for [i (iterator.range 0 gl-count)]
+      (set! (array-ref gl-node i) -1))
+    (let
+      [node-count : i64 0]
+      (for [i (iterator.range 0 fn-count)]
+        (when
+          (= (array-ref fn-owners i) provider-slot)
+          (match (& (array-ref functions.slots i))
+            [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
+              (set! (array-ref fn-node i) node-count)
+              (i64_map.insert-ref!
+                (&mut node-of-symbol)
+                (ir.compiler-ir-symbol-id name)
+                node-count)
+              (strings.push-ref! (&mut texts) (ir.compiler-ir-symbol-text name))
+              (+= node-count 1)])))
+      (for [i (iterator.range 0 gl-count)]
+        (when
+          (= (array-ref gl-owners i) provider-slot)
+          (match (& (array-ref globals.slots i))
+            [(ir.CompilerIrGlobal.Global name _ _ _)
+              (set! (array-ref gl-node i) node-count)
+              (i64_map.insert-ref!
+                (&mut node-of-symbol)
+                (ir.compiler-ir-symbol-id name)
+                node-count)
+              (strings.push-ref! (&mut texts) (ir.compiler-ir-symbol-text name))
+              (+= node-count 1)])))
+      (when (= node-count 0) (return 0))
+      (let
+        [adj : (__tl_dyn-array indices.Vec)
+          (__tl_make-array indices.Vec node-count)]
+        (for [i (iterator.range 0 node-count)]
+          (set! (array-ref adj i) (indices.new)))
+        (for [i (iterator.range 0 fn-count)]
+          (when
+            (>= (array-ref fn-node i) 0)
+            (let
+              [refs : i64_map.Map (i64_map.with-capacity 32)]
+              (tli-partition-function-add-refs!
+                (&mut refs)
+                (& (array-ref functions.slots i)))
+              (tli-partition-provider-add-ref-edges!
+                (&mut adj)
+                (& node-of-symbol)
+                (array-ref fn-node i)
+                (& refs)))))
+        (for [i (iterator.range 0 gl-count)]
+          (when
+            (>= (array-ref gl-node i) 0)
+            (let
+              [node : i64 (array-ref gl-node i)]
+              (match (& (array-ref globals.slots i))
+                [(ir.CompilerIrGlobal.Global name _ value _)
+                  (match (& value)
+                    [(ir.CompilerIrGlobalInit.Runtime init)
+                      (let
+                        [init-node : i64
+                          (i64_map.get-value-or
+                            (& node-of-symbol)
+                            (ir.compiler-ir-symbol-id init)
+                            -1)]
+                        (when
+                          (>= init-node 0)
+                          (indices.push-ref!
+                            (&mut (array-ref adj node))
+                            init-node)))
+                      (let
+                        [wrapper : i64
+                          (i64_map.get-value-or
+                            wrappers
+                            (lower.compiler-lower-state-global-owner-module-id
+                              lower-state
+                              name)
+                            -1)]
+                        (when
+                          (>= wrapper 0)
+                          (let
+                            [wrapper-node : i64
+                              (i64_map.get-value-or
+                                (& node-of-symbol)
+                                (ir.compiler-ir-symbol-id wrapper)
+                                -1)]
+                            (when
+                              (>= wrapper-node 0)
+                              (indices.push-ref!
+                                (&mut (array-ref adj node))
+                                wrapper-node)))))]
+                    [(ir.CompilerIrGlobalInit.Const initial)
+                      (let
+                        [refs : i64_map.Map (i64_map.with-capacity 4)]
+                        (tli-partition-collect-value-refs!
+                          (&mut refs)
+                          (& initial))
+                        (tli-partition-provider-add-ref-edges!
+                          (&mut adj)
+                          (& node-of-symbol)
+                          node
+                          (& refs)))]
+                    [(ir.CompilerIrGlobalInit.StaticArray _) unit])]))))
+        (let
+          [index : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+          [low : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+          [on-stack : (__tl_dyn-array bool) (__tl_make-array bool node-count)]
+          [scc : (__tl_dyn-array i64) (__tl_make-array i64 node-count)]
+          [next-index : i64 0]
+          [scc-count : i64 0]
+          [tarjan-stack : indices.Vec (indices.new)]
+          [dfs-nodes : indices.Vec (indices.new)]
+          [dfs-edges : indices.Vec (indices.new)]
+          (for [i (iterator.range 0 node-count)]
+            (set! (array-ref index i) -1)
+            (set! (array-ref scc i) -1))
+          (for [root (iterator.range 0 node-count)]
+            (when
+              (= (array-ref index root) -1)
+              (set! (array-ref index root) next-index)
+              (set! (array-ref low root) next-index)
+              (+= next-index 1)
+              (set! (array-ref on-stack root) true)
+              (indices.push-ref! (&mut tarjan-stack) root)
+              (indices.push-ref! (&mut dfs-nodes) root)
+              (indices.push-ref! (&mut dfs-edges) 0)
+              (while (> (indices.len (& dfs-nodes)) 0)
+                (let
+                  [depth : i64 (- (indices.len (& dfs-nodes)) 1)]
+                  [u : i64 (indices.get (& dfs-nodes) depth -1)]
+                  [edge : i64 (indices.get (& dfs-edges) depth 0)]
+                  [edge-count : i64 (indices.len (& (array-ref adj u)))]
+                  (if (< edge edge-count)
+                    (begin
+                      (indices.set-ref! (&mut dfs-edges) depth (+ edge 1))
+                      (let
+                        [target : i64
+                          (indices.get (& (array-ref adj u)) edge -1)]
+                        (if (= (array-ref index target) -1)
+                          (begin
+                            (set! (array-ref index target) next-index)
+                            (set! (array-ref low target) next-index)
+                            (+= next-index 1)
+                            (set! (array-ref on-stack target) true)
+                            (indices.push-ref! (&mut tarjan-stack) target)
+                            (indices.push-ref! (&mut dfs-nodes) target)
+                            (indices.push-ref! (&mut dfs-edges) 0))
+                          (when
+                            (array-ref on-stack target)
+                            (when
+                              (< (array-ref index target) (array-ref low u))
+                              (set! (array-ref low u) (array-ref index target)))))))
+                    (begin
+                      (when
+                        (= (array-ref low u) (array-ref index u))
+                        (let
+                          [done : bool false]
+                          (while (not done)
+                            (let
+                              [top : i64
+                                (indices.get
+                                  (& tarjan-stack)
+                                  (- (indices.len (& tarjan-stack)) 1)
+                                  -1)]
+                              (set! tarjan-stack.len (- tarjan-stack.len 1))
+                              (set! (array-ref on-stack top) false)
+                              (set! (array-ref scc top) scc-count)
+                              (when (= top u) (set! done true)))))
+                        (+= scc-count 1))
+                      (set! dfs-nodes.len (- dfs-nodes.len 1))
+                      (set! dfs-edges.len (- dfs-edges.len 1))
+                      (when
+                        (> (indices.len (& dfs-nodes)) 0)
+                        (let
+                          [parent : i64
+                            (indices.get
+                              (& dfs-nodes)
+                              (- (indices.len (& dfs-nodes)) 1)
+                              -1)]
+                          (when
+                            (< (array-ref low u) (array-ref low parent))
+                            (set! (array-ref low parent) (array-ref low u)))))))))))
+          ;; Order groups by their smallest symbol text so member numbering is
+          ;; independent of package code order.
+          (let
+            [group-text : (__tl_dyn-array String)
+              (__tl_make-array String scc-count)]
+            (for [g (iterator.range 0 scc-count)]
+              (set! (array-ref group-text g) ""))
+            (for [node (iterator.range 0 node-count)]
+              (let
+                [g : i64 (array-ref scc node)]
+                [text : String (strings.get (& texts) node "")]
+                (when
+                  (or
+                    (= (string.string-length (& (array-ref group-text g))) 0)
+                    (sort.string-less-borrowed?
+                      (& text)
+                      (& (array-ref group-text g))))
+                  (set! (array-ref group-text g) (string.copy (& text))))))
+            (let
+              [order : (__tl_dyn-array i64) (__tl_make-array i64 scc-count)]
+              (for [g (iterator.range 0 scc-count)]
+                (set! (array-ref order g) g))
+              (for [i (iterator.range 1 scc-count)]
+                (let
+                  [j : i64 i]
+                  (while (> j 0)
+                    (let
+                      [cur : i64 (array-ref order j)]
+                      [prev : i64 (array-ref order (- j 1))]
+                      [cur-text : String
+                        (string.copy (& (array-ref group-text cur)))]
+                      [prev-text : String
+                        (string.copy (& (array-ref group-text prev)))]
+                      (if (sort.string-less-borrowed?
+                        (& cur-text)
+                        (& prev-text))
+                        (begin
+                          (set! (array-ref order (- j 1)) cur)
+                          (set! (array-ref order j) prev)
+                          (-= j 1))
+                        (break))))))
+              (let
+                [rank : (__tl_dyn-array i64) (__tl_make-array i64 scc-count)]
+                (for [pos (iterator.range 0 scc-count)]
+                  (set! (array-ref rank (array-ref order pos)) pos))
+                (for [i (iterator.range 0 fn-count)]
+                  (let
+                    [node : i64 (array-ref fn-node i)]
+                    (when
+                      (>= node 0)
+                      (set!
+                        (array-ref fn-owners i)
+                        (+ provider-slot (array-ref rank (array-ref scc node)))))))
+                (for [i (iterator.range 0 gl-count)]
+                  (let
+                    [node : i64 (array-ref gl-node i)]
+                    (when
+                      (>= node 0)
+                      (set!
+                        (array-ref gl-owners i)
+                        (+ provider-slot (array-ref rank (array-ref scc node)))))))
+                scc-count))))))))
+
 (define (tli-partition-windows-syscall-skip-mask
   [functions : (& ir.CompilerIrFunctionSeq)])
   (:cold) : (__tl_dyn-array bool)
@@ -5022,10 +5305,12 @@
           (str_map.get-value-or name-to-slot canonical -1))
         -1))))
 
-;; The member stem of a final archive's providers. Package module names are
-;; dotted, so none sanitizes to it.
-(define (tli-partition-providers-module) : String
-  "stdlib-providers")
+;; The member stem of a final archive's provider SCC GROUP. Package module
+;; names are dotted, so none sanitizes to it.
+(define (tli-partition-providers-module [group : i64]) : String
+  (if (= group 0)
+    "stdlib-providers"
+    (str_cat.str-cat "stdlib-providers-" (string.int->string group))))
 
 ;; The partition slot of code owned by SLOT. Unowned code is a source-stdlib
 ;; provider: a dependency archive drops it for its bin to re-link, while a
@@ -5281,19 +5566,29 @@
                   (str_cat.str-cat
                     "tli-partition: .tli and archive disagree on startup init for module "
                     (string.copy (& (array-ref sorted-names m))))))))
-          (when
-            embed-providers?
-            (tli-partition-drop-unreached-providers!
-              (&mut fn-owners)
-              (&mut gl-owners)
-              (& whole-functions)
-              (& whole-globals)
-              module-count
-              lower-state
-              (& wrappers)))
           ;; Precompute cross-module extern descriptors for all functions and
           ;; globals.
           (let
+            [provider-groups : i64
+              (if embed-providers?
+                (begin
+                  (tli-partition-drop-unreached-providers!
+                    (&mut fn-owners)
+                    (&mut gl-owners)
+                    (& whole-functions)
+                    (& whole-globals)
+                    module-count
+                    lower-state
+                    (& wrappers))
+                  (tli-partition-assign-provider-groups!
+                    (&mut fn-owners)
+                    (&mut gl-owners)
+                    (& whole-functions)
+                    (& whole-globals)
+                    module-count
+                    lower-state
+                    (& wrappers)))
+                0)]
             [init-symbols : strings.Vec (strings.new)]
             [fn-cross-externs : (__tl_dyn-array ir.CompilerIrExtern)
               (__tl_make-array ir.CompilerIrExtern fn-count)]
@@ -5488,19 +5783,12 @@
                           (ir.compiler-ir-symbol-text name))))])))
             ;; Emit each non-empty module independently, then any embedded
             ;; providers.
-            (for [m
-              (iterator.range
-                0
-                (+
-                  module-count
-                  (if embed-providers?
-                    1
-                    0)))]
+            (for [m (iterator.range 0 (+ module-count provider-groups))]
               (let
                 [mod-name : String
                   (if (< m module-count)
                     (string.copy (& (array-ref sorted-names m)))
-                    (tli-partition-providers-module))]
+                    (tli-partition-providers-module (- m module-count)))]
                 ;; The backend keeps crypto code in its fixed -O2 shape, so
                 ;; the -Os sysroot archive only lists such a member and the
                 ;; builder script reuses the other archive's object.
@@ -5914,4 +6202,5 @@
                 (tli-partition-strings (& emitted-files))
                 emitted-modules
                 skipped-modules
-                (tli-partition-providers (& provider-symbols))))))])))
+                (tli-partition-providers (& provider-symbols))
+                (> provider-groups 0)))))])))

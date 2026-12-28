@@ -542,10 +542,9 @@ step bin-two-first-run
 exec "{{dir}}/bin"
 exit 42
 
-# TODAY'S BEHAVIOUR, NOT A PROMISE (#12598). With `--no-prebuilt-stdlib` each
-# library carries the stdlib functions it uses in one archive member. When the
-# later library needs one that the earlier lacks, its member brings a second copy
-# of those they share. When #12598 is fixed, `a-first` must link and exit 42 too.
+# Two source-stdlib libraries link in both orders (#12598): provider code is
+# split into one archive member per provider SCC, so a later library's unique
+# provider member does not bring a second copy of the shared ones.
 case c417-host-two-source-libraries
 file a/typelisp.pkg
 (package (name "c417a") (version "1") (kind staticlib) (entry "src/lib.tl"))
@@ -562,20 +561,47 @@ file b/src/lib.tl
 (define (f) (:export-symbol "c417_b") : bool
   (and (string.eq "x" "x") (string.is-string-prefix-at "xy" "y" 1)))
 end-file
+file u/typelisp.pkg
+(package (name "c417u") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file u/src/lib.tl
+(import stdlib.string)
+(define (f) (:export-symbol "c417_u") : bool
+  (and (string.eq "x" "x") (string.contains "abc" "b")))
+end-file
+file v/typelisp.pkg
+(package (name "c417v") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file v/src/lib.tl
+(import stdlib.string)
+(define (f) (:export-symbol "c417_v") : bool
+  (and (string.eq "x" "x") (string.is-string-prefix-at "abc" "ab" 0)))
+end-file
 file main.c
 #include <stdbool.h>
 bool c417_a(void), c417_b(void);
 int main(void) { return !c417_a() && c417_b() ? 42 : 1; }
 end-file
+file main_uv.c
+#include <stdbool.h>
+bool c417_u(void), c417_v(void);
+int main(void) { return c417_u() && c417_v() ? 42 : 1; }
+end-file
 file link.sh
-# usage: link.sh DIR COMPILER FIRST SECOND
-cc -no-pie "$1/main.c" "$1/$3/target/dev/libc417$3.a" "$1/$4/target/dev/libc417$4.a" "$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" -o "$1/$3-first"
+# usage: link.sh DIR COMPILER FIRST SECOND [MAIN]
+cc -no-pie "$1/${5:-main.c}" "$1/$3/target/dev/libc417$3.a" "$1/$4/target/dev/libc417$4.a" "$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" -o "$1/$3-first"
 end-file
 step a
 run build --manifest-path "{{dir}}/a/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 stdout contains Built
 step b
 run build --manifest-path "{{dir}}/b/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step u
+run build --manifest-path "{{dir}}/u/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step v
+run build --manifest-path "{{dir}}/v/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 stdout contains Built
 step b-first
 exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" b a
@@ -584,9 +610,19 @@ exec "{{dir}}/b-first"
 exit 42
 step a-first
 exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" a b
-exit nonzero
-stderr contains multiple definition of `_tl_stdlib_string_stdlib_string_eq'
-test ! -e "{{dir}}/a-first"
+step a-first-run
+exec "{{dir}}/a-first"
+exit 42
+step u-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" u v main_uv.c
+step u-first-run
+exec "{{dir}}/u-first"
+exit 42
+step v-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" v u main_uv.c
+step v-first-run
+exec "{{dir}}/v-first"
+exit 42
 
 # A C shared library cannot hold a library that allocates: its code expects the
 # arena slot in the executable, and the link fails. One that does not allocate
