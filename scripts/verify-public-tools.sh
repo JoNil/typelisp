@@ -86,6 +86,7 @@ cli_transcripts_files() {
                 tests/cli/public-c350-dup-tli-generated.cases \
                 tests/cli/public-c352-call-flow-wide.cases \
                 tests/cli/public-c352-dep-fnvalue-assumptions.cases \
+                tests/cli/public-dep-arena-extra-stdlib-root.cases \
                 tests/cli/public-c358-dep-arena-handle.cases \
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \

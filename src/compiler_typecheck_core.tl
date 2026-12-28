@@ -119331,11 +119331,7 @@
           (tc-context-symbols ctx)
           index)
           [(Ok (Extern _ _ _ _ _)) unit]
-          ;; The library was checked with the standard library's.
-          [(Ok _)
-            (unless
-              (tc-sync-stdlib-declaration? ctx index)
-              (effect_words.push-ref! (&mut own) index))]
+          [(Ok _) (effect_words.push-ref! (&mut own) index)]
           [(Err _) unit]))
       ;; Collecting the buckets makes the nodes of this program's lambdas.
       (tc-arena-store-lambda-nodes! state (&mut own))

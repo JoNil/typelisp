@@ -1,0 +1,136 @@
+# A dependency runs a function value inside an arena. A storing function or
+# lambda declared in a module from an extra `--stdlib-root` must be checked
+# against the dependency's interface assumptions (E0205), on both the prebuilt
+# and source stdlib routes (#12884). Non-storing functions and lambdas from an
+# extra `--stdlib-root` remain accepted on both routes.
+do none
+target -
+opt -
+
+case dep-arena-extra-stdlib-root
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+
+(define (run-made [get : (-> (-> i64 i64))]) : i64
+  (let [g (get)] (with-arena z (g 1))))
+end-file
+file r-named/extra.tl
+(import stdlib.string)
+
+(define saved : String "")
+
+(define (save [n : i64]) : i64
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb"))
+  n)
+
+(define (make-function) : (-> i64 i64) save)
+end-file
+file r-lambda/extra.tl
+(import stdlib.string)
+
+(define saved : String "")
+
+(define (make) : (-> i64 i64)
+  (lambda ([n : i64]) : i64
+    (set! saved (string.append "aaaaaaaa" "bbbbbbbb"))
+    n))
+end-file
+file r-safe/extra.tl
+(import stdlib.string)
+
+(define saved : String "")
+
+(define (keep-literal [n : i64]) : i64
+  (set! saved "aaaaaaaabbbbbbbb")
+  n)
+
+(define (make-function) : (-> i64 i64) keep-literal)
+
+(define (make-lambda) : (-> i64 i64)
+  (lambda ([n : i64]) : i64 (set! saved "aaaaaaaabbbbbbbb") n))
+end-file
+file app-named/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app-named/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(import stdlib.extra as mine)
+
+(define (main) : i64
+  (let [r (dep.run-made mine.make-function)] unit)
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? mine.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file app-lambda/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app-lambda/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(import stdlib.extra as mine)
+
+(define (main) : i64
+  (let [r (dep.run-made mine.make)] unit)
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? mine.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file app-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(import stdlib.extra as mine)
+
+(define (main) : i64
+  (let [r1 (dep.run-made mine.make-function)]
+    [r2 (dep.run-made mine.make-lambda)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (+ r1 r2) 2) (string.string=? mine.saved "aaaaaaaabbbbbbbb"))
+          42
+          7)))))
+end-file
+step named-second-root
+run check --manifest-path "{{dir}}/app-named/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-named"
+exit 1
+stderr contains error[E0205]: typecheck: `save` may store an allocation where it would outlive an arena
+step named-second-root-src
+run check --manifest-path "{{dir}}/app-named/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-named"
+exit 1
+stderr contains error[E0205]: typecheck: `save` may store an allocation where it would outlive an arena
+step named-only-root
+run check --manifest-path "{{dir}}/app-named/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/r-named"
+exit 1
+stderr contains error[E0205]: typecheck: `save` may store an allocation where it would outlive an arena
+step named-only-root-src
+run check --manifest-path "{{dir}}/app-named/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/r-named"
+exit 1
+stderr contains error[E0205]: typecheck: `save` may store an allocation where it would outlive an arena
+step lambda-second-root
+run check --manifest-path "{{dir}}/app-lambda/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-lambda"
+exit 1
+stderr contains error[E0205]: typecheck: `<indirect call/lambda>` may store an allocation where it would outlive an arena
+step lambda-second-root-src
+run check --manifest-path "{{dir}}/app-lambda/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-lambda"
+exit 1
+stderr contains error[E0205]: typecheck: `<indirect call/lambda>` may store an allocation where it would outlive an arena
+step safe-second-root
+run run --manifest-path "{{dir}}/app-safe/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-safe" --opt-level 0
+exit 42
+step safe-second-root-src
+run run --manifest-path "{{dir}}/app-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/r-safe" --opt-level 0
+exit 42
