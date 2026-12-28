@@ -305,6 +305,18 @@
         (& request.body-plan)))
     (return
       (redirect.HttpRedirectRejected (redirect.HttpRedirectInvalidRequest))))
+  (match (exchange.response-source-origin response)
+    [(HttpBodyFileAttempt)
+      (return
+        (redirect.plan-redirect-with-body
+          request
+          (&
+            (source.HttpBodyOneShot
+              (redirect.manual-body-descriptor (& request.body-plan))))
+          (exchange.exchange-response-head response)
+          settings
+          history))]
+    [_ unit])
   (match owner
     [(ChainFactory factory capability)
       (match (redirect.plan-redirect-with-body
@@ -628,7 +640,12 @@
       (run-factory state request history factory capability action head)]
     [(ChainOneShot attempt)
       (let
-        [capability (redirect.manual-body-capability (& request.body-plan))]
+        [capability : (source.HttpBodyCapability r)
+          (match (source.body-source-origin (& attempt))
+            [(HttpBodyFileAttempt)
+              (source.HttpBodyOneShot
+                (redirect.manual-body-descriptor (& request.body-plan)))]
+            [_ (redirect.manual-body-capability (& request.body-plan))])]
         (run-source
           state
           request

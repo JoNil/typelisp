@@ -154,15 +154,18 @@
 ;: Describe a request whose bytes are offered once by the caller.
 (define (manual-body-capability [plan : (& input http.HttpRequestBodyPlan)]) : (source.HttpBodyCapability
     input)
-  (source.body-one-shot
-    (source.body-descriptor
-      plan
-      (source.HttpBodySourceLimits
-        9223372036854775807
-        1
-        1
-        (http.default-head-limits))
-      (http.HttpHeaderPublic))))
+  (source.body-one-shot (manual-body-descriptor plan)))
+
+(define (manual-body-descriptor [plan : (& input http.HttpRequestBodyPlan)]) : (source.HttpBodyDescriptor
+    input)
+  (source.body-descriptor
+    plan
+    (source.HttpBodySourceLimits
+      9223372036854775807
+      1
+      1
+      (http.default-head-limits))
+    (http.HttpHeaderPublic)))
 
 ;: Check policy evidence against the actual checked framing.
 (define (capability-matches-plan?
@@ -179,7 +182,9 @@
         [_ false])]
     [(HttpBodyOneShot descriptor)
       (and
-        (source.body-requires-producer? descriptor)
+        (match (& descriptor.framing)
+          [(HttpBodyNone) false]
+          [_ true])
         (source.body-matches-plan? descriptor plan))]
     [(HttpBodyReplay replay)
       (let

@@ -9,6 +9,8 @@
 ;# reads its responses from stdin, which s_server does not handle when piped
 ;# on Windows, so that scenario runs on other hosts only.
 (import stdlib.atomic)
+(import http_file_driver as file_driver)
+(import stdlib.test)
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_secret as secret)
 (import stdlib.fs)
@@ -1246,10 +1248,166 @@
           [(HttpTlsProfileOk _) (fail 180 "invalid anchors accepted")]
           [(HttpTlsProfileErr _) 42])])))
 
+(define (file-config) : client.HttpClientConfig
+  (let
+    [cfg (client.default-client-config)]
+    (set! cfg.tls (connector.HttpTlsVerified (profile (& root) 5000)))
+    (set! cfg.pool.connector.family (policy.OnlyV4))
+    cfg))
+
+(define (tls-files
+  [port : i64]
+  [dir : String]
+  [_peer : (&mut process.ProcessChild)]) : i64
+  (let
+    [state (make-resolver)]
+    [path (fs.path-join (& dir) "upload.in")]
+    [served (fs.path-join (& dir) "reply.in")]
+    [target (file-url port (& dir) "reply.in")]
+    [cfg (file-config)]
+    (set!
+      cfg.auth
+      (client.ClientAuthProvider
+        (oauth.CredentialProvider provide-tls)
+        (oauth.default-driver-limits)))
+    (set! tls-auth-origin (string.append (origin "localhost" port) "/"))
+    (set! tls-provider-calls 0)
+    (match (client.client-new cfg)
+      [(HttpClientRejected _) (io.panic "TLS file client")]
+      [(HttpClientReady instance)
+        (with
+          ([http-client instance client.client-close])
+          (write-served (& served) (& (fixed "accepted")))
+          (io.write-file (& path) (buf.str-as-bytes "abc"))
+          (for [mode
+            (array
+              (file_driver.Exact)
+              (file_driver.Chunked)
+              (file_driver.Zero)
+              (file_driver.Early))]
+            (let
+              [early?
+                (match mode
+                  [(Early) true]
+                  [_ false])]
+              [empty?
+                (match mode
+                  [(Zero) true]
+                  [_ false])]
+              (when empty? (io.write-file (& path) (buf.str-as-bytes "")))
+              (when
+                early?
+                (write-served
+                  (& served)
+                  "HTTP/1.1 413 Too Large\r\nContent-Length: 4\r\n\r\nnope")
+                (let
+                  [large (buf.from-array (__tl_make-array u8 131072))]
+                  (io.write-file (& path) (buf.as-bytes (& large)))))
+              (match (file_driver.send
+                (&mut http-client)
+                (&mut state)
+                (& target)
+                (& path)
+                mode
+                true
+                (caps))
+                [(HttpClientFailed error)
+                  (io.panic (& (client.client-error-reason (& error))))]
+                [(HttpClientOk response)
+                  (let
+                    [counts
+                      (file_driver.progress
+                        mode
+                        (client.response-progress (& response)))]
+                    (test.assert-i64-eq
+                      (client.response-head (& response)).status.code
+                      (if early?
+                        413
+                        200)
+                      "verified file status")
+                    (if early?
+                      (test.assert-true
+                        (and (< counts.produced 131072) (= counts.finalizes 0))
+                        "early file response")
+                      (begin
+                        (test.assert-i64-eq
+                          counts.produced
+                          (if empty?
+                            0
+                            3)
+                          "TLS file payload")
+                        (test.assert-i64-eq
+                          counts.finalizes
+                          1
+                          "TLS file finalized")))
+                    (client.response-abandon! (&mut http-client) response)
+                    (test.assert-i64-eq
+                      (client.client-pool-stats (& http-client)).idle
+                      0
+                      "TLS file abandoned"))])))
+          (io.write-file (& path) (buf.str-as-bytes ""))
+          (for [code (array (ann 307 : i64) 308 401)]
+            (write-served
+              (& served)
+              (&
+                (if (= code 401)
+                  "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tls\"\r\nContent-Length: 0\r\n\r\n"
+                  (str_cat.str-cat
+                    "HTTP/1.1 "
+                    (string.int->string code)
+                    " Redirect\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n"))))
+            (match (file_driver.send
+              (&mut http-client)
+              (&mut state)
+              (& target)
+              (& path)
+              (file_driver.Zero)
+              true
+              (caps))
+              [(HttpClientOk response)
+                (client.response-abandon! (&mut http-client) response)
+                (io.panic "TLS file replay")]
+              [(HttpClientFailed error)
+                (let
+                  [counts
+                    (file_driver.progress (file_driver.Zero) error.progress)]
+                  (test.assert-i64-eq counts.fills 1 "TLS file EOF probe")
+                  (test.assert-true
+                    (string.eq
+                      (client.client-error-reason (& error))
+                      (if (= code 401)
+                        "auth-body-replay-required"
+                        "redirect-replay-required"))
+                    "TLS file replay refused"))]))
+          (test.assert-i64-eq tls-provider-calls 0 "file credentials untouched"))])
+    (write-served (& served) (& (fixed "ok")))
+    (file_driver.failures
+      (file-config)
+      (&mut state)
+      (& target)
+      (& path)
+      true
+      (caps))
+    (test.assert-i64-eq (fs.remove-file-status (& path)) 0 "remove TLS payload")
+    (test.assert-i64-eq (fs.remove-file-status (& served)) 0 "remove TLS reply")
+    42))
+
 (define (scenarios [dir : (& str)]) : i64
   (let
     [v4 "ACCEPT 127.0.0.1:"]
     [r (identities)]
+    (unless (= r 42) (return r))
+    (set!
+      r
+      (run-peer
+        (&
+          (str_cat.str-cat
+            "exec openssl s_server -naccept 12 -HTTP -num_tickets 0 -accept 127.0.0.1:0 "
+            tls13))
+        dir
+        v4
+        22
+        tls-files))
     (unless (= r 42) (return r))
     (set! r (trust-cache))
     (unless (= r 42) (return r))

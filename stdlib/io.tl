@@ -2792,9 +2792,17 @@
 ;: `ErrIoUnit (IoUnsupported ...)`.
 (define (file-close [handle : FileHandle]) : ResultIoUnit
   (let
+    [result (file-close! (&mut handle))]
+    (cleanup-file-handle handle)
+    result))
+
+(define (closed-file) : FileHandle
+  (FileHandle 0))
+
+(define (file-close! [handle : (&mut FileHandle)]) : ResultIoUnit
+  (let
     [token : i64 handle.token]
     [_poisoned : unit (set! handle.token 0)]
-    [_discharged : unit (cleanup-file-handle handle)]
     [status : i64
       (unsafe
         (file-close-status token))]

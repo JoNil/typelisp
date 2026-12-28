@@ -331,13 +331,15 @@
 (defstruct HttpClientProgress
   (redirects i64)
   (stale-retries i64)
-  (auth-attempts i64))
+  (auth-attempts i64)
+  (one-shot chain.ChainSourceReport))
 
 ;: Terminal failure categories. No variant carries a URL path, query, header
 ;: value, credential or peer-supplied text.
 (defenum HttpClientFailure
   (ClientUnsupportedTransport String)
   (ClientInvalidBody)
+  (ClientFileRejected source.HttpBodySourceError)
   (ClientRedirectFailed redirect.HttpRedirectError)
   (ClientAuthFailed wire.AuthFailure)
   (ClientPoolFailed pool.HttpPoolError))
@@ -352,6 +354,8 @@
   (match (& error.failure)
     [(ClientUnsupportedTransport _) "unsupported-transport"]
     [(ClientInvalidBody) "invalid-body"]
+    [(ClientFileRejected (HttpBodyFileOpenError _)) "file-open"]
+    [(ClientFileRejected _) "invalid-body"]
     [(ClientRedirectFailed reason)
       (match reason
         [(HttpRedirectInvalidLimits) "redirect-invalid-limits"]
@@ -415,7 +419,8 @@
   (HttpClientProgress
     response.progress.redirects
     response.progress.stale-retries
-    response.progress.auth-attempts))
+    response.progress.auth-attempts
+    (clone.deep response.progress.one-shot)))
 
 ;: Whether the final exchange reused a pooled connection.
 (define (response-reused? [response : (& HttpClientResponse)]) : bool
@@ -518,6 +523,7 @@
   [state : (&mut resolver.Resolver)]
   [request : (& redirect.HttpRedirectRequest)]
   [body : (HttpClientBody input)]
+  [progress : (&mut HttpClientProgress)]
   [cap : query.Capabilities]) : (SendOutcome input)
   (match body
     [(ClientNoBody)
@@ -563,9 +569,11 @@
         attempt
         (& capability)
         cap)
-        [(PoolSourceResponseOk response _)
+        [(PoolSourceResponseOk response report)
+          (set! progress.one-shot (chain.SourceReport report))
           (Sent response (chain.ChainNoSource))]
-        [(PoolSourceResponseErr failure _)
+        [(PoolSourceResponseErr failure report)
+          (set! progress.one-shot (chain.SourceReport report))
           (SendFailed (pool-failure failure) (chain.ChainNoSource))])]
     [(ClientReplayable factory capability)
       (match (pool.pool-request-factory!
@@ -631,12 +639,8 @@
 (define (add-stale
   [progress : HttpClientProgress]
   [response : (& pool.HttpPooledResponse)]) : HttpClientProgress
-  (if (pool.pooled-response-retried? response)
-    (HttpClientProgress
-      progress.redirects
-      (+ progress.stale-retries 1)
-      progress.auth-attempts)
-    progress))
+  (when (pool.pooled-response-retried? response) (+= progress.stale-retries 1))
+  progress)
 
 ;: Close the body owner and report a terminal failure.
 (define (fail
@@ -701,7 +705,8 @@
             (HttpClientProgress
               (redirect.redirect-count (& plan.history))
               progress.stale-retries
-              progress.auth-attempts)]
+              progress.auth-attempts
+              progress.one-shot)]
           (match (send-redirect! client state (& plan) owner cap)
             [(SendFailed failure kept) (fail kept failure followed)]
             [(Sent next kept)
@@ -826,6 +831,13 @@
   [history : redirect.HttpRedirectHistory]
   [progress : HttpClientProgress]
   [cap : query.Capabilities]) : HttpClientResult
+  (match (exchange.response-source-origin
+    (pool.pooled-response-body (& response)))
+    [(HttpBodyFileAttempt)
+      (pool.pool-response-abandon! (&mut client.pool) response)
+      (return
+        (fail owner (ClientAuthFailed (wire.BodyReplayRequired)) progress))]
+    [_ unit])
   (let
     [action : redirect.HttpRedirectBodyAction
       (match (chain.initial-body-action (& request) (& owner))
@@ -874,7 +886,8 @@
         (HttpClientProgress
           progress.redirects
           progress.stale-retries
-          (oauth.attempt-count session))]
+          (oauth.attempt-count session)
+          progress.one-shot)]
       (match decision
         [(AuthReject reason) (fail owner (ClientAuthFailed reason) counted)]
         [(AuthReturn body)
@@ -922,17 +935,15 @@
 
 ;: Close a body owner that was never sent. The caller reports the rejected
 ;: request, which outranks a close status.
-(define (retire-client-body [body : (HttpClientBody input)]) : unit
+(define (retire-client-body [body : (HttpClientBody input)]) : chain.ChainSourceReport
   (match body
-    [(ClientNoBody) unit]
+    [(ClientNoBody) (chain.NoSourceReport)]
     [(ClientOneShot attempt _)
-      (let
-        [_closed (source.body-close attempt)]
-        unit)]
+      (chain.SourceReport (exchange.retire-unadmitted-source attempt))]
     [(ClientReplayable factory _)
       (let
         [_closed (source.body-factory-close factory)]
-        unit)]))
+        (chain.NoSourceReport))]))
 
 ;: Send `request` with its body owner and return the first final response.
 ;: The body must match the request framing before any network work.
@@ -944,21 +955,22 @@
   [cap : query.Capabilities]) : HttpClientResult
   (let
     [current : redirect.HttpRedirectRequest request.request]
-    [start : HttpClientProgress (HttpClientProgress 0 0 0)]
+    [start : HttpClientProgress
+      (HttpClientProgress 0 0 0 (chain.NoSourceReport))]
     (unless
       (body-matches-plan? (& body) (& current.body-plan))
-      (retire-client-body body)
+      (set! start.one-shot (retire-client-body body))
       (return (HttpClientFailed (HttpClientError (ClientInvalidBody) start))))
     (let
       [session : oauth.AuthSession
         (match (oauth.new-session (session-limits (& client.auth)))
           [(SessionReady ready) ready]
           [(BadSessionLimits)
-            (retire-client-body body)
+            (set! start.one-shot (retire-client-body body))
             (return
               (HttpClientFailed
                 (HttpClientError (ClientAuthFailed (wire.InvalidLimits)) start)))])]
-      (match (send-initial! client state (& current) body cap)
+      (match (send-initial! client state (& current) body (&mut start) cap)
         [(SendFailed failure kept) (fail kept failure start)]
         [(Sent response kept)
           (settle!
@@ -971,3 +983,29 @@
             (redirect.redirect-history-empty)
             start
             cap)]))))
+
+(define (client-send-file!
+  [client : (&mut HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [request : HttpClientRequest]
+  [path : (& str)]
+  [limits : source.HttpBodySourceLimits]
+  [cap : query.Capabilities]) : HttpClientResult
+  (let
+    [plan (http.clone-http-request-body-plan (& request.request.body-plan))]
+    (match (source.body-file
+      path
+      (source.body-descriptor (& plan) limits (http.HttpHeaderSensitive))
+      (& client.upload))
+      [(HttpBodyFileRejected error)
+        (HttpClientFailed
+          (HttpClientError
+            (ClientFileRejected error)
+            (HttpClientProgress 0 0 0 (chain.NoSourceReport))))]
+      [(HttpBodyFileReady attempt capability)
+        (client-send!
+          client
+          state
+          request
+          (ClientOneShot attempt capability)
+          cap)])))

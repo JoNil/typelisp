@@ -5,7 +5,9 @@
 ;#
 ;# Usage: `(import stdlib.net.http_body_source)`.
 (import stdlib.byte_buf as buf)
+(import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.net.http_body_encode as encode)
 (import stdlib.math)
 (import stdlib.net.http_types as http)
 (import stdlib.net.http_trailer_policy as policy)
@@ -94,12 +96,32 @@
   (finalizes i64)
   (closes i64))
 
+(defenum HttpBodyFileError
+  (FileNotFound)
+  (FilePermissionDenied)
+  (FileInvalidPath)
+  (FileUnsupported)
+  (FileInterrupted)
+  (FileSystemCode i64)
+  (FileUnknown))
+
+(define (file-error [error : io.IoError]) : HttpBodyFileError
+  (match error
+    [(IoNotFound _) (FileNotFound)]
+    [(IoPermissionDenied _) (FilePermissionDenied)]
+    [(IoInvalidPath _) (FileInvalidPath)]
+    [(IoUnsupported _) (FileUnsupported)]
+    [(IoInterrupted _) (FileInterrupted)]
+    [(IoSystemCode code _) (FileSystemCode code)]
+    [(IoUnknown _) (FileUnknown)]))
+
 ;: Stable explicit disposition. Nonzero provider codes are application-defined.
 (defenum HttpBodyClose
   (:must-use)
   (HttpBodyClosed)
   (HttpBodyAlreadyClosed)
-  (HttpBodyCloseError u16))
+  (HttpBodyCloseError u16)
+  (HttpBodyFileCloseError HttpBodyFileError))
 
 ;: Producers return initialized bytes, EOF, cancellation, or a bounded code.
 (defenum HttpBodyProducerFill
@@ -107,7 +129,8 @@
   (HttpBodyProduced i64)
   (HttpBodyEndReady)
   (HttpBodyProducerCanceled)
-  (HttpBodyProducerFailure u16))
+  (HttpBodyProducerFailure u16)
+  (HttpBodyFileReadFailure HttpBodyFileError))
 
 ;: Producer's one terminal result. The ordered trailer list moves to the source.
 (defenum HttpBodyProducerFinish
@@ -147,6 +170,7 @@
   (BodyBackendBytes (& input bytes))
   (BodyBackendScript (HttpBodyScript input))
   (BodyBackendCustom HttpBodyCustom)
+  (BodyBackendFile)
   (BodyBackendClosed))
 
 ;: Filling permits progress. Ending permits only finalization or close.
@@ -177,6 +201,7 @@
 ;: Factory provenance carried by a created attempt.
 (defenum HttpBodyAttemptOrigin
   (HttpBodyIndependentAttempt)
+  (HttpBodyFileAttempt)
   (HttpBodyFactoryAttempt HttpBodyReplayToken))
 
 ;: Compare the provenance of two attempts without exposing factory generations.
@@ -187,6 +212,10 @@
     [(HttpBodyIndependentAttempt)
       (match b
         [(HttpBodyIndependentAttempt) true]
+        [_ false])]
+    [(HttpBodyFileAttempt)
+      (match b
+        [(HttpBodyFileAttempt) true]
         [_ false])]
     [(HttpBodyFactoryAttempt token)
       (match b
@@ -199,6 +228,7 @@
   (:cleanup cleanup-body-source)
   (descriptor (HttpBodyDescriptor input) (:opaque))
   (backend (HttpBodyBackend input) (:opaque) (:cleanup cleanup-body-backend))
+  (file io.FileHandle (:opaque) (:owned))
   (phase HttpBodyPhase (:opaque))
   (counts HttpBodySourceCounts (:opaque))
   (script-index i64 (:opaque))
@@ -209,11 +239,14 @@
 (define (body-source-origin [attempt : (& (HttpBodySource input))]) : HttpBodyAttemptOrigin
   (match (& attempt.origin)
     [(HttpBodyIndependentAttempt) (HttpBodyIndependentAttempt)]
+    [(HttpBodyFileAttempt) (HttpBodyFileAttempt)]
     [(HttpBodyFactoryAttempt token) (HttpBodyFactoryAttempt token)]))
 
 ;: Stable failures carry no body, trailer values, or provider text.
 (defenum HttpBodySourceError
   (HttpBodyInvalidDescriptor)
+  (HttpBodyFileOpenError HttpBodyFileError)
+  (HttpBodyFileReadError HttpBodyFileError)
   (HttpBodyInvalidScratch)
   (HttpBodyWrongPhase)
   (HttpBodyFillLimit)
@@ -244,6 +277,7 @@
       (HttpBodySource
         descriptor
         backend
+        (io.closed-file)
         (BodyFilling)
         (HttpBodySourceCounts 0 0 0 0)
         0
@@ -275,6 +309,76 @@
       limits
       sensitivity)
     (BodyBackendBytes data)))
+
+(define (file-eof-due? [attempt : (& (HttpBodySource input))] [accepted : i64]) : bool
+  (match (& attempt.origin)
+    [(HttpBodyFileAttempt)
+      (match (& attempt.descriptor.framing)
+        [(HttpBodyExact length) (= length accepted)]
+        [_ false])]
+    [_ false]))
+
+(define (file-limits-valid?
+  [descriptor : (& (HttpBodyDescriptor input))]
+  [upload : (& encode.HttpRequestBodyLimits)]) : bool
+  (and
+    (body-descriptor-valid? descriptor)
+    (encode.request-body-limits-valid? upload)
+    (<= upload.max-frame-bytes 65536)
+    (match (& descriptor.framing)
+      [(HttpBodyNone) false]
+      [(HttpBodyExact 0) true]
+      [(HttpBodyExact length)
+        (and
+          (> upload.max-frame-bytes 0)
+          (<=
+            (/ (- length 1) descriptor.limits.max-fill-bytes)
+            (- descriptor.limits.max-fill-calls 2)))]
+      [(HttpBodyChunked _ _)
+        (and
+          (>= upload.max-frame-bytes 6)
+          (>= upload.max-chunks 1)
+          (>= upload.max-overhead-bytes 5))])))
+
+(defenum HttpBodyFileNew
+  (:lifetimes input)
+  (:cleanup cleanup-body-file-new)
+  (:must-use)
+  (HttpBodyFileReady (HttpBodySource input) (:owned) (HttpBodyCapability input))
+  (HttpBodyFileRejected HttpBodySourceError))
+
+(define (body-file
+  [path : (& str)]
+  [descriptor : (HttpBodyDescriptor input)]
+  [upload : (& encode.HttpRequestBodyLimits)]) : (HttpBodyFileNew input)
+  (set! descriptor.sensitivity (http.HttpHeaderSensitive))
+  (set!
+    descriptor.limits.max-fill-bytes
+    (math.i64-min
+      descriptor.limits.max-fill-bytes
+      (math.i64-min 65536 upload.max-input-bytes)))
+  (unless
+    (file-limits-valid? (& descriptor) upload)
+    (return (HttpBodyFileRejected (HttpBodyInvalidDescriptor))))
+  (when
+    (any? [i (iterator.range 0 (string-length path))]
+      (= (cast (string-ref path i) : i64) 0))
+    (return (HttpBodyFileRejected (HttpBodyFileOpenError (FileInvalidPath)))))
+  (match (io.file-open path (io.OpenRead))
+    [(ErrIoFile error)
+      (HttpBodyFileRejected (HttpBodyFileOpenError (file-error error)))]
+    [(OkIoFile handle)
+      (HttpBodyFileReady
+        (HttpBodySource
+          descriptor
+          (BodyBackendFile)
+          handle
+          (BodyFilling)
+          (HttpBodySourceCounts 0 0 0 0)
+          0
+          0
+          (HttpBodyFileAttempt))
+        (HttpBodyOneShot descriptor))]))
 
 ;: Only nonempty exact or chunked requests need a stateful producer.
 (define (body-requires-producer? [descriptor : (& (HttpBodyDescriptor input))]) : bool
@@ -349,7 +453,14 @@
     [_
       (set! source.phase (BodyClosed))
       (set! source.counts.closes 1)
-      (release-body-backend (replace! source.backend (BodyBackendClosed)))]))
+      (let
+        [backend (replace! source.backend (BodyBackendClosed))]
+        (match (& backend)
+          [(BodyBackendFile)
+            (match (io.file-close! (&mut source.file))
+              [(OkIoUnit) (HttpBodyClosed)]
+              [(ErrIoUnit error) (HttpBodyFileCloseError (file-error error))])]
+          [_ (release-body-backend backend)]))]))
 
 ;: Abort consumes the attempt and skips terminal trailer production.
 (define (body-close [source : (HttpBodySource input)]) : HttpBodyClose
@@ -372,6 +483,12 @@
       1
       0)
     constant-cancellation))
+
+(define (body-cancellation-live [poll : (-> bool)]) : HttpBodyCancellation
+  (HttpBodyCancellation
+    0
+    (lambda ([_context : i64]) : bool
+      (poll))))
 
 ;: The context must remain valid across the enclosing synchronous operation.
 (unsafe
@@ -404,6 +521,25 @@
   (match sensitivity
     [(HttpHeaderSensitive) (body-wipe! output)]
     [_ unit]))
+
+(define (fill-file
+  [handle : (& io.FileHandle)]
+  [output : (&mut bytes)]
+  [capacity : i64]) : HttpBodyProducerFill
+  (with-scratch
+    (match (io.file-read-chunk handle capacity)
+      [(ErrIoRead error) (HttpBodyFileReadFailure (file-error error))]
+      [(OkIoRead read)
+        (let
+          [count (buf.len (& read.bytes))]
+          (cond
+            [(and read.eof (= count 0)) (HttpBodyEndReady)]
+            [(or (<= count 0) (> count capacity) read.eof) (HttpBodyProduced 0)]
+            [else
+              (for [i (iterator.range 0 count)]
+                (buf.bytes-set! output i (buf.ref (& read.bytes) i)))
+              (body-wipe! (buf.as-mut-bytes (&mut read.bytes)))
+              (HttpBodyProduced count)]))])))
 
 (unsafe
   (define (dispatch-body-fill
@@ -448,6 +584,7 @@
             [(HttpBodyScriptEnd) (HttpBodyEndReady)]
             [(HttpBodyScriptCancel) (HttpBodyProducerCanceled)]
             [(HttpBodyScriptFailure code) (HttpBodyProducerFailure code)]))]
+      [(BodyBackendFile) (fill-file (& source.file) output capacity)]
       [(BodyBackendCustom custom)
         (let
           [prefix (buf.bytes-mut-slice-view output 0 capacity)]
@@ -507,6 +644,7 @@
               (match step
                 [(HttpBodyProducerCanceled) (HttpBodyCanceled)]
                 [(HttpBodyProducerFailure code) (HttpBodyFillError code)]
+                [(HttpBodyFileReadFailure error) (HttpBodyFileReadError error)]
                 [(HttpBodyEndReady)
                   (if (and (>= exact 0) (< produced exact))
                     (HttpBodyUnderproduced)
@@ -1055,6 +1193,9 @@
             [fresh? : bool
               (and
                 (= source.counts.fills 0)
+                (match source.origin
+                  [(HttpBodyFileAttempt) false]
+                  [_ true])
                 (match source.phase
                   [(BodyFilling) true]
                   [_ false])
