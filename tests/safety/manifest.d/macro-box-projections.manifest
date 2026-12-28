@@ -1,0 +1,7 @@
+macro_wrapped_box_index_ok|check-ok|tests/safety/macro_typed_operand/wrapped_box_index_ok.tl|-|-
+macro_wrapped_box_index_reject|check-fail|tests/safety/macro_typed_operand/wrapped_box_index_reject.tl|tests/safety/macro_typed_operand/wrapped_box_index_reject.tl:13:7|error[E0206]: typecheck: macro operand typecheck failed: typecheck: annotation type mismatch: expected bool, found i32
+macro_raw_tuple_deref_reject|check-fail|tests/safety/macro_typed_operand/raw_tuple_deref_reject.tl|tests/safety/macro_typed_operand/raw_tuple_deref_reject.tl:8:28|error[E0206]: typecheck: deref of a raw pointer must be projected to a struct field
+macro_box_sibling_move_ok|run-exit|tests/safety/macro_box_sibling_move_ok.tl|42|-
+macro_box_double_move_reject|check-fail|tests/safety/macro_box_double_move_reject.tl|tests/safety/macro_box_double_move_reject.tl:9:8|error[E0208]: typecheck: use of moved value `b`
+macro_box_capture_write_reject|check-fail|tests/safety/macro_box_capture_write_reject.tl|tests/safety/macro_box_capture_write_reject.tl:9:9|error[E0207]: typecheck: lambda cannot assign or mutably borrow captured binding `b`
+macro_box_unsafe_capture_reject|check-fail|tests/safety/macro_box_unsafe_capture_reject.tl|tests/safety/macro_box_unsafe_capture_reject.tl:12:9|error[E0209]: typecheck: deref of a raw pointer requires unsafe context

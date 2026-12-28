@@ -1,0 +1,99 @@
+target -
+opt 0 2
+args --stdlib-root {{root}}/stdlib
+
+file macro-box-projections.tl
+(defmacro (unwrap [v : Expr]) : Expr
+  `(deref ,v))
+
+(define (main) : i64
+  (let
+    [b0 : i64 42]
+    [b1 (box (tuple b0 1))]
+    [b2 (box (tuple b1 2))]
+    [b3 (box (tuple b2 3))]
+    [b4 (box (tuple b3 4))]
+    [b5 (box (tuple b4 5))]
+    [b6 (box (tuple b5 6))]
+    [b7 (box (tuple b6 7))]
+    [b8 (box (tuple b7 8))]
+    [b9 (box (tuple b8 9))]
+    [b10 (box (tuple b9 10))]
+    [b11 (box (tuple b10 11))]
+    [b12 (box (tuple b11 12))]
+    [b13 (box (tuple b12 13))]
+    [b14 (box (tuple b13 14))]
+    [b15 (box (tuple b14 15))]
+    [b16 (box (tuple b15 16))]
+    [b17 (box (tuple b16 17))]
+    [b18 (box (tuple b17 18))]
+    [b19 (box (tuple b18 19))]
+    [b20 (box (tuple b19 20))]
+    [b21 (box (tuple b20 21))]
+    [b22 (box (tuple b21 22))]
+    [b23 (box (tuple b22 23))]
+    [b24 (box (tuple b23 24))]
+    [b25 (box (tuple b24 25))]
+    [b26 (box (tuple b25 26))]
+    [b27 (box (tuple b26 27))]
+    [b28 (box (tuple b27 28))]
+    [b29 (box (tuple b28 29))]
+    [b30 (box (tuple b29 30))]
+    [b31 (box (tuple b30 31))]
+    [b32 (box (tuple b31 32))]
+    [b33 (box (tuple b32 33))]
+    [b34 (box (tuple b33 34))]
+    [b35 (box (tuple b34 35))]
+    [b36 (box (tuple b35 36))]
+    [b37 (box (tuple b36 37))]
+    [b38 (box (tuple b37 38))]
+    [b39 (box (tuple b38 39))]
+    [b40 (box (tuple b39 40))]
+    (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+      (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+        (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+          (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+            (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+              (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+                (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+                  (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+                    (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+                      (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (unwrap (tuple-ref (deref
+                        b40) 0)) 0)) 0)) 0)
+                      ) 0)) 0)) 0)) 0)
+                    ) 0)) 0)) 0)) 0)
+                  ) 0)) 0)) 0)) 0)
+                ) 0)) 0)) 0)) 0)
+              ) 0)) 0)) 0)) 0)
+            ) 0)) 0)) 0)) 0)
+          ) 0)) 0)) 0)) 0)
+        ) 0)) 0)) 0)) 0)
+      ) 0)) 0)) 0)) 0)))
+end-file
+
+case macro-box-projections
+source {{work}}/macro-box-projections.tl
+do build-run
+exit 42
+
+case macro-boxed-tuple-index-reject
+do none
+opt -
+file boxed_tuple_index_reject.tl
+(defmacro (skip [_v : i64]) : i64
+  `(cast 1 : i64))
+
+(defmacro (unwrap [v : Expr]) : Expr
+  `(deref ,v))
+
+(define (read-slot [b : (Box (Tuple (Box (Tuple i64 i64)) i64))]) : i64
+  (skip (tuple-ref (unwrap (tuple-ref (unwrap b) 2)) 0)))
+
+(define (main) : i64
+  0)
+end-file
+run check "{{dir}}/boxed_tuple_index_reject.tl"
+exit 1
+stdout empty
+stderr contains error[E0200]: typecheck: macro operand typecheck failed: typecheck: tuple index out of bounds
+stderr contains boxed_tuple_index_reject.tl:8:9
