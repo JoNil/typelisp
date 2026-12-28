@@ -116,14 +116,14 @@ file fold_order.tl
     0))
 end-file
 
-case c449-fold-bound-order
+case fold-bound-order
 source {{work}}/fold_order.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-fold-bound-order-ir
+case fold-bound-order-ir
 source {{work}}/fold_order.tl
 args --verify-ir
 do compile

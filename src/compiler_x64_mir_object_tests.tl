@@ -260,10 +260,10 @@ g_arr:
       (unwrap-object (linux_asm.assemble-linux-x64-object (& legacy-text) true))]
     (test.assert-true
       (string.eq (& direct.bytes) (& legacy.bytes))
-      "Linux ELF64 direct static data object must match legacy text assembly byte-for-byte")
+      "Linux ELF64 direct static data object must match the same input assembled from text byte-for-byte")
     (test.assert-true
       (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-      "Linux ELF64 archive direct object must match legacy text assembly byte-for-byte")
+      "Linux ELF64 archive direct object must match the same input assembled from text byte-for-byte")
     (test.assert-i64-eq
       direct-ar.exports.symbols.len
       legacy-ar.exports.symbols.len
@@ -348,10 +348,10 @@ g_arr:
         (windows_asm.assemble-windows-x64-object (& legacy-text) true))]
     (test.assert-true
       (string.eq (& direct.bytes) (& legacy.bytes))
-      "Windows COFF64 direct static data object must match legacy text assembly byte-for-byte")
+      "Windows COFF64 direct static data object must match the same input assembled from text byte-for-byte")
     (test.assert-true
       (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
-      "Windows COFF64 archive direct object must match legacy text assembly byte-for-byte")
+      "Windows COFF64 archive direct object must match the same input assembled from text byte-for-byte")
     (test.assert-i64-eq
       direct-ar.exports.symbols.len
       legacy-ar.exports.symbols.len
@@ -413,7 +413,7 @@ pub_bss:
           (linux_asm.assemble-linux-x64-object (& elf-legacy) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "ELF sectioned rodata/data/bss must match legacy assembly byte-for-byte")))
+        "ELF sectioned rodata/data/bss must match the same input assembled from text byte-for-byte")))
   ;; Windows COFF COMDAT one_only rdata/data/bss
   (let
     [coff-sink (mir_obj.mir-data-sink-new true false)]
@@ -468,7 +468,7 @@ pub_bss:
           (windows_asm.assemble-windows-x64-object (& coff-legacy) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "Windows COFF COMDAT rdata/data/bss must match legacy assembly byte-for-byte"))))
+        "Windows COFF COMDAT rdata/data/bss must match the same input assembled from text byte-for-byte"))))
 
 (define (build-prune-test-unit [prune? : bool]) : mir_obj.MirObjectUnit
   (let
@@ -632,7 +632,7 @@ entry_fn:
           (test.assert-true
             (not
               (string.contains (& mir-out.legacy-asm) "DIRECT_BYPASS_SENTINEL"))
-            "MirObjectUnit legacy-asm must not serialize user static string bytes")
+            "MirObjectUnit runtime text must not serialize user static string bytes")
           (test.assert-true
             (string.contains (& mir-obj-bytes.bytes) "DIRECT_BYPASS_SENTINEL")
             "Assembled MirObjectUnit binary must contain raw user string bytes")
@@ -1206,7 +1206,7 @@ entry_fn:
       (shrink-test-fold-fb export-sink (& exports))
       -1
       "an exported fb keeps its own body"))
-  ;; The plan folds fb, but the legacy text takes its address.
+  ;; The plan folds fb, but runtime text takes its address.
   (let
     [sink (mir_obj.mir-data-sink-new false false)]
     [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -1238,7 +1238,7 @@ entry_fn:
         (!=
           (shrink-test-position (& parser.image) "fa")
           (shrink-test-position (& parser.image) "fb"))
-        "a legacy-text leaq of fb keeps its own body at encode")))
+        "a runtime-text leaq of fb keeps its own body at encode")))
   ;; The 10-byte suffixes match, but their calls carry abort rows (keyed by
   ;; return pc): only the 1-byte `ret` could be shared.
   (let
@@ -3683,8 +3683,8 @@ sib_empty_base:
 
 (test
   mir-object-detach-cold-text-policy-flags
-  ;; Verify mir-data-sink-detach-and-finish matches legacy cold-section policy:
-  ;; enabled only for closed Linux ELF -O2 (non-Os, non-debug, non-shared, non-PIC).
+  ;; mir-data-sink-detach-and-finish places cold code in its own section
+  ;; only for closed Linux ELF -O2 (non-Os, non-debug, non-shared, non-PIC).
   (for [c (iterator.range 0 6)]
     (let
       [target
@@ -4294,8 +4294,8 @@ sib_empty_base:
 
 (test
   mir-object-unit-write-route-report-and-crosscheck
-  ;; Verify shared cold route-report TSV generation and legacy-asm fallback
-  ;; crosscheck failure reporting.
+  ;; The route report is written, and refused when runtime text defines a
+  ;; function that is not a runtime helper.
   (let
     [dir : String
       (match (fs.try-create-temp-dir "mir-route-report-test")
@@ -4335,13 +4335,13 @@ sib_empty_base:
         [(Ok)
           (test.assert-true
             false
-            "unrecorded legacy-asm label must fail crosscheck")]
+            "a function label in runtime text must fail the crosscheck")]
         [(Err message)
           (test.assert-true
             (string.contains
               (& message)
               "unrecorded fallback function in legacy-asm: _tl_unrecorded_fn")
-            "crosscheck error names unrecorded legacy-asm label")]))
+            "the crosscheck error names the runtime-text label")]))
     (match (fs.try-remove-file-if-exists (& report-path))
       [(OkIoUnit) unit]
       [(ErrIoUnit _) unit])
@@ -5026,7 +5026,7 @@ sib_empty_base:
 
 ;; Over-aligned non-library globals on Windows COFF emit `.data` and `.bss`
 ;; with `.balign 64` / `.balign 4096` and encode matching COFF section
-;; alignment flags, matching the legacy assembly path byte for byte.
+;; alignment flags, matching the same data assembled from text byte for byte.
 (test
   mir-data-sink-coff-overaligned-data-and-bss
   (let
@@ -5070,4 +5070,4 @@ aligned_bss_4096:
           (windows_asm.assemble-windows-x64-object (& coff-legacy) true))]
       (test.assert-true
         (string.eq (& direct.bytes) (& legacy.bytes))
-        "COFF over-aligned .data (64) and .bss (4096) match legacy assembly"))))
+        "COFF over-aligned .data (64) and .bss (4096) match the same data assembled from text"))))

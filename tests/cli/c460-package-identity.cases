@@ -2,7 +2,7 @@
 # archives built from different --stdlib-roots, must fail to link with a
 # duplicate identity symbol in both link orders instead of silently running the
 # first library's code (#12553). Controls (single library, same archive twice,
-# same --stdlib-root in #12598 b->a order, distinct escaped package names) must
+# same --stdlib-root in both orders, distinct escaped package names) must
 # link cleanly.
 do none
 target -
@@ -175,7 +175,7 @@ stdout contains Built
 step verify
 exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
 
-# #12553 source-stdlib clash + #12598 same-stdlib b->a control.
+# #12553 source-stdlib clash; same-stdlib archives link in both orders.
 case c460-source-stdlib-identity
 hosts linux
 file s1/stdlib/variant.tl
@@ -255,8 +255,11 @@ for flags in "" "-no-pie" "-Wl,--gc-sections"; do
 done
 syslib="$(dirname "$comp")/lib/x86_64-unknown-linux-gnu/libstdlib.a"
 for flags in "" "-Wl,--gc-sections"; do
-  cc -no-pie $flags "$dir/main_same.c" "$dir/same_b/target/dev/libsb.a" "$dir/same_a/target/dev/libsa.a" "$syslib" -o "$dir/same"
-  rc=0; "$dir/same" || rc=$?; [ "$rc" = 42 ]
+  for pair in "same_b/target/dev/libsb.a same_a/target/dev/libsa.a" "same_a/target/dev/libsa.a same_b/target/dev/libsb.a"; do
+    set -- $pair
+    cc -no-pie $flags "$dir/main_same.c" "$dir/$1" "$dir/$2" "$syslib" -o "$dir/same"
+    rc=0; "$dir/same" || rc=$?; [ "$rc" = 42 ]
+  done
 done
 
 mkdir -p "$dir/libs"

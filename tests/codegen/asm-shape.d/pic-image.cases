@@ -5,7 +5,7 @@ do none
 target -
 opt 0 1 2 s
 
-case c449-pic-fixups
+case pic-fixups
 each linux-x86_64 windows-x86_64
 file data.tl
 (define greeting : String "hi")
@@ -44,7 +44,7 @@ not-match ^data 32 _tl_names_names {{left}}$
 
 # A match over a whole enum has no range check. Its table holds 2-byte offsets,
 # or 4-byte ones in a function that may be too large for them.
-case c449-pic-switch
+case pic-switch
 each linux-x86_64 windows-x86_64
 opt 2 s
 file switch.tl

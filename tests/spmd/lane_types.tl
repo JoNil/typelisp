@@ -1,4 +1,4 @@
-;; C449: lanes of every integer width and of `bool` in vector registers. For each
+;; Lanes of every integer width and of `bool` in vector registers. For each
 ;; integer type a products, shifts and bit operations kernel, and one with masked
 ;; stores under `and`, `or` and a nested `if`; `bool` lanes compared, selected and
 ;; stored under a mask; folds and scans of i32 and i64, and lane identities. Every

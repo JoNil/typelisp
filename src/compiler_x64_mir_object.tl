@@ -1812,7 +1812,7 @@
             (set! (deref ptr).abort-thunks at)))))))
 
 ;; Abort handler kinds (1 bounds, 2 div, 4 shift, 8 panic) whose rows MIR
-;; functions record; the legacy abort trailer defines their entry stubs.
+;; functions record; runtime text defines their entry stubs.
 (define (mir-data-sink-abort-kinds [address : i64]) : i64
   (if (= address 0)
     0
@@ -2067,7 +2067,7 @@
 
 ;; Transitive dead-function pruning for `optional` MIR units in a closed
 ;; executable: roots are non-optional MIR functions, root static data items
-;; (optional-tier == 0), and non-optional legacy text. Surviving units stay in
+;; (optional-tier == 0), and non-optional runtime text. Surviving units stay in
 ;; place; dead optional units are removed, `abort-kinds` is recomputed over
 ;; live units only, and `mir-data-sink-fn-syms-at` excludes dropped units.
 (define (mir-prune-optional-functions! [address : i64] [legacy-asm : (& str)]) : unit
@@ -2088,8 +2088,8 @@
         [data : (Ptr u8) (string-data legacy-asm)]
         [length : i64 (string.string-length legacy-asm)]
         ;; Collect skip ranges (optional, bundle, literal) in `legacy-asm` and
-        ;; record optional + bundle fragment ranges so mixed legacy+MIR chains
-        ;; stay transitively live.
+        ;; record optional + bundle fragment ranges so chains through runtime text
+        ;; and MIR stay transitively live.
         [skip-starts : mir_i64s.Vec (mir_i64s.new)]
         [skip-ends : mir_i64s.Vec (mir_i64s.new)]
         [opt-starts : mir_i64s.Vec (mir_i64s.new)]
@@ -2285,7 +2285,7 @@
                         (&mut live)
                         (&mut work))]
                     [_ unit])))))
-          ;; Root 3: non-optional legacy text.
+          ;; Root 3: non-optional runtime text.
           (let
             [cur : i64 0]
             (for [si (iterator.range 0 skip-starts.len)]
@@ -2315,7 +2315,7 @@
                 (& next)
                 (&mut live)
                 (&mut work))))
-          ;; Transitive closure over optional MIR units and optional legacy fragments.
+          ;; Transitive closure over optional MIR units and runtime fragments.
           (while (> work.len 0)
             (set! work.len (- work.len 1))
             (let
@@ -5154,7 +5154,7 @@
     (set! (array-ref taken expression.negative) true)))
 
 ;; `fn-fold` (compiler_x64_mir_shrink) names an earlier identical function
-;; per folded function; the legacy text may still take its address.
+;; per folded function; runtime text may still take its address.
 (define (mir-emit-all-functions-tracked!
   [image : (&mut img asm.Image)]
   [_unwind-state : (&mut unwind.Unwind)]
@@ -5394,7 +5394,7 @@
               ": "
               (io.error-message error)))])]))
 
-;; ---- Cold MIR route inspection TSV report & legacy-asm fallback crosscheck ----
+;; ---- Cold MIR route inspection TSV report & runtime text crosscheck ----
 (defstruct MirRouteReportRow
   (symbol String)
   (route String)
@@ -5789,8 +5789,8 @@
               ": "
               (io.error-message error)))]))))
 
-;; Verify legacy-asm fallback accounting, measure exact relaxed MIR code bytes,
-;; and write the deterministic route-inspection TSV report in a temporary arena.
+;; Check that runtime text defines only runtime helpers, measure exact relaxed
+;; MIR code bytes, and write the deterministic TSV report in a temporary arena.
 (define (mir-object-unit-write-route-report
   [object-unit : (& MirObjectUnit)]
   [report-path : (& str)])

@@ -71,125 +71,125 @@ file float.tl
     (f (& a) (&mut o) 17 0 2) (if (and (= (array-ref o 3) 2.0) (= (array-ref o 4) 0.0)) 42 2)))
 end-file
 
-case c449-guard-trap-92-{{each}}
+case guard-trap-92-{{each}}
 each else
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}} --cfg trap
 exit 92
 
-case c449-guard-trap-79-{{each}}
+case guard-trap-79-{{each}}
 each or
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}} --cfg trap
 exit 79
 
-case c449-guard-trap-0-{{each}}
+case guard-trap-0-{{each}}
 each sh-none sh-uni two-none two-uni nest-none nest-uni arg-none arg-uni argtrap-none argtrap-uni nested-when nested-lane and not ifcond unit let shift-by cmp twice0
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}} --cfg trap
 exit 0
 
-case c449-guard-trap-13-{{each}}
+case guard-trap-13-{{each}}
 each value
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}} --cfg trap
 exit 13
 
-case c449-guard-trap-4-{{each}}
+case guard-trap-4-{{each}}
 each while0
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}} --cfg trap
 exit 4
 
-case c449-guard-run-75-{{each}}
+case guard-run-75-{{each}}
 each and-run ifcond-run unit-run
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 75
 
-case c449-guard-run-15-{{each}}
+case guard-run-15-{{each}}
 each cmp-run
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 15
 
-case c449-guard-run-63-{{each}}
+case guard-run-63-{{each}}
 each let-run
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 63
 
-case c449-guard-run-95-{{each}}
+case guard-run-95-{{each}}
 each nest-some arg-some argtrap-some
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 95
 
-case c449-guard-run-0-{{each}}
+case guard-run-0-{{each}}
 each not-run
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 0
 
-case c449-guard-run-79-{{each}}
+case guard-run-79-{{each}}
 each or-run
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 79
 
-case c449-guard-run-98-{{each}}
+case guard-run-98-{{each}}
 each sh-some two-some
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 98
 
-case c449-guard-run-62-{{each}}
+case guard-run-62-{{each}}
 each shift-by-run
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 62
 
-case c449-guard-run-32-{{each}}
+case guard-run-32-{{each}}
 each twice
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 32
 
-case c449-guard-run-13-{{each}}
+case guard-run-13-{{each}}
 each unguarded
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}}
 exit 13
 
-case c449-guard-run-88-{{each}}
+case guard-run-88-{{each}}
 each while
 source {{work}}/guard.tl
 do link-run
 args --cfg {{each}} --cfg one
 exit 88
 
-case c449-guard-float
+case guard-float
 source {{work}}/float.tl
 do link-run
 exit 42
 
 # The loop keeps its gangs.
-case c449-guard-gangs
+case guard-gangs
 source {{work}}/guard.tl
 mode avx2
 opt 2

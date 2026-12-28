@@ -489,50 +489,50 @@ file uniform_bool_f32.tl
     0))
 end-file
 
-case c449-uniform-bool-i64
+case uniform-bool-i64
 source {{work}}/uniform_bool_i64.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-uniform-bool-i64-ir
+case uniform-bool-i64-ir
 source {{work}}/uniform_bool_i64.tl
 args --verify-ir
 do compile
 
-case c449-uniform-bool-i32
+case uniform-bool-i32
 source {{work}}/uniform_bool_i32.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-uniform-bool-i32-ir
+case uniform-bool-i32-ir
 source {{work}}/uniform_bool_i32.tl
 args --verify-ir
 do compile
 
-case c449-uniform-bool-u8
+case uniform-bool-u8
 source {{work}}/uniform_bool_u8.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-uniform-bool-u8-ir
+case uniform-bool-u8-ir
 source {{work}}/uniform_bool_u8.tl
 args --verify-ir
 do compile
 
-case c449-uniform-bool-f32
+case uniform-bool-f32
 source {{work}}/uniform_bool_f32.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-uniform-bool-f32-ir
+case uniform-bool-f32-ir
 source {{work}}/uniform_bool_f32.tl
 args --verify-ir
 do compile

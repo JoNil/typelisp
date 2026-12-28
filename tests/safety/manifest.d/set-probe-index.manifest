@@ -1,0 +1,2 @@
+set_probe_zero_index_trap|run-trap|tests/safety/set_probe_zero_index_trap.tl|134|array index out of bounds
+set_probe_min_index_trap|run-trap|tests/safety/set_probe_min_index_trap.tl|134|array index out of bounds

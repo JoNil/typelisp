@@ -1284,14 +1284,14 @@ file places_scalar.tl
     first))
 end-file
 
-case c449-foreach-global-bounds
+case foreach-global-bounds
 source {{work}}/bounds.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-foreach-global-bounds-one-lane
+case foreach-global-bounds-one-lane
 source {{work}}/bounds_one_lane.tl
 mode scalar sse2
 do link-run
@@ -1299,21 +1299,21 @@ exit 0
 in stderr
 empty
 
-case c449-foreach-global-bounds-once
+case foreach-global-bounds-once
 source {{work}}/once.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-foreach-global-places
+case foreach-global-places
 source {{work}}/places.tl
 do link-run
 exit 0
 in stderr
 empty
 
-case c449-foreach-global-places-sse2
+case foreach-global-places-sse2
 source {{work}}/places_sse2.tl
 mode scalar sse2
 do link-run
@@ -1321,7 +1321,7 @@ exit 0
 in stderr
 empty
 
-case c449-foreach-global-places-scalar
+case foreach-global-places-scalar
 source {{work}}/places_scalar.tl
 mode scalar
 do link-run

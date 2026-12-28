@@ -187,10 +187,6 @@ Everything the call allocated is then freed when it returns. The limits:
 - A library that allocates needs `libstdlib.a` (`libstdlib-s.a` for `-Os`) after
   it on both stdlib routes, because that holds the allocator. Without it the link fails on an undefined
   `tl_` symbol.
-- Two libraries built with `--no-prebuilt-stdlib` can fail to link into one
-  program, with `multiple definition` of a stdlib function, depending on their
-  order ([#12598](https://github.com/JoNil/typelisp/issues/12598)). Build both
-  with the prebuilt stdlib instead, and link the stdlib archive once, after them.
 - A C shared library (`.so`) that contains a library that allocates does not
   link. One that does not allocate links with `-Wl,-Bsymbolic` or
   `-Wl,--exclude-libs,ALL`, and then works when a program links it or opens it

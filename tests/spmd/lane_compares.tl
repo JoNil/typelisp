@@ -1,4 +1,4 @@
-;; C449: the six compares of i64, f32 and f64 lanes on every pair of seven
+;; The six compares of i64, f32 and f64 lanes on every pair of seven
 ;; values: NaN, both zeros and both infinities, and integers whose halves order
 ;; them the other way. Each kernel runs at the lengths 0 to 49, so the pairs pass
 ;; through full gangs and tails, and every result is that of a scalar loop. Exits

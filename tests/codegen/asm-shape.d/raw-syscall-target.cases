@@ -5,7 +5,7 @@ do none
 target -
 opt 0 1 2 s
 
-case c449-syscall-emitted
+case syscall-emitted
 each cold inlined closure generic
 file cold.tl
 ;; Not on the first line.
@@ -37,7 +37,7 @@ match ^[[:space:]]+syscall$
 
 # An executable drops the functions that nothing calls; a library or a `--pic`
 # image keeps them. An instance that nobody asks for never exists.
-case c449-syscall-unused
+case syscall-unused
 file unused.tl
 (define (never [n : i64]) : i64 (unsafe (syscall n)))
 (define (main) : i64 7)
@@ -56,7 +56,7 @@ exit 1
 stderr contains error[E0722]
 
 # Dead code is an error at -O0 only: above it, the optimizer removes the branch.
-case c449-syscall-dead
+case syscall-dead
 opt 1
 file dead.tl
 (define (main) : i64 (if false (unsafe (syscall 39)) 7))

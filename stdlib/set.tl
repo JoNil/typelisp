@@ -23,21 +23,15 @@
 ;# order, and it can change after resize/rehash. Walk by starting at
 ;# `(next-occupied (& set) 0)`, advancing with `(+ index 1)`, and reading each
 ;# key with `entry-at`.
-(import stdlib.clone)
+(cfg test (import stdlib.clone))
 (import stdlib.comptime)
-
-;; lint-allow: unused-import
-(import stdlib.checked_size)
-
-;; lint-allow: unused-import
-(import stdlib.string)
+(import stdlib.hashmap)
 
 ;: Emit a generated hash set module for key type `T`.
 ;:
 ;: `String` and `i64` keys share one open-addressing template. String keys
 ;: additionally get byte hashing, borrowed `(& str)` lookup/removal entry points
-;: and set-owned key copies. Any other key type hashes and compares through the
-;: `(hash.hash T)` and `(eq.eq T)` adapters, so a nominal key uses its owner's
+;: and set-owned key copies. A nominal key uses its owner's
 ;: `hash-<kebab-name>` and `eq-<kebab-name>` hooks and its fields are never
 ;: reflected here. Such keys also get borrowed `(& T)` `contains-borrowed?` and
 ;: `remove-borrowed!` entry points and set-owned `clone.deep` key copies.
@@ -56,414 +50,162 @@
     [remove-borrowed-helper-name : comptime.Expr
       (comptime.expr-string
         (comptime.string-append module-name-text ".remove-borrowed-ref!"))]
-    [key-kind : i64
-      (match type-key-name
-        ["String" 1]
-        ["i64" 2]
-        ;; A unit value has no reference form, so unit keys are hashed and
-        ;; compared by value.
-        [_
-          (if (string-eq (type-kind T) "unit")
-            4
-            3)])]
-    (if (if (= key-kind 3)
-      (type-cleanup-owning? T)
-      false)
+    [scalar? : bool (string-eq type-key-name "i64")]
+    [borrowed? : bool
+      (if scalar?
+        false
+        (not (string-eq (type-kind T) "unit")))]
+    [key-arg : comptime.Expr
+      (if borrowed?
+        `(& key)
+        `key)]
+    [query-type : comptime.Expr
+      (if borrowed?
+        (if (string-eq type-key-name "String")
+          `(& key str)
+          `(& key ,T))
+        T)]
+    [probe-name : comptime.Expr
+      (if borrowed?
+        `probe-borrowed
+        `probe)]
+    [probe-from-name : comptime.Expr
+      (if borrowed?
+        `probe-borrowed-from
+        `probe-from)]
+    [string-api : comptime.Expr
+      (if (string-eq type-key-name "String")
+        `(begin
+          (define (key-length [key : (& key str)]) : i64
+            (__tl_string_length key))
+          (define (key-ref [key : (& key str)] [index : i64]) : char
+            (__tl_string_ref key index))
+          (define (key-eq-borrowed?
+            [left : (& left str)]
+            [right : (& right str)]) : bool
+            (key-eq? left right)))
+        `(begin))]
+    [borrowed-api : comptime.Expr
+      (if borrowed?
+        `(begin
+          (define (contains-borrowed? [s : (& Set)] [key : ,query-type]) : bool
+            (>= (find-index s key) 0))
+          (define (remove-borrowed-ref! [s : (&mut Set)] [key : ,query-type]) : unit
+            (remove-key! s key)
+            unit)
+          (defmacro (remove-borrowed! [place : Expr] [key : Expr]) : unit
+            (expr-mut-call1 (expr-var ,remove-borrowed-helper-name) place key)))
+        `(begin))]
+    [slot-deleted? : comptime.Expr
+      (if scalar?
+        `(!= (__tl-project-field-name (array-ref s.slots index) "key") 0)
+        `(match (& (array-ref s.slots index).state)
+          [GeneratedHashmapSlotState.Tombstone true]
+          [_ false]))]
+    [clear-slot : comptime.Expr
+      (if scalar?
+        `(__tl-project-set-field-name (array-ref s.slots i) "key" 0)
+        `(__tl-project-set-field-name
+          (array-ref s.slots i)
+          "state"
+          (GeneratedHashmapSlotState.Empty)))]
+    [store : comptime.Expr
+      (if scalar?
+        `(publish-occupied!
+          (&mut s.slots)
+          index
+          (if (< index (bucket-count cap))
+            key
+            1)
+          unit)
+        `(publish-occupied! (&mut s.slots) index key unit hash))]
+    (if (type-cleanup-owning? T)
       (comptime.comptime-error
         (comptime.string-append
           "set: unsupported cleanup-owning key "
           type-key-name))
       unit)
-    (let
-      [string-key? : bool (= key-kind 1)]
-      [generated-key? : bool (= key-kind 3)]
-      [borrowed-key? : bool
-        (if string-key?
-          true
-          generated-key?)]
-      [key-type : comptime.Expr
-        (match key-kind
-          [1 `String]
-          [2 `i64]
-          [_ T])]
-      [key-param-type : comptime.Expr
-        (match key-kind
-          [1 `(& key str)]
-          [2 `i64]
-          [4 T]
-          [_ `(& key ,T)])]
-      [key-arg : comptime.Expr
-        (if borrowed-key?
-          `(& key)
-          `key)]
-      [owned-key : comptime.Expr
-        (match key-kind
-          [1 `(stdlib.string.copy (& key))]
-          [2 `key]
-          [4 `key]
-          [_ `(stdlib.clone.clone-value ,T key (deref key) "" "clone.deep")])]
-      [key-eq : comptime.Expr
-        (match key-kind
-          [1 `(key-eq-borrowed? existing key)]
-          [2 `(= existing key)]
-          [4 `(key_eq.eq existing key)]
-          [_ `(key_eq.eq (& existing) key)])]
-      [probe-from-name : comptime.Expr
-        (if borrowed-key?
-          `probe-borrowed-from
-          `probe-from)]
-      [probe-name : comptime.Expr
-        (if borrowed-key?
-          `probe-borrowed
-          `probe)]
-      [contains-name : comptime.Expr
-        (if borrowed-key?
-          `contains-borrowed?
-          `contains?)]
-      [remove-name : comptime.Expr
-        (if borrowed-key?
-          `remove-borrowed-ref!
-          `remove-ref!)]
-      [hash-key-def : comptime.Expr
-        (match key-kind
-          [1
-            `(define (hash-key [key : (& key str)]) : i64
+    `(begin
+      (module ,module-name)
+      (stdlib.hashmap.table ,(comptime.type-expr T) unit)
+      ,string-api
+      (define (new) : Set
+        (with-capacity 8))
+      (define (capacity [s : (& Set)]) : i64
+        (__tl_array-length s.slots))
+      (define (capacity-mut [s : (& Set)]) : i64
+        (capacity s))
+      (define (needs-grow? [s : (&mut Set)]) : bool
+        (> (* (+ s.len s.deleted 1) 4) (* (bucket-count (capacity s)) 3)))
+      (define (grow [s : (&mut Set)]) : unit
+        (rehash! s false))
+      (define (next-index [index : i64] [capacity : i64]) : i64
+        (if (>= (+ index 1) capacity)
+          0
+          (+ index 1)))
+      (define (bucket-index [hash : i64] [capacity : i64]) : i64
+        (let
+          [buckets : i64 (bucket-count capacity)]
+          (if (> buckets 0)
+            (slot-index hash (- buckets 1))
+            (slot-index hash (- capacity 1)))))
+      (define (,probe-from-name
+        [s : (& Set)]
+        [capacity : i64]
+        [key : ,query-type]
+        [hash : i64]
+        [index : i64]
+        [seen : i64]
+        [first-tombstone : i64]) : Probe
+        (probe-slots (& s.slots) capacity key hash index seen first-tombstone))
+      (define (,probe-name
+        [s : (& Set)]
+        [capacity : i64]
+        [key : ,query-type]
+        [hash : i64]) : Probe
+        (,probe-from-name s capacity key hash (bucket-index hash capacity) 0 -1))
+      (define (contains? [s : (& Set)] [key : ,T]) : bool
+        (>= (find-index s ,key-arg) 0))
+      (define (insert-ref! [s : (&mut Set)] [key : ,T]) : unit
+        (if (needs-grow? s)
+          (let
+            [compact? : bool
+              (and (> s.deleted 0) (<= (* s.len 2) (bucket-count (capacity s))))]
+            (if (and compact? (= s.len 0))
               (let
-                [n : i64 (key-length key)]
                 [i : i64 0]
-                [hash : i64 0]
-                (while (< i n)
-                  (set!
-                    hash
-                    (%
-                      (+ (+ (* hash 131) (cast (key-ref key i) : i64)) 1)
-                      2147483647))
-                  (set! i (+ i 1)))
-                hash))]
-          [2
-            `(define (hash-key [key : i64]) : i64
-              (hash-normalize key))]
-          [4
-            `(define (hash-key [key : ,T]) : i64
-              (key_hash.hash key))]
-          [_
-            `(define (hash-key [key : (& key ,T)]) : i64
-              (key_hash.hash key))])]
-      [unit-type : comptime.Expr (comptime.type-expr T)]
-      ;; Debug is rendered on demand by stdlib.format from the module's own
-      ;; `len`, `next-occupied` and `slots`. Its format-free byte ordering
-      ;; loads once, with the first collection a formatting program builds.
-      [debug-decls : comptime.ExprList
-        (if (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
-          (not (comptime.module-value? "stdlib.debug_unordered" "record-order"))
-          false)
-          (comptime.expr-list-cons
-            `(import stdlib.debug_unordered)
-            (comptime.expr-list-empty))
-          (comptime.expr-list-empty))]
-      [string-imports : comptime.ExprList
-        (match key-kind
-          [1
-            (comptime.expr-list-cons
-              `(import stdlib.string)
-              (comptime.expr-list-empty))]
-          [2 (comptime.expr-list-empty)]
-          ;; A bare `unit` is not a type argument; pass it as a type literal.
-          [4
-            (comptime.expr-list-cons
-              `(import stdlib.eq)
-              (comptime.expr-list-cons
-                `(import stdlib.hash)
-                (comptime.expr-list-cons
-                  `(import (eq.eq ,unit-type) as key_eq)
-                  (comptime.expr-list-cons
-                    `(import (hash.hash ,unit-type) as key_hash)
-                    (comptime.expr-list-empty)))))]
-          [_
-            (comptime.expr-list-cons
-              `(import stdlib.clone)
-              (comptime.expr-list-cons
-                `(import stdlib.eq)
-                (comptime.expr-list-cons
-                  `(import stdlib.hash)
-                  (comptime.expr-list-cons
-                    `(import (eq.eq ,T) as key_eq)
-                    (comptime.expr-list-cons
-                      `(import (hash.hash ,T) as key_hash)
-                      (comptime.expr-list-empty))))))])]
-      [string-key-helpers : comptime.ExprList
-        (if string-key?
-          (comptime.expr-list-cons
-            `(define (key-length [key : (& key str)]) : i64
-              (__tl_string_length key))
-            (comptime.expr-list-cons
-              `(define (key-ref [key : (& key str)] [index : i64]) : char
-                (__tl_string_ref key index))
-              (comptime.expr-list-empty)))
-          (comptime.expr-list-empty))]
-      [string-key-eq : comptime.ExprList
-        (if string-key?
-          (comptime.expr-list-cons
-            `(define (key-eq-borrowed?
-              [left : (& left str)]
-              [right : (& right str)]) : bool
-              (let
-                [left-len : i64 (key-length left)]
-                [right-len : i64 (key-length right)]
-                (if (not (= left-len right-len))
-                  false
-                  (let
-                    [i : i64 0]
-                    [same : bool true]
-                    (while (if same
-                      (< i left-len)
-                      false)
-                      (if (= (key-ref left i) (key-ref right i))
-                        (set! i (+ i 1))
-                        (set! same false)))
-                    same))))
-            (comptime.expr-list-empty))
-          (comptime.expr-list-empty))]
-      [owned-contains : comptime.ExprList
-        (if borrowed-key?
-          (comptime.expr-list-cons
-            `(define (contains? [set : (& set Set)] [key : ,key-type]) : bool
-              (contains-borrowed? set (& key)))
-            (comptime.expr-list-empty))
-          (comptime.expr-list-empty))]
-      [owned-remove : comptime.ExprList
-        (if borrowed-key?
-          (comptime.expr-list-cons
-            `(define (remove-ref! [set : (&mut set Set)] [key : ,key-type]) : unit
-              (remove-borrowed-ref! set (& key)))
-            (comptime.expr-list-empty))
-          (comptime.expr-list-empty))]
-      [borrowed-remove-macro : comptime.ExprList
-        (if borrowed-key?
-          (comptime.expr-list-cons
-            `(defmacro (remove-borrowed! [place : Expr] [key : Expr]) : unit
-              (expr-mut-call1 (expr-var ,remove-borrowed-helper-name) place key))
-            (comptime.expr-list-empty))
-          (comptime.expr-list-empty))]
-      `(begin
-        (module ,module-name)
-        ,@string-imports
-        ,@debug-decls
-        (defenum Slot
-          (Empty)
-          (Tombstone)
-          (Occupied ,key-type i64))
-        (defenum Probe
-          (Found i64)
-          (Absent i64)
-          (Full))
-        (defstruct Set
-          (slots (__tl_dyn-array Slot))
-          (len i64)
-          (deleted i64))
-        (defenum Entry
-          (None)
-          (Some ,key-type))
-        ,@string-key-helpers
-        (define (hash-normalize [value : i64]) : i64
-          (let
-            [m : i64 2147483647]
-            [raw : i64 (% value m)]
-            (if (< raw 0)
-              (+ raw m)
-              raw)))
-        ,hash-key-def
-        ,@string-key-eq
-        (define (round-capacity [capacity : i64]) : i64
-          (let
-            [rounded : i64 1]
-            (while (< rounded capacity)
-              (set! rounded (stdlib.checked_size.add rounded rounded)))
-            rounded))
-        (define (bucket-index [hash : i64] [capacity : i64]) : i64
-          (bit-and (hash-normalize hash) (- capacity 1)))
-        (define (next-index [index : i64] [capacity : i64]) : i64
-          (let
-            [next : i64 (+ index 1)]
-            (if (>= next capacity)
-              0
-              next)))
-        (define (insert-slot [first-tombstone : i64] [empty-index : i64]) : i64
-          (if (>= first-tombstone 0)
-            first-tombstone
-            empty-index))
-        (define (,probe-from-name
-          [set : (& set Set)]
-          [capacity : i64]
-          [key : ,key-param-type]
-          [hash : i64]
-          [index : i64]
-          [seen : i64]
-          [first-tombstone : i64]) : Probe
-          (if (>= seen capacity)
-            (Probe.Full)
-            (match (& (array-ref set.slots index))
-              [Slot.Empty (Probe.Absent (insert-slot first-tombstone index))]
-              [Slot.Tombstone
-                (,probe-from-name
-                  set
-                  capacity
-                  key
-                  hash
-                  (next-index index capacity)
-                  (+ seen 1)
-                  (if (>= first-tombstone 0)
-                    first-tombstone
-                    index))]
-              [(Slot.Occupied existing existing-hash)
-                (if (if (= existing-hash hash)
-                  ,key-eq
-                  false)
-                  (Probe.Found index)
-                  (,probe-from-name
-                    set
-                    capacity
-                    key
-                    hash
-                    (next-index index capacity)
-                    (+ seen 1)
-                    first-tombstone))])))
-        (define (,probe-name
-          [set : (& set Set)]
-          [capacity : i64]
-          [key : ,key-param-type]
-          [hash : i64]) : Probe
-          (,probe-from-name
-            set
-            capacity
-            key
-            hash
-            (bucket-index hash capacity)
-            0
-            -1))
-        (define (with-capacity [capacity : i64]) : Set
-          (let
-            [cap : i64
-              (round-capacity
-                (if (< capacity 1)
-                  1
-                  capacity))]
-            (Set (__tl_make-array Slot cap) 0 0)))
-        (define (new) : Set
-          (with-capacity 8))
-        (define (len [set : (& set Set)]) : i64
-          set.len)
-        (define (capacity [set : (& set Set)]) : i64
-          (array-length set.slots))
-        ;; A read: callers pass it alongside a shared borrow of the slots.
-        (define (capacity-mut [set : (& set Set)]) : i64
-          (array-length set.slots))
-        (define (needs-grow? [set : (&mut set Set)]) : bool
-          (> (* (+ set.len 1) 4) (* (capacity-mut set) 3)))
-        (define (grow [set : (&mut set Set)]) : unit
-          (let
-            [old-capacity : i64 (array-length set.slots)]
-            [new-capacity : i64
-              (if (< old-capacity 1)
-                1
-                (stdlib.checked_size.add old-capacity old-capacity))]
-            [fresh : (__tl_dyn-array Slot) (__tl_make-array Slot new-capacity)]
-            [scan : i64 0]
-            (while (< scan old-capacity)
-              (match (& (array-ref set.slots scan))
-                [(Slot.Occupied key hash)
-                  (let
-                    [index : i64 (bucket-index hash new-capacity)]
-                    [seen : i64 0]
-                    [placed : bool false]
-                    (while (if placed
-                      false
-                      (< seen new-capacity))
-                      (match (unsafe
-                        (ptr-read (ptr-offset (__tl_array-data fresh) index)))
-                        [Slot.Empty
-                          (set!
-                            (array-ref fresh index)
-                            (Slot.Occupied ,owned-key hash))
-                          (set! placed true)]
-                        [_
-                          (set! index (next-index index new-capacity))
-                          (set! seen (+ seen 1))])))]
-                [_ unit])
-              (set! scan (+ scan 1)))
-            (set! set.slots fresh)
-            (set! set.deleted 0)))
-        (define (,contains-name [set : (& set Set)] [key : ,key-param-type]) : bool
-          (match (,probe-name set (capacity set) key (hash-key key))
-            [(Probe.Found _) true]
-            [_ false]))
-        ,@owned-contains
-        (define (insert-ref! [set : (&mut set Set)] [key : ,key-type]) : unit
-          (if (needs-grow? set)
-            (grow set)
-            unit)
-          (let
-            [hash : i64 (hash-key ,key-arg)]
-            (match (,probe-name set (capacity-mut set) ,key-arg hash)
-              [(Probe.Found _) unit]
-              [(Probe.Absent index)
-                (let
-                  [was-tombstone : bool
-                    (match (& (array-ref set.slots index))
-                      [Slot.Tombstone true]
-                      [_ false])]
-                  (set! (array-ref set.slots index) (Slot.Occupied key hash))
-                  (set! set.len (+ set.len 1))
-                  (if was-tombstone
-                    (set! set.deleted (- set.deleted 1))
-                    unit))]
-              [Probe.Full
-                (grow set)
-                (insert-ref! set key)])))
-        (define (,remove-name [set : (&mut set Set)] [key : ,key-param-type]) : unit
-          (match (,probe-name set (capacity-mut set) key (hash-key key))
-            [(Probe.Found index)
-              (set! (array-ref set.slots index) (Slot.Tombstone))
-              (set! set.len (- set.len 1))
-              (set! set.deleted (+ set.deleted 1))]
-            [_ unit]))
-        ,@owned-remove
-        (define (next-occupied [set : (& set Set)] [from : i64]) : i64
-          (let
-            [index : i64
-              (if (< from 0)
-                0
-                from)]
-            [cap : i64 (capacity set)]
-            [found : bool false]
-            (while (if found
-              false
-              (< index cap))
-              (match (& (array-ref set.slots index))
-                [(Slot.Occupied _ _) (set! found true)]
-                [_ (set! index (+ index 1))]))
-            index))
-        (define (entry-at [set : (& set Set)] [index : i64]) : Entry
-          (if (if (>= index 0)
-            (< index (capacity set))
-            false)
-            (match (& (array-ref set.slots index))
-              [(Slot.Occupied key _) (Entry.Some ,owned-key)]
-              [_ (Entry.None)])
-            (Entry.None)))
-        (define (entry-key-or [entry : Entry] [fallback : ,key-type]) : ,key-type
-          (match entry
-            [(Entry.Some key) key]
-            [Entry.None fallback]))
-        ;; Public set updates take a caller place. The `*-ref!` helpers are
-        ;; retained only for code that already owns an explicit mutable ref.
-        ;; Direct CTFE helper aliases avoid another generated-module comptime
-        ;; import; the generated module body is materialized by its own imports.
-        (defmacro (insert! [place : Expr] [key : Expr]) : unit
-          (expr-mut-call1 (expr-var ,insert-helper-name) place key))
-        (defmacro (remove! [place : Expr] [key : Expr]) : unit
-          (expr-mut-call1 (expr-var ,remove-helper-name) place key))
-        ,@borrowed-remove-macro))))
+                (while (< i (capacity s))
+                  ,clear-slot
+                  (+= i 1))
+                (set! s.deleted 0))
+              (rehash! s compact?)))
+          unit)
+        (let
+          [hash : i64 (hash-key ,key-arg)]
+          [cap : i64 (capacity s)]
+          (match (,probe-name s cap ,key-arg hash)
+            [(Probe.Found _) unit]
+            [(Probe.Absent index)
+              (if ,slot-deleted?
+                (set! s.deleted (- s.deleted 1))
+                unit)
+              ,store
+              (set! s.len (+ s.len 1))]
+            [Probe.Full
+              (grow s)
+              (insert-ref! s key)])))
+      (define (remove-ref! [s : (&mut Set)] [key : ,T]) : unit
+        (remove-key! s ,key-arg)
+        unit)
+      (define (entry-key-or [entry : Entry] [fallback : ,T]) : ,T
+        (match entry
+          [(Entry.Some key) key]
+          [Entry.None fallback]))
+      (defmacro (insert! [place : Expr] [key : Expr]) : unit
+        (expr-mut-call1 (expr-var ,insert-helper-name) place key))
+      (defmacro (remove! [place : Expr] [key : Expr]) : unit
+        (expr-mut-call1 (expr-var ,remove-helper-name) place key))
+      ,borrowed-api)))
 
 ;; Inline test coverage.
 (cfg test (import stdlib.eq))
@@ -575,6 +317,7 @@
       ;; `(set i64)` requests sharing one generated nominal Set.
       (let
         [s : i64set.Set (i64set.with-capacity 4)]
+        [initial-capacity : i64 (i64set.capacity (& s))]
         (i64set.insert! s 1)
         (i64set.insert! s 5)
         (i64set.insert! s 1)
@@ -618,7 +361,7 @@
         (i64set.insert! s 11)
         (i64set.insert! s 12)
         (test.assert-true
-          (> (i64set.capacity (& s)) 4)
+          (> (i64set.capacity (& s)) initial-capacity)
           "i64 set grows and rehashes")
         (let
           [iter-index : i64 (i64set.next-occupied (& s) 0)]
