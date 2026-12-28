@@ -113,17 +113,6 @@
         ["unit" "unit"]
         [_ "generated"])]
     [value-kind : String (type-kind V)]
-    ;; Debug is rendered on demand by stdlib.format from the module's own
-    ;; `len`, `next-occupied` and `slots`. Its format-free byte ordering
-    ;; loads once, with the first collection a formatting program builds.
-    [debug-decls : comptime.ExprList
-      (if (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
-        (not (comptime.module-value? "stdlib.debug_unordered" "record-order"))
-        false)
-        (comptime.expr-list-cons
-          `(import stdlib.debug_unordered)
-          (comptime.expr-list-empty))
-        (comptime.expr-list-empty))]
     [query-key-type : comptime.Expr
       (if (string.eq key-kind "string")
         `(& key str)
@@ -660,7 +649,6 @@
           ,double-capacity)
         double-capacity)]
     `(begin
-      ,@debug-decls
       ,slot-payload-decl
       ,table-decls
       (define (hash-key [key : ,hash-key-param-type]) : i64

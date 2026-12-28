@@ -8,9 +8,7 @@
 ;# `record-order` (map entries by key bytes, then value bytes), so equal logical
 ;# contents print identically regardless of history or capacity. Only dense i64
 ;# indices are sorted, by a three-way byte compare per field; fragments are
-;# compared through shared borrows and are never cloned. This module is
-;# format-free; a generated collection module imports it only when
-;# `stdlib.format` is loaded, so a program that never formats loads it never.
+;# compared through shared borrows and are never cloned.
 (import stdlib.string)
 
 ;: Compare `left` and `right` by bytes: -1, 0, or 1. A prefix sorts first.
@@ -23,23 +21,17 @@
         left-len
         right-len)]
     [idx : i64 0]
-    [order : i64 0]
-    (while (and (= order 0) (< idx limit))
+    (while (< idx limit)
       (let
         [lc : i64 (cast (string-ref left idx) : i64)]
         [rc : i64 (cast (string-ref right idx) : i64)]
         (if (= lc rc)
           (set! idx (+ idx 1))
-          (set!
-            order
+          (return
             (if (< lc rc)
               -1
               1)))))
-    (cond
-      [(!= order 0) order]
-      [(< left-len right-len) -1]
-      [(> left-len right-len) 1]
-      [else 0])))
+    (cond [(< left-len right-len) -1] [(> left-len right-len) 1] [else 0])))
 
 ;: Whether record `left` sorts before record `right`. A record is `stride`
 ;: consecutive fragments compared in order by their rendered bytes.
@@ -50,15 +42,16 @@
   [right : i64]) : bool
   (let
     [field : i64 0]
-    [order : i64 0]
-    (while (and (= order 0) (< field stride))
-      (set!
-        order
-        (compare-bytes
-          (& (array-ref fragments (+ (* left stride) field)))
-          (& (array-ref fragments (+ (* right stride) field)))))
-      (set! field (+ field 1)))
-    (< order 0)))
+    (while (< field stride)
+      (let
+        [order : i64
+          (compare-bytes
+            (& (array-ref fragments (+ (* left stride) field)))
+            (& (array-ref fragments (+ (* right stride) field))))]
+        (if (= order 0)
+          (set! field (+ field 1))
+          (return (< order 0)))))
+    false))
 
 ;: Stable ascending order of `count` records, as record indices. Runs of 16
 ;: use insertion sort; longer inputs merge bottom-up with O(n) i64 scratch.

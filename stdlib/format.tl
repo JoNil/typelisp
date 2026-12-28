@@ -58,6 +58,7 @@
 ;# the same context across String and streaming destinations.
 (import stdlib.clone)
 (import stdlib.comptime)
+(import stdlib.debug_unordered)
 (import stdlib.format_writer_core)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -2281,10 +2282,6 @@
           (if map?
             `stdlib.format.debug-unordered-finish-map!
             `stdlib.format.debug-unordered-finish-set!)]
-        ;; The generated module imports the format-free byte ordering when
-        ;; stdlib.format is loaded.
-        [order : comptime.Expr
-          (comptime.module-value-expr "stdlib.debug_unordered" "record-order")]
         [stride : comptime.Expr
           (if map?
             `2
@@ -2365,7 +2362,7 @@
                 (+ __tl_debug_unordered_scan 1))))
           (let
             [__tl_debug_unordered_order : (__tl_dyn-array i64)
-              (,order
+              (stdlib.debug_unordered.record-order
                 (& __tl_debug_unordered_fragments)
                 ,stride
                 __tl_debug_unordered_count)]
