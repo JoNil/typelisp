@@ -429,7 +429,9 @@
         (cfg windows (rooted.ok? not-empty.close) (closed? not-empty.close)))
       (return 98)))
   (with
-    ([dir (rooted.reopen-directory parent "rmcheck") rooted.drop-directory])
+    ([dir
+        (rooted.reopen-directory parent "rmcheck" rooted.never-cancelled)
+        rooted.drop-directory])
     (unless
       (rooted.ok? (rooted.directory-status (& dir)).operation)
       (return 95))
@@ -573,7 +575,7 @@
         [_ (return 91)]))
     (fail-next! native.fs-linux-rooted-syscall-kind-reopen-directory 11)
     (with
-      ([child (rooted.reopen-directory parent "moved") rooted.drop-directory])
+      ([child (rooted.inspect-directory parent "moved") rooted.drop-directory])
       (match (rooted.directory-status (& child)).operation
         [(IoFailure) unit]
         [_ (return 92)]))
@@ -956,6 +958,640 @@
           0
           69)))))
 
+(define reopen-cancel-calls : i64
+  0)
+
+(define (cancel-after-open) : bool
+  (+= reopen-cancel-calls 1)
+  (>= reopen-cancel-calls 2))
+
+(define (reopen-syscalls) : i64
+  (cfg
+    windows
+    0
+    (+
+      (native.linux-rooted-test-call-count
+        native.fs-linux-rooted-syscall-kind-reopen-directory)
+      (+
+        (native.linux-rooted-test-call-count
+          native.fs-linux-rooted-syscall-kind-fstat)
+        (native.linux-rooted-test-call-count
+          native.fs-linux-rooted-syscall-kind-close)))))
+
+(define (read-component-matches?
+  [dir : (& rooted.Directory)]
+  [name : (& str)]
+  [expected : (& str)]) : bool
+  (let
+    [want : i64 (string.string-length expected)]
+    (with
+      ([reader
+          (rooted.open-reader dir name rooted.continue-read)
+          rooted.drop-reader])
+      (unless
+        (rooted.ok? (rooted.reader-status (& reader)).operation)
+        (return false))
+      (unless
+        (rooted.ok?
+          (rooted.check-reader (& reader) want false rooted.continue-read))
+        (return false))
+      (let
+        [storage (byte_buf.from-array (__tl_make-array u8 (+ want 1)))]
+        [read-res
+          (rooted.read-into!
+            (&mut reader)
+            (byte_buf.as-mut-bytes (&mut storage))
+            (+ want 1)
+            rooted.continue-read)]
+        [matched : bool
+          (match read-res
+            [(Ok count)
+              (and
+                (= count want)
+                (string.eq
+                  (&
+                    (byte_buf.bytes-to-string
+                      (byte_buf.bytes-slice-view
+                        (byte_buf.as-bytes (& storage))
+                        0
+                        count)))
+                  expected))]
+            [_ false])]
+        (and matched (rooted.ok? (rooted.close-reader! (&mut reader))))))))
+
+(define (write-named-file!
+  [dir : (& rooted.Directory)]
+  [name : (& str)]
+  [text : (& str)]) : bool
+  (with
+    ([file
+        (rooted.create-file dir name rooted.never-cancelled)
+        rooted.drop-file])
+    (unless (rooted.ok? (rooted.file-status (& file)).operation) (return false))
+    (let
+      [data : String (string.copy text)]
+      [bytes (byte_buf.str-as-bytes (& data))]
+      (rooted.finished?
+        (rooted.finish!
+          (&mut file)
+          bytes
+          (length bytes)
+          rooted.RegularFile
+          true
+          rooted.never-cancelled)))))
+
+(define (reopen-invalid?
+  [parent : (& rooted.Directory)]
+  [name : (& str)]
+  [expect-utf8 : bool]
+  [expect-long : bool]) : bool
+  (let
+    [before : i64 (reopen-syscalls)]
+    (with
+      ([dir
+          (rooted.reopen-directory parent name rooted.never-cancelled)
+          rooted.drop-directory])
+      (let
+        [status : rooted.Status (rooted.directory-status (& dir))]
+        (and
+          (= (reopen-syscalls) before)
+          (closed? status.close)
+          (match status.operation
+            [(InvalidUtf8 offset) (and expect-utf8 (= offset 1))]
+            [(NameTooLong) expect-long]
+            [(InvalidComponent) (and (not expect-utf8) (not expect-long))]
+            [_ false]))))))
+
+(define (reopen-directory-tests [root : (& rooted.Directory)]) : i64
+  (let
+    [nul-buf : byte_buf.ByteBuf
+      (byte_buf.push
+        (byte_buf.push (byte_buf.new) (cast 97 : u8))
+        (cast 0 : u8))]
+    [nul-name : String (byte_buf.to-string nul-buf)]
+    [bad-utf8-buf : byte_buf.ByteBuf
+      (byte_buf.push
+        (byte_buf.push (byte_buf.new) (cast 65 : u8))
+        (cast 255 : u8))]
+    [bad-utf8 : String (byte_buf.to-string bad-utf8-buf)]
+    [bs-buf : byte_buf.ByteBuf
+      (byte_buf.push
+        (byte_buf.push
+          (byte_buf.push (byte_buf.new) (cast 97 : u8))
+          (cast 92 : u8))
+        (cast 98 : u8))]
+    [bs-name : String (byte_buf.to-string bs-buf)]
+    [long-buf : byte_buf.ByteBuf (byte_buf.with-capacity 256)]
+    [i : i64 0]
+    (while (< i 256)
+      (set! long-buf (byte_buf.push long-buf (cast 65 : u8)))
+      (+= i 1))
+    (let
+      [long-name : String (byte_buf.to-string long-buf)]
+      ;; (a) Validation rejects before platform access (0 syscalls on Linux).
+      (unless (reopen-invalid? root "" false false) (return 201))
+      (unless (reopen-invalid? root "." false false) (return 202))
+      (unless (reopen-invalid? root ".." false false) (return 203))
+      (unless (reopen-invalid? root "a/b" false false) (return 204))
+      (unless (reopen-invalid? root (& nul-name) false false) (return 205))
+      (unless (reopen-invalid? root (& bad-utf8) true false) (return 206))
+      (unless (reopen-invalid? root (& long-name) false true) (return 207))
+      (cfg
+        windows
+        (begin
+          (unless (reopen-invalid? root (& bs-name) false false) (return 208))
+          (unless (reopen-invalid? root "a:b" false false) (return 209)))))
+    ;; Closed parent and pre-open cancel reject with 0 syscalls on Linux.
+    (with
+      ([case-dir
+          (rooted.create-directory root "reopen-case" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (rooted.ok? (rooted.directory-status (& case-dir)).operation)
+        (return 210))
+      (let
+        [before : i64 (reopen-syscalls)]
+        (with
+          ([cancelled
+              (rooted.reopen-directory root "reopen-case" cancel)
+              rooted.drop-directory])
+          (let
+            [status : rooted.Status (rooted.directory-status (& cancelled))]
+            (unless
+              (and
+                (= (reopen-syscalls) before)
+                (match status.operation
+                  [(Cancelled) true]
+                  [_ false])
+                (closed? status.close))
+              (return 211)))))
+      ;; (b) Post-open cancel and independent operation/close failures.
+      (set! reopen-cancel-calls 0)
+      (let
+        [before-closes : i64 (close-count)]
+        (with
+          ([cancelled
+              (rooted.reopen-directory root "reopen-case" cancel-after-open)
+              rooted.drop-directory])
+          (let
+            [status : rooted.Status (rooted.directory-status (& cancelled))]
+            (unless
+              (and
+                (= reopen-cancel-calls 2)
+                (= (close-count) (+ before-closes 1))
+                (match status.operation
+                  [(Cancelled) true]
+                  [_ false])
+                (rooted.ok? status.close))
+              (return 212)))))
+      (set! reopen-cancel-calls 0)
+      (cfg
+        windows
+        (native.inject! native.FlushAndClose)
+        (native.linux-rooted-test-fail-on!
+          native.fs-linux-rooted-syscall-kind-close
+          (+ (close-count) 1)
+          5))
+      (with
+        ([cancelled
+            (rooted.reopen-directory root "reopen-case" cancel-after-open)
+            rooted.drop-directory])
+        (cfg windows (native.inject! native.Normal))
+        (let
+          [status : rooted.Status (rooted.directory-status (& cancelled))]
+          (unless
+            (and
+              (match status.operation
+                [(Cancelled) true]
+                [_ false])
+              (match status.close
+                [(CloseFailure) true]
+                [_ false]))
+            (return 213))))
+      ;; Metadata verification fault preserves IoFailure and independent close.
+      (cfg
+        windows
+        (native.inject! native.Query)
+        (native.linux-rooted-test-fail-on!
+          native.fs-linux-rooted-syscall-kind-fstat
+          (+
+            (native.linux-rooted-test-call-count
+              native.fs-linux-rooted-syscall-kind-fstat)
+            1)
+          5))
+      (with
+        ([faulted
+            (rooted.reopen-directory root "reopen-case" rooted.never-cancelled)
+            rooted.drop-directory])
+        (cfg windows (native.inject! native.Normal))
+        (let
+          [status : rooted.Status (rooted.directory-status (& faulted))]
+          (unless
+            (and
+              (match status.operation
+                [(IoFailure) true]
+                [_ false])
+              (rooted.ok? status.close))
+            (return 214))))
+      (cfg
+        linux
+        (begin
+          (fail-next! native.fs-linux-rooted-syscall-kind-fstat 5)
+          (native.linux-rooted-test-also-fail-on!
+            native.fs-linux-rooted-syscall-kind-close
+            (+ (close-count) 1)
+            5)
+          (with
+            ([faulted
+                (rooted.reopen-directory
+                  root
+                  "reopen-case"
+                  rooted.never-cancelled)
+                rooted.drop-directory])
+            (native.linux-rooted-test-also-fail-on! -1 0 0)
+            (let
+              [status : rooted.Status (rooted.directory-status (& faulted))]
+              (unless
+                (and
+                  (match status.operation
+                    [(IoFailure) true]
+                    [_ false])
+                  (match status.close
+                    [(CloseFailure) true]
+                    [_ false]))
+                (return 215))))))
+      ;; Linux literal backslash opens only the literal child, never a/b.
+      (cfg
+        linux
+        (begin
+          (with
+            ([lit
+                (rooted.create-directory
+                  (& case-dir)
+                  (& bs-name)
+                  rooted.never-cancelled)
+                rooted.drop-directory])
+            (unless
+              (and
+                (rooted.ok? (rooted.directory-status (& lit)).operation)
+                (write-named-file! (& lit) "literal-marker" "lit")
+                (rooted.ok? (rooted.close-directory! (&mut lit))))
+              (return 216)))
+          (with
+            ([dir-a
+                (rooted.create-directory
+                  (& case-dir)
+                  "a"
+                  rooted.never-cancelled)
+                rooted.drop-directory])
+            (unless
+              (rooted.ok? (rooted.directory-status (& dir-a)).operation)
+              (return 217))
+            (with
+              ([dir-b
+                  (rooted.create-directory (& dir-a) "b" rooted.never-cancelled)
+                  rooted.drop-directory])
+              (unless
+                (and
+                  (rooted.ok? (rooted.directory-status (& dir-b)).operation)
+                  (write-named-file! (& dir-b) "traversal-marker" "bad")
+                  (rooted.ok? (rooted.close-directory! (&mut dir-b))))
+                (return 218)))
+            (unless
+              (rooted.ok? (rooted.close-directory! (&mut dir-a)))
+              (return 219)))
+          (with
+            ([reopened
+                (rooted.reopen-directory
+                  (& case-dir)
+                  (& bs-name)
+                  rooted.never-cancelled)
+                rooted.drop-directory])
+            (unless
+              (and
+                (rooted.ok? (rooted.directory-status (& reopened)).operation)
+                (read-component-matches? (& reopened) "literal-marker" "lit"))
+              (return 220))
+            (with
+              ([missing
+                  (rooted.open-reader
+                    (& reopened)
+                    "traversal-marker"
+                    rooted.continue-read)
+                  rooted.drop-reader])
+              (unless
+                (match (rooted.reader-status (& missing)).operation
+                  [(NotFound) true]
+                  [_ false])
+                (return 221)))
+            (unless
+              (rooted.ok? (rooted.close-directory! (&mut reopened)))
+              (return 222)))))
+      ;; (c) Outcome classification: NotFound, WrongKind, UnsafeResolution, EXDEV.
+      (unless (write-named-file! (& case-dir) "plain-file" "x") (return 223))
+      (with
+        ([missing
+            (rooted.reopen-directory
+              (& case-dir)
+              "does-not-exist"
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (let
+          [status : rooted.Status (rooted.directory-status (& missing))]
+          (unless
+            (and
+              (match status.operation
+                [(NotFound) true]
+                [_ false])
+              (closed? status.close))
+            (return 224))))
+      (with
+        ([wrong
+            (rooted.reopen-directory
+              (& case-dir)
+              "plain-file"
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (let
+          [status : rooted.Status (rooted.directory-status (& wrong))]
+          (unless
+            (and
+              (match status.operation
+                [(WrongKind) true]
+                [_ false])
+              (closed? status.close))
+            (return 225))))
+      (cfg
+        linux
+        (with
+          ([fifo
+              (rooted.reopen-directory
+                root
+                "reopen-fifo"
+                rooted.never-cancelled)
+              rooted.drop-directory])
+          (let
+            [status : rooted.Status (rooted.directory-status (& fifo))]
+            (unless
+              (and
+                (match status.operation
+                  [(WrongKind) true]
+                  [_ false])
+                (closed? status.close))
+              (return 226)))))
+      ;; On Linux, openat2 with O_DIRECTORY | O_NOFOLLOW reports ENOTDIR
+      ;; (WrongKind) for a final-component symlink (ELOOP/EXDEV/EAGAIN map to
+      ;; UnsafeResolution below). Windows reports UnsafeResolution for a junction.
+      (with
+        ([sym
+            (rooted.reopen-directory
+              root
+              "reopen-symlink"
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (let
+          [status : rooted.Status (rooted.directory-status (& sym))]
+          (unless
+            (and
+              (cfg
+                windows
+                (match status.operation
+                  [(UnsafeResolution) true]
+                  [_ false])
+                (match status.operation
+                  [(WrongKind) true]
+                  [_ false]))
+              (match status.close
+                [(or (Ok) (Closed)) true]
+                [_ false]))
+            (return 227))))
+      (cfg
+        linux
+        (begin
+          (let
+            [codes : (Array i64 3) (array 11 18 40)]
+            (for [item (& codes)]
+              (fail-next!
+                native.fs-linux-rooted-syscall-kind-reopen-directory
+                (deref item))
+              (with
+                ([d
+                    (rooted.reopen-directory
+                      root
+                      "reopen-case"
+                      rooted.never-cancelled)
+                    rooted.drop-directory])
+                (let
+                  [status : rooted.Status (rooted.directory-status (& d))]
+                  (unless
+                    (and
+                      (match status.operation
+                        [(UnsafeResolution) true]
+                        [_ false])
+                      (closed? status.close))
+                    (return 228))))))
+          ;; Publication rename EXDEV maps to CrossDevice, distinct from reopen EXDEV.
+          (let
+            [rb : rooted.Outcome rooted.Closed]
+            (with
+              ([stage
+                  (rooted.create-population-directory
+                    (& case-dir)
+                    "xdev-stage"
+                    (&mut rb)
+                    rooted.never-cancelled)
+                  rooted.drop-directory])
+              (unless
+                (rooted.ok? (rooted.directory-status (& stage)).operation)
+                (return 229))
+              (fail-next! native.fs-linux-rooted-syscall-kind-renameat2 18)
+              (let
+                [pub : rooted.Mutation
+                  (rooted.publish-directory!
+                    (& case-dir)
+                    "xdev-stage"
+                    (&mut stage)
+                    (& case-dir)
+                    "xdev-dest"
+                    rooted.never-cancelled)]
+                (unless
+                  (and
+                    (match pub.operation
+                      [(CrossDevice) true]
+                      [_ false])
+                    (absent? "reopen-case/xdev-dest"))
+                  (return 230)))
+              (unless
+                (rooted.ok? (rooted.close-directory! (&mut stage)))
+                (return 231))))))
+      ;; Close case-dir and test closed-parent reopen (0 syscalls on Linux).
+      (unless
+        (rooted.ok? (rooted.close-directory! (&mut case-dir)))
+        (return 232))
+      (let
+        [before : i64 (reopen-syscalls)]
+        (with
+          ([closed-child
+              (rooted.reopen-directory
+                (& case-dir)
+                "plain-file"
+                rooted.never-cancelled)
+              rooted.drop-directory])
+          (let
+            [status : rooted.Status (rooted.directory-status (& closed-child))]
+            (unless
+              (and
+                (= (reopen-syscalls) before)
+                (closed? status.operation)
+                (closed? status.close))
+              (return 233))))))
+    ;; (d) Authority preservation across child (and Linux parent) rename/replacement.
+    (with
+      ([auth
+          (rooted.create-directory root "reopen-auth" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (rooted.ok? (rooted.directory-status (& auth)).operation)
+        (return 234))
+      (with
+        ([gen
+            (rooted.create-directory (& auth) "gen" rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (and
+            (rooted.ok? (rooted.directory-status (& gen)).operation)
+            (write-named-file! (& gen) "payload" "original-gen")
+            (rooted.ok? (rooted.close-directory! (&mut gen))))
+          (return 235)))
+      (with
+        ([held
+            (rooted.reopen-directory (& auth) "gen" rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (rooted.ok? (rooted.directory-status (& held)).operation)
+          (return 236))
+        (when
+          (!= (fs.rename-status "reopen-auth/gen" "reopen-auth/gen-moved") 0)
+          (return 237))
+        (with
+          ([repl
+              (rooted.create-directory (& auth) "gen" rooted.never-cancelled)
+              rooted.drop-directory])
+          (unless
+            (and
+              (rooted.ok? (rooted.directory-status (& repl)).operation)
+              (write-named-file! (& repl) "payload" "replacement-gen")
+              (rooted.ok? (rooted.close-directory! (&mut repl))))
+            (return 238)))
+        (cfg
+          linux
+          (when
+            (!= (fs.rename-status "reopen-auth" "reopen-auth-moved") 0)
+            (return 239)))
+        (unless
+          (read-component-matches? (& held) "payload" "original-gen")
+          (return 240))
+        (with
+          ([reopened-repl
+              (rooted.reopen-directory (& auth) "gen" rooted.never-cancelled)
+              rooted.drop-directory])
+          (unless
+            (and
+              (rooted.ok? (rooted.directory-status (& reopened-repl)).operation)
+              (read-component-matches?
+                (& reopened-repl)
+                "payload"
+                "replacement-gen")
+              (rooted.ok? (rooted.close-directory! (&mut reopened-repl))))
+            (return 241)))
+        (unless (rooted.ok? (rooted.close-directory! (&mut held))) (return 242)))
+      (unless (rooted.ok? (rooted.close-directory! (&mut auth))) (return 243)))
+    ;; (e) Generation-read replay proof and no-replace collision winner check.
+    (let
+      [rb1 : rooted.Outcome rooted.Closed]
+      (with
+        ([stage1
+            (rooted.create-population-directory
+              root
+              "gen-stage-1"
+              (&mut rb1)
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (and
+            (rooted.ok? (rooted.directory-status (& stage1)).operation)
+            (write-named-file! (& stage1) "manifest" "winner-bytes"))
+          (return 244))
+        (let
+          [pub1 : rooted.Mutation
+            (rooted.publish-directory!
+              root
+              "gen-stage-1"
+              (&mut stage1)
+              root
+              "gen-live"
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (rooted.ok? pub1.operation)
+              (rooted.ok? pub1.close)
+              (rooted.ok? (rooted.close-directory! (&mut stage1))))
+            (return 245)))))
+    ;; Later reader reopens the published generation without the creator handle.
+    (with
+      ([reader-dir
+          (rooted.reopen-directory root "gen-live" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (and
+          (rooted.ok? (rooted.directory-status (& reader-dir)).operation)
+          (read-component-matches? (& reader-dir) "manifest" "winner-bytes")
+          (rooted.ok? (rooted.close-directory! (&mut reader-dir))))
+        (return 246)))
+    ;; Same-name no-replace collision keeps the original winner.
+    (let
+      [rb2 : rooted.Outcome rooted.Closed]
+      (with
+        ([stage2
+            (rooted.create-population-directory
+              root
+              "gen-stage-2"
+              (&mut rb2)
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (and
+            (rooted.ok? (rooted.directory-status (& stage2)).operation)
+            (write-named-file! (& stage2) "manifest" "loser-bytes"))
+          (return 247))
+        (let
+          [pub2 : rooted.Mutation
+            (rooted.publish-directory!
+              root
+              "gen-stage-2"
+              (&mut stage2)
+              root
+              "gen-live"
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match pub2.operation
+                [(AlreadyExists) true]
+                [_ false])
+              (rooted.ok? (rooted.close-directory! (&mut stage2))))
+            (return 248)))))
+    (with
+      ([winner
+          (rooted.reopen-directory root "gen-live" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (and
+          (rooted.ok? (rooted.directory-status (& winner)).operation)
+          (read-component-matches? (& winner) "manifest" "winner-bytes")
+          (rooted.ok? (rooted.close-directory! (&mut winner))))
+        (return 249)))
+    0))
+
 (define (main) : i64
   (with
     ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
@@ -1001,6 +1637,9 @@
               (let
                 [population-code : i64 (population-tests (& root))]
                 (unless (= population-code 0) (return population-code)))
+              (let
+                [reopen-code : i64 (reopen-directory-tests (& root))]
+                (unless (= reopen-code 0) (return reopen-code)))
               (if (and
                 (rooted.ok? (rooted.publication-volume (& child)))
                 (rooted.ok? (rooted.close-directory! (&mut child)))

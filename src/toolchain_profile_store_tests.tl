@@ -784,7 +784,9 @@
     [names : (Array String 2) (array "bindings" "profile")]
     (with
       ([root (rooted.inspect-root (& parent)) rooted.drop-directory]
-        [held (rooted.reopen-directory (& root) (& id)) rooted.drop-directory])
+        [held
+          (rooted.reopen-directory (& root) (& id) rooted.never-cancelled)
+          rooted.drop-directory])
       (pgt.move! (& path) (& (fs.path-join (& parent) "removed")))
       (match (gen.read-members
         (& root)
