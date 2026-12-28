@@ -1672,7 +1672,8 @@ tl_shared_object_init:
   [globals-buf : text_buf.TextBuf]
   [collections : be_state.CompilerBackendProgramCollections]
   [emit-entry : bool]
-  [crt-entry : bool]) : be_state.ResultCompilerBackendBuffer
+  [crt-entry : bool]
+  [pic-emit? : bool]) : be_state.ResultCompilerBackendBuffer
   ;; Check before lowering operands. Select fusion and rematerialization can
   ;; emit operands through routines that only return assembly text.
   (when
@@ -1694,6 +1695,7 @@ tl_shared_object_init:
     [archive-runtime?
       (be_state.compiler-backend-state-archive-runtime? backend-state)]
     [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
+    [backtrace? (and debug? (not pic-emit?))]
     [_nocapture-summary : unit
       (if (and
         (not debug?)
@@ -1790,7 +1792,8 @@ tl_shared_object_init:
             target
             functions
             program-index
-            (& span-index))]
+            (& span-index)
+            backtrace?)]
         [_record-dwarf-unit : unit
           (be_debug.compiler-backend-record-dwarf-unit!
             target
@@ -1804,7 +1807,7 @@ tl_shared_object_init:
                 target
                 (be_state.compiler-backend-state-library-object? backend-state)
                 target-policy.shared-object
-                debug?)
+                backtrace?)
               (be_debug.compiler-backend-abort-table-prefix
                 target
                 (be_state.compiler-backend-state-function-sections?
@@ -1890,6 +1893,7 @@ tl_shared_object_init:
                             0
                             (mir_obj.mir-data-sink-abort-kinds sink)
                             debug?
+                            backtrace?
                             (and
                               emit-entry
                               (not crt-entry)
@@ -1905,7 +1909,7 @@ tl_shared_object_init:
                             (be_state.compiler-backend-state-library-object?
                               backend-state)
                             target-policy.shared-object
-                            debug?))
+                            backtrace?))
                         (be_debug.compiler-backend-debug-trailer
                           target
                           debug?
@@ -2304,7 +2308,8 @@ tl_shared_object_init:
                             globals-buf
                             collections
                             emit-entry
-                            crt-entry)]
+                            crt-entry
+                            pic-emit?)]
                         emitted))]
                   [(Err message)
                     (begin
@@ -2591,6 +2596,7 @@ tl_shared_object_init:
         true
         unit-out.fn-rows.len
         0
+        debug?
         debug?
         false)
       (be_debug.compiler-backend-backtrace-map-trailer
@@ -3025,12 +3031,6 @@ tl_shared_object_init:
         [data?
           (not
             (string.eq (compiler-backend-pic-section-name (& section.name)) ""))]
-        ;; The debug backtrace map belongs to the ordinary link, outside the
-        ;; runtime-free image's data and rodata fixup table.
-        [backtrace?
-          (or
-            (string.eq (& section.name) ".typelisp_backtrace")
-            (string.eq (& section.name) ".rdata$TLBT"))]
         (for [i (iterator.range 0 section.relocations.len)]
           (let
             [reloc : (& img asm.Rela)
@@ -3042,7 +3042,7 @@ tl_shared_object_init:
                   [(Named symbol)
                     (unless
                       (and
-                        (or data? backtrace?)
+                        data?
                         (= reloc.addend 0)
                         (>= (array-ref values.items symbol).section 0)
                         (>= reloc.offset 0)
@@ -3051,7 +3051,7 @@ tl_shared_object_init:
                       (return
                         (Err
                           (string.copy (& compiler-backend-pic-slot-message)))))
-                    (when data? (+= count 1))]
+                    (+= count 1)]
                   [_
                     (return
                       (Err (string.copy (& compiler-backend-pic-slot-message))))])]

@@ -262,7 +262,8 @@
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]) : unit
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [backtrace? : bool]) : unit
   (when
     (be_state.compiler-backend-state-debug-info? program-index.backend-state)
     (let
@@ -275,6 +276,7 @@
           [debug-sink : mir_dbg.MirDebugSinkHandle
             (mir_obj.mir-data-sink-debug
               (mir_obj.mir-data-sink-from-address sink-addr))]
+          (mir_dbg.mir-debug-sink-set-backtrace-map! debug-sink backtrace?)
           (when
             (be_state.compiler-backend-target-coff? target)
             (mir_dbg.mir-debug-sink-set-cv-stringtable! debug-sink))
@@ -523,6 +525,7 @@
   [site-count : i64]
   [mir-kinds : i64]
   [debug? : bool]
+  [backtrace? : bool]
   [compact? : bool]) : String
   (when (and (= site-count 0) (= mir-kinds 0)) (return ""))
   (let
@@ -657,7 +660,7 @@
       descriptor
       "(%rsp)\n    addq $4, %r10\n    jmp 2b\n3:\n    ud2\n"
       (cond
-        [(not debug?) ""]
+        [(not backtrace?) ""]
         [windows? "    .globl tl_abort_lookup_end\ntl_abort_lookup_end:\n"]
         [else
           "    .globl tl_abort_lookup_end\n    .hidden tl_abort_lookup_end\ntl_abort_lookup_end:\n"])
@@ -665,7 +668,7 @@
         [windows? "    .seh_endproc\n"]
         [debug? "    .cfi_endproc\n"]
         [else ""])
-      (if debug?
+      (if backtrace?
         (str_cat.str-cat
           (compiler-backend-backtrace-map-section
             target

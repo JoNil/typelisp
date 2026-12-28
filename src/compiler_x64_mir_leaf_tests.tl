@@ -5356,6 +5356,7 @@ entry:
           0
           (mir_obj.mir-data-sink-abort-kinds sink.address)
           false
+          false
           false)))))
 
 ;; Follow the guard's taken edge. The successful return's stack restores
@@ -5744,6 +5745,7 @@ entry:
           false
           0
           (mir_obj.mir-data-sink-abort-kinds sink.address)
+          false
           false
           false)))))
 

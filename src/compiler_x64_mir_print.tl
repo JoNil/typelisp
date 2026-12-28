@@ -1694,9 +1694,7 @@
   [fn-sym : (& str)]
   [function-section : bool]
   [cold-section? : bool]) : unit
-  (when
-    (or (< st.fn 0) (= (array-ref dbg-unit.fns.slots st.fn).function-id -1))
-    (return unit))
+  (unless (mir_dbg.mir-debug-has-backtrace-row? dbg-unit st.fn) (return unit))
   (let
     [f (& (array-ref dbg-unit.fns.slots st.fn))]
     (if coff
