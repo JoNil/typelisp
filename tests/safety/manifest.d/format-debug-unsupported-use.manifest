@@ -1,0 +1,2 @@
+format_debug_unsupported_use_code_reject|check-fail|tests/safety/format_debug_unsupported_use_reject.tl|tests/safety/format_debug_unsupported_use_reject.tl|error[E0505]: format: Debug is not implemented
+format_debug_unsupported_use_site_reject|check-fail|tests/safety/format_debug_unsupported_use_reject.tl|tests/safety/format_debug_unsupported_use_reject.tl|tests/safety/format_debug_unsupported_use_reject.tl:17:12
