@@ -160080,19 +160080,21 @@
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [type : i64])
+  [diagnostic : (& diagnostic ownership_normalize.OwnershipMoveDiagnostic)])
   (:cold) : String
-  (match (typed.typed-type-value-at! store lease type)
-    [(typed.TypedTypeValueResult.Ok ty)
-      (let
-        [lent : i64 (- (tc-selected-closure-capability (& ty)) 3)]
-        (if (< lent 0)
-          (tc-move-help)
-          (str_cat.str-cat
-            "this closure can be called once: it lets a borrow through its captured `"
-            (tc-selected-path-text ctx lent (& (tc-selected-no-i64s)))
-            "` outlive the call, and a second call would reach the borrowed storage again; pass the reference to the closure as a parameter instead of capturing it")))]
-    [(typed.TypedTypeValueResult.Err _) (tc-move-help)]))
+  (if (not diagnostic.closure?)
+    (tc-move-help)
+    (match (typed.typed-type-value-at! store lease diagnostic.typed)
+      [(typed.TypedTypeValueResult.Ok ty)
+        (let
+          [lent : i64 (- (tc-selected-closure-capability (& ty)) 3)]
+          (if (< lent 0)
+            (tc-move-help)
+            (str_cat.str-cat
+              "this closure can be called once: it lets a borrow through its captured `"
+              (tc-selected-path-text ctx lent (& (tc-selected-no-i64s)))
+              "` outlive the call, and a second call would reach the borrowed storage again; pass the reference to the closure as a parameter instead of capturing it")))]
+      [(typed.TypedTypeValueResult.Err _) (tc-move-help)])))
 
 (define (tc-selected-normalization-failure-in
   [ctx : TcContext]
@@ -160107,8 +160109,7 @@
         (let
           [name : String
             (tc-selected-path-text ctx diagnostic.name (& diagnostic.fields))]
-          [help : String
-            (tc-selected-move-help ctx store lease diagnostic.typed)]
+          [help : String (tc-selected-move-help ctx store lease (& diagnostic))]
           [primary : ast.AstSourceSpan
             (tc-selected-source-span (& core.source))]
           (ResultTcUnit.Err
