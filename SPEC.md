@@ -4218,6 +4218,17 @@ downstream C artifacts:
 - `typelisp header <file.tl>` automatically emits all `(:c-export ...)`
   declarations in deterministic canonical order (and fails if the entry file
   declares none).
+- A `staticlib` package with one or more package-owned `(:c-export ...)`
+  declarations also publishes a deterministic C header (`<package>.h`) and a
+  versioned C ABI manifest (`<package>.c-abi-manifest`, format
+  `typelisp-c-abi-manifest 1`) alongside its archive inside the same verified
+  library generation. The manifest binds the compiler identity, package name
+  and version, target, profile, domain-separated semantic `abi-digest`,
+  logical archive and header sizes/SHA-256 digests, and the canonical
+  span/path-free typed ABI table. Packages with zero package-owned
+  `(:c-export ...)` declarations omit both files and retire any stale copies
+  when the last `(:c-export ...)` is removed; raw `(:export-symbol ...)`
+  declarations never enter the header or manifest.
 
 ### 4.3.1 `(unsafe declaration)` - unsafe functions and externs
 

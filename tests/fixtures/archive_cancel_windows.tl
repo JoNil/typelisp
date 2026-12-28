@@ -130,6 +130,13 @@
       (pg.LibraryPublication
         (stage! root (& dir) "a.s" "assembly" "archive_cancel.s")
         (stage! root (& dir) "r.lib" "archive" "archive_cancel.lib")
+        (stage! root (& dir) "h.h" "c-header" "archive_cancel.h")
+        (stage!
+          root
+          (& dir)
+          "m.c-abi-manifest"
+          "c-abi-manifest"
+          "archive_cancel.c-abi-manifest")
         (stage! root (& dir) "i.tli" "interface" "archive_cancel.tli")
         (stage!
           root
@@ -139,6 +146,7 @@
           "archive_cancel.lib.runtime-inputs")
         (stage! root (& dir) "t.tlci" "tlci" "archive_cancel.tlci")
         (stage! root (& dir) "l" "lint" "archive_cancel.lib.lint")
+        false
         true
         true
         true
