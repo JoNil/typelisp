@@ -7,7 +7,7 @@
 (import compiler_backend_runtime_windows as windows)
 (import compiler_backend_program_data as program)
 (import compiler_backend_state as backend)
-(import compiler_backend_peephole as peephole)
+(import compiler_backend_win64_unwind as be_unwind)
 (import stdlib.arena)
 (import compiler_tlci_native_producer)
 (import compiler_embedded_stdlib_tlci_frames_encoder as frames_encoder)
@@ -321,7 +321,7 @@
           ".L_tl_argv(%rip)"
           "__tl_argv(%rip)"))]
     [final
-      (peephole.compiler-backend-win64-lower-unwind
+      (be_unwind.compiler-backend-win64-lower-unwind
         (backend.compiler-backend-stream-state-new)
         text
         (arena.current))]

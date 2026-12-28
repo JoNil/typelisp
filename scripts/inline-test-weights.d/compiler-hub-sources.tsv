@@ -9,7 +9,6 @@ src/build_cli_core_tests.tl	1989
 src/build_run_core_tests.tl	1712
 src/cli_core_tests.tl	1743
 src/compiler_backend_final_tests.tl	2521
-src/compiler_backend_peephole.tl	916
 src/compiler_backend_source_tests.tl	2466
 src/compiler_backend_tests.tl	3139
 src/compiler_check_tests.tl	1632

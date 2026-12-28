@@ -1,7 +1,7 @@
 ;; compiler_outline_miner.tl - Repeated-run mining and selection for the machine
 ;; outliners. A client fills `CompilerBackendOutline` with its token sequence
 ;; (`seq`/`seq-line`, token sizes) and reads the chosen helpers and the edits
-;; per line back: the legacy text outliner (compiler_backend_peephole) over
+;; per line back: the legacy text outliner (compiler_backend_win64_unwind) over
 ;; assembly lines, the typed MIR outliner (compiler_x64_mir_shrink) over
 ;; `MirInstr`s.
 (import stdlib.hashmap)

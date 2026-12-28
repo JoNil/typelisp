@@ -7,7 +7,7 @@
 (import compiler_backend_div_magic as be_div)
 (import compiler_backend_operands as bo)
 (import compiler_backend_program_facts as bf)
-(import compiler_backend_scalar as bsc)
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_simd as be_simd)
 (import compiler_backend_state as bs)
 (import compiler_builtin_ids as cbi)
@@ -155,7 +155,7 @@
   (uses (__tl_dyn-array i64))
   (sb (__tl_dyn-array i64))
   ;; Per var: 1 for a `bit_and` count mask its shifts apply themselves
-  ;; (bsc.compiler-backend-shift-count-mask-free); it emits as a move.
+  ;; (be_debug.compiler-backend-shift-count-mask-free); it emits as a move.
   (mf (__tl_dyn-array i64))
   ;; Per var, the SSE2 sign-bit plan code of an i64x2 compare
   ;; (`vec-sign-bits`); empty when none.
@@ -1862,7 +1862,7 @@
 (define (gep-stride-ok? [esz : i64]) : bool
   (or
     (>= (scale-shift esz) 0)
-    (match (bsc.compiler-backend-power-of-two-shift esz)
+    (match (be_debug.compiler-backend-power-of-two-shift esz)
       [(Some k) (< k 32)]
       [(None) false])))
 
@@ -2669,9 +2669,9 @@
       (if (and
         (ir.compiler-ir-function-abi-ordinary? fn-abi)
         (or
-          (bsc.compiler-backend-spmd-varying-return-function? st name)
-          (bsc.compiler-backend-spmd-mask-return-function? st name)
-          (bsc.compiler-backend-spmd-symbol-prefix?
+          (be_debug.compiler-backend-spmd-varying-return-function? st name)
+          (be_debug.compiler-backend-spmd-mask-return-function? st name)
+          (be_debug.compiler-backend-spmd-symbol-prefix?
             st
             name
             "__tl_spmd_ret_uniform_")))
@@ -7976,7 +7976,7 @@
       [(and (= w 8) (> imm 1) (>= sh 0) (!= lr r-rsp))
         (mem! b mo.mir-op-lea-idx 8 dr lr lr sh 0 0)]
       [(and (= w 8) (= lr dr) (> imm 1))
-        (match (bsc.compiler-backend-power-of-two-shift imm)
+        (match (be_debug.compiler-backend-power-of-two-shift imm)
           [(Some k) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl dr 0 k)]
           [(None) (alu! b mo.mir-op-imul-ri w 0 dr lr imm)])]
       [(and (= w 8) (> imm 1) (!= lr r-rsp) (>= (scale-shift imm) 0))
@@ -8364,7 +8364,7 @@
           (and
             (!= kind mo.mir-shift-ror)
             (not
-              (bsc.compiler-backend-shift-count-valid-typed?
+              (be_debug.compiler-backend-shift-count-valid-typed?
                 ctx.bases
                 c
                 (ir.compiler-ir-binop-shift-count-type op)
@@ -8768,7 +8768,7 @@
             (< sh 0)
             (let
               [k : i64
-                (match (bsc.compiler-backend-power-of-two-shift esz)
+                (match (be_debug.compiler-backend-power-of-two-shift esz)
                   [(Some s) s]
                   [(None) (return false)])]
               [a : MirAddr (var-addr ctx (resolve-val ctx rb))]
@@ -10951,7 +10951,7 @@
           (+= off 16)))
       (while (< off size)
         (let
-          [c : i64 (bsc.compiler-backend-copy-chunk-size (- size off))]
+          [c : i64 (be_debug.compiler-backend-copy-chunk-size (- size off))]
           (cond
             [(>= gscr 0)
               (mem!
@@ -11700,7 +11700,7 @@
       (and
         (bs.compiler-backend-state-closed-executable? st)
         (not (bs.compiler-backend-state-archive-runtime? st))
-        (bsc.compiler-backend-optional-runtime-function? st fname)))
+        (be_debug.compiler-backend-optional-runtime-function? st fname)))
     (unless
       (str.eq sym imem)
       (set! b.debug-fn (c-entry-debug-fn! st))
@@ -11713,7 +11713,7 @@
         (mir_dbg.mir-debug-sink-push-fn! (mo.mir-data-sink-debug sink) drec)))
     (set!
       b.readable-symbol
-      (bsc.compiler-backend-function-readable-symbol pi fname))
+      (be_debug.compiler-backend-function-readable-symbol pi fname))
     (mo.mir-fn-builder-commit! sink sym sections? cold? 1 (& b))
     (bit-and (fx.mir-clobbers (& b) 0 b.instrs.len) caller-gp-mask)))
 
@@ -11986,7 +11986,7 @@
       (if (and
         (not tail?)
         (>= dst 0)
-        (bsc.compiler-backend-stdlib-io-panic-name? pi.backend-state name))
+        (be_debug.compiler-backend-stdlib-io-panic-name? pi.backend-state name))
         (lmap.lookup-value-or
           (lmap.get-borrowed (& ctx.sites) (+ (* dst 2) 1))
           -1)
@@ -12547,7 +12547,7 @@
       (and
         (ir.compiler-ir-binop-shift? op)
         (not
-          (bsc.compiler-backend-shift-count-valid-typed?
+          (be_debug.compiler-backend-shift-count-valid-typed?
             bases
             c
             (ir.compiler-ir-binop-shift-count-type op)
@@ -12569,7 +12569,9 @@
     [(BinOp d op _ _ _)
       (pick (ir.compiler-ir-binop-shift? op) (+ (* d 2) 1) -1)]
     [(Call d name _ _)
-      (if (and (>= d 0) (bsc.compiler-backend-stdlib-io-panic-name? st name))
+      (if (and
+        (>= d 0)
+        (be_debug.compiler-backend-stdlib-io-panic-name? st name))
         (+ (* d 2) 1)
         -1)]
     [_ -1]))
@@ -12579,7 +12581,7 @@
   (if (> path-id 0)
     (bit-or
       (shl path-id 32)
-      (bsc.compiler-backend-abort-row-location
+      (be_debug.compiler-backend-abort-row-location
         (ast.ast-source-span-start-line (deref span))
         (ast.ast-source-span-start-col (deref span))))
     -1))
@@ -12975,7 +12977,7 @@
         (when (< key 0) (return false))
         (match ins
           [(BoundsCheck _ _ label)
-            (bsc.compiler-backend-check-bounds-record!
+            (be_debug.compiler-backend-check-bounds-record!
               label
               (earlier-count (& ctx.earlier) key earlier))]
           ;; As in scalar mode, the message has no position and no selector.
@@ -13256,7 +13258,7 @@
   [key : (& str)]) : bool
   (for [i (it.range 0 b.thunk-keys.len)]
     (when (str.eq (& (array-ref b.thunk-keys.slots i)) key) (return true)))
-  (bsc.compiler-backend-copy-thunk-registered? key st))
+  (be_debug.compiler-backend-copy-thunk-registered? key st))
 
 ;; A copy legacy would route to a shared `tl_copy_chunks_N` thunk (same size
 ;; thresholds and program-wide site census) calls the same thunk, registered
@@ -13291,10 +13293,10 @@
         (not ctx.calls?)
         (!= (% size 4) 0)
         (< size 32)
-        (< (bsc.compiler-backend-copy-thunk-size-count st size) sites)
+        (< (be_debug.compiler-backend-copy-thunk-size-count st size) sites)
         (>=
-          (bsc.compiler-backend-state-copy-thunk-count st)
-          bsc.compiler-backend-copy-thunk-capacity)
+          (be_debug.compiler-backend-state-copy-thunk-count st)
+          be_debug.compiler-backend-copy-thunk-capacity)
         (<
           size
           (cond
@@ -13366,7 +13368,7 @@
             (= bias 0)
             (<
               (+
-                (bsc.compiler-backend-state-copy-thunk-count st)
+                (be_debug.compiler-backend-state-copy-thunk-count st)
                 b.thunk-keys.len)
               32))]
         (when
@@ -13400,10 +13402,10 @@
         [pend : i64 b.thunk-keys.len]
         [n : i64 -1]
         [mask : i64 0]
-        (if (bsc.compiler-backend-copy-thunk-registered? (& key) st)
+        (if (be_debug.compiler-backend-copy-thunk-registered? (& key) st)
           (let
             [sym : String
-              (bsc.compiler-backend-copy-thunk-register
+              (be_debug.compiler-backend-copy-thunk-register
                 (str.copy (& key))
                 ""
                 st)]
@@ -13420,23 +13422,25 @@
             (for [i (it.range 0 pend)]
               (when
                 (str.eq (& (array-ref b.thunk-keys.slots i)) (& key))
-                (set! n (+ (bsc.compiler-backend-state-copy-thunk-count st) i))
+                (set!
+                  n
+                  (+ (be_debug.compiler-backend-state-copy-thunk-count st) i))
                 (set!
                   mask
-                  (bsc.compiler-backend-copy-thunk-key-xmm-mask
+                  (be_debug.compiler-backend-copy-thunk-key-xmm-mask
                     (& key)
                     (& (array-ref b.thunk-bodies.slots i))))))
             (when
               (< n 0)
               (when
                 (>=
-                  (+ (bsc.compiler-backend-state-copy-thunk-count st) pend)
-                  bsc.compiler-backend-copy-thunk-capacity)
+                  (+ (be_debug.compiler-backend-state-copy-thunk-count st) pend)
+                  be_debug.compiler-backend-copy-thunk-capacity)
                 (set! b.instrs.len b0)
                 (return 0))
               (let
                 [body : String
-                  (bsc.compiler-backend-emit-copy-bytes-chunks-canonical
+                  (be_debug.compiler-backend-emit-copy-bytes-chunks-canonical
                     (& dsts)
                     (& srcs)
                     (& xmm-tag)
@@ -13445,10 +13449,10 @@
                     bias)]
                 (set!
                   n
-                  (+ (bsc.compiler-backend-state-copy-thunk-count st) pend))
+                  (+ (be_debug.compiler-backend-state-copy-thunk-count st) pend))
                 (set!
                   mask
-                  (bsc.compiler-backend-copy-thunk-key-xmm-mask
+                  (be_debug.compiler-backend-copy-thunk-key-xmm-mask
                     (& key)
                     (& body)))
                 (mo.mir-fn-builder-add-thunk! b (& key) (& body))))))
@@ -13544,7 +13548,7 @@
           (set! off size))))
     (while (< off size)
       (let
-        [c : i64 (bsc.compiler-backend-copy-chunk-size (- size off))]
+        [c : i64 (be_debug.compiler-backend-copy-chunk-size (- size off))]
         (mem! b mo.mir-op-load c gp sa.base sa.idx sa.scale 0 (+ sa.disp off))
         (store-addr-r!
           b
@@ -14029,7 +14033,7 @@
     [sgn : bool (= (ty-s t) 1)]
     [neg? : bool (and sgn (< d 0))]
     [ad : i64 (pick neg? (- 0 d) d)]
-    [k : i64 (bsc.compiler-backend-u64-log2 (cast ad : u64))]
+    [k : i64 (be_debug.compiler-backend-u64-log2 (cast ad : u64))]
     [vr : i64 (var-home ctx v)]
     [out : i64 (pick (>= dr 0) dr r-rax)]
     [x : i64 vr]
@@ -14043,7 +14047,7 @@
         (unless (load! b ctx pi v t out) (return -1)))
       (return out))
     (when
-      (bsc.compiler-backend-u64-power-of-two? (cast ad : u64))
+      (be_debug.compiler-backend-u64-power-of-two? (cast ad : u64))
       (unless
         sgn
         ;; The low bits need no widening, nor does a 32-bit shift.
@@ -14161,7 +14165,7 @@
           (be_div.compiler-backend-signed-divisor-magic ad)]
         (set! m (cast plan.magic : i64))
         (set! sh plan.shift)
-        (set! fix? (bsc.compiler-backend-u64-high-bit? plan.magic)))
+        (set! fix? (be_debug.compiler-backend-u64-high-bit? plan.magic)))
       (begin
         ;; An unsigned divisor with bit 63 set has no multiply-high magic (the
         ;; legacy expansion excludes it too): use the hardware divide.
@@ -19032,7 +19036,7 @@
           (ir.compiler-ir-param-builder-push!
             (&mut pb)
             (ir.CompilerIrParam.Param "" (ast.AstType.I64) pid))]))
-    (bsc.compiler-backend-shift-count-bounds
+    (be_debug.compiler-backend-shift-count-bounds
       vars
       (& (ir.compiler-ir-param-builder-to-seq pb))
       raw-blocks)))
@@ -23390,8 +23394,8 @@
     ;; their indices were predicted.
     (for [i (it.range 0 b.thunk-keys.len)]
       (in-arena
-        (bsc.compiler-backend-copy-thunk-arena-ensure! st)
-        (bsc.compiler-backend-copy-thunk-register
+        (be_debug.compiler-backend-copy-thunk-arena-ensure! st)
+        (be_debug.compiler-backend-copy-thunk-register
           (str.copy (& (array-ref b.thunk-keys.slots i)))
           (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
@@ -23450,10 +23454,10 @@
       (and
         (bs.compiler-backend-state-closed-executable? st)
         (not (bs.compiler-backend-state-archive-runtime? st))
-        (bsc.compiler-backend-optional-runtime-function? st ctx.fname)))
+        (be_debug.compiler-backend-optional-runtime-function? st ctx.fname)))
     (set!
       b.readable-symbol
-      (bsc.compiler-backend-function-readable-symbol pi ctx.fname))
+      (be_debug.compiler-backend-function-readable-symbol pi ctx.fname))
     (set! b.crypto? ctx.crypto?)
     (let
       [sink-handle : mo.MirDataSinkHandle
@@ -23714,7 +23718,8 @@
             [remats1 : (__tl_dyn-array ir.CompilerIrValue)
               (__tl_make-array ir.CompilerIrValue use-vars)]
             [rloads : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
-            [dwarf? : bool (bsc.compiler-backend-dwarf-unit? target span-index)]
+            [dwarf? : bool
+              (be_debug.compiler-backend-dwarf-unit? target span-index)]
             [formals : dbg_params.Vec
               (if (and dwarf? scan.ok)
                 (debug-formals! st fname params use-blocks (&mut scan))
@@ -23985,7 +23990,7 @@
                         (__tl_make-array i64 0))]
                     [mf : (__tl_dyn-array i64)
                       (if scan.var-shift?
-                        (bsc.compiler-backend-shift-count-mask-free
+                        (be_debug.compiler-backend-shift-count-mask-free
                           use-vars
                           use-blocks
                           (& scan.use-counts))
@@ -24872,13 +24877,15 @@
       (__tl_make-array bool (array-length scan.var-tys))]
     (when
       (> params.len 0)
-      (bsc.compiler-backend-dwarf-uncertain-formals! blocks (&mut uncertain)))
+      (be_debug.compiler-backend-dwarf-uncertain-formals!
+        blocks
+        (&mut uncertain)))
     (for [i (it.range 0 params.len)]
       (match (& (array-ref params.slots i))
         [(Param name _ pid)
           (let
             [type-id : i64
-              (bsc.compiler-backend-dwarf-parameter-type (& types) i name)]
+              (be_debug.compiler-backend-dwarf-parameter-type (& types) i name)]
             [indirect : i64
               (match (& graph)
                 [(Graph g)
@@ -24887,7 +24894,7 @@
                     (array-ref uncertain pid)
                     (pos-is-cell? (array-ref scan.ppos (* i 2))))
                     -1
-                    (bsc.compiler-backend-dwarf-parameter-indirect
+                    (be_debug.compiler-backend-dwarf-parameter-indirect
                       g
                       type-id
                       (grp? (array-ref scan.var-tys pid))))]

@@ -1,7 +1,7 @@
 ;; compiler_backend_program_data.tl - Program literals, globals and runtime function plans.
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
-(import compiler_backend_scalar as be_scalar)
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_ir_types)
@@ -1846,8 +1846,8 @@
   [ty : (& compiler_ast_types.AstType)]
   [word-index : i64]
   [cell : (& str)]) : String
-  (be_scalar.compiler-backend-emit-group-word-move
-    (be_scalar.compiler-backend-group-return-reg
+  (be_debug.compiler-backend-emit-group-word-move
+    (be_debug.compiler-backend-group-return-reg
       type-segment-bases
       program-index
       ty

@@ -1,4 +1,4 @@
-;; compiler_backend_scalar.tl - Scalar operand, frame-slot, copy and cast emission.
+;; compiler_backend_debug_tables.tl - Debug records, the backtrace map and the abort table.
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)

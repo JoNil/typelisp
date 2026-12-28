@@ -1,5 +1,5 @@
 ;; compiler_backend_calls.tl - Call, argument-move, allocation and switch emission.
-(import compiler_backend_scalar as be_scalar)
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -67,7 +67,7 @@
     (and
       (be_state.compiler-backend-target-sysv-aggregates? target convention)
       (not
-        (be_scalar.compiler-backend-stack-call-arg-for-banks?
+        (be_debug.compiler-backend-stack-call-arg-for-banks?
           target
           convention
           w0-sse
@@ -75,7 +75,7 @@
           float-idx
           position))
       (not
-        (be_scalar.compiler-backend-stack-call-arg-for-banks?
+        (be_debug.compiler-backend-stack-call-arg-for-banks?
           target
           convention
           w1-sse
@@ -191,7 +191,7 @@
               ty
               0)]
           [w0-stack : bool
-            (be_scalar.compiler-backend-stack-call-arg-for-banks?
+            (be_debug.compiler-backend-stack-call-arg-for-banks?
               target
               convention
               w0-sse
@@ -217,7 +217,7 @@
               ty
               1)]
           [w1-stack : bool
-            (be_scalar.compiler-backend-stack-call-arg-for-banks?
+            (be_debug.compiler-backend-stack-call-arg-for-banks?
               target
               convention
               w1-sse
@@ -253,7 +253,7 @@
       [else
         (let
           [on-stack? : bool
-            (be_scalar.compiler-backend-stack-call-arg-for-banks?
+            (be_debug.compiler-backend-stack-call-arg-for-banks?
               target
               convention
               is-float

@@ -15,8 +15,8 @@
 (import tests.backend_mir_text as mir_text)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_backend_calls as be_calls)
-(import compiler_backend_scalar as be_scalar)
-(import compiler_backend_peephole as be_peephole)
+(import compiler_backend_debug_tables as be_debug)
+(import compiler_backend_win64_unwind as be_unwind)
 (import compiler_backend_simd as be_simd)
 (import compiler_backend_program_data as be_data)
 (import compiler_lower as lower)
@@ -6227,7 +6227,7 @@ entry:
         ".seh_proc framed\nframed:\n    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n\n"
         ".seh_proc savereg\nsavereg:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    movq 16(%rsp), %rbx\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")]
     [lowered : String
-      (be_peephole.compiler-backend-win64-lower-unwind
+      (be_unwind.compiler-backend-win64-lower-unwind
         stream
         text
         (arena.current))]
@@ -6271,7 +6271,7 @@ entry:
     [text : String
       ".seh_proc f\nf:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call ExitProcess\n.L_after:\n    # noreturn\n    .seh_endproc\n\n.seh_proc g\ng:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call h\n    addq $40, %rsp\n    ret\n    .seh_endproc\n"]
     [lowered : String
-      (be_peephole.compiler-backend-win64-lower-unwind
+      (be_unwind.compiler-backend-win64-lower-unwind
         stream
         text
         (arena.current))]
@@ -6303,7 +6303,7 @@ entry:
         "    .text\n.seh_proc c\nc:\n"
         body)]
     [lowered : String
-      (be_peephole.compiler-backend-win64-lower-unwind
+      (be_unwind.compiler-backend-win64-lower-unwind
         stream
         text
         (arena.current))]
@@ -6392,7 +6392,7 @@ entry:
         "after_ifdef:\n"
         pro)]
     [lowered : String
-      (be_peephole.compiler-backend-win64-lower-unwind
+      (be_unwind.compiler-backend-win64-lower-unwind
         stream
         text
         (arena.current))]
@@ -6443,7 +6443,7 @@ entry:
         "    movdqu %xmm14, 1048576(%rsp)\n    .seh_savexmm %xmm14, 1048576\n"
         "    .seh_endprologue\n    call *%rax\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")]
     [lowered : String
-      (be_peephole.compiler-backend-win64-lower-unwind
+      (be_unwind.compiler-backend-win64-lower-unwind
         stream
         text
         (arena.current))]
@@ -6524,7 +6524,7 @@ entry:
         "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"
         "    addq $40, %rsp\n    popq %rsi\n    ret\n    .seh_endproc\n")]
     [lowered : String
-      (be_peephole.compiler-backend-win64-lower-unwind
+      (be_unwind.compiler-backend-win64-lower-unwind
         stream
         (string.copy (& raw))
         (arena.current))]
@@ -7080,13 +7080,13 @@ entry:
   (for [found (iterator.range 0 4)]
     (test.assert-true
       (=
-        (be_scalar.compiler-backend-bounds-record-whole?
+        (be_debug.compiler-backend-bounds-record-whole?
           (ir.compiler-ir-label "lose__run2")
           (compiler-backend-short-record-count found))
         (= found 2))
       "only the two checks the label counts"))
   (test.assert-true
-    (be_scalar.compiler-backend-bounds-record-whole?
+    (be_debug.compiler-backend-bounds-record-whole?
       (ir.compiler-ir-label "plain")
       0)
     "a check that did not move has no record"))
@@ -7261,13 +7261,13 @@ entry:
         (ir.compiler-debug-path-remap (& mapping) "/other/src/main.tl")
         "/other/src/main.tl")
       (string.eq
-        (be_scalar.compiler-backend-elf-debug-path
+        (be_debug.compiler-backend-elf-debug-path
           (& mapping)
           "src/main.tl"
           "/private/build")
         "WORKSPACE/src/main.tl")
       (string.eq
-        (be_scalar.compiler-backend-elf-debug-path
+        (be_debug.compiler-backend-elf-debug-path
           (& relative-map)
           "src/main.tl"
           "/private/build")
@@ -13343,7 +13343,7 @@ entry:
     [(Err _) (test.assert-true false "COFF abort-row source emits")])
   (test.assert-true
     (asm-has?
-      (be_scalar.compiler-backend-abort-table-prefix
+      (be_debug.compiler-backend-abort-table-prefix
         (be_state.CompilerBackendTarget.Windows)
         false
         false)
@@ -13352,7 +13352,7 @@ entry:
     "an unsectioned COFF object heads each path's .rdata$TLAS section once")
   (test.assert-true
     (asm-has?
-      (be_scalar.compiler-backend-abort-table-prefix
+      (be_debug.compiler-backend-abort-table-prefix
         (be_state.CompilerBackendTarget.Linux)
         false
         false)
@@ -13360,7 +13360,7 @@ entry:
     "an executable ELF object keeps each path's rows in a section of its own")
   (test.assert-true
     (asm-has?
-      (be_scalar.compiler-backend-abort-table-prefix
+      (be_debug.compiler-backend-abort-table-prefix
         (be_state.CompilerBackendTarget.Linux)
         false
         true)
@@ -13369,13 +13369,9 @@ entry:
   ;; The location word saturates each field at its boundary.
   (test.assert-true
     (and
-      (=
-        (be_scalar.compiler-backend-abort-row-location 1048575 4095)
-        4294967295)
-      (=
-        (be_scalar.compiler-backend-abort-row-location 1048576 4096)
-        4294967295)
-      (= (be_scalar.compiler-backend-abort-row-location 148705 79) 609095759))
+      (= (be_debug.compiler-backend-abort-row-location 1048575 4095) 4294967295)
+      (= (be_debug.compiler-backend-abort-row-location 1048576 4096) 4294967295)
+      (= (be_debug.compiler-backend-abort-row-location 148705 79) 609095759))
     "abort row locations saturate at 20 line and 12 column bits"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
@@ -16685,7 +16681,7 @@ entry:
 (define (compiler-backend-shift-count-bounds-ok?) : bool
   (let
     [bounds : (__tl_dyn-array i64)
-      (be_scalar.compiler-backend-shift-count-bounds
+      (be_debug.compiler-backend-shift-count-bounds
         13
         (& (irt.params "x=%0:i64"))
         (&
@@ -20238,11 +20234,11 @@ entry:
   backend-cross-bank-float-moves-reject-gp-movsd
   (let
     [group-cross-a : String
-      (be_scalar.compiler-backend-emit-group-word-move "%rax" "%xmm4" true)]
+      (be_debug.compiler-backend-emit-group-word-move "%rax" "%xmm4" true)]
     [group-cross-b : String
-      (be_scalar.compiler-backend-emit-group-word-move "%xmm2" "%r13" true)]
+      (be_debug.compiler-backend-emit-group-word-move "%xmm2" "%r13" true)]
     [group-xmm : String
-      (be_scalar.compiler-backend-emit-group-word-move "%xmm2" "%xmm3" true)]
+      (be_debug.compiler-backend-emit-group-word-move "%xmm2" "%xmm3" true)]
     [all : String
       (str_cat.str-cat
         (string.copy (& group-cross-a))
@@ -23255,11 +23251,11 @@ entry:
               (&mut functions)
               (& externs))]
           (test.assert-i64-eq
-            (be_scalar.compiler-backend-copy-thunk-size-count state 64)
+            (be_debug.compiler-backend-copy-thunk-size-count state 64)
             1
             "fused scan counts CopyBytes before a returning call and skips tail-call-only functions")
           (test.assert-i64-eq
-            (be_scalar.compiler-backend-copy-thunk-size-count state 96)
+            (be_debug.compiler-backend-copy-thunk-size-count state 96)
             1
             "fused scan flushes multiple pending CopyBytes buckets when a returning call follows")
           (test.assert-i64-eq
