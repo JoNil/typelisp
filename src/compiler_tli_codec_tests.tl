@@ -2151,6 +2151,113 @@
     [(codec.TliTextResult.Ok text) text]
     [(codec.TliTextResult.Err error) (io.panic (& error.message))]))
 
+(define (tli-test-row-reader
+  [directory : (& codec.TliDirectory)]
+  [wire : (& (__tl_dyn-array u8))]
+  [length : i64]
+  [work : i64]
+  [owned : i64]) : binary.CompilerIncrementalBinaryReader
+  (let
+    [rd : binary.CompilerIncrementalBinaryReader
+      (codec.tli-section-reader directory 1 length 17)]
+    (set! rd.cursor.bytes (binary.compiler-incremental-binary-copy wire))
+    (set! rd.cursor.work 11)
+    (set! rd.cursor.max-work (+ 11 work))
+    (set! rd.max-owned-bytes (+ 17 owned))
+    (when
+      (< work 0)
+      (binary.compiler-incremental-binary-fail! (&mut rd) 77 0 "earlier"))
+    rd))
+
+(define (tli-test-compare-row
+  [directory : (& codec.TliDirectory)]
+  [wire : (& (__tl_dyn-array u8))]
+  [length : i64]
+  [work : i64]
+  [owned : i64]) : unit
+  (let
+    [a (tli-test-row-reader directory wire length work owned)]
+    [b (tli-test-row-reader directory wire length work owned)]
+    [left : tli.TliFnRows
+      (tli.TliFnRows (__tl_make-array tli.TliFnRowRef 0) 4 6)]
+    [right : tli.TliFnRows
+      (tli.TliFnRows (__tl_make-array tli.TliFnRowRef 0) 4 6)]
+    [x (codec.tli-skim-fn-row! (&mut a) (& directory.pool) (&mut left))]
+    [y
+      (codec.tli-skim-general-fn-row! (&mut b) (& directory.pool) (&mut right))]
+    (test.assert-true
+      (and
+        (= x.at y.at)
+        (= x.name-id y.name-id)
+        (= x.link-id y.link-id)
+        (= x.effect-flags y.effect-flags)
+        (= x.plain? y.plain?))
+      "matching skimmed row")
+    (test.assert-i64-eq left.call-sets right.call-sets "call set bound")
+    (test.assert-i64-eq left.write-sets right.write-sets "write set bound")
+    (test.assert-i64-eq a.owned-bytes b.owned-bytes "owned charge")
+    (test.assert-i64-eq a.cursor.work b.cursor.work "work charge")
+    (test.assert-i64-eq a.cursor.offset b.cursor.offset "row end")
+    (test.assert-true (= a.cursor.ok? b.cursor.ok?) "row acceptance")
+    (test.assert-i64-eq a.cursor.error-code b.cursor.error-code "first failure")
+    (test.assert-i64-eq
+      a.cursor.error-offset
+      b.cursor.error-offset
+      "failure offset")
+    (test.assert-string-eq
+      (& a.cursor.error-message)
+      (& b.cursor.error-message)
+      "failure diagnostic")))
+
+(test
+  tli-skim-common-row-matches-general-reader
+  (let
+    [directory
+      (tli-test-owned-directory
+        (& (codec.tli-encode-bundle (& (tli-test-bundle false)))))]
+    [wire : (__tl_dyn-array u8) (__tl_make-array u8 186)]
+    (le.set-u32! (&mut wire) 1 1)
+    (le.set-u32! (&mut wire) 5 2)
+    (le.set-u32! (&mut wire) 9 3)
+    (le.set-u32! (&mut wire) 15 4)
+    (le.set-u32! (&mut wire) 32 1)
+    (le.set-u32! (&mut wire) 36 5)
+    (set! (array-ref wire 40) (cast 25 : u8))
+    (le.set-u32! (&mut wire) 41 6)
+    (set! (array-ref wire 45) (cast 29 : u8))
+    (le.set-u32! (&mut wire) 46 7)
+    (set! (array-ref wire 50) (cast 1 : u8))
+    (set! (array-ref wire 51) (cast 33 : u8))
+    (le.set-u32! (&mut wire) 69 11)
+    (le.set-u32! (&mut wire) 73 12)
+    (le.set-u32! (&mut wire) 77 15)
+    (le.set-u32! (&mut wire) 81 13)
+    (le.set-u32! (&mut wire) 85 10)
+    (le.set-u32! (&mut wire) 89 19)
+    (tli-test-compare-row (& directory) (& wire) 181 181 48)
+    (le.set-u32! (&mut wire) 53 tli.tli-fn-has-indirect-effects)
+    (for [limit (iterator.range 0 186)]
+      (tli-test-compare-row (& directory) (& wire) limit 185 48)
+      (tli-test-compare-row (& directory) (& wire) 185 limit 48))
+    (for [owned (iterator.range 0 49)]
+      (tli-test-compare-row (& directory) (& wire) 185 185 owned))
+    (tli-test-compare-row (& directory) (& wire) 185 -1 48)
+    (for [pos (iterator.range 1 93)]
+      (tli-test-compare-row
+        (& directory)
+        (& (tli-test-byte-set (& wire) pos 255))
+        185
+        185
+        48))
+    (le.set-u32!
+      (&mut wire)
+      53
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+    (tli-test-compare-row (& directory) (& wire) 185 185 48)
+    (le.set-u32! (&mut wire) 53 tli.tli-fn-sync-return-static)
+    (set! (array-ref wire 19) (cast 1 : u8))
+    (tli-test-compare-row (& directory) (& wire) 185 185 48)))
+
 (test
   tli-skimmed-fn-rows-match-their-decode
   (let

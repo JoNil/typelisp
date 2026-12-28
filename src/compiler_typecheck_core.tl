@@ -125387,20 +125387,6 @@
           (set! cursor node.parent-expansion)))
       false)))
 
-(define (macro-segmented-program-prepend-current
-  [state : TcJobState]
-  [rest : ast.AstDeclList]) : ast.AstDeclList
-  (let
-    [data : MacroSegmentedProgramViewData
-      (macro-segmented-program-normalize-head! state)]
-    [node : MacroProgramSegmentNodeData
-      (macro-program-segment-node-data data.head)]
-    (macro-decl-list-prepend-from-source
-      (ast.ast-decl-list-ref node.decls data.cursor)
-      node.decls
-      data.cursor
-      rest)))
-
 (define (macro-segmented-program-register-current-origin!
   [state : TcJobState]
   [expanded : (& expanded ast.AstDeclList)]) : unit
@@ -151806,25 +151792,46 @@
   (Ok TcContext TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (macro-expand-decls-share-current!
-  [walk-state : TcJobState]
-  [decl-path : String]
-  [decl-owner-id : i64]
-  [decl-provenance-id : i64]) : unit
-  (cfg compile-profile (compiler-tc-walk-decl-sample-note! 1))
+(define (macro-expand-decls-share-run! [walk-state : TcJobState] [count : i64]) : unit
   (let
-    [prefix : MacroSegmentedProgramFlatView
-      (macro-segmented-program-prefix-take! walk-state)]
-    [next-out : ast.AstDeclList
-      (macro-segmented-program-prepend-current walk-state prefix.decls)]
-    [next-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-        decl-path
-        decl-owner-id
-        decl-provenance-id
-        prefix.paths)]
-    (macro-segmented-program-advance! walk-state)
-    (macro-segmented-program-prefix-set! walk-state next-out next-paths)))
+    [data : MacroSegmentedProgramViewData
+      (macro-segmented-program-normalize-head! walk-state)]
+    [node : MacroProgramSegmentNodeData
+      (macro-program-segment-node-data data.head)]
+    [out : ast.AstDeclList (replace! data.prefix-rev (ast.ast-decl-list-new))]
+    [paths : ast.AstDeclPathList
+      (replace! data.prefix-paths-rev (ast.ast-decl-path-list-new))]
+    (for [index (iterator.range data.cursor (+ data.cursor count))]
+      (cfg compile-profile (compiler-tc-walk-decl-sample-note! 1))
+      (set!
+        out
+        (macro-decl-list-prepend-from-source
+          (ast.ast-decl-list-ref (& node.decls) index)
+          (& node.decls)
+          index
+          out))
+      (set!
+        paths
+        (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+          (ast.ast-decl-path-list-get (& node.paths) index "")
+          (ast.ast-decl-path-list-owner-id
+            (& node.paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)
+          (ast.ast-decl-path-list-provenance-id
+            (& node.paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)
+          paths)))
+    (set! data.prefix-rev out)
+    (set! data.prefix-paths-rev paths)
+    (+= data.cursor count)
+    (-= data.queue-len count)
+    (macro-segmented-program-view-data-set!
+      (tc-job-state-macro-program-view-address walk-state)
+      data)
+    (macro-segmented-program-normalize-head! walk-state)
+    unit))
 
 ;; The length of the run after the current `.tli`-hydrated module marker that
 ;; `macro-hydrated-inert-run-length` accepts. The run stays inside the marker's
@@ -152255,19 +152262,7 @@
                         (tc-context-expr-bases cur-ctx)
                         next-module
                         hydrated-provenance-id)]
-                    (macro-expand-decls-share-current!
-                      walk-state
-                      decl-path
-                      decl-owner-id
-                      decl-provenance-id)
-                    ;; A hydrated module's inert run shares row by row here,
-                    ;; past the per-declaration walk.
-                    (for [_ (iterator.range 0 run)]
-                      (macro-expand-decls-share-current!
-                        walk-state
-                        (macro-segmented-program-current-path walk-state)
-                        next-module
-                        hydrated-provenance-id))
+                    (macro-expand-decls-share-run! walk-state (+ run 1))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module))]
                 [_
@@ -152664,11 +152659,7 @@
                       ;; Declarations hydrated from a prebuilt `.tli` whose
                       ;; kind the expander passes through unchanged share the
                       ;; same way (see `macro-hydrated-decl-inert-kind?`).
-                      (macro-expand-decls-share-current!
-                        walk-state
-                        decl-path
-                        decl-owner-id
-                        decl-provenance-id)]
+                      (macro-expand-decls-share-run! walk-state 1)]
                     [else
                       (begin
                         (cfg
@@ -153419,6 +153410,7 @@
     [count : i64 (ast.ast-decl-list-len decls)]
     [path-count : i64 (ast.ast-decl-path-list-len paths)]
     [cur-module-id : i64 module-id]
+    [bound-owner : i64 cbi.compiler-builtin-id-fix-empty]
     [out : sym_i64_env.SymI64Env seen]
     (for [index (iterator.range 0 count)]
       (let
@@ -153433,16 +153425,18 @@
               index
               cbi.compiler-builtin-id-fix-empty)
             cbi.compiler-builtin-id-fix-empty)]
-        (if (and
-          (> (string.string-length decl-path) 0)
-          (not (= decl-owner-id cbi.compiler-builtin-id-fix-empty)))
+        (when
+          (and
+            (!= decl-owner-id bound-owner)
+            (> (string.string-length decl-path) 0)
+            (!= decl-owner-id cbi.compiler-builtin-id-fix-empty))
+          (set! bound-owner decl-owner-id)
           (set!
             out
             (sym_i64_env.sym-i64-bind-id
               out
               (cload.compiler-load-seen-path-key-id decl-owner-id cur-module-id)
-              1))
-          unit)
+              1)))
         (match (ast.ast-decl-list-ref-borrowed decls index)
           [(Module _)
             (match (array-ref decls.slots (+ decls.offset index))
@@ -153450,6 +153444,7 @@
                 (if (= name cbi.compiler-builtin-id-fix-empty)
                   unit
                   (set! out (sym_i64_env.sym-i64-bind-id out name 1)))
+                (set! bound-owner cbi.compiler-builtin-id-fix-empty)
                 (set! cur-module-id name)]
               [_ unit])]
           [_ unit])))
