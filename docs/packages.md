@@ -825,8 +825,10 @@ jq -e '.schema_version == 1
 jq -r '.native_link.entries[] | "\(.kind) \(.value)"' meta.json
 ```
 
-Macro-free packages use a metadata-only image. Macro-defining packages include
-one deterministic registration-table record per package-owned macro. Supported
+A library that needs no host catalog omits the image. Removing the last
+macro retires the previous catalog unless other compile-time metadata still
+requires it. A macro-defining package includes one deterministic
+registration-table record per package-owned macro. Supported
 expression/value transformer bodies compile into native template (nested calls,
 literals, plain symbols, unquoted operands, and unquote-splicing), literal,
 computed-if, and fold entries; supported let-rooted bodies evaluate computed
@@ -843,15 +845,13 @@ typelisp inspect target/dev/my-app.tlci
 The command validates and renders the image header, sections, package metadata,
 source binding, and frontend-surface inventory. It does not execute image code.
 
-Package builds discover dependency images from the executable root's direct
-dependency set and retain their admission state in a job-owned registry.
-Container integrity, package name/version, and the exact package-owned source
-set are checked before native use. A code-bearing image must also match the
-compiler's build-host platform and callback ABI, and every named host import
-must resolve before the loader maps it. The producer-compiler identity participates in the stable image
-key; exact identity with the running compiler is additionally required before
-hydrating compiler-internal frontend payloads. Native callback catalogs remain
-governed by their format, source, host, and callback-schema checks.
+Package builds open the selected images while walking the dependency graph
+and retain their admission state in a job-owned registry. The selected
+interface and image must match the package name and version and the running
+compiler's producer identity. The loader checks container integrity and the
+exact package-owned source set before native use. A code-bearing image must
+also match the compiler's build-host platform and callback ABI, and every
+named host import must resolve before the loader maps it.
 
 Ordinary source resolution still decides which macro declaration is visible,
 including aliases and shadowing, before a catalog can affect execution. The
@@ -902,10 +902,33 @@ identity change builds the affected runtime side while preserving byte-identical
 host `.tlci` output. Backend settings also affect `.tlci` when they change its
 compile-time metadata or code.
 
-The adjacent `<runtime-artifact>.runtime-inputs` file binds retained runtime
-outputs to all material codegen, assembler, archive producer, linker,
-compiler, tool, and dependency inputs and is managed as package build state. Linux assembly
-records the in-process assembler route and compiler producer identity.
+A library (`lib`) publishes a target-specific record beside its archive,
+for example `target/dev/libmath.a.generation` on Linux. A dependency build
+uses `target/dev/deps/libmath.a.generation`. The Windows target uses
+`math.lib.generation`. Records for both targets can coexist. Each record
+selects immutable metadata under the adjacent `.generations` directory.
+The metadata contains the interface and one length-framed transcript of
+the request, resolved sources and providers, compiler settings, selected
+outputs and any lint results. It selects the assembly and archive together
+and the host image when present. An interface-only check can publish a
+selection without an archive.
+
+The compiler checks the selected files against their recorded sizes and
+SHA-256 digests before reusing either side. It also checks the interface,
+host catalog and archive inventory. A missing, damaged or inconsistent
+selection triggers a rebuild. A matching request still requires a load
+to check which imports actually resolved. Required lint work can report
+`Built` even when the per-artifact events show a retained archive.
+
+The compiler replaces the record atomically after checking the new selection.
+It then updates conventional files for changed outputs, including the
+`.runtime-inputs` and `.lint` copies. Package links take the archive from
+the same selection as the interface and host macros. The executable's
+freshness check uses the selected archive's digest. Metadata and build
+events still show the conventional path. Changing or removing a copy
+alone does not trigger a rebuild or repair on a cache hit. If an external
+consumer needs the conventional files, run `typelisp clean` and rebuild
+to recreate them.
 
 An executable (`bin`) package publishes those runtime outputs through one
 generation record, `<runtime-artifact>.generation`. The record names an
@@ -925,18 +948,6 @@ record and outputs in charge; a failure updating a copy afterwards fails the bui
 next build repairs it. Writers hold the profile lock, remove stages a killed
 writer left, and remove generations that no readable record names.
 `typelisp clean` removes the record and the generations directory.
-
-Library (`lib`) packages still use the sequential commit below.
-The two freshness decisions are independent, but every changed side is staged and committed in
-one transaction. A failure before commit leaves the previous pair untouched;
-a commit failure attempts to restore every previous component in reverse
-order. If a filesystem error prevents a restore, the build still exits nonzero
-with the original commit error first, then reports the rollback error and the
-retained private `.tN` staging directory. Its affected `.previous` files are
-the recovery copies: inspect and restore them to the reported final paths
-before removing that directory. General failure cleanup does not delete those
-copies, including when cleanup is repeated. `typelisp clean` removes the
-runtime sidecar with the runtime artifact.
 
 Self-host bootstrap builds the compiler's exact embedded stdlib source set into
 a source-bound `stdlib.tlci`, embeds it in the next compiler stage, and validates
@@ -983,28 +994,21 @@ while removing the profile outputs. Contenders wait with normal cancellation
 delivery. The host releases the advisory lock when its owner exits, and the
 lock file stays in place for subsequent operations.
 
-The archive publisher keeps backups of the previous archive, assembly,
-interface, macro sidecar and fingerprint until the final cancellation check.
-During the transaction, Linux defers SIGINT and SIGTERM with default
+During library publication Linux defers SIGINT and SIGTERM with default
 dispositions when the CLI thread did not already block them. Windows defers
 Ctrl+C and Ctrl+Break on attached consoles. Cancellation stays deferred
-through stage cleanup. Handled Windows console cancellation exits
-with status 130. A cancellation observed at the final check triggers
-rollback and stage cleanup. If restoration fails, the diagnostic identifies
-the retained backups. An interruption before the transaction can leave staged
-files while preserving the previous generation. A cancellation that arrives
-after the check can end the command with the new generation already installed.
-If stage cleanup fails after commit, the build reports the failed path and
-leaves the new generation installed.
+through stage cleanup. Handled Windows console cancellation exits with
+status 130. Cancellation observed at the final check before replacing the
+record leaves the preceding selection in charge. A later interruption or
+copy failure can leave the new selection installed with incomplete copies.
 Dependency workers use the same publication path. Stopping only the scheduler
 does not signal its workers.
 
-Forced termination (such as SIGKILL or Windows `TerminateProcess`) and power
-loss bypass graceful cancellation. They can leave a partial output set and a
-private `.tN` stage containing `.previous` backups. A subsequent build checks
-the public files for freshness. Abandoned stages remain available for manual
-recovery. The dependency lockfile and sysroot publication contracts are
-described separately below.
+Forced termination can leave incomplete stages or unselected generations.
+A subsequent writer removes abandoned stages and collects generations
+unreachable from readable records. `typelisp clean` takes the profile lock
+and cleans package and dependency outputs, including their generation
+records. It preserves generations that another record still selects.
 
 Owned archives require no external archiver. The archive producer uses the
 in-process assemblers on both hosts. `config show` reports the package

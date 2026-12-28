@@ -1,0 +1,67 @@
+do none
+target -
+opt 0 2
+
+case library-selected-transformer
+file producer/typelisp.pkg
+(package (name "fixture") (version "1") (kind staticlib))
+end-file
+file producer/src/lib.tl
+(cfg newer (defmacro (add [v : Expr]) : Expr `(+ ,v 2)))
+(cfg (not newer) (defmacro (add [v : Expr]) : Expr `(+ ,v 1)))
+(define (answer) : i64 42)
+end-file
+file consumer/typelisp.pkg
+(package (name "consumer") (version "1") (kind bin) (dependencies (fixture "../producer")))
+end-file
+file consumer/src/main.tl
+(import fixture.src.lib as lib)
+(define (main) : i64 (lib.add 10))
+end-file
+step cold
+run build --manifest-path "{{dir}}/consumer/typelisp.pkg" --no-prebuilt-stdlib --cfg newer --opt-level {{opt}}
+exit 0
+sh CCV_deps="{{dir}}/producer/target/dev/deps"
+sh CCV_archive="{{deps}}/{{lib-prefix}}fixture{{lib-suffix}}"
+sh CCV_new="{{deps}}/.generations/$(awk '$1 == "metadata" { print $2 }' "{{archive}}.generation")"
+sh cp "{{new}}/f.runtime-inputs" "{{dir}}/cold"
+sh cp "{{archive}}.generation" "{{dir}}/cold.head"
+sh stat -c '%i %y' "{{archive}}" "{{deps}}/fixture.s" > "{{dir}}/native"
+step cold-consumer
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 12
+step older
+run build --manifest-path "{{dir}}/consumer/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 0
+sh stat -c '%i %y' "{{archive}}" "{{deps}}/fixture.s" | cmp "{{dir}}/native" -
+step older-consumer
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 11
+step change-transformer
+sh CCV_old="{{deps}}/.generations/$(awk '$1 == "metadata" { print $2 }' "{{archive}}.generation")"
+sh test "$(grep '^transformer ' "{{dir}}/cold")" != "$(grep '^transformer ' "{{old}}/f.runtime-inputs")"
+sh sed -e '$d' -e "s/^transformer .*/$(grep '^transformer ' "{{dir}}/cold")/" "{{old}}/f.runtime-inputs" > "{{dir}}/body"
+sh { cat "{{dir}}/body" && echo "result 64:$(sha256sum "{{dir}}/body" | cut -d' ' -f1)"; } > "{{dir}}/mixed"
+sh test "$(wc -c < "{{dir}}/mixed")" = "$(wc -c < "{{old}}/f.runtime-inputs")"
+sh sed -n -e '/^interface /p' -e "s/^transcript f.runtime-inputs [0-9]* .*/transcript f.runtime-inputs $(wc -c < "{{dir}}/mixed") $(sha256sum "{{dir}}/mixed" | cut -d' ' -f1)/p" "{{archive}}.generation" > "{{dir}}/bindings"
+sh CCV_id=$(sha256sum "{{dir}}/bindings" | cut -d' ' -f1)
+sh mkdir "{{deps}}/.generations/{{id}}" && cp "{{old}}/i.tli" "{{deps}}/.generations/{{id}}/" && cp "{{dir}}/mixed" "{{deps}}/.generations/{{id}}/f.runtime-inputs"
+sh { printf 'typelisp library generation v1\nmetadata %s 2\n' "{{id}}" && cat "{{dir}}/bindings"; } > "{{dir}}/head"
+sh { cat "{{dir}}/head" && echo "end $(sha256sum "{{dir}}/head" | cut -d' ' -f1)"; } > "{{archive}}.generation"
+run build --manifest-path "{{dir}}/consumer/typelisp.pkg" --no-prebuilt-stdlib --cfg newer --opt-level {{opt}}
+exit 0
+same "{{archive}}.generation" "{{dir}}/cold.head"
+sh stat -c '%i %y' "{{archive}}" "{{deps}}/fixture.s" | cmp "{{dir}}/native" -
+step repaired-consumer
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 12
+step warm
+sh stat -c '%i %y' "{{archive}}.generation" "{{new}}/i.tli" "{{new}}/f.runtime-inputs" > "{{dir}}/metadata"
+run build --manifest-path "{{dir}}/consumer/typelisp.pkg" --no-prebuilt-stdlib --cfg newer --opt-level {{opt}}
+exit 0
+stdout not-contains Built
+same "{{archive}}.generation" "{{dir}}/cold.head"
+sh stat -c '%i %y' "{{archive}}.generation" "{{new}}/i.tli" "{{new}}/f.runtime-inputs" | cmp "{{dir}}/metadata" -
+step warm-consumer
+exec "{{dir}}/consumer/target/dev/consumer{{exe}}"
+exit 12

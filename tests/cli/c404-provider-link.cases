@@ -193,17 +193,22 @@ exit 0
 stdout contains Fresh
 stdout not-contains Built
 step poisoned-record
-sh printf 'source-provider 35:stdlib/variant.tl::stdlib.variant/b\n' >> "{{dir}}/dep/target/dev/deps/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
+sh CCV_depout="{{dir}}/dep/target/dev/deps"
+sh CCV_selected="{{depout}}/.generations/$(awk '$1 == "metadata" { print $2 }' "{{depout}}/{{lib-prefix}}dep{{lib-suffix}}.generation")/f.runtime-inputs"
+sh cp "{{selected}}" "{{dir}}/pristine"
+sh printf 'source-provider 35:stdlib/variant.tl::stdlib.variant/b\n' >> "{{selected}}"
 sh printf '(import dep.src.lib as dep) (define (main) : i64 (+ 1 (dep.answer)))\n' > "{{dir}}/app/src/main.tl"
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 4
-in file {{dir}}/dep/target/dev/deps/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs
+in file {{selected}}
 not-contains stdlib.variant/b
+same "{{selected}}" "{{dir}}/pristine"
 step malformed-record
-sh sed -i 's/^tli-output /source-provider 3:abc\ntli-output /' "{{dir}}/dep/target/dev/deps/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
+sh sed -i 's/^tli-output /source-provider 3:abc\ntli-output /' "{{selected}}"
 sh printf '(import dep.src.lib as dep) (define (main) : i64 (+ 2 (dep.answer)))\n' > "{{dir}}/app/src/main.tl"
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 5
+same "{{selected}}" "{{dir}}/pristine"
 step changed-provider
 sh printf '(import stdlib.variant) (define (answer) : i64 (variant.b))\n' > "{{dir}}/dep/src/lib.tl"
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}

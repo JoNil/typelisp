@@ -11,6 +11,9 @@
 ;; link's cancel scope) and stores it. Before the link, every sealed file's
 ;; digest is checked against its profile row. Resolution then owns the bytes
 ;; shared by package freshness and the image writer.
+(import package_archive as pa)
+(import linker_input_file as link_input)
+(import stdlib.math)
 (import cli_event_core as events)
 (import native_link_facts as nlf)
 (import native_link_manifest_types as n)
@@ -562,6 +565,7 @@
 ;; unlike its staging path, is fixed before the package checks freshness.
 (defstruct Plan
   (request driver.Request)
+  (archive-digests svec.Vec)
   (object i64)
   (remaining i64))
 
@@ -1117,6 +1121,7 @@
   (let
     [inputs : Inputs
       (Inputs driver.max-link-bytes (sources.new) -1 -1 (sources.new) -1)]
+    [digests (svec.new)]
     [dirs : svec.Vec (nlf.native-link-search-paths rows)]
     [listed : svec.Vec (env.path-split-with-separator-vec library-path ":")]
     [state : LinkArgState
@@ -1166,7 +1171,38 @@
                 state.as-needed
                 state.static-only
                 "--link-lib"))]
-          [(Archive) (try (read-direct! (&mut inputs) value state.as-needed))]
+          [(Archive)
+            (let
+              [index (pa.find (& rows.archives) (& value))]
+              (if (< index 0)
+                (try (read-direct! (&mut inputs) value state.as-needed))
+                (match (link_input.read-archive
+                  (& rows.archives)
+                  (& value)
+                  (math.i64-min
+                    inputs.remaining
+                    (driver.input-limit driver.kind-archive)))
+                  [(Ok bytes)
+                    (-= inputs.remaining (byte_buf.len (& bytes)))
+                    (while (< digests.len inputs.direct.len)
+                      (svec.push-ref! (&mut digests) ""))
+                    (svec.push-ref!
+                      (&mut digests)
+                      (string.copy
+                        (& (array-ref rows.archives.items.slots index).digest)))
+                    (sources.push-ref!
+                      (&mut inputs.direct)
+                      (driver.Source
+                        value
+                        state.as-needed
+                        (driver.Binary bytes driver.kind-archive)))]
+                  [(Limit)
+                    (return
+                      (Err
+                        (cat.str-cat
+                          value
+                          ": archive exceeds link input budget")))]
+                  [(Failure why) (return (Err why))])))]
           [(RawArg)
             (try
               (apply-raw-arg!
@@ -1242,6 +1278,7 @@
             (if debug?
               inputs.object
               -1))
+          digests
           inputs.object
           inputs.remaining)))))
 

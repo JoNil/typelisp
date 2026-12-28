@@ -387,7 +387,7 @@
     [dep-inputs : build_run_core.SourceToolNativeLink
       (match (build.build-package-graph-link-inputs
         force-source?
-        true
+        (& (build.Report))
         (& graph.order)
         (pkg_profile.clone-package-profile (& profile))
         (be_state.clone-compiler-backend-target (& target)))

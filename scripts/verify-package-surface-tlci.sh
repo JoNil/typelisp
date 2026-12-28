@@ -699,7 +699,12 @@ EOF
         --manifest-path "$CONSUMER/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" > "$WORKDIR/malformed-prebuild.out" 2> "$WORKDIR/malformed-prebuild.err" ||
         fail "check before .tli corruption failed: $(cat "$WORKDIR/malformed-prebuild.err")"
-    RIGHT_DEV_TLI="$RIGHT/target/dev/surface_right.tli"
+    RIGHT_RECORD="$RIGHT/target/dev/deps/libsurface_right.a.generation"
+    if [ "$NL_HOST_OS" = windows ]; then
+        RIGHT_RECORD="$RIGHT/target/dev/deps/surface_right.lib.generation"
+    fi
+    RIGHT_ID=$(awk '$1 == "metadata" { print $2 }' "$RIGHT_RECORD")
+    RIGHT_DEV_TLI="$RIGHT/target/dev/deps/.generations/$RIGHT_ID/i.tli"
     [ -s "$RIGHT_DEV_TLI" ] || fail "check did not prebuild $RIGHT_DEV_TLI"
     cp "$RIGHT_DEV_TLI" "$WORKDIR/surface_right.dev.tli.bak"
     printf 'CORRUPT' > "$RIGHT_DEV_TLI"
@@ -710,14 +715,13 @@ EOF
     malformed_status=$?
     set -e
     [ "$malformed_status" -ne 0 ] || fail "consumer accepted a corrupt dependency .tli"
-    # The compiler reports native paths: on Windows that is the mixed `D:/...`
-    # form, not the MSYS `/d/...` spelling this shell uses for `$RIGHT_DEV_TLI`.
-    RIGHT_DEV_TLI_DIAG=$RIGHT_DEV_TLI
+    RIGHT_RECORD_DIAG=$RIGHT_RECORD
     if [ "$NL_HOST_OS" = windows ]; then
-        RIGHT_DEV_TLI_DIAG=$(cygpath -m "$RIGHT_DEV_TLI")
+        RIGHT_RECORD_DIAG=$(cygpath -m "$RIGHT_RECORD")
     fi
-    grep -F "package tli: $RIGHT_DEV_TLI_DIAG:" "$WORKDIR/malformed.err" >/dev/null ||
-        fail "corrupt dependency .tli rejection did not name the interface: $(cat "$WORKDIR/malformed.err")"
+    grep -F "error[E0410]:" "$WORKDIR/malformed.err" >/dev/null &&
+        grep -F "$RIGHT_RECORD_DIAG:1:1" "$WORKDIR/malformed.err" >/dev/null ||
+        fail "corrupt dependency .tli rejection did not name the selection: $(cat "$WORKDIR/malformed.err")"
     [ "$(cat "$RIGHT_DEV_TLI")" = CORRUPT ] || fail "corrupt dependency .tli was overwritten"
     cp "$WORKDIR/surface_right.dev.tli.bak" "$RIGHT_DEV_TLI"
     cp "$WORKDIR/consumer-main.bak" "$CONSUMER/src/main.tl"

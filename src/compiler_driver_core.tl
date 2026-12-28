@@ -1,3 +1,4 @@
+(import package_archive as pa)
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
 
@@ -1421,11 +1422,9 @@
           failure))
       (compiler-driver-state-advisories state))))
 
-(define compiler-driver-last-hydrated-archive-path-state : String
-  "")
-(define compiler-driver-last-hydrated-archive-paths-state : (__tl_dyn-array
-    String)
-  (__tl_make-array String 0))
+(define compiler-driver-last-hydrated-archives-state : (__tl_dyn-array
+    pa.Archive)
+  (__tl_make-array pa.Archive 0))
 (define compiler-driver-last-hydrated-startup-symbols-state : (__tl_dyn-array
     String)
   (__tl_make-array String 0))
@@ -1438,25 +1437,30 @@
   compiler-driver-last-hydrated-stdlib-state)
 
 (define (compiler-driver-last-hydrated-archive-path) : String
-  (string.copy (& compiler-driver-last-hydrated-archive-path-state)))
-
-(define (compiler-driver-last-hydrated-archive-paths) : (__tl_dyn-array String)
   (let
-    [n : i64 (array-length compiler-driver-last-hydrated-archive-paths-state)]
-    [out : (__tl_dyn-array String) (__tl_make-array String n)]
+    [n (array-length compiler-driver-last-hydrated-archives-state)]
+    (if (> n 0)
+      (string.copy
+        (&
+          (array-ref compiler-driver-last-hydrated-archives-state (- n 1)).path))
+      "")))
+
+(define (compiler-driver-last-hydrated-archives) : (__tl_dyn-array pa.Archive)
+  (let
+    [n (array-length compiler-driver-last-hydrated-archives-state)]
+    [out (__tl_make-array pa.Archive n)]
     (for [i (iterator.range 0 n)]
       (set!
         (array-ref out i)
-        (string.copy
-          (& (array-ref compiler-driver-last-hydrated-archive-paths-state i)))))
+        (pa.clone-archive
+          (& (array-ref compiler-driver-last-hydrated-archives-state i)))))
     out))
 
 (define (compiler-driver-clear-last-hydrated-archive-path!) : unit
-  (set! compiler-driver-last-hydrated-archive-path-state "")
   (set! compiler-driver-last-hydrated-stdlib-state false)
   (set!
-    compiler-driver-last-hydrated-archive-paths-state
-    (__tl_make-array String 0))
+    compiler-driver-last-hydrated-archives-state
+    (__tl_make-array pa.Archive 0))
   (set!
     compiler-driver-last-hydrated-startup-symbols-state
     (__tl_make-array String 0)))
@@ -1536,7 +1540,7 @@
 (define (compiler-driver-apply-cached-tli-to-backend!
   [backend-state : be_state.CompilerBackendState]) : unit
   (when
-    (> (array-length compiler-driver-last-hydrated-archive-paths-state) 0)
+    (> (array-length compiler-driver-last-hydrated-archives-state) 0)
     (be_state.compiler-backend-state-set-archive-runtime!
       backend-state
       true
@@ -1546,30 +1550,28 @@
       (compiler-driver-copy-string-array
         (& compiler-driver-last-hydrated-startup-symbols-state)))))
 
+(define (compiler-driver-cache-hydrated!
+  [state : (& compiler_load.CompilerLoadSessionState)]) : unit
+  (set!
+    compiler-driver-last-hydrated-archives-state
+    (compiler_load.compiler-load-session-state-tli-archives state))
+  (set!
+    compiler-driver-last-hydrated-startup-symbols-state
+    (compiler_load.compiler-load-session-state-tli-startup-symbols state))
+  (set!
+    compiler-driver-last-hydrated-stdlib-state
+    (compiler_load.compiler-load-session-state-tli-stdlib-hydrated? state)))
+
 (define (compiler-driver-apply-tli-hydrated-backend-state!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [backend-state : be_state.CompilerBackendState]) : unit
   (if (compiler_load.compiler-load-session-state-tli-hydrated-any? load-state)
-    (let
-      [archives : (__tl_dyn-array String)
-        (compiler_load.compiler-load-session-state-tli-archive-paths load-state)]
-      [startup : (__tl_dyn-array String)
-        (compiler_load.compiler-load-session-state-tli-startup-symbols
-          load-state)]
+    (begin
+      (compiler-driver-cache-hydrated! load-state)
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
-        (compiler-driver-copy-string-array (& startup)))
-      (set!
-        compiler-driver-last-hydrated-archive-path-state
-        (if (> (array-length archives) 0)
-          (string.copy (& (array-ref archives (- (array-length archives) 1))))
-          ""))
-      (set! compiler-driver-last-hydrated-archive-paths-state archives)
-      (set! compiler-driver-last-hydrated-startup-symbols-state startup)
-      (set!
-        compiler-driver-last-hydrated-stdlib-state
-        (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
-          load-state))
+        (compiler-driver-copy-string-array
+          (& compiler-driver-last-hydrated-startup-symbols-state)))
       (be_state.compiler-backend-state-set-archive-runtime!
         backend-state
         true
@@ -1592,24 +1594,7 @@
       (compiler_load.compiler-load-serial-test-session-state)]
     (if (compiler_load.compiler-load-session-state-tli-hydrated-any?
       (& load-state))
-      (let
-        [archives : (__tl_dyn-array String)
-          (compiler_load.compiler-load-session-state-tli-archive-paths
-            (& load-state))]
-        [startup : (__tl_dyn-array String)
-          (compiler_load.compiler-load-session-state-tli-startup-symbols
-            (& load-state))]
-        (set!
-          compiler-driver-last-hydrated-archive-path-state
-          (if (> (array-length archives) 0)
-            (string.copy (& (array-ref archives (- (array-length archives) 1))))
-            ""))
-        (set! compiler-driver-last-hydrated-archive-paths-state archives)
-        (set! compiler-driver-last-hydrated-startup-symbols-state startup)
-        (set!
-          compiler-driver-last-hydrated-stdlib-state
-          (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
-            (& load-state))))
+      (compiler-driver-cache-hydrated! (& load-state))
       (compiler-driver-clear-last-hydrated-archive-path!))
     (compiler_load.compiler-load-session-state-tli-release! (& load-state))
     (compiler_typecheck_core.tc-job-state-set-tli-facts-ptr!

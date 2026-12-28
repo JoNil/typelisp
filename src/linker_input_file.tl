@@ -1,6 +1,8 @@
 ;; Ordinary linker operand files. Linux follows symlinks and opens nonblocking;
 ;; descriptor fstat admission rejects non-regular files before any read.
 ;; Windows uses ordinary CreateFileW semantics and checks the handle file type.
+(import package_archive as pa)
+(import stdlib.crypto_sha256 as sha)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.math)
@@ -182,3 +184,29 @@
                 "io: input changed or read failed: "
                 (string.copy path)))))
         (Ok bytes)))))
+
+(define (read-archive
+  [archives : (& pa.Selections)]
+  [path : (& str)]
+  [limit : i64]) : ReadFile
+  (let
+    [i (pa.find archives path)]
+    (when (< i 0) (return (read-bounded path limit)))
+    (let
+      [item (& (array-ref archives.items.slots i))]
+      (when (> item.size limit) (return (Limit)))
+      (match (read-bounded (& item.file) item.size)
+        [(Ok bytes)
+          (when
+            (and
+              (= (byte_buf.len (& bytes)) item.size)
+              (match (sha.digest (byte_buf.as-bytes (& bytes)))
+                [(Sha256FinalizeOk hash)
+                  (string.eq (& item.digest) (& (sha.to-hex (& hash))))]
+                [_ false]))
+            (return (Ok bytes)))]
+        [_ unit])
+      (Failure
+        (cat.str-cat
+          "build: missing or changed selected archive "
+          (string.copy path))))))

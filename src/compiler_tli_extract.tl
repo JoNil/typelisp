@@ -77,8 +77,7 @@
   (asm-files (__tl_dyn-array String))
   (emitted-modules i64)
   (skipped-modules i64)
-  ;; The `source-provider` runtime input fields of its consumer (#11970).
-  (provider-records String))
+  (providers strings.Vec))
 
 (defenum ResultTliPartitionedEmit
   (Ok TliPartitionedEmitResult)
@@ -5083,25 +5082,17 @@
 
 ;; The runtime input fields, once each, of the SYMBOLS that name a source-stdlib
 ;; provider, `stdlib/<suffix>::<declared module>/<name>` (#11970).
-(define (tli-partition-provider-records [symbols : (& strings.Vec)])
-  (:cold) : String
+(define (tli-partition-providers [symbols : (& strings.Vec)])
+  (:cold) : strings.Vec
   (let
-    [records : String ""]
+    [out (strings.new)]
     (for [symbol symbols]
-      (let
-        [field : String
-          (str_cat.str-cat
-            "source-provider "
-            (string.int->string (string.string-length symbol))
-            ":"
-            (string.copy symbol)
-            "\n")]
-        (when
-          (and
-            (hydrate.tli-hydrate-string-starts-with? symbol "stdlib/")
-            (not (string.contains (& records) (& field))))
-          (set! records (str_cat.str-cat records field)))))
-    records))
+      (when
+        (and
+          (hydrate.tli-hydrate-string-starts-with? symbol "stdlib/")
+          (not (strings.contains? (& out) symbol)))
+        (strings.push-ref! (&mut out) (string.copy symbol))))
+    out))
 
 (define (tli-partition-member-file
   [slot : i64]
@@ -5922,4 +5913,4 @@
                 (tli-partition-strings (& emitted-files))
                 emitted-modules
                 skipped-modules
-                (tli-partition-provider-records (& provider-symbols))))))])))
+                (tli-partition-providers (& provider-symbols))))))])))
