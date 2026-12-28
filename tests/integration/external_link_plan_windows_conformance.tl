@@ -201,7 +201,7 @@
   (match (fs.try-remove-file-if-exists path)
     [_ unit]))
 
-(define (make-executable! [path : (& p str)]) : unit
+(define (make-executable! [_path : (& p str)]) : unit
   (cfg
     windows
     unit
@@ -213,7 +213,7 @@
       (match (process.output
         (process.command
           chmod-bin
-          (process.args-cons "+x" (process.args-single (string.copy path)))))
+          (process.args-cons "+x" (process.args-single (string.copy _path)))))
         [_ unit]))))
 
 (define (cleanup-dir! [path : (& p str)]) : unit
