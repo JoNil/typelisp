@@ -7877,15 +7877,9 @@
       (tc_core.tc-hygiene-global-env (tc_core.tc-env-with-cache globals))]
     [bounded : tc_core.TcTypeEnv (tc_core.tc-hygiene-global-env globals)]
     [local-above : tc_core.TcTypeEnv
-      (tc_core.tc-bind-id
-        (tc_core.tc-bind-id cached root (Bool))
-        other
-        (Unit))]
+      (tc_core.tc-bind-id (tc_core.tc-bind-id cached root (Bool)) other (Unit))]
     [exact-above : tc_core.TcTypeEnv
-      (tc_core.tc-bind-id
-        (tc_core.tc-bind-id bounded root (Bool))
-        name
-        (I64))]
+      (tc_core.tc-bind-id (tc_core.tc-bind-id bounded root (Bool)) name (I64))]
     [scoped : tc_core.TcTypeEnvScopedCarrier
       (tc_core.tc-type-env-scoped-carrier-from-env cached)]
     [local-scoped : tc_core.TcTypeEnvScopedCarrier
@@ -7913,8 +7907,7 @@
     [env : tc_core.TcTypeEnv (tc_core.tc-type-env-scoped-carrier-env carrier)]
     [saved : tc_core.TcTypeEnvScopedRuntimeSave
       (tc_core.tc-type-env-scoped-runtime-enter! carrier)]
-    [found? : bool
-      (tc_core.tc-dotted-name-local-root? env name-id first-dot)]
+    [found? : bool (tc_core.tc-dotted-name-local-root? env name-id first-dot)]
     (tc_core.tc-type-env-scoped-runtime-restore! saved)
     found?))
 

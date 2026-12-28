@@ -52966,9 +52966,7 @@
   [check-local-field : bool]
   [source-lookup? : bool]) : TcNameLookup
   (when
-    (and
-      check-local-field
-      (tc-dotted-name-local-root? env name-id first-dot))
+    (and check-local-field (tc-dotted-name-local-root? env name-id first-dot))
     (return (Ok name name-id)))
   ;; The environment binds no variant, and a module's value can have the
   ;; variant's key, so a variant keeps its own spelling.

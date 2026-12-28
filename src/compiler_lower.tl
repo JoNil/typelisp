@@ -5485,10 +5485,7 @@
       module-local
       (let
         [direct : i64
-          (lower-name-cache-lookup-key-logical-id
-            cache
-            source-id
-            source-key-id)]
+          (lower-name-cache-lookup-key-logical-id cache source-id source-key-id)]
         (if (>= direct 0)
           direct
           (if (and
@@ -11872,7 +11869,10 @@
     [hygiene-logical-id : i64
       (if (= hygiene-key-id source-id)
         -1
-        (lower-name-cache-lookup-key-logical-id (& names) source-id hygiene-key-id))]
+        (lower-name-cache-lookup-key-logical-id
+          (& names)
+          source-id
+          hygiene-key-id))]
     [logical-id : i64
       (if (>= hygiene-logical-id 0)
         hygiene-logical-id
@@ -21878,8 +21878,7 @@
   (let
     [semantic : i64 (lower-context-semantic-id (& scope.ctx) place-id)]
     (match (tc_core.tc-context-expr-get scope.ctx semantic)
-      [(Var name)
-        (lower-borrow-var-address scope state name origin result-ty)]
+      [(Var name) (lower-borrow-var-address scope state name origin result-ty)]
       [(StructGet receiver-box field)
         (lower-borrow-struct-field-address
           scope
@@ -28240,8 +28239,7 @@
         [(or (Ann inner-box _) (Cast inner-box _) (StructGet inner-box _)
              (TupleRef inner-box _) (ArrayRef inner-box _))
           (lower-snapshot-place-roots-at? ctx type-env inner-box root)]
-        [(Var name)
-          (lower-snapshot-name-may-denote-root? (& ctx) name root)]
+        [(Var name) (lower-snapshot-name-may-denote-root? (& ctx) name root)]
         [_ false]))))
 
 (define (lower-snapshot-writes-root-children?
@@ -29214,8 +29212,8 @@
                     (& referent-ty))))]))]
       [(Var name)
         (match (tc_core.tc-lookup-id type-env name)
-            [(Ok ty) (Ok ty)]
-            [(Err _) (tc_core.tc-call-arg-expr-type ctx type-env effective-arg)])]
+          [(Ok ty) (Ok ty)]
+          [(Err _) (tc_core.tc-call-arg-expr-type ctx type-env effective-arg)])]
       [_
         (lower-checked-type-or-query
           ctx
@@ -29306,29 +29304,29 @@
         (lower-context-expr-get scope.ctx inner))]
     [(Var name)
       (let
-          [local-id : i64
-            (sym_i64_env.sym-i64-lookup-id-or
-              scope.env
-              name
-              (csym.compiler-symbols-missing-handle))]
-          (if (csym.compiler-symbols-handle-found? local-id)
-            (match (tc_core.tc-lookup-id scope.type-env name)
-              [(Ok ty)
-                (let
-                  [resolved : ast.AstType
-                    (tc_core.tc-type-without-regions
-                      (tc_core.tc-resolve-type scope.ctx ty))]
-                  (match (& resolved)
-                    [(or (Struct _) (StructArgs _ _))
-                      (Some
-                        (LowerArgFieldPlace
-                          local-id
-                          (deref (& resolved))
-                          0
-                          resolved))]
-                    [_ (No)]))]
-              [(Err _) (No)])
-            (No)))]
+        [local-id : i64
+          (sym_i64_env.sym-i64-lookup-id-or
+            scope.env
+            name
+            (csym.compiler-symbols-missing-handle))]
+        (if (csym.compiler-symbols-handle-found? local-id)
+          (match (tc_core.tc-lookup-id scope.type-env name)
+            [(Ok ty)
+              (let
+                [resolved : ast.AstType
+                  (tc_core.tc-type-without-regions
+                    (tc_core.tc-resolve-type scope.ctx ty))]
+                (match (& resolved)
+                  [(or (Struct _) (StructArgs _ _))
+                    (Some
+                      (LowerArgFieldPlace
+                        local-id
+                        (deref (& resolved))
+                        0
+                        resolved))]
+                  [_ (No)]))]
+            [(Err _) (No)])
+          (No)))]
     [(StructGet receiver field)
       (match (lower-call-arg-field-place
         scope
@@ -29376,13 +29374,13 @@
           (lower-context-expr-get scope.ctx inner))]
       [(Var name)
         (lower-call-arg-mut-borrow-var-as
-            scope
-            state
-            arg-id
-            explicit-borrow?
-            effective-arg
-            arg-ty
-            name)]
+          scope
+          state
+          arg-id
+          explicit-borrow?
+          effective-arg
+          arg-ty
+          name)]
       [(StructGet _ _)
         (match (lower-call-arg-field-place scope place)
           [(Some field)
@@ -32876,14 +32874,14 @@
         (lower-expr-origin-id scope state inner-box origin))]
     [(Var name)
       (match (lower-scope-lookup-type-id scope state name)
-          [(Ok expr-ty)
-            (lower-expr-with-type-unwrapped
-              scope
-              state
-              expr
-              origin
-              (tc_core.tc-type-without-regions expr-ty))]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
+        [(Ok expr-ty)
+          (lower-expr-with-type-unwrapped
+            scope
+            state
+            expr
+            origin
+            (tc_core.tc-type-without-regions expr-ty))]
+        [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
     [(or (Ann _ ty-id) (Cast _ ty-id))
       (lower-expr-with-type-unwrapped
         scope
@@ -34014,160 +34012,158 @@
         [name-id : i64 name]
         [name-text : String (tc_core.tc-env-key-name-text name)]
         (match (lower-scope-lookup-symbol-type-id scope state name-id)
-            [(Ok store-ty)
-              (let
-                [target-ty : ast.AstType
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type scope.ctx store-ty))]
-                [target-ir-ty : ast.AstType
-                  (lower-one-word-register-storage-type scope.ctx target-ty)]
-                [rhs-mark : i64 (lower-state-next-var state)]
-                [lowered
-                  (try
-                    (lower-expr-expected-id
-                      scope
-                      state
-                      value-box
-                      (& target-ty)
-                      value-box))]
-                (match lowered
-                  [(LowerExpr.Expr value-state value-ir _)
-                    (let
-                      [id : i64
-                        (sym_i64_env.sym-i64-lookup-id-or
-                          scope.env
-                          name-id
-                          (csym.compiler-symbols-missing-handle))]
-                      (if (csym.compiler-symbols-handle-found? id)
-                        (match (try
-                          (if (lower-local-assignment-direct?
-                            scope.ctx
-                            value-state
-                            (& value-ir)
-                            (& target-ty))
-                            ;; Two complete values of one aggregate type
-                            ;; cannot partially overlap, and a
-                            ;; self-assignment copies each word onto itself,
-                            ;; so the value's bytes go straight to the home.
-                            (ResultLowerExpr.Ok
-                              (LowerExpr.Expr value-state value-ir target-ty))
-                            (lower-local-storage-value
-                              scope.ctx
-                              value-state
-                              value-ir
-                              (& target-ty))))
-                          [(LowerExpr.Expr assign-value-state assign-ir _)
-                            (let
-                              [assign-state
-                                : LowerState
-                                ;; A rebound frame-sensitive binding may point at
-                                ;; current-frame storage, so its var id no
-                                ;; longer proves tail-call forwarding is safe.
-                                (if (and
-                                  (lower-state-tail-storage-contains?
-                                    assign-value-state
-                                    id)
-                                  (lower-tail-call-frame-sensitive-type?
-                                    scope.ctx
-                                    (& target-ty)))
-                                  (lower-state-invalidate-tail-storage
-                                    assign-value-state)
-                                  assign-value-state)]
-                              ;; Whatever its type: a macro may give any type a scope
-                              ;; cleanup.
-                              (set!
-                                assign-state
-                                (lower-mark-move-aware-resource
-                                  assign-state
-                                  scope.env
-                                  name-id
-                                  true))
-                              (ResultLowerExpr.Ok
-                                (LowerExpr.Expr
-                                  (if (lower-inline-aggregate-abi-copy-needed?
-                                    scope.ctx
-                                    target-ty)
-                                    (if (and
-                                      (not
-                                        (lower-state-home-pinned?
-                                          assign-state
-                                          id))
-                                      (lower-local-assignment-rebind?
-                                        assign-state
-                                        (& scope.env)
-                                        value-box
-                                        (& assign-ir)
-                                        rhs-mark))
-                                      ;; The value sits in fresh storage
-                                      ;; this assignment produced; the
-                                      ;; binding takes it as its new
-                                      ;; home instead of copying it,
-                                      ;; unless a pending store place
-                                      ;; still points into the old home.
-                                      (begin
-                                        ;; A local in storage it does not
-                                        ;; own (a `with` over a moved value)
-                                        ;; gets no root: on a path without
-                                        ;; this assignment it is still there.
-                                        (when
-                                          (lower-state-storage-owned-by?
-                                            assign-state
-                                            id
-                                            name-id)
-                                          (lower-state-storage-derive!
-                                            assign-state
-                                            id
-                                            (& assign-ir))
-                                          (lower-state-storage-root-name-note!
-                                            assign-state
-                                            (lower-state-storage-root
-                                              assign-state
-                                              id)
-                                            name-id))
-                                        (lower-state-emit-at-id
-                                          scope.ctx
-                                          assign-state
-                                          (ir.CompilerIrInstr.Mov
-                                            id
-                                            assign-ir
-                                            target-ir-ty)
-                                          origin))
-                                      ;; The binding keeps its home;
-                                      ;; assignment changes its bytes.
-                                      (lower-copy-bytes
-                                        assign-state
-                                        (& (ir.CompilerIrValue.Var id))
-                                        0
-                                        assign-ir
-                                        0
-                                        (lower-type-size scope.ctx target-ty)))
-                                    (lower-state-emit-at-id
-                                      scope.ctx
-                                      assign-state
-                                      (ir.CompilerIrInstr.Mov
-                                        id
-                                        assign-ir
-                                        target-ir-ty)
-                                      origin))
-                                  ir.CompilerIrValue.Unit
-                                  expr-ty)))])
-                        (lower-global-storage-assignment
+          [(Ok store-ty)
+            (let
+              [target-ty : ast.AstType
+                (tc_core.tc-type-without-regions
+                  (tc_core.tc-resolve-type scope.ctx store-ty))]
+              [target-ir-ty : ast.AstType
+                (lower-one-word-register-storage-type scope.ctx target-ty)]
+              [rhs-mark : i64 (lower-state-next-var state)]
+              [lowered
+                (try
+                  (lower-expr-expected-id
+                    scope
+                    state
+                    value-box
+                    (& target-ty)
+                    value-box))]
+              (match lowered
+                [(LowerExpr.Expr value-state value-ir _)
+                  (let
+                    [id : i64
+                      (sym_i64_env.sym-i64-lookup-id-or
+                        scope.env
+                        name-id
+                        (csym.compiler-symbols-missing-handle))]
+                    (if (csym.compiler-symbols-handle-found? id)
+                      (match (try
+                        (if (lower-local-assignment-direct?
                           scope.ctx
                           value-state
-                          name-id
-                          value-ir
-                          target-ty
-                          rhs-mark
-                          origin
-                          expr-ty)))]))]
-            [(Err _)
-              (Err
-                (lower-err-at-id
-                  scope.ctx
-                  origin
-                  (str_cat.str-cat
-                    "lower: assignment to unknown local "
-                    name-text)))]))]
+                          (& value-ir)
+                          (& target-ty))
+                          ;; Two complete values of one aggregate type
+                          ;; cannot partially overlap, and a
+                          ;; self-assignment copies each word onto itself,
+                          ;; so the value's bytes go straight to the home.
+                          (ResultLowerExpr.Ok
+                            (LowerExpr.Expr value-state value-ir target-ty))
+                          (lower-local-storage-value
+                            scope.ctx
+                            value-state
+                            value-ir
+                            (& target-ty))))
+                        [(LowerExpr.Expr assign-value-state assign-ir _)
+                          (let
+                            [assign-state
+                              : LowerState
+                              ;; A rebound frame-sensitive binding may point at
+                              ;; current-frame storage, so its var id no
+                              ;; longer proves tail-call forwarding is safe.
+                              (if (and
+                                (lower-state-tail-storage-contains?
+                                  assign-value-state
+                                  id)
+                                (lower-tail-call-frame-sensitive-type?
+                                  scope.ctx
+                                  (& target-ty)))
+                                (lower-state-invalidate-tail-storage
+                                  assign-value-state)
+                                assign-value-state)]
+                            ;; Whatever its type: a macro may give any type a scope
+                            ;; cleanup.
+                            (set!
+                              assign-state
+                              (lower-mark-move-aware-resource
+                                assign-state
+                                scope.env
+                                name-id
+                                true))
+                            (ResultLowerExpr.Ok
+                              (LowerExpr.Expr
+                                (if (lower-inline-aggregate-abi-copy-needed?
+                                  scope.ctx
+                                  target-ty)
+                                  (if (and
+                                    (not
+                                      (lower-state-home-pinned? assign-state id))
+                                    (lower-local-assignment-rebind?
+                                      assign-state
+                                      (& scope.env)
+                                      value-box
+                                      (& assign-ir)
+                                      rhs-mark))
+                                    ;; The value sits in fresh storage
+                                    ;; this assignment produced; the
+                                    ;; binding takes it as its new
+                                    ;; home instead of copying it,
+                                    ;; unless a pending store place
+                                    ;; still points into the old home.
+                                    (begin
+                                      ;; A local in storage it does not
+                                      ;; own (a `with` over a moved value)
+                                      ;; gets no root: on a path without
+                                      ;; this assignment it is still there.
+                                      (when
+                                        (lower-state-storage-owned-by?
+                                          assign-state
+                                          id
+                                          name-id)
+                                        (lower-state-storage-derive!
+                                          assign-state
+                                          id
+                                          (& assign-ir))
+                                        (lower-state-storage-root-name-note!
+                                          assign-state
+                                          (lower-state-storage-root
+                                            assign-state
+                                            id)
+                                          name-id))
+                                      (lower-state-emit-at-id
+                                        scope.ctx
+                                        assign-state
+                                        (ir.CompilerIrInstr.Mov
+                                          id
+                                          assign-ir
+                                          target-ir-ty)
+                                        origin))
+                                    ;; The binding keeps its home;
+                                    ;; assignment changes its bytes.
+                                    (lower-copy-bytes
+                                      assign-state
+                                      (& (ir.CompilerIrValue.Var id))
+                                      0
+                                      assign-ir
+                                      0
+                                      (lower-type-size scope.ctx target-ty)))
+                                  (lower-state-emit-at-id
+                                    scope.ctx
+                                    assign-state
+                                    (ir.CompilerIrInstr.Mov
+                                      id
+                                      assign-ir
+                                      target-ir-ty)
+                                    origin))
+                                ir.CompilerIrValue.Unit
+                                expr-ty)))])
+                      (lower-global-storage-assignment
+                        scope.ctx
+                        value-state
+                        name-id
+                        value-ir
+                        target-ty
+                        rhs-mark
+                        origin
+                        expr-ty)))]))]
+          [(Err _)
+            (Err
+              (lower-err-at-id
+                scope.ctx
+                origin
+                (str_cat.str-cat
+                  "lower: assignment to unknown local "
+                  name-text)))]))]
     [(If cond-box then-branch-box else-branch-box)
       (lower-if-branch-ids
         scope
@@ -41369,11 +41365,11 @@
               [_ (No)]))]
         [(Var name)
           (lower-direct-nullary-variant-into
-              scope
-              state
-              dst
-              name
-              (deref result-ty))]
+            scope
+            state
+            dst
+            name
+            (deref result-ty))]
         [_ (No)]))
     (No)))
 
@@ -41857,489 +41853,463 @@
         ;; does for hand-written calls. `raw-name` still keys the local-variable
         ;; lookup, and the generic call path strips the prefix itself.
         (let
-            [local-id : i64
-              (sym_i64_env.sym-i64-lookup-id-or
-                scope.env
-                raw-name
-                (csym.compiler-symbols-missing-handle))]
-            (if (csym.compiler-symbols-handle-found? local-id)
-              (match (tc_core.tc-lookup-id scope.type-env raw-name)
-                [(Ok fn-ty)
-                  (if (lower-function-type? (& fn-ty))
-                    (lower-indirect-call
-                      scope
-                      state
-                      fn-ty
-                      (Var local-id)
-                      (LowerIndirectCallSite
-                        raw-name
-                        (lower-state-next-var state))
-                      args
-                      result-ty
-                      origin)
-                    (Err
-                      (lower-err-at-id
-                        scope.ctx
-                        func-id
-                        "lower: call target is not a function")))]
-                [(Err message)
-                  (Err (lower-err-at-id scope.ctx func-id message))])
-              (let
-                [raw-text : String
-                  (if (or
-                    (tc_core.macro-hygiene-global-id?
-                      (tc_core.tc-context-structural-session scope.ctx)
-                      raw-name)
-                    (tc_core.macro-hygiene-local-id?
+          [local-id : i64
+            (sym_i64_env.sym-i64-lookup-id-or
+              scope.env
+              raw-name
+              (csym.compiler-symbols-missing-handle))]
+          (if (csym.compiler-symbols-handle-found? local-id)
+            (match (tc_core.tc-lookup-id scope.type-env raw-name)
+              [(Ok fn-ty)
+                (if (lower-function-type? (& fn-ty))
+                  (lower-indirect-call
+                    scope
+                    state
+                    fn-ty
+                    (Var local-id)
+                    (LowerIndirectCallSite
+                      raw-name
+                      (lower-state-next-var state))
+                    args
+                    result-ty
+                    origin)
+                  (Err
+                    (lower-err-at-id
+                      scope.ctx
+                      func-id
+                      "lower: call target is not a function")))]
+              [(Err message) (Err (lower-err-at-id scope.ctx func-id message))])
+            (let
+              [raw-text : String
+                (if (or
+                  (tc_core.macro-hygiene-global-id?
+                    (tc_core.tc-context-structural-session scope.ctx)
+                    raw-name)
+                  (tc_core.macro-hygiene-local-id?
+                    (tc_core.tc-context-structural-session scope.ctx)
+                    raw-name))
+                  (lower-context-intern-str
+                    scope.ctx
+                    (tc_core.macro-hygiene-structural-source-name-id
                       (tc_core.tc-context-structural-session scope.ctx)
                       raw-name))
-                    (lower-context-intern-str
-                      scope.ctx
-                      (tc_core.macro-hygiene-structural-source-name-id
-                        (tc_core.tc-context-structural-session scope.ctx)
-                        raw-name))
-                    (tc_core.tc-env-key-name-text raw-name))]
-                [hygiene-global : bool
-                  (or
-                    (tc_core.macro-hygiene-global-id?
-                      (tc_core.tc-context-structural-session scope.ctx)
-                      raw-name)
-                    (tc_core.tc-hygiene-global-name? raw-text))]
-                (match (if hygiene-global
-                  (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+                  (tc_core.tc-env-key-name-text raw-name))]
+              [hygiene-global : bool
+                (or
+                  (tc_core.macro-hygiene-global-id?
+                    (tc_core.tc-context-structural-session scope.ctx)
+                    raw-name)
+                  (tc_core.tc-hygiene-global-name? raw-text))]
+              (match (if hygiene-global
+                (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+                  scope.ctx
+                  scope.type-env
+                  (string.copy (& raw-text))
+                  raw-name
+                  false)
+                  [(Ok _ resolved-id)
+                    (tc_core.TcNameLookup.Ok
+                      (tc_core.tc-hygiene-global-call-name raw-text)
+                      (lower-hygiene-root-lookup-id
+                        scope.ctx
+                        scope.env
+                        raw-name
+                        resolved-id))]
+                  [(Err _)
+                    (tc_core.TcNameLookup.Ok
+                      (tc_core.tc-hygiene-global-call-name raw-text)
+                      raw-name)])
+                (if (tc_core.tc-source-slash-qualified-id?
+                  (tc_core.tc-context-structural-session scope.ctx)
+                  (& raw-text)
+                  raw-name)
+                  (tc_core.TcNameLookup.Ok raw-text raw-name)
+                  (tc_core.tc-source-name-lookup-key-with-field-check-lookup
                     scope.ctx
                     scope.type-env
-                    (string.copy (& raw-text))
+                    raw-text
                     raw-name
-                    false)
-                    [(Ok _ resolved-id)
-                      (tc_core.TcNameLookup.Ok
-                        (tc_core.tc-hygiene-global-call-name raw-text)
-                        (lower-hygiene-root-lookup-id
-                          scope.ctx
-                          scope.env
-                          raw-name
-                          resolved-id))]
-                    [(Err _)
-                      (tc_core.TcNameLookup.Ok
-                        (tc_core.tc-hygiene-global-call-name raw-text)
-                        raw-name)])
-                  (if (tc_core.tc-source-slash-qualified-id?
-                    (tc_core.tc-context-structural-session scope.ctx)
-                    (& raw-text)
-                    raw-name)
-                    (tc_core.TcNameLookup.Ok raw-text raw-name)
-                    (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                      scope.ctx
-                      scope.type-env
-                      raw-text
-                      raw-name
-                      false)))
-                  [(Ok name lookup-name-id)
-                    ;; `array-length`/`length` on a dynamic array and private
-                    ;; string intrinsics load fat-value fields directly instead of
-                    ;; calling runtime symbols. Other `length` argument types keep
-                    ;; the ordinary direct-call path.
-                    (let
-                      [source-id : i64
-                        (if hygiene-global
-                          (tc_core.macro-hygiene-global-source-name-id-or
-                            (tc_core.tc-context-structural-session scope.ctx)
-                            raw-name
-                            raw-name)
-                          raw-name)]
-                      [source-key-id : i64
-                        (tc_core.tc-env-name-key-id
+                    false)))
+                [(Ok name lookup-name-id)
+                  ;; `array-length`/`length` on a dynamic array and private
+                  ;; string intrinsics load fat-value fields directly instead of
+                  ;; calling runtime symbols. Other `length` argument types keep
+                  ;; the ordinary direct-call path.
+                  (let
+                    [source-id : i64
+                      (if hygiene-global
+                        (tc_core.macro-hygiene-global-source-name-id-or
                           (tc_core.tc-context-structural-session scope.ctx)
-                          source-id)]
-                      [hygiene-name : String
-                        (if hygiene-global
-                          (let
-                            [data : (Box LowerStateData)
-                              (lower-state-box state)]
-                            (match (lower-name-cache-lookup-id-ref
-                              (&
-                                (__tl-project-field (__tl-box-place data) names))
-                              source-key-id)
-                              [(Some logical-name) logical-name]
-                              [(No)
-                                (lower-hygiene-source-name-in-context-id
-                                  (lower-state-owner state)
-                                  scope.ctx
-                                  scope.type-env
-                                  raw-name)]))
-                          "")]
-                      [name-id : i64 source-key-id]
-                      [builtin-available : bool
-                        (or
-                          (if (cbi.compiler-builtin-private-intrinsic-id?
-                            name-id)
-                            (tc_core.tc-runtime-private-intrinsic-head?
-                              (tc_core.tc-context-structural-session scope.ctx)
-                              raw-name)
-                            (and
-                              cis.intern-macro-global-runtime-owned?
-                              (tc_core.macro-hygiene-global-runtime-binding-id?
-                                scope.ctx
-                                raw-name)))
-                          (lower-top-level-builtin-available-id?
-                            scope.ctx
-                            scope.type-env
-                            name-id))]
-                      ;; Macro hygiene retains the defining-module spelling in
-                      ;; `name`, while the typechecker classifies public Slice
-                      ;; intrinsics from their source name. Reuse that exact
-                      ;; shadow-aware classifier so generated declarations do
-                      ;; not lower slice-view as an ordinary external call.
-                      [slice-call-kind : tc_core.TcSliceViewCallKind
-                        (if cis.intern-macro-global-runtime-owned?
-                          (tc_core.tc-slice-view-call-kind-for-head
-                            scope.ctx
-                            scope.type-env
-                            raw-name
-                            source-id
-                            (lower-context-intern-str scope.ctx source-id))
-                          (tc_core.tc-slice-view-call-kind-name
-                            scope.ctx
-                            scope.type-env
-                            source-id
-                            (& (lower-context-intern-str scope.ctx source-id))))]
-                      [atomic-symbol : String
-                        (lower-atomic-call-symbol
-                          (lower-state-owner state)
-                          scope.ctx
-                          lookup-name-id)]
-                      ;; Typecheck classified the call from this binding.
-                      [head : i64
-                        (tc_core.tc-call-head-binding
-                          scope.ctx
-                          scope.type-env
-                          raw-name)]
-                      (cond
-                        [(> (string.string-length atomic-symbol) 0)
-                          (lower-atomic-call
-                            scope
-                            state
-                            atomic-symbol
-                            args
-                            result-ty
-                            origin)]
-                        [(and
-                            (lower-mode-fma? (lower-state-mode state))
-                            (or
-                              (lower-float-mul-add-public-target?
-                                scope.ctx
-                                name)
-                              (and
-                                hygiene-global
-                                (lower-float-mul-add-public-target?
-                                  scope.ctx
-                                  (& hygiene-name)))))
-                          (lower-float-mul-add-call
-                            scope
-                            state
-                            args
-                            (& result-ty)
-                            origin)]
-                        ;; Typecheck gives such a call no builtin spelling
-                        ;; (`tc-builtin-call-name-id`), so none of the
-                        ;; spelling-based arms below may claim it.
-                        [(and
-                            hygiene-global
-                            (tc_core.macro-hygiene-global-user-binding-id?
-                              scope.ctx
-                              raw-name))
-                          (lower-call-ordinary
-                            scope
-                            state
-                            func-id
-                            func
-                            hygiene-name
-                            (LowerCallNames raw-name lookup-name-id)
-                            args
-                            (& result-ty)
-                            origin)]
-                        ;; A head bound to anything but the builtin's own stdlib
-                        ;; helper calls that binding, as typecheck decided.
-                        ;; Public stdlib targets are matched by identity below.
-                        [(and
-                            (not
-                              (tc_core.tc-call-head-builtin?
-                                scope.ctx
-                                head
-                                source-id))
-                            (not
-                              (lower-float-bitcast-public-target?
-                                scope.ctx
-                                name))
-                            (not
-                              (lower-string-concat-public-target?
-                                scope.ctx
-                                name)))
-                          (lower-call-ordinary
-                            scope
-                            state
-                            func-id
-                            func
-                            (if hygiene-global
-                              hygiene-name
-                              name)
-                            (LowerCallNames raw-name lookup-name-id)
-                            args
-                            (& result-ty)
-                            origin)]
-                        [(and
-                            builtin-available
-                            (lower-atomic-pointer-name? name))
-                          (lower-atomic-pointer-call
-                            scope
-                            state
-                            name
-                            args
-                            result-ty
-                            origin)]
-                        [(and
-                            builtin-available
-                            (tc_core.tc-layout-query-name? name))
-                          (Err
-                            (lower-err-at-id
-                              scope.ctx
-                              origin
-                              (str_cat.str-cat
-                                "lower: "
-                                name
-                                " is compile-time only; wrap it in (comptime ...)")))]
-                        [(tc_core.tc-slice-call-split? slice-call-kind)
-                          (lower-slice-split-call
-                            scope
-                            state
-                            args
-                            (& result-ty)
-                            origin)]
-                        [(!= slice-call-kind tc_core.TcSliceViewCallKind.None)
-                          (lower-slice-view-call
-                            scope
-                            state
-                            args
-                            result-ty
-                            origin)]
-                        [(and
-                            (or
-                              (tc_core.tc-string-ref-helper-call-id?
+                          raw-name
+                          raw-name)
+                        raw-name)]
+                    [source-key-id : i64
+                      (tc_core.tc-env-name-key-id
+                        (tc_core.tc-context-structural-session scope.ctx)
+                        source-id)]
+                    [hygiene-name : String
+                      (if hygiene-global
+                        (let
+                          [data : (Box LowerStateData) (lower-state-box state)]
+                          (match (lower-name-cache-lookup-id-ref
+                            (& (__tl-project-field (__tl-box-place data) names))
+                            source-key-id)
+                            [(Some logical-name) logical-name]
+                            [(No)
+                              (lower-hygiene-source-name-in-context-id
+                                (lower-state-owner state)
                                 scope.ctx
                                 scope.type-env
-                                source-id
-                                name-id)
-                              (and
-                                builtin-available
-                                (cbi.compiler-builtin-lower-string-ref-call-id?
-                                  name-id)))
-                            (not
-                              (lower-call-args-borrow-temporary? scope (& args))))
-                          (lower-string-ref-call
-                            scope
-                            state
-                            source-id
-                            name
-                            args
-                            result-ty
-                            origin)]
-                        [(and
-                            (tc_core.tc-string-length-helper-call-id?
+                                raw-name)]))
+                        "")]
+                    [name-id : i64 source-key-id]
+                    [builtin-available : bool
+                      (or
+                        (if (cbi.compiler-builtin-private-intrinsic-id? name-id)
+                          (tc_core.tc-runtime-private-intrinsic-head?
+                            (tc_core.tc-context-structural-session scope.ctx)
+                            raw-name)
+                          (and
+                            cis.intern-macro-global-runtime-owned?
+                            (tc_core.macro-hygiene-global-runtime-binding-id?
+                              scope.ctx
+                              raw-name)))
+                        (lower-top-level-builtin-available-id?
+                          scope.ctx
+                          scope.type-env
+                          name-id))]
+                    ;; Macro hygiene retains the defining-module spelling in
+                    ;; `name`, while the typechecker classifies public Slice
+                    ;; intrinsics from their source name. Reuse that exact
+                    ;; shadow-aware classifier so generated declarations do
+                    ;; not lower slice-view as an ordinary external call.
+                    [slice-call-kind : tc_core.TcSliceViewCallKind
+                      (if cis.intern-macro-global-runtime-owned?
+                        (tc_core.tc-slice-view-call-kind-for-head
+                          scope.ctx
+                          scope.type-env
+                          raw-name
+                          source-id
+                          (lower-context-intern-str scope.ctx source-id))
+                        (tc_core.tc-slice-view-call-kind-name
+                          scope.ctx
+                          scope.type-env
+                          source-id
+                          (& (lower-context-intern-str scope.ctx source-id))))]
+                    [atomic-symbol : String
+                      (lower-atomic-call-symbol
+                        (lower-state-owner state)
+                        scope.ctx
+                        lookup-name-id)]
+                    ;; Typecheck classified the call from this binding.
+                    [head : i64
+                      (tc_core.tc-call-head-binding
+                        scope.ctx
+                        scope.type-env
+                        raw-name)]
+                    (cond
+                      [(> (string.string-length atomic-symbol) 0)
+                        (lower-atomic-call
+                          scope
+                          state
+                          atomic-symbol
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          (lower-mode-fma? (lower-state-mode state))
+                          (or
+                            (lower-float-mul-add-public-target? scope.ctx name)
+                            (and
+                              hygiene-global
+                              (lower-float-mul-add-public-target?
+                                scope.ctx
+                                (& hygiene-name)))))
+                        (lower-float-mul-add-call
+                          scope
+                          state
+                          args
+                          (& result-ty)
+                          origin)]
+                      ;; Typecheck gives such a call no builtin spelling
+                      ;; (`tc-builtin-call-name-id`), so none of the
+                      ;; spelling-based arms below may claim it.
+                      [(and
+                          hygiene-global
+                          (tc_core.macro-hygiene-global-user-binding-id?
+                            scope.ctx
+                            raw-name))
+                        (lower-call-ordinary
+                          scope
+                          state
+                          func-id
+                          func
+                          hygiene-name
+                          (LowerCallNames raw-name lookup-name-id)
+                          args
+                          (& result-ty)
+                          origin)]
+                      ;; A head bound to anything but the builtin's own stdlib
+                      ;; helper calls that binding, as typecheck decided.
+                      ;; Public stdlib targets are matched by identity below.
+                      [(and
+                          (not
+                            (tc_core.tc-call-head-builtin?
+                              scope.ctx
+                              head
+                              source-id))
+                          (not
+                            (lower-float-bitcast-public-target? scope.ctx name))
+                          (not
+                            (lower-string-concat-public-target? scope.ctx name)))
+                        (lower-call-ordinary
+                          scope
+                          state
+                          func-id
+                          func
+                          (if hygiene-global
+                            hygiene-name
+                            name)
+                          (LowerCallNames raw-name lookup-name-id)
+                          args
+                          (& result-ty)
+                          origin)]
+                      [(and builtin-available (lower-atomic-pointer-name? name))
+                        (lower-atomic-pointer-call
+                          scope
+                          state
+                          name
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          builtin-available
+                          (tc_core.tc-layout-query-name? name))
+                        (Err
+                          (lower-err-at-id
+                            scope.ctx
+                            origin
+                            (str_cat.str-cat
+                              "lower: "
+                              name
+                              " is compile-time only; wrap it in (comptime ...)")))]
+                      [(tc_core.tc-slice-call-split? slice-call-kind)
+                        (lower-slice-split-call
+                          scope
+                          state
+                          args
+                          (& result-ty)
+                          origin)]
+                      [(!= slice-call-kind tc_core.TcSliceViewCallKind.None)
+                        (lower-slice-view-call
+                          scope
+                          state
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          (or
+                            (tc_core.tc-string-ref-helper-call-id?
                               scope.ctx
                               scope.type-env
                               source-id
                               name-id)
-                            (not
-                              (lower-call-args-borrow-temporary? scope (& args))))
-                          (lower-array-length
-                            scope
+                            (and
+                              builtin-available
+                              (cbi.compiler-builtin-lower-string-ref-call-id?
+                                name-id)))
+                          (not
+                            (lower-call-args-borrow-temporary? scope (& args))))
+                        (lower-string-ref-call
+                          scope
+                          state
+                          source-id
+                          name
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          (tc_core.tc-string-length-helper-call-id?
+                            scope.ctx
+                            scope.type-env
+                            source-id
+                            name-id)
+                          (not
+                            (lower-call-args-borrow-temporary? scope (& args))))
+                        (lower-array-length
+                          scope
+                          state
+                          cbi.compiler-builtin-id-tl-private-string-length
+                          "__tl_string_length"
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          (lower-string-eq-helper-call-id?
+                            scope.ctx
+                            scope.env
                             state
-                            cbi.compiler-builtin-id-tl-private-string-length
-                            "__tl_string_length"
-                            args
-                            result-ty
-                            origin)]
-                        [(and
-                            (lower-string-eq-helper-call-id?
+                            scope.type-env
+                            source-id
+                            name-id)
+                          (not
+                            (lower-call-args-borrow-temporary? scope (& args))))
+                        (lower-string-eq-call scope state args result-ty origin)]
+                      [(lower-private-string-to-int-helper-call-id?
+                          scope.ctx
+                          scope.type-env
+                          name-id)
+                        (lower-string-to-int-call
+                          scope
+                          state
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          (or
+                            (lower-string-concat-public-target? scope.ctx name)
+                            (lower-string-concat-legacy-call-id?
                               scope.ctx
                               scope.env
                               state
                               scope.type-env
                               source-id
-                              name-id)
-                            (not
-                              (lower-call-args-borrow-temporary? scope (& args))))
-                          (lower-string-eq-call
-                            scope
-                            state
-                            args
-                            result-ty
-                            origin)]
-                        [(lower-private-string-to-int-helper-call-id?
-                            scope.ctx
-                            scope.type-env
-                            name-id)
-                          (lower-string-to-int-call
-                            scope
-                            state
-                            args
-                            result-ty
-                            origin)]
-                        [(and
-                            (or
-                              (lower-string-concat-public-target?
-                                scope.ctx
-                                name)
-                              (lower-string-concat-legacy-call-id?
-                                scope.ctx
-                                scope.env
-                                state
-                                scope.type-env
-                                source-id
-                                name-id))
-                            (not
-                              (lower-call-args-borrow-temporary? scope (& args))))
-                          (lower-string-concat-call
-                            scope
-                            state
-                            source-id
-                            name
-                            args
-                            result-ty
-                            origin)]
-                        [(or
-                            (lower-float-bitcast-public-target? scope.ctx name)
-                            (and
-                              builtin-available
-                              (cbi.compiler-builtin-lower-float-bitcast-id?
-                                name-id)))
-                          (lower-float-bitcast-call
-                            scope
-                            state
-                            args
-                            result-ty
-                            origin)]
-                        [(and
+                              name-id))
+                          (not
+                            (lower-call-args-borrow-temporary? scope (& args))))
+                        (lower-string-concat-call
+                          scope
+                          state
+                          source-id
+                          name
+                          args
+                          result-ty
+                          origin)]
+                      [(or
+                          (lower-float-bitcast-public-target? scope.ctx name)
+                          (and
                             builtin-available
-                            (cbi.compiler-builtin-lower-length-call-id? name-id)
-                            (not
-                              (lower-call-args-borrow-temporary? scope (& args))))
-                          (lower-array-length
-                            scope
-                            state
-                            source-id
-                            name
-                            args
-                            result-ty
-                            origin)]
-                        [(and
-                            (= head -1)
-                            (>=
-                              (tc_core.tc-cpu-query-spelling-kind source-id)
-                              0))
-                          (lower-cpu-query-call
-                            scope
-                            state
-                            args
-                            (tc_core.tc-cpu-query-spelling-kind source-id)
-                            origin)]
-                        [(and
-                            (>=
-                              (tc_core.tc-process-syscall-spelling-kind
-                                source-id)
-                              0)
-                            (>=
-                              (tc_core.tc-process-syscall-kind
-                                scope.ctx
-                                raw-name
-                                source-id
-                                head)
-                              0))
-                          (lower-process-syscall-call
-                            scope
-                            state
-                            args
+                            (cbi.compiler-builtin-lower-float-bitcast-id?
+                              name-id)))
+                        (lower-float-bitcast-call
+                          scope
+                          state
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          builtin-available
+                          (cbi.compiler-builtin-lower-length-call-id? name-id)
+                          (not
+                            (lower-call-args-borrow-temporary? scope (& args))))
+                        (lower-array-length
+                          scope
+                          state
+                          source-id
+                          name
+                          args
+                          result-ty
+                          origin)]
+                      [(and
+                          (= head -1)
+                          (>= (tc_core.tc-cpu-query-spelling-kind source-id) 0))
+                        (lower-cpu-query-call
+                          scope
+                          state
+                          args
+                          (tc_core.tc-cpu-query-spelling-kind source-id)
+                          origin)]
+                      [(and
+                          (>=
                             (tc_core.tc-process-syscall-spelling-kind source-id)
-                            result-ty
-                            origin)]
-                        [(and
-                            builtin-available
-                            (cbi.compiler-builtin-c-fn-check-id? name-id))
-                          (lower-c-fn-check-call scope state args result-ty)]
-                        [(and
-                            builtin-available
-                            (lower-arena-builtin-id? name-id))
-                          (lower-arena-builtin-call
-                            scope
-                            state
-                            name-id
-                            args
-                            result-ty)]
-                        [(and
-                            builtin-available
-                            (cbi.compiler-builtin-lower-float-sqrt-id? name-id))
-                          (lower-float-sqrt-call
-                            scope
-                            state
-                            args
-                            (& result-ty)
-                            origin)]
-                        [(and
-                            builtin-available
-                            (cbi.compiler-builtin-lower-float-mul-add-id?
-                              name-id))
-                          (lower-float-mul-add-call
-                            scope
-                            state
-                            args
-                            (& result-ty)
-                            origin)]
-                        [(and
-                            builtin-available
-                            (cbi.compiler-builtin-lower-tls-current-arena-id?
-                              name-id))
-                          (lower-tls-current-arena-call
-                            scope
-                            state
-                            name-id
-                            args
-                            result-ty)]
-                        [(and
-                            builtin-available
-                            (lower-bootstrap-runtime-builtin-id? name-id))
-                          (lower-bootstrap-runtime-call
-                            scope
-                            state
-                            source-id
-                            name
-                            args
-                            result-ty
-                            origin)]
-                        [(lower-comptime-error-source-or-lookup-id?
-                            (lower-state-owner state)
-                            source-id
-                            name-id)
-                          (Err
-                            (lower-err-at-id
+                            0)
+                          (>=
+                            (tc_core.tc-process-syscall-kind
                               scope.ctx
-                              origin
-                              "lower: comptime-error is compile-time only"))]
-                        [else
-                          (lower-call-ordinary
-                            scope
-                            state
-                            func-id
-                            func
-                            (if hygiene-global
-                              hygiene-name
-                              name)
-                            (LowerCallNames raw-name lookup-name-id)
-                            args
-                            (& result-ty)
-                            origin)]))]
-                  [(Err message)
-                    (Err (lower-err-at-id scope.ctx origin message))]))))]
+                              raw-name
+                              source-id
+                              head)
+                            0))
+                        (lower-process-syscall-call
+                          scope
+                          state
+                          args
+                          (tc_core.tc-process-syscall-spelling-kind source-id)
+                          result-ty
+                          origin)]
+                      [(and
+                          builtin-available
+                          (cbi.compiler-builtin-c-fn-check-id? name-id))
+                        (lower-c-fn-check-call scope state args result-ty)]
+                      [(and builtin-available (lower-arena-builtin-id? name-id))
+                        (lower-arena-builtin-call
+                          scope
+                          state
+                          name-id
+                          args
+                          result-ty)]
+                      [(and
+                          builtin-available
+                          (cbi.compiler-builtin-lower-float-sqrt-id? name-id))
+                        (lower-float-sqrt-call
+                          scope
+                          state
+                          args
+                          (& result-ty)
+                          origin)]
+                      [(and
+                          builtin-available
+                          (cbi.compiler-builtin-lower-float-mul-add-id? name-id))
+                        (lower-float-mul-add-call
+                          scope
+                          state
+                          args
+                          (& result-ty)
+                          origin)]
+                      [(and
+                          builtin-available
+                          (cbi.compiler-builtin-lower-tls-current-arena-id?
+                            name-id))
+                        (lower-tls-current-arena-call
+                          scope
+                          state
+                          name-id
+                          args
+                          result-ty)]
+                      [(and
+                          builtin-available
+                          (lower-bootstrap-runtime-builtin-id? name-id))
+                        (lower-bootstrap-runtime-call
+                          scope
+                          state
+                          source-id
+                          name
+                          args
+                          result-ty
+                          origin)]
+                      [(lower-comptime-error-source-or-lookup-id?
+                          (lower-state-owner state)
+                          source-id
+                          name-id)
+                        (Err
+                          (lower-err-at-id
+                            scope.ctx
+                            origin
+                            "lower: comptime-error is compile-time only"))]
+                      [else
+                        (lower-call-ordinary
+                          scope
+                          state
+                          func-id
+                          func
+                          (if hygiene-global
+                            hygiene-name
+                            name)
+                          (LowerCallNames raw-name lookup-name-id)
+                          args
+                          (& result-ty)
+                          origin)]))]
+                [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))))]
       [_
         (let
           [first-var : i64 (lower-state-next-var state)]
@@ -45911,24 +45881,24 @@
               bound-result)])]
       [(ast.AstExpr.Var name)
         (let
-            [inline-global? : bool
-              (and
-                (not (sym_i64_env.sym-i64-contains-id scope.env name))
-                (match (lower-scope-lookup-symbol-type-id scope state name)
-                  [(Ok var-ty)
-                    (lower-borrow-place-value-reference? scope.ctx var-ty)]
-                  [_ false]))]
-            (lower-state-home-pin!
-              state
-              (sym_i64_env.sym-i64-lookup-id-or
-                scope.env
-                name
-                (csym.compiler-symbols-missing-handle)))
-            (match (try (lower-mutable-var-address-id scope state name origin))
-              [(LowerExpr.Expr addressed address ty)
-                (if inline-global?
-                  (lower-store-place-fixed-direct addressed address ty)
-                  (lower-store-place-fixed addressed address ty))]))]
+          [inline-global? : bool
+            (and
+              (not (sym_i64_env.sym-i64-contains-id scope.env name))
+              (match (lower-scope-lookup-symbol-type-id scope state name)
+                [(Ok var-ty)
+                  (lower-borrow-place-value-reference? scope.ctx var-ty)]
+                [_ false]))]
+          (lower-state-home-pin!
+            state
+            (sym_i64_env.sym-i64-lookup-id-or
+              scope.env
+              name
+              (csym.compiler-symbols-missing-handle)))
+          (match (try (lower-mutable-var-address-id scope state name origin))
+            [(LowerExpr.Expr addressed address ty)
+              (if inline-global?
+                (lower-store-place-fixed-direct addressed address ty)
+                (lower-store-place-fixed addressed address ty))]))]
       [(ast.AstExpr.StructGet receiver field)
         (match (lower-capture-store-place scope state receiver origin)
           [(ResultLowerStorePlace.Ok captured parent)
@@ -46048,8 +46018,7 @@
   (let
     [semantic : i64 (lower-context-semantic-id (& scope.ctx) place-id)]
     (match (tc_core.tc-context-expr-get scope.ctx semantic)
-      [(Var name)
-        (lower-mutable-var-address-id scope state name origin)]
+      [(Var name) (lower-mutable-var-address-id scope state name origin)]
       [(StructGet receiver-box field)
         (let
           [lowered
@@ -47763,7 +47732,10 @@
               (set! cur inner)]
             [(ast.AstExpr.Var name)
               (return
-                (lower-snapshot-name-may-denote-root? (& proof.ctx) name proof.name))]
+                (lower-snapshot-name-may-denote-root?
+                  (& proof.ctx)
+                  name
+                  proof.name))]
             [_ (return false)]))))
     false))
 
@@ -47808,7 +47780,10 @@
                     [(ast.AstExpr.Literal _) (return written)]
                     [(ast.AstExpr.Var name)
                       (return
-                        (if (lower-snapshot-name-may-denote-root? (& proof.ctx) name proof.name)
+                        (if (lower-snapshot-name-may-denote-root?
+                          (& proof.ctx)
+                          name
+                          proof.name)
                           -1
                           written))]
                     [(or (ast.AstExpr.StructGet place _)
@@ -47844,7 +47819,10 @@
                               after))))]
                     [(ast.AstExpr.Set target value)
                       (return
-                        (if (lower-snapshot-name-may-denote-root? (& proof.ctx) target proof.name)
+                        (if (lower-snapshot-name-may-denote-root?
+                          (& proof.ctx)
+                          target
+                          proof.name)
                           -1
                           (lower-alias-scan-written
                             (lower-alias-scan
@@ -74717,8 +74695,7 @@
       (lower-name-disagreement (& scope.ctx) state raw-name-id lookup-name-id)]
     (when
       (> (string.string-length message) 0)
-      (return
-        (LowerSlotStore.Err (lower-err-at-id scope.ctx origin message)))))
+      (return (LowerSlotStore.Err (lower-err-at-id scope.ctx origin message)))))
   (let
     [variant-handle : i64
       (tc_core.tc-typed-expression-variant-handle
@@ -75105,42 +75082,40 @@
           outgoing-stack-args?)]
       [(Var name)
         (or
-            ;; A typed global binding has no local IR binding. Its storage
-            ;; outlives this frame, including a mutable borrow of that storage.
-            (and
-              (not (sym_i64_env.sym-i64-contains-id scope.env name))
-              (match (tc_core.tc-lookup-id scope.type-env name)
-                [(Ok _) true]
-                [(Err _) false]))
-            (and
-              (lower-tail-call-safe-param-aggregate-arg?
-                scope.ctx
-                state
-                scope.env
-                expr)
-              (match (tc_core.tc-lookup-id scope.type-env name)
-                [(Ok ty)
-                  (let
-                    [resolved : ast.AstType
-                      (tc_core.tc-type-strip-region
-                        (tc_core.tc-resolve-type scope.ctx ty))]
-                    (match (& resolved)
-                      [(or (Ref _ _) (MutRef _ _)) true]
-                      [_
-                        (and
-                          (lower-type-inline-storage? scope.ctx (& resolved))
-                          (not
-                            (lower-type-register-resident?
+          ;; A typed global binding has no local IR binding. Its storage
+          ;; outlives this frame, including a mutable borrow of that storage.
+          (and
+            (not (sym_i64_env.sym-i64-contains-id scope.env name))
+            (match (tc_core.tc-lookup-id scope.type-env name)
+              [(Ok _) true]
+              [(Err _) false]))
+          (and
+            (lower-tail-call-safe-param-aggregate-arg?
+              scope.ctx
+              state
+              scope.env
+              expr)
+            (match (tc_core.tc-lookup-id scope.type-env name)
+              [(Ok ty)
+                (let
+                  [resolved : ast.AstType
+                    (tc_core.tc-type-strip-region
+                      (tc_core.tc-resolve-type scope.ctx ty))]
+                  (match (& resolved)
+                    [(or (Ref _ _) (MutRef _ _)) true]
+                    [_
+                      (and
+                        (lower-type-inline-storage? scope.ctx (& resolved))
+                        (not
+                          (lower-type-register-resident? scope.ctx (& resolved)))
+                        (not
+                          (and
+                            outgoing-stack-args?
+                            (lower-tail-call-sysv-memory-param-type?
                               scope.ctx
-                              (& resolved)))
-                          (not
-                            (and
-                              outgoing-stack-args?
-                              (lower-tail-call-sysv-memory-param-type?
-                                scope.ctx
-                                (lower-state-mode state)
-                                resolved))))]))]
-                [(Err _) false])))]
+                              (lower-state-mode state)
+                              resolved))))]))]
+              [(Err _) false])))]
       [(or (StructGet receiver _) (TupleRef receiver _))
         (lower-tail-call-external-place?
           scope
