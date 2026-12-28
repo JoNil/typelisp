@@ -2020,6 +2020,11 @@
                 " has no address in a dynamic image"))))))
     ;; The static writer's merged unwind and SFrame tables, sized before
     ;; layout and relocated once the code is placed.
+    (when
+      (unwind.needs-text-offsets? g)
+      (match (layout.place-text! g 0)
+        [(Ok _) unit]
+        [(Err why) (return (fail why))]))
     (let
       [frames : unwind.Prepared
         (match (unwind.prepare! g)

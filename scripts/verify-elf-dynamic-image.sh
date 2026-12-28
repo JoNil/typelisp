@@ -159,6 +159,39 @@ cp tests/fixtures/elf-dynamic-image/tls-lib-sframe.o.in "$WORK/tls-dso-sframe/li
 tls_dso "$WORK/tls-dso-sframe"
 expect "$WORK/tls-dso-sframe/dso.readelf" '^  GNU_SFRAME +0x'
 
+gcc -c -x assembler -o "$WORK/runs.o" - <<'EOF'
+.section .fini,"ax"
+.globl fini_run
+fini_run: .fill 13,1,0x90
+ret
+.section .init,"ax"
+.globl init_run
+init_run: .fill 21,1,0x90
+ret
+EOF
+reordered="$WORK/reordered.so"
+"$WORK/oracle" --dynamic-link dso "$reordered" - - "$WORK/tls-dso-sframe/lib.o" \
+    "$WORK/runs.o" "$LIBC" "$LDSO" "$LIBGCC_S"
+readelf -Wl --dyn-syms "$reordered" > "$reordered.headers"
+readelf --debug-dump=frames "$reordered" > "$reordered.frames"
+init=$(awk '$NF == "init_run" {print "0x" $2}' "$reordered.headers")
+fini=$(awk '$NF == "fini_run" {print "0x" $2}' "$reordered.headers")
+first=$(awk '$4 == "FUNC" && $7 != "UND" && $NF == "lib_value" {print "0x" $2}' "$reordered.headers")
+[ -n "$init" ] && [ -n "$fini" ] && [ -n "$first" ] &&
+    [ "$((init))" -lt "$((fini))" ] && [ "$((fini))" -lt "$((first))" ] ||
+    fail "expected .init and .fini before lib_value"
+awk '$4 == "FUNC" && $7 != "UND" {print $2, $3, $NF}' "$reordered.headers" |
+    while read -r pc size name; do
+        end=$(printf '%016x' "$((0x$pc + size))")
+        grep -Fq "pc=$pc..$end" "$reordered.frames" || fail "wrong FDE range for $name"
+    done
+set -- $(awk '$1 == "GNU_SFRAME" {print $2, $3}' "$reordered.headers")
+[ "$#" -eq 2 ] || fail "missing GNU_SFRAME after text reordering"
+sframe_v3_header_size=28
+delta=$(od -An -td8 -j"$(($1 + sframe_v3_header_size))" -N8 "$reordered")
+[ "$(($2 + sframe_v3_header_size + delta))" -eq "$((first))" ] ||
+    fail "first SFrame descriptor does not start at lib_value"
+
 # DSO against a GNU-linked provider, then linked and dlopened by the system.
 gcc -O1 -fPIC -c -x c "$SRC/dynamic-provider.c.in" -o "$WORK/provider.o"
 ld -shared "$WORK/provider.o" -soname libprov.so -o "$WORK/libprov.so"
