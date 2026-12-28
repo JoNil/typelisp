@@ -12,7 +12,6 @@
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_owned_view as owned_view)
-(import compiler_parallel_move as pmove)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
@@ -363,8 +362,7 @@
               tsb
               func
               ti
-              (& (ir.compiler-ir-representation-index-empty))
-              abi)]
+              (& (ir.compiler-ir-representation-index-empty)))]
           [prep : reg.CompilerRegPlanPrepared
             (reg.compiler-reg-plan-prepared-empty)]
           [scan : reg.CompilerRegPlanScan
@@ -7013,46 +7011,36 @@
             (& (reg.compiler-reg-assignment-lookup assignments 2))
             (cabi.compiler-abi-xmm-register-id 2)))])))
 
+;; Every argument keeps a register, not only a float that arrives where the call
+;; wants it.
+(cfg
+  test
+  (define (compiler-reg-mixed-float-call-args-ok?
+    [target-abi : cabi.CompilerRegTargetAbi]) : bool
+    (match (compiler-reg-plan-function-scalar-for-abi
+      target-abi
+      (& (compiler-reg-mixed-float-call-arg-function)))
+      [(Plan assignments ineligible _ _ _ _)
+        (begin
+          (for [v (iterator.range 0 4)]
+            (when
+              (or
+                (live.compiler-live-set-contains? ineligible v)
+                (not
+                  (compiler-reg-location-any-register?
+                    (reg.compiler-reg-assignment-lookup assignments v))))
+              (return false)))
+          true)])))
+
 (cfg
   test
   (define (compiler-reg-scalar-mixed-float-call-args-ok?) : bool
-    (match (compiler-reg-plan-function-scalar-for-abi
-      Linux
-      (& (compiler-reg-mixed-float-call-arg-function)))
-      [(Plan assignments ineligible _ _ _ _)
-        (and
-          (live.compiler-live-set-contains? ineligible 0)
-          (not (live.compiler-live-set-contains? ineligible 1))
-          (not (live.compiler-live-set-contains? ineligible 2))
-          (not (live.compiler-live-set-contains? ineligible 3))
-          (compiler-reg-unassigned? assignments 0)
-          (and
-            (compiler-reg-unassigned? assignments 1)
-            (compiler-reg-unassigned? assignments 2))
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 3))
-            (cabi.compiler-abi-xmm-register-id 2)))])))
+    (compiler-reg-mixed-float-call-args-ok? Linux)))
 
 (cfg
   test
   (define (compiler-reg-scalar-win64-mixed-float-call-args-ok?) : bool
-    (match (compiler-reg-plan-function-scalar-for-abi
-      Windows
-      (& (compiler-reg-mixed-float-call-arg-function)))
-      [(Plan assignments ineligible _ _ _ _)
-        (and
-          (live.compiler-live-set-contains? ineligible 0)
-          (not (live.compiler-live-set-contains? ineligible 1))
-          (not (live.compiler-live-set-contains? ineligible 2))
-          (not (live.compiler-live-set-contains? ineligible 3))
-          (compiler-reg-unassigned? assignments 0)
-          (compiler-reg-unassigned? assignments 1)
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 2))
-            (cabi.compiler-abi-xmm-register-id 2))
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 3))
-            (cabi.compiler-abi-xmm-register-id 3)))])))
+    (compiler-reg-mixed-float-call-args-ok? Windows)))
 
 (cfg
   test
@@ -7067,13 +7055,16 @@
           ;; All seven parameters live across an Internal call. Its volatile
           ;; RSI/RDI cannot hold any of them; only five nonvolatile homes remain.
           (not
-            (reg.compiler-reg-assignments-use-register?
-              assignments
-              cabi.compiler-reg-id-rsi))
-          (not
-            (reg.compiler-reg-assignments-use-register?
-              assignments
-              cabi.compiler-reg-id-rdi))
+            (any? [v (iterator.range 0 8)]
+              (or
+                (reg.compiler-reg-assignment-table-var-uses-register?
+                  assignments
+                  v
+                  cabi.compiler-reg-id-rsi)
+                (reg.compiler-reg-assignment-table-var-uses-register?
+                  assignments
+                  v
+                  cabi.compiler-reg-id-rdi))))
           (= (compiler-reg-spill-count assignments) 2))])))
 
 (cfg
@@ -8621,41 +8612,43 @@
         index)
         [(State _ out)
           (match (reg.compiler-reg-assignment-table-lookup out 1)
-            [(Some location)
-              (reg.compiler-reg-location-primary-register (& location))]
-            [(No) cabi.compiler-reg-id-invalid])]))))
+            [(Some (Register found)) found]
+            [_ cabi.compiler-reg-id-invalid])]))))
 
 (cfg
   test
-  (define (compiler-reg-register-id-range-roundtrips?
-    [reg-id : i64]
-    [end : i64]) : bool
-    (if (>= reg-id end)
-      true
-      (and
-        (=
-          (cabi.compiler-abi-register-id-from-spelling
-            (cabi.compiler-abi-register-spelling reg-id))
-          reg-id)
-        (compiler-reg-register-id-range-roundtrips? (+ reg-id 1) end)))))
+  (define (compiler-reg-register-range-spelled?
+    [base : i64]
+    [count : i64]
+    [prefix : (& str)]) : bool
+    (let
+      [ok : bool true]
+      (for [index (iterator.range 0 count)]
+        (unless
+          (string.eq
+            (cabi.compiler-abi-register-spelling (+ base index))
+            (str_cat.str-cat (string.copy prefix) (string.int->string index)))
+          (set! ok false)))
+      ok)))
 
 (cfg
   test
   (define (compiler-reg-canonical-register-ids-ok?) : bool
     (and
-      ;; Every canonical ID round-trips through the cold spelling boundary.
-      (compiler-reg-register-id-range-roundtrips?
-        cabi.compiler-reg-id-rax
-        (+ cabi.compiler-reg-id-r15 1))
-      (compiler-reg-register-id-range-roundtrips?
+      ;; Each register range has its own spellings; compiler_abi_tests reads
+      ;; the general-purpose ones back.
+      (compiler-reg-register-range-spelled?
         cabi.compiler-reg-id-xmm-base
-        (+ cabi.compiler-reg-id-xmm-base cabi.compiler-reg-id-family-count))
-      (compiler-reg-register-id-range-roundtrips?
+        cabi.compiler-reg-id-family-count
+        "%xmm")
+      (compiler-reg-register-range-spelled?
         cabi.compiler-reg-id-vec-base
-        (+ cabi.compiler-reg-id-vec-base cabi.compiler-reg-id-family-count))
-      (compiler-reg-register-id-range-roundtrips?
+        cabi.compiler-reg-id-family-count
+        "%vec")
+      (compiler-reg-register-range-spelled?
         cabi.compiler-reg-id-mask-base
-        (+ cabi.compiler-reg-id-mask-base cabi.compiler-reg-id-mask-count))
+        cabi.compiler-reg-id-mask-count
+        "%k")
       ;; Constructors reject values outside their compact domains.
       (= (cabi.compiler-abi-xmm-register-id -1) cabi.compiler-reg-id-invalid)
       (= (cabi.compiler-abi-xmm-register-id 32) cabi.compiler-reg-id-invalid)
@@ -8663,13 +8656,7 @@
       (= (cabi.compiler-abi-vector-register-id 32) cabi.compiler-reg-id-invalid)
       (= (cabi.compiler-abi-mask-register-id -1) cabi.compiler-reg-id-invalid)
       (= (cabi.compiler-abi-mask-register-id 8) cabi.compiler-reg-id-invalid)
-      ;; Width-specific vector spellings share ownership without losing class.
-      (=
-        (cabi.compiler-abi-register-id-from-spelling "%ymm31")
-        (cabi.compiler-abi-vector-register-id 31))
-      (=
-        (cabi.compiler-abi-register-id-from-spelling "%zmm31")
-        (cabi.compiler-abi-vector-register-id 31))
+      ;; Scalar and vector homes share ownership without losing class.
       (cabi.compiler-abi-registers-overlap?
         (cabi.compiler-abi-xmm-register-id 31)
         (cabi.compiler-abi-vector-register-id 31))
@@ -8746,17 +8733,11 @@
       [boundary-reuse : reg.CompilerRegIntervalSeq
         (compiler-reg-xmm-ownership-intervals 0 2 2 6)]
       (and
-        ;; AVX2/AVX-512 spellings and the width-neutral allocator home all own
-        ;; the same physical register as an f32/f64 scalar XMM spelling.
+        ;; The width-neutral vector home owns the same physical register as an
+        ;; f32/f64 scalar XMM home.
         (reg.compiler-reg-registers-overlap?
           (cabi.compiler-abi-xmm-register-id 6)
           (cabi.compiler-abi-vector-register-id 6))
-        (reg.compiler-reg-registers-overlap?
-          (cabi.compiler-abi-xmm-register-id 6)
-          (cabi.compiler-abi-register-id-from-spelling "%ymm6"))
-        (reg.compiler-reg-registers-overlap?
-          (cabi.compiler-abi-xmm-register-id 6)
-          (cabi.compiler-abi-register-id-from-spelling "%zmm6"))
         (not
           (reg.compiler-reg-registers-overlap?
             (cabi.compiler-abi-xmm-register-id 6)
@@ -8766,24 +8747,16 @@
             (cabi.compiler-abi-xmm-register-id 6)
             (cabi.compiler-abi-mask-register-id 6)))
         (=
-          (reg.compiler-reg-xmm-family-index
+          (cabi.compiler-abi-register-vector-family-index
             (cabi.compiler-abi-xmm-register-id 13))
           13)
         (=
-          (reg.compiler-reg-xmm-family-index
-            (cabi.compiler-abi-register-id-from-spelling "%ymm13"))
-          13)
-        (=
-          (reg.compiler-reg-xmm-family-index
-            (cabi.compiler-abi-register-id-from-spelling "%zmm13"))
-          13)
-        (=
-          (reg.compiler-reg-xmm-family-index
+          (cabi.compiler-abi-register-vector-family-index
             (cabi.compiler-abi-vector-register-id 13))
           13)
         (=
-          (reg.compiler-reg-xmm-family-index
-            (cabi.compiler-abi-register-id-from-spelling "%xmm06"))
+          (cabi.compiler-abi-register-vector-family-index
+            (cabi.compiler-abi-mask-register-id 6))
           -1)
         ;; Deliberate f32/f64-vs-vector collisions reject physical index 6 at
         ;; every emitted width and select the next vector home.
@@ -10757,7 +10730,7 @@
         (reg.compiler-reg-id-seq-prepend
           (cabi.compiler-abi-xmm-register-id 1)
           (clone-compiler-reg-id-seq
-            (reg.compiler-reg-xmm-registers-for-abi target-abi))))]
+            (reg.compiler-reg-xmm-registers-for-abi target-abi true))))]
     [registers : reg.CompilerRegIdSeq
       (reg.compiler-reg-id-seq-append
         (reg.compiler-reg-greedy-integer-pool-for-abi (Linux))
@@ -12104,10 +12077,10 @@
     [(Plan assignments ineligible _ _ _ _)
       (and
         (not (live.compiler-live-set-contains? ineligible 0))
-        (compiler-reg-unassigned? assignments 0)
-        (reg.compiler-reg-location-register?
-          (& (reg.compiler-reg-assignment-lookup assignments 2))
-          (cabi.compiler-abi-xmm-register-id 2)))]))
+        (compiler-reg-location-any-register?
+          (reg.compiler-reg-assignment-lookup assignments 0))
+        (compiler-reg-location-any-register?
+          (reg.compiler-reg-assignment-lookup assignments 2)))]))
 
 (define (compiler-reg-ineligible-ok?) : bool
   (match (compiler-reg-plan-function (compiler-reg-ineligible-function))
@@ -12199,10 +12172,11 @@
           (& (reg.compiler-reg-assignment-lookup assignments 2))
           cabi.compiler-reg-id-rdx))]))
 
-(define (compiler-reg-scalar-win64-indirect-call-arg-cap-ok?) : bool
+(define (compiler-reg-scalar-win64-indirect-call-args-ok?) : bool
   (let
     [ok : bool true]
-    ;; The hidden closure environment consumes one of six Internal positions.
+    ;; The hidden closure environment takes one of six Internal positions, so
+    ;; the last of six arguments goes on the stack.
     (for [count (iterator.range 4 7)]
       (match (compiler-reg-plan-function-scalar-for-abi
         Windows
@@ -12212,9 +12186,7 @@
           (for [i (iterator.range 1 (+ count 1))]
             (set!
               ok
-              (and
-                ok
-                (= (live.compiler-live-set-contains? ineligible i) (= count 6)))))]))
+              (and ok (not (live.compiler-live-set-contains? ineligible i)))))]))
     ok))
 
 (define (compiler-reg-scalar-function-intervals-ok?) : bool
@@ -12537,18 +12509,10 @@
           assignment-index
           4
           cabi.compiler-reg-id-r14)
-        (=
-          (reg.compiler-reg-assignment-table-primary-register-home
-            assignment-index
-            4)
+        (reg.compiler-reg-assignment-table-var-uses-register?
+          assignment-index
+          4
           cabi.compiler-reg-id-r13)
-        (reg.compiler-reg-assignments-use-register?
-          assignments
-          cabi.compiler-reg-id-r14)
-        (not
-          (reg.compiler-reg-assignments-use-register?
-            assignments
-            cabi.compiler-reg-id-r15))
         (reg.compiler-reg-var-live-over-range? starts ends 1 5 7)
         (not (reg.compiler-reg-var-live-over-range? starts ends 1 6 7))
         (not
@@ -13791,7 +13755,6 @@
                     (compiler-reg-spill-coalesce-function))
                     [(Plan spill-assignments _ _ _ _ _)
                       (and
-                        (compiler-reg-move-list-parallel-decision-ok?)
                         (compiler-reg-same-location? chain-assignments 0 1)
                         (compiler-reg-same-location? chain-assignments 1 2)
                         (compiler-reg-same-location? phi-assignments 0 1)
@@ -14097,6 +14060,7 @@
                     [(No) false])
                   "stack tail forwarders preserve the ordinary-call register homes"))])]))))
 
+;; A tail call of `count` arguments, the first of them a value.
 (define (compiler-reg-tail-overflow-function [count : i64]) : ir.CompilerIrFunction
   (let
     [args : String "%0"]
@@ -14114,23 +14078,60 @@
          }"))))
 
 (test
-  regalloc-tail-stack-overflow-boundary
+  regalloc-any-number-of-arguments-may-have-registers
   (for [abi (iterator.range 0 2)]
     (let
       [target : cabi.CompilerRegTargetAbi
         (if (= abi 0)
           (Linux)
           (Windows))]
-      [limit : i64
-        (* 2 (cabi.compiler-abi-gp-arg-register-count target (Internal)))]
-      (for [extra (iterator.range 0 2)]
+      (for [count (iterator.range 1 30)]
         (match (compiler-reg-plan-function-scalar-for-abi
           target
-          (& (compiler-reg-tail-overflow-function (+ limit extra))))
+          (& (compiler-reg-tail-overflow-function count)))
           [(Plan _ blocked _ _ _ _)
             (test.assert-true
-              (= (live.compiler-live-set-contains? blocked 0) (= extra 1))
-              "the tail GP overflow limit includes its boundary and rejects the next argument")])))))
+              (not (live.compiler-live-set-contains? blocked 0))
+              "an argument of a wide call may have a register")])))))
+
+(test
+  regalloc-only-groups-and-callees-of-calls-stay-in-memory
+  ;; %0 is a group, %1 a callee, %2 to %5 are integers and floats.
+  (for [call
+    (array
+      "%6 = call use(%5, %0, %3, %2, %4) : i64"
+      "%6 = call* %1(%5, %0, %3, %2, %4) : i64"
+      "%6 = call_c* %1(%5, %0, %3, %2, %4) : i64")]
+    (let
+      [indirect? : bool (string.contains call "%1")]
+      [func
+        (irt.func
+          (str_cat.str-cat
+            "function @kinds(s=%0:String, p=%1:i64, a=%2:i64, x=%3:f64, b=%4:i64, y=%5:f32) -> i64 vars 7 {
+             entry:
+               "
+            call
+            "
+               return %6
+             }"))]
+      [types : reg.CompilerRegVarTypes
+        (compiler-reg-function-var-types (& func))]
+      [memory
+        (reg.compiler-reg-ineligible-vars-non-params
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& func)
+          types
+          (& (ir.compiler-ir-representation-index-empty)))]
+      (test.assert-true
+        (live.compiler-live-set-contains? memory 0)
+        "the words of a group stay in memory")
+      (test.assert-true
+        (= (live.compiler-live-set-contains? memory 1) indirect?)
+        "a callee stays in memory")
+      (for [v (iterator.range 2 6)]
+        (test.assert-true
+          (not (live.compiler-live-set-contains? memory v))
+          "integer and float arguments may have registers")))))
 
 (test
   regalloc-computed-tail-stack-arguments
@@ -14150,59 +14151,38 @@
       (match (compiler-reg-plan-function-scalar-for-abi target (& func))
         [(Plan _ blocked _ _ _ _)
           (test.assert-true
-            (and
-              (live.compiler-live-set-contains? blocked 0)
-              (live.compiler-live-set-contains? blocked 1))
-            "computed tail arguments retain the existing pressure restrictions")]))))
+            (not
+              (or
+                (live.compiler-live-set-contains? blocked 0)
+                (live.compiler-live-set-contains? blocked 1)))
+            "computed arguments may have registers when others go on the stack")]))))
 
-(define (compiler-reg-call-arg-stack-home?
-  [home : reg.CompilerRegMaybeLocation]) : bool
-  (match home
-    [(No) true]
-    [(Some location)
-      (match location
-        [(Spill _) true]
-        [_ false])]))
-
+;; Two parameters trade places through phis and are the arguments of a tail
+;; call: they stay in the registers they arrive in, also when more arguments
+;; go on the stack (tests/integration/tail_param_phi_swap.tl runs it).
 (define (compiler-reg-coalesced-tail-args-pins-ok?
   [target-abi : cabi.CompilerRegTargetAbi]
   [first : i64]
   [second : i64]) : bool
-  (match (compiler-reg-plan-function-scalar-for-abi
-    target-abi
-    (& (compiler-reg-coalesced-tail-args-function "%4, %3, 0, 1, 2, 3, 4")))
-    [(Plan blocked _ _ _ _ _)
-      (match (compiler-reg-plan-function-scalar-for-abi
-        target-abi
-        (& (compiler-reg-coalesced-tail-args-function "%4, %3")))
-        [(Plan parallel _ _ _ _ _)
+  (for [wide? (array false true)]
+    (match (compiler-reg-plan-function-scalar-for-abi
+      target-abi
+      (&
+        (compiler-reg-coalesced-tail-args-function
+          (if wide?
+            "%4, %3, 0, 1, 2, 3, 4"
+            "%4, %3"))))
+      [(Plan homes _ _ _ _ _)
+        (unless
           (and
-            ;; Overflow in a branching function retains argument exclusions:
-            ;; the blocked phi arguments live in frame slots. They are
-            ;; memory-rule values and stay out of their source parameters'
-            ;; coalesce classes, so each phi copies its parameter into the
-            ;; argument's slot before the tail call is marshalled, and
-            ;; marshalling reads only those slots. The parameters may keep
-            ;; their pins (tests/integration/tail_param_phi_swap.tl).
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 3))
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 4))
-            ;; The unrelated selector retains its existing ABI-specific home.
-            (match (reg.compiler-reg-assignment-lookup blocked 2)
-              [(Some left)
-                (match (reg.compiler-reg-assignment-lookup parallel 2)
-                  [(Some right)
-                    (reg.compiler-reg-location-eq? (& left) (& right))]
-                  [(No) false])]
-              [(No) false])
-            ;; A supported parallel shuffle retains its incoming-register pins.
             (reg.compiler-reg-location-register?
-              (& (reg.compiler-reg-assignment-lookup parallel 0))
+              (& (reg.compiler-reg-assignment-lookup homes 0))
               first)
             (reg.compiler-reg-location-register?
-              (& (reg.compiler-reg-assignment-lookup parallel 1))
-              second))])]))
+              (& (reg.compiler-reg-assignment-lookup homes 1))
+              second))
+          (return false))]))
+  true)
 
 (define (compiler-reg-tail-call-clobber-ok?) : bool
   (and
@@ -14224,7 +14204,7 @@
   regalloc-coalesced-call-argument-pins
   (test.assert-true
     (compiler-reg-tail-call-clobber-ok?)
-    "coalesced call-argument blockers revoke ABI pins on both targets without disabling parallel shuffles"))
+    "arguments that trade places keep the registers they arrive in"))
 
 ;; ---------------------------------------------------------------------------
 ;; Runtime aborts are not clobber points.
@@ -14642,9 +14622,9 @@
 (define (compiler-reg-xmm-clobbers-ok?) : bool
   (let
     [sysv-pool : (& program reg.CompilerRegIdSeq)
-      (reg.compiler-reg-xmm-registers-for-abi Linux)]
+      (reg.compiler-reg-xmm-registers-for-abi Linux true)]
     [win-pool : (& program reg.CompilerRegIdSeq)
-      (reg.compiler-reg-xmm-registers-for-abi Windows)]
+      (reg.compiler-reg-xmm-registers-for-abi Windows true)]
     [win-vector-pool : (& program reg.CompilerRegIdSeq)
       (reg.compiler-reg-vector-registers-for-abi Windows)]
     [sysv-callers : reg.CompilerRegIdSeq
@@ -14657,14 +14637,38 @@
       (compiler-reg-win64-callee-saved-xmm-registers)]
     [pool-ok : bool
       (and
-        ;; Families 14 and 15 are fixed YMM/ZMM spill scratch. They must stay
-        ;; outside both scalar-XMM and vector allocation pools so an implicit
-        ;; spill temporary cannot overwrite an unrelated resident value.
+        ;; Families 14 and 15 are fixed temporaries of vector lowering. In a
+        ;; function with vectors they must stay outside both the scalar-XMM and
+        ;; the vector pool, so that no temporary overwrites a resident value.
         (= (reg.compiler-reg-id-seq-count sysv-pool) 12)
         (= (reg.compiler-reg-id-seq-count win-pool) 12)
         (= (reg.compiler-reg-id-seq-count win-vector-pool) 12)
-        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Linux) 12)
-        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Windows) 4)
+        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Linux true) 12)
+        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Windows true) 4)
+        ;; A function without vectors has both for its floats, on Win64 among
+        ;; the registers that survive a call.
+        (all? [abi-index (iterator.range 0 2)]
+          (let
+            [win? : bool (= abi-index 1)]
+            [abi : cabi.CompilerRegTargetAbi
+              (if win?
+                (cabi.CompilerRegTargetAbi.Windows)
+                (cabi.CompilerRegTargetAbi.Linux))]
+            [pool (reg.compiler-reg-xmm-registers-for-abi abi false)]
+            [callees (reg.compiler-reg-xmm-callee-registers-for-abi abi false)]
+            (and
+              (= (reg.compiler-reg-id-seq-count pool) 14)
+              (=
+                (reg.compiler-reg-xmm-caller-register-count-for-abi abi false)
+                (if win?
+                  4
+                  14))
+              (all? [family (iterator.range 14 16)]
+                (let
+                  [id : i64 (cabi.compiler-abi-xmm-register-id family)]
+                  (and
+                    (reg.compiler-reg-id-seq-contains-ref? pool id)
+                    (= win? (reg.compiler-reg-id-seq-contains-ref? callees id))))))))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
             sysv-pool
@@ -14764,7 +14768,7 @@
         [regs
           (if vector
             (reg.compiler-reg-vector-registers-for-abi target-abi)
-            (reg.compiler-reg-xmm-registers-for-abi target-abi))]
+            (reg.compiler-reg-xmm-registers-for-abi target-abi true))]
         [assignments (reg.compiler-reg-assignment-table-make 1)]
         [interval-index (reg.compiler-reg-interval-index-build (& intervals) 1)]
         [group-vars (live.compiler-live-set-empty)]
@@ -14792,10 +14796,10 @@
           shift-points
           (if vector
             (reg.compiler-reg-vector-callee-registers-for-abi target-abi)
-            (reg.compiler-reg-xmm-callee-registers-for-abi target-abi))
+            (reg.compiler-reg-xmm-callee-registers-for-abi target-abi true))
           (if vector
             (reg.compiler-reg-vector-caller-register-count-for-abi target-abi)
-            (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi))
+            (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi true))
           -1
           (& (__tl_make-array bool 0))))]
     (match state
@@ -17698,7 +17702,7 @@
     (compiler-reg-scalar-handle-call-arg-ok?)
     (compiler-reg-scalar-indirect-call-arg-ok?)
     (compiler-reg-scalar-c-abi-store-result-call-arg-ok?)
-    (compiler-reg-scalar-win64-indirect-call-arg-cap-ok?)
+    (compiler-reg-scalar-win64-indirect-call-args-ok?)
     (cfg test (compiler-reg-scalar-linux-param-registers-ok?) true)
     (cfg test (compiler-reg-scalar-windows-param-registers-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-ok?) true)
@@ -18714,67 +18718,6 @@
 
 (define (compiler-reg-win64-callee-saved-xmm-registers) : reg.CompilerRegIdSeq
   (compiler-reg-callee-saved-xmm-registers-from-abi Windows 0))
-
-(define (compiler-reg-move-parallel-resource [var : i64]) : i64
-  (+ var 1))
-
-(define (compiler-reg-move-parallel-id [src : i64] [dst : i64]) : i64
-  (+ (* (+ src 1) 1000000) (+ dst 1)))
-
-(define (compiler-reg-move-parallel-edge [move : reg.CompilerRegMove]) : pmove.CompilerParallelMoveEdge
-  (ParallelMoveEdge
-    (compiler-reg-move-parallel-id move.src move.dst)
-    (compiler-reg-move-parallel-resource move.dst)
-    0
-    (compiler-reg-move-parallel-resource move.src)
-    0))
-
-(define (compiler-reg-move-list-parallel-edges [moves : reg.CompilerRegMoveSeq]) : pmove.CompilerParallelMoveEdgeSeq
-  (let
-    [slots : (__tl_dyn-array reg.CompilerRegMove) moves.slots]
-    [count : i64 moves.len]
-    [index : i64 (- count 1)]
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (pmove.compiler-parallel-move-edge-seq-with-capacity count)]
-    ;; The former loop consed each ascending move onto the head. Walk the
-    ;; dense source backward so decision order remains newest-first.
-    (while (>= index 0)
-      (pmove.compiler-parallel-move-edge-push!
-        (&mut edges)
-        (compiler-reg-move-parallel-edge (array-ref slots index)))
-      (-= index 1))
-    edges))
-
-(define (compiler-reg-move-list-parallel-decision
-  [moves : reg.CompilerRegMoveSeq]) : pmove.CompilerParallelMoveDecision
-  (let
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (compiler-reg-move-list-parallel-edges moves)]
-    (pmove.compiler-parallel-move-decision edges edges)))
-
-(define (compiler-reg-move-list-parallel-decision-ok?) : bool
-  (let
-    [chain : reg.CompilerRegMoveSeq
-      (reg.compiler-reg-move-seq-push
-        (reg.compiler-reg-move-seq-push
-          (reg.compiler-reg-move-seq-empty)
-          (reg.CompilerRegMove 1 2 false))
-        (reg.CompilerRegMove 0 1 false))]
-    [cycle : reg.CompilerRegMoveSeq
-      (reg.compiler-reg-move-seq-push
-        (reg.compiler-reg-move-seq-push
-          (reg.compiler-reg-move-seq-empty)
-          (reg.CompilerRegMove 1 0 false))
-        (reg.CompilerRegMove 0 1 false))]
-    (and
-      (match (compiler-reg-move-list-parallel-decision chain)
-        [(CompilerParallelMoveUnblocked id)
-          (= id (compiler-reg-move-parallel-id 1 2))]
-        [_ false])
-      (match (compiler-reg-move-list-parallel-decision cycle)
-        [(CompilerParallelMoveCycle id)
-          (= id (compiler-reg-move-parallel-id 0 1))]
-        [_ false]))))
 
 (define (compiler-reg-function-moves-with-destructive-and-casts
   [func : (& ir.CompilerIrFunction)]
@@ -21319,9 +21262,7 @@
                       (& instrs)
                       (live.compiler-live-set-empty)
                       types
-                      (& (ir.compiler-ir-representation-index-empty))
-                      (Linux)
-                      true)]
+                      (& (ir.compiler-ir-representation-index-empty)))]
                   (and
                     (live.compiler-live-set-contains? out 0)
                     (= (live.compiler-live-set-contains? out 2) scalar-blocked?)))])])])))
@@ -23377,14 +23318,14 @@
   test
   (test
     regalloc-loop-region-xmm-win64-callee-saved-abi
-    ;; On Win64, xmm6..xmm15 are callee-saved (xmm6..xmm13 allocatable by greedy).
-    ;; With 9 call-spanning floats, the 9th spills; inside a call-free loop the
+    ;; On Win64, xmm6..xmm15 are callee-saved and all of them allocatable by greedy.
+    ;; With 11 call-spanning floats, the 11th spills; inside a call-free loop the
     ;; rescue must use ONLY Win64 caller-saved xmm2..xmm5 (never xmm0/1, never
     ;; Win64 callee-saved xmm6..xmm15).
     (let
       [func : ir.CompilerIrFunction
         (irt.func
-          "function @win64_xmm_loop(n=%0:i64) -> f32 vars 37 {
+          "function @win64_xmm_loop(n=%0:i64) -> f32 vars 43 {
          entry:
            %1 = call @mk1() : f32
            %2 = call @mk2() : f32
@@ -23395,6 +23336,8 @@
            %7 = call @mk7() : f32
            %8 = call @mk8() : f32
            %9 = call @mk9() : f32
+           %37 = call @mk10() : f32
+           %38 = call @mk11() : f32
            %10 = call @barrier() : i64
            jump pre
          pre:
@@ -23414,7 +23357,9 @@
            %20 = sub %7, %19 : f32
            %21 = sub %8, %20 : f32
            %22 = sub %9, %21 : f32
-           %36 = sub %1, %22 : f32
+           %39 = sub %37, %22 : f32
+           %40 = sub %38, %39 : f32
+           %36 = sub %1, %40 : f32
            %23 = sub %2, %36 : f32
            %24 = sub %3, %23 : f32
            %25 = sub %4, %24 : f32
@@ -23422,7 +23367,9 @@
            %27 = sub %6, %26 : f32
            %29 = sub %7, %27 : f32
            %30 = sub %8, %29 : f32
-           %28 = sub %9, %30 : f32
+           %41 = sub %37, %30 : f32
+           %42 = sub %38, %41 : f32
+           %28 = sub %9, %42 : f32
            %16 = add %11, 1 : i64
            jump header
          exit:
@@ -23460,7 +23407,7 @@
             (when (or (< fam 2) (> fam 5)) (set! bad-win64-reg true)))))
       (test.assert-true
         found-xmm
-        "Win64 call-free loop rescues spilled 9th float into caller-saved XMM")
+        "Win64 call-free loop rescues spilled 11th float into caller-saved XMM")
       (test.assert-true
         (not bad-win64-reg)
         "Win64 XMM loop shadow strictly uses xmm2..xmm5, never xmm0/1 or callee-saved xmm6..15")

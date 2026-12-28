@@ -2693,21 +2693,18 @@
       [(Some _ (Bool)) false]
       [(Some _ _) true]
       [(No) false])
-    (all? [i (it.range 0 ac)]
-      (and
-        (= (private-mem-arg-size bases true true ptypes i) 0)
-        (or
-          (>= i ptypes.len)
-          (not
-            (grp?
-              (ty-of
-                bases
-                pi
-                (&
-                  (ast.ast-type-segment-bases-get
-                    bases
-                    (array-ref ptypes.slots i)))
-                false))))))))
+    (not
+      (bf.compiler-backend-extern-call-info-memory-args?
+        (bo.compiler-backend-index-extern-call-info pi name)))
+    (all? [i (it.range 0 (pick (< ac ptypes.len) ac ptypes.len))]
+      (not
+        (grp?
+          (ty-of
+            bases
+            pi
+            (&
+              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i)))
+            false))))))
 
 (define (direct-tail-ok?
   [bases : i64]
@@ -18789,6 +18786,8 @@
   [used-xmm : (&mut i64)]) : i64
   (let
     [used : i64 0]
+    [vec? : bool false]
+    [scalar-xmm : i64 0]
     ;; %rbp costs a push and a pop per call: values that read it less often
     ;; are no dearer in their slots, unless a loop repeats the reads.
     [rbp-uses : i64 (pick scan.loop? 3 0)]
@@ -18817,6 +18816,7 @@
           ;; A vector lives in its XMM home (XMM2-13) or a slot, which it
           ;; passes through XMM14 or XMM15.
           [(ty-v? (array-ref scan.var-tys v))
+            (set! vec? true)
             (let
               [x : i64
                 (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
@@ -18859,9 +18859,7 @@
                     (set! (array-ref regs v) reg-spill)]
                   [(xmm-reg? r)
                     (set! (array-ref regs v) r)
-                    (set!
-                      (deref used-xmm)
-                      (bit-or (deref used-xmm) (shl 1 (xmm-idx r))))]
+                    (set! scalar-xmm (bit-or scalar-xmm (shl 1 (xmm-idx r))))]
                   [else
                     (set! (array-ref regs v) r)
                     (set! used (bit-or used (shl 1 r)))])]
@@ -18875,6 +18873,9 @@
                 (set! (array-ref regs v) reg-remat-load)
                 (set! (array-ref rloads v) gname)]
               [_ (set! (array-ref regs v) reg-spill)])])))
+    ;; The plan of a vector function leaves XMM14 and XMM15 to its lowering.
+    (when (and vec? (!= (bit-and scalar-xmm 0xc000) 0)) (return -1))
+    (set! (deref used-xmm) (bit-or (deref used-xmm) scalar-xmm))
     used))
 
 ;; The scratch home (`regs` form) that vector instruction `ins` reloads its

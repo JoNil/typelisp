@@ -1,3 +1,6 @@
+(import build_artifact_generation as gen)
+(import build_package_generation as pg)
+(import stdlib.byte_buf)
 (import build_cli_core as build)
 (import stdlib.fs)
 (import stdlib.io)
@@ -79,81 +82,118 @@
       (build.build-package-publication-cancelled? registration)
       "production publication handler did not record Ctrl+Break")))
 
-(define (rename-before-commit [from : (& str)] [to : (& str)]) : io.ResultIoUnit
-  (match (fs.try-rename from to)
-    [(OkIoUnit)
-      (let
-        [name (fs.basename from)]
-        (when (string.eq (& name) "f") (await-cancellation!))
-        (OkIoUnit))]
-    [(ErrIoUnit error) (ErrIoUnit error)]))
+(define (cancel-before-commit? [mask : i64]) : bool
+  (await-cancellation!)
+  (build.build-package-publication-cancelled? mask))
+
+(define (stage!
+  [root : (& str)]
+  [dir : (& str)]
+  [name : (& str)]
+  [role : String]
+  [view : (& str)]) : pg.Component
+  (pg.Component role (fs.path-join dir name) (fs.path-join root view)))
+
+(define (stage-file!
+  [txn : (&mut gen.Txn)]
+  [component : (& pg.Component)]
+  [from : String]) : unit
+  (match (gen.copy-new! txn (& component.role) (& from) (& component.scratch))
+    [(CopyFailed why) (io.panic why)]
+    [(CopiedOk _) unit]))
 
 (define (run-publication
   [mode : (& str)]
   [root : (& str)]
   [event-name : (& str)]) : i64
   (let
-    [dir (fs.path-join root ".t1")]
-    [stage
-      (build.BuildPackageStagePaths
-        (string.copy (& dir))
-        (fs.path-join (& dir) "a")
-        (fs.path-join (& dir) "o")
-        (fs.path-join (& dir) "r")
-        (fs.path-join (& dir) "f")
-        (fs.path-join (& dir) "i")
-        (fs.path-join (& dir) "t")
-        (fs.path-join (& dir) "l"))]
-    [plan
-      (build.build-package-commit-plan-add
-        (build.build-package-commit-plan-add-tlci
-          (build.build-package-commit-plan-add
-            (build.build-package-commit-plan-add
-              (build.build-package-commit-plan-add
-                (build.build-package-commit-plan-new)
-                (& (fs.path-join root "archive_cancel.s"))
-                (& stage.asm))
-              (& (fs.path-join root "archive_cancel.tli"))
-              (& stage.tli))
-            (& (fs.path-join root "archive_cancel.lib"))
-            (& stage.artifact))
-          (& (fs.path-join root "archive_cancel.tlci"))
-          (& stage.tlci)
-          false
-          false)
-        (& (fs.path-join root "archive_cancel.lib.runtime-inputs"))
-        (& stage.fingerprint))]
-    [rollback? (string.eq mode "rollback")]
+    [before? (string.eq mode "pre-commit")]
+    [work
+      (if before?
+        (fs.dirname (& (fs.dirname root)))
+        (fs.dirname root))]
+    [replacement
+      (fs.path-join
+        (& (fs.path-join (& (fs.path-join (& work) "replacement")) "target"))
+        "dev")]
+    [lib
+      (pg.library-metadata
+        (& replacement)
+        (& (fs.path-join (& replacement) "archive_cancel.lib.generation")))]
+    [prefix (string.copy (& lib.request))]
+    [txn (gen.txn (gen.no-faults))]
+    [dir
+      (match (pg.begin-scratch! (&mut txn) root)
+        [(StageDir path) path]
+        [(StageFailed why) (io.panic why)])]
+    [pub
+      (pg.LibraryPublication
+        (stage! root (& dir) "a.s" "assembly" "archive_cancel.s")
+        (stage! root (& dir) "r.lib" "archive" "archive_cancel.lib")
+        (stage! root (& dir) "i.tli" "interface" "archive_cancel.tli")
+        (stage!
+          root
+          (& dir)
+          "f.runtime-inputs"
+          "transcript"
+          "archive_cancel.lib.runtime-inputs")
+        (stage! root (& dir) "t.tlci" "tlci" "archive_cancel.tlci")
+        (stage! root (& dir) "l" "lint" "archive_cancel.lib.lint")
+        true
+        true
+        true
+        true)]
+    (test.assert-true
+      (pg.verify-library! (&mut lib) (& replacement) (& prefix) true)
+      "replacement selection")
+    (stage-file!
+      (&mut txn)
+      (& pub.assembly)
+      (pg.component-path (& replacement) (& lib.runtime) 0))
+    (stage-file!
+      (&mut txn)
+      (& pub.archive)
+      (pg.component-path (& replacement) (& lib.runtime) 1))
+    (stage-file!
+      (&mut txn)
+      (& pub.interface)
+      (pg.component-path (& replacement) (& lib.metadata) 0))
+    (set! lib.metadata (__tl_make-array gen.Binding 0))
+    (unless
+      (string.eq (& lib.lint) "")
+      (test.assert-true
+        (io.result-unit-ok?
+          (io.try-write-file
+            (& pub.lint.scratch)
+            (byte_buf.str-as-bytes (& lib.lint))))
+        "stage lint"))
     (set!
       ready-event
       (unsafe
         (open-ready-event event-name)))
     (set! registration (build.build-package-publication-cancel-enter))
     (test.assert-true (> registration 0) "register production console handler")
-    (match (build.build-package-commit-plan-run-checked
-      plan
-      (if rollback?
-        rename-before-commit
-        fs.try-rename)
-      registration)
-      [(Ok)
-        (test.assert-true
-          (not rollback?)
-          "Ctrl+Break must roll back before commit")
-        (await-cancellation!)
-        (test.assert-i64-eq
-          (build.build-package-clean-stage-checked stage)
-          0
-          "committed stage cleanup")]
-      [(Err message rollback)
-        (unless rollback? (io.panic (& message)))
+    (match (pg.commit-library!
+      (&mut txn)
+      (&mut lib)
+      (&mut pub)
+      (& prefix)
+      registration
+      (if before?
+        cancel-before-commit?
+        build.build-package-publication-cancelled?))
+      [(Committed)
+        (test.assert-true (not before?) "Ctrl+Break must prevent commit")
+        (await-cancellation!)]
+      [(CommitFailed message)
+        (unless before? (io.panic (& message)))
         (test.assert-string-eq
           (& message)
-          "build: package archive publication cancelled"
-          "archive transaction result")
-        (test.assert-i64-eq rollback.len 5 "all prior archive outputs restored")
-        (test.assert-string-eq (& rollback.errors) "" "archive rollback errors")
-        (build.build-package-clean-stage-after-rollback (& stage) rollback)])
+          "library publication cancelled"
+          "archive transaction result")]
+      [(ViewsFailed why) (io.panic why)])
+    (test.assert-true (pg.remove-scratch! (& dir)) "cleanup stage")
+    (pg.collect! root)
     (let
       [status (build.build-package-publication-cancel-leave registration)]
       (test.assert-i64-eq
@@ -341,6 +381,7 @@
       [(string.eq mode "read-only") (make-read-only (io.arg 2))]
       [(string.eq mode "child")
         (run-publication (io.arg 2) (io.arg 3) (io.arg 4))]
-      [(or (string.eq mode "rollback") (string.eq mode "post-commit"))
+      [(or (string.eq mode "pre-commit") (string.eq mode "post-commit"))
         (send-break-to-fixture mode (io.arg 2))]
-      [else (io.panic "expected detached, read-only, rollback, or post-commit")])))
+      [else
+        (io.panic "expected detached, read-only, pre-commit, or post-commit")])))

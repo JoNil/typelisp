@@ -1,0 +1,125 @@
+do none
+target -
+opt 0 2
+each prebuilt source
+
+case library-selected-archives
+file base/typelisp.pkg
+(package (name "base") (version "1") (kind staticlib))
+end-file
+file base/src/lib.tl
+(define (answer) : i64 11)
+end-file
+file offset/typelisp.pkg
+(package (name "offset") (version "1") (kind staticlib))
+end-file
+file offset/src/lib.tl
+(define (value) : i64 1)
+end-file
+file unused/typelisp.pkg
+(package (name "unused") (version "1") (kind staticlib))
+end-file
+file unused/src/lib.tl
+(define (not-called) : i64 91)
+end-file
+file app/typelisp.pkg
+(package (name "consumer") (version "1") (kind bin) (dependencies (base "../base") (offset "../offset") (unused "../unused")))
+end-file
+file app/src/main.tl
+(import base.src.lib as base)
+(import offset.src.lib as offset)
+(define (main) : i64 (+ (base.answer) (offset.value)))
+end-file
+sh if [ "{{each}}" = source ]; then CCV_route=--no-prebuilt-stdlib; else CCV_route=; fi
+sh CCV_base="{{dir}}/base/target/dev/deps/{{lib-prefix}}base{{lib-suffix}}"
+sh CCV_offset="{{dir}}/offset/target/dev/deps/{{lib-prefix}}offset{{lib-suffix}}"
+sh CCV_unused="{{dir}}/unused/target/dev/deps/{{lib-prefix}}unused{{lib-suffix}}"
+sh CCV_bin="{{dir}}/app/target/dev/consumer{{exe}}"
+cwd app
+step first
+exec "{{compiler}}" build --opt-level {{opt}} {{route}}
+exit 0
+exec "{{bin}}"
+exit 12
+sh cp "{{base}}" "{{dir}}/old"
+step second
+file base/src/lib.tl
+(define (answer) : i64 22)
+end-file
+exec "{{compiler}}" build --opt-level {{opt}} {{route}}
+exit 0
+exec "{{bin}}"
+exit 23
+sh stat -c '%i %y' "{{base}}.generation" "{{offset}}.generation" "{{unused}}.generation" > "{{dir}}/records"
+sh cp "{{dir}}/old" "{{base}}"
+sh CCV_digest=$(sha256sum "{{unused}}" | cut -d' ' -f1)
+sh rm "{{unused}}"
+step relink-old-copy
+file app/src/main.tl
+(import base.src.lib as base)
+(import offset.src.lib as offset)
+(define (main) : i64 (+ (+ (base.answer) (offset.value)) 1))
+end-file
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --message-format json-telemetry > "{{dir}}/events"
+exit 0
+sh jq -es '([.[]|select(.artifact_kind=="static-library")|.state]==["fresh","fresh","fresh"]) and any(.[]; .artifact_kind=="executable" and .state=="rebuilt") and all(.[]; (tostring|contains(".generations/")|not))' "{{dir}}/events" >/dev/null
+same "{{base}}" "{{dir}}/old"
+sh awk -v expected="link-file-digest 64:{{digest}}" '/^link-file-path / && /unused/ {n++; getline; if ($0==expected) m++} END {exit !(n==1 && m==1)}' "{{bin}}.runtime-inputs"
+exec "{{bin}}"
+exit 24
+step warm-old-copy
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --message-format json-telemetry > "{{dir}}/warm-old"
+exit 0
+sh jq -es '([.[]|select(.artifact_kind=="executable")|.state]==["fresh"]) and all(.[]; .kind!="native-tool")' "{{dir}}/warm-old" >/dev/null
+same "{{base}}" "{{dir}}/old"
+step relink-missing-copies
+sh rm "{{base}}" "{{offset}}"
+file app/src/main.tl
+(import base.src.lib as base)
+(import offset.src.lib as offset)
+(define (main) : i64 (+ (+ (base.answer) (offset.value)) 2))
+end-file
+exec "{{compiler}}" build --opt-level {{opt}} {{route}}
+exit 0
+exec "{{bin}}"
+exit 25
+step warm
+sh stat -c '%i %y' "{{bin}}" > "{{dir}}/binary"
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --message-format json-telemetry > "{{dir}}/warm"
+exit 0
+sh jq -es '([.[]|select(.artifact_kind=="executable")|.state]==["fresh"]) and all(.[]; .kind!="native-tool")' "{{dir}}/warm" >/dev/null
+sh stat -c '%i %y' "{{bin}}" | cmp "{{dir}}/binary" -
+exec "{{bin}}"
+exit 25
+if-host linux
+step dynamic
+file app/typelisp.pkg
+(package (name "consumer") (version "1") (kind bin) (dependencies (base "../base") (offset "../offset") (unused "../unused")) (link (linux-libraries "m")))
+end-file
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --message-format json-telemetry > "{{dir}}/dynamic"
+exit 0
+sh jq -es 'any(.[]; .kind=="native-tool" and .tool=="typelisp-dynamic-elf-v1" and .exit_code==0)' "{{dir}}/dynamic" >/dev/null
+exec "{{bin}}"
+exit 25
+sh awk -v expected="link-file-digest 64:{{digest}}" '/^link-file-path / && /unused/ {n++; getline; if ($0==expected) m++} END {exit !(n==1 && m==1)}' "{{bin}}.runtime-inputs"
+exec "{{compiler}}" build --opt-level {{opt}} {{route}} --message-format json-telemetry > "{{dir}}/dynamic-warm"
+exit 0
+sh jq -es '([.[]|select(.artifact_kind=="executable")|.state]==["fresh"]) and all(.[]; .kind!="native-tool")' "{{dir}}/dynamic-warm" >/dev/null
+end-if
+test ! -e "{{base}}"
+test ! -e "{{offset}}"
+test ! -e "{{unused}}"
+sh stat -c '%i %y' "{{base}}.generation" "{{offset}}.generation" "{{unused}}.generation" | cmp "{{dir}}/records" -
+step test-old-copy
+sh cp "{{dir}}/old" "{{base}}"
+file app/src/main.tl
+(import base.src.lib as base)
+(import offset.src.lib as offset)
+(import stdlib.test)
+(define (main) : i64 (+ (base.answer) (offset.value)))
+(test linked-revision (test.assert-i64-eq (main) 23 "selected dependency revision"))
+end-file
+exec "{{compiler}}" test --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} {{route}}
+exit 0
+stdout contains package tests passed: 1 test(s)
+same "{{base}}" "{{dir}}/old"

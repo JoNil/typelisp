@@ -5,6 +5,9 @@
 ;; replaces damaged generations, and collects only when every record can be
 ;; read. Fake scratch outputs only.
 (import build_artifact_generation as gen)
+(import compiler_build_identity as identity)
+(import compiler_tli_codec as codec)
+(import compiler_tli_types as tli)
 (import build_package_generation as pg)
 (import stdlib.byte_buf)
 (import stdlib.fs)
@@ -1056,4 +1059,220 @@
         "fresh trailing slash")
       (pg.collect! (& slash-out))
       (test.assert-true (fresh? (& out) (& first) "one") "live after collect"))
+    (remove-tree (& out))))
+
+(define (coordinate) : String
+  (pg.coordinate
+    "sample"
+    "1"
+    "dev"
+    "x86_64-unknown-linux-gnu"
+    true
+    (& (identity.compiler-build-producer-identity))))
+
+(define (cancelled? [mask : i64]) : bool
+  (!= mask 0))
+
+(define (commit-interface
+  [out : (& str)]
+  [resolved : String]
+  [faults : gen.Faults]
+  [mask : i64]) : pg.Committed
+  (commit-interface-for
+    out
+    "sample"
+    "x86_64-unknown-linux-gnu"
+    "libsample.a"
+    resolved
+    faults
+    mask))
+
+(define (commit-interface-for
+  [out : (& str)]
+  [package : (& str)]
+  [triple : (& str)]
+  [archive : (& str)]
+  [resolved : String]
+  [faults : gen.Faults]
+  [mask : i64]) : pg.Committed
+  (let
+    [prefix
+      (pg.coordinate
+        package
+        "1"
+        "dev"
+        (string.copy triple)
+        true
+        (& (identity.compiler-build-producer-identity)))]
+    [txn (gen.txn (gen.no-faults))]
+    [dir
+      (match (pg.begin-scratch! (&mut txn) out)
+        [(StageDir path) path]
+        [(StageFailed why) (io.panic why)])]
+    [bundle
+      (tli.TliBundle
+        0
+        (identity.compiler-build-producer-identity)
+        (string.copy triple)
+        (__tl_make-array tli.TliModuleRecord 0)
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array tli.TliCompactBodyEntry 0))]
+    [pub
+      (pg.LibraryPublication
+        (pg.Component "assembly" "" "")
+        (pg.Component "archive" "" (fs.path-join out archive))
+        (pg.Component
+          "interface"
+          (fs.path-join (& dir) "i.tli")
+          (fs.path-join out (& (str_cat.str-cat (string.copy package) ".tli"))))
+        (pg.Component "transcript" (fs.path-join (& dir) "f.runtime-inputs") "")
+        (pg.Component "tlci" "" "")
+        (pg.Component "lint" "" "")
+        false
+        false
+        false
+        false)]
+    [lib (pg.empty-library)]
+    [wire (byte_buf.from-array (codec.tli-encode-bundle (& bundle)))]
+    (test.assert-true
+      (io.result-unit-ok?
+        (io.try-write-file
+          (& pub.interface.scratch)
+          (byte_buf.as-bytes (& wire))))
+      "write staged interface")
+    (set!
+      lib.request
+      (str_cat.str-cat (string.copy (& prefix)) (pg.field "mode" "interface")))
+    (set! lib.resolved resolved)
+    (set! txn.faults faults)
+    (let
+      [result
+        (pg.commit-library!
+          (&mut txn)
+          (&mut lib)
+          (&mut pub)
+          (& prefix)
+          mask
+          cancelled?)]
+      (unless
+        txn.abandoned
+        (test.assert-true (pg.remove-scratch! (& dir)) "cleanup scratch"))
+      result)))
+
+(define (expect-resolution [out : (& str)] [expected : (& str)]) : unit
+  (let
+    [lib
+      (pg.open-library (& (fs.path-join out "libsample.a")) (& (coordinate)))]
+    (expect (& lib.resolved) expected "library resolution")
+    (test.assert-true (not (pg.has-runtime? (& lib))) "interface only")))
+
+(test
+  package-library-failure-recovery
+  (for [abandon (iterator.range 0 2)]
+    (let
+      [step : i64 0]
+      [done false]
+      (while (not done)
+        (let
+          [out (temp-dir)]
+          [record (pg.record-path (& (fs.path-join (& out) "libsample.a")))]
+          (expect
+            (&
+              (commit-text
+                (& (commit-interface (& out) "old" (gen.no-faults) 0))))
+            "committed"
+            "seed")
+          (let
+            [before (read-text (& record))]
+            (match (commit-interface
+              (& out)
+              "new"
+              (gen.Faults step (= abandon 1))
+              0)
+              [(CommitFailed _)
+                (expect
+                  (& (read-text (& record)))
+                  (& before)
+                  "unchanged before commit")
+                (expect-resolution (& out) "old")]
+              [(ViewsFailed _) (expect-resolution (& out) "new")]
+              [(Committed)
+                (expect-resolution (& out) "new")
+                (set! done true)]))
+          (expect
+            (&
+              (commit-text
+                (& (commit-interface (& out) "next" (gen.no-faults) 0))))
+            "committed"
+            "retry")
+          (expect-resolution (& out) "next")
+          (test.assert-i64-eq (stage-count (& out)) 0 "abandoned stages")
+          (test.assert-i64-eq
+            (generation-count (& out))
+            1
+            "unreachable generations")
+          (remove-tree (& out))
+          (+= step 1))))))
+
+(test
+  package-library-cancellation
+  (let
+    [out (temp-dir)]
+    (expect
+      (& (commit-text (& (commit-interface (& out) "old" (gen.no-faults) 0))))
+      "committed"
+      "seed")
+    (expect
+      (& (commit-text (& (commit-interface (& out) "new" (gen.no-faults) 1))))
+      "failed: library publication cancelled"
+      "cancelled")
+    (expect-resolution (& out) "old")
+    (pg.collect! (& out))
+    (test.assert-i64-eq (generation-count (& out)) 1 "cancelled generation")
+    (remove-tree (& out))))
+
+(test
+  package-generation-image-and-symbols
+  (let
+    [out (temp-dir)]
+    [txn (gen.txn (gen.no-faults))]
+    [views (__tl_make-array String 5)]
+    (for [tag (array "first" "second")]
+      (let
+        [base (build-scratch (&mut txn) (& out) tag)]
+        [dir (fs.dirname (& (array-ref base 0).scratch))]
+        [symbols
+          (pg.Component
+            "debug-symbols"
+            (fs.path-join (& dir) "r.pdb")
+            (fs.path-join (& out) "app.pdb"))]
+        (write-text (& symbols.scratch) tag)
+        (let
+          [components
+            (__tl_make-array
+              (pg.copy-component (& (array-ref base 0)))
+              (pg.copy-component (& (array-ref base 1)))
+              (pg.copy-component (& (array-ref base 2)))
+              symbols
+              (pg.copy-component (& (array-ref base 3))))]
+          (for [i (iterator.range 0 5)]
+            (set!
+              (array-ref views i)
+              (string.copy (& (array-ref components i).view))))
+          (expect
+            (&
+              (commit-text
+                (& (pg.commit! (&mut txn) (& (publication (& out) components))))))
+            "committed"
+            "image and symbols")
+          (test.assert-true (pg.remove-scratch! (& dir)) "cleanup debug stage")
+          (expect (& (read-text (& (array-ref views 3)))) tag "debug symbols")
+          (test.assert-true
+            (pg.runtime-fresh?
+              (& out)
+              (& (current (& out)))
+              (& (pg.digest "inputs"))
+              (& (str_cat.str-cat "assembly:" (string.copy tag)))
+              (& views))
+            "image and matching symbols"))))
     (remove-tree (& out))))

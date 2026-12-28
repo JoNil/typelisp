@@ -1,6 +1,10 @@
 ;; compiler_source_overlay_tests.tl - checks against one admitted source overlay
 ;; generation, and the read ledgers they return (#7455).
 (import stdlib.iterator)
+(cfg test (import build_package_generation as pg))
+(cfg test (import build_package_generation_tests as pgt))
+(cfg test (import build_artifact_generation as gen))
+(cfg test (import stdlib.test))
 (import compiler_check_core as check_core)
 (import compiler_diagnostic as cdiag)
 (import compiler_load)
@@ -509,16 +513,17 @@
           (source_overlay.compiler-source-ledger-failure (& changed)).code
           source_overlay.compiler-source-overlay-error-changed)))))
 
-;; A package entry and a source of its dependency package change together; only
-;; the whole candidate generation checks, and the ledger records the dependency
-;; manifest resolution read and the dependency's TLCI interface image.
 (define (overlay-test-package-ok?) : bool
   (let
     [base : String "target/check_overlay/pkg"]
     [entry : String "target/check_overlay/pkg/app/src/main.tl"]
     [dep : String "target/check_overlay/pkg/math/src/add.tl"]
     [manifest : String "target/check_overlay/pkg/math/typelisp.pkg"]
-    [tlci : String "target/check_overlay/pkg/math/target/dev/math.tlci"]
+    [selection
+      (cfg
+        windows
+        "target/check_overlay/pkg/math/target/dev/deps/math.lib.generation"
+        "target/check_overlay/pkg/math/target/dev/deps/libmath.a.generation")]
     [deps : compiler_load.CompilerPkgDeps
       (compiler_load.compiler-pkg-deps-cons
         "math"
@@ -567,16 +572,18 @@
             (overlay-test-names-1 (overlay-test-canonical (string.copy entry)))
             (overlay-test-names-1 (string.copy entry-candidate))
             (source_overlay.compiler-source-overlay-default-limits)))]
-      [_write-tlci : unit
+      [_write-selection : unit
         (begin
           (compiler_load.compiler-load-test-mkdir
             "target/check_overlay/pkg/math/target")
           (compiler_load.compiler-load-test-mkdir
             "target/check_overlay/pkg/math/target/dev")
+          (compiler_load.compiler-load-test-mkdir
+            "target/check_overlay/pkg/math/target/dev/deps")
           (load_tests.compiler-load-write-file-text
-            (string.copy tlci)
-            "not a tlci image"))]
-      [with-tlci
+            (string.copy selection)
+            "malformed library selection"))]
+      [with-selection
         (overlay-test-package-check
           (compiler_load.clone-compiler-pkg-deps (& deps))
           (overlay-test-admit-with
@@ -588,21 +595,21 @@
               (string.copy entry-candidate)
               (string.copy dep-candidate))
             (source_overlay.compiler-source-overlay-default-limits)))]
-      [removed : bool (= (fs.remove-file-status (& tlci)) 0)]
+      [removed : bool (= (fs.remove-file-status (& selection)) 0)]
       (and
         (= both.status 1)
         (= entry-only.status 0)
         removed
-        (= with-tlci.status 0)
+        (= with-selection.status 0)
         (string.eq
           (overlay-test-ledger-class-of
-            (& with-tlci.ledger)
-            (overlay-test-canonical (string.copy tlci)))
+            (& with-selection.ledger)
+            (overlay-test-canonical (string.copy selection)))
           "disk")
         (string.eq
           (overlay-test-ledger-class-of
             (& both.ledger)
-            (overlay-test-canonical (string.copy tlci)))
+            (overlay-test-canonical (string.copy selection)))
           "")
         (string.eq
           (overlay-test-ledger-class-of
@@ -646,6 +653,66 @@
               result.ledger)]
           [(Rejected failure)
             (OverlayTestPackageOutcome (- 0 failure.code) empty)])])))
+
+(cfg
+  test
+  (define (overlay-test-check-inc) : OverlayTestPackageOutcome
+    (overlay-test-package-check
+      (compiler_load.compiler-pkg-deps-cons
+        "math"
+        "../math"
+        (& (compiler_load.compiler-pkg-deps-empty)))
+      (overlay-test-admit-with
+        1
+        (overlay-test-names-1
+          (overlay-test-canonical "target/check_overlay/pkg/app/src/main.tl"))
+        (overlay-test-names-1
+          "(import math.src.add)\n(define (main) : i64 (add.inc 20))")
+        (source_overlay.compiler-source-overlay-default-limits)))))
+
+(test
+  overlay-selected-interface-revalidation
+  (let
+    [out "target/check_overlay/pkg/math/target/dev/deps"]
+    [archive (cfg windows "math.lib" "libmath.a")]
+    [triple (cfg windows "x86_64-pc-windows-msvc" "x86_64-unknown-linux-gnu")]
+    (test.assert-true (overlay-test-package-ok?) "source overlay")
+    (pgt.expect
+      (&
+        (pgt.commit-text
+          (&
+            (pgt.commit-interface-for
+              (& out)
+              "math"
+              (& triple)
+              (& archive)
+              "resolved"
+              (gen.no-faults)
+              0))))
+      "committed"
+      "selected interface")
+    (let
+      [lib
+        (pg.library-metadata
+          (& out)
+          (& (pg.record-path (& (fs.path-join (& out) (& archive))))))]
+      [file (pg.component-path (& out) (& lib.metadata) 0)]
+      [first (overlay-test-check-inc)]
+      (test.assert-i64-eq first.status 1 "valid selection")
+      (pgt.write-text (& file) "damaged")
+      (let
+        [stale
+          (source_overlay.compiler-source-ledger-stale-paths (& first.ledger))]
+        (test.assert-i64-eq (svec.len (& stale)) 1 "one stale interface")
+        (test.assert-string-eq
+          (& (svec.get (& stale) 0 ""))
+          (& (overlay-test-canonical file))
+          "selected path"))
+      (test.assert-i64-eq
+        (overlay-test-check-inc).status
+        0
+        "revalidate selection"))
+    (pgt.remove-tree (& out))))
 
 (define (overlay-test-ledger-class-of
   [ledger : (& ledger source_overlay.CompilerSourceLedger)]

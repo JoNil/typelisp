@@ -1939,9 +1939,6 @@
           (& findings))))
     policy))
 
-;: Report a composed result for another command in lint's order: emitted as
-;: machine events, otherwise rendered against the source and returned. Under
-;: a `baselined` result recorded debt has dropped out, so every finding is new.
 (define (selfhost-lint-render-result
   [path : (& str)]
   [text : (& str)]
@@ -1958,20 +1955,21 @@
           (lint_result.lint-result-diagnostic
             path
             (& (array-ref result.items (- (- result.len 1) i))))]
-        (if (events.machine?)
+        (when
+          (events.machine?)
           (cdiag.compiler-diagnostic-emit-lint-indexed!
             (& diag)
             (& source)
             (if baselined
               "new"
-              ""))
-          (set!
+              "")))
+        (set!
+          out
+          (str_cat.str-cat
             out
-            (str_cat.str-cat
-              out
-              (cdiag.compiler-diagnostic-render-indexed-source
-                (& diag)
-                (& source)))))))
+            (cdiag.compiler-diagnostic-render-indexed-source
+              (& diag)
+              (& source))))))
     out))
 
 (define (selfhost-lint-has-must-use-finding?
@@ -2365,6 +2363,14 @@
 (define selfhost-lint-check-count : i64
   0)
 
+(define (selfhost-lint-restart-phase! [cfgs : (& cfg_core.CompilerCfgSnapshot)]) : sym_i64_env.SymI64Env
+  (let
+    [roots (compiler_load.compiler-load-session-stdlib-roots-snapshot)]
+    (compiler_check_core.compiler-check-reset-interns!)
+    (cbi.compiler-builtin-initialize-for-parse!)
+    (compiler_load.compiler-load-session-restore-stdlib-roots! (& roots))
+    (cfg_core.compiler-cfg-snapshot-to-env cfgs)))
+
 ;: The findings of one phase's check of `source` under `cfgs`. An active
 ;: baseline with a must-use finding to key gets whole-file facts from a second
 ;: check of the text under `phase-cfgs`; its interns restart from the session
@@ -2407,12 +2413,7 @@
       (let
         [cfg-snapshot : cfg_core.CompilerCfgSnapshot
           (cfg_core.compiler-cfg-snapshot-from-env phase-cfgs)]
-        [verified-stdlib-roots : lint_svec.Vec
-          (compiler_load.compiler-load-session-stdlib-roots-snapshot)]
-        (compiler_check_core.compiler-check-reset-interns!)
-        (cbi.compiler-builtin-initialize-for-parse!)
-        (compiler_load.compiler-load-session-restore-stdlib-roots!
-          (& verified-stdlib-roots))
+        [identity-cfgs (selfhost-lint-restart-phase! (& cfg-snapshot))]
         (+= selfhost-lint-check-count 1)
         (let
           [_identities : lint_core.LintFindings
@@ -2422,7 +2423,7 @@
               (compiler_check_core.CompilerCheckEntry.Text (string.copy source))
               stdlib-roots
               context
-              (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+              identity-cfgs
               false
               true
               baseline-file
@@ -2445,7 +2446,7 @@
   [source : (& str)]
   [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
-  [cfgs : sym_i64_env.SymI64Env]
+  [test-cfgs : (& cfg_core.CompilerCfgSnapshot)]
   [track-unsafe? : bool]
   [track-must-use? : bool]
   [baseline-file : i64]
@@ -2455,6 +2456,7 @@
   (let
     [production-error : String (string.copy (& selfhost-lint-typed-error))]
     [production-skipped : bool selfhost-lint-semantic-skipped]
+    [cfgs (selfhost-lint-restart-phase! test-cfgs)]
     [tested : lint_core.LintFindings
       (begin
         (+= selfhost-lint-check-reparse-count 1)
@@ -2705,32 +2707,36 @@
             ;; would hide: the production check, then the test phase. The source-position
             ;; collectors and unused-unsafe run in the test phase, as before.
             [else
-              (selfhost-lint-with-test-phase
-                (selfhost-lint-phase-findings
+              (let
+                [test-cfgs (cfg_core.compiler-cfg-snapshot-from-env typed-cfgs)]
+                [production
+                  (selfhost-lint-phase-findings
+                    path
+                    (& source)
+                    (compiler_check_core.CompilerCheckEntry.Parsed program)
+                    stdlib-roots
+                    context
+                    production-cfgs
+                    cfgs
+                    false
+                    observed?
+                    baseline-file
+                    (lint_manual_result.manual-result-scan-disabled)
+                    (lint_match_coverage.coverage-scan-disabled)
+                    (lint_reborrow.reborrow-scan-disabled))]
+                (selfhost-lint-with-test-phase
+                  production
                   path
                   (& source)
-                  (compiler_check_core.CompilerCheckEntry.Parsed program)
                   stdlib-roots
                   context
-                  production-cfgs
-                  cfgs
-                  false
+                  (& test-cfgs)
+                  (> unknown-count 0)
                   observed?
                   baseline-file
-                  (lint_manual_result.manual-result-scan-disabled)
-                  (lint_match_coverage.coverage-scan-disabled)
-                  (lint_reborrow.reborrow-scan-disabled))
-                path
-                (& source)
-                stdlib-roots
-                context
-                typed-cfgs
-                (> unknown-count 0)
-                observed?
-                baseline-file
-                propagation
-                coverage
-                reborrow)]))
+                  propagation
+                  coverage
+                  reborrow))]))
         (lint_core.lint-findings-empty))]
     (lint_core.lint-unused-unsafe-classifier-disable!)
     (selfhost-lint-findings-append syntax.findings typed)))

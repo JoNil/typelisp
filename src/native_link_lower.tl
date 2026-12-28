@@ -5,6 +5,7 @@
 ;; controls. Every row is one event, which only a consumer coalesces. Nothing
 ;; here reads a file, environment variable or working directory; host
 ;; directories stay in the root bindings.
+(import package_archive as pa)
 (import compiler_source_overlay as overlay)
 (import native_link_facts as nlf)
 (import native_link_manifest_builder as builder)
@@ -333,6 +334,24 @@
       kind
       (n.UnspecifiedContent))))
 
+(define (archive-content [item : (& pa.Archive)]) : n.ExpectedContent
+  (n.ExactContent (n.ContentIdentity (cast 1 : u32) (pa.sha256 item))))
+
+(define (archive-path
+  [path : n.NativePathRef]
+  [archives : (& pa.Selections)]
+  [value : (& str)]) : n.NativePathRef
+  (let
+    [i (pa.find archives value)]
+    (when (< i 0) (return path))
+    (let
+      [item (& (array-ref archives.items.slots i))]
+      (n.NativePathRef
+        path.root-id
+        (pa.relative item)
+        (n.StaticArchiveFile)
+        (archive-content item)))))
+
 ;; The manifest path of the package that declared `fact`, or "".
 (define (declaring-manifest [fact : (& fact nlf.NativeLinkFact)]) : (& fact str)
   (match (& fact.origin)
@@ -409,7 +428,10 @@
           (n.ExternalArgument (n.ExternalCompatibilityArg (string.copy value)))]
         [(Archive)
           (n.FileInput
-            (place-file! l (& id) (& base) value (n.StaticArchiveFile)))]
+            (archive-path
+              (place-file! l (& id) (& base) value (n.StaticArchiveFile))
+              (& facts.archives)
+              value))]
         [(WindowsResource)
           (n.ResourceInput
             (place-file! l (& id) (& base) value (n.ResourceFile)))]

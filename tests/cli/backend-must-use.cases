@@ -18,13 +18,11 @@ file findings.tl
   (No))
 
 (define (discard-state-carriers
-  [f0 : (-> be_state.ResultBackendReg)]
   [f1 : (-> be_state.ResultCompilerBackend)]
   [f2 : (-> be_state.ResultCompilerBackendPic)]
   [f3 : (-> be_state.ResultCompilerBackendBuffer)]
   [f4 : (-> be_state.ResultCompilerBackendSymbolValidation)]
   [f5 : (-> be_state.ResultBackendRuntimePlan)]) : unit
-  (f0)
   (f1)
   (f2)
   (f3)
@@ -65,7 +63,6 @@ file findings.tl
 end-file
 file handled.tl
 (import compiler_backend as backend)
-(import compiler_backend_calls as be_calls)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_state as be_state)
 (import compiler_x64_mir_object as mir_obj)
@@ -75,14 +72,12 @@ file handled.tl
   (No))
 
 (define (acknowledge-state-carriers
-  [f0 : (-> be_state.ResultBackendReg)]
   [f1 : (-> be_state.ResultCompilerBackend)]
   [f2 : (-> be_state.ResultCompilerBackendPic)]
   [f3 : (-> be_state.ResultCompilerBackendBuffer)]
   [f4 : (-> be_state.ResultCompilerBackendSymbolValidation)]
   [f5 : (-> be_state.ResultBackendRuntimePlan)]) : unit
   (let
-    [_r0 (f0)]
     [_r1 (f1)]
     [_r2 (f2)]
     [_r3 (f3)]
@@ -91,14 +86,12 @@ file handled.tl
     unit))
 
 (define (handle-state-carriers
-  [f0 : (-> be_state.ResultBackendReg)]
   [f1 : (-> be_state.ResultCompilerBackend)]
   [f2 : (-> be_state.ResultCompilerBackendPic)]
   [f3 : (-> be_state.ResultCompilerBackendBuffer)]
   [f4 : (-> be_state.ResultCompilerBackendSymbolValidation)]
   [f5 : (-> be_state.ResultBackendRuntimePlan)]) : unit
   (let
-    [_m0 (match (f0) [(Ok _) 1] [(Err _) -1])]
     [_m1 (match (f1) [(Ok _) 1] [(Err _) -1])]
     [_m2 (match (f2) [(Ok _) 1] [(Err _) -1])]
     [_m3 (match (f3) [(Ok _) 1] [(Err _) -1])]
@@ -151,9 +144,7 @@ file handled.tl
     unit))
 
 (define (discard-unmarked-maybe-probes) : unit
-  (be_state.CompilerBackendMaybeImmediate.No)
   (be_state.CompilerBackendMaybeSignature.No)
-  (be_calls.CompilerBackendMaybeArgMove.BackendNoArgMove)
   unit)
 
 (define (consume-inner-result) : i64
@@ -172,24 +163,23 @@ step findings-check
 run lint "{{dir}}/findings.tl" --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit nonzero
 stderr empty
-stdout contains lint: 15 finding(s)
-stdout count-fixed = 14 unused must-use value of type
+stdout contains lint: 14 finding(s)
+stdout count-fixed = 13 unused must-use value of type
 stdout count-fixed = 1 no-effect expression: value is discarded
-stdout contains findings.tl:17:3: unused must-use value of type compiler_backend_state/ResultBackendReg
-stdout contains findings.tl:18:3: unused must-use value of type compiler_backend_state/ResultCompilerBackend
-stdout contains findings.tl:19:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendPic
-stdout contains findings.tl:20:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendBuffer
-stdout contains findings.tl:21:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendSymbolValidation
-stdout contains findings.tl:22:3: unused must-use value of type compiler_backend_state/ResultBackendRuntimePlan
-stdout contains findings.tl:30:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicSlots
-stdout contains findings.tl:31:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicPatches
-stdout contains findings.tl:32:3: unused must-use value of type compiler_backend_program_data/ResultCompilerBackendGlobals
-stdout contains findings.tl:33:3: unused must-use value of type compiler_backend_program_data/CompilerBackendSharedObjectLine
-stdout contains findings.tl:40:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectUnit
-stdout contains findings.tl:41:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectEmit
-stdout contains findings.tl:42:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectWrite
-stdout contains findings.tl:52:7: unused must-use value of type compiler_backend_state/ResultCompilerBackend
-stdout contains findings.tl:52:7: no-effect expression: value is discarded
+stdout contains findings.tl:16:3: unused must-use value of type compiler_backend_state/ResultCompilerBackend
+stdout contains findings.tl:17:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendPic
+stdout contains findings.tl:18:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendBuffer
+stdout contains findings.tl:19:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendSymbolValidation
+stdout contains findings.tl:20:3: unused must-use value of type compiler_backend_state/ResultBackendRuntimePlan
+stdout contains findings.tl:28:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicSlots
+stdout contains findings.tl:29:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicPatches
+stdout contains findings.tl:30:3: unused must-use value of type compiler_backend_program_data/ResultCompilerBackendGlobals
+stdout contains findings.tl:31:3: unused must-use value of type compiler_backend_program_data/CompilerBackendSharedObjectLine
+stdout contains findings.tl:38:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectUnit
+stdout contains findings.tl:39:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectEmit
+stdout contains findings.tl:40:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectWrite
+stdout contains findings.tl:50:7: unused must-use value of type compiler_backend_state/ResultCompilerBackend
+stdout contains findings.tl:50:7: no-effect expression: value is discarded
 stdout not-contains unused must-use value of type compiler_backend/CompilerBackendMaybe
 
 step handled-check

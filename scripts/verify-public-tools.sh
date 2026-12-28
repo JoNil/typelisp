@@ -123,6 +123,7 @@ cli_transcripts_files() {
                 tests/cli/public-entry-parameters.cases \
                 tests/cli/public-entry-result.cases \
                 tests/cli/public-lint.cases \
+                tests/cli/public-lint-tuple-write.cases \
                 tests/cli/public-lint-boolean-if.cases \
                 tests/cli/public-lint-manual-result-fix.cases \
                 tests/cli/public-lint-coverage-scale.cases \

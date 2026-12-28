@@ -1,3 +1,4 @@
+(import package_archive as pa)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as win_asm)
 (import compiler_backend_scalar as scalar)
@@ -141,6 +142,7 @@ tl_shift_abort_at:
       [(ErrIoUnit e) (io.panic (io.error-message e))])
     (if windows?
       (match (pe.link
+        (& (pa.empty))
         obj
         (__tl_make-array u8 0)
         (& (process.args-empty))

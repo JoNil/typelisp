@@ -19,7 +19,6 @@ file discarded.tl
 (import compiler_object_elf as elf)
 (import compiler_eh_frame as eh)
 (import compiler_sframe_v3 as sframe)
-(import compiler_machine_x64 as x64)
 (import compiler_typecheck_core as tc)
 (import compiler_specialize as spec)
 
@@ -87,9 +86,6 @@ file discarded.tl
   (sframe.compiler-sframe-v3-encode image 0 limits)
   unit)
 
-(define (discard-machine-check [instr : x64.MachineInstr])
-  (x64.compiler-machine-x64-check instr)
-  unit)
 (define (discard-macro-expansion [expand : (-> tc.ResultMacroExpand)])
   (expand)
   unit)
@@ -139,7 +135,6 @@ file handled.tl
 (import compiler_object_coff as coff)
 (import compiler_object_elf as elf)
 (import compiler_sframe_v3 as sframe)
-(import compiler_machine_x64 as x64)
 (import compiler_typecheck_core as tc)
 (import compiler_specialize as spec)
 
@@ -190,11 +185,6 @@ file handled.tl
 (define (acknowledge-coff-object [render : (-> coff.ResultCompilerObjectCoff)])
   (let [_object (render)]
     unit))
-
-(define (check-machine-instr [instr : x64.MachineInstr]) : i64
-  (match (x64.compiler-machine-x64-check instr)
-    [(Ok) 1]
-    [(Err _) -1]))
 
 (define (discard-sframe-rule-observation [observe : (-> sframe.CompilerSframeV3Rule)])
   (observe)
@@ -262,7 +252,6 @@ stdout contains unused must-use value of type compiler_object_coff/ResultCompile
 stdout contains unused must-use value of type compiler_object_archive/ResultExport
 stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
 stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
-stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
 stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroExpand
 stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroCompatCall
 stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroSpliceRebuild
@@ -272,7 +261,7 @@ stdout contains unused must-use value of type compiler_typecheck_core/MacroDirec
 stdout contains unused must-use value of type compiler_typecheck_core/CompilerCtfeSpliceExtensionResult
 stdout contains unused must-use value of type compiler_specialize/ResultSpecProgram
 stdout contains unused must-use value of type compiler_specialize/ResultGenProgram
-stdout contains lint: 24 finding(s)
+stdout contains lint: 23 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 
@@ -299,7 +288,6 @@ stdout contains unused must-use value of type compiler_object_coff/ResultCompile
 stdout contains unused must-use value of type compiler_object_archive/ResultExport
 stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
 stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
-stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
 stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroExpand
 stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroCompatCall
 stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroSpliceRebuild
@@ -309,6 +297,6 @@ stdout contains unused must-use value of type compiler_typecheck_core/MacroDirec
 stdout contains unused must-use value of type compiler_typecheck_core/CompilerCtfeSpliceExtensionResult
 stdout contains unused must-use value of type compiler_specialize/ResultSpecProgram
 stdout contains unused must-use value of type compiler_specialize/ResultGenProgram
-stdout contains lint: 24 finding(s)
+stdout contains lint: 23 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:

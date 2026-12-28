@@ -1,4 +1,5 @@
 ;; Publication target is a new private build/run path supplied by the driver.
+(import package_archive as pa)
 (import linker_elf_static_image as image)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
@@ -132,6 +133,7 @@
       [(BuildRejected why) (Err why)])))
 
 (define (read-closed-inputs!
+  [selected : (& pa.Selections)]
   [g : (&mut graph.Graph)]
   [object : (& str)]
   [archive : (& str)]
@@ -159,7 +161,7 @@
       ([scratch (arena.make) arena.destroy-safe!])
       (match (in-arena
         scratch
-        (link_input.read-bounded archive input.max-input))
+        (link_input.read-archive selected archive input.max-input))
         [(Ok contents)
           (let
             ;; `text` aliases `contents`; both die with `scratch`.
@@ -293,6 +295,7 @@
 
 ;; `compact?` packs loads as -Os does; `live?` extracts on live-code demand.
 (define (link-with-debug-sections
+  [selected : (& pa.Selections)]
   [object : (& str)]
   [archive : (& str)]
   [path : (& str)]
@@ -306,7 +309,16 @@
     (explain.set-enabled! (&mut g.explain) explain?)
     (let
       [r
-        (link-graph! (&mut g) object archive path origins debug compact? live?)]
+        (link-graph!
+          selected
+          (&mut g)
+          object
+          archive
+          path
+          origins
+          debug
+          compact?
+          live?)]
       (Explained
         r
         (if explain?
@@ -314,6 +326,7 @@
           "")))))
 
 (define (link-graph!
+  [selected : (& pa.Selections)]
   [g : (&mut graph.Graph)]
   [object : (& str)]
   [archive : (& str)]
@@ -332,7 +345,14 @@
       (match (& debug)
         [(Strip) true]
         [_ false])]
-    (match (read-closed-inputs! g object archive strip? require-dwarf? live?)
+    (match (read-closed-inputs!
+      selected
+      g
+      object
+      archive
+      strip?
+      require-dwarf?
+      live?)
       [(Err reason) (return (Failed (graph.failed g reason)))]
       [(Ok) unit])
     (let
@@ -368,6 +388,7 @@
   (let
     [linked
       (link-with-debug-sections
+        (& (pa.empty))
         object
         archive
         path

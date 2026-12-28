@@ -1,3 +1,4 @@
+(import package_archive as pa)
 (import native_tool_config_core as native_tools)
 (import package_lock_core as package_edit)
 (import package_profile_core as pkg_profile)
@@ -874,6 +875,7 @@
 
 (defenum CompilerLoadDependencyCatalogFailure
   (Missing String)
+  (UnreadableSource String String)
   (StaleSource i64 i64)
   (PackageMismatch String String String String)
   (WrongPlatform i64 i64)
@@ -2145,21 +2147,21 @@
               (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
           (> holder.facts.hydrated-module-count 0))))))
 
-(define (compiler-load-session-state-tli-archive-paths
-  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
+(define (compiler-load-session-state-tli-archives
+  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array pa.Archive)
   (let
     [addr : i64
       (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
-      (__tl_make-array String 0)
+      (__tl_make-array pa.Archive 0)
       (unsafe
         (let
           [holder : CompilerLoadTliCatalogBox
             (ptr-read
               (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
           (if (> holder.facts.hydrated-module-count 0)
-            (tli_hydrate.tli-multi-hydrated-archive-paths (& holder.multi))
-            (__tl_make-array String 0)))))))
+            (tli_hydrate.tli-multi-hydrated-archives (& holder.multi))
+            (__tl_make-array pa.Archive 0)))))))
 
 (define (compiler-load-session-state-tli-stdlib-hydrated?
   [state : (& CompilerLoadSessionState)]) : bool
@@ -2755,29 +2757,12 @@
           (- (string.string-length symbol) (+ slash 1)))])))
 
 ;: The `source-provider` fields of a library's runtime inputs TEXT (#11970).
-(define (compiler-load-provider-fields [text : (& str)]) : String
-  (let
-    [out : String ""]
-    [at : i64 0]
-    [end : i64 (string.index-of-byte text 0 (cast 10 : u8))]
-    (while (>= end 0)
-      (when
-        (compiler-load-string-prefix-at? text "source-provider " at)
-        (set!
-          out
-          (str_cat.str-cat out (string.substring text at (- (+ end 1) at)))))
-      (set! at (+ end 1))
-      (set! end (string.index-of-byte text at (cast 10 : u8))))
-    out))
-
-;: Give the package BUNDLE the stdlib ROOTS it was built with, and register the
-;: provider symbols its runtime INPUTS record. A link reads those; the modules
-;: come from the interface (#12766).
 (define (compiler-load-session-state-tli-add-providers!
   [state : (& CompilerLoadSessionState)]
   [bundle : i64]
   [roots : (& svec.Vec)]
-  [inputs : (& str)]) : unit
+  [providers : (& svec.Vec)]
+  [archive : (& pa.Archive)]) : unit
   (in-arena
     (unsafe
       (arena.from-raw-handle (compiler-load-session-state-tli-arena state)))
@@ -2786,25 +2771,17 @@
       [catalog : CompilerLoadTliCatalogBox
         (unsafe
           (ptr-read p))]
-      [fields : String (compiler-load-provider-fields inputs)]
-      [at : i64 0]
       (set!
         (array-ref catalog.multi.bundles.slots bundle).stdlib-roots
         (svec.clone-vec roots))
-      (while (< at (string.string-length (& fields)))
-        (let
-          [end : i64 (string.index-of-byte (& fields) at (cast 10 : u8))]
-          [colon : i64
-            (+ (string.index-of-byte (& fields) at (cast 58 : u8)) 1)]
-          [symbol : String (string.substring (& fields) colon (- end colon))]
-          (set! at (+ end 1))
-          (unless
-            (string.eq (& (compiler-load-provider-symbol-part (& symbol) 2)) "")
-            (svec.push-ref! (&mut catalog.source-providers) symbol))))
+      (set!
+        (array-ref catalog.multi.bundles.slots bundle).archive
+        (pa.clone-archive archive))
+      (for [symbol providers]
+        (svec.push-ref! (&mut catalog.source-providers) (string.copy symbol)))
       (unsafe
         (ptr-write! p catalog)))))
 
-;: The provider symbols the dependencies of the active session link against.
 (define (compiler-load-provider-roots) : svec.Vec
   (if (compiler-load-tli-active?)
     (unsafe
@@ -2995,7 +2972,7 @@
 ;; release is secondary cleanup: it never replaces the load's own diagnostic.
 ;; The registry keeps the first such error and session release reports it once.
 (define (compiler-load-dependency-catalog-record-owned!
-  [state : (&mut state CompilerLoadSessionState)]
+  [state : (& state CompilerLoadSessionState)]
   [entry : CompilerLoadDependencyCatalogEntry]) : i64
   (let
     [items : CompilerLoadDependencyCatalogList

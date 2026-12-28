@@ -548,6 +548,9 @@
     (when (>= phase-start -1) (compiler-phase-finish! phase-start ,phase ,path))
     phase-result))
 
+(define (set-compiler-telemetry! [active : bool]) : bool
+  (replace! compiler-telemetry-mode active))
+
 (define (compiler-cache-lookup!
   [cache : (& str)]
   [path : (& str)]

@@ -221,46 +221,6 @@
 (define (compiler-backend-state-size) : i64
   (comptime (size-of (type be_state.CompilerBackendState))))
 
-;; Public observations for the retained operand-render storage.  The backing
-;; StateData remains opaque; capacities are reported from the actual arrays so
-;; a fresh state (and a state that was only reset) is observably allocation-free.
-(define (compiler-backend-state-lazy-table-arena
-  [state : be_state.CompilerBackendState]) : i64
-  (unsafe
-    (deref (be_state.compiler-backend-state-view state)).lazy-table-arena))
-
-(define (compiler-backend-state-slot-cache-capacity
-  [state : be_state.CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-state-view state)).slot-cache-values)))
-
-(define (compiler-backend-state-frame-offset-cache-capacity
-  [state : be_state.CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-state-view state)).frame-offset-cache-values)))
-
-(define (compiler-backend-state-immediate-cache-capacity
-  [state : be_state.CompilerBackendState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-state-view state)).immediate-cache-values)))
-
-(define (compiler-backend-state-operand-cache-retained-bytes
-  [state : be_state.CompilerBackendState]) : i64
-  ;; Each fixed-cache entry retains one eight-byte String handle and one i64
-  ;; epoch lane: 16 bytes per slot, frame-offset, immediate, or rsp-offset entry.
-  (*
-    (+
-      (compiler-backend-state-slot-cache-capacity state)
-      (compiler-backend-state-frame-offset-cache-capacity state)
-      (compiler-backend-state-immediate-cache-capacity state)
-      (array-length
-        (unsafe
-          (deref (be_state.compiler-backend-state-view state)).rsp-offset-cache-values)))
-    16))
-
 (define (compiler-backend-state-user-symbol-cache-count
   [state : be_state.CompilerBackendState]) : i64
   (unsafe

@@ -1,0 +1,59 @@
+do none
+target -
+opt -
+
+case library-target-reuse
+file typelisp.pkg
+(package (name "fixture") (version "1") (kind staticlib))
+end-file
+file src/lib.tl
+(defmacro (add [v : Expr]) : Expr `(+ ,v 1))
+(define (answer) : i64 42)
+end-file
+cwd .
+step first
+run build --target {{host-target}} --no-prebuilt-stdlib
+stdout contains Built
+sh CCV_out="{{dir}}/target/dev"
+sh CCV_archive="{{out}}/{{lib-prefix}}fixture{{lib-suffix}}"
+test -s "{{out}}/fixture.tlci"
+sh cp "{{archive}}.generation" "{{dir}}/host"
+sh stat -c '%i %y' "{{archive}}" "{{out}}/fixture.tlci" > "{{dir}}/views"
+if-host linux
+step cross
+run build --target windows-x86_64 --no-prebuilt-stdlib
+stdout contains Built
+sh cp "{{out}}/fixture.lib.generation" "{{dir}}/windows"
+same "{{archive}}.generation" "{{dir}}/host"
+end-if
+step host-hit
+exec "{{compiler}}" build --target {{host-target}} --no-prebuilt-stdlib --message-format json-telemetry > "{{dir}}/events"
+exit 0
+sh jq -es '([.[] | select(.kind=="compiler-phase") | .phase] == ["load"]) and ([.[] | select(.kind=="artifact") | .state] == ["fresh","fresh","fresh","fresh","fresh"])' "{{dir}}/events" >/dev/null
+same "{{archive}}.generation" "{{dir}}/host"
+sh stat -c '%i %y' "{{archive}}" "{{out}}/fixture.tlci" | cmp "{{dir}}/views" -
+if-host linux
+step cross-hit
+run build --target windows-x86_64 --no-prebuilt-stdlib
+stdout contains Fresh
+same "{{out}}/fixture.lib.generation" "{{dir}}/windows"
+end-if
+step retire-catalog
+sh printf '(define (answer) : i64 42)\n' > "{{dir}}/src/lib.tl"
+exec "{{compiler}}" build --target {{host-target}} --no-prebuilt-stdlib --message-format json-telemetry > "{{dir}}/retired"
+exit 0
+test ! -e "{{out}}/fixture.tlci"
+sh jq -es '([.[] | select(.kind=="artifact" and .artifact_kind=="static-library") | .state] == ["fresh"]) and all(.[]; .artifact_kind!="tlci")' "{{dir}}/retired" >/dev/null
+sh stat -c '%i %y' "{{archive}}" > "{{dir}}/retained" && head -1 "{{dir}}/views" | cmp "{{dir}}/retained" -
+step retired-hit
+run build --target {{host-target}} --no-prebuilt-stdlib
+stdout contains Fresh
+test ! -e "{{out}}/fixture.tlci"
+step dry-run
+run clean --dry-run
+stdout contains .generation
+test -s "{{archive}}.generation"
+test -d "{{out}}/.generations"
+step clean
+run clean
+test ! -e "{{out}}"

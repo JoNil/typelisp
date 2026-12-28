@@ -1385,7 +1385,7 @@
             (try
               (build_cli_core.build-package-graph-link-inputs
                 paths.force-dependency-source
-                false
+                (& (build_cli_core.Tests))
                 graph.order
                 profile
                 target))]

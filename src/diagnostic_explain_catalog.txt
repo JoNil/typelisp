@@ -1155,14 +1155,16 @@ Setup in an empty directory (shell):
     typelisp check --manifest-path typelisp.pkg
 
 Minimal failing example:
-    mv helper/target/dev/helper.tli helper.saved
+    set -- helper/target/dev/deps/*.generation
+    printf '%s\n' "$1" > record.path
+    mv "$1" helper.saved
     typelisp test --list --manifest-path typelisp.pkg
 
 Fix:
-    Restore the interface from the matching build of helper and list the tests again.
+    Restore the generation record from the matching build of helper and list the tests again.
 
 Corrected example:
-    mv helper.saved helper/target/dev/helper.tli
+    mv helper.saved "$(cat record.path)"
     typelisp test --list --manifest-path typelisp.pkg
 
 See also:
@@ -1192,15 +1194,17 @@ Setup in an empty directory (shell):
     typelisp check --manifest-path typelisp.pkg
 
 Minimal failing example:
-    mv helper/target/dev/helper.tli helper.saved
-    printf '%s\n' 'CORRUPT' > helper/target/dev/helper.tli
+    set -- helper/target/dev/deps/*.generation
+    printf '%s\n' "$1" > record.path
+    cp "$1" helper.saved
+    printf '%s\n' 'CORRUPT' > "$1"
     typelisp test --list --manifest-path typelisp.pkg
 
 Fix:
-    Restore the interface from the matching build of helper and list the tests again.
+    Restore the generation record from the matching build of helper and list the tests again.
 
 Corrected example:
-    mv helper.saved helper/target/dev/helper.tli
+    mv helper.saved "$(cat record.path)"
     typelisp test --list --manifest-path typelisp.pkg
 
 See also:

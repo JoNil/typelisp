@@ -940,12 +940,12 @@
   compiler-reg-debug-trace-homes)
 
 ;; Set while the inliner's checked tier prices a body by running the allocator
-;; STANDALONE from inside the optimizer (opt-inline-checked-alloc-cost). Those
-;; runs are measurements, not pipeline stages: the plan is thrown away and only
-;; an integer escapes, so the tracer must not report homes for a function the
-;; pipeline never planned -- exactly the argument that silences the optimizer's
-;; own pass tracer there. The measurement additionally suppresses the image's
-;; program maps, so the function symbol it plans has no text to print.
+;; STANDALONE from inside the optimizer. Those runs are measurements, not
+;; pipeline stages: the plan is thrown away and only an integer escapes, so the
+;; tracer must not report homes for a function the pipeline never planned --
+;; exactly the argument that silences the optimizer's own pass tracer there.
+;; The measurement additionally suppresses the image's program maps, so the
+;; function symbol it plans has no text to print.
 (define compiler-reg-trace-suppressed? : bool
   false)
 
@@ -1127,8 +1127,9 @@
 ;; Volatile XMM registers form the allocator's caller-saved prefix and
 ;; ABI-nonvolatile registers its suffix, so the greedy clobber constraint can
 ;; restrict call-spanning values to the suffix. XMM0/XMM1 stay reserved as
-;; backend scratch, and XMM14/XMM15 stay reserved because the legacy vector
-;; spill paths use their YMM/ZMM aliases as fixed temporaries.
+;; backend scratch. Vector lowering has XMM14/XMM15 as fixed temporaries, so
+;; `reserve?` keeps them out of a function with a vector or mask value; every
+;; other function has them for its floats.
 (define (compiler-reg-xmm-class-register [reg : i64] [vector : bool]) : i64
   (cabi.compiler-abi-register-with-vector-class reg vector))
 
@@ -1141,7 +1142,8 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [idx : i64]
   [end : i64]
-  [vector : bool]) : CompilerRegIdSeq
+  [vector : bool]
+  [reserve? : bool]) : CompilerRegIdSeq
   (let
     [limit : i64
       (if (<
@@ -1165,7 +1167,9 @@
             target-abi
             (Internal)
             index)]
-        (if (or (compiler-reg-xmm-fixed-spill-scratch? reg) (< index 2))
+        (if (or
+          (and reserve? (compiler-reg-xmm-fixed-spill-scratch? reg))
+          (< index 2))
           unit
           (set!
             out
@@ -1177,17 +1181,20 @@
 (define (compiler-reg-xmm-caller-registers-for-abi-from
   [target-abi : cabi.CompilerRegTargetAbi]
   [idx : i64]
-  [vector : bool]) : CompilerRegIdSeq
+  [vector : bool]
+  [reserve? : bool]) : CompilerRegIdSeq
   (compiler-reg-xmm-caller-registers-for-abi-range
     target-abi
     idx
     (cabi.compiler-abi-caller-saved-xmm-register-count target-abi (Internal))
-    vector))
+    vector
+    reserve?))
 
 (define (compiler-reg-xmm-callee-registers-for-abi-from
   [target-abi : cabi.CompilerRegTargetAbi]
   [idx : i64]
-  [vector : bool]) : CompilerRegIdSeq
+  [vector : bool]
+  [reserve? : bool]) : CompilerRegIdSeq
   (let
     [count : i64
       (cabi.compiler-abi-callee-saved-xmm-register-count target-abi (Internal))]
@@ -1203,7 +1210,7 @@
             target-abi
             (Internal)
             index)]
-        (if (compiler-reg-xmm-fixed-spill-scratch? reg)
+        (if (and reserve? (compiler-reg-xmm-fixed-spill-scratch? reg))
           unit
           (set!
             out
@@ -1213,10 +1220,11 @@
     out))
 
 (define (compiler-reg-xmm-registers-for-abi-build
-  [target-abi : cabi.CompilerRegTargetAbi]) : CompilerRegIdSeq
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : CompilerRegIdSeq
   (compiler-reg-id-seq-append
-    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false)
-    (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 false)))
+    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false reserve?)
+    (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 false reserve?)))
 
 (define (compiler-reg-vector-registers-for-abi-build
   [target-abi : cabi.CompilerRegTargetAbi]) : CompilerRegIdSeq
@@ -1224,8 +1232,8 @@
     [(Linux)
       ;; Preserve the established high-register vector preference, then use
       ;; XMM2-XMM5 as overflow capacity. XMM0/XMM1 stay out of the vector class
-      ;; until every vector lowering has explicit scratch; XMM14/XMM15 stay out
-      ;; while their YMM/ZMM aliases are fixed spill temporaries.
+      ;; until every vector lowering has explicit scratch; XMM14/XMM15 are its
+      ;; fixed temporaries.
       (compiler-reg-id-seq-append
         (compiler-reg-xmm-caller-registers-for-abi-range
           target-abi
@@ -1233,41 +1241,67 @@
           (cabi.compiler-abi-caller-saved-xmm-register-count
             target-abi
             (Internal))
+          true
           true)
-        (compiler-reg-xmm-caller-registers-for-abi-range target-abi 2 6 true))]
+        (compiler-reg-xmm-caller-registers-for-abi-range
+          target-abi
+          2
+          6
+          true
+          true))]
     [(Windows)
       ;; Keep XMM2-XMM5 as the volatile prefix before XMM6-XMM13. The final two
       ;; physical families are fixed vector spill temporaries.
       (compiler-reg-id-seq-append
-        (compiler-reg-xmm-caller-registers-for-abi-range target-abi 2 6 true)
-        (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 true))]))
+        (compiler-reg-xmm-caller-registers-for-abi-range
+          target-abi
+          2
+          6
+          true
+          true)
+        (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 true true))]))
 
+(define compiler-reg-linux-all-xmm-registers : (in program CompilerRegIdSeq)
+  (compiler-reg-xmm-registers-for-abi-build Linux false))
 (define compiler-reg-linux-xmm-registers : (in program CompilerRegIdSeq)
-  (compiler-reg-xmm-registers-for-abi-build Linux))
+  (compiler-reg-xmm-registers-for-abi-build Linux true))
+(define compiler-reg-windows-all-xmm-registers : (in program CompilerRegIdSeq)
+  (compiler-reg-xmm-registers-for-abi-build Windows false))
 (define compiler-reg-windows-xmm-registers : (in program CompilerRegIdSeq)
-  (compiler-reg-xmm-registers-for-abi-build Windows))
+  (compiler-reg-xmm-registers-for-abi-build Windows true))
 (define compiler-reg-linux-vector-registers : (in program CompilerRegIdSeq)
   (compiler-reg-vector-registers-for-abi-build Linux))
 (define compiler-reg-windows-vector-registers : (in program CompilerRegIdSeq)
   (compiler-reg-vector-registers-for-abi-build Windows))
 (define compiler-reg-linux-xmm-callee-registers : (in program CompilerRegIdSeq)
-  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 false))
+  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 false true))
 (define compiler-reg-windows-xmm-callee-registers : (in
     program
     CompilerRegIdSeq)
-  (compiler-reg-xmm-callee-registers-for-abi-from Windows 0 false))
+  (compiler-reg-xmm-callee-registers-for-abi-from Windows 0 false true))
 (define compiler-reg-linux-vector-callee-registers : (in
     program
     CompilerRegIdSeq)
-  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 true))
+  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 true true))
+(define compiler-reg-windows-all-xmm-callee-registers : (in
+    program
+    CompilerRegIdSeq)
+  (compiler-reg-xmm-callee-registers-for-abi-from Windows 0 false false))
 (define compiler-reg-empty-id-seq : (in program CompilerRegIdSeq)
   (compiler-reg-id-seq-empty))
 
 (define (compiler-reg-xmm-registers-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : (& program CompilerRegIdSeq)
   (match target-abi
-    [(Linux) (& compiler-reg-linux-xmm-registers)]
-    [(Windows) (& compiler-reg-windows-xmm-registers)]))
+    [(Linux)
+      (if reserve?
+        (& compiler-reg-linux-xmm-registers)
+        (& compiler-reg-linux-all-xmm-registers))]
+    [(Windows)
+      (if reserve?
+        (& compiler-reg-windows-xmm-registers)
+        (& compiler-reg-windows-all-xmm-registers))]))
 
 (define (compiler-reg-vector-registers-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
@@ -1276,10 +1310,14 @@
     [(Windows) (& compiler-reg-windows-vector-registers)]))
 
 (define (compiler-reg-xmm-callee-registers-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : (& program CompilerRegIdSeq)
   (match target-abi
     [(Linux) (& compiler-reg-linux-xmm-callee-registers)]
-    [(Windows) (& compiler-reg-windows-xmm-callee-registers)]))
+    [(Windows)
+      (if reserve?
+        (& compiler-reg-windows-xmm-callee-registers)
+        (& compiler-reg-windows-all-xmm-callee-registers))]))
 
 (define (compiler-reg-vector-callee-registers-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
@@ -1294,9 +1332,10 @@
       (& compiler-reg-empty-id-seq)]))
 
 (define (compiler-reg-xmm-caller-register-count-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]) : i64
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : i64
   (compiler-reg-id-seq-count
-    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false)))
+    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false reserve?)))
 
 (define (compiler-reg-vector-caller-register-count-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]) : i64
@@ -1304,9 +1343,6 @@
   ;; this deliberately includes the XMM6-XMM15-family suffix whose low halves
   ;; alone are nonvolatile.
   (compiler-reg-id-seq-count (compiler-reg-vector-registers-for-abi target-abi)))
-
-(define (compiler-reg-xmm-family-index [reg : i64]) : i64
-  (cabi.compiler-abi-register-vector-family-index reg))
 
 (define (compiler-reg-registers-overlap? [left : i64] [right : i64]) : bool
   (cabi.compiler-abi-registers-overlap? left right))
@@ -6253,17 +6289,16 @@
 ;; R3S-1: the parameter entry copies as one scheduled parallel move.
 ;;
 ;; The backend copies every register-passed parameter out of its incoming ABI
-;; register into its plan home before instruction 0
-;; (compiler-backend-emit-param-spills-from). Those copies are emitted in
-;; strictly increasing parameter POSITION: each arm of that walk concatenates
-;; the current parameter's copy ahead of the tail (`head ++ tail`), and the two
-;; arms that concatenate the other way round -- the by-memory aggregate address
-;; and the stack-passed group words -- read the incoming STACK area, never a
-;; register, so they contribute no source another copy could destroy. The same
-;; holds for the float entry copies the walk hoists ahead of all of them (a
-;; stack-passed float word bound for a frame slot, #8894): they read the
-;; incoming stack area and write a frame slot through a register that is
-;; never an argument register.
+;; register into its plan home before instruction 0. Those copies are emitted
+;; in strictly increasing parameter POSITION: each arm of that walk
+;; concatenates the current parameter's copy ahead of the tail (`head ++
+;; tail`), and the two arms that concatenate the other way round -- the
+;; by-memory aggregate address and the stack-passed group words -- read the
+;; incoming STACK area, never a register, so they contribute no source another
+;; copy could destroy. The same holds for the float entry copies the walk
+;; hoists ahead of all of them (a stack-passed float word bound for a frame
+;; slot, #8894): they read the incoming stack area and write a frame slot
+;; through a register that is never an argument register.
 ;;
 ;; That fixed schedule IS a parallel move: sequentialising a move graph in a
 ;; given order is correct exactly when, for every pair i < j, the destination of
@@ -6292,8 +6327,7 @@
 ;;   * an internal by-memory ABI transport -- the nominal
 ;;     `__tl_internal_abi_mem_s<size>__<key>` struct lower-internal-transport-type
 ;;     emits for a >16-byte by-value Tuple/Array parameter -- arrives entirely in
-;;     the incoming STACK area and advances NEITHER argument bank (the
-;;     private-memory arm of compiler-backend-emit-param-spills-from), consuming
+;;     the incoming STACK area and advances NEITHER argument bank, consuming
 ;;     `stack-slots-for-size` stack words instead.
 ;; The second is easy to miss: the transport is a nominal Struct, so it is
 ;; register-eligible and is not a register group, and it passes
@@ -6315,9 +6349,9 @@
 ;; Fail-closed shape gate. Every parameter must be a single-register-slot,
 ;; non-opaque GP or FP value (no two-word register groups, no by-memory ABI
 ;; transports, no hidden SPMD private vector/mask params). Tracking per-bank
-;; `(int-idx, float-idx, position)` below then matches
-;; `compiler-backend-emit-param-spills-from` on both SysV (independent GP/XMM
-;; indices) and Win64 (shared positional slots).
+;; `(int-idx, float-idx, position)` below then matches the backend's entry
+;; copies on both SysV (independent GP/XMM indices) and Win64 (shared
+;; positional slots).
 (define (compiler-reg-param-entry-simple-shape?
   [type-segment-bases : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]
@@ -6511,7 +6545,7 @@
       (= reg cabi.compiler-reg-id-invalid)
       (not
         (compiler-reg-id-seq-contains-ref?
-          (compiler-reg-xmm-registers-for-abi target-abi)
+          (compiler-reg-xmm-registers-for-abi target-abi true)
           reg)))
       No
       (Some reg))))
@@ -6764,12 +6798,12 @@
               (& ty))]
           (if is-group?
             ;; A two-word register group advances the ABI bank cursors in exact
-            ;; lockstep with `compiler-backend-emit-param-spills-from` on both
-            ;; SysV (atomic bank fit) and Win64 (shared positional slots).
-            ;; Non-SSE GP-pair parameters that arrive in two non-scratch GP
-            ;; registers and are clobber-free can be pinned directly in place;
-            ;; all group params stay in `ineligible`/`blocked` so the scalar
-            ;; greedy allocator never treats them as 1-word values.
+            ;; lockstep with the backend's entry copies on both SysV (atomic
+            ;; bank fit) and Win64 (shared positional slots). Non-SSE GP-pair
+            ;; parameters that arrive in two non-scratch GP registers and are
+            ;; clobber-free can be pinned directly in place; all group params
+            ;; stay in `ineligible`/`blocked` so the scalar greedy allocator
+            ;; never treats them as 1-word values.
             (let
               [w0-sse : bool
                 (compiler-reg-type-register-group-word-sse?
@@ -7342,171 +7376,6 @@
                     [_ unit])))]))
         (compiler-reg-bit-builder-freeze (& buf)))]))
 
-;; --- Register-eligible GP call args ---------------------------------------
-;; Direct, c-abi, and indirect call USER args may stay register-eligible when
-;; every arg is passed in a single GP arg register, within the per-ABI arg-register
-;; count from that call shape's starting ABI slot. Scalars and 8-byte handles are
-;; one register class here; the backend resolves any register source/dest conflict
-;; among them with a target-aware parallel move. Float/group/aggregate/stack args
-;; still stay memory-sourced because they use other banks, multiple registers, or
-;; stack marshalling. Special operands such as indirect call targets and C ABI
-;; result bases also stay memory-sourced; the backend loads them after user arg
-;; setup.
-;; Internal GP windows have six registers on both targets; Platform has six on
-;; SysV and four on Win64. Mirrored in the backend at
-;; compiler-backend-call-args-gp-parallel-from? -- keep the two in sync.
-(define (compiler-reg-arg-reg-limit-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]) : i64
-  (cabi.compiler-abi-gp-arg-register-count target-abi convention))
-
-;; A call arg is passed in a SINGLE general-purpose arg register on both ABIs iff it
-;; is neither a float nor a register-group value. Handle values (string/box/array/
-;; enum/single-word-struct pointers) count as GP, exactly like a raw pointer -- the
-;; backend marshals them with one movq. This is the regalloc mirror of the backend's
-;; compiler-backend-types-all-gp-int? (the parallel-move precondition); keep the two
-;; in sync.
-(define (compiler-reg-call-arg-gp-class?
-  [type-segment-bases : i64]
-  [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
-  (match value
-    [(Var id)
-      (match (compiler-reg-var-types-lookup types id)
-        [(Some ty)
-          (and
-            (not (compiler-reg-float-type? ty))
-            (not
-              (compiler-reg-type-register-group?
-                type-segment-bases
-                representations
-                (& ty))))]
-        [(No) false])]
-    [(or (F64 _) (Unit)) false]
-    [_ true]))
-
-(define (compiler-reg-call-args-array-gp-class?
-  [type-segment-bases : i64]
-  [values : (& (__tl_dyn-array ir.CompilerIrValue))]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [count : i64]) : bool
-  (for [index (iterator.range 0 count)]
-    (unless
-      (compiler-reg-call-arg-gp-class?
-        type-segment-bases
-        (& (array-ref values index))
-        types
-        representations)
-      (return false))
-    unit)
-  true)
-
-(define (compiler-reg-call-args-gp-class?
-  [type-segment-bases : i64]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
-  (match args
-    [(Nil) false]
-    [(One v)
-      (compiler-reg-call-arg-gp-class?
-        type-segment-bases
-        (& v)
-        types
-        representations)]
-    [(Two pair)
-      (and
-        (compiler-reg-call-arg-gp-class?
-          type-segment-bases
-          (& pair.first)
-          types
-          representations)
-        (compiler-reg-call-arg-gp-class?
-          type-segment-bases
-          (& pair.second)
-          types
-          representations))]
-    [(or (Array _) (Sret _))
-      (match (ir.compiler-ir-call-args-slice args)
-        [(Some values)
-          (compiler-reg-call-args-array-gp-class?
-            type-segment-bases
-            values
-            types
-            representations
-            (array-length values))]
-        [(None) false])]))
-
-;; A call whose args are ALL single-GP-register passed (and within the per-ABI
-;; arg-register arity from its starting ABI slot) is marshalled by the backend
-;; with the sound parallel move (compiler-backend-emit-arg-move-list) whenever a
-;; register source/dest conflict exists, so ALL its arg vars -- scalars and
-;; 8-byte handles alike, they are the same GP register class -- may stay
-;; register-homed. Mirrors compiler-backend-call-args-gp-parallel-from?.
-(define (compiler-reg-call-gp-parallel-from?
-  [type-segment-bases : i64]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [start : i64]
-  [limit : i64]) : bool
-  (let
-    [count : i64 (ir.compiler-ir-call-args-count args)]
-    (and
-      (> count 0)
-      (<= (+ start count) limit)
-      (compiler-reg-call-args-gp-class?
-        type-segment-bases
-        args
-        types
-        representations))))
-
-;; The same class for a call that OVERFLOWS the ABI's argument registers.
-;;
-;; Naive ascending marshalling is sound only while no argument source can be
-;; overwritten before it is read, which a frame home on every arg var would
-;; guarantee. The backend instead marshals an overflowing all-GP call
-;; stack-first (compiler-backend-emit-call-args-parallel-into): the stack
-;; args whose source is a register home are stored before any argument register
-;; is written, the register prefix goes through the sound parallel move, and the
-;; memory-sourced stack args follow it. No argument source is destroyed before
-;; it is read at ANY arity, so soundness does not bound the rule.
-;;
-;; What bounds it instead is the allocation it competes for. Every arg var this
-;; admits is one more candidate in the greedy, and its payoff is its uses AWAY
-;; from the call: an argument of a very wide call is typically used once, at the
-;; call, so it pays nothing and still displaces a loop's own value from a
-;; callee-saved home. So the overflow may be at most as wide as the register
-;; window itself.
-;;
-;; Direct calls and direct tail calls both marshal the whole argument list
-;; before control transfer. A tail fallback uses the ordinary outgoing area;
-;; a tail jump uses the incoming area and finishes marshalling before restoring
-;; callee-saved registers. Both resolve register hazards with the same parallel
-;; move and store register-sourced stack args first. Indirect shapes retain the
-;; arity bound because they load the closure/callee after marshalling.
-(define (compiler-reg-call-gp-overflow-from?
-  [type-segment-bases : i64]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]) : bool
-  (let
-    [count : i64 (ir.compiler-ir-call-args-count args)]
-    (and
-      (> count 0)
-      (<=
-        count
-        (* 2 (compiler-reg-arg-reg-limit-for-abi target-abi convention)))
-      (compiler-reg-call-args-gp-class?
-        type-segment-bases
-        args
-        types
-        representations))))
-
 (define (compiler-reg-call-arg-float?
   [value : (& ir.CompilerIrValue)]
   [types : CompilerRegVarTypes]) : bool
@@ -7514,491 +7383,63 @@
     [(Some ty) (compiler-reg-float-type? ty)]
     [(No) false]))
 
-(define (compiler-reg-call-arg-group?
-  [type-segment-bases : i64]
-  [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
-  (match value
-    [(Var id)
-      (match (compiler-reg-var-types-lookup types id)
-        [(Some ty)
-          (compiler-reg-type-register-group?
-            type-segment-bases
-            representations
-            (& ty))]
-        [(No) true])]
-    [_ false]))
-
-(define (compiler-reg-call-args-array-has-group?
-  [type-segment-bases : i64]
-  [values : (& (__tl_dyn-array ir.CompilerIrValue))]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
-  (for [i (iterator.range 0 (array-length values))]
-    (when
-      (compiler-reg-call-arg-group?
-        type-segment-bases
-        (& (array-ref values i))
-        types
-        representations)
-      (return true))
-    unit)
-  false)
-
-(define (compiler-reg-call-args-have-group?
-  [type-segment-bases : i64]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
-  (match args
-    [(Nil) false]
-    [(One a)
-      (compiler-reg-call-arg-group?
-        type-segment-bases
-        (& a)
-        types
-        representations)]
-    [(Two pair)
-      (or
-        (compiler-reg-call-arg-group?
-          type-segment-bases
-          (& pair.first)
-          types
-          representations)
-        (compiler-reg-call-arg-group?
-          type-segment-bases
-          (& pair.second)
-          types
-          representations))]
-    [(or (Array _) (Sret _))
-      (match (ir.compiler-ir-call-args-slice args)
-        [(Some values)
-          (compiler-reg-call-args-array-has-group?
-            type-segment-bases
-            values
-            types
-            representations)]
-        [(None) false])]))
-
-;; The backend's current float marshaller is ordered rather than a parallel-move
-;; solver. A register-passed float may nevertheless enter the greedy: after
-;; allocation we retain its home only when it is exactly the ABI destination
-;; register and demote every other home to a memory source. GP args on a mixed
-;; call and stack-passed floats remain structurally blocked here. Register groups
-;; stay all-memory because their multi-slot ABI accounting is separate.
-(define (compiler-reg-call-arg-vars-selective-value
-  [out : live.CompilerLiveI64Set]
-  [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]
-  [int-idx : i64]
-  [float-idx : i64]
-  [position : i64]) : live.CompilerLiveI64Set
-  (match value
-    [(Var id)
-      (let
-        [is-float : bool (compiler-reg-call-arg-float? value types)]
-        (if (and
-          is-float
-          (not
-            (cabi.compiler-abi-stack-call-arg-for-banks?
-              target-abi
-              convention
-              is-float
-              int-idx
-              float-idx
-              position)))
-          out
-          (live.compiler-live-set-insert out id)))]
-    [_ out]))
-
-(define (compiler-reg-call-arg-vars-selective-array
-  [out : live.CompilerLiveI64Set]
-  [values : (& (__tl_dyn-array ir.CompilerIrValue))]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]
-  [i : i64]
-  [int-idx : i64]
-  [float-idx : i64]
-  [position : i64]) : live.CompilerLiveI64Set
-  (if (>= i (array-length values))
-    out
-    (let
-      [value : ir.CompilerIrValue
-        (owned_view.compiler-owned-element-view values i)]
-      [is-float : bool (compiler-reg-call-arg-float? (& value) types)]
-      (compiler-reg-call-arg-vars-selective-array
-        (compiler-reg-call-arg-vars-selective-value
-          out
-          (& value)
-          types
-          target-abi
-          convention
-          int-idx
-          float-idx
-          position)
-        values
-        types
-        representations
-        target-abi
-        convention
-        (+ i 1)
-        (if is-float
-          int-idx
-          (+ int-idx 1))
-        (if is-float
-          (+ float-idx 1)
-          float-idx)
-        (+ position 1)))))
-
-(define (compiler-reg-call-arg-vars-selective
-  [out : live.CompilerLiveI64Set]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]
-  [start : i64]) : live.CompilerLiveI64Set
-  (match args
-    [(Nil) out]
-    [(One a)
-      (compiler-reg-call-arg-vars-selective-value
-        out
-        (& a)
-        types
-        target-abi
-        convention
-        start
-        0
-        start)]
-    [(Two pair)
-      (let
-        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
-        [after-a : live.CompilerLiveI64Set
-          (compiler-reg-call-arg-vars-selective-value
-            out
-            (& pair.first)
-            types
-            target-abi
-            convention
-            start
-            0
-            start)]
-        (compiler-reg-call-arg-vars-selective-value
-          after-a
-          (& pair.second)
-          types
-          target-abi
-          convention
-          (if a-float
-            start
-            (+ start 1))
-          (if a-float
-            1
-            0)
-          (+ start 1)))]
-    [(or (Array _) (Sret _))
-      (match (ir.compiler-ir-call-args-slice args)
-        [(Some values)
-          (compiler-reg-call-arg-vars-selective-array
-            out
-            values
-            types
-            representations
-            target-abi
-            convention
-            0
-            start
-            0
-            start)]
-        [(None) out])]))
-
-;; A direct Internal call with a register-group argument is marshalled by the
-;; backend's group call plan (compiler-backend-group-call-plan): one parallel move over
-;; every argument word, sourcing a GP scalar from its home whatever it is and
-;; staging stack words before any argument register is written. A GP scalar
-;; argument may therefore keep a register home; group words and floats keep the
-;; all-memory rule.
-(define (compiler-reg-call-arg-group-plan-value
-  [type-segment-bases : i64]
-  [out : live.CompilerLiveI64Set]
-  [value : (& ir.CompilerIrValue)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
-  (match value
-    [(Var id)
-      (if (compiler-reg-call-arg-gp-class?
-        type-segment-bases
-        value
-        types
-        representations)
-        out
-        (live.compiler-live-set-insert out id))]
-    [_ out]))
-
-(define (compiler-reg-call-arg-vars-group-plan
-  [type-segment-bases : i64]
-  [out : live.CompilerLiveI64Set]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
-  (match args
-    [(Nil) out]
-    [(One a)
-      (compiler-reg-call-arg-group-plan-value
-        type-segment-bases
-        out
-        (& a)
-        types
-        representations)]
-    [(Two pair)
-      (compiler-reg-call-arg-group-plan-value
-        type-segment-bases
-        (compiler-reg-call-arg-group-plan-value
-          type-segment-bases
-          out
-          (& pair.first)
-          types
-          representations)
-        (& pair.second)
-        types
-        representations)]
-    [(Sret _)
-      (live.compiler-live-set-union
-        out
-        (live.compiler-live-call-args-vars args))]
-    [(Array values)
-      (let
-        [acc : live.CompilerLiveI64Set out]
-        (for [i (iterator.range 0 (array-length values))]
-          (set!
-            acc
-            (compiler-reg-call-arg-group-plan-value
-              type-segment-bases
-              acc
-              (& (array-ref values i))
-              types
-              representations)))
-        acc)]))
-
-;; `overflow-ok?` is set by the call kinds the backend marshals stack-first, and
-;; drops the arg-register arity bound for them; every other kind keeps the
-;; bounded rule. The float/register-group rules are the same either way.
-(define (compiler-reg-call-arg-vars-unless-gp-parallel
-  [type-segment-bases : i64]
-  [out : live.CompilerLiveI64Set]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [start : i64]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]
-  [overflow-ok? : bool]) : live.CompilerLiveI64Set
-  (if (if overflow-ok?
-    (compiler-reg-call-gp-overflow-from?
-      type-segment-bases
-      args
-      types
-      representations
-      target-abi
-      convention)
-    (compiler-reg-call-gp-parallel-from?
-      type-segment-bases
-      args
-      types
-      representations
-      start
-      (compiler-reg-arg-reg-limit-for-abi target-abi convention)))
-    out
-    (if (compiler-reg-call-args-have-group?
-      type-segment-bases
-      args
-      types
-      representations)
-      (live.compiler-live-set-union
-        out
-        (live.compiler-live-call-args-vars args))
-      (compiler-reg-call-arg-vars-selective
-        out
-        args
-        types
-        representations
-        target-abi
-        convention
-        start))))
-
+;; A call argument may have any home: typed MIR moves the arguments of a call
+;; into place in one parallel move over integer and XMM registers and stack
+;; slots, whatever the kind of call and however many there are. Only a register
+;; group stays in memory, as do an indirect callee and the result address of a
+;; C call.
 (define (compiler-reg-call-arg-vars-instr-seq-scalar
   [type-segment-bases : i64]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [set : live.CompilerLiveI64Set]
   [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [single-block? : bool]) : live.CompilerLiveI64Set
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
   (let
     [slots (& instrs.slots)]
     [count : i64 instrs.len]
     [out : live.CompilerLiveI64Set set]
+    [args : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
     (for [index (iterator.range 0 count)]
-      (set!
-        out
-        (match (owned_view.compiler-owned-element-view slots index)
-          [(Call _ _ args _)
-            ;; GP-class direct call (every arg passed in ONE GP arg
-            ;; register, and past the ABI's window as well -- see
-            ;; compiler-reg-call-gp-overflow-from? for how far): scalars and
-            ;; 8-byte handles are the same register class to the backend,
-            ;; whose marshalling resolves every register source/dest
-            ;; conflict with the sound parallel move and stores an
-            ;; over-arity call's stack args before it writes any argument
-            ;; register (compiler-backend-emit-call-args-into), so ALL arg
-            ;; vars -- handle args included -- stay register-homed. Zero-arg
-            ;; calls have no arg vars to disqualify. A register-passed float
-            ;; may reach the XMM greedy, but its final home is retained only
-            ;; when it equals the ABI target; every other float home is
-            ;; demoted later. An Internal call that passes a register group
-            ;; goes through the backend's group call plan instead
-            ;; (compiler-reg-call-arg-vars-group-plan); the other call kinds
-            ;; keep the all-memory rule for every argument of such a call.
-            (if (and
-              (cabi.compiler-abi-internal?
-                (compiler-reg-call-instr-convention (& (array-ref slots index))))
-              (compiler-reg-call-args-have-group?
-                type-segment-bases
-                (& args)
-                types
-                representations))
-              (compiler-reg-call-arg-vars-group-plan
-                type-segment-bases
-                out
-                (& args)
-                types
-                representations)
-              (compiler-reg-call-arg-vars-unless-gp-parallel
-                type-segment-bases
-                out
-                (& args)
-                types
-                representations
-                0
-                target-abi
-                (compiler-reg-call-instr-convention (& (array-ref slots index)))
-                true))]
-          [(CallCAbiStoreResult (box (fields base args)))
-            (compiler-reg-call-arg-vars-unless-gp-parallel
-              type-segment-bases
-              (live.compiler-live-value-vars-into out (& base))
-              (& args)
-              types
-              representations
-              0
-              target-abi
-              (compiler-reg-call-instr-convention (& (array-ref slots index)))
-              false)]
-          [(CallIndirectCAbiStoreResult (box (fields base [func callee] args)))
-            (compiler-reg-call-arg-vars-unless-gp-parallel
-              type-segment-bases
-              (live.compiler-live-value-vars-into
-                (live.compiler-live-value-vars-into out (& base))
-                (& func))
-              (& args)
-              types
-              representations
-              0
-              target-abi
-              (compiler-reg-call-instr-convention (& (array-ref slots index)))
-              false)]
-          ;; Direct tail calls use the ordinary stack-first marshaller on
-          ;; fallback, and its IncomingStackArgArea form for a true tail jump.
-          ;; The latter runs before CSR restores + leave + jmp: all GP argument
-          ;; registers are caller-saved, and incoming stack slots do not overlap
-          ;; the saved-register area. Floats keep the exact-target-or-demote
-          ;; contract. Overflow is profitable here only for a one-instruction
-          ;; forwarding function: there are no other locals whose homes its
-          ;; arguments can displace. An Internal tail call that passes a
-          ;; register group is marshalled like such a Call on every backend
-          ;; path -- the group call plan into the incoming area for a true tail
-          ;; jump with stack words, compiler-backend-emit-call-args otherwise --
-          ;; so it takes the same group-plan rule.
-          [(TailCall _ args _)
-            (if (and
-              (cabi.compiler-abi-internal?
-                (compiler-reg-call-instr-convention (& (array-ref slots index))))
-              (compiler-reg-call-args-have-group?
-                type-segment-bases
-                (& args)
-                types
-                representations))
-              (compiler-reg-call-arg-vars-group-plan
-                type-segment-bases
-                out
-                (& args)
-                types
-                representations)
-              (compiler-reg-call-arg-vars-unless-gp-parallel
-                type-segment-bases
-                out
-                (& args)
-                types
-                representations
-                0
-                target-abi
-                (compiler-reg-call-instr-convention (& (array-ref slots index)))
-                (and single-block? (= count 1))))]
-          ;; Indirect tail calls marshal at base 1 (closure env reserved in
-          ;; ABI arg-register 0). The backend's base-aware parallel move can
-          ;; safely marshal register-homed GP user args, but the closure
-          ;; pointer itself is loaded after argument setup and remains
-          ;; memory-sourced.
-          ;; Closure/indirect calls reserve ABI arg-register 0 for the env and
-          ;; marshal user args at base 1. Register-homed GP user args are safe
-          ;; through the same base-aware backend parallel move; the closure
-          ;; descriptor/call target remains memory-sourced because it is loaded
-          ;; after argument setup.
-          [(TailCallIndirect func args _)
-            (compiler-reg-call-arg-vars-unless-gp-parallel
-              type-segment-bases
-              (live.compiler-live-value-vars-into out (& func))
-              (& args)
-              types
-              representations
-              1
-              target-abi
-              (compiler-reg-call-instr-convention (& (array-ref slots index)))
-              false)]
-          [(CallIndirect (box (fields callee args)))
-            (compiler-reg-call-arg-vars-unless-gp-parallel
-              type-segment-bases
-              (live.compiler-live-value-vars-into out (& callee))
-              (& args)
-              types
-              representations
-              1
-              target-abi
-              (compiler-reg-call-instr-convention (& (array-ref slots index)))
-              false)]
-          [(CallIndirectC (box (fields callee args)))
-            (compiler-reg-call-arg-vars-unless-gp-parallel
-              type-segment-bases
-              (live.compiler-live-value-vars-into out (& callee))
-              (& args)
-              types
-              representations
-              0
-              target-abi
-              (compiler-reg-call-instr-convention (& (array-ref slots index)))
-              false)]
-          [(SpmdCall (box (fields active-mask args)))
+      (match (& (array-ref slots index))
+        [(or (Call _ _ call-args _) (TailCall _ call-args _))
+          (ir.compiler-ir-call-args-push-var-ids! (&mut args) call-args)]
+        [(CallCAbiStoreResult payload)
+          (set! out (live.compiler-live-value-vars-into out (& payload.base)))
+          (ir.compiler-ir-call-args-push-var-ids! (&mut args) (& payload.args))]
+        [(CallIndirectCAbiStoreResult payload)
+          (set! out (live.compiler-live-value-vars-into out (& payload.base)))
+          (set! out (live.compiler-live-value-vars-into out (& payload.callee)))
+          (ir.compiler-ir-call-args-push-var-ids! (&mut args) (& payload.args))]
+        [(TailCallIndirect callee call-args _)
+          (set! out (live.compiler-live-value-vars-into out callee))
+          (ir.compiler-ir-call-args-push-var-ids! (&mut args) call-args)]
+        [(CallIndirect payload)
+          (set! out (live.compiler-live-value-vars-into out (& payload.callee)))
+          (ir.compiler-ir-call-args-push-var-ids! (&mut args) (& payload.args))]
+        [(CallIndirectC payload)
+          (set! out (live.compiler-live-value-vars-into out (& payload.callee)))
+          (ir.compiler-ir-call-args-push-var-ids! (&mut args) (& payload.args))]
+        [(SpmdCall payload)
+          (set!
+            out
             (live.compiler-live-set-union
               out
               (live.compiler-live-value-vars-into
-                (live.compiler-live-spmd-call-args-vars (& args))
-                (& active-mask)))]
-          [_ out])))
+                (live.compiler-live-spmd-call-args-vars (& payload.args))
+                (& payload.active-mask))))]
+        [_ unit]))
+    (for [i (iterator.range 0 args.len)]
+      (let
+        [id : i64 (array-ref args.slots i)]
+        (when
+          (match (compiler-reg-var-types-lookup types id)
+            [(Some ty)
+              (compiler-reg-type-register-group?
+                type-segment-bases
+                representations
+                (& ty))]
+            [(No) true])
+          (set! out (live.compiler-live-set-insert out id)))))
     out))
 
 (define (compiler-reg-call-arg-vars-blocks-scalar
@@ -8006,8 +7447,7 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [set : live.CompilerLiveI64Set]
   [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [target-abi : cabi.CompilerRegTargetAbi]) : live.CompilerLiveI64Set
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
   (match blocks
     [(Array seq)
       (let
@@ -8023,13 +7463,11 @@
                   (& instrs)
                   out
                   types
-                  representations
-                  target-abi
-                  (= count 1)))]))
+                  representations))]))
         out)]))
 
 ;; Ineligible variables are computed structurally (non-scalar/non-handle types,
-;; call-argument vars, address-taken/memory targets). A value live across a call
+;; register-group call arguments, address-taken/memory targets). A value live across a call
 ;; is NOT structurally ineligible: the primary integer pool admits only
 ;; callee-saved registers (%r12-%r15/%rbx) which the callee (TypeLisp function
 ;; prologue/epilogue, or a runtime helper that push/pops them) preserves across
@@ -8055,8 +7493,7 @@
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]
   [types : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [target-abi : cabi.CompilerRegTargetAbi]) : live.CompilerLiveI64Set
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
   (match func
     [(Function _ _ _ vars blocks _ _)
       (if (compiler-reg-analysis-needs-scratch-ref? vars blocks)
@@ -8073,8 +7510,7 @@
                   (live.compiler-live-set-empty)
                   true)
                 types
-                representations
-                target-abi))))
+                representations))))
         (compiler-reg-ineligible-memory
           blocks
           (compiler-reg-call-arg-vars-blocks-scalar
@@ -8085,8 +7521,7 @@
               (live.compiler-live-set-empty)
               true)
             types
-            representations
-            target-abi)))]))
+            representations)))]))
 
 ;; SIMD/AVX register planning shares the integer GP allocation quality of the
 ;; scalar path: a value live across a call is NOT force-spilled. The SIMD integer
@@ -8629,12 +8064,6 @@
         (compiler-reg-registers-overlap? b reg))]
     [(or (Spill _) (SpillPair _ _) (Remat _) (RematLoad _)) false]))
 
-(define (compiler-reg-location-primary-register
-  [location : (& CompilerRegLocation)]) : i64
-  (match location
-    [(or (Register found) (RegisterPair found _)) found]
-    [_ cabi.compiler-reg-id-invalid]))
-
 (define (compiler-reg-assignment-table-var-uses-register?
   [assignment-index : CompilerRegAssignmentTable]
   [var : i64]
@@ -8651,41 +8080,6 @@
         [items : (__tl_dyn-array CompilerRegLocation)
           (compiler-reg-assignment-table-items assignment-index)]
         (compiler-reg-location-uses-register? (& (array-ref items var)) reg)))))
-
-(define (compiler-reg-assignment-table-primary-register-home
-  [assignment-index : CompilerRegAssignmentTable]
-  [var : i64]) : i64
-  (let
-    [present : (__tl_dyn-array bool)
-      (compiler-reg-assignment-table-present assignment-index)]
-    (if (or
-      (< var 0)
-      (>= var (array-length present))
-      (not (array-ref present var)))
-      cabi.compiler-reg-id-invalid
-      (let
-        [items : (__tl_dyn-array CompilerRegLocation)
-          (compiler-reg-assignment-table-items assignment-index)]
-        (compiler-reg-location-primary-register (& (array-ref items var)))))))
-
-(define (compiler-reg-assignments-use-register?
-  [assignments : CompilerRegAssignmentTable]
-  [reg : i64]) : bool
-  (let
-    [present : (__tl_dyn-array bool)
-      (compiler-reg-assignment-table-present assignments)]
-    [items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-assignment-table-items assignments)]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (< index (array-length present)) (not found))
-      (if (and
-        (array-ref present index)
-        (compiler-reg-location-uses-register? (& (array-ref items index)) reg))
-        (set! found true)
-        unit)
-      (+= index 1))
-    found))
 
 (define (compiler-reg-var-live-over-range?
   [starts : (& starts (__tl_dyn-array i64))]
@@ -11606,17 +11000,12 @@
 ;; the backend takes a pure register-move fast path into the Pack's OWN
 ;; group-home registers (only dst0/dst1, which the allocator gave the Pack's
 ;; result, never a live-across value's home), and for memory words it loads
-;; through a SCAVENGED scratch (compiler-backend-scavenge-reg-here /
-;; -xmm-reg, default %r8/%r9/%xmm2/ %xmm3) chosen via the interval-aware
-;; occupied-mask -- scavenge-candidate-ok? rejects any register free-bit not
-;; clear in the occupancy mask, so it can never pick a register homing a live
-;; value, and even the default fallback is emergency push/pop-wrapped when
-;; occupied. So a value live across a Pack is never actually clobbered;
-;; treating it as call-spanning wrongly bans it from all 9 caller-saved regs
-;; and excludes its loop-carried phi from same-value coalescing (forcing
-;; spills/static reloads where the value could stay register-resident).
-;; caller-clobber-instr? still answers true for Pack, the same split as bounds
-;; checks.
+;; through a scratch register that homes no live value here. So a value live
+;; across a Pack is never actually clobbered; treating it as call-spanning
+;; wrongly bans it from all 9 caller-saved regs and excludes its loop-carried
+;; phi from same-value coalescing (forcing spills/static reloads where the
+;; value could stay register-resident). caller-clobber-instr? still answers
+;; true for Pack, the same split as bounds checks.
 (define (compiler-reg-backend-clobber-point-instr?
   [_type-segment-bases : i64]
   [instr : (& ir.CompilerIrInstr)]) : bool
@@ -11662,20 +11051,18 @@
 ;; needlessly ban such values from %rcx (compiler-reg-greedy-forbidden-regs via
 ;; spans-shift). This rhs/type-aware test mirrors the backend's own test for an
 ;; immediate count; the shift width is replicated locally (integer byte-size *
-;; 8) because regalloc must not depend on the backend (cf.
-;; compiler-abi-gp-arg-register). The two predicates must agree: a
-;; misclassified count that actually uses %cl would clobber a live value homed
-;; in %rcx.
+;; 8) because regalloc must not depend on the backend. The two predicates must
+;; agree: a misclassified count that actually uses %cl would clobber a live
+;; value homed in %rcx.
 (define (compiler-reg-clobber-shift-width [ty : ir.CompilerIrType]) : i64
   (if (ir.ir-type-integer? ty)
     (ir.ir-type-int-width ty)
     0))
 
 ;; True when rhs is a constant shift count the backend emits as an immediate
-;; `$imm` (no %rcx use). Mirrors compiler-backend-immediate-operand restricted to
-;; an integer constant with 0 <= count < width. Any other rhs (a variable, or
-;; an out-of-range constant) is left to the %cl register path, so it stays a
-;; clobber point (conservative).
+;; `$imm` (no %rcx use): an integer constant with 0 <= count < width. Any other
+;; rhs (a variable, or an out-of-range constant) is left to the %cl register
+;; path, so it stays a clobber point (conservative).
 (define (compiler-reg-shift-const-in-range?
   [rhs : (& ir.CompilerIrValue)]
   [count-ty : (& ast.AstType)]
@@ -11737,12 +11124,11 @@
         ;; block, so NOTHING is live-out of it. The values live INTO a tail
         ;; call are exactly its arguments, and they die AT it: the
         ;; parallel-move marshalling into the argument registers runs BEFORE
-        ;; the jmp and reads every source before writing any destination
-        ;; (compiler-backend-emit-arg-move-list, which breaks true cycles with
-        ;; a scavenged temp), so it needs no callee-saved home either. This
-        ;; mirrors the BoundsCheck/Pack split above and the abort-interlock
-        ;; precedent: the clobber is real but unobservable, because no
-        ;; reachable instruction reads the clobbered register.
+        ;; the jmp and reads every source before writing any destination, so it
+        ;; needs no callee-saved home either. This mirrors the BoundsCheck/Pack
+        ;; split above and the abort-interlock precedent: the clobber is real
+        ;; but unobservable, because no reachable instruction reads the
+        ;; clobbered register.
         ;;
         ;; Kind 0's coarse hull test (compiler-reg-greedy-var-spans-clobber? /
         ;; compiler-reg-param-pin-spans-clobber?) is what makes this matter. In
@@ -12601,11 +11987,11 @@
 ;; The share is a property of the EMITTED allocation, not of the checked
 ;; inline tier's measurements. That tier prices a candidate by running this
 ;; allocator on a standalone plan of each side and reading the plan in its own
-;; depth-weighted currency (opt-inline-checked-alloc-cost), and its accept
-;; window and cap were calibrated against plans ranked by the ladder alone;
-;; ranking those plans by share moves its inline verdicts the wrong way, while
-;; the allocation itself is what this ranking exists to improve. So the tier
-;; switches the share off around its plans and every other plan reads it.
+;; depth-weighted currency, and its accept window and cap were calibrated
+;; against plans ranked by the ladder alone; ranking those plans by share moves
+;; its inline verdicts the wrong way, while the allocation itself is what this
+;; ranking exists to improve. So the tier switches the share off around its
+;; plans and every other plan reads it.
 (define compiler-reg-block-weights-frequency? : bool
   true)
 
@@ -13353,9 +12739,8 @@
 
 ;; W3(a). Which var TYPE admits a rematerialised scalar LITERAL. A remat drops
 ;; the def store and recomputes at each use, so the recompute must reproduce the
-;; exact 64-bit register content the reload would have produced --
-;; compiler-backend-emit-load-memory-to-reg sign/zero-EXTENDS a narrow slot
-;; (`movslq`/`movzbq`/...), while compiler-backend-emit-load-i64-immediate-into
+;; exact 64-bit register content the reload would have produced -- a reload
+;; sign/zero-EXTENDS a narrow slot (`movslq`/`movzbq`/...), while a constant
 ;; materialises the literal itself (`xorl`/`movl $K`/`movq $K`). The two agree
 ;; exactly when the literal round-trips through the type's width:
 ;;   * an 8-byte integer type reloads with a plain `movq`, so any i64 literal is
@@ -23100,8 +22485,9 @@
           [else 0])]
       [(No) 0])))
 
-;; Prepare per-bank state (`bank` 0 = GP, 1 = caller-saved XMM: xmm2..13 Linux,
-;; xmm2..5 Win64) and populate `reg-in-plan`, `homed`, and `spilled`.
+;; Prepare per-bank state (`bank` 0 = GP, 1 = caller-saved XMM: Linux xmm2 on,
+;; without xmm14/15 if `reserve?`, Win64 xmm2..5) and populate `reg-in-plan`,
+;; `homed`, and `spilled`.
 (define (reg-lr-setup-bank!
   [st : (&mut st CompilerRegLoopOcc)]
   [abi : cabi.CompilerRegTargetAbi]
@@ -23109,12 +22495,18 @@
   [gp-occ : (& gp-occ CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [vcls : (& vcls (__tl_dyn-array u8))]
-  [bank : i64]) : CompilerRegGreedyOccupancy
+  [bank : i64]
+  [reserve? : bool]) : CompilerRegGreedyOccupancy
   (let
     [xocc : CompilerRegGreedyOccupancy
       (if (= bank 1)
         (let
-          [xs (compiler-reg-xmm-caller-registers-for-abi-from abi 0 false)]
+          [xs
+            (compiler-reg-xmm-caller-registers-for-abi-from
+              abi
+              0
+              false
+              reserve?)]
           [xc : i64 (compiler-reg-id-seq-count (& xs))]
           [xr (__tl_make-array i64 xc)]
           (compiler-reg-greedy-id-seq-to-array xs (&mut xr) 0)
@@ -23421,7 +22813,7 @@
                   (let
                     [gen : i64 (* 2 nest.header-count)]
                     ;; Bank 0: GP; Bank 1: caller-saved XMM in call-free loops
-                    ;; (xmm2..13 Linux, xmm2..5 Win64; xmm0/1 & Win64 xmm6..15 excluded).
+                    ;; (Linux xmm2 on, Win64 xmm2..5; xmm0/1 & Win64 xmm6..15 excluded).
                     (for [bank (iterator.range 0 2)]
                       (when
                         (!= (bit-and banks (shl 1 bank)) 0)
@@ -23434,7 +22826,8 @@
                               occ
                               interval-index
                               (& vcls)
-                              bank)]
+                              bank
+                              (not prepared.vector-mask-empty?))]
                           (when
                             (> st.rcount 0)
                             (for [mode (iterator.range 0 2)]
@@ -27277,11 +26670,11 @@
 
 ;; Physical-register preference (arg-var -> ABI-arg-register coalescing). For an
 ;; OUTGOING call-argument var the plan records the greedy-integer-pool INDEX of the
-;; SysV register it will be marshalled into (arg position i ->
-;; compiler-abi-gp-arg-register i: 0=%rdi,1=%rsi,2=%rdx,3=%rcx,4=%r8,5=%r9).
-;; Homing the arg value directly in that register turns the backend's `movq <home>, %rdi`
-;; marshalling move into a `movq %rdi, %rdi` self-move that the peephole drops.
-;; SOUND because an arg value is consumed AT the call (not live across it):
+;; SysV register it will be marshalled into (arg position i:
+;; 0=%rdi,1=%rsi,2=%rdx,3=%rcx,4=%r8,5=%r9). Homing the arg value directly in
+;; that register turns the backend's `movq <home>, %rdi` marshalling move into
+;; a `movq %rdi, %rdi` self-move that the peephole drops. SOUND because an arg
+;; value is consumed AT the call (not live across it):
 ;;   * `spans-call` vars are gated out, so a genuinely call-spanning value is NEVER
 ;;     homed in a caller-saved arg register (it would be clobbered by the call it
 ;;     spans) -- those fall through to the callee-saved-only search below;
@@ -29351,7 +28744,7 @@
   (let
     [prefs : (__tl_dyn-array i64) (compiler-reg-make-i64-filled n -1)]
     [parents : (__tl_dyn-array i64) coalesce.parents]
-    [pool (compiler-reg-xmm-registers-for-abi target-abi)]
+    [pool (compiler-reg-xmm-registers-for-abi target-abi true)]
     (match func
       [(Function _ _ _ _ blocks _ _)
         (compiler-reg-float-arg-pref-blocks!
@@ -29362,252 +28755,6 @@
           (&mut prefs)
           parents)])
     prefs))
-
-;; Enforce the contract required by the ordered backend float marshaller: every
-;; register-homed float call arg must already be in its ABI destination. A greedy
-;; fallback register, XMM0/XMM1 target, stack target, or conflicting preference
-;; therefore becomes unassigned and is materialised from its normal stack home.
-;; Same as the pref variant: the caller has already classified this argument.
-(define (compiler-reg-float-arg-demote-value!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]
-  [value : (& ir.CompilerIrValue)]
-  [is-float : bool]
-  [float-idx : i64]
-  [position : i64]
-  [parents : (& parents (__tl_dyn-array i64))]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (match value
-    [(Var v)
-      (if is-float
-        (let
-          [abi-idx : i64
-            (if (cabi.compiler-abi-arg-banks-independent? target-abi convention)
-              float-idx
-              position)]
-          [target : i64
-            (cabi.compiler-abi-float-arg-register-id
-              target-abi
-              convention
-              abi-idx)]
-          [root : i64
-            (if (if (>= v 0)
-              (< v (array-length parents))
-              false)
-              (array-ref parents v)
-              v)]
-          (if (compiler-reg-assignment-table-var-uses-register?
-            assignments
-            root
-            target)
-            unit
-            (begin
-              (compiler-reg-assignment-table-unassign assignments root)
-              unit)))
-        unit)]
-    [_ unit]))
-
-(define (compiler-reg-float-arg-demote-array!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]
-  [values : (& (__tl_dyn-array ir.CompilerIrValue))]
-  [types : CompilerRegVarTypes]
-  [float-idx : i64]
-  [position : i64]
-  [parents : (& parents (__tl_dyn-array i64))]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (for [i (iterator.range 0 (array-length values))]
-    (let
-      [value : ir.CompilerIrValue
-        (owned_view.compiler-owned-element-view values i)]
-      [is-float : bool (compiler-reg-call-arg-float? (& value) types)]
-      (compiler-reg-float-arg-demote-value!
-        target-abi
-        convention
-        (& value)
-        is-float
-        float-idx
-        position
-        parents
-        assignments)
-      (set!
-        float-idx
-        (if is-float
-          (+ float-idx 1)
-          float-idx))
-      (set! position (+ position 1)))))
-
-(define (compiler-reg-float-arg-demote-args!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [convention : cabi.CompilerCallConvention]
-  [args : (& ir.CompilerIrCallArgs)]
-  [types : CompilerRegVarTypes]
-  [position : i64]
-  [parents : (& parents (__tl_dyn-array i64))]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (match args
-    [(Nil) unit]
-    [(One a)
-      (compiler-reg-float-arg-demote-value!
-        target-abi
-        convention
-        (& a)
-        (compiler-reg-call-arg-float? (& a) types)
-        0
-        position
-        parents
-        assignments)]
-    [(Two pair)
-      (let
-        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
-        (compiler-reg-float-arg-demote-value!
-          target-abi
-          convention
-          (& pair.first)
-          a-float
-          0
-          position
-          parents
-          assignments)
-        (compiler-reg-float-arg-demote-value!
-          target-abi
-          convention
-          (& pair.second)
-          (compiler-reg-call-arg-float? (& pair.second) types)
-          (if a-float
-            1
-            0)
-          (+ position 1)
-          parents
-          assignments))]
-    [(or (Array _) (Sret _))
-      (match (ir.compiler-ir-call-args-slice args)
-        [(Some values)
-          (compiler-reg-float-arg-demote-array!
-            target-abi
-            convention
-            values
-            types
-            0
-            position
-            parents
-            assignments)]
-        [(None) unit])]))
-
-(define (compiler-reg-float-arg-demote-instr!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [instr : (& ir.CompilerIrInstr)]
-  [types : CompilerRegVarTypes]
-  [parents : (& parents (__tl_dyn-array i64))]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (match instr
-    [(or (Call _ _ args _) (TailCall _ args _))
-      (compiler-reg-float-arg-demote-args!
-        target-abi
-        (compiler-reg-call-instr-convention instr)
-        args
-        types
-        0
-        parents
-        assignments)]
-    [(CallIndirectC payload)
-      (compiler-reg-float-arg-demote-args!
-        target-abi
-        (compiler-reg-call-instr-convention instr)
-        (& payload.args)
-        types
-        0
-        parents
-        assignments)]
-    [(CallCAbiStoreResult payload)
-      (compiler-reg-float-arg-demote-args!
-        target-abi
-        (compiler-reg-call-instr-convention instr)
-        (& payload.args)
-        types
-        0
-        parents
-        assignments)]
-    [(CallIndirectCAbiStoreResult payload)
-      (compiler-reg-float-arg-demote-args!
-        target-abi
-        (compiler-reg-call-instr-convention instr)
-        (& payload.args)
-        types
-        0
-        parents
-        assignments)]
-    [(TailCallIndirect _ args _)
-      (compiler-reg-float-arg-demote-args!
-        target-abi
-        (compiler-reg-call-instr-convention instr)
-        args
-        types
-        1
-        parents
-        assignments)]
-    [(CallIndirect payload)
-      (compiler-reg-float-arg-demote-args!
-        target-abi
-        (compiler-reg-call-instr-convention instr)
-        (& payload.args)
-        types
-        1
-        parents
-        assignments)]
-    [_ unit]))
-
-(define (compiler-reg-float-arg-demote-seq!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [types : CompilerRegVarTypes]
-  [parents : (& parents (__tl_dyn-array i64))]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (let
-    [slots (& instrs.slots)]
-    [count : i64 instrs.len]
-    (for [i (iterator.range 0 count)]
-      (compiler-reg-float-arg-demote-instr!
-        target-abi
-        (& (array-ref slots i))
-        types
-        parents
-        assignments))))
-
-(define (compiler-reg-float-arg-demote-blocks!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [types : CompilerRegVarTypes]
-  [parents : (& parents (__tl_dyn-array i64))]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block _ instrs)
-              (compiler-reg-float-arg-demote-seq!
-                target-abi
-                (& instrs)
-                types
-                parents
-                assignments)])))]))
-
-(define (compiler-reg-float-call-args-demote!
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [func : (& ir.CompilerIrFunction)]
-  [types : CompilerRegVarTypes]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [assignments : CompilerRegAssignmentTable]) : unit
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (compiler-reg-float-arg-demote-blocks!
-        target-abi
-        (& blocks)
-        types
-        coalesce.parents
-        assignments)]))
 
 (defstruct CompilerRegGreedyResult
   (assignments CompilerRegAssignmentTable)
@@ -29794,11 +28941,11 @@
 ;;  * NOT tail-call args (restore-order analysis kept out of v1), NOT params
 ;;    (entry marshalling), NOT address-taken/memory-targeted vars.
 ;;  * Call results, returns, Pack/Word and switch dispatch all read through
-;;    compiler-backend-group-word-operand-with-backend-state, which is pair-aware. Group arguments
-;;    to ordinary direct and indirect calls may use a CSR pair, but not r8:r9,
-;;    until their multiword ABI marshalling participates in the pair
-;;    parallel-move solver. A CSR pair is preserved across calls by the callee,
-;;    so call-spanning group values are admitted.
+;;    the backend's group words, which know pairs. Group arguments to ordinary
+;;    direct and indirect calls may use a CSR pair, but not r8:r9, until their
+;;    multiword ABI marshalling participates in the pair parallel-move solver.
+;;    A CSR pair is preserved across calls by the callee, so call-spanning
+;;    group values are admitted.
 ;; Interference: per-var segment-precise (the same
 ;; compiler-reg-vars-interfere-segmented-index? the greedy trusts) against
 ;; every var holding the probed register (scalar home or either pair half),
@@ -29996,9 +29143,8 @@
 ;; incoming-register pin) because the ordinary marshaller moves group words one
 ;; at a time, so a source already in an argument register can be overwritten
 ;; by an earlier argument's move. A direct Internal call with plain argument
-;; values is marshalled by the backend's group call plan instead
-;; (compiler-backend-call-args-group-parallel-eligible? holds: no C memory
-;; aggregate, every group argument a Var), whose hazard test covers every
+;; values (no C memory aggregate, every group argument a Var) is marshalled by
+;; the backend's group call plan instead, whose hazard test covers every
 ;; register source -- pair halves included -- and falls back to one parallel
 ;; move over all argument words. Only the word-by-word call shapes stay barred:
 ;; indirect calls, Platform calls, and the hidden-output Sret form.
@@ -31470,9 +30616,8 @@
 ;; smaller-id root absorbed (its assignment would be discarded at expansion
 ;; anyway) -- is UNASSIGNED. A clobber-demoted param with no blocked class
 ;; member competes in the greedy as an ordinary callee-saved candidate.
-;; A class containing a blocked call argument must also lose its pin: ordered
-;; marshalling can overwrite an incoming register before another argument reads
-;; it, including at a tail call where nothing is live afterwards.
+;; A class with a blocked member must also lose its pin: every member of it
+;; lives in memory.
 (define (compiler-reg-param-pins-demote-walk!
   [target-abi : cabi.CompilerRegTargetAbi]
   [params : (& ir.CompilerIrParamSeq)]
@@ -33154,7 +32299,9 @@
               type-info
               (& scalar-eff-blocked)
               true))
-          (compiler-reg-xmm-registers-for-abi target-abi)
+          (compiler-reg-xmm-registers-for-abi
+            target-abi
+            (not vector-mask-empty?))
           integer-assignments
           (& eff-index)
           (& prepared.group-vars)
@@ -33167,23 +32314,18 @@
           (& prepared.call-clobbers)
           (& prepared.div-points)
           (& prepared.shift-points)
-          (compiler-reg-xmm-callee-registers-for-abi target-abi)
-          (compiler-reg-xmm-caller-register-count-for-abi target-abi)
+          (compiler-reg-xmm-callee-registers-for-abi
+            target-abi
+            (not vector-mask-empty?))
+          (compiler-reg-xmm-caller-register-count-for-abi
+            target-abi
+            (not vector-mask-empty?))
           -1
           (& fn-in-loop))
         (State (compiler-reg-active-seq-empty) integer-assignments))]
     [scalar-assignments : CompilerRegAssignmentTable
       (match scalar-state
         [(State _ assignments) assignments])]
-    [_float-call-arg-demote : unit
-      (if has-float-var?
-        (compiler-reg-float-call-args-demote!
-          target-abi
-          func
-          type-info
-          (& coalesce)
-          scalar-assignments)
-        unit)]
     [vector-candidate-vars : live.CompilerLiveI64Set
       (if vector-mask-empty?
         (live.compiler-live-set-empty)
@@ -33692,8 +32834,7 @@
                 type-segment-bases
                 func
                 type-info
-                representations
-                target-abi)
+                representations)
               (& scan.folded))]
           [structural-ineligible : live.CompilerLiveI64Set
             (if has-private-params?
@@ -34093,8 +33234,7 @@
                 type-segment-bases
                 func
                 type-info
-                representations
-                target-abi)
+                representations)
               (& scan.folded))]
           [base-ineligible : live.CompilerLiveI64Set
             (if (>= forced-spill-from 0)

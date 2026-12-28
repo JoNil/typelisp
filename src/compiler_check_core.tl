@@ -779,26 +779,19 @@
           (box
             (cdiag.compiler-diagnostic-at-start (string.copy entry-path) msg)))]
       [(Ok)
-        (if overlay-active
-          (let
-            [profile
-              (compiler_load.compiler-load-session-package-profile
-                (& load-state))]
-            (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
-              load-state
-              true)
-            (tli_cli.tli-check-overlay-package-dep-tlci!
-              profile
-              manifest-dir
-              deps))
-          (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
-            (& load-state)
-            manifest-dir
-            deps
-            target
-            graph-cfgs
-            graph-roots
-            false))])))
+        (when
+          overlay-active
+          (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
+            load-state
+            true))
+        (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
+          (& load-state)
+          manifest-dir
+          deps
+          target
+          graph-cfgs
+          graph-roots
+          false)])))
 
 (define (compiler-check-package-finish-tli-and-deps!)
   (:cold) : unit

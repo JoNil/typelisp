@@ -1,3 +1,7 @@
+(import package_archive as pa)
+(import build_package_generation as pg)
+(import toolchain_profile_revalidate as rv)
+(import compiler_backend_runtime_common as runtime_common)
 (import package_lock_core as package_edit)
 (import package_cache_core)
 (import cli_event_core as events)
@@ -296,22 +300,64 @@
   [inputs : SourceToolNativeLink])
   (:cold) : SourceToolNativeLink
   (let
-    [hydrated : (__tl_dyn-array String)
-      (compiler_driver_core.compiler-driver-last-hydrated-archive-paths)]
-    [out : SourceToolNativeLink inputs]
+    [hydrated (compiler_driver_core.compiler-driver-last-hydrated-archives)]
+    [graph?
+      (any? [row (& inputs.facts.rows)]
+        (match (& row.origin)
+          [(DependencyArchive _ _) true]
+          [_ false]))]
     (for [i (iterator.range 0 (array-length hydrated))]
       (let
-        [path : String (string.copy (& (array-ref hydrated i)))]
-        (when
-          (> (string.string-length (& path)) 0)
-          (set!
-            out
-            (source-tool-link-inputs-add
-              out
-              (nlf.NativeLinkKind.Archive)
-              (& path)
-              (nlf.NativeLinkOrigin.Undeclared))))))
-    out))
+        [item (& (array-ref hydrated i))]
+        [known? (>= (pa.find (& inputs.facts.archives) (& item.path)) 0)]
+        (if (string.eq (& item.head) "")
+          (unless
+            (and
+              (= (+ i 1) (array-length hydrated))
+              (compiler_driver_core.compiler-driver-last-hydrated-stdlib?))
+            (set! inputs.facts.archives.conflict (string.copy (& item.path))))
+          (if (and graph? (not known?))
+            (set! inputs.facts.archives.conflict (string.copy (& item.path)))
+            (pa.add! (&mut inputs.facts.archives) (pa.clone-archive item))))
+        (unless
+          known?
+          (nlf.native-link-facts-add!
+            (&mut inputs.facts)
+            (nlf.Archive)
+            (& item.path)
+            (nlf.Undeclared)))))
+    inputs))
+
+(define (source-tool-check-archives [inputs : (& SourceToolNativeLink)]) : SourceToolCommandStatus
+  (let
+    [archives (& inputs.facts.archives)]
+    (unless
+      (string.eq (& archives.conflict) "")
+      (return
+        (Err
+          (str_cat.str-cat
+            "build: superseded library generation "
+            (string.copy (& archives.conflict))))))
+    (for [row (& inputs.facts.rows)]
+      (match (& row.origin)
+        [(DependencyArchive _ _)
+          (when
+            (< (pa.find archives (& row.value)) 0)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "build: missing selected archive "
+                  (string.copy (& row.value))))))]
+        [_ unit]))
+    (for [item (& archives.items)]
+      (unless
+        (pg.current-archive? item)
+        (return
+          (Err
+            (str_cat.str-cat
+              "build: missing or superseded library generation "
+              (string.copy (& item.path)))))))
+    (Ok)))
 
 ;; `left`'s declarations, then `right`'s. The first set Windows manifest and
 ;; explain path win.
@@ -1337,6 +1383,25 @@
           (ToolFinished (process.output command))]
         [(ErrProcessChild error) (ToolFinished (ErrProcessOutput error))])]))
 
+(define (source-tool-link-diagnostic
+  [text : String]
+  [archives : (& pa.Selections)]) : String
+  (when (string.eq (& text) "") (return text))
+  (for [item (& archives.items)]
+    (set!
+      text
+      (runtime_common.compiler-backend-runtime-replace-ref
+        text
+        (& item.file)
+        (& item.path)))
+    (set!
+      text
+      (runtime_common.compiler-backend-runtime-replace-ref
+        text
+        (& (pa.relative item))
+        (& (fs.basename (& item.path))))))
+  text)
+
 (define (source-tool-run-command-for
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
@@ -1359,6 +1424,36 @@
                 ": the profile has no linker tool")))))]
     [command-to-run : process.ProcessCommand
       (source-tool-execution-command tools command)]
+    (when
+      (and
+        (be_facts.compiler-backend-target-windows? target)
+        (> link-inputs.facts.archives.items.len 0))
+      (let
+        [buffer (byte_buf.from-array (__tl_make-array u8 rv.buffer-bytes))]
+        (for [item (& link-inputs.facts.archives.items)]
+          (unless
+            (match (rv.acquire-beneath
+              (&
+                (native_tools.compiler-invocation-path
+                  (& (fs.dirname (& item.path)))
+                  (& tools.cwd)))
+              (& (pa.relative item))
+              (byte_buf.as-mut-bytes (&mut buffer))
+              true
+              item.size
+              false)
+              [(AcquiredFile observed)
+                (and
+                  (= observed.size item.size)
+                  (rv.digest-ok?
+                    (& (native_lower.archive-content item))
+                    (& observed)))]
+              [_ false])
+            (return
+              (Err
+                (str_cat.str-cat
+                  "build: missing or changed selected archive "
+                  (string.copy (& item.path)))))))))
     (match (match (source-tool-run-output command-to-run cancel)
       [(ToolFinished result) result]
       [(ToolInterrupted)
@@ -1369,6 +1464,16 @@
           target
           (& tool)
           (process.output-status output))
+        (set!
+          output.stdout
+          (source-tool-link-diagnostic
+            output.stdout
+            (& link-inputs.facts.archives)))
+        (set!
+          output.stderr
+          (source-tool-link-diagnostic
+            output.stderr
+            (& link-inputs.facts.archives)))
         (source-tool-forward-output output)
         (if (process.success? output)
           Ok
@@ -1514,6 +1619,12 @@
                   "/LIBPATH:"
                   "-L")
                 value)]
+            [(Archive)
+              (let
+                [i (pa.find (& rows.archives) (& value))]
+                (if (and windows? (>= i 0))
+                  (string.copy (& (array-ref rows.archives.items.slots i).file))
+                  value))]
             [_ value]))))
     (when group? (cli_svec.push-ref! (&mut out) "-Wl,--end-group"))
     (process.args-from-string-vec (& out))))
@@ -1540,7 +1651,10 @@
     (& (native_tools.pinned-linker tools)))
     [(external_exec.ExternalHostReady command) (Ok command)]
     [(external_exec.ExternalHostRejected why)
-      (Err (str_cat.str-cat "Error: external link plan rejected: " why))]))
+      (Err
+        (str_cat.str-cat
+          "Error: external link plan rejected: "
+          (source-tool-link-diagnostic why (& facts.archives))))]))
 
 ;; Freestanding Win32: no CRT (no vcruntime140/ucrt/msvcrt) and only the
 ;; audited kernel32 plus ntdll system boundary.
@@ -2292,6 +2406,7 @@
               (source-tool-explained-elf
                 (& link-inputs)
                 (static_elf.link-with-debug-sections
+                  (& link-inputs.facts.archives)
                   (& obj-path)
                   (& archive)
                   (& bin-path)
@@ -2366,6 +2481,7 @@
                   (match (source-tool-explained-pe-debug
                     (& link-inputs)
                     (static_pe.link-debug
+                      (& link-inputs.facts.archives)
                       (& obj-path)
                       (& native.archives)
                       (& native.resources)
@@ -2391,6 +2507,7 @@
                   (match (source-tool-explained-pe
                     (& link-inputs)
                     (static_pe.link
+                      (& link-inputs.facts.archives)
                       (& obj-path)
                       (source-tool-windows-runtime link-inputs.win64-runtime)
                       (& native.archives)
@@ -2537,6 +2654,7 @@
     ;; The private link directory keeps the published image's basename.
     [pdb-name : String (fs.basename (& (source-tool-pdb-path (& bin-path))))]
     [_ (try (source-tool-check-link-inputs target (& link-inputs)))]
+    [_ (try (source-tool-check-archives (& link-inputs)))]
     [_
       (try
         (with-scratch
@@ -3902,10 +4020,15 @@
         (if sysroot.disabled
           (source-tool-args-append args9 "--no-prebuilt-stdlib")
           args9)]
-      (if paths.extra-tli-select-cfg
-        args10
+      [args11 : process.ProcessStringList
         (source-tool-worker-append-values
           args10
+          (& paths.stdlib-root-spellings)
+          "--worker-stdlib-root-spelling")]
+      (if paths.extra-tli-select-cfg
+        args11
+        (source-tool-worker-append-values
+          args11
           (& paths.extra-tli-paths)
           "--worker-extra-tli")))))
 

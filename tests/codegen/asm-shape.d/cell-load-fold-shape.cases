@@ -238,7 +238,7 @@ count-fixed = 1 _tl_cell_fold_sscale(%rip)
 match ^[[:space:]]+v?mulss _tl_cell_fold_sscale\(%rip\), 
 in fn _tl_cell_fold_argument
 count-fixed = 1 _tl_cell_fold_dscale(%rip)
-match ^[[:space:]]+v?movsd _tl_cell_fold_dscale\(%rip\), (%xmm0, )?%xmm0$
+match ^[[:space:]]+v?movsd _tl_cell_fold_dscale\(%rip\), (%xmm[0-9]+, )?%xmm[0-9]+$
 in fn _tl_cell_fold_update
 count-fixed = 1 _tl_cell_fold_moving(%rip)
 match ^[[:space:]]+addq %r[a-z0-9]+, _tl_cell_fold_moving\(%rip\)$

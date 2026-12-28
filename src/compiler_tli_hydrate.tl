@@ -1,5 +1,6 @@
 ;; Standalone interface hydration. Callers open and use the catalog within a
 ;; dedicated with-arena extent. Only projected semantic ids can escape it.
+(import package_archive as pa)
 (import compiler_tli_types as tli)
 (import compiler_tli_codec as codec)
 (import compiler_abi as cabi)
@@ -3240,7 +3241,7 @@
   (package-name String)
   (package-version String)
   (package-root String)
-  (archive-path String)
+  (archive pa.Archive)
   (spmd-callables tlci.TlciSpmdCallables)
   (directory codec.TliDirectory)
   (cfg-digest (Array u8 32))
@@ -3386,7 +3387,7 @@
             (string.copy (& package-name))
             (string.copy (& package-version))
             (string.copy (& package-root))
-            (string.copy (& archive-path))
+            (pa.unbound (string.copy (& archive-path)))
             spmd-callables
             directory
             (deref cfg-digest)
@@ -4415,47 +4416,35 @@
 
 ;; Reverse topological order of hydrated package archives, followed by the
 ;; stdlib archive last (single-pass linker order: consumer -> dep -> stdlib).
-(define (tli-multi-hydrated-archive-paths [multi : (& TliMultiCatalog)]) : (__tl_dyn-array
-    String)
-  (when multi.failed (return (__tl_make-array String 0)))
+(define (tli-multi-hydrated-archives [multi : (& TliMultiCatalog)]) : (__tl_dyn-array
+    pa.Archive)
+  (when multi.failed (return (__tl_make-array pa.Archive 0)))
   (let
-    [bcount : i64 (tli_bundle_vec.len (& multi.bundles))]
-    [out : tli_svec.Vec (tli_svec.new)]
-    [idx : i64 (- bcount 1)]
-    (while (>= idx 0)
+    [count (tli_bundle_vec.len (& multi.bundles))]
+    [n : i64 0]
+    (for [bundle (& multi.bundles)]
       (when
-        (and
-          (not (array-ref multi.bundles.slots idx).is-stdlib)
-          (array-ref multi.bundles.slots idx).hydrated-any
-          (>
-            (string.string-length
-              (& (array-ref multi.bundles.slots idx).archive-path))
-            0))
-        (tli_svec.push-ref!
-          (&mut out)
-          (string.copy (& (array-ref multi.bundles.slots idx).archive-path))))
-      (-= idx 1))
-    (when
-      (and multi.has-stdlib-bundle (>= multi.stdlib-bundle-index 0))
-      (when
-        (and
-          (array-ref multi.bundles.slots multi.stdlib-bundle-index).hydrated-any
-          (>
-            (string.string-length
-              (&
-                (array-ref multi.bundles.slots multi.stdlib-bundle-index).archive-path))
-            0))
-        (tli_svec.push-ref!
-          (&mut out)
-          (string.copy
-            (&
-              (array-ref multi.bundles.slots multi.stdlib-bundle-index).archive-path)))))
+        (and bundle.hydrated-any (not (string.eq (& bundle.archive.path) "")))
+        (+= n 1)))
     (let
-      [n : i64 (tli_svec.len (& out))]
-      [arr : (__tl_dyn-array String) (__tl_make-array String n)]
-      (for [i (iterator.range 0 n)]
-        (set! (array-ref arr i) (string.copy (& (array-ref out.slots i)))))
-      arr)))
+      [items (__tl_make-array pa.Archive n)]
+      [at : i64 0]
+      (for [i (iterator.range 0 count)]
+        (let
+          [bundle (& (array-ref multi.bundles.slots (- count (+ i 1))))]
+          (when
+            (and
+              bundle.hydrated-any
+              (not (string.eq (& bundle.archive.path) "")))
+            (set!
+              (array-ref
+                items
+                (if bundle.is-stdlib
+                  (- n 1)
+                  at))
+              (pa.clone-archive (& bundle.archive)))
+            (unless bundle.is-stdlib (+= at 1)))))
+      items)))
 
 (define (tli-multi-bundle-count [multi : (& TliMultiCatalog)]) : i64
   (tli_bundle_vec.len (& multi.bundles)))

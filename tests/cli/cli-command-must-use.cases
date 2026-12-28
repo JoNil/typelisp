@@ -40,10 +40,9 @@ file tli.tl
   [f3 : (-> m.TliExtraCatalogOpen)]
   [f4 : (-> m.ResultTliPackageCatalogOpen)]
   [f5 : (-> m.ResultTliSpmdCallables)]
-  [f6 : (-> m.ResultTliPackageSourceDigest)]
-  [f7 : (-> m.TliInspectSysroot)]
-  [f8 : (-> m.TliInspectBytes)]
-  [f9 : (-> m.TliSysrootDirectory)])
+  [f6 : (-> m.TliInspectSysroot)]
+  [f7 : (-> m.TliInspectBytes)]
+  [f8 : (-> m.TliSysrootDirectory)])
   (f0)
   (f1)
   (f2)
@@ -53,7 +52,6 @@ file tli.tl
   (f6)
   (f7)
   (f8)
-  (f9)
   unit)
 
 (define (acknowledge-results
@@ -63,10 +61,9 @@ file tli.tl
   [f3 : (-> m.TliExtraCatalogOpen)]
   [f4 : (-> m.ResultTliPackageCatalogOpen)]
   [f5 : (-> m.ResultTliSpmdCallables)]
-  [f6 : (-> m.ResultTliPackageSourceDigest)]
-  [f7 : (-> m.TliInspectSysroot)]
-  [f8 : (-> m.TliInspectBytes)]
-  [f9 : (-> m.TliSysrootDirectory)]) : unit
+  [f6 : (-> m.TliInspectSysroot)]
+  [f7 : (-> m.TliInspectBytes)]
+  [f8 : (-> m.TliSysrootDirectory)]) : unit
   (let
     [_r0 (f0)]
     [_r1 (f1)]
@@ -77,7 +74,6 @@ file tli.tl
     [_r6 (f6)]
     [_r7 (f7)]
     [_r8 (f8)]
-    [_r9 (f9)]
     unit))
 
 (define (handle-result [result : (-> m.TliInspectBytes)]) : bool
@@ -106,15 +102,14 @@ step lint-tli
 run lint "{{dir}}/tli.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr empty
-stdout contains lint: 10 finding(s)
-stdout count-fixed = 10 unused must-use value of type
+stdout contains lint: 9 finding(s)
+stdout count-fixed = 9 unused must-use value of type
 stdout contains unused must-use value of type tli_cli_core/TliSysrootOpenCatalog
 stdout contains unused must-use value of type tli_cli_core/TliOpenNonStdlibDir
 stdout contains unused must-use value of type tli_cli_core/ResultTliCatalogOpen
 stdout contains unused must-use value of type tli_cli_core/TliExtraCatalogOpen
 stdout contains unused must-use value of type tli_cli_core/ResultTliPackageCatalogOpen
 stdout contains unused must-use value of type tli_cli_core/ResultTliSpmdCallables
-stdout contains unused must-use value of type tli_cli_core/ResultTliPackageSourceDigest
 stdout contains unused must-use value of type tli_cli_core/TliInspectSysroot
 stdout contains unused must-use value of type tli_cli_core/TliInspectBytes
 stdout contains unused must-use value of type tli_cli_core/TliSysrootDirectory

@@ -2037,6 +2037,40 @@
       42
       (+ 250 count))))
 
+(define (lint-driver-smoke-inline-test-hashmap-self-test) : i64
+  (let
+    [invocation (lint_driver.selfhost-lint-default-invocation true)]
+    [source : String
+      "(import stdlib.hashmap)
+(import (hashmap.hashmap i64 i64) as table)
+(import stdlib.test)
+(define (constant) : i64 (cfg test 1 0))
+(define (answer) : i64
+  (let [m : table.Map (table.new)] (unsafe (table.len (& m)))))\n(test probe (test.assert-i64-eq (answer) 0 \"empty\"))"]
+    [ok? : bool
+      (match (lint_driver.selfhost-lint-source-findings
+        "target/lint_one_check/inline_test_hashmap.tl"
+        source
+        (& (lint_svec.new))
+        (& (lint_driver.SelfhostLintCheckContext.FileContext))
+        (lint_driver.selfhost-lint-language-cfgs (& invocation))
+        (& invocation.policy)
+        0)
+        [(Ok findings)
+          (and
+            (string.eq (& lint_driver.selfhost-lint-typed-error) "")
+            (= findings.len 1)
+            (=
+              (driver_tests.selfhost-lint-findings-rule-count
+                (& findings)
+                (lint_core.lint-rule-unused-unsafe-id))
+              1))]
+        [(Err _) false])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    (if ok?
+      42
+      236)))
+
 (define (lint-driver-smoke-dedup-finding [line : i64]) : lint_core.LintFinding
   (lint_core.lint-finding-new
     "make"
@@ -2796,6 +2830,8 @@
       (lint-driver-smoke-inline-test-must-use-self-test)]
     [not-test-must-use-result : i64
       (lint-driver-smoke-not-test-must-use-self-test)]
+    [inline-hashmap-result : i64
+      (lint-driver-smoke-inline-test-hashmap-self-test)]
     [append-new-result : i64 (lint-driver-smoke-append-new-self-test)]
     [unreachable-arm-result : i64
       (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
@@ -2831,6 +2867,7 @@
       [(!= one-check-result 42) one-check-result]
       [(!= inline-must-use-result 42) inline-must-use-result]
       [(!= not-test-must-use-result 42) not-test-must-use-result]
+      [(!= inline-hashmap-result 42) inline-hashmap-result]
       [(!= append-new-result 42) append-new-result]
       [(!= unreachable-arm-result 42) (+ 900 unreachable-arm-result)]
       [(!= reborrow-result 42) reborrow-result]
