@@ -348,6 +348,7 @@ fi
 [ ! -L "$WORKDIR" ] || exit 1
 rm -rf -- "${WORKDIR:?}"
 mkdir -p "$WORKDIR"
+mkdir -p "$ROOT/target/exp"
 # This host's rows of the shared manifest, one per name and opt level, in this
 # shard's own work root: a shard stages, compiles and runs its rows under
 # target/integration-verify/HOST<shard suffix>, the spelling the compiler and a
@@ -3877,7 +3878,6 @@ windows_enqueue_runner_self_tests() {
 }
 
 windows_run_manifest_queue() {
-    mkdir -p "$ROOT/target/exp"
     windows_enqueue_runner_self_tests
     WINDOWS_MANIFEST_POWERSHELL_STARTS=1
     if ! windows_run_request_file \
