@@ -29,14 +29,14 @@ file pkg/src/main.tl
   (let
     [pairs : (Array (Tuple i64 i64) 1) (array (tuple 1 2))]
     [p : (Tuple i64 i64) (tuple 0 0)]
-    [s : Pair (Pair 1 2)]
+    [records : (Array Pair 1) (array (Pair 1 2))]
     (begin
       (set! (tuple-ref (array-ref pairs (slot-index)) 0) (assigned))
       (set! (tuple-ref p 0) (assigned))
       (set! (tuple-ref p 1) (+ (assigned) (tuple-ref p 0)))
-      (set! s.left (named-value))
-      (set! s.right (+ (named-value) (tuple-ref p 0)))
-      (+ (tuple-ref p 0) s.right))))
+      (set! (array-ref records 0).left (named-value))
+      (set! (array-ref records 0).right (+ (named-value) (tuple-ref p 0)))
+      (+ (tuple-ref p 0) (array-ref records 0).right))))
 end-file
 cwd pkg
 step lint
@@ -76,14 +76,14 @@ file pkg/src/main.tl
   (let
     [pairs : (Array (Tuple i64 i64) 1) (array (tuple 1 2))]
     [p : (Tuple i64 i64) (tuple 0 0)]
-    [s : Pair (Pair 1 2)]
+    [records : (Array Pair 1) (array (Pair 1 2))]
     (begin
       (set! (tuple-ref (array-ref pairs (slot-index)) 0) (assigned))
       (set! (tuple-ref p 0) (assigned))
       (set! (tuple-ref p 1) (+ (assigned) (tuple-ref p 0)))
-      (set! s.left (named-value))
-      (set! s.right (+ (named-value) (tuple-ref p 0)))
-      (+ (tuple-ref p 0) s.right))))
+      (set! (array-ref records 0).left (named-value))
+      (set! (array-ref records 0).right (+ (named-value) (tuple-ref p 0)))
+      (+ (tuple-ref p 0) (array-ref records 0).right))))
 end-file
 cwd pkg
 step lint
