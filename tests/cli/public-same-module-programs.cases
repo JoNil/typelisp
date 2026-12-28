@@ -1,7 +1,7 @@
 # Two programs in a row in one process, in both orders. Each has a module named
 # `shared`, with other types, signatures, macros, generated functions and imports.
 # `err` uses the other one's API. Every program must get the answer of a fresh
-# process (C451).
+# process.
 # Run by scripts/verify-public-tools.sh.
 do none
 target -

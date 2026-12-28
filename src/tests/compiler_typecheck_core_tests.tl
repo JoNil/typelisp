@@ -12792,7 +12792,7 @@
     (tc-inlay-hints-enable!)
     (tc-inlay-hint-record! 17 23 "serial-adapter")
     ;; A splice resets the import caches of the job it works for. The serial
-    ;; job's file state, which `check` runs on, is not among them (C451).
+    ;; job's file state, which `check` runs on, is not among them.
     (tc_core.macro-import-derived-cache-reset-for-state!
       (tc_core.tc-job-state-macro-state (tc_core.tc-serial-job-state)))
     (set! kept? (tc-inlay-hint-state-enabled? state))
