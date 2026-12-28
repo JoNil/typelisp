@@ -747,7 +747,7 @@
                     profile
                     (n.StaticExecutable)
                     "c-md-bad"
-                    lroots
+                    (clone.deep lroots)
                     (n.HermeticInputs)
                     (& limits))
                     [(builder.BuiltManifest m)
@@ -757,7 +757,7 @@
                             (n.NativeLinkSemanticInput
                               m
                               (clone.deep (deref profile)))
-                            all-roots
+                            (clone.deep all-roots)
                             (win.WindowsToolBinding
                               (win.MsvcLink)
                               (join-path (& tool-dir) "link.exe")
@@ -776,7 +776,672 @@
                             capture-path
                             "LIBCMT"
                             "C /MD rejects /MT .drectve")])]
-                    [(builder.BuildRejected why) (check! false why)])))
+                    [(builder.BuildRejected why) (check! false why)]))
+                ;; Case C: /MD object carrying /DEFAULTLIB + /FAILIFMISMATCH alongside
+                ;; manifest ObjectDirectiveOrigin /EXPORT and /INCLUDE passes preflight,
+                ;; while swapped ObjectDirectiveOrigin order is still rejected.
+                (let
+                  [mixed-obj : (__tl_dyn-array u8)
+                    (make-coff-object
+                      "/DEFAULTLIB:\"MSVCRT\" /FAILIFMISMATCH:\"RuntimeLibrary=MD_DynamicRelease\" /EXPORT:api_fn /INCLUDE:kept_sym")]
+                  [mixed-sha : n.ContentIdentity (sha256-of (& mixed-obj))]
+                  [mixed-ref : n.NativePathRef
+                    (n.NativePathRef
+                      "work"
+                      "c_md_mixed.obj"
+                      (n.ObjectFile)
+                      (n.ExactContent (clone.deep mixed-sha)))]
+                  [exp-profile : n.NativeToolchainProfile
+                    (clone.deep (deref profile))]
+                  (write-bytes!
+                    (& (join-path work-dir "c_md_mixed.obj"))
+                    (& mixed-obj))
+                  (for [k
+                    (iterator.range
+                      0
+                      (array-length (& exp-profile.capabilities)))]
+                    (match (& (array-ref exp-profile.capabilities k).kind)
+                      [(n.Exports)
+                        (set!
+                          (array-ref exp-profile.capabilities k).support
+                          (n.Supported (n.Implemented)))
+                        (set!
+                          (array-ref exp-profile.capabilities k).helper-id
+                          "typelisp.msvc-runtime.v1")]
+                      [_ unit]))
+                  ;; C1: aligned ObjectDirectiveOrigin order succeeds.
+                  (let
+                    [ev : builder.NativeEventBuilder (builder.event-builder 64)]
+                    (builder.append!
+                      (&mut ev)
+                      (clone.deep origin)
+                      (n.FileInput (clone.deep mixed-ref)))
+                    (builder.append!
+                      (&mut ev)
+                      (n.ObjectDirectiveOrigin
+                        (clone.deep mixed-ref)
+                        (cast 0 : u64))
+                      (n.Export
+                        (n.NativeExport
+                          "api_fn"
+                          ""
+                          (cast 0 : u32)
+                          false
+                          (n.ExportDefault))))
+                    (builder.append!
+                      (&mut ev)
+                      (n.ObjectDirectiveOrigin
+                        (clone.deep mixed-ref)
+                        (cast 1 : u64))
+                      (n.Directive (n.IncludeDirective "kept_sym")))
+                    (for [i
+                      (iterator.range 0 (array-length (& exp-profile.inputs)))]
+                      (let
+                        [inp : (& exp-profile n.ProfileInput)
+                          (& (array-ref exp-profile.inputs i))]
+                        (for [f
+                          (iterator.range
+                            0
+                            (array-length (& exp-profile.files)))]
+                          (when
+                            (string.eq
+                              (& (array-ref exp-profile.files f).id)
+                              (& inp.file-id))
+                            (builder.append!
+                              (&mut ev)
+                              (clone.deep inp.provenance)
+                              (n.ProfileFileInput
+                                (clone.deep inp.position)
+                                (clone.deep
+                                  (array-ref exp-profile.files f).path)
+                                false))))))
+                    (builder.append-controls-with-section-gc!
+                      (&mut ev)
+                      (& exp-profile)
+                      (& out-kind)
+                      (n.CollectUnusedSections)
+                      (builder.ProfileSectionGcOrigin)
+                      (& limits))
+                    (match (builder.finish
+                      ev
+                      (& exp-profile)
+                      (n.StaticExecutable)
+                      "c-md-mixed"
+                      (clone.deep lroots)
+                      (n.HermeticInputs)
+                      (& limits))
+                      [(builder.BuiltManifest m)
+                        (match (win.render
+                          (&
+                            (win.WindowsLinkRequest
+                              (n.NativeLinkSemanticInput
+                                m
+                                (clone.deep exp-profile))
+                              (clone.deep all-roots)
+                              (win.WindowsToolBinding
+                                (win.MsvcLink)
+                                (join-path (& tool-dir) "link.exe")
+                                (n.ExactContent (clone.deep self-sha)))
+                              (capture-env capture-path "c-md-mixed")
+                              (string.copy cwd-dir)
+                              (join-path work-dir "c_md_mixed.exe")
+                              ""
+                              ""
+                              (host-path-mode))))
+                          [(win.WindowsRejected why)
+                            (check! false (plan.rejection-text (& why)))]
+                          [(win.WindowsPlanned step)
+                            (let
+                              [cap : String
+                                (run-verified-step!
+                                  (& step)
+                                  capture-path
+                                  "C /MD mixed CRT + ObjectDirectiveOrigin")]
+                              (check!
+                                (string.contains (& cap) "arg=/EXPORT:api_fn")
+                                "C /MD mixed /EXPORT rendered")
+                              (check!
+                                (string.contains
+                                  (& cap)
+                                  "arg=/INCLUDE:kept_sym")
+                                "C /MD mixed /INCLUDE rendered"))])]
+                      [(builder.BuildRejected why) (check! false why)]))
+                  ;; C2: swapped ObjectDirectiveOrigin order is rejected.
+                  (let
+                    [ev : builder.NativeEventBuilder (builder.event-builder 64)]
+                    (builder.append!
+                      (&mut ev)
+                      (clone.deep origin)
+                      (n.FileInput (clone.deep mixed-ref)))
+                    (builder.append!
+                      (&mut ev)
+                      (n.ObjectDirectiveOrigin
+                        (clone.deep mixed-ref)
+                        (cast 0 : u64))
+                      (n.Directive (n.IncludeDirective "kept_sym")))
+                    (builder.append!
+                      (&mut ev)
+                      (n.ObjectDirectiveOrigin
+                        (clone.deep mixed-ref)
+                        (cast 1 : u64))
+                      (n.Export
+                        (n.NativeExport
+                          "api_fn"
+                          ""
+                          (cast 0 : u32)
+                          false
+                          (n.ExportDefault))))
+                    (for [i
+                      (iterator.range 0 (array-length (& exp-profile.inputs)))]
+                      (let
+                        [inp : (& exp-profile n.ProfileInput)
+                          (& (array-ref exp-profile.inputs i))]
+                        (for [f
+                          (iterator.range
+                            0
+                            (array-length (& exp-profile.files)))]
+                          (when
+                            (string.eq
+                              (& (array-ref exp-profile.files f).id)
+                              (& inp.file-id))
+                            (builder.append!
+                              (&mut ev)
+                              (clone.deep inp.provenance)
+                              (n.ProfileFileInput
+                                (clone.deep inp.position)
+                                (clone.deep
+                                  (array-ref exp-profile.files f).path)
+                                false))))))
+                    (builder.append-controls-with-section-gc!
+                      (&mut ev)
+                      (& exp-profile)
+                      (& out-kind)
+                      (n.CollectUnusedSections)
+                      (builder.ProfileSectionGcOrigin)
+                      (& limits))
+                    (match (builder.finish
+                      ev
+                      (& exp-profile)
+                      (n.StaticExecutable)
+                      "c-md-mixed-bad-order"
+                      (clone.deep lroots)
+                      (n.HermeticInputs)
+                      (& limits))
+                      [(builder.BuiltManifest m)
+                        (match (win.render
+                          (&
+                            (win.WindowsLinkRequest
+                              (n.NativeLinkSemanticInput
+                                m
+                                (clone.deep exp-profile))
+                              (clone.deep all-roots)
+                              (win.WindowsToolBinding
+                                (win.MsvcLink)
+                                (join-path (& tool-dir) "link.exe")
+                                (n.ExactContent (clone.deep self-sha)))
+                              (capture-env capture-path "c-md-mixed-order")
+                              (string.copy cwd-dir)
+                              (join-path work-dir "c_md_mixed_bad.exe")
+                              ""
+                              ""
+                              (host-path-mode))))
+                          [(win.WindowsRejected why)
+                            (check! false (plan.rejection-text (& why)))]
+                          [(win.WindowsPlanned step)
+                            (expect-verify-stale!
+                              (& step)
+                              capture-path
+                              "disagrees with canonical manifest"
+                              "swapped ObjectDirectiveOrigin rejected")])]
+                      [(builder.BuildRejected why) (check! false why)])))
+                ;; Case D: unadmitted /NODEFAULTLIB:foo is rejected; explicit
+                ;; SuppressDefaultLibrary("foo") admits it.
+                (let
+                  [nd-obj : (__tl_dyn-array u8)
+                    (make-coff-object
+                      "/DEFAULTLIB:\"MSVCRT\" /FAILIFMISMATCH:\"RuntimeLibrary=MD_DynamicRelease\" /NODEFAULTLIB:foo")]
+                  [nd-sha : n.ContentIdentity (sha256-of (& nd-obj))]
+                  [nd-ref : n.NativePathRef
+                    (n.NativePathRef
+                      "work"
+                      "c_md_nodeflib.obj"
+                      (n.ObjectFile)
+                      (n.ExactContent (clone.deep nd-sha)))]
+                  (write-bytes!
+                    (& (join-path work-dir "c_md_nodeflib.obj"))
+                    (& nd-obj))
+                  ;; D1: unadmitted /NODEFAULTLIB:foo -> rejected before spawn.
+                  (let
+                    [ev : builder.NativeEventBuilder (builder.event-builder 64)]
+                    (builder.append!
+                      (&mut ev)
+                      (clone.deep origin)
+                      (n.FileInput (clone.deep nd-ref)))
+                    (for [i
+                      (iterator.range 0 (array-length (& profile.inputs)))]
+                      (let
+                        [inp : (& profile n.ProfileInput)
+                          (& (array-ref profile.inputs i))]
+                        (for [f
+                          (iterator.range 0 (array-length (& profile.files)))]
+                          (when
+                            (string.eq
+                              (& (array-ref profile.files f).id)
+                              (& inp.file-id))
+                            (builder.append!
+                              (&mut ev)
+                              (clone.deep inp.provenance)
+                              (n.ProfileFileInput
+                                (clone.deep inp.position)
+                                (clone.deep (array-ref profile.files f).path)
+                                false))))))
+                    (builder.append-controls-with-section-gc!
+                      (&mut ev)
+                      profile
+                      (& out-kind)
+                      (n.CollectUnusedSections)
+                      (builder.ProfileSectionGcOrigin)
+                      (& limits))
+                    (match (builder.finish
+                      ev
+                      profile
+                      (n.StaticExecutable)
+                      "c-md-nd-reject"
+                      (clone.deep lroots)
+                      (n.HermeticInputs)
+                      (& limits))
+                      [(builder.BuiltManifest m)
+                        (match (win.render
+                          (&
+                            (win.WindowsLinkRequest
+                              (n.NativeLinkSemanticInput
+                                m
+                                (clone.deep (deref profile)))
+                              (clone.deep all-roots)
+                              (win.WindowsToolBinding
+                                (win.MsvcLink)
+                                (join-path (& tool-dir) "link.exe")
+                                (n.ExactContent (clone.deep self-sha)))
+                              (capture-env capture-path "c-md-nd-reject")
+                              (string.copy cwd-dir)
+                              (join-path work-dir "c_md_nd_bad.exe")
+                              ""
+                              ""
+                              (host-path-mode))))
+                          [(win.WindowsRejected why)
+                            (check! false (plan.rejection-text (& why)))]
+                          [(win.WindowsPlanned step)
+                            (expect-verify-stale!
+                              (& step)
+                              capture-path
+                              "foo"
+                              "unadmitted /NODEFAULTLIB:foo rejected")])]
+                      [(builder.BuildRejected why) (check! false why)]))
+                  ;; D2: explicitly admitted /NODEFAULTLIB:foo -> verified and spawned.
+                  (let
+                    [ev : builder.NativeEventBuilder (builder.event-builder 64)]
+                    (builder.append!
+                      (&mut ev)
+                      (clone.deep origin)
+                      (n.FileInput (clone.deep nd-ref)))
+                    (builder.append!
+                      (&mut ev)
+                      (n.ObjectDirectiveOrigin
+                        (clone.deep nd-ref)
+                        (cast 0 : u64))
+                      (n.DefaultLibrary (n.SuppressDefaultLibrary) "foo"))
+                    (for [i
+                      (iterator.range 0 (array-length (& profile.inputs)))]
+                      (let
+                        [inp : (& profile n.ProfileInput)
+                          (& (array-ref profile.inputs i))]
+                        (for [f
+                          (iterator.range 0 (array-length (& profile.files)))]
+                          (when
+                            (string.eq
+                              (& (array-ref profile.files f).id)
+                              (& inp.file-id))
+                            (builder.append!
+                              (&mut ev)
+                              (clone.deep inp.provenance)
+                              (n.ProfileFileInput
+                                (clone.deep inp.position)
+                                (clone.deep (array-ref profile.files f).path)
+                                false))))))
+                    (builder.append-controls-with-section-gc!
+                      (&mut ev)
+                      profile
+                      (& out-kind)
+                      (n.CollectUnusedSections)
+                      (builder.ProfileSectionGcOrigin)
+                      (& limits))
+                    (match (builder.finish
+                      ev
+                      profile
+                      (n.StaticExecutable)
+                      "c-md-nd-ok"
+                      (clone.deep lroots)
+                      (n.HermeticInputs)
+                      (& limits))
+                      [(builder.BuiltManifest m)
+                        (match (win.render
+                          (&
+                            (win.WindowsLinkRequest
+                              (n.NativeLinkSemanticInput
+                                m
+                                (clone.deep (deref profile)))
+                              (clone.deep all-roots)
+                              (win.WindowsToolBinding
+                                (win.MsvcLink)
+                                (join-path (& tool-dir) "link.exe")
+                                (n.ExactContent (clone.deep self-sha)))
+                              (capture-env capture-path "c-md-nd-ok")
+                              (string.copy cwd-dir)
+                              (join-path work-dir "c_md_nd_ok.exe")
+                              ""
+                              ""
+                              (host-path-mode))))
+                          [(win.WindowsRejected why)
+                            (check! false (plan.rejection-text (& why)))]
+                          [(win.WindowsPlanned step)
+                            (let
+                              [cap : String
+                                (run-verified-step!
+                                  (& step)
+                                  capture-path
+                                  "admitted /NODEFAULTLIB:foo")]
+                              (check!
+                                (string.contains
+                                  (& cap)
+                                  "arg=/NODEFAULTLIB:foo")
+                                "admitted /NODEFAULTLIB:foo passed"))])]
+                      [(builder.BuildRejected why) (check! false why)])))
+                ;; Case E: StaticArchive (MsvcLib and LlvmAr) with sealed C /MD profile
+                ;; accepts /DEFAULTLIB:"MSVCRT" + /FAILIFMISMATCH, and rejects unknown directives.
+                (let
+                  [ar-profile : n.NativeToolchainProfile
+                    (clone.deep (deref profile))]
+                  [ar-outputs : (__tl_dyn-array n.NativeOutputKind)
+                    (__tl_make-array n.NativeOutputKind 1)]
+                  [ar-kind : n.NativeOutputKind (n.StaticArchive)]
+                  [bad-ar-obj : (__tl_dyn-array u8)
+                    (make-coff-object "/DEFAULTLIB:\"MSVCRT\" /OUT:hijack.exe")]
+                  (write-bytes!
+                    (& (join-path work-dir "c_md_ar_bad.obj"))
+                    (& bad-ar-obj))
+                  (set! (array-ref ar-outputs 0) (n.StaticArchive))
+                  (set! ar-profile.outputs ar-outputs)
+                  (for [k
+                    (iterator.range
+                      0
+                      (array-length (& ar-profile.capabilities)))]
+                    (match (& (array-ref ar-profile.capabilities k).kind)
+                      [(n.OutputArchive)
+                        (set!
+                          (array-ref ar-profile.capabilities k).support
+                          (n.Supported (n.Implemented)))
+                        (set!
+                          (array-ref ar-profile.capabilities k).helper-id
+                          "typelisp.msvc-runtime.v1")]
+                      [_ unit]))
+                  ;; E1: MsvcLib accepts valid /MD COFF object.
+                  (let
+                    [ev : builder.NativeEventBuilder (builder.event-builder 32)]
+                    (builder.append!
+                      (&mut ev)
+                      (clone.deep origin)
+                      (n.FileInput
+                        (n.NativePathRef
+                          "work"
+                          "c_md_ok.obj"
+                          (n.ObjectFile)
+                          (n.ExactContent (sha256-of (& ok-obj))))))
+                    (builder.append-controls-with-section-gc!
+                      (&mut ev)
+                      (& ar-profile)
+                      (& ar-kind)
+                      (n.KeepAllSections)
+                      (builder.ProfileSectionGcOrigin)
+                      (& limits))
+                    (match (builder.finish
+                      ev
+                      (& ar-profile)
+                      (n.StaticArchive)
+                      "c-md-ar-ok"
+                      (clone.deep lroots)
+                      (n.HermeticInputs)
+                      (& limits))
+                      [(builder.BuiltManifest m)
+                        (match (win.render
+                          (&
+                            (win.WindowsLinkRequest
+                              (n.NativeLinkSemanticInput
+                                m
+                                (clone.deep ar-profile))
+                              (clone.deep all-roots)
+                              (win.WindowsToolBinding
+                                (win.MsvcLib)
+                                (join-path (& tool-dir) "lib.exe")
+                                (n.ExactContent (clone.deep self-sha)))
+                              (capture-env capture-path "c-md-ar-msvc")
+                              (string.copy cwd-dir)
+                              (join-path work-dir "c_md.lib")
+                              ""
+                              ""
+                              (host-path-mode))))
+                          [(win.WindowsRejected why)
+                            (check! false (plan.rejection-text (& why)))]
+                          [(win.WindowsPlanned step)
+                            (let
+                              [cap : String
+                                (run-verified-step!
+                                  (& step)
+                                  capture-path
+                                  "C /MD MsvcLib accepts /DEFAULTLIB + /FAILIFMISMATCH")]
+                              (check!
+                                (string.contains (& cap) "arg=/MACHINE:X64")
+                                "C /MD MsvcLib /MACHINE:X64")
+                              (check!
+                                (string.contains (& cap) "arg=/Brepro")
+                                "C /MD MsvcLib /Brepro"))])]
+                      [(builder.BuildRejected why) (check! false why)]))
+                  ;; E2: MsvcLib rejects COFF object carrying unknown directive.
+                  (let
+                    [ev : builder.NativeEventBuilder (builder.event-builder 32)]
+                    (builder.append!
+                      (&mut ev)
+                      (clone.deep origin)
+                      (n.FileInput
+                        (n.NativePathRef
+                          "work"
+                          "c_md_ar_bad.obj"
+                          (n.ObjectFile)
+                          (n.ExactContent (sha256-of (& bad-ar-obj))))))
+                    (builder.append-controls-with-section-gc!
+                      (&mut ev)
+                      (& ar-profile)
+                      (& ar-kind)
+                      (n.KeepAllSections)
+                      (builder.ProfileSectionGcOrigin)
+                      (& limits))
+                    (match (builder.finish
+                      ev
+                      (& ar-profile)
+                      (n.StaticArchive)
+                      "c-md-ar-bad"
+                      (clone.deep lroots)
+                      (n.HermeticInputs)
+                      (& limits))
+                      [(builder.BuiltManifest m)
+                        (match (win.render
+                          (&
+                            (win.WindowsLinkRequest
+                              (n.NativeLinkSemanticInput
+                                m
+                                (clone.deep ar-profile))
+                              (clone.deep all-roots)
+                              (win.WindowsToolBinding
+                                (win.MsvcLib)
+                                (join-path (& tool-dir) "lib.exe")
+                                (n.ExactContent (clone.deep self-sha)))
+                              (capture-env capture-path "c-md-ar-bad")
+                              (string.copy cwd-dir)
+                              (join-path work-dir "c_md_bad.lib")
+                              ""
+                              ""
+                              (host-path-mode))))
+                          [(win.WindowsRejected why)
+                            (check! false (plan.rejection-text (& why)))]
+                          [(win.WindowsPlanned step)
+                            (expect-verify-stale!
+                              (& step)
+                              capture-path
+                              ".drectve"
+                              "C /MD MsvcLib rejects unknown directive")])]
+                      [(builder.BuildRejected why) (check! false why)]))
+                  ;; E3: LlvmAr with sealed C /MD profile accepts valid /MD COFF object
+                  ;; and rejects unknown directive.
+                  (let
+                    [llvm-ar-profile : n.NativeToolchainProfile
+                      (clone.deep ar-profile)]
+                    [llvm-ar-path : String
+                      (join-path (& tool-dir) "llvm-ar.exe")]
+                    (write-bytes! (& llvm-ar-path) (& self-bytes))
+                    (make-executable! (& llvm-ar-path))
+                    (for [k
+                      (iterator.range
+                        0
+                        (array-length (& llvm-ar-profile.runtime-identities)))]
+                      (when
+                        (string.eq
+                          (& (array-ref llvm-ar-profile.runtime-identities k))
+                          (& n.windows-tool-msvc-lib-contract))
+                        (set!
+                          (array-ref llvm-ar-profile.runtime-identities k)
+                          (string.copy (& n.windows-tool-llvm-ar-contract)))))
+                    (for [k
+                      (iterator.range
+                        0
+                        (array-length (& llvm-ar-profile.tools)))]
+                      (match (& (array-ref llvm-ar-profile.tools k).role)
+                        [(n.ArchiverRole)
+                          (set!
+                            (array-ref llvm-ar-profile.tools k).relative
+                            "llvm-ar.exe")]
+                        [_ unit]))
+                    (let
+                      [ev : builder.NativeEventBuilder
+                        (builder.event-builder 32)]
+                      (builder.append!
+                        (&mut ev)
+                        (clone.deep origin)
+                        (n.FileInput
+                          (n.NativePathRef
+                            "work"
+                            "c_md_ok.obj"
+                            (n.ObjectFile)
+                            (n.ExactContent (sha256-of (& ok-obj))))))
+                      (builder.append-controls-with-section-gc!
+                        (&mut ev)
+                        (& llvm-ar-profile)
+                        (& ar-kind)
+                        (n.KeepAllSections)
+                        (builder.ProfileSectionGcOrigin)
+                        (& limits))
+                      (match (builder.finish
+                        ev
+                        (& llvm-ar-profile)
+                        (n.StaticArchive)
+                        "c-md-llvmar-ok"
+                        (clone.deep lroots)
+                        (n.HermeticInputs)
+                        (& limits))
+                        [(builder.BuiltManifest m)
+                          (match (win.render
+                            (&
+                              (win.WindowsLinkRequest
+                                (n.NativeLinkSemanticInput
+                                  m
+                                  (clone.deep llvm-ar-profile))
+                                (clone.deep all-roots)
+                                (win.WindowsToolBinding
+                                  (win.LlvmAr)
+                                  (string.copy (& llvm-ar-path))
+                                  (n.ExactContent (clone.deep self-sha)))
+                                (capture-env capture-path "c-md-llvmar-ok")
+                                (string.copy cwd-dir)
+                                (join-path work-dir "c_md_llvm.lib")
+                                ""
+                                ""
+                                (host-path-mode))))
+                            [(win.WindowsRejected why)
+                              (check! false (plan.rejection-text (& why)))]
+                            [(win.WindowsPlanned step)
+                              (let
+                                [cap : String
+                                  (run-verified-step!
+                                    (& step)
+                                    capture-path
+                                    "C /MD LlvmAr accepts /DEFAULTLIB + /FAILIFMISMATCH")]
+                                (check!
+                                  (string.contains (& cap) "arg=--format=coff")
+                                  "C /MD LlvmAr --format=coff")
+                                (check!
+                                  (string.contains (& cap) "arg=rcsD")
+                                  "C /MD LlvmAr rcsD"))])]
+                        [(builder.BuildRejected why) (check! false why)]))
+                    (let
+                      [ev : builder.NativeEventBuilder
+                        (builder.event-builder 32)]
+                      (builder.append!
+                        (&mut ev)
+                        (clone.deep origin)
+                        (n.FileInput
+                          (n.NativePathRef
+                            "work"
+                            "c_md_ar_bad.obj"
+                            (n.ObjectFile)
+                            (n.ExactContent (sha256-of (& bad-ar-obj))))))
+                      (builder.append-controls-with-section-gc!
+                        (&mut ev)
+                        (& llvm-ar-profile)
+                        (& ar-kind)
+                        (n.KeepAllSections)
+                        (builder.ProfileSectionGcOrigin)
+                        (& limits))
+                      (match (builder.finish
+                        ev
+                        (& llvm-ar-profile)
+                        (n.StaticArchive)
+                        "c-md-llvmar-bad"
+                        lroots
+                        (n.HermeticInputs)
+                        (& limits))
+                        [(builder.BuiltManifest m)
+                          (match (win.render
+                            (&
+                              (win.WindowsLinkRequest
+                                (n.NativeLinkSemanticInput m llvm-ar-profile)
+                                all-roots
+                                (win.WindowsToolBinding
+                                  (win.LlvmAr)
+                                  llvm-ar-path
+                                  (n.ExactContent (clone.deep self-sha)))
+                                (capture-env capture-path "c-md-llvmar-bad")
+                                (string.copy cwd-dir)
+                                (join-path work-dir "c_md_llvm_bad.lib")
+                                ""
+                                ""
+                                (host-path-mode))))
+                            [(win.WindowsRejected why)
+                              (check! false (plan.rejection-text (& why)))]
+                            [(win.WindowsPlanned step)
+                              (expect-verify-stale!
+                                (& step)
+                                capture-path
+                                ".drectve"
+                                "C /MD LlvmAr rejects unknown directive")])]
+                        [(builder.BuildRejected why) (check! false why)])))))
               unit]
             [_ (check! false "expected MD console profile")])]))))
 
@@ -814,6 +1479,8 @@
       [inc-obj : (__tl_dyn-array u8) (make-coff-object "/INCLUDE:kept_sym")]
       [bad-deflib-obj : (__tl_dyn-array u8)
         (make-coff-object "/DEFAULTLIB:libcmt")]
+      [bad-nodeflib-obj : (__tl_dyn-array u8)
+        (make-coff-object "/NODEFAULTLIB:foo")]
       [bad-out-obj : (__tl_dyn-array u8) (make-coff-object "/OUT:hijack.exe")]
       [bad-rsp-obj : (__tl_dyn-array u8) (make-coff-object "@evil.rsp")]
       [bad-delay-obj : (__tl_dyn-array u8)
@@ -828,6 +1495,9 @@
       (write-bytes!
         (& (join-path (& work-dir) "bad_deflib.obj"))
         (& bad-deflib-obj))
+      (write-bytes!
+        (& (join-path (& work-dir) "bad_nodeflib.obj"))
+        (& bad-nodeflib-obj))
       (write-bytes! (& (join-path (& work-dir) "bad_out.obj")) (& bad-out-obj))
       (write-bytes! (& (join-path (& work-dir) "bad_rsp.obj")) (& bad-rsp-obj))
       (write-bytes!
@@ -987,6 +1657,22 @@
               false
               (& capture-path)
               "bad")]
+          [s-nodeflib
+            (build-freestanding-step
+              (win.MsvcLink)
+              (& msvc-link)
+              (& work-dir)
+              (& sdk-dir)
+              (& cwd-dir)
+              (& (join-path (& work-dir) "x.exe"))
+              "bad_nodeflib.obj"
+              (sha256-of (& bad-nodeflib-obj))
+              (clone.deep k32-sha)
+              (clone.deep nt-sha)
+              ""
+              false
+              (& capture-path)
+              "bad")]
           [s-out
             (build-freestanding-step
               (win.MsvcLink)
@@ -1072,6 +1758,11 @@
             (& capture-path)
             "libcmt"
             "rejects freestanding /DEFAULTLIB:libcmt")
+          (expect-verify-stale!
+            (& s-nodeflib)
+            (& capture-path)
+            "foo"
+            "rejects unadmitted freestanding /NODEFAULTLIB:foo")
           (expect-verify-stale!
             (& s-out)
             (& capture-path)

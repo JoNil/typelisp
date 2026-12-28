@@ -1522,4 +1522,87 @@
             (test.assert-true
               (string.eq (& step.artifacts.exp-path) "C:\\build\\out\\api.exp")
               "exp inventory")])]
+      [(builder.BuildRejected why) (test.assert-true false why)]))
+  ;; StaticArchive on a sealed C /MD profile seeds CRT .drectve policy and keeps allow-nodefaultlib-all false.
+  (let
+    [pair (imported-windows-profile (wt.FamilyMsvc) 0 0)]
+    [profile : n.NativeToolchainProfile (tuple-ref pair 0)]
+    [roots-base : (__tl_dyn-array n.NativeRootBinding) (tuple-ref pair 1)]
+    [roots : (__tl_dyn-array n.NativeRootBinding)
+      (__tl_make-array n.NativeRootBinding 5)]
+    [lroots : (__tl_dyn-array n.LogicalRoot) (__tl_make-array n.LogicalRoot 1)]
+    [ev : builder.NativeEventBuilder (builder.event-builder 32)]
+    [origin : n.NativeLinkProvenance (n.CommandLineOrigin (cast 0 : u64))]
+    [limits (lower.lower-limits)]
+    [out-kind : n.NativeOutputKind (n.StaticArchive)]
+    [outputs : (__tl_dyn-array n.NativeOutputKind)
+      (__tl_make-array n.NativeOutputKind 1)]
+    (set! (array-ref outputs 0) (n.StaticArchive))
+    (set! profile.outputs outputs)
+    (for [k (iterator.range 0 (array-length (& profile.capabilities)))]
+      (match (& (array-ref profile.capabilities k).kind)
+        [(n.OutputArchive)
+          (set!
+            (array-ref profile.capabilities k).support
+            (n.Supported (n.Implemented)))
+          (set!
+            (array-ref profile.capabilities k).helper-id
+            "typelisp.msvc-runtime.v1")]
+        [_ unit]))
+    (for [i (iterator.range 0 4)]
+      (set! (array-ref roots i) (clone.deep (array-ref roots-base i))))
+    (set! (array-ref roots 4) (n.NativeRootBinding "work" "C:\\build\\work"))
+    (set! (array-ref lroots 0) (n.LogicalRoot "work" (n.UnspecifiedContent)))
+    (builder.append!
+      (&mut ev)
+      (clone.deep origin)
+      (n.FileInput
+        (n.NativePathRef
+          "work"
+          "c_md.obj"
+          (n.ObjectFile)
+          (n.ExactContent (digest 83)))))
+    (builder.append-controls-with-section-gc!
+      (&mut ev)
+      (& profile)
+      (& out-kind)
+      (n.KeepAllSections)
+      (builder.ProfileSectionGcOrigin)
+      (& limits))
+    (match (builder.finish
+      ev
+      (& profile)
+      (n.StaticArchive)
+      "c-ar"
+      lroots
+      (n.HermeticInputs)
+      (& limits))
+      [(builder.BuiltManifest m)
+        (match (win.render
+          (&
+            (win.WindowsLinkRequest
+              (n.NativeLinkSemanticInput m profile)
+              roots
+              (sealed-tool (win.MsvcLib) "C:\\vs\\bin\\x64\\lib.exe" 42)
+              (freestanding-env)
+              "C:\\build\\empty-cwd"
+              "C:\\build\\out\\c_md.lib"
+              ""
+              ""
+              (win.WindowsHostPaths))))
+          [(win.WindowsRejected why)
+            (test.assert-true false (plan.rejection-text (& why)))]
+          [(win.WindowsPlanned step)
+            (test.assert-true
+              step.drectve.allow-directives
+              "StaticArchive on sealed C profile enables .drectve admission")
+            (test.assert-true
+              (not step.drectve.allow-nodefaultlib-all)
+              "allow-nodefaultlib-all defaults to false")
+            (test.assert-true
+              (> step.drectve.admitted-default-libs.len 0)
+              "StaticArchive seeds CRT defaultlibs")
+            (test.assert-true
+              (> step.drectve.admitted-mismatch-count 0)
+              "StaticArchive seeds CRT /FAILIFMISMATCH")])]
       [(builder.BuildRejected why) (test.assert-true false why)])))

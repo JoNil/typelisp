@@ -735,7 +735,7 @@
         capacity)]
     (WindowsDrectvePolicy
       allow-directives
-      true
+      false
       (svec.new)
       (svec.new)
       (svec.new)
@@ -1426,6 +1426,14 @@
               -1
               "llvm-ar cannot create a Microsoft import library from a DEF file"))))
       (let
+        [freestanding : bool
+          (match profile.runtime
+            [(n.CompilerFreestanding) true]
+            [_ false])]
+        [allow-drectve : bool
+          (and
+            (not freestanding)
+            (capability-supported? profile (n.Directives)))]
         [step : WindowsExternalStep
           (new-step
             (WindowsArchiver)
@@ -1436,9 +1444,12 @@
             (array-length (& manifest.events))
             (& request.output)
             true
-            false
+            allow-drectve
             (clone.deep request.path-mode))]
         [def-seen : bool false]
+        (when
+          allow-drectve
+          (seed-crt-drectve-policy! (&mut step.drectve) profile))
         (match (profile-tool! (&mut step) profile)
           [(plan.ExternalReject why) (return (WindowsRejected why))]
           [_ unit])
@@ -1736,11 +1747,6 @@
             allow-drectve
             (clone.deep request.path-mode))]
         [whole-archive-depth : i64 0]
-        [saw-entry : bool false]
-        [saw-image : bool false]
-        [saw-debug : bool false]
-        [saw-section-gc : bool false]
-        [saw-aslr : bool false]
         [def-seen : bool false]
         [exports-seen : bool false]
         (when
@@ -1965,6 +1971,7 @@
                 [(n.DefaultLibrary action name)
                   (match action
                     [(n.SuppressAllDefaultLibraries)
+                      (set! step.drectve.allow-nodefaultlib-all true)
                       (add-expected-object-directive!
                         (&mut step.drectve)
                         (& event.provenance)
@@ -2156,7 +2163,6 @@
                 [(n.Control control)
                   (match control
                     [(n.EntryControl policy)
-                      (set! saw-entry true)
                       (match policy
                         [(n.NoEntry)
                           (if freestanding
@@ -2223,7 +2229,6 @@
                             ordinal
                             "Windows PE links require all symbols to resolve")])]
                     [(n.SectionGcControl policy)
-                      (set! saw-section-gc true)
                       (match policy
                         [(n.CollectUnusedSections)
                           (arg! (&mut step) "/OPT:REF")
@@ -2240,23 +2245,18 @@
                             ordinal
                             "Windows PE uses explicit exports (/EXPORT or /DEF)")])]
                     [(n.WindowsImageControl image)
-                      (set! saw-image true)
                       (emit-windows-image!
                         (&mut step)
                         image
                         freestanding
                         ordinal)]
                     [(n.DebugControl debug)
-                      (set! saw-debug true)
                       (emit-debug!
                         (&mut step)
                         debug
                         (& request.pdb-output)
                         ordinal)]
                     [(n.HardeningControl row)
-                      (match row.feature
-                        [(n.AddressRandomization) (set! saw-aslr true)]
-                        [_ unit])
                       (emit-hardening! (&mut step) row freestanding ordinal)]
                     [(or (n.SonameControl _) (n.InterpreterControl _)
                          (n.RpathControl _) (n.RunpathControl _))
@@ -2267,55 +2267,6 @@
             (match checked
               [(plan.ExternalReject why) (return (WindowsRejected why))]
               [_ unit])))
-        ;; Emit pinned profile defaults for any control not explicitly overridden.
-        (unless saw-section-gc (arg! (&mut step) "/OPT:REF"))
-        (unless
-          saw-entry
-          (match (& profile.entry)
-            [(or (n.CompilerEntry name) (n.RuntimeEntry name)
-                 (n.NamedEntry name))
-              (arg!
-                (&mut step)
-                (& (str_cat.str-cat "/ENTRY:" (string.copy name))))]
-            [(n.NoEntry)
-              (when
-                freestanding
-                (return
-                  (WindowsRejected
-                    (plan.ExternalRejection
-                      (plan.UnsupportedProfile)
-                      -1
-                      "freestanding Windows contract requires _tl_start entry"))))
-              (arg! (&mut step) "/NOENTRY")]))
-        (unless
-          saw-image
-          (match (emit-windows-image!
-            (&mut step)
-            (& profile.windows)
-            freestanding
-            -1)
-            [(plan.ExternalReject why) (return (WindowsRejected why))]
-            [_ unit]))
-        (unless
-          saw-debug
-          (match (emit-debug!
-            (&mut step)
-            (& profile.debug)
-            (& request.pdb-output)
-            -1)
-            [(plan.ExternalReject why) (return (WindowsRejected why))]
-            [_ unit]))
-        (unless
-          saw-aslr
-          (for [i (iterator.range 0 (array-length (& profile.hardening)))]
-            (let
-              [row : (& q n.HardeningRow) (& (array-ref profile.hardening i))]
-              (match row.feature
-                [(n.AddressRandomization)
-                  (match (emit-hardening! (&mut step) row freestanding -1)
-                    [(plan.ExternalReject why) (return (WindowsRejected why))]
-                    [_ unit])]
-                [_ unit]))))
         ;; If exports were emitted on an executable without /DEF, record its
         ;; generated import library and .exp side artifacts too.
         (when

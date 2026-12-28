@@ -313,9 +313,7 @@
         (vec-contains-lib? (& policy.admitted-default-libs) name))]
     [(dr.NoDefaultLibAll) policy.allow-nodefaultlib-all]
     [(dr.NoDefaultLib name)
-      (or
-        policy.allow-nodefaultlib-all
-        (vec-contains-lib? (& policy.admitted-nodefaultlibs) name))]
+      (vec-contains-lib? (& policy.admitted-nodefaultlibs) name)]
     [(dr.Include name) (vec-contains-exact? (& policy.admitted-includes) name)]
     [(dr.Export spec) (vec-contains-exact? (& policy.admitted-exports) spec)]
     [(dr.AlternateName from to)
@@ -377,6 +375,30 @@
           (& (win_plan.ascii-lower (& expected.second)))))]
     [_ false]))
 
+(define (profile-or-nodefaultlib-directive?
+  [directive : (& d dr.CoffDirective)]) : bool
+  (match directive
+    [(or (dr.DefaultLib _) (dr.FailIfMismatch _ _) (dr.NoDefaultLibAll)
+         (dr.NoDefaultLib _))
+      true]
+    [_ false]))
+
+(define (next-expected-for-object
+  [policy : (& p win_plan.WindowsDrectvePolicy)]
+  [root-id : (& r str)]
+  [relative : (& rel str)]
+  [start : i64]) : i64
+  (for [e (iterator.range start policy.expected-object-directive-count)]
+    (let
+      [row : (& p win_plan.WindowsExpectedObjectDirective)
+        (& (array-ref policy.expected-object-directives e))]
+      (when
+        (and
+          (string.eq (& row.root-id) root-id)
+          (string.eq (& row.relative) relative))
+        (return e))))
+  policy.expected-object-directive-count)
+
 (define (preflight-one-coff
   [policy : (& p win_plan.WindowsDrectvePolicy)]
   [root-id : (& r str)]
@@ -421,17 +443,10 @@
                   "/"
                   (string.copy relative))]
               [dlimits : dr.CoffDirectiveLimits (dr.default-limits)]
-              [expected-count : i64 0]
-              [expected-seen : i64 0]
-              (for [e (iterator.range 0 policy.expected-object-directive-count)]
-                (let
-                  [row : (& p win_plan.WindowsExpectedObjectDirective)
-                    (& (array-ref policy.expected-object-directives e))]
-                  (when
-                    (and
-                      (string.eq (& row.root-id) root-id)
-                      (string.eq (& row.relative) relative))
-                    (set! expected-count (+ expected-count 1)))))
+              [expected-cursor : i64
+                (next-expected-for-object policy root-id relative 0)]
+              [has-expected : bool
+                (< expected-cursor policy.expected-object-directive-count)]
               (for [s (iterator.range 0 obj.sections.len)]
                 (let
                   [sec : (& obj coff_reader.CoffSection)
@@ -471,46 +486,39 @@
                                       ": "
                                       (string.copy (& rec.spelling))))))
                               (when
-                                (> expected-count 0)
+                                has-expected
                                 (let
-                                  [nth : i64 0]
-                                  [matched : bool false]
-                                  (for [e
-                                    (iterator.range
-                                      0
-                                      policy.expected-object-directive-count)]
-                                    (let
-                                      [row : (&
-                                        p
-                                        win_plan.WindowsExpectedObjectDirective)
+                                  [matches-cursor : bool
+                                    (and
+                                      (<
+                                        expected-cursor
+                                        policy.expected-object-directive-count)
+                                      (expected-directive-matches?
                                         (&
                                           (array-ref
                                             policy.expected-object-directives
-                                            e))]
-                                      (when
-                                        (and
-                                          (string.eq (& row.root-id) root-id)
-                                          (string.eq (& row.relative) relative))
-                                        (when
-                                          (= nth expected-seen)
-                                          (set!
-                                            matched
-                                            (expected-directive-matches?
-                                              row
-                                              (& rec.directive))))
-                                        (set! nth (+ nth 1)))))
-                                  (unless
-                                    matched
-                                    (return
-                                      (ExternalStale
-                                        (str_cat.str-cat
-                                          "COFF .drectve preflight directive disagrees with canonical manifest in "
-                                          (string.copy (& object-label))
-                                          ": "
-                                          (string.copy (& rec.spelling))))))
-                                  (set! expected-seen (+ expected-seen 1))))))])))))
+                                            expected-cursor))
+                                        (& rec.directive)))]
+                                  (if matches-cursor
+                                    (set!
+                                      expected-cursor
+                                      (next-expected-for-object
+                                        policy
+                                        root-id
+                                        relative
+                                        (+ expected-cursor 1)))
+                                    (unless
+                                      (profile-or-nodefaultlib-directive?
+                                        (& rec.directive))
+                                      (return
+                                        (ExternalStale
+                                          (str_cat.str-cat
+                                            "COFF .drectve preflight directive disagrees with canonical manifest in "
+                                            (string.copy (& object-label))
+                                            ": "
+                                            (string.copy (& rec.spelling)))))))))))])))))
               (when
-                (and (> expected-count 0) (!= expected-seen expected-count))
+                (< expected-cursor policy.expected-object-directive-count)
                 (return
                   (ExternalStale
                     (str_cat.str-cat

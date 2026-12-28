@@ -1767,3 +1767,169 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       [_ unit])
     (match (fs.try-remove-dir-if-exists (& tmp))
       [_ unit])))
+
+(test
+  source-tool-windows-sealed-link-plan-later-search-and-nested-sealed-lib
+  (let
+    [tmp : String
+      (match (fs.try-create-temp-dir "win-sealed-nested")
+        [(OkIoString d) d]
+        [(ErrIoString _) ""])]
+    [sdk-dir : String (fs.path-join (& tmp) "sdk")]
+    [um-dir : String (fs.path-join (& sdk-dir) "um")]
+    [um-x64-dir : String (fs.path-join (& um-dir) "x64")]
+    [extra-dir : String (fs.path-join (& tmp) "extra")]
+    [work-dir : String (fs.path-join (& tmp) "work")]
+    [arch : (__tl_dyn-array u8)
+      (byte_buf.to-array (byte_buf.from-string "!<arch>\n"))]
+    [sha : (Array u8 32) (make-array u8 32)]
+    [lib-roots : (__tl_dyn-array native_types.NativeRootBinding)
+      (__tl_make-array native_types.NativeRootBinding 1)]
+    [pfiles : (__tl_dyn-array native_types.ProfileFile)
+      (__tl_make-array native_types.ProfileFile 2)]
+    (match (fs.try-mkdir-if-missing (& sdk-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& um-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& um-x64-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& extra-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& work-dir))
+      [_ unit])
+    ;; Nested profile libraries only exist under sdk/um/x64, never flat at sdk/.
+    (io.write-file
+      (& (fs.path-join (& um-x64-dir) "kernel32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (io.write-file
+      (& (fs.path-join (& um-x64-dir) "user32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    ;; Library resolved via a SearchPath row added AFTER Library rows.
+    (io.write-file
+      (& (fs.path-join (& extra-dir) "extralib.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (set!
+      (array-ref lib-roots 0)
+      (native_types.NativeRootBinding "sdk-lib" (string.copy (& sdk-dir))))
+    (set!
+      (array-ref pfiles 0)
+      (native_types.ProfileFile
+        "kernel32"
+        (native_types.NativePathRef
+          "sdk-lib"
+          "um/x64/kernel32.lib"
+          (native_types.ImportLibraryFile)
+          (native_types.ExactContent
+            (native_types.ContentIdentity (cast 1 : u32) sha)))))
+    (set!
+      (array-ref pfiles 1)
+      (native_types.ProfileFile
+        "user32"
+        (native_types.NativePathRef
+          "sdk-lib"
+          "um/x64/user32.lib"
+          (native_types.ImportLibraryFile)
+          (native_types.ExactContent
+            (native_types.ContentIdentity (cast 1 : u32) sha)))))
+    (let
+      [tools : native_tools.SourceToolBindings
+        (native_tools.SourceToolBindings
+          (process.command-with-exact-env-list
+            (process.command
+              (fs.path-join (& tmp) "link.exe")
+              (process.args-empty))
+            (process.env-empty))
+          (process.command "" (process.args-empty))
+          (string.copy (& work-dir))
+          (process.env-empty)
+          (native_tools.SourceToolOrigins "" "toolchain profile test" "unused")
+          (native_tools.ProfileSealed
+            (native_tools.SealedSelection
+              (native_tools.SelectionSource
+                "test.nested.console"
+                "--toolchain-profile"
+                "gen1"
+                "")
+              lib-roots
+              pfiles
+              (win_plan.MsvcLink)
+              (native_types.ExactContent
+                (native_types.ContentIdentity (cast 1 : u32) sha)))))]
+      [inputs : build_run.SourceToolNativeLink
+        (source-tool-link-test-add
+          (source-tool-link-test-add
+            (source-tool-link-test-add
+              (build_run.source-tool-link-inputs-empty)
+              (nlf.NativeLinkKind.Library)
+              "extralib")
+            (nlf.NativeLinkKind.Library)
+            "user32")
+          (nlf.NativeLinkKind.SearchPath)
+          (& extra-dir))]
+      [obj : String (fs.path-join (& work-dir) "app.obj")]
+      [bin : String (fs.path-join (& work-dir) "app.exe")]
+      [path-mode : win_plan.WindowsPathMode
+        (cfg
+          windows
+          (win_plan.WindowsHostPaths)
+          (if (win_plan.windows-absolute-path? (& work-dir))
+            (win_plan.WindowsHostPaths)
+            (win_plan.PosixFakeToolHostPaths)))]
+      [expected-extra : String
+        (win_plan.join-host-path (& extra-dir) "extralib.lib" (& path-mode))]
+      [expected-k32 : String
+        (win_plan.join-host-path
+          (& sdk-dir)
+          "um/x64/kernel32.lib"
+          (& path-mode))]
+      [expected-u32 : String
+        (win_plan.join-host-path (& sdk-dir) "um/x64/user32.lib" (& path-mode))]
+      (match (build_run.source-tool-windows-link-plan
+        (& tools)
+        obj
+        bin
+        (& inputs)
+        false
+        ""
+        false)
+        [(Ok plan)
+          (let
+            [argv : process.ProcessStringList
+              (process.command-argv (& plan.command))]
+            (test.assert-true
+              (source-tool-string-list-contains? argv (& expected-extra))
+              "resolves Library via later SearchPath row")
+            (test.assert-true
+              (source-tool-string-list-contains? argv (& expected-k32))
+              "matches nested sealed profile kernel32.lib by leaf basename")
+            (test.assert-true
+              (source-tool-string-list-contains? argv (& expected-u32))
+              "matches nested sealed profile user32.lib by leaf basename")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "extralib.lib"))
+              "never passes bare extralib.lib")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "kernel32.lib"))
+              "never passes bare kernel32.lib"))]
+        [(Err why) (test.assert-true false why)]))
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-x64-dir) "kernel32.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-x64-dir) "user32.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& extra-dir) "extralib.lib")))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& um-x64-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& um-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& sdk-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& extra-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& work-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& tmp))
+      [_ unit])))

@@ -1839,6 +1839,32 @@
     [(OkIoBool ok) ok]
     [(ErrIoBool _) false]))
 
+(define (source-tool-windows-path-leaf [path : (& str)]) : String
+  (let
+    [len : i64 (string.string-length path)]
+    [last : i64 -1]
+    (for [i (iterator.range 0 len)]
+      (let
+        [c : char (string.string-ref path i)]
+        (when (or (= c '/') (= c '\\')) (set! last i))))
+    (if (< last 0)
+      (string.copy path)
+      (string.substring path (+ last 1) (- len (+ last 1))))))
+
+(define (source-tool-windows-find-sealed-file
+  [files : (& f (__tl_dyn-array native_types.ProfileFile))]
+  [lib-name : (& str)]) : i64
+  (let
+    [want-low : String
+      (win_plan.ascii-lower (& (source-tool-windows-lib-filename lib-name)))]
+    (for [i (iterator.range 0 (array-length files))]
+      (let
+        [pf : (& f native_types.ProfileFile) (& (array-ref (deref files) i))]
+        [leaf : String (source-tool-windows-path-leaf (& pf.path.relative))]
+        [leaf-low : String (win_plan.ascii-lower (& leaf))]
+        (when (string.eq (& leaf-low) (& want-low)) (return i))))
+    -1))
+
 (define (source-tool-windows-resolve-lib-in-roots
   [roots : (& r (__tl_dyn-array native_types.NativeRootBinding))]
   [count : i64]
@@ -1979,6 +2005,9 @@
             (fs.basename (& runtime-path))
             (native_types.ObjectFile)
             (native_types.UnspecifiedContent)))))
+    ;; Collect all declared SearchPath roots before resolving any Library rows
+    ;; so CLI --link-search-dir entries appearing after extern/package/--link-lib
+    ;; rows are visible to every library lookup.
     (for [i (iterator.range 0 (nlf.native-link-facts-len (& facts)))]
       (let
         [row : (& facts nlf.NativeLinkFact) (& (array-ref facts.rows.slots i))]
@@ -2001,6 +2030,12 @@
                 (array-ref search-bindings search-count)
                 (native_types.NativeRootBinding rid dir))
               (set! search-count (+ search-count 1)))]
+          [_ unit])))
+    (for [i (iterator.range 0 (nlf.native-link-facts-len (& facts)))]
+      (let
+        [row : (& facts nlf.NativeLinkFact) (& (array-ref facts.rows.slots i))]
+        (match (& row.kind)
+          [(nlf.NativeLinkKind.SearchPath) unit]
           [(nlf.NativeLinkKind.RawArg)
             (return
               (Err
@@ -2062,51 +2097,66 @@
                   search-count
                   (& row.value)
                   (& path-mode))]
-              [found : (Tuple bool String String)
-                (if (tuple-ref found-search 0)
-                  found-search
-                  (source-tool-windows-resolve-lib-in-roots
-                    (& sealed.library-roots)
-                    (array-length (& sealed.library-roots))
-                    (& row.value)
-                    (& path-mode)))]
-              (unless
-                (tuple-ref found 0)
-                (return
-                  (Err
-                    (str_cat.str-cat
-                      "Error: external link plan rejected: library '"
-                      (string.copy (& row.value))
-                      "' not found beneath declared search roots or selected profile roots; ambient LIB is never searched"))))
-              (native_builder.append!
-                (&mut ev)
-                (clone_gen.deep origin)
-                (native_types.FileInput
-                  (native_types.NativePathRef
-                    (tuple-ref found 1)
-                    (tuple-ref found 2)
-                    (native_types.ImportLibraryFile)
-                    (native_types.UnspecifiedContent)))))])))
+              (if (tuple-ref found-search 0)
+                (native_builder.append!
+                  (&mut ev)
+                  (clone_gen.deep origin)
+                  (native_types.FileInput
+                    (native_types.NativePathRef
+                      (tuple-ref found-search 1)
+                      (tuple-ref found-search 2)
+                      (native_types.ImportLibraryFile)
+                      (native_types.UnspecifiedContent))))
+                (let
+                  [sealed-idx : i64
+                    (source-tool-windows-find-sealed-file
+                      (& sealed.files)
+                      (& row.value))]
+                  (if (>= sealed-idx 0)
+                    (native_builder.append!
+                      (&mut ev)
+                      (clone_gen.deep origin)
+                      (native_types.FileInput
+                        (clone_gen.deep
+                          (array-ref sealed.files sealed-idx).path)))
+                    (let
+                      [found-root : (Tuple bool String String)
+                        (source-tool-windows-resolve-lib-in-roots
+                          (& sealed.library-roots)
+                          (array-length (& sealed.library-roots))
+                          (& row.value)
+                          (& path-mode))]
+                      (unless
+                        (tuple-ref found-root 0)
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              "Error: external link plan rejected: library '"
+                              (string.copy (& row.value))
+                              "' not found beneath declared search roots or selected profile roots; ambient LIB is never searched"))))
+                      (native_builder.append!
+                        (&mut ev)
+                        (clone_gen.deep origin)
+                        (native_types.FileInput
+                          (native_types.NativePathRef
+                            (tuple-ref found-root 1)
+                            (tuple-ref found-root 2)
+                            (native_types.ImportLibraryFile)
+                            (native_types.UnspecifiedContent)))))))))])))
     ;; Freestanding runtime import libraries (`kernel32.lib`, `ntdll.lib`) resolved
-    ;; strictly from the sealed profile's files and bound library roots.
+    ;; strictly from the sealed profile's files (matched by leaf basename) and bound library roots.
     (for [p (iterator.range 0 (array-length (& providers)))]
       (let
         [prov : String (string.copy (& (array-ref providers p)))]
         [prov-low : String (win_plan.ascii-lower (& prov))]
-        [matched-sealed : bool false]
-        (for [f (iterator.range 0 (array-length (& sealed.files)))]
-          (let
-            [pf : (& s native_types.ProfileFile) (& (array-ref sealed.files f))]
-            [pf-low : String (win_plan.ascii-lower (& pf.path.relative))]
-            (when
-              (and (not matched-sealed) (string.eq (& pf-low) (& prov-low)))
-              (set! matched-sealed true)
-              (native_builder.append!
-                (&mut ev)
-                (clone_gen.deep origin)
-                (native_types.FileInput (clone_gen.deep pf.path))))))
-        (unless
-          matched-sealed
+        [sealed-idx : i64
+          (source-tool-windows-find-sealed-file (& sealed.files) (& prov))]
+        (if (>= sealed-idx 0)
+          (native_builder.append!
+            (&mut ev)
+            (clone_gen.deep origin)
+            (native_types.FileInput
+              (clone_gen.deep (array-ref sealed.files sealed-idx).path)))
           (let
             [found : (Tuple bool String String)
               (source-tool-windows-resolve-lib-in-roots
