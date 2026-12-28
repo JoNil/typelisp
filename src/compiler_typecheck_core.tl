@@ -91261,14 +91261,12 @@
         (tc-ctfe-env-sync-import-stubs! ctx)
         (tc-context-pools ctx)
         representation
-        ctx.shared
-        (tc-macro-walk-field state macro-template-type-params))
+        ctx.shared)
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (ctfe_support.ctfe-env-with-representation
           (tc-ctfe-env-unbound ctx)
           representation
-          ctx.shared
-          (tc-macro-walk-field state macro-template-type-params))
+          ctx.shared)
         (ctfe_support.ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
           (tc-context-pools ctx)
           (tc-context-source-names ctx)
@@ -133802,6 +133800,20 @@
             macro-name))))
     out))
 
+;; If plain NAME matches an enclosing template type parameter in STATE, its own
+;; name; otherwise NAME.
+(define (macro-template-type-param-own-name [state : TcMacroState] [name : i64]) : i64
+  (let
+    [params : (__tl_dyn-array i64)
+      (tc-macro-walk-field state macro-template-type-params)]
+    (when
+      (and (> (array-length params) 0) (ci.intern-renderable-id? name))
+      (let
+        [own : i64 (spec.spec-type-param-own-name name 0)]
+        (for [param (& params)]
+          (when (= (deref param) own) (return own))))))
+  name)
+
 ;; A type name in the output of MACRO-NAME. A plain one spelled like a type
 ;; parameter of the enclosing template is text macro code made, and means it.
 (define (macro-hygiene-type-name
@@ -133809,15 +133821,10 @@
   [macro-name : MacroHygieneContext]
   [name : i64]) : i64
   (let
-    [params : (__tl_dyn-array i64)
-      (tc-macro-walk-field env.state macro-template-type-params)]
-    (when
-      (and (> (array-length params) 0) (ci.intern-renderable-id? name))
-      (let
-        [own : i64 (spec.spec-type-param-own-name name 0)]
-        (for [param (& params)]
-          (when (= (deref param) own) (return own))))))
-  (macro-hygiene-rename-var-id env macro-name -1 name))
+    [own : i64 (macro-template-type-param-own-name env.state name)]
+    (if (!= own name)
+      own
+      (macro-hygiene-rename-var-id env macro-name -1 name))))
 
 (define (macro-hygiene-type
   [ty : ast.AstType]
@@ -137086,40 +137093,36 @@
       (tc-module-name-id-by-id (tc-context-module-id ctx) name)
       name)))
 
-(define (macro-type-arg-module-qualify-list-ref [ctx : TcContext] [types : i64]) : ast.AstTypeList
-  (let
-    [len : i64 (ast.ty-node-list-len types)]
-    [out : ast.AstTypeList (ast.ast-type-list-with-capacity len)]
-    (for [index (iterator.range 0 len)]
-      (ast.ast-type-list-push
-        (&mut out)
-        (ast.ast-node-pool-reader-type-push
-          (&
-            (macro-type-arg-module-qualify
-              ctx
-              (ast.ty-node-get (ast.ty-node-list-get types index)))))))
-    out))
+(define (macro-type-arg-map-id [ctx : TcContext] [qualify? : bool] [id : i64]) : i64
+  (ast.ast-node-pool-reader-type-push
+    (& (macro-type-arg-map ctx qualify? (ast.ty-node-get id)))))
 
-(define (macro-type-arg-module-qualify [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
+;; Rewrite bare type names in TY: module-qualify when QUALIFY?, otherwise map
+;; plain enclosing template type parameters to their own names (#12853).
+(define (macro-type-arg-map
+  [ctx : TcContext]
+  [qualify? : bool]
+  [ty : ast.AstType]) : ast.AstType
   (match (& ty)
-    [(Func args ret)
-      (ast.ast-ty-func
-        (macro-type-arg-module-qualify-list-ref ctx args)
-        (& (macro-type-arg-module-qualify ctx (ast.ty-node-get ret))))]
-    [(Tuple elems)
-      (ast.ast-ty-tuple (macro-type-arg-module-qualify-list-ref ctx elems))]
-    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
-         (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
-         (Invalidate _ elem))
-      (tc-type-rebuild-1
-        (& ty)
-        (macro-type-arg-module-qualify ctx (ast.ty-node-get elem)))]
-    [(Var name) (Var (macro-type-arg-module-qualify-id ctx name))]
-    [(VarArgs name lifetimes)
-      (ast.ast-ty-var-args
-        (macro-type-arg-module-qualify-id ctx name)
-        (ast.ty-node-lifetimes lifetimes))]
-    [_ ty]))
+    [(Var id)
+      (Var
+        (if qualify?
+          (macro-type-arg-module-qualify-id ctx id)
+          (macro-template-type-param-own-name (tc-context-macro-state ctx) id)))]
+    [(VarArgs id lifetimes)
+      (VarArgs
+        (if qualify?
+          (macro-type-arg-module-qualify-id ctx id)
+          (macro-template-type-param-own-name (tc-context-macro-state ctx) id))
+        lifetimes)]
+    [_
+      (ast.ast-type-map-children
+        ty
+        ast.ty-node-pool-segment-bases
+        (ast.ast-type-pool-cell-cursor (tc-context-pools ctx).type-pool)
+        macro-type-arg-map-id
+        ctx
+        qualify?)]))
 
 (define (macro-type-arg-reflections-from-decls [decls : (& ast.AstDeclList)]) : ctfe_support.CtfeReflectInfoList
   (ctfe_support.ctfe-build-seen-reset!)
@@ -137150,7 +137153,7 @@
           (ctfe_support.ctfe-reflect-resolve-type-with-pools
             (tc-context-pools ctx)
             infos
-            (macro-type-arg-module-qualify ctx reflected))]
+            (macro-type-arg-map ctx true reflected))]
         (if (tc-type-needs-resolution-for-context? ctx (& qualified-reflected))
           reflected
           qualified-reflected))
@@ -137180,21 +137183,33 @@
     arg
     (ctfe_support.ctfe-env-empty-with-pools (tc-context-pools ctx))
     (tc-context-comptime-fuel ctx))
-    [(Ok ty _)
-      (match (macro-type-arg-source-policy-ok ctx (& ty))
-        [(Ok)
-          (Ok
-            (let
-              [resolved : ast.AstType (tc-resolve-type ctx ty)]
-              (if (tc-type-needs-resolution-for-context? ctx (& resolved))
-                (let
-                  [reflected : ast.AstType
-                    (macro-type-arg-reflect-resolve ctx decls resolved)]
-                  (if (tc-type-needs-resolution-for-context? ctx (& reflected))
-                    (macro-type-arg-module-qualify ctx reflected)
-                    reflected))
-                resolved)))]
-        [(Err message) (Err (macro-use-diag-box (& arg) message))])]
+    [(Ok raw-ty _)
+      (let
+        [ty : ast.AstType
+          (if (>
+            (array-length
+              (tc-macro-walk-field
+                (tc-context-macro-state ctx)
+                macro-template-type-params))
+            0)
+            (macro-type-arg-map ctx false raw-ty)
+            raw-ty)]
+        (match (macro-type-arg-source-policy-ok ctx (& ty))
+          [(Ok)
+            (Ok
+              (let
+                [resolved : ast.AstType (tc-resolve-type ctx ty)]
+                (if (tc-type-needs-resolution-for-context? ctx (& resolved))
+                  (let
+                    [reflected : ast.AstType
+                      (macro-type-arg-reflect-resolve ctx decls resolved)]
+                    (if (tc-type-needs-resolution-for-context?
+                      ctx
+                      (& reflected))
+                      (macro-type-arg-map ctx true reflected)
+                      reflected))
+                  resolved)))]
+          [(Err message) (Err (macro-use-diag-box (& arg) message))]))]
     [(Err diag) (Err diag)]))
 
 (define (macro-type-kind-list-render-from

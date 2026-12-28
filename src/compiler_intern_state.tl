@@ -847,6 +847,13 @@
             (+ at 1)))
         source))))
 
+(define (intern-structural-session-type-param-id?
+  [handle : InternStructuralSessionHandle]
+  [raw : i64]) : bool
+  (match (intern-structural-session-fresh-local-record-for-raw handle raw)
+    [(Some record) (>= record.ordinal 8796092000000)]
+    [(No) false]))
+
 (define (intern-structural-session-macro-definition-identity
   [handle : InternStructuralSessionHandle]
   [definition-module-id : i64]

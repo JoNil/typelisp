@@ -18,6 +18,7 @@ file k.tl
 (defmacro (size [e : Expr]) : i64
   (comptime.expr-int (size-of (comptime.expr-type e))))
 (defmacro (type-size [t : type]) : i64 (comptime.expr-int (size-of t)))
+(defmacro (own-type-size) : i64 `(type-size T))
 ;; The name `T` as text, and macros that use an operand as a type.
 (defmacro (name) : Expr (comptime.expr-var "T"))
 (defmacro (annotated [n : Expr] [e : Expr]) : Expr `(ann ,e : ,n))
@@ -71,6 +72,7 @@ file rows
 # Not the parameter: a field, a qualified type, a string.
 (let [w (Field 6)] w.T)|6
 (let [y : k.T (k.mk)] (+ y.z (k.var? y)))|9
+(k.own-type-size)|8
 (cast (match "T" [s (string.string-length s)]) : i64)|1
 # A type name that macro code made from text means the parameter.
 (k.bound (k.name) x)|5
@@ -142,10 +144,13 @@ end-file
 file rejected.txt
 (k.size x)|E0506]: size-of expects a known type argument
 (k.type-size (type T))|E0201]: typecheck: unknown type T;
+(k.type-size T)|E0201]: typecheck: unknown type T;
+(k.type-size (Ptr T))|E0201]: typecheck: unknown type T;
 (k.size (k.annotated (k.name) x))|E0506]: size-of expects a known type argument
 (k.named-size (k.name))|E0201]: typecheck: unknown type T;
 (k.named-size T)|E0201]: typecheck: unknown type T;
 (let [T : i64 3] (k.type-size (type T)))|E0201]: typecheck: unknown type T;
+(let [T : i64 3] (k.type-size T))|E0201]: typecheck: unknown type T;
 (set! T 3)|E0702]: type-valued comptime parameter 'T' cannot be assigned
 (+ T 1)|E0702]: type-valued comptime parameter 'T' cannot be used as a runtime value
 (let [p (unsafe (ptr-addr-of T))] 1)|E0702]: type-valued comptime parameter 'T' cannot be used as a runtime value
@@ -228,7 +233,7 @@ file names.tl
 end-file
 file name-rows
 # body of a template with `[comptime T : type] [comptime n : i64]`|value
-(let [s : i64 0] (for [T (& (ps))] (set! s (+ s T.y))) s)|6
+(let [v (ps)] [s : i64 0] (for [T (& v)] (set! s (+ s T.y))) s)|6
 (let [s : i64 0] (for [T (ps)] (set! s (+ s T.y))) s)|6
 (let [v (ps)] (for [T (&mut v)] (set! T.y 9)) (array-ref v 0).y)|9
 (let [T (P 7 8)] (begin (+= T.y 1) (+ T.y (rd (& T.y)))))|18
