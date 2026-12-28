@@ -1,6 +1,11 @@
 // C side of tests/integration/call_args_in_registers.tl.
 #include <stdarg.h>
 
+#if defined(_WIN32)
+/* MSVC ABI float-use marker for the freestanding -NODEFAULTLIB link. */
+int _fltused = 0;
+#endif
+
 struct call_args_words {
     long long a;
     long long b;
