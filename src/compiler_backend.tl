@@ -1785,20 +1785,21 @@ tl_shared_object_init:
             emit-entry
             runtime-member?
             crt-entry)]
+        [_record-debug-files : unit
+          (be_debug.compiler-backend-record-debug-prefix!
+            target
+            functions
+            program-index
+            (& span-index))]
+        [_record-dwarf-unit : unit
+          (be_debug.compiler-backend-record-dwarf-unit!
+            target
+            (& span-index)
+            (& spans))]
         [prefix-buf : text_buf.TextBuf
           (text_buf.append
-            (text_buf.append
-              base-prefix-buf
-              (be_debug.compiler-backend-debug-prefix
-                target
-                functions
-                program-index
-                (& span-index)))
+            base-prefix-buf
             (str_cat.str-cat
-              (be_debug.compiler-backend-dwarf-unit-directive
-                target
-                (& span-index)
-                (& spans))
               (be_debug.compiler-backend-backtrace-map-prefix
                 target
                 (be_state.compiler-backend-state-library-object? backend-state)

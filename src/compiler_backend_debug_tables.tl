@@ -174,10 +174,10 @@
               member.offset
               (& member.name))))))))
 
-(define (compiler-backend-dwarf-unit-directive
+(define (compiler-backend-record-dwarf-unit!
   [target : be_state.CompilerBackendTarget]
   [index : (& be_state.CompilerBackendSourceSpanIndex)]
-  [spans : (& compiler_ir_types.CompilerSourceSpans)]) : String
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]) : unit
   (when
     (compiler-backend-dwarf-unit? target index)
     (let
@@ -207,9 +207,7 @@
           (match (be_state.compiler-backend-state-debug-types backend-state)
             [(Graph graph)
               (compiler-backend-record-dwarf-types! debug-sink (& graph))]
-            [(None) unit])
-          (return "")))))
-  "")
+            [(None) unit]))))))
 
 (define (compiler-backend-record-debug-files!
   [debug-sink : mir_dbg.MirDebugSinkHandle]
@@ -260,11 +258,11 @@
             (mir_dbg.mir-debug-sink-push-cv-function-id! debug-sink function-id)]
           [(LookupMissing) unit])])))
 
-(define (compiler-backend-debug-prefix
+(define (compiler-backend-record-debug-prefix!
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]) : String
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]) : unit
   (when
     (be_state.compiler-backend-state-debug-info? program-index.backend-state)
     (let
@@ -286,9 +284,7 @@
             (compiler-backend-record-cv-function-ids!
               debug-sink
               functions
-              program-index))
-          (return "")))))
-  "")
+              program-index)))))))
 
 (define (compiler-backend-debug-trailer
   [target : be_state.CompilerBackendTarget]
