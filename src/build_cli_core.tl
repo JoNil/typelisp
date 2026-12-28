@@ -5668,8 +5668,9 @@
                   (&mut archives)
                   (pa.clone-archive (& (array-ref selected.items.slots i)))))]
             [(Tests)
-              (unless
-                force-source?
+              ;; Cross-target dependency workers emit interfaces only; host runs link archives.
+              (when
+                (and (not force-source?) (build-package-target-is-host? target))
                 (let
                   [prefix
                     (pg.coordinate

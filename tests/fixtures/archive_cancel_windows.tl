@@ -192,7 +192,7 @@
           "library publication cancelled"
           "archive transaction result")]
       [(ViewsFailed why) (io.panic why)])
-    (test.assert-true (gen.remove-generation! (& dir)) "cleanup stage")
+    (test.assert-true (pg.remove-scratch! (& dir)) "cleanup stage")
     (pg.collect! root)
     (let
       [status (build.build-package-publication-cancel-leave registration)]
