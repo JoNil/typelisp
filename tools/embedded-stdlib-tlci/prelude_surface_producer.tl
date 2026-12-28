@@ -108,9 +108,6 @@
     [decl-count : i64
       (match (& program)
         [(Program decls) (ast.ast-decl-list-len decls)])]
-    [_start-fact-recording : unit
-      (surface_facts.surface-typecheck-facts-recording-start!
-        (arena.tl_arena_current))]
     [intern-state : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [checked : tc.ResultCompilerTypecheckChecked
@@ -128,12 +125,10 @@
         false)]
     (match checked
       [(Partial diag _ _ _)
-        (surface_facts.surface-typecheck-facts-recording-abort!)
         (prelude-surface-facts-error
           "prelude surface typecheck failed: "
           (box (cdiag.compiler-diagnostic-list-first (deref diag))))]
       [(Err diag)
-        (surface_facts.surface-typecheck-facts-recording-abort!)
         (prelude-surface-facts-error
           "prelude surface typecheck failed: "
           (box (cdiag.compiler-diagnostic-list-first (deref diag))))]
@@ -141,12 +136,15 @@
         (match summary
           [(CompilerTypecheckSummary values functions externs)
             (Ok
-              (surface_facts.surface-typecheck-facts-recording-finish
+              (surface_facts.SurfaceTypecheckFacts
                 macro-decl-count
                 decl-count
                 values
                 functions
-                externs)
+                externs
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0))
               surface-program
               surface-paths
               source-names)])])))
