@@ -1,0 +1,32 @@
+# Safety corpus cases: read-only SPMD loop index bindings (#8503).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+spmd_foreach_index_set_reject|check-fail|tests/safety/spmd_foreach_index_set_reject.tl|-|SPMD loop index binding is read-only
+spmd_foreach_index_replace_reject|check-fail|tests/safety/spmd_foreach_index_replace_reject.tl|-|SPMD loop index binding is read-only
+spmd_foreach_index_mut_borrow_reject|check-fail|tests/safety/spmd_foreach_index_mut_borrow_reject.tl|-|SPMD loop index binding is read-only
+spmd_foreach_index_ptr_addr_reject|check-fail|tests/safety/spmd_foreach_index_ptr_addr_reject.tl|-|SPMD loop index binding is read-only
+spmd_foreach_index_global_shadow_set_reject|check-fail|tests/safety/spmd_foreach_index_global_shadow_set_reject.tl|-|SPMD loop index binding is read-only
+spmd_foreach2_outer_set_reject|check-fail|tests/safety/spmd_foreach2_outer_set_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_foreach2_outer_replace_reject|check-fail|tests/safety/spmd_foreach2_outer_replace_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_foreach2_outer_mut_borrow_reject|check-fail|tests/safety/spmd_foreach2_outer_mut_borrow_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_foreach2_outer_ptr_addr_reject|check-fail|tests/safety/spmd_foreach2_outer_ptr_addr_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_foreach2_inner_set_reject|check-fail|tests/safety/spmd_foreach2_inner_set_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_foreach2_inner_replace_reject|check-fail|tests/safety/spmd_foreach2_inner_replace_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_foreach2_inner_mut_borrow_reject|check-fail|tests/safety/spmd_foreach2_inner_mut_borrow_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_foreach2_inner_ptr_addr_reject|check-fail|tests/safety/spmd_foreach2_inner_ptr_addr_reject.tl|-|rank-2 foreach coordinate bindings are read-only
+spmd_reduce_index_set_reject|check-fail|tests/safety/spmd_reduce_index_set_reject.tl|-|`set!` is not allowed inside a spmd-reduce value expression
+spmd_reduce_index_replace_reject|check-fail|tests/safety/spmd_reduce_index_replace_reject.tl|-|`replace!` is not allowed inside a spmd-reduce value expression
+spmd_reduce_index_mut_borrow_reject|check-fail|tests/safety/spmd_reduce_index_mut_borrow_reject.tl|-|not allowed inside a spmd-reduce value expression
+spmd_reduce_index_ptr_addr_reject|check-fail|tests/safety/spmd_reduce_index_ptr_addr_reject.tl|-|not allowed inside a spmd-reduce value expression
+spmd_scan_index_set_reject|check-fail|tests/safety/spmd_scan_index_set_reject.tl|-|SPMD loop index binding is read-only
+spmd_scan_index_replace_reject|check-fail|tests/safety/spmd_scan_index_replace_reject.tl|-|SPMD loop index binding is read-only
+spmd_scan_index_mut_borrow_reject|check-fail|tests/safety/spmd_scan_index_mut_borrow_reject.tl|-|SPMD loop index binding is read-only
+spmd_scan_index_ptr_addr_reject|check-fail|tests/safety/spmd_scan_index_ptr_addr_reject.tl|-|SPMD loop index binding is read-only
+spmd_index_shadow_mut_ok|run-exit|tests/safety/spmd_index_shadow_mut_ok.tl|42|-
+spmd_helper_index_param_mut_ok|run-exit|tests/safety/spmd_helper_index_param_mut_ok.tl|42|-
+spmd_helper_index_mut_write_reject|check-fail|tests/safety/spmd_helper_index_mut_write_reject.tl|-|foreach does not support non-contiguous array element destination indexes
+spmd_helper_index_if_mut_write_reject|check-fail|tests/safety/spmd_helper_index_if_mut_write_reject.tl|-|foreach does not support non-contiguous array element destination indexes
+spmd_helper_index_mut_borrow_write_reject|check-fail|tests/safety/spmd_helper_index_mut_borrow_write_reject.tl|-|mutable borrow of by-value place is only supported as an immediate call argument
+spmd_helper_index_ptr_addr_write_reject|check-fail|tests/safety/spmd_helper_index_ptr_addr_write_reject.tl|-|foreach varying value type is not supported: (MutPtr i64)
+spmd_helper_index_while_mut_write_reject|check-fail|tests/safety/spmd_helper_index_while_mut_write_reject.tl|-|foreach does not support non-contiguous array element destination indexes
+spmd_helper_index_offset_mut_write_reject|check-fail|tests/safety/spmd_helper_index_offset_mut_write_reject.tl|-|foreach does not support non-contiguous array element destination indexes

@@ -1,6 +1,6 @@
 # opt2 assembly-shape gates for scalar f32/f64 selects (gate
-# stage2-regalloc-backend-asm-shape-gates). See tests/integration/c114_float_select.tl
-# and the case table above compiler-backend-emit-float-select-on-compare.
+# stage2-regalloc-backend-asm-shape-gates). See
+# tests/integration/c114_float_select.tl.
 
 args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 

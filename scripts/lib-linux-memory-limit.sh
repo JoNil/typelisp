@@ -1235,6 +1235,11 @@ linux_memory_limit_sample_workload() {
         echo "process-group sampler cannot read monotonic launch time" >&2
         return 1
     }
+    # POSIX asynchronous lists may replace fd 0 with /dev/null before applying
+    # their redirections (dash does). Save stdin before starting that list, and
+    # reset INT/QUIT via env because dash 0.5.12 cannot reset them in a
+    # non-interactive subshell (#9359).
+    exec 3<&0
     setsid sh -c '
         gate=$1
         leaf=$2
@@ -1248,10 +1253,11 @@ linux_memory_limit_sample_workload() {
         unset TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT
         TYPELISP_LINUX_MEMORY_LIMIT_NODE=$node
         export TYPELISP_LINUX_MEMORY_LIMIT_NODE
-        exec "$@"
+        exec env --default-signal=INT,QUIT -- "$@"
     ' sh "$_linux_memory_limit_gate" "$_linux_memory_limit_leaf" \
-        "$_linux_memory_limit_workload" "$@" &
+        "$_linux_memory_limit_workload" "$@" <&3 3<&- &
     _linux_memory_limit_pid=$!
+    exec 3<&-
     _linux_memory_limit_gate_status=0
     linux_memory_limit_open_gate "$_linux_memory_limit_isolation_start" ||
         _linux_memory_limit_gate_status=$?

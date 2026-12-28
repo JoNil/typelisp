@@ -311,6 +311,7 @@
         " "
         (doc-ast-type-id-source ctx elem)
         ")")]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime elem)
       (str_cat.str-cat
         "(:invalidate "
@@ -714,11 +715,11 @@
 ;; order after `:lifetimes`.
 (define (doc-ast-struct-repr-source [repr : (& repr ast.AstStructRepr)])
   (:cold) : String
-  (if (ast.ast-struct-repr-c? repr)
-    (str_cat.str-cat
+  (str_cat.str-cat
+    (if (ast.ast-struct-repr-c? repr)
       " (:repr c)"
-      (doc-ast-declared-align-source (ast.ast-struct-repr-declared-align repr)))
-    ""))
+      "")
+    (doc-ast-declared-align-source (ast.ast-struct-repr-declared-align repr))))
 
 (define (doc-ast-field-list-source
   [ctx : DocExpandContext]
@@ -1240,7 +1241,8 @@
                   stdlib-roots
                   No
                   (parser.compiler-cfg-empty)
-                  pools)]
+                  pools
+                  false)]
               ;; Preserve segments appended through the explicit loader and
               ;; publish that completed owner for legacy expansion readers.
               (unsafe

@@ -1,0 +1,20 @@
+# stage2-regalloc-backend-asm-shape-gates
+# Each word of `cpuid` comes from its own register: %eax, %ebx, %ecx, %edx. A
+# program that compares one query with another cannot see a wrong one.
+args --stdlib-root {{root}}/stdlib
+
+case cpuid-words
+source tests/integration/cpuid_operand_homes.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+in fn _tl_cpuid_operand_homes_probe_eax
+not-match ^[[:space:]]+movl %e[bcd]x, %eax$
+in fn _tl_cpuid_operand_homes_probe_ebx
+count = 1 ^[[:space:]]+movl %ebx, %eax$
+not-match ^[[:space:]]+movl %e[cd]x, %eax$
+in fn _tl_cpuid_operand_homes_probe_ecx
+count = 1 ^[[:space:]]+movl %ecx, %eax$
+not-match ^[[:space:]]+movl %e[bd]x, %eax$
+in fn _tl_cpuid_operand_homes_probe_edx
+count = 1 ^[[:space:]]+movl %edx, %eax$
+not-match ^[[:space:]]+movl %e[bc]x, %eax$

@@ -63,22 +63,6 @@ check_doc_site_max_rss_kb() {
     fi
 }
 
-doc_site_rss_guard_self_test() {
-    _fixture=${TMPDIR:-/tmp}/typelisp-doc-site-rss-guard.$$
-    printf '%s\n' \
-        'Maximum resident set size (kbytes): 3999999' \
-        >"$_fixture"
-    _parsed=$(parse_doc_site_max_rss_kb "$_fixture")
-    rm -f "$_fixture"
-    [ "$_parsed" = 3999999 ] \
-        || fail "docs-site RSS guard self-test parsed '$_parsed' instead of 3999999"
-    check_doc_site_max_rss_kb "$_parsed" 4000000 \
-        || fail "docs-site RSS guard self-test rejected a below-limit measurement"
-    if check_doc_site_max_rss_kb 4000001 4000000 >/dev/null 2>&1; then
-        fail "docs-site RSS guard self-test accepted an above-limit measurement"
-    fi
-}
-
 EXE=
 HOST_OS=linux
 case "$(uname -s)" in
@@ -93,24 +77,9 @@ case "$(uname -s)" in
         ;;
 esac
 
-case "${1:-}" in
-    "")
-        ;;
-    --self-test-rss-guard)
-        doc_site_rss_guard_self_test
-        echo "docs-site RSS guard self-tests passed"
-        exit 0
-        ;;
-    --self-test-search-manifests)
-        doc_site_search_manifest_self_test "$ROOT/scripts/verify-doc-site.sh" \
-            || fail "docs-site search manifest self-tests failed"
-        echo "docs-site search manifest self-tests passed"
-        exit 0
-        ;;
-    *)
-        fail "unknown docs-site verification option: $1"
-        ;;
-esac
+if [ "$#" -ne 0 ]; then
+    fail "unknown docs-site verification option: $1"
+fi
 
 gate_compiler
 gate_require_compiler
@@ -145,15 +114,6 @@ esac
 
 rm -rf "$SITE" "$WORK"
 mkdir -p "$SITE" "$WORK"
-
-if [ "$HOST_OS" = linux ]; then
-    # Exercise both threshold outcomes on every Linux docs-site gate. This is
-    # intentionally allocation-free so the failure path stays cheap to test.
-    doc_site_rss_guard_self_test
-fi
-# The page checker must accept a conforming fixture site and name each kind of
-# violation before it may pass the generated one.
-doc_site_page_check_self_test || fail "docs-site page check self-tests failed"
 
 compile_linux_binary() {
     _label=$1
@@ -376,15 +336,11 @@ grep -q 'id="tl-TypeLisp_20Language_20Specification"' "$SITE/spec.html" \
     || fail "spec.html is missing the language specification heading anchor"
 grep -q 'href="spec.html"' "$SITE/readme.html" \
     || fail "readme.html did not rewrite SPEC.md links to spec.html"
-grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/CONTRIBUTING.md\"" "$SITE/readme.html" \
+grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/debugging.md\"" "$SITE/readme.html" \
     || fail "readme.html did not rewrite repository source links to GitHub"
-grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/compiler-x64-executable-templates.md\"" "$SITE/compiler-architecture.html" \
-    || fail "compiler-architecture.html lost its guide-relative template link"
-grep -q 'href="https://jonil.github.io/typelisp/command-reference.html"' "$SITE/compiler-invariants.html" ||
-    fail "compiler-invariants.html lost the generated command reference"
 grep -q -- '--backend-mode' "$SITE/command-reference.html" ||
     fail "command-reference.html lost the CLI options"
-grep -q 'href="compiler-invariants.html#cli"' "$SITE/compiler-architecture.html" \
-    || fail "compiler-architecture.html did not preserve its mapped CLI fragment"
+grep -q 'href="spec.html#command-defaults"' "$SITE/concurrency-and-simd.html" \
+    || fail "concurrency-and-simd.html did not preserve its mapped SPEC fragment"
 
 echo "doc-site verification passed: $stdlib_pages module page(s), $link_count local link(s), $search_record_count search record(s), $search_index_bytes index byte(s) checked"

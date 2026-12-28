@@ -478,4 +478,21 @@
       (< limits.max-intermediate-scalars 0)
       (< limits.max-output-bytes 0))
     (return (Error (KeyError (SizeOverflow) 0))))
-  (with-scratch (build-key text limits)))
+  (let
+    [n (string.string-length text)]
+    (if (and
+      (<= n limits.max-input-bytes)
+      (<= n limits.max-intermediate-scalars)
+      (<= n limits.max-output-bytes)
+      (all? [i (iterator.range 0 n)]
+        (< (cast (string.string-ref text i) : u8) 128)))
+      (let
+        [out (byte_buf.with-capacity n)]
+        (set! out.len n)
+        (for [i (iterator.range 0 n)]
+          (let
+            [b (cast (string.string-ref text i) : u8)]
+            (when (and (>= b 65) (<= b 90)) (+= b 32))
+            (set! (array-ref out.slots i) b)))
+        (Key (byte_buf.to-string out)))
+      (with-scratch (build-key text limits)))))

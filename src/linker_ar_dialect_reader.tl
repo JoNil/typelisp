@@ -42,7 +42,8 @@
   (second-index-member i64)
   (long-table-member i64)
   (retained-left i64)
-  (hints (__tl_dyn-array ArSymbolHint)))
+  (hints (__tl_dyn-array ArSymbolHint))
+  (coff-order (__tl_dyn-array i32)))
 
 (defenum ArErrorKind
   (Container archive.ArchiveErrorKind)
@@ -553,21 +554,79 @@
         (fail! check (TrailingData) at (cast (string.string-ref data at) : u64)))
       (set! at (+ at 1)))))
 
+(define (compare-spans!
+  [check : (&mut c ArCheck)]
+  [data : (& d str)]
+  [a-off : i64]
+  [a-len : i64]
+  [b-off : i64]
+  [b-len : i64]) : i64
+  (let
+    [limit : i64
+      (if (< a-len b-len)
+        a-len
+        b-len)]
+    [budget : i64 (/ check.work-left 2)]
+    [scan : i64
+      (if (< budget limit)
+        budget
+        limit)]
+    [i : i64 0]
+    [diff : i64 0]
+    (unsafe
+      (let
+        [base : (Ptr u8) (string-data data)]
+        [ap : (Ptr u8) (ptr-offset base a-off)]
+        [bp : (Ptr u8) (ptr-offset base b-off)]
+        (while (<= (+ i 8) scan)
+          (let
+            [different
+              (bit-xor
+                (ptr-read (ptr-cast (ptr-offset ap i) : (Ptr i64)))
+                (ptr-read (ptr-cast (ptr-offset bp i) : (Ptr i64))))]
+            (when
+              (!= different 0)
+              (when
+                (= (bit-and different 0xffffffff) 0)
+                (+= i 4)
+                (set! different (shr different 32)))
+              (when
+                (= (bit-and different 0xffff) 0)
+                (+= i 2)
+                (set! different (shr different 16)))
+              (when (= (bit-and different 255) 0) (+= i 1))
+              (break)))
+          (+= i 8))
+        (while (< i scan)
+          (let
+            [d
+              (-
+                (cast (ptr-read (ptr-offset ap i)) : i64)
+                (cast (ptr-read (ptr-offset bp i)) : i64))]
+            (when (!= d 0) (set! diff d) (break))
+            (+= i 1)))))
+    (let
+      [inspected : i64
+        (cond [(!= diff 0) (+ i 1)] [(< scan limit) (+ scan 1)] [else limit])]
+      (unless (charge! check (* 2 inspected) b-off) (return 1))
+      (if (!= diff 0)
+        diff
+        (- a-len b-len)))))
+
 (define (ordered!
   [check : (&mut c ArCheck)]
   [data : (& d str)]
   [before : (& a ArSymbolHint)]
   [after : (& b ArSymbolHint)]) : bool
-  (let
-    [i : i64 0]
-    (while (and (< i before.name-size) (< i after.name-size))
-      (unless (charge! check 2 after.name-offset) (return false))
-      (let
-        [a : char (string.string-ref data (+ before.name-offset i))]
-        [b : char (string.string-ref data (+ after.name-offset i))]
-        (when (!= a b) (return (< a b))))
-      (set! i (+ i 1)))
-    (<= before.name-size after.name-size)))
+  (<=
+    (compare-spans!
+      check
+      data
+      before.name-offset
+      before.name-size
+      after.name-offset
+      after.name-size)
+    0))
 
 ;; The four row bytes at `p` as one word. An index member is only 2-aligned.
 (unsafe
@@ -938,7 +997,8 @@
                     second-index-member
                     long-table-member
                     check.retained-left
-                    hints)))
+                    hints
+                    (__tl_make-array i32 0))))
               (ReadFailed check.error))))])))
 
 (define (read

@@ -1,0 +1,52 @@
+# Scans and reductions between more live vectors than registers.
+# The five integration programs also run at -Os here: their manifest has no such level.
+target -
+
+case live-scans-run
+source tests/spmd/live_scans.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case live-mul-add-run
+source tests/spmd/live_mul_add.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case live-values-size
+source tests/integration/live_values.tl
+opt s
+mode scalar
+do link-run
+exit 0
+
+case live-floats-size
+source tests/integration/live_floats.tl
+opt s
+mode scalar
+do link-run
+exit 0
+
+case memory-compares-size
+source tests/integration/memory_compares.tl
+opt s
+mode scalar
+do link-run
+exit 0
+
+case entry-params-size
+source tests/integration/entry_params.tl
+opt s
+mode scalar
+do link-run
+exit 42
+
+case memory-params-size
+source tests/integration/memory_params.tl
+opt s
+mode scalar
+do link-run
+exit 42

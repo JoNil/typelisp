@@ -67,6 +67,7 @@
 (import (vector.vector MirDebugFn core) as dbg_fns)
 
 (defstruct MirDebugUnit
+  (backtrace-map bool)
   (files paths.Vec)
   (dwarf-primary-file i64)
   (dwarf-types dbg_types.Vec)
@@ -87,6 +88,7 @@
 
 (define (mir-debug-unit-empty) : MirDebugUnit
   (MirDebugUnit
+    true
     (paths.new)
     0
     (dbg_types.Vec (__tl_make-array dbg.DebugType 0) 0)
@@ -131,6 +133,14 @@
           [files : paths.Vec (deref ptr).unit.files]
           (paths.push-ref! (&mut files) (string.copy path))
           (set! (deref ptr).unit.files files))))))
+
+(define (mir-debug-sink-set-backtrace-map!
+  [handle : MirDebugSinkHandle]
+  [enabled : bool]) : unit
+  (let
+    [ptr (mir-debug-sink-ptr handle)]
+    (unsafe
+      (set! (deref ptr).unit.backtrace-map enabled))))
 
 (define (mir-debug-sink-set-dwarf-primary-file!
   [handle : MirDebugSinkHandle]
@@ -226,12 +236,17 @@
         (let
           [fns : dbg_fns.Vec (deref ptr).unit.fns]
           [index : i64 fns.len]
+          [backtrace? (deref ptr).unit.backtrace-map]
           (dbg_fns.push-ref!
             (&mut fns)
             (MirDebugFn
               record.function-id
-              (string.copy (& record.bt-name))
-              (string.copy (& record.bt-path))
+              (if backtrace?
+                (string.copy (& record.bt-name))
+                "")
+              (if backtrace?
+                (string.copy (& record.bt-path))
+                "")
               record.line
               record.column
               record.frame?
@@ -664,8 +679,14 @@
 (define (emit-word! [image : (&mut asm.Image)] [id : i64] [value : i64]) : asm.Status
   (asm.emit-data-expr! image (sym.Expression id -1 value "") 8))
 
-;; The function's fatal-backtrace map row (`compiler-backend-backtrace-
-;; function-entry`): its text range, display name, path, line and column.
+(define (mir-debug-has-backtrace-row? [unit-in : (& MirDebugUnit)] [fn : i64]) : bool
+  (and
+    unit-in.backtrace-map
+    (>= fn 0)
+    (!= (array-ref unit-in.fns.slots fn).function-id -1)))
+
+;; The function's fatal-backtrace map row: its text range, display name, path,
+;; line and column.
 (define (mir-debug-emit-backtrace-row!
   [image : (&mut asm.Image)]
   [st : (& MirDebugEmit)]
@@ -674,9 +695,7 @@
   [end-id : i64]
   [link : (& str)]
   [function-section : bool]) : asm.Status
-  (when
-    (or (< st.fn 0) (= (array-ref unit-in.fns.slots st.fn).function-id -1))
-    (return (Ok unit)))
+  (unless (mir-debug-has-backtrace-row? unit-in st.fn) (return (Ok unit)))
   (let
     [f : (& u MirDebugFn) (& (array-ref unit-in.fns.slots st.fn))]
     [name-id : i64 (sym.temporary! (&mut image.table))]

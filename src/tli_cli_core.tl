@@ -6,6 +6,10 @@
 (import cli_option_core as cli)
 (import compiler_build_identity as identity)
 (import compiler_load)
+(import compiler_dependency_tlci as dep_tlci)
+(import compiler_source_overlay as overlay)
+(import build_package_generation as pg)
+(import build_artifact_generation as gen)
 (import compiler_opt_level as opt_level)
 (import compiler_embedded_stdlib as embedded)
 (import compiler_tli_codec as tli_codec)
@@ -70,6 +74,11 @@
     (if (opt_level.opt-level-size? opt-level)
       "libstdlib-s.a"
       "libstdlib.a")))
+
+(define (tli-sysroot-debug-present? [dir : (& str)]) : bool
+  (or
+    (tli-sysroot-target-present? (& (fs.path-join dir "stdlib-d.tli")))
+    (tli-sysroot-target-present? (& (fs.path-join dir "libstdlib-d.a")))))
 
 (define (tli-sysroot-file-exists? [path : (& str)]) : bool
   (match (fs.try-file-kind path)
@@ -455,6 +464,107 @@
     [explicit? (Error (str_cat.str-cat "sysroot: " path ": " message "\n"))]
     [else Inactive]))
 
+;; Stdlib archives start with the standard Unix ar header and `/` symbol index:
+;;   0..8:           "!<arch>\n" magic
+;;   8..68:          60-byte `/` member header ("/" + 15 spaces, ends in "`\n")
+;;   68..72:         4-byte big-endian symbol count
+;;   72..72+4*count: 4-byte big-endian member-offset table
+;;   72+4*count..:   NUL-terminated symbol names; the first must be
+;;                   "__tl_stdlib_build_<32hex>\0" (50 chars + NUL = 51 bytes).
+(define tli-archive-header-prefix-len : i64
+  72)
+(define tli-archive-id-symbol-len : i64
+  50)
+
+;; Cap symbol count at 262144 (1 MiB offset table) against corrupt headers.
+(define tli-archive-max-symbol-count : i64
+  262144)
+
+;; Check that an open archive's first `/` symbol matches `expected-symbol` + NUL.
+(define (tli-archive-has-build-id?
+  [handle : (& io.FileHandle)]
+  [expected-symbol : (& str)]) : bool
+  (let
+    [header : byte_buf.ByteBuf
+      (match (io.file-read-chunk handle tli-archive-header-prefix-len)
+        [(OkIoRead read) read.bytes]
+        [_ (return false)])]
+    [symbol-count : i64 0]
+    (when (< header.len tli-archive-header-prefix-len) (return false))
+    (for [byte-index (iterator.range 68 tli-archive-header-prefix-len)]
+      (set!
+        symbol-count
+        (+
+          (shl symbol-count 8)
+          (cast (array-ref header.slots byte-index) : i64))))
+    (when
+      (or (<= symbol-count 0) (> symbol-count tli-archive-max-symbol-count))
+      (return false))
+    (let
+      [header-text : String (byte_buf.to-string header)]
+      (unless
+        (and
+          (string.is-string-prefix-at
+            (& header-text)
+            "!<arch>\n/               "
+            0)
+          (string.is-string-prefix-at (& header-text) "`\n" 66))
+        (return false)))
+    (unless
+      (io.result-unit-ok?
+        (unsafe
+          (io.file-seek
+            handle
+            (+ tli-archive-header-prefix-len (* symbol-count 4)))))
+      (return false))
+    (let
+      [symbol-bytes : byte_buf.ByteBuf
+        (match (io.file-read-chunk handle (+ tli-archive-id-symbol-len 1))
+          [(OkIoRead read) read.bytes]
+          [_ (return false)])]
+      (and
+        (>= symbol-bytes.len (+ tli-archive-id-symbol-len 1))
+        (=
+          (cast (array-ref symbol-bytes.slots tli-archive-id-symbol-len) : i64)
+          0)
+        (string.is-string-prefix-at
+          (& (byte_buf.to-string symbol-bytes))
+          expected-symbol
+          0)))))
+
+;; Verify an existing archive's first `/` symbol matches `stdlib.tli` (#12585).
+(define (tli-verify-archive-identity
+  [bundle-path : (& str)]
+  [archive-path : (& str)]
+  [content-sha256 : (& (Array u8 32))]) : String
+  (unless (tli-sysroot-file-exists? archive-path) (return ""))
+  (match (io.file-open archive-path (io.OpenMode.OpenRead))
+    [(OkIoFile handle)
+      (let
+        [digest-hex : String
+          (sha256.to-hex (& (sha256.Sha256Digest (deref content-sha256))))]
+        [expected-symbol : String
+          (str_cat.str-cat
+            "__tl_stdlib_build_"
+            (string.substring (& digest-hex) 0 32))]
+        [matches? : bool
+          (tli-archive-has-build-id? (& handle) (& expected-symbol))]
+        (io.file-close handle)
+        (when matches? (return "")))]
+    [_ unit])
+  (str_cat.str-cat
+    "sysroot: "
+    bundle-path
+    ": "
+    archive-path
+    ": stdlib archive build identity mismatch or missing\n"))
+
+(define (tli-sysroot-missing-archive [path : (& str)] [explicit? : bool]) : TliSysrootOpenCatalog
+  (if explicit?
+    (Error
+      (str_cat.str-cat "sysroot: missing prebuilt stdlib archive: " path "\n"))
+    Inactive))
+
 ;; Open a job-scoped TliCatalog in the caller's current arena using a
 ;; precomputed stdlib-scoped cfg digest.
 (define (tli-sysroot-open-catalog-with-digest
@@ -468,7 +578,8 @@
   [require-archive : bool]
   [override-checked : bool]
   [strict : bool]
-  [check-cfg : bool]) : TliSysrootOpenCatalog
+  [check-cfg : bool]
+  [debug-link? : bool]) : TliSysrootOpenCatalog
   (cfg (not embedded-stdlib-tlci) (return Inactive))
   (when options.disabled (return Inactive))
   ;; Settle every sysroot-independent fallback before discovery: discovery
@@ -489,8 +600,15 @@
     [(Found dir)
       (let
         [explicit? : bool (tli-sysroot-options-explicit? options)]
-        [bundle-path : String (tli-sysroot-bundle-path (& dir))]
-        [archive-path : String (tli-sysroot-archive-path (& dir) opt-level)]
+        [debug? (and debug-link? (tli-sysroot-debug-present? (& dir)))]
+        [bundle-path
+          (if debug?
+            (fs.path-join (& dir) "stdlib-d.tli")
+            (tli-sysroot-bundle-path (& dir)))]
+        [archive-path
+          (if debug?
+            (fs.path-join (& dir) "libstdlib-d.a")
+            (tli-sysroot-archive-path (& dir) opt-level))]
         [triple : String (tli-sysroot-target-triple target)]
         (unless
           strict
@@ -498,14 +616,7 @@
             (and
               require-archive
               (not (tli-sysroot-file-exists? (& archive-path))))
-            (if explicit?
-              (return
-                (Error
-                  (str_cat.str-cat
-                    "sysroot: missing prebuilt stdlib archive: "
-                    archive-path
-                    "\n")))
-              (return Inactive))))
+            (return (tli-sysroot-missing-archive (& archive-path) explicit?))))
         (match (tli-sysroot-directory
           (& bundle-path)
           (& triple)
@@ -519,6 +630,17 @@
               (& bundle-path)
               (& message))]
           [(Ok directory)
+            (when
+              require-archive
+              (let
+                [error-message : String
+                  (tli-verify-archive-identity
+                    (& bundle-path)
+                    (& archive-path)
+                    (& directory.content-sha256))]
+                (unless
+                  (string.eq (& error-message) "")
+                  (return (Error error-message)))))
             (when
               (= (bit-and directory.flags tli.tli-has-tlci-companion) 0)
               (return Inactive))
@@ -550,14 +672,8 @@
                       (and
                         require-archive
                         (not (tli-sysroot-file-exists? (& archive-path))))
-                      (if explicit?
-                        (return
-                          (Error
-                            (str_cat.str-cat
-                              "sysroot: missing prebuilt stdlib archive: "
-                              archive-path
-                              "\n")))
-                        (return Inactive)))
+                      (return
+                        (tli-sysroot-missing-archive (& archive-path) explicit?)))
                     (Active catalog dir archive-path)]
                   [(Err failure)
                     (match failure.kind
@@ -572,34 +688,12 @@
                               (tli-sysroot-decode-message (& failure))
                               failure.message)))])])])]))]))
 
-;; Open a job-scoped TliCatalog in the caller's current arena when prebuilt
-;; stdlib is eligible for this invocation. Returns Active(catalog, sysroot-dir,
-;; archive-path), Inactive (clean source fallback), or Error (explicit bad
-;; sysroot).
-(define (tli-sysroot-open-catalog
-  [options : (& cli.TliSysrootOptions)]
-  [_entry-path : (& str)]
-  [target : target_cfg.CompilerTargetCfg]
-  [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [opt-level : i64]
-  [require-archive : bool]
-  [strict : bool]) : TliSysrootOpenCatalog
-  (let
-    [env-stdlib-root : String (string.copy (& options.environment-stdlib-root))]
-    [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
-    (tli-sysroot-open-catalog-with-digest
-      options
-      target
-      (& stdlib-roots.slots)
-      (svec.len stdlib-roots)
-      (& env-stdlib-root)
-      (& cfg-digest)
-      opt-level
-      require-archive
-      false
-      strict
-      true)))
+(define (tli-stdlib-custom-cfg? [names : (& svec.Vec)]) : bool
+  (any? [name names]
+    (and
+      (hydrate.tli-hydrate-stdlib-cfg-atom? name)
+      (not (target_cfg.compiler-target-derived-cfg? name))
+      (not (string.eq name "compiler-backtrace")))))
 
 (define (tli-batch-catalog-entry-matches?
   [entry : (& TliBatchCatalogEntry)]
@@ -703,7 +797,8 @@
               require-archive
               true
               false
-              true))]
+              true
+              false))]
         [outcome : TliBatchCatalogOutcome
           (match opened
             [(Inactive) TliBatchCatalogOutcome.Inactive]
@@ -1117,10 +1212,11 @@
 ;; leave the session without one when prebuilt stdlib is inactive.
 (define (tli-open-catalog-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [entry-path : (& str)]
+  [debug-link? : bool]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
+  [extra-cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
   [require-archive : bool]
   [strict : bool]) : ResultTliCatalogOpen
@@ -1131,7 +1227,14 @@
     load-state
     stdlib-roots)
   (when
-    (and tli-batch-cache-enabled (not strict))
+    (and
+      tli-batch-cache-enabled
+      (not strict)
+      (not debug-link?)
+      (not
+        (compiler_load.compiler-load-session-state-force-stdlib-source?
+          load-state
+          false)))
     (let
       [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
       [slot : i64
@@ -1189,7 +1292,10 @@
               [(or (Err msg) (InvalidSysroot msg))
                 (ResultTliCatalogOpen.Err msg)]
               [(Ok)
-                (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]))))))
+                (tli-open-extra-tli-bundles-for-session!
+                  load-state
+                  target
+                  extra-cfgs)]))))))
   (let
     [enclosing : i64 (arena.tl_arena_current)]
     [tli-arena : i64 (arena.tl_arena_make)]
@@ -1197,18 +1303,29 @@
       ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
       (arena.tl_arena_set tli-arena))
     (let
-      [opened : TliSysrootOpenCatalog
-        (tli-sysroot-open-catalog
-          (&
-            (compiler_load.compiler-load-session-state-sysroot-options
-              load-state))
-          entry-path
+      [options
+        (compiler_load.compiler-load-session-state-sysroot-options load-state)]
+      [opened
+        (tli-sysroot-open-catalog-with-digest
+          (& options)
           target
-          stdlib-roots
-          cfgs
+          (& stdlib-roots.slots)
+          (svec.len stdlib-roots)
+          (& options.environment-stdlib-root)
+          (& (hydrate.tli-hydrate-stdlib-cfg-digest cfgs))
           opt-level
           require-archive
-          strict)]
+          false
+          strict
+          true
+          debug-link?)]
+      (when
+        (compiler_load.compiler-load-session-state-force-stdlib-source?
+          load-state
+          debug-link?)
+        (match opened
+          [(Active _ _ _) (set! opened Inactive)]
+          [_ unit]))
       (unsafe
         ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
         (arena.tl_arena_set enclosing))
@@ -1221,12 +1338,12 @@
             archive-path
             catalog
             cfgs)
-          (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+          (tli-open-extra-tli-bundles-for-session! load-state target extra-cfgs)]
         [(Inactive)
           (unsafe
             ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
             (arena.tl_arena_destroy tli-arena))
-          (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+          (tli-open-extra-tli-bundles-for-session! load-state target extra-cfgs)]
         [(InvalidSysroot message)
           (let
             [owned-message : String (string.copy (& message))]
@@ -1287,147 +1404,123 @@
   (Ok tlci.TlciSpmdCallables)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (tli-load-package-spmd-callables
-  [tlci-path : (& str)]
+(define (tli-package-selected-callables!
+  [state : (& compiler_load.CompilerLoadSessionState)]
   [manifest-dir : (& str)]
-  [package-name : (& str)]
-  [package-version : (& str)]
-  [target-arena : i64]) : ResultTliSpmdCallables
-  (match (tli-inspect-read-file tlci-path)
-    [(Err error)
-      (ResultTliSpmdCallables.Err
+  [root : (& str)]
+  [name : (& str)]
+  [version : (& str)]
+  [archive : (& str)]
+  [lib : (& pg.Library)]) : ResultTliSpmdCallables
+  (unless
+    (pg.has-host? lib)
+    (dep_tlci.compiler-dependency-tlci-retire! state root name version)
+    (return (ResultTliSpmdCallables.Ok (tlci.tlci-spmd-callables-empty))))
+  (let
+    [path (pg.component-path (& (fs.dirname archive)) (& lib.companion) 0)]
+    [sources
+      (match (package_source_core.package-source-discover-diagnostic-for
+        "build"
+        (compiler_load.compiler-load-join-root-path
+          (string.copy manifest-dir)
+          "typelisp.pkg")
+        true)
+        [(Err (ManifestFailure diag))
+          (return (ResultTliSpmdCallables.Err diag))]
+        [(Err (DiscoveryFailure message))
+          (return
+            (ResultTliSpmdCallables.Err
+              (tli-package-diagnostic CacheAdmission manifest-dir message)))]
+        [(Ok value) value])]
+    [slot
+      (dep_tlci.compiler-dependency-tlci-prepare-selected!
+        state
+        (& sources)
+        (& path)
+        (& lib.image))]
+    (match (compiler_load.compiler-load-dependency-catalog-admitted-image
+      state
+      slot)
+      [(or (TrustedCode image _) (TrustedMetadataOnly image))
+        (ResultTliSpmdCallables.Ok
+          (compiler_load.compiler-load-copy-spmd-callables
+            (& image.metadata.spmd-callables)))]
+      [(Unavailable (UnreadableSource source message))
+        (ResultTliSpmdCallables.Err
+          (tli-package-diagnostic
+            CacheAdmission
+            (& source)
+            (string.copy (& message))))]
+      [(Unavailable (StaleSource _ _))
+        (ResultTliSpmdCallables.Err
+          (tli-package-diagnostic
+            CacheIntegrity
+            (& path)
+            "package tli: companion is not bound to the dependency's current sources"))]
+      [_
+        (ResultTliSpmdCallables.Err
+          (tli-package-diagnostic
+            CacheIntegrity
+            (& path)
+            "package tli: invalid companion tlci"))])))
+
+(define (tli-note-components!
+  [state : (& compiler_load.CompilerLoadSessionState)]
+  [dir : (& str)]
+  [bindings : (& (__tl_dyn-array gen.Binding))]) : unit
+  (for [i (iterator.range 0 (array-length (deref bindings)))]
+    (let
+      [item (& (array-ref (deref bindings) i))]
+      [path (pg.component-path dir bindings i)]
+      (compiler_load.compiler-load-session-state-source-record!
+        state
+        (Disk)
+        (& (compiler_load.compiler-load-canonical-path (& path)))
+        (& path)
+        (&
+          (overlay.CompilerSourceContent
+            item.size
+            (string.copy (& item.digest))))))))
+
+(define (tli-check-overlay-selection!
+  [state : (& compiler_load.CompilerLoadSessionState)]
+  [path : (& str)]
+  [prefix : (& str)]
+  [windows? : bool]) : ResultTliPackageCatalogOpen
+  (let
+    [dir (fs.dirname path)]
+    [head
+      (match (gen.read-small path pg.max-record-bytes)
+        [(FileMissing) (return ResultTliPackageCatalogOpen.Ok)]
+        [(FileBytes bytes) (byte_buf.to-string (byte_buf.from-array bytes))]
+        [_
+          (return
+            (ResultTliPackageCatalogOpen.Err
+              (tli-package-diagnostic
+                CacheAdmission
+                path
+                "package tli: cannot read library selection")))])]
+    [_
+      (compiler_load.compiler-load-session-state-source-note!
+        state
+        (Disk)
+        (& (compiler_load.compiler-load-canonical-path path))
+        path
+        (& head))]
+    [lib (pg.decode-library (& dir) head)]
+    (tli-note-components! state (& dir) (& lib.metadata))
+    (tli-note-components! state (& dir) (& lib.runtime))
+    (tli-note-components! state (& dir) (& lib.companion))
+    (if (pg.verify-library! (&mut lib) (& dir) prefix windows?)
+      ResultTliPackageCatalogOpen.Ok
+      (ResultTliPackageCatalogOpen.Err
         (tli-package-diagnostic
-          CacheAdmission
-          tlci-path
-          (str_cat.str-cat
-            "package tli: missing companion tlci '"
-            (string.copy tlci-path)
-            "': "
-            error)))]
-    [(Ok bytes)
-      ;; The image is parsed and authenticated in scratch; only the cloned-out
-      ;; callable metadata reaches the bundle arena.
-      (in-arena
-        (unsafe
-          ;; lint-allow: raw-arena-op -- companion metadata lives in the bundle arena.
-          (arena.from-raw-handle target-arena))
-        (with-scratch
-          ;; Metadata parsing interns names; the scratch arena owns the image.
-          (unsafe
-            (tli-admit-package-spmd-callables
-              (& bytes)
-              tlci-path
-              manifest-dir
-              package-name
-              package-version))))]))
-
-(define (clone-result-tli-spmd-callables
-  [value : (& value ResultTliSpmdCallables)]) : ResultTliSpmdCallables
-  (match value
-    [(Ok callables)
-      (ResultTliSpmdCallables.Ok
-        (compiler_load.compiler-load-copy-spmd-callables callables))]
-    [(Err diag)
-      (ResultTliSpmdCallables.Err
-        (box (cdiag.clone-compiler-diagnostic (& (deref diag)))))]))
-
-(define (tli-package-companion-error [tlci-path : (& str)] [detail : String]) : ResultTliSpmdCallables
-  (ResultTliSpmdCallables.Err
-    (tli-package-diagnostic
-      CacheIntegrity
-      tlci-path
-      (str_cat.str-cat
-        "package tli: companion tlci '"
-        (string.copy tlci-path)
-        "' "
-        detail))))
-
-;; A companion is admitted only when this compiler produced it, it names the
-;; dependency's package identity, and its source binding matches the
-;; dependency's current source set.
-(define (tli-admit-package-spmd-callables
-  [bytes : (& (__tl_dyn-array u8))]
-  [tlci-path : (& str)]
-  [manifest-dir : (& str)]
-  [package-name : (& str)]
-  [package-version : (& str)]) : ResultTliSpmdCallables
-  (match (tlci.tlci-parse-image bytes true)
-    [(Err message)
-      (tli-package-companion-error
-        tlci-path
-        (str_cat.str-cat "is invalid: " message))]
-    [(Ok image)
-      (let
-        [producer : String (identity.compiler-build-producer-identity)]
-        (cond
-          [(not (string.eq (& image.compiler-build-hash) (& producer)))
-            (tli-package-companion-error
-              tlci-path
-              "was produced by a different compiler")]
-          [(or
-              (not (string.eq (& image.metadata.package-name) package-name))
-              (not
-                (string.eq (& image.metadata.package-version) package-version)))
-            (tli-package-companion-error tlci-path "identity mismatch")]
-          [else
-            (match (tli-package-source-digest manifest-dir)
-              [(Err diag) (ResultTliSpmdCallables.Err diag)]
-              [(Ok digest)
-                (match (tlci.tlci-package-source-binding-admit
-                  (& image.rodata)
-                  digest)
-                  [(Match _)
-                    (ResultTliSpmdCallables.Ok image.metadata.spmd-callables)]
-                  [_
-                    (tli-package-companion-error
-                      tlci-path
-                      "is not bound to the dependency's current sources")])])]))]))
-
-(define (tli-package-source-digest [manifest-dir : (& str)]) : ResultTliPackageSourceDigest
-  (match (package_source_core.package-source-discover-diagnostic-for
-    "build"
-    (compiler_load.compiler-load-join-root-path
-      (string.copy manifest-dir)
-      "typelisp.pkg")
-    true)
-    [(Err failure)
-      (match failure
-        [(ManifestFailure diag) (ResultTliPackageSourceDigest.Err diag)]
-        [(DiscoveryFailure message)
-          (ResultTliPackageSourceDigest.Err
-            (tli-package-diagnostic CacheAdmission manifest-dir message))])]
-    [(Ok source-set)
-      (match (package_source_core.package-source-set-digest-diagnostic
-        source-set)
-        [(Err failure)
-          (ResultTliPackageSourceDigest.Err
-            (match failure
-              [(SourceReadFailure path message)
-                (tli-package-diagnostic CacheAdmission (& path) message)]
-              [(InvalidSourceSet message)
-                (tli-package-diagnostic CacheIntegrity manifest-dir message)]))]
-        [(Ok digest) (ResultTliPackageSourceDigest.Ok digest)])]))
-
-(defenum ResultTliPackageSourceDigest
-  (:must-use)
-  (Ok i64)
-  (Err (Box cdiag.CompilerDiagnostic)))
+          CacheIntegrity
+          path
+          "package tli: invalid library selection")))))
 
 (define (tli-dep-cfgs-without-test [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (cfg_core.compiler-cfg-remove-id cfgs (hydrate.tli-hydrate-name "test")))
-
-;: The runtime inputs a library's archive at ARCHIVE-PATH was built from. An
-;: interface-only build writes none, which only a REQUIRED? archive forbids. They
-;: are the build's own file, which a fetched checkout does not track.
-(define (tli-package-runtime-inputs [archive-path : (& str)] [required? : bool]) : io.ResultIoString
-  (match (compiler_load.compiler-load-try-read-disk-text
-    (& (str_cat.str-cat-scoped archive-path ".runtime-inputs")))
-    [(ErrIoString (IoNotFound path))
-      (if required?
-        (ErrIoString (IoNotFound path))
-        (OkIoString ""))]
-    [(ErrIoString error) (ErrIoString error)]
-    [(OkIoString text) (OkIoString text)]))
 
 (define (tli-open-package-bundle-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -1446,35 +1539,48 @@
         (& canonical-root))
       (return ResultTliPackageCatalogOpen.Ok))
     (let
-      [tli-path : String
-        (compiler_load.compiler-load-package-tli-path
-          (compiler_load.compiler-load-session-package-profile load-state)
-          (string.copy manifest-dir)
-          (string.copy package-name))]
-      [archive-path : String
+      [profile (compiler_load.compiler-load-session-package-profile load-state)]
+      [archive-path
         (tli-package-dependency-path
           (&
-            (tli-package-archive-path
-              (compiler_load.compiler-load-session-package-profile load-state)
-              manifest-dir
-              package-name
-              target)))]
-      [triple : String (tli-sysroot-target-triple target)]
+            (tli-package-archive-path profile manifest-dir package-name target)))]
+      [triple (tli-sysroot-target-triple target)]
+      [tli-path (pg.record-path (& archive-path))]
+      [prefix
+        (pg.coordinate
+          package-name
+          package-version
+          (pkg_profile.package-profile-name profile)
+          (string.copy (& triple))
+          true
+          (& (identity.compiler-build-producer-identity)))]
+      [lib
+        (if (compiler_load.compiler-load-session-state-source-provider-active?
+          load-state)
+          (return
+            (tli-check-overlay-selection!
+              load-state
+              (& tli-path)
+              (& prefix)
+              (match target
+                [(Windows) true]
+                [(Linux) false])))
+          (pg.open-library (& archive-path) (& prefix)))]
       (when
-        (and
-          require-archive
-          (not
-            (match (fs.try-file-kind (& archive-path))
-              [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
-              [_ false])))
+        (or
+          (string.eq (& lib.request) "")
+          (and require-archive (not (pg.has-runtime? (& lib)))))
         (return
           (ResultTliPackageCatalogOpen.Err
-            (tli-package-diagnostic
-              CacheAdmission
-              (& archive-path)
-              (str_cat.str-cat
-                "package tli: missing prebuilt library archive: "
-                (string.copy (& archive-path)))))))
+            (if (gen.absent? (& tli-path))
+              (tli-package-diagnostic
+                CacheAdmission
+                (& tli-path)
+                "package tli: cannot read library selection")
+              (tli-package-diagnostic
+                CacheIntegrity
+                (& tli-path)
+                "package tli: invalid library generation")))))
       (let
         [enclosing : i64 (arena.tl_arena_current)]
         [bundle-arena : i64 (arena.tl_arena_make)]
@@ -1483,84 +1589,62 @@
           (arena.tl_arena_set bundle-arena))
         (let
           [result : ResultTliPackageCatalogOpen
-            (match (tli-open-non-stdlib-directory
-              (& tli-path)
+            (match (tli_codec.tli-decode-directory-for-snapshot
+              (tlci.tlci-copy-bytes (& lib.interface))
+              (& (identity.compiler-build-producer-identity))
               (& triple)
-              "package tli: "
-              "")
-              [(ErrRead msg)
+              tli_codec.TliTrust.Verify)
+              [(Err failure)
                 (ResultTliPackageCatalogOpen.Err
-                  (tli-package-diagnostic CacheAdmission (& tli-path) msg))]
-              [(ErrIntegrity msg)
-                (ResultTliPackageCatalogOpen.Err
-                  (tli-package-diagnostic CacheIntegrity (& tli-path) msg))]
+                  (tli-package-diagnostic
+                    CacheIntegrity
+                    (& tli-path)
+                    (string.copy (& failure.message))))]
               [(Ok directory)
-                (let
-                  [cfg-digest : (Array u8 32)
-                    (hydrate.tli-hydrate-cfg-digest view.cfgs)]
-                  [has-companion : bool
-                    (!= (bit-and directory.flags tli.tli-has-tlci-companion) 0)]
-                  [spmd-res : ResultTliSpmdCallables
-                    (if has-companion
-                      (let
-                        [tlci-path : String
-                          (compiler_load.compiler-load-package-tlci-path
-                            (compiler_load.compiler-load-session-package-profile
-                              load-state)
-                            (string.copy manifest-dir)
-                            (string.copy package-name))]
-                        (tli-load-package-spmd-callables
-                          (& tlci-path)
-                          manifest-dir
-                          package-name
-                          package-version
-                          bundle-arena))
-                      (ResultTliSpmdCallables.Ok
-                        (tlci.tlci-spmd-callables-empty)))]
-                  (match spmd-res
-                    [(Err msg) (ResultTliPackageCatalogOpen.Err msg)]
-                    [(Ok spmd-callables)
-                      (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
-                        load-state
-                        bundle-arena
-                        false
-                        (string.copy package-name)
-                        (string.copy package-version)
-                        (string.copy (& canonical-root))
-                        (string.copy (& archive-path))
-                        spmd-callables
-                        directory
-                        (& cfg-digest)
-                        view.cfgs)
-                        [(Ok bundle)
-                          (match (tli-package-runtime-inputs
-                            (& archive-path)
-                            require-archive)
-                            [(OkIoString inputs)
-                              (compiler_load.compiler-load-session-state-tli-add-providers!
-                                load-state
-                                bundle
-                                (& view.stdlib-roots)
-                                (& inputs))
-                              ResultTliPackageCatalogOpen.Ok]
-                            [(ErrIoString error)
-                              (ResultTliPackageCatalogOpen.Err
-                                (tli-package-diagnostic
-                                  CacheAdmission
-                                  (& archive-path)
-                                  (str_cat.str-cat
-                                    "package tli: cannot read the runtime inputs of a library archive: "
-                                    (io.error-message error))))])]
-                        [(Err msg)
-                          (ResultTliPackageCatalogOpen.Err
-                            (tli-package-diagnostic
-                              CacheIntegrity
-                              (& tli-path)
-                              (str_cat.str-cat
-                                "package tli: "
-                                (string.copy (& tli-path))
-                                ": "
-                                msg)))])]))])]
+                (match (tli-package-selected-callables!
+                  load-state
+                  manifest-dir
+                  (& canonical-root)
+                  package-name
+                  package-version
+                  (& archive-path)
+                  (& lib))
+                  [(Err diag) (ResultTliPackageCatalogOpen.Err diag)]
+                  [(Ok callables)
+                    (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
+                      load-state
+                      bundle-arena
+                      false
+                      (string.copy package-name)
+                      (string.copy package-version)
+                      (string.copy (& canonical-root))
+                      (string.copy (& archive-path))
+                      callables
+                      directory
+                      (& (hydrate.tli-hydrate-cfg-digest view.cfgs))
+                      view.cfgs)
+                      [(Ok bundle)
+                        (compiler_load.compiler-load-session-state-tli-add-providers!
+                          load-state
+                          bundle
+                          (& view.stdlib-roots)
+                          (& lib.providers)
+                          (&
+                            (pg.selected-archive
+                              (& archive-path)
+                              (& canonical-root)
+                              (& lib))))
+                        ResultTliPackageCatalogOpen.Ok]
+                      [(Err msg)
+                        (ResultTliPackageCatalogOpen.Err
+                          (tli-package-diagnostic
+                            CacheIntegrity
+                            (& tli-path)
+                            (str_cat.str-cat
+                              "package tli: "
+                              (string.copy (& tli-path))
+                              ": "
+                              msg)))])])])]
           (unsafe
             ;; lint-allow: raw-arena-op -- restore caller arena.
             (arena.tl_arena_set enclosing))
@@ -1660,105 +1744,32 @@
       roots
       (compiler_load.compiler-load-session-graph-debug-disabled? load-state))
     (when
-      (compiler_load.compiler-load-session-state-dependency-tlci-force-source?
-        load-state)
+      (and
+        (compiler_load.compiler-load-session-state-dependency-tlci-force-source?
+          load-state)
+        (not
+          (compiler_load.compiler-load-session-state-source-provider-active?
+            load-state)))
       (return ResultTliPackageCatalogOpen.Ok))
     (let
       [visited : svec.Vec (svec.new)]
-      (tli-open-transitive-deps-walk!
-        load-state
-        manifest-dir
-        deps
-        target
-        base-cfgs
-        require-archive
-        (&mut visited)))))
-
-(define (tli-check-overlay-dep-tlci-walk!
-  [profile : pkg_profile.PackageProfile]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [visited : (&mut svec.Vec)]) : ResultTliPackageCatalogOpen
-  (let
-    [count : i64 (compiler_load.compiler-pkg-dep-list-count (& deps.ordered))]
-    (for [i (iterator.range 0 count)]
-      (let
-        [dep : compiler_load.CompilerPkgDep
-          (compiler_load.compiler-pkg-dep-list-at (& deps.ordered) i)]
-        [dep-dir : String
-          (compiler_load.compiler-load-normalize-path
-            (if (compiler_load.compiler-load-absolute-path? (& dep.path))
-              (string.copy (& dep.path))
-              (compiler_load.compiler-load-join-root-path
-                (string.copy manifest-dir)
-                (string.copy (& dep.path)))))]
-        [canonical : String
-          (compiler_load.compiler-load-canonical-path (& dep-dir))]
-        (unless
-          (tli-svec-contains? visited (& canonical))
-          (svec.push-ref! visited (string.copy (& canonical)))
-          (let
-            [mpath : String
-              (compiler_load.compiler-load-join-root-path
-                (string.copy (& dep-dir))
-                "typelisp.pkg")]
-            (match (compiler_load.compiler-load-read-manifest (& mpath))
-              [(Err diag) (return (ResultTliPackageCatalogOpen.Err diag))]
-              [(Ok manifest)
-                (match (tli-check-overlay-dep-tlci-walk!
-                  profile
-                  (& dep-dir)
-                  (& (compiler_load.compiler-pkg-deps-normal (& manifest.deps)))
-                  visited)
-                  [(Err msg) (return (ResultTliPackageCatalogOpen.Err msg))]
-                  [(Ok)
-                    (let
-                      [tlci-path : String
-                        (compiler_load.compiler-load-package-tlci-path
-                          profile
-                          (string.copy (& dep-dir))
-                          (string.copy (& manifest.name)))]
-                      (when
-                        (io.file-exists? (string.copy (& tlci-path)))
-                        (match (compiler_load.compiler-load-session-try-read-input-text
-                          (& tlci-path)
-                          false)
-                          [(ErrIoString error)
-                            (return
-                              (ResultTliPackageCatalogOpen.Err
-                                (tli-package-diagnostic
-                                  CacheAdmission
-                                  (& tlci-path)
-                                  (str_cat.str-cat
-                                    "compiler-load: cannot read dependency tlci '"
-                                    (string.copy (& tlci-path))
-                                    "': "
-                                    (io.error-message error)))))]
-                          [(OkIoString contents)
-                            (match (tlci.tlci-parse-image
-                              (& (tlci.tlci-string->bytes (& contents)))
-                              true)
-                              [(Err message)
-                                (return
-                                  (ResultTliPackageCatalogOpen.Err
-                                    (tli-package-diagnostic
-                                      CacheIntegrity
-                                      (& tlci-path)
-                                      (str_cat.str-cat
-                                        "compiler-load: invalid dependency tlci '"
-                                        (string.copy (& tlci-path))
-                                        "': "
-                                        message))))]
-                              [(Ok _) unit])])))])])))))
-    ResultTliPackageCatalogOpen.Ok))
-
-(define (tli-check-overlay-package-dep-tlci!
-  [profile : pkg_profile.PackageProfile]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]) : ResultTliPackageCatalogOpen
-  (let
-    [visited : svec.Vec (svec.new)]
-    (tli-check-overlay-dep-tlci-walk! profile manifest-dir deps (&mut visited))))
+      [result
+        (tli-open-transitive-deps-walk!
+          load-state
+          manifest-dir
+          deps
+          target
+          base-cfgs
+          require-archive
+          (&mut visited))]
+      (cfg
+        dependency-tlci-verification
+        (dep_tlci.compiler-dependency-tlci-verification-record!
+          load-state
+          "prepared"
+          (compiler_load.compiler-pkg-deps-count deps))
+        unit)
+      result)))
 
 (define (tli-sysroot-target-dir [root : (& str)] [target : (& str)]) : String
   (let
@@ -1844,11 +1855,15 @@
       (target_cfg.clone-compiler-target-cfg (& root.target)))
       [(Found dir)
         (when
-          (and
-            (tli-sysroot-file-exists? (& (tli-sysroot-bundle-path (& dir))))
+          (if (and root.debug (tli-sysroot-debug-present? (& dir)))
             (not
               (tli-sysroot-file-exists?
-                (& (tli-sysroot-archive-path (& dir) root.opt-level)))))
+                (& (fs.path-join (& dir) "libstdlib-d.a"))))
+            (and
+              (tli-sysroot-file-exists? (& (tli-sysroot-bundle-path (& dir))))
+              (not
+                (tli-sysroot-file-exists?
+                  (& (tli-sysroot-archive-path (& dir) root.opt-level))))))
           (set! options.disabled true))]
       [(or (Disabled) (Missing)) unit])))
 
@@ -2079,6 +2094,7 @@
     false
     true
     true
+    false
     false)
     [(InvalidSysroot message) (string.copy (& message))]
     [_ ""]))
@@ -2101,7 +2117,48 @@
         [(Err error)
           (io.print-error (str_cat.str-cat "inspect: " path ": " error "\n"))
           1]
-        [(Ok directory) (tli-inspect-render-directory (& directory))])]))
+        [(Ok directory)
+          (let
+            [sysroot-dir : String (fs.dirname (& path))]
+            ;; -O2 and -Os archives
+            (for [opt-level (iterator.range 2 4)]
+              (let
+                [archive-path : String
+                  (tli-sysroot-archive-path (& sysroot-dir) opt-level)]
+                [error-message : String
+                  (tli-verify-archive-identity
+                    (& path)
+                    (& archive-path)
+                    (& directory.content-sha256))]
+                (unless
+                  (string.eq (& error-message) "")
+                  (io.print-error error-message)
+                  (return 1))))
+            (when
+              (tli-sysroot-debug-present? (& sysroot-dir))
+              (let
+                [bundle (fs.path-join (& sysroot-dir) "stdlib-d.tli")]
+                [archive (fs.path-join (& sysroot-dir) "libstdlib-d.a")]
+                (match (tli-sysroot-directory
+                  (& bundle)
+                  (& triple)
+                  tli_codec.TliTrust.Verify)
+                  [(Err error)
+                    (io.print-error
+                      (str_cat.str-cat "inspect: " bundle ": " error "\n"))
+                    (return 1)]
+                  [(Ok debug)
+                    (let
+                      [message
+                        (tli-verify-archive-identity
+                          (& bundle)
+                          (& archive)
+                          (& debug.content-sha256))]
+                      (unless
+                        (string.eq message "")
+                        (io.print-error message)
+                        (return 1)))])))
+            (tli-inspect-render-directory (& directory)))])]))
 
 (define (tli-inspect-sysroot [idx : i64] [count : i64]) : i64
   (with-arena tli-job (tli-inspect-sysroot-in-job idx count)))

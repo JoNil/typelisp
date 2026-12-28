@@ -9,6 +9,8 @@
 (import git_checkout_materialize_core as writer)
 (import git_checkout_plan_core as plan)
 (import git_object_core as git)
+(import git_pack_core as pack)
+(import stdlib.byte_buf_core as buffer)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.fs)
 (import stdlib.byte_buf)
@@ -322,7 +324,7 @@
     [encoded
       (match (writer.materialize-into
         (& checked)
-        (tx.stage-target stage)
+        (tx.stage-directory (& stage))
         package-object
         writer.never-cancelled
         (writer.Options false))
@@ -524,14 +526,7 @@
       [(Quarantine)
         (set! change-on-repair false)
         false]
-      [(ValidateStage)
-        (and
-          (not change-on-repair)
-          (not (proof.package-cache-inventory-bookkeeping? (& changed-name))))]
-      [(Rename)
-        (and
-          (not change-on-repair)
-          (proof.package-cache-inventory-bookkeeping? (& changed-name)))]
+      [(ValidateStage) (not change-on-repair)]
       [_ false])
     (let
       [path (fs.path-join (& changed-path) (& changed-name))]
@@ -543,16 +538,12 @@
             (cache.package-cache-write-file (& changed-path) "src/leaf" "world")
             "change staged file: ")]
         [else
-          ;; Preserve every byte and leave no extra entry in the stage.
-          (let
-            [bytes (io.read-file (string.copy (& path)))]
-            [other (fs.path-join (& changed-path) "replacement")]
-            (package-cache-expect-ok
-              (io.try-write-file (& other) (byte_buf.as-bytes (& bytes)))
-              "copy proof: ")
-            (package-cache-expect-ok
-              (fs.try-atomic-replace (& other) (& path))
-              "replace proof: "))]))
+          (package-cache-expect-ok
+            (cache.package-cache-write-file
+              (& changed-path)
+              (& changed-name)
+              "corrupt")
+            "corrupt proof: ")]))
     (set! changed-path ""))
   false)
 
@@ -605,7 +596,11 @@
                   [(string.eq (& changed-name) "src/leaf") "src/leaf"]
                   [(string.eq (& changed-name) "target")
                     "unexpected checkout entries"]
-                  [else "cache proof identity"]))
+                  [(string.eq
+                      (& changed-name)
+                      (& proof.package-cache-commit-proof-name))
+                    "commit proof"]
+                  [else "mismatch"]))
               (& message))])
         (transaction-finish (&mut stage) staging)
         (transaction-require
@@ -937,6 +932,287 @@
         (not (io.file-exists? (fs.path-join destination-path "cancelled")))
         "cancelled stage was visible"))))
 
+(defstruct LargeFixture
+  (pkg-hex String)
+  (pkg-body String)
+  (leaf-hex String)
+  (leaf-body String)
+  (sub-hex String)
+  (sub-body String)
+  (root-hex String)
+  (root-body String)
+  (commit-hex String)
+  (commit-body String))
+
+(define large-fixture : LargeFixture
+  (LargeFixture "" "" "" "" "" "" "" "" "" ""))
+(define large-fd-baseline : i64
+  0)
+(define large-fd-max-delta : i64
+  0)
+(define large-fd-polls : i64
+  0)
+
+(define (large-git-id [kind : git.GitObjectKind] [body : (& str)]) : git.GitObjectId
+  (match (pack.identity (Sha1) kind body)
+    [(Ok id) id]
+    [(Err _) (io.panic "large fixture object identity")]))
+
+(define (large-digit [n : i64]) : u8
+  (cast (+ 48 n) : u8))
+
+(define (large-dir-name [i : i64]) : String
+  (let
+    [raw : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
+    (buffer.byte-buf-builder-push (&mut raw) (cast 100 : u8))
+    (buffer.byte-buf-builder-push (&mut raw) (large-digit (/ i 10)))
+    (buffer.byte-buf-builder-push (&mut raw) (large-digit (% i 10)))
+    (buffer.byte-buf-builder-finish-string (& raw))))
+
+(define (large-file-name [i : i64]) : String
+  (let
+    [raw : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
+    (buffer.byte-buf-builder-push (&mut raw) (cast 102 : u8))
+    (buffer.byte-buf-builder-push (&mut raw) (large-digit (/ i 100)))
+    (buffer.byte-buf-builder-push (&mut raw) (large-digit (% (/ i 10) 10)))
+    (buffer.byte-buf-builder-push (&mut raw) (large-digit (% i 10)))
+    (buffer.byte-buf-builder-finish-string (& raw))))
+
+(define (large-object-entry
+  [hex : String]
+  [ceiling : i64]
+  [kind : git.GitObjectKind]
+  [body : (& str)]) : plan.SourceResult
+  (let
+    [size (string.string-length body)]
+    (if (> size ceiling)
+      (OverLimit)
+      (Object
+        (git.GitObjectRecord
+          (git.GitObjectId (Sha1) (fixture-bytes (& hex)) hex)
+          kind
+          (string.copy body))
+        size))))
+
+(define (large-object [hex : String] [ceiling : i64]) : plan.SourceResult
+  (cond
+    [(string.eq (& hex) (& large-fixture.leaf-hex))
+      (large-object-entry hex ceiling (Blob) (& large-fixture.leaf-body))]
+    [(string.eq (& hex) (& large-fixture.pkg-hex))
+      (large-object-entry hex ceiling (Blob) (& large-fixture.pkg-body))]
+    [(string.eq (& hex) (& large-fixture.sub-hex))
+      (large-object-entry hex ceiling (Tree) (& large-fixture.sub-body))]
+    [(string.eq (& hex) (& large-fixture.root-hex))
+      (large-object-entry hex ceiling (Tree) (& large-fixture.root-body))]
+    [(string.eq (& hex) (& large-fixture.commit-hex))
+      (large-object-entry hex ceiling (Commit) (& large-fixture.commit-body))]
+    [else (Missing)]))
+
+(cfg
+  linux
+  (define (open-fd-count) : i64
+    (match (fs.try-read-dir "/proc/self/fd")
+      [(OkIoStringVector names) (fs.string-vector-len (& names))]
+      [(ErrIoStringVector error) (io.panic (& (io.error-message error)))])))
+
+(define (large-cancel [at : writer.Poll]) : bool
+  (when
+    (= at (writer.Advanced))
+    (+= large-fd-polls 1)
+    (cfg
+      linux
+      (when
+        (= (% large-fd-polls 256) 0)
+        (let
+          [delta (- (open-fd-count) large-fd-baseline)]
+          (when (> delta large-fd-max-delta) (set! large-fd-max-delta delta))))))
+  false)
+
+;; Stage, tamper-check, publish, and verify a 4,222-entry repository (21
+;; subdirectories x 200 files + typelisp.pkg) with O(depth) open handles.
+(define (transaction-large-checkout
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]) : unit
+  (let
+    [pkg-body
+      "(package (name \"large_fixture\") (version \"1\") (kind staticlib))\n"]
+    [leaf-body "hello\n"]
+    [pkg-id (large-git-id (Blob) (& pkg-body))]
+    [leaf-id (large-git-id (Blob) (& leaf-body))]
+    [sub-raw : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
+    [_
+      (for [i (iterator.range 0 200)]
+        (buffer.byte-buf-builder-append-string (&mut sub-raw) "100644 ")
+        (buffer.byte-buf-builder-append-string
+          (&mut sub-raw)
+          (large-file-name i))
+        (buffer.byte-buf-builder-push (&mut sub-raw) (cast 0 : u8))
+        (buffer.byte-buf-builder-append-string
+          (&mut sub-raw)
+          (string.copy (& leaf-id.binary))))]
+    [sub-body (buffer.byte-buf-builder-finish-string (& sub-raw))]
+    [sub-id (large-git-id (Tree) (& sub-body))]
+    [root-raw : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
+    [_
+      (for [i (iterator.range 0 21)]
+        (buffer.byte-buf-builder-append-string (&mut root-raw) "40000 ")
+        (buffer.byte-buf-builder-append-string
+          (&mut root-raw)
+          (large-dir-name i))
+        (buffer.byte-buf-builder-push (&mut root-raw) (cast 0 : u8))
+        (buffer.byte-buf-builder-append-string
+          (&mut root-raw)
+          (string.copy (& sub-id.binary))))]
+    [_
+      (begin
+        (buffer.byte-buf-builder-append-string
+          (&mut root-raw)
+          "100644 typelisp.pkg")
+        (buffer.byte-buf-builder-push (&mut root-raw) (cast 0 : u8))
+        (buffer.byte-buf-builder-append-string
+          (&mut root-raw)
+          (string.copy (& pkg-id.binary))))]
+    [root-body (buffer.byte-buf-builder-finish-string (& root-raw))]
+    [root-id (large-git-id (Tree) (& root-body))]
+    [commit-body
+      (str_cat.str-cat
+        "tree "
+        (string.copy (& root-id.hex))
+        "\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nlarge\n")]
+    [commit-id (large-git-id (Commit) (& commit-body))]
+    [key
+      (cache.PackageCacheKey
+        "https://github.com/owner/large.git"
+        (string.copy (& commit-id.hex)))]
+    [digest (writer.native-digest (Sha1))]
+    [refs : (__tl_dyn-array git.GitAdvertisedRef)
+      (__tl_make-array git.GitAdvertisedRef 1)]
+    (set!
+      large-fixture
+      (LargeFixture
+        (string.copy (& pkg-id.hex))
+        pkg-body
+        (string.copy (& leaf-id.hex))
+        leaf-body
+        (string.copy (& sub-id.hex))
+        sub-body
+        (string.copy (& root-id.hex))
+        root-body
+        (string.copy (& commit-id.hex))
+        commit-body))
+    (set!
+      (array-ref refs 0)
+      (match (git.git-object-advertised-ref (Sha1) "HEAD" (& key.commit) "" "")
+        [(Ok ref) ref]
+        [(Err message) (io.panic message)]))
+    (let
+      [commit
+        (match (git.git-object-resolve-verified-commit
+          (Sha1)
+          (git.ExactId (string.copy (& key.commit)))
+          (& refs)
+          (& (git.GitObjectLimits 65536 10 0 0 1 0 1))
+          (lambda ([hex : String]) : git.ResultGitObjectRecord
+            (match (large-object hex 65536)
+              [(Object record _) (Ok record)]
+              [_ (Missing)]))
+          digest)
+          [(Ok verified) verified]
+          [_ (io.panic "large fixture commit")])]
+      [checked
+        (match (plan.build-plan (& commit) (plan.v1-limits) large-object digest)
+          [(Ok verified) verified]
+          [_ (io.panic "large fixture plan")])]
+      [entry (fs.path-join destination-path "large")]
+      (transaction-require
+        (= (plan.plan-usage (& checked)).entries 4222)
+        "large fixture entry count")
+      (with
+        ([stage (transaction-stage staging staging-path) tx.drop-stage])
+        (let
+          [stage-path (string.copy (tx.stage-path (& stage)))]
+          (cfg linux (set! large-fd-baseline (open-fd-count)))
+          (set! large-fd-max-delta 0)
+          (set! large-fd-polls 0)
+          (let
+            [encoded
+              (match (writer.materialize-into
+                (& checked)
+                (tx.stage-directory (& stage))
+                large-object
+                large-cancel
+                (writer.Options false))
+                [(Ok inventory) inventory]
+                [_ (io.panic "large checkout materialization failed")])]
+            (transaction-require
+              (> large-fd-polls 4096)
+              "large checkout did not advance past 4096 entries")
+            (cfg
+              linux
+              (transaction-require
+                (<= large-fd-max-delta 16)
+                "large checkout open descriptors exceeded O(depth)"))
+            (let
+              [error
+                (tx.write-proofs!
+                  (&mut stage)
+                  (& key)
+                  (& large-fixture.commit-body)
+                  encoded
+                  tx.never-cancelled)]
+              (transaction-require (string.eq (& error) "") (& error)))
+            (package-cache-expect-ok
+              (cache.package-cache-write-file
+                (& stage-path)
+                "d10/f100"
+                "tampr\n")
+              "tamper large staged file: ")
+            (match (tx.publish!
+              (&mut stage)
+              staging
+              destination
+              destination-path
+              "large"
+              (& key)
+              tx.never-cancelled
+              transaction-admit)
+              [(Ok _) (io.panic "published tampered large checkout")]
+              [(Err message)
+                (transaction-require
+                  (string.contains (& message) "changed file at `d10/f100`")
+                  (& message))])
+            (package-cache-expect-ok
+              (cache.package-cache-write-file
+                (& stage-path)
+                "d10/f100"
+                "hello\n")
+              "restore large staged file: ")
+            (match (tx.publish!
+              (&mut stage)
+              staging
+              destination
+              destination-path
+              "large"
+              (& key)
+              tx.never-cancelled
+              transaction-admit)
+              [(Ok publication)
+                (match publication.outcome
+                  [(Published) unit]
+                  [_ (io.panic "large checkout did not publish")])]
+              [(Err reason) (io.panic (& reason))])
+            (transaction-finish (&mut stage) staging))))
+      (match (cache.package-cache-verify-entry (& entry) (& key) proof.Cached)
+        [(Ok _) unit]
+        [_ (io.panic "published large checkout failed Cached verification")])
+      (let
+        [removed (rooted.remove-entry-tree! destination "large")]
+        (transaction-require
+          (rooted.ok? removed.operation)
+          "cleanup large checkout")))))
+
 (define (transaction-exercise
   [root-path : (& str)]
   [root : (& rooted.Directory)]
@@ -1202,6 +1478,11 @@
         (& destination)
         (& destination-path)
         key)
+      (transaction-large-checkout
+        (& staging)
+        (& staging-path)
+        (& destination)
+        (& destination-path))
       (match (cache.package-cache-verify-entry (& entry) key proof.Cached)
         [(Ok _) unit]
         [_ (io.panic "the earlier winner was lost")]))))

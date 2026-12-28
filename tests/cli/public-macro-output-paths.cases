@@ -34,7 +34,7 @@ file package.expected
 one E0103 src/gen.tl:5:1
 indent E0103 src/gen.tl:5:3
 form E0103 src/gen.tl:5:1
-test E0503 src/gen.tl:5:1
+test E0103 src/gen.tl:5:1
 type E0206 src/lib.tl:8:49 src/gen.tl:5:1
 dup none src/gen.tl:5:1
 author E0505 src/gen.tl:5:1
@@ -56,7 +56,7 @@ file single.expected
 one E0103 gen.tl:5:1
 indent E0103 gen.tl:5:3
 form E0103 gen.tl:5:1
-test E0503 gen.tl:5:1
+test E0103 gen.tl:5:1
 type E0206 lib.tl:8:49 gen.tl:5:1
 dup none gen.tl:5:1
 author E0505 gen.tl:5:1

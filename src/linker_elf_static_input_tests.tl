@@ -4,6 +4,8 @@
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as names)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
@@ -141,3 +143,57 @@
         (test.assert-i64-eq (array-ref q.next 1) 0 "chain repaired")]
       [(ReadFailed error)
         (test.assert-true false (ar.error-message "fixture" (& error)))])))
+
+(define (empty-gnu-archive [ordinary-members : i64]) : String
+  (let
+    [header "m               0           0     0     644     0         `\n"]
+    [index-header
+      "!<arch>\n/               0           0     0     644     4         `\n"]
+    [buf (byte_buf.with-capacity (+ 72 (* ordinary-members 60)))]
+    (set! buf (byte_buf.append-string buf index-header))
+    (for [_ (iterator.range 0 4)]
+      (set! buf (byte_buf.push buf (cast 0 : u8))))
+    (for [_ (iterator.range 0 ordinary-members)]
+      (set! buf (byte_buf.append-string buf (string.copy (& header)))))
+    (byte_buf.to-string buf)))
+
+;; The static input reader accepts up to 65,535 ordinary members plus 4 special
+;; members (65,539 rows total), beyond the former 16,384 cap.
+(test
+  elf-archive-member-limit-matches-65535
+  (let
+    [over-old (empty-gnu-archive 16400)]
+    [at-cap (empty-gnu-archive 65538)]
+    [over-cap (empty-gnu-archive 65539)]
+    [g (graph.new)]
+    [sigs (names.new)]
+    (match (input.extract!
+      (&mut g)
+      (&mut sigs)
+      "over-old.a"
+      (& over-old)
+      false
+      false)
+      [(Ok) unit]
+      [(Err why) (test.assert-true false why)])
+    (match (input.extract!
+      (&mut g)
+      (&mut sigs)
+      "at-cap.a"
+      (& at-cap)
+      false
+      false)
+      [(Ok) unit]
+      [(Err why) (test.assert-true false why)])
+    (match (input.extract!
+      (&mut g)
+      (&mut sigs)
+      "over-cap.a"
+      (& over-cap)
+      false
+      false)
+      [(Ok) (test.assert-true false "65540 archive rows must fail")]
+      [(Err why)
+        (test.assert-true
+          (string.contains (& why) "archive exceeds member limit")
+          why)])))

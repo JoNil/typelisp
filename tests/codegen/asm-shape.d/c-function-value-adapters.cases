@@ -1,0 +1,41 @@
+# The closure entry adapter of a C function: a jump where the platform needs no
+# shadow space and leaves nothing to extend, else a call from a frame. Either
+# way the arguments move from register to register.
+file cvalues.tl
+(extern (mix [a : i64] [x : f64] [b : i64] [y : f64]) : f64 (:symbol "c_mix"))
+(extern (flag [a : i64] [x : f64]) : bool (:symbol "c_flag"))
+(define (call-mix [f : (-> i64 f64 i64 f64 f64)]) (:cold) : i64
+  (cast (f 1 2.0 3 4.0) : i64))
+(define (call-flag [f : (-> i64 f64 bool)]) (:cold) : i64
+  (if (f 1 2.0) 1 2))
+(define (main) : i64
+  (+ (call-mix mix) (call-flag flag)))
+end-file
+
+source {{work}}/cvalues.tl
+args --stdlib-root {{root}}/stdlib
+opt 0 1 2 s
+
+case c-function-value-adapters-linux
+target linux-x86_64
+in asm
+narrow ranges:^\.L_tl_fn_entry_mix:$~^[[:space:]]+jmp c_mix$
+match ^[[:space:]]+movq %rsi, %rdi$
+match ^[[:space:]]+movq %rdx, %rsi$
+not-match ^[[:space:]]+(push|pop|sub|call|ret)
+not-match %rsp|%xmm
+in asm
+narrow ranges:^\.L_tl_fn_entry_flag:$~^[[:space:]]+ret$
+match ^[[:space:]]+call c_flag$
+match ^[[:space:]]+movzbl %al, %eax$
+not-match \(%rsp\)|%xmm
+
+case c-function-value-adapters-win64
+target windows-x86_64
+in asm
+narrow ranges:^\.L_tl_fn_entry_mix:$~^[[:space:]]+ret$
+match ^[[:space:]]+subq \$40, %rsp$
+match ^[[:space:]]+movap[sd] %xmm2, %xmm1$
+match ^[[:space:]]+movap[sd] %xmm4, %xmm3$
+match ^[[:space:]]+call c_mix$
+not-match \(%rsp\)

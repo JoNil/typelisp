@@ -1,0 +1,298 @@
+# A raw pointer may touch memory of any type (SPEC 7.4), so a word read after a
+# raw store of another type has the stored bytes (#12919). No reference to the
+# word lives across the store: each read names it anew. In the first two programs
+# the exit code has one bit for each function that returned a wrong value, in the
+# last two it is the length before the store, times ten, plus the length after it.
+target -
+opt 0 1 2 s
+args --verify-ir
+
+file raw_store_other_type.tl
+(import stdlib.iterator)
+
+(defstruct S
+  (n i64)
+  (a f64)
+  (c i64))
+
+;; The bits of 2.0.
+(define two : i64
+  4611686018427387904)
+
+;; `k` keeps the calls out of the callers.
+(define (element [q : (& (__tl_dyn-array f64))] [i : i64] [k : i64]) : i64
+  (if (> k 0)
+    (element q i (- k 1))
+    (let
+      [x : f64 (array-ref q i)]
+      (unsafe
+        (ptr-write!
+          (ptr-offset (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64)) i)
+          two))
+      (cast (+ (* 10.0 x) (array-ref q i)) : i64))))
+
+(define (constant-element [q : (& (__tl_dyn-array f64))] [i : i64] [k : i64]) : i64
+  (if (> k 0)
+    (constant-element q i (- k 1))
+    (let
+      [x : f64 (array-ref q 1)]
+      (unsafe
+        (ptr-write!
+          (ptr-offset (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64)) i)
+          two))
+      (cast (+ (* 10.0 x) (array-ref q 1)) : i64))))
+
+(define (field [q : (& (__tl_dyn-array S))] [i : i64] [k : i64]) : i64
+  (if (> k 0)
+    (field q i (- k 1))
+    (let
+      [x : f64 (array-ref q i).a]
+      (unsafe
+        (ptr-write!
+          (ptr-offset
+            (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64))
+            (+ (* i 3) 1))
+          two))
+      (cast (+ (* 10.0 x) (array-ref q i).a) : i64))))
+
+;; The read must not get the value of the safe store before the raw one.
+(define (stored-value
+  [q : (&mut (__tl_dyn-array f64))]
+  [i : i64]
+  [v : f64]
+  [k : i64]) : i64
+  (if (> k 0)
+    (stored-value q i v (- k 1))
+    (begin
+      (set! (array-ref q i) v)
+      (unsafe
+        (ptr-write!
+          (ptr-offset (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64)) i)
+          two))
+      (cast (array-ref q i) : i64))))
+
+;; Pass `i` reads what pass `i - 1` stored: 3.0, 1.0, 1.25, 1.5, 1.75, 2.0. The
+;; read before the loop lets a pass move the one inside it.
+(define (loop-element [q : (& (__tl_dyn-array f64))] [k : i64] [n : i64])
+  (:cold) : i64
+  (let
+    [w : (MutPtr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64)))]
+    [first : f64 (array-ref q k)]
+    [t : f64 0.0]
+    (for [i (iterator.range 0 n)]
+      (set! t (+ (* t 2.0) (array-ref q k)))
+      (unsafe
+        (ptr-write!
+          (ptr-offset w 1)
+          (+ 4607182418800017408 (* i 1125899906842624)))))
+    (cast (+ t (* 0.0 first)) : i64)))
+
+(define (wrong [got : i64] [want : i64] [bit : i64]) : i64
+  (if (= got want)
+    0
+    bit))
+
+(define (main) : i64
+  (let
+    [q : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    [s : (__tl_dyn-array S) (__tl_make-array S 2)]
+    [bad : i64 0]
+    (set! (array-ref q 0) 3.0)
+    (set! (array-ref q 1) 3.0)
+    (set! (array-ref s 0) (S 1 3.0 5))
+    (+= bad (wrong (element (& q) 0 1) 32 1))
+    (+= bad (wrong (constant-element (& q) 1 1) 32 2))
+    (+= bad (wrong (field (& s) 0 1) 32 4))
+    (+= bad (wrong (stored-value (&mut q) 2 3.0 1) 2 8))
+    (set! (array-ref q 1) 3.0)
+    (+= bad (wrong (loop-element (& q) 1 6) 133 16))
+    bad))
+end-file
+
+# The other direction: a raw float store onto integers.
+file raw_float_store_onto_int.tl
+(import stdlib.iterator)
+
+(defstruct S
+  (n i64)
+  (a i64)
+  (c f64))
+
+;; The bits of 2.0.
+(define two : i64
+  4611686018427387904)
+
+;; `k` keeps the calls out of the callers. Right is 3 before the store and `two` after it.
+(define (element [q : (& (__tl_dyn-array i64))] [i : i64] [k : i64]) : i64
+  (if (> k 0)
+    (element q i (- k 1))
+    (let
+      [x : i64 (array-ref q i)]
+      (unsafe
+        (ptr-write!
+          (ptr-offset (ptr-cast (__tl_array-data (deref q)) : (MutPtr f64)) i)
+          2.0))
+      (- (array-ref q i) x))))
+
+(define (field [q : (& (__tl_dyn-array S))] [i : i64] [k : i64]) : i64
+  (if (> k 0)
+    (field q i (- k 1))
+    (let
+      [x : i64 (array-ref q i).a]
+      (unsafe
+        (ptr-write!
+          (ptr-offset
+            (ptr-cast (__tl_array-data (deref q)) : (MutPtr f64))
+            (+ (* i 3) 1))
+          2.0))
+      (- (array-ref q i).a x))))
+
+;; The last pass reads what the pass before it stored.
+(define (loop-element [q : (& (__tl_dyn-array i64))] [k : i64] [n : i64])
+  (:cold) : i64
+  (let
+    [w : (MutPtr f64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref q)) : (MutPtr f64)))]
+    [t : i64 (array-ref q k)]
+    (for [i (iterator.range 0 n)]
+      (set! t (array-ref q k))
+      (unsafe
+        (ptr-write! (ptr-offset w 1) 2.0)))
+    t))
+
+(define (wrong [got : i64] [want : i64] [bit : i64]) : i64
+  (if (= got want)
+    0
+    bit))
+
+(define (main) : i64
+  (let
+    [q : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [s : (__tl_dyn-array S) (__tl_make-array S 2)]
+    [bad : i64 0]
+    (set! (array-ref q 0) 3)
+    (set! (array-ref q 1) 3)
+    (set! (array-ref s 1) (S 1 3 5.0))
+    (+= bad (wrong (element (& q) 0 1) (- two 3) 1))
+    (+= bad (wrong (field (& s) 1 1) (- two 3) 2))
+    (+= bad (wrong (loop-element (& q) 1 3) two 4))
+    bad))
+end-file
+
+file raw_store_moves_header.tl
+;; Two array headers lie in slots of a pool. Slot 1 is moved to slot 0 word by word, so
+;; the array read through slot 0 has 3 elements before and 1 after. The pool holds
+;; bytes, no array.
+(define (put!
+  [q : (&mut (__tl_dyn-array u8))]
+  [at : i64]
+  [a : (__tl_dyn-array i64)])
+  (:cold) : unit
+  (unsafe
+    (ptr-write!
+      (ptr-cast
+        (ptr-offset (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64)) at)
+        : (MutPtr (__tl_dyn-array i64)))
+      a)))
+
+(define (move! [q : (&mut (__tl_dyn-array u8))]) : unit
+  (unsafe
+    (let
+      [w : (MutPtr i64) (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64))]
+      (ptr-write! w (ptr-read (ptr-offset w 2)))
+      (ptr-write! (ptr-offset w 1) (ptr-read (ptr-offset w 3))))))
+
+(define (lengths [q : (&mut (__tl_dyn-array u8))] [k : (& z i64)])
+  (:cold) : i64
+  (let
+    [p : (MutPtr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64)))]
+    [before : i64
+      (let
+        [a : (& z (__tl_dyn-array i64))
+          (unsafe
+            (ptr-read
+              (ptr-cast (ptr-addr-of p) : (Ptr (& z (__tl_dyn-array i64))))))]
+        (array-length a))]
+    (move! q)
+    (let
+      [a : (& z (__tl_dyn-array i64))
+        (unsafe
+          (ptr-read
+            (ptr-cast (ptr-addr-of p) : (Ptr (& z (__tl_dyn-array i64))))))]
+      (+ (* 10 before) (array-length a)))))
+
+(define (main) : i64
+  (let
+    [q : (__tl_dyn-array u8) (__tl_make-array u8 64)]
+    [one : i64 1]
+    (put! (&mut q) 0 (__tl_make-array i64 3))
+    (put! (&mut q) 2 (__tl_make-array i64 1))
+    (lengths (&mut q) (& one))))
+end-file
+
+file element_store_moves_header.tl
+;; A node with an array field in slot 0 of an f64 pool, another in slot 1. Safe element
+;; writes move slot 1 to slot 0. The node is read by raw field places only, and its
+;; array has 3 elements before and 1 after.
+(defstruct Node
+  (id i64)
+  (items (__tl_dyn-array i64)))
+
+(define (put! [q : (&mut (__tl_dyn-array f64))] [at : i64] [n : i64])
+  (:cold) : unit
+  (unsafe
+    (ptr-write!
+      (ptr-cast (ptr-offset (__tl_array-data (deref q)) at) : (MutPtr Node))
+      (Node n (__tl_make-array i64 n)))))
+
+(define (lengths [q : (&mut (__tl_dyn-array f64))])
+  (:cold) : i64
+  (let
+    [p : (MutPtr Node)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref q)) : (MutPtr Node)))]
+    [before : i64
+      (array-length
+        (unsafe
+          (deref p).items))]
+    (set! (array-ref q 0) (array-ref q 3))
+    (set! (array-ref q 1) (array-ref q 4))
+    (set! (array-ref q 2) (array-ref q 5))
+    (+
+      (* 10 before)
+      (array-length
+        (unsafe
+          (deref p).items)))))
+
+(define (main) : i64
+  (let
+    [q : (__tl_dyn-array f64) (__tl_make-array f64 32)]
+    (put! (&mut q) 0 3)
+    (put! (&mut q) 3 1)
+    (lengths (&mut q))))
+end-file
+
+case raw-store-other-type
+source {{work}}/raw_store_other_type.tl
+do link-run
+exit 0
+
+case raw-float-store-onto-int
+source {{work}}/raw_float_store_onto_int.tl
+do link-run
+exit 0
+
+case raw-store-moves-header
+source {{work}}/raw_store_moves_header.tl
+do link-run
+exit 31
+
+case element-store-moves-header
+source {{work}}/element_store_moves_header.tl
+do link-run
+exit 31

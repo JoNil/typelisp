@@ -1,6 +1,7 @@
+(import package_archive as pa)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as win_asm)
-(import compiler_backend_scalar as scalar)
+(import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_state as state)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as reader)
@@ -33,7 +34,7 @@
         rows
         "    .tl_abort_row f, .L_tl_abort_site_a, .L_tl_abort_path_l1_A, \"A\", 8194, tl_shift_abort_at\n    .tl_abort_row f, .L_tl_abort_site_b, .L_tl_abort_path_l1_A, \"A\", 4097, tl_shift_abort_at\n"))
     (cat.str-cat
-      (scalar.compiler-backend-abort-table-prefix target false false)
+      (be_debug.compiler-backend-abort-table-prefix target false false)
       "    .text
     .globl _tl_start
 _tl_start:
@@ -84,11 +85,12 @@ tl_shift_abort_at:
       (if windows?
         "    movl %eax, %ecx\n    subq $40, %rsp\n    call ExitProcess\n"
         "    movl %eax, %edi\n    movl $60, %eax\n    syscall\n")
-      (scalar.compiler-backend-abort-table-trailer
+      (be_debug.compiler-backend-abort-table-trailer
         target
         false
         1
         4
+        false
         false
         compact?))))
 
@@ -141,7 +143,9 @@ tl_shift_abort_at:
       [(ErrIoUnit e) (io.panic (io.error-message e))])
     (if windows?
       (match (pe.link
+        (& (pa.empty))
         obj
+        (__tl_make-array u8 0)
         (& (process.args-empty))
         (& (process.args-empty))
         (& (manifest.default))

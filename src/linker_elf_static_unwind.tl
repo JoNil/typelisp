@@ -7,7 +7,6 @@
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import linker_elf_static_input as input)
-(import linker_elf_static_layout as layout)
 (import compiler_eh_frame as eh)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
@@ -80,6 +79,9 @@
     (unless (= found count) (return (Err "eh_frame: missing FDE relocation")))
     (Ok)))
 
+(define (needs-text-offsets? [g : (& graph.Graph)]) : bool
+  (or (> g.unwind-images.len 0) (> g.sframe-images.len 0)))
+
 (define (prepare! [g : (&mut g graph.Graph)]) : ResultPrepared
   (let
     [count : i64 0]
@@ -122,7 +124,6 @@
     (let
       [selected : Selections
         (Selections (__tl_make-array eh.CompilerEhFrameSelection live) 0)]
-      [_ (try (layout.place-class! g input.code 0))]
       ;; Input decoded every frame table once; a table it could not decode is
       ;; decoded again here only to report why.
       (for [i (iterator.range 0 g.associated.len)]

@@ -8,6 +8,7 @@
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.iterator)
 (import stdlib.io)
+(import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -65,7 +66,8 @@
           (__tl_make-array tli.TliType 0)
           (box (tli.TliType.Unit))))
       3)
-    (tli.TliType.Invalidate "s" (box (tli.TliType.U8)))))
+    (tli.TliType.Invalidate "s" (box (tli.TliType.U8)))
+    (tli.TliType.ElemPtr 24)))
 
 (define (tli-test-slot [reversed? : bool] [count : i64] [index : i64]) : i64
   (if reversed?
@@ -996,7 +998,7 @@
   (let
     [bytes : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [start : i64 (tli-test-record (& bytes))]
-    (set! (array-ref bytes (+ start 108)) (cast 38 : u8))
+    (set! (array-ref bytes (+ start 108)) (cast 39 : u8))
     (tli-test-refresh-content! (&mut bytes))
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.DigestMismatch))
     (tli-test-refresh-module! (&mut bytes) 0)
@@ -1079,7 +1081,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v19-wire-tags-and-digests
+  tli-v27-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1089,7 +1091,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 19 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 27 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1102,7 +1104,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "d60dee8d7f0b6f0769e120f8e8d452f9158255c2ddcc33834af17742fa5966ba"
+            "b98c9f755a9fcf90cac97386edee2b69724bb3b92982910725e0c40eb8300adb"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1112,7 +1114,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "66a3b1730ed039b58aaffbd84e041d6a2489847ba9998e8d32d6a2ca0722bd20"
+              "464cc183338c5aec7a79a2be0b179beccc020831315bd5775d2313cef8513d93"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1454,7 +1456,7 @@
         "_tl_const_pi"
         (tli.TliType.F64)
         tli.tli-compact-global-never-written
-        (tli.TliCompactValue.F64Bits 4614256656552045848)))
+        (Const (F64Bits 4614256656552045848))))
     (set!
       (array-ref bodies 0)
       (tli.TliCompactBodyEntry
@@ -1661,6 +1663,257 @@
         [_
           (test.assert-true false "expected BinOp instruction after round trip")]))))
 
+;; A bundle whose first instruction is `%2 = OP %0, 7`.
+(define (tli-test-binop-bundle-bytes [op : tli.TliCompactBinOp]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set!
+      (array-ref
+        (array-ref (array-ref bundle.compact-bodies 0).body.ir-body.blocks 0).instrs
+        0)
+      (tli.TliCompactInstr.BinOp
+        2
+        op
+        (tli.TliCompactValue.Var 0)
+        (tli.TliCompactValue.I64 7)
+        (tli.TliType.U32)))
+    (codec.tli-encode-bundle (& bundle))))
+
+;; The last byte at which two encodings of one length differ: the tag that is all
+;; the difference between the bundles.
+(define (tli-test-tag-at
+  [bytes : (& bytes (__tl_dyn-array u8))]
+  [other : (& other (__tl_dyn-array u8))]) : i64
+  (let
+    [at (- (array-length bytes) 1)]
+    (test.assert-i64-eq (array-length bytes) (array-length other) "one length")
+    (while (= (array-ref bytes at) (array-ref other at))
+      (-= at 1))
+    at))
+
+;; The first body of the bundle has a tag no reader knows. With the digest of the
+;; changed bytes, only the tag is wrong.
+(define (tli-test-body-tag-refused!
+  [bytes : (& bytes (__tl_dyn-array u8))]
+  [start : i64]
+  [length : i64]) : unit
+  (match (codec.tli-decode-directory-for
+    bytes
+    "test-build"
+    "linux-x86_64"
+    codec.TliTrust.Lazy)
+    [(codec.TliDirectoryResult.Err error)
+      (test.assert-true false error.message)]
+    [(codec.TliDirectoryResult.Ok directory)
+      (match (codec.tli-decode-compact-body-at
+        (& directory)
+        start
+        length
+        (&
+          (codec.tli-module-digest
+            bytes
+            (+ (le.read-u64 bytes 56) start)
+            length)))
+        [(codec.TliCompactBodyResult.Err error)
+          (tli-test-error! (& error) (tli.TliDecodeError.UnknownTag))]
+        [(codec.TliCompactBodyResult.Ok _)
+          (test.assert-true false "a tag past the last is read")])]))
+
+;; Rotr has the last operator tag, and one past it is refused. A gap in the tags
+;; would read as Add.
+(test
+  tli-compact-ir-binop-tag-past-the-last
+  (let
+    [add (tli-test-binop-bundle-bytes (tli.TliCompactBinOp.Add))]
+    [bytes (tli-test-binop-bundle-bytes (tli.TliCompactBinOp.Rotr))]
+    [at (tli-test-tag-at (& bytes) (& add))]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 20 "the last tag")
+    (set! (array-ref bytes at) (cast 21 : u8))
+    (tli-test-body-tag-refused!
+      (& bytes)
+      summary.inline-ir-offset
+      summary.inline-ir-len)))
+
+;; A bundle whose first instruction is INSTR.
+(define (tli-test-instr-bundle-bytes [instr : tli.TliCompactInstr]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set!
+      (array-ref
+        (array-ref (array-ref bundle.compact-bodies 0).body.ir-body.blocks 0).instrs
+        0)
+      instr)
+    (codec.tli-encode-bundle (& bundle))))
+
+;; Lend has the last instruction tag, and one past it is refused. Hydration drops a
+;; body that does not decode, so a last tag the reader refuses costs every inline of
+;; such a body and nothing else shows it.
+(test
+  tli-compact-ir-instr-tag-past-the-last
+  (let
+    [mov (tli-test-instr-bundle-bytes (Mov 2 (Var 0) (String)))]
+    [bytes (tli-test-instr-bundle-bytes (Lend 2 (Var 0) (String)))]
+    [at (tli-test-tag-at (& bytes) (& mov))]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 27 "the last tag")
+    (test.assert-true
+      (match (&
+        (array-ref
+          (array-ref (array-ref decoded.compact-bodies 0).body.ir-body.blocks 0).instrs
+          0))
+        [(tli.TliCompactInstr.Lend 2 (Var 0) (String)) true]
+        [_ false])
+      "a lend of a string reads back")
+    (set! (array-ref bytes at) (cast 28 : u8))
+    (tli-test-body-tag-refused!
+      (& bytes)
+      summary.inline-ir-offset
+      summary.inline-ir-len)))
+
+;; A bundle whose first instruction is `%2 = mov VALUE`.
+(define (tli-test-mov-bundle-bytes [value : tli.TliCompactValue]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set!
+      (array-ref
+        (array-ref (array-ref bundle.compact-bodies 0).body.ir-body.blocks 0).instrs
+        0)
+      (tli.TliCompactInstr.Mov 2 value (tli.TliType.U64)))
+    (codec.tli-encode-bundle (& bundle))))
+
+;; ElemPtr has the last type tag, and one past it is refused. Hydration drops a body
+;; that does not decode, so a last tag the reader refuses costs every inline of a
+;; body that reads a safe array, and nothing else shows it.
+(test
+  tli-compact-ir-type-tag-past-the-last
+  (let
+    [other (tli-test-instr-bundle-bytes (Load 2 (Var 0) (ElemPtr 8)))]
+    [bytes (tli-test-instr-bundle-bytes (Load 2 (Var 0) (ElemPtr 24)))]
+    ;; The size's low byte follows the tag.
+    [at (- (tli-test-tag-at (& bytes) (& other)) 1)]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 38 "the last tag")
+    (test.assert-true
+      (match (&
+        (array-ref
+          (array-ref (array-ref decoded.compact-bodies 0).body.ir-body.blocks 0).instrs
+          0))
+        [(tli.TliCompactInstr.Load 2 (Var 0) (ElemPtr 24)) true]
+        [_ false])
+      "a load of an array's data pointer reads back")
+    (set! (array-ref bytes at) (cast 39 : u8))
+    (tli-test-body-tag-refused!
+      (& bytes)
+      summary.inline-ir-offset
+      summary.inline-ir-len)))
+
+;; 10 is the last operand tag. 11 is a global's static data, which no instruction
+;; names.
+(test
+  tli-compact-ir-operand-tag-past-the-last
+  (let
+    [other (tli-test-mov-bundle-bytes (Function "_tl_const_pi"))]
+    [bytes (tli-test-mov-bundle-bytes (GlobalAddr "_tl_const_pi"))]
+    [at (tli-test-tag-at (& bytes) (& other))]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    (test.assert-i64-eq
+      (cast (array-ref bytes at) : i64)
+      1
+      "a global's address")
+    (test.assert-i64-eq (cast (array-ref other at) : i64) 2 "a function")
+    (for [tag : i64 (array (ann 11 : i64) 12 255)]
+      (set! (array-ref bytes at) (cast tag : u8))
+      (tli-test-body-tag-refused!
+        (& bytes)
+        summary.inline-ir-offset
+        summary.inline-ir-len))))
+
+(define (tli-test-init-bundle-bytes [init : tli.TliCompactGlobalInit]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set! (array-ref bundle.compact-globals 0).init init)
+    (codec.tli-encode-bundle (& bundle))))
+
+;; 11 is the last initializer tag.
+(test
+  tli-compact-global-init-tag-past-the-last
+  (let
+    [other (tli-test-init-bundle-bytes (Const (I64 0)))]
+    [bytes (tli-test-init-bundle-bytes (Const (F64Bits 0)))]
+    [at (tli-test-tag-at (& bytes) (& other))]
+    [decoded : tli.TliBundle
+      (tli-test-round-trip
+        (&
+          (tli-test-init-bundle-bytes
+            (StaticArray (__tl_make-array (cast 7 : u8) (cast 9 : u8))))))]
+    (match (& (array-ref decoded.compact-globals 0).init)
+      [(StaticArray raw)
+        (test.assert-i64-eq (array-length raw) 2 "the static data's length")
+        (test.assert-i64-eq (cast (array-ref raw 1) : i64) 9 "the static data")]
+      [_ (test.assert-true false "static data is read as a constant")])
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 4 "a float's bits")
+    (for [tag : i64 (array (ann 12 : i64) 255)]
+      (set! (array-ref bytes at) (cast tag : u8))
+      (tli-test-refresh-content! (&mut bytes))
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag)))))
+
+(define (tli-test-operand [kind : i64]) : tli.TliCompactValue
+  (match kind
+    [0 (Var 1)]
+    [1 (GlobalAddr "_tl_const_pi")]
+    [2 (Function "_tl_ext_pow")]
+    [3 (I64 -7)]
+    [4 (F64Bits 4614256656552045848)]
+    [5 (Bool true)]
+    [6 (Char 955)]
+    [7 (String "owned")]
+    [8 (StrDesc "borrowed")]
+    [9 (Bytes (__tl_make-array (cast 1 : u8) (cast 254 : u8)))]
+    [_ (Unit)]))
+
+(define (tli-test-operand-is? [value : (& tli.TliCompactValue)] [kind : i64]) : bool
+  (match value
+    [(Var id) (and (= kind 0) (= id 1))]
+    [(GlobalAddr name) (and (= kind 1) (string.eq name "_tl_const_pi"))]
+    [(Function name) (and (= kind 2) (string.eq name "_tl_ext_pow"))]
+    [(I64 n) (and (= kind 3) (= n -7))]
+    [(F64Bits bits) (and (= kind 4) (= bits 4614256656552045848))]
+    [(Bool flag) (and (= kind 5) flag)]
+    [(Char code) (and (= kind 6) (= code 955))]
+    [(String text) (and (= kind 7) (string.eq text "owned"))]
+    [(StrDesc text) (and (= kind 8) (string.eq text "borrowed"))]
+    [(Bytes raw) (and (= kind 9) (= (array-length raw) 2))]
+    [(Unit) (= kind 10)]))
+
+;; Every value an instruction can name survives the trip. A borrowed string's tag
+;; was past the reader's limit, so no package could be read that had one.
+(test
+  tli-compact-ir-operand-round-trip
+  (for [kind (iterator.range 0 11)]
+    (let
+      [bytes : (__tl_dyn-array u8)
+        (tli-test-mov-bundle-bytes (tli-test-operand kind))]
+      [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+      (test.assert-true
+        (match (&
+          (array-ref
+            (array-ref
+              (array-ref decoded.compact-bodies 0).body.ir-body.blocks
+              0).instrs
+            0))
+          [(Mov _ value _) (tli-test-operand-is? value kind)]
+          [_ false])
+        (str_cat.str-cat "operand kind " (string.int->string kind))))))
+
 ;; The compact IR section is decoded fail-closed: a body slice may not reach back
 ;; into the globals and body count, the body count and the body slices must
 ;; tile the section exactly, an extern-ref ABI stops at 2 and a `Char` is a
@@ -1732,9 +1985,7 @@
   (let
     [surrogate : tli.TliBundle (tli-test-compact-bundle)]
     [too-big : tli.TliBundle (tli-test-compact-bundle)]
-    (set!
-      (array-ref surrogate.compact-globals 0).init
-      (tli.TliCompactValue.Char 55296))
+    (set! (array-ref surrogate.compact-globals 0).init (Const (Char 55296)))
     (set!
       (array-ref too-big.compact-bodies 2).body.spmd-expr
       (tli.TliSpmdExpr.Literal (tli.TliSpmdLiteral.Char 1114112)))
@@ -1988,7 +2239,7 @@
     (tli-test-skim-rejects!
       (& bytes)
       (+ params 4 4)
-      38
+      39
       (tli.TliDecodeError.UnknownTag))
     (tli-test-skim-rejects!
       (& bytes)
@@ -2034,3 +2285,237 @@
             [(codec.TliFnRowResult.Err error)
               (tli-test-error! (& error) (tli.TliDecodeError.Flags))]
             [_ (test.assert-true false "demand accepted a damaged row")])]))))
+
+(test
+  tli-scratch-encode-order-independent
+  (let
+    [plain : tli.TliBundle (tli-test-bundle false)]
+    [compact : tli.TliBundle (tli-test-compact-bundle)]
+    [pool-a1 (codec.tli-collect-pool (& plain))]
+    [bytes-a1 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& plain))]
+    [pool-b1 (codec.tli-collect-pool (& compact))]
+    [bytes-b1 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& compact))]
+    [pool-b2 (codec.tli-collect-pool (& compact))]
+    [bytes-b2 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& compact))]
+    [pool-a2 (codec.tli-collect-pool (& plain))]
+    [bytes-a2 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& plain))]
+    (test.assert-i64-eq
+      pool-a1.len
+      pool-a2.len
+      "plain pool count independent of encode order")
+    (test.assert-i64-eq
+      pool-b1.len
+      pool-b2.len
+      "compact pool count independent of encode order")
+    (test.assert-true
+      (binary.compiler-incremental-binary-bytes-eq? (& bytes-a1) (& bytes-a2))
+      "plain bundle bytes identical across A-then-B and B-then-A")
+    (test.assert-true
+      (binary.compiler-incremental-binary-bytes-eq? (& bytes-b1) (& bytes-b2))
+      "compact bundle bytes identical across A-then-B and B-then-A")
+    (let
+      [decoded-a : tli.TliBundle (tli-test-round-trip (& bytes-a2))]
+      [decoded-b : tli.TliBundle (tli-test-round-trip (& bytes-b2))]
+      (test.assert-i64-eq
+        (array-length decoded-a.compact-bodies)
+        0
+        "plain decoded compact body count")
+      (test.assert-i64-eq
+        (array-length decoded-b.compact-bodies)
+        3
+        "compact decoded compact body count"))))
+
+(test
+  tli-sync-return-origin-flags-round-trip-and-reject-invalid
+  (let
+    [static-bundle : tli.TliBundle (tli-test-bundle false)]
+    [fresh-bundle : tli.TliBundle (tli-test-bundle false)]
+    [both-bits : i64
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+    (set!
+      (array-ref (array-ref static-bundle.modules 0).functions 0).is-extern
+      false)
+    (set!
+      (array-ref (array-ref static-bundle.modules 0).functions 0).summary.effect-flags
+      tli.tli-fn-sync-return-static)
+    (set!
+      (array-ref (array-ref static-bundle.modules 0).dispatches 0).summary.effect-flags
+      tli.tli-fn-sync-return-static)
+    (set!
+      (array-ref (array-ref fresh-bundle.modules 0).functions 0).is-extern
+      false)
+    (set!
+      (array-ref (array-ref fresh-bundle.modules 0).functions 0).summary.effect-flags
+      tli.tli-fn-sync-return-fresh)
+    (set!
+      (array-ref (array-ref fresh-bundle.modules 0).dispatches 0).summary.effect-flags
+      tli.tli-fn-sync-return-fresh)
+    (let
+      [dec-static : tli.TliBundle
+        (tli-test-round-trip (& (codec.tli-encode-bundle (& static-bundle))))]
+      [dec-fresh : tli.TliBundle
+        (tli-test-round-trip (& (codec.tli-encode-bundle (& fresh-bundle))))]
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-static.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-return-static
+        "static sync return origin flag round-trips on fn")
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-static.modules 0).dispatches 1).summary.effect-flags
+        tli.tli-fn-sync-return-static
+        "static sync return origin flag round-trips on dispatch")
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-fresh.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-return-fresh
+        "fresh sync return origin flag round-trips on fn")
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-fresh.modules 0).dispatches 1).summary.effect-flags
+        tli.tli-fn-sync-return-fresh
+        "fresh sync return origin flag round-trips on dispatch"))
+    ;; Both static and fresh bits set simultaneously must fail decode and skim.
+    (let
+      [bad-fn : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).is-extern
+        false)
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).summary.effect-flags
+        both-bits)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-fn))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_ (test.assert-true false "accepted fn with both sync bits set")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted fn with both sync bits set")]))))
+    ;; Dispatch with both sync bits set must fail decode.
+    (let
+      [bad-disp : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-disp.modules 0).dispatches 0).summary.effect-flags
+        both-bits)
+      (match (codec.tli-decode-bundle
+        (& (codec.tli-encode-bundle (& bad-disp))))
+        [(codec.TliBundleResult.Err err)
+          (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+        [_ (test.assert-true false "accepted dispatch with both sync bits set")]))
+    ;; Extern with sync return origin bit set must fail decode and skim.
+    (let
+      [bad-ext : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).is-extern
+        true)
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-return-fresh)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-ext))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_ (test.assert-true false "accepted extern with sync return flag")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted extern with sync return flag")]))))
+    ;; Arena-switch bit alone and with static bit round-trips on fn & dispatch.
+    (let
+      [sw-bundle : tli.TliBundle (tli-test-bundle false)]
+      [static-sw : i64
+        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-switches-arena)]
+      (set!
+        (array-ref (array-ref sw-bundle.modules 0).functions 0).is-extern
+        false)
+      (set!
+        (array-ref (array-ref sw-bundle.modules 0).functions 0).summary.effect-flags
+        static-sw)
+      (set!
+        (array-ref (array-ref sw-bundle.modules 0).dispatches 0).summary.effect-flags
+        tli.tli-fn-sync-switches-arena)
+      (let
+        [dec : tli.TliBundle
+          (tli-test-round-trip (& (codec.tli-encode-bundle (& sw-bundle))))]
+        (test.assert-i64-eq
+          (array-ref (array-ref dec.modules 0).functions 0).summary.effect-flags
+          static-sw
+          "static + switches-arena flags round-trip on fn")
+        (test.assert-i64-eq
+          (array-ref (array-ref dec.modules 0).dispatches 1).summary.effect-flags
+          tli.tli-fn-sync-switches-arena
+          "switches-arena flag round-trips on dispatch")))
+    ;; Fresh + switches-arena bits together must fail decode, skim, and dispatch.
+    (let
+      [fresh-sw : i64
+        (bit-or tli.tli-fn-sync-return-fresh tli.tli-fn-sync-switches-arena)]
+      [bad-fn : tli.TliBundle (tli-test-bundle false)]
+      [bad-disp : tli.TliBundle (tli-test-bundle false)]
+      [bad-ext : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).is-extern
+        false)
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).summary.effect-flags
+        fresh-sw)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-fn))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_
+            (test.assert-true
+              false
+              "accepted fn with fresh + switches-arena bits")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted fn with fresh + switches-arena bits")])))
+      (set!
+        (array-ref (array-ref bad-disp.modules 0).dispatches 0).summary.effect-flags
+        fresh-sw)
+      (match (codec.tli-decode-bundle
+        (& (codec.tli-encode-bundle (& bad-disp))))
+        [(codec.TliBundleResult.Err err)
+          (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+        [_
+          (test.assert-true
+            false
+            "accepted dispatch with fresh + switches-arena bits")])
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).is-extern
+        true)
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-switches-arena)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-ext))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_
+            (test.assert-true false "accepted extern with switches-arena flag")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted extern with switches-arena flag")]))))))

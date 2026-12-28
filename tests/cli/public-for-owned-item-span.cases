@@ -1,0 +1,146 @@
+do none
+target -
+opt -
+
+case for-owned-item-span-direct
+file for_direct.tl
+(define (close-fd [_fd : i64]) : unit unit)
+(defstruct Handle (:cleanup close-handle) (fd i64 (:cleanup close-fd)))
+(defstruct Pair (:cleanup close-pair) (a Handle (:owned)) (b Handle (:owned)))
+(define (main) : i64
+  (let [items : (Array Pair 1) (array (Pair (Handle 1) (Handle 10)))]
+    (for [item items] (match item [(Pair a _) (close-handle a)])) 0))
+end-file
+cwd {{dir}}
+step direct-prebuilt
+exec "{{compiler}}" check for_direct.tl --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/direct-prebuilt.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `item` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("for_direct.tl")) and $d[0].primary.start.line == 6 and $d[0].primary.start.column == 5 and $d[0].primary.end.line == 6 and $d[0].primary.end.column == 5 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("for_direct.tl")) and $d[0].secondary[0].span.start.line == 6 and $d[0].secondary[0].span.start.column == 5 and $d[0].secondary[0].span.end.line == 6 and $d[0].secondary[0].span.end.column == 65 and $d[0].secondary[0].label == "in expansion of macro `stdlib.core_macros/for` invoked here" and $d[0].secondary[0].macro_name == "stdlib.core_macros/for")' "{{dir}}/direct-prebuilt.json" >/dev/null
+step direct-source
+exec "{{compiler}}" check for_direct.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/direct-source.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `item` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("for_direct.tl")) and $d[0].primary.start.line == 6 and $d[0].primary.start.column == 5 and $d[0].primary.end.line == 6 and $d[0].primary.end.column == 5 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("for_direct.tl")) and $d[0].secondary[0].span.start.line == 6 and $d[0].secondary[0].span.start.column == 5 and $d[0].secondary[0].span.end.line == 6 and $d[0].secondary[0].span.end.column == 65 and $d[0].secondary[0].label == "in expansion of macro `stdlib.core_macros/for` invoked here" and $d[0].secondary[0].macro_name == "stdlib.core_macros/for")' "{{dir}}/direct-source.json" >/dev/null
+
+case for-owned-item-span-zipped
+file for_zipped.tl
+(defstruct Token (:cleanup cleanup-token) (value i64))
+(define (main) : i64
+  (for [token (array (Token 5))] [i (array 1)] unit)
+  0)
+end-file
+cwd {{dir}}
+step zipped-prebuilt
+exec "{{compiler}}" check for_zipped.tl --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/zipped-prebuilt.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -es 'map(.kind) == ["diagnostic","command-status"] and (.[0] | {line:3,column:3,byte_offset:78} as $start | .code == "E0211" and .message == "typecheck: cleanup obligation of `token` is not discharged at the end of its let scope" and .primary == {path:"for_zipped.tl",start:$start,end:$start} and .secondary == [{span:{path:"for_zipped.tl",start:$start,end:{line:3,column:52,byte_offset:127}},label:"in expansion of macro `stdlib.core_macros/for` invoked here",macro_name:"stdlib.core_macros/for"}])' "{{dir}}/zipped-prebuilt.json" >/dev/null
+step zipped-source
+exec "{{compiler}}" check for_zipped.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/zipped-source.json"
+exit 1
+stdout empty
+stderr empty
+sh cmp "{{dir}}/zipped-prebuilt.json" "{{dir}}/zipped-source.json"
+
+case for-owned-item-span-user-macro
+file for_same_file_macro.tl
+(import stdlib.comptime)
+(define (close-fd [_fd : i64]) : unit unit)
+(defstruct Handle (:cleanup close-handle) (fd i64 (:cleanup close-fd)))
+(defstruct Pair (:cleanup close-pair) (a Handle (:owned)) (b Handle (:owned)))
+(defmacro (wrap-for [bindings : ExprBindingClause ...] [body : Expr ...]) : unit
+  `(for ,@(comptime.expr-binding-clause-list->expr-list bindings) ,@body))
+(define (main) : i64
+  (let [items : (Array Pair 1) (array (Pair (Handle 1) (Handle 10)))]
+    (wrap-for [item items] (match item [(Pair a _) (close-handle a)])) 0))
+end-file
+file for_provider.tl
+(import stdlib.comptime)
+(defmacro (wrap-for [bindings : ExprBindingClause ...] [body : Expr ...]) : unit
+  `(for ,@(comptime.expr-binding-clause-list->expr-list bindings) ,@body))
+end-file
+file for_caller.tl
+(import for_provider)
+(define (close-fd [_fd : i64]) : unit unit)
+(defstruct Handle (:cleanup close-handle) (fd i64 (:cleanup close-fd)))
+(defstruct Pair (:cleanup close-pair) (a Handle (:owned)) (b Handle (:owned)))
+(define (main) : i64
+  (let [items : (Array Pair 1) (array (Pair (Handle 1) (Handle 10)))]
+    (for_provider.wrap-for [item items] (match item [(Pair a _) (close-handle a)])) 0))
+end-file
+cwd {{dir}}
+step same-file-prebuilt
+exec "{{compiler}}" check for_same_file_macro.tl --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/same-prebuilt.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `item` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("for_same_file_macro.tl")) and $d[0].primary.start.line == 6 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 2 and ($d[0].secondary[0].span.path | endswith("for_same_file_macro.tl")) and $d[0].secondary[0].span.start.line == 9 and $d[0].secondary[0].span.start.column == 5 and $d[0].secondary[0].label == "in expansion of macro `wrap-for` invoked here" and ($d[0].secondary[1].span.path | endswith("for_same_file_macro.tl")) and $d[0].secondary[1].span.start.line == 6 and $d[0].secondary[1].span.start.column == 4 and $d[0].secondary[1].label == "in expansion of macro `stdlib.core_macros/for` invoked here")' "{{dir}}/same-prebuilt.json" >/dev/null
+step same-file-source
+exec "{{compiler}}" check for_same_file_macro.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/same-source.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `item` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("for_same_file_macro.tl")) and $d[0].primary.start.line == 6 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 2 and ($d[0].secondary[0].span.path | endswith("for_same_file_macro.tl")) and $d[0].secondary[0].span.start.line == 9 and $d[0].secondary[0].span.start.column == 5 and $d[0].secondary[0].label == "in expansion of macro `wrap-for` invoked here" and ($d[0].secondary[1].span.path | endswith("for_same_file_macro.tl")) and $d[0].secondary[1].span.start.line == 6 and $d[0].secondary[1].span.start.column == 4 and $d[0].secondary[1].label == "in expansion of macro `stdlib.core_macros/for` invoked here")' "{{dir}}/same-source.json" >/dev/null
+step module-prebuilt
+exec "{{compiler}}" check for_caller.tl --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/module-prebuilt.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `item` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("for_provider.tl")) and $d[0].primary.start.line == 3 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 2 and ($d[0].secondary[0].span.path | endswith("for_caller.tl")) and $d[0].secondary[0].span.start.line == 7 and $d[0].secondary[0].span.start.column == 5 and $d[0].secondary[0].label == "in expansion of macro `for_provider/wrap-for` invoked here" and ($d[0].secondary[1].span.path | endswith("for_provider.tl")) and $d[0].secondary[1].span.start.line == 3 and $d[0].secondary[1].span.start.column == 4 and $d[0].secondary[1].label == "in expansion of macro `stdlib.core_macros/for` invoked here")' "{{dir}}/module-prebuilt.json" >/dev/null
+step module-source
+exec "{{compiler}}" check for_caller.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/module-source.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `item` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("for_provider.tl")) and $d[0].primary.start.line == 3 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 2 and ($d[0].secondary[0].span.path | endswith("for_caller.tl")) and $d[0].secondary[0].span.start.line == 7 and $d[0].secondary[0].span.start.column == 5 and $d[0].secondary[0].label == "in expansion of macro `for_provider/wrap-for` invoked here" and ($d[0].secondary[1].span.path | endswith("for_provider.tl")) and $d[0].secondary[1].span.start.line == 3 and $d[0].secondary[1].span.start.column == 4 and $d[0].secondary[1].label == "in expansion of macro `stdlib.core_macros/for` invoked here")' "{{dir}}/module-source.json" >/dev/null
+
+case for-owned-item-span-controls
+file control_provider.tl
+(defmacro (read-limit) : i64
+  `missing-template-name)
+
+(defmacro (wrap-let [x : Expr]) : Expr
+  `(let [owned ,x] unit))
+end-file
+file control_unbound_caller.tl
+(import control_provider)
+(define (main) : i64
+  (control_provider.read-limit))
+end-file
+file control_let_caller.tl
+(import control_provider)
+(define (close-fd [_fd : i64]) : unit unit)
+(defstruct Handle (:cleanup close-handle) (fd i64 (:cleanup close-fd)))
+(define (main) : i64
+   (control_provider.wrap-let (Handle 1))
+  0)
+end-file
+cwd {{dir}}
+step template-name-prebuilt
+exec "{{compiler}}" check control_unbound_caller.tl --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/name-prebuilt.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0201" and $d[0].message == "typecheck: unbound name missing-template-name" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 2 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_unbound_caller.tl")) and $d[0].secondary[0].span.start.line == 3 and $d[0].secondary[0].span.start.column == 3 and $d[0].secondary[0].label == "in expansion of macro `control_provider/read-limit` invoked here")' "{{dir}}/name-prebuilt.json" >/dev/null
+step template-name-source
+exec "{{compiler}}" check control_unbound_caller.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/name-source.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0201" and $d[0].message == "typecheck: unbound name missing-template-name" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 2 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_unbound_caller.tl")) and $d[0].secondary[0].span.start.line == 3 and $d[0].secondary[0].span.start.column == 3 and $d[0].secondary[0].label == "in expansion of macro `control_provider/read-limit` invoked here")' "{{dir}}/name-source.json" >/dev/null
+step template-let-prebuilt
+exec "{{compiler}}" check control_let_caller.tl --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/let-prebuilt.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `owned` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 5 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_let_caller.tl")) and $d[0].secondary[0].span.start.line == 5 and $d[0].secondary[0].span.start.column == 4 and $d[0].secondary[0].label == "in expansion of macro `control_provider/wrap-let` invoked here")' "{{dir}}/let-prebuilt.json" >/dev/null
+step template-let-source
+exec "{{compiler}}" check control_let_caller.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib --message-format json > "{{dir}}/let-source.json"
+exit 1
+stdout empty
+stderr empty
+sh jq -e -s '([.[] | select(.kind == "diagnostic")] as $d | ($d | length) == 1 and $d[0].code == "E0211" and $d[0].message == "typecheck: cleanup obligation of `owned` is not discharged at the end of its let scope" and ($d[0].primary.path | endswith("control_provider.tl")) and $d[0].primary.start.line == 5 and $d[0].primary.start.column == 4 and ($d[0].secondary | length) == 1 and ($d[0].secondary[0].span.path | endswith("control_let_caller.tl")) and $d[0].secondary[0].span.start.line == 5 and $d[0].secondary[0].span.start.column == 4 and $d[0].secondary[0].label == "in expansion of macro `control_provider/wrap-let` invoked here")' "{{dir}}/let-source.json" >/dev/null

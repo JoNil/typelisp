@@ -94,7 +94,7 @@
 ;; The option table, shared with the dispatcher's `--message-format` scan.
 (define (selfhost-expand-cli-options)
   (:cold) : String
-  "--at <line:column> --max-bytes <n> --max-depth <n> --generated-declarations --types --manifest-path <file> --dependency-macros-from-source --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace")
+  "--at <line:column> --max-bytes <n> --max-depth <n> --generated-declarations --types --manifest-path <file> --dependency-macros-from-source --stdlib-root <dir> --comptime-fuel <n> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace")
 
 ;; Parse the `expand` config from arguments starting at `start`. `count` is
 ;; `(arg-count)`.
@@ -197,6 +197,8 @@
           (set! input-path (string.copy (& args.arg)))
           (set! has-input true)]))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+    (compiler_driver_core.compiler-driver-use-comptime-fuel!
+      options.paths.comptime-fuel)
     (cond
       [args.failed (Err args.error)]
       [(and (not has-input) (not has-manifest))

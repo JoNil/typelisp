@@ -2,31 +2,28 @@
 
 ;; clean_cli_core.tl - Selfhost clean command logic.
 ;;
-;; Removes deterministic TypeLisp build artifacts and the dedicated ad-hoc
-;; experiment subtree. Source-file cleanup targets default source-adjacent
-;; outputs; package cleanup targets the manifest's package output directory;
-;; experiment cleanup is constrained to the manifest's target/exp directory.
+;; Removes deterministic TypeLisp build artifacts. Source-file cleanup targets
+;; default source-adjacent outputs; package cleanup targets the manifest's
+;; package output directory.
 (import stdlib.iterator)
 (import stdlib.io)
 (import stdlib.fs)
 (import build_cli_core)
 (import build_package_generation as pg)
+(import build_artifact_generation as gen)
 (import build_run_core as build_run)
 (import tli_cli_core as tli_cli)
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
 (import compiler_load as load)
 (import stdlib.string)
-(import stdlib.sort)
-(import (sort.vec String) as clean_sort)
 (import compiler_diagnostic as diagnostic)
 (import source_text_core as source_text)
 (import stdlib.str_cat_runtime as str_cat)
 
 (defenum CleanConfig
   (Source String bool)
-  (Package String bool bool)
-  (Experiments String bool bool))
+  (Package String bool bool))
 
 (defenum ResultCleanConfig
   (:must-use)
@@ -117,72 +114,6 @@
           (clean-report true path)
           0]
         [else (clean-remove path directory? true)])]))
-
-(define (clean-remove-tree-entry [path : String])
-  (:cold) : i64
-  (if (clean-vcs-metadata-path? path)
-    (begin
-      (events.report-error
-        (str_cat.str-cat "clean: refusing VCS metadata path " path ""))
-      1)
-    (match (fs.try-file-kind-no-follow (& path))
-      [(ErrFsFileKind error)
-        (clean-report-error "clean: failed to inspect " path error)]
-      [(OkFsFileKind kind)
-        (cond
-          [(fs.file-kind-directory? kind) (clean-remove-tree-dir path)]
-          [(fs.file-kind-regular? kind) (clean-remove path false false)]
-          [else
-            (events.report-error
-              (str_cat.str-cat
-                "clean: refusing symbolic link or special filesystem node "
-                path
-                ""))
-            1])])))
-
-(define (clean-remove-tree-entries
-  [root : (& root str)]
-  [entries : fs.FsStringVector])
-  (:cold) : i64
-  (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
-    (let
-      [name : String (fs.string-vector-get (& entries) index "")]
-      [path : String (fs.path-join root (& name))]
-      [status : i64 (clean-remove-tree-entry path)]
-      (unless (= status 0) (return status))))
-  0)
-
-(define (clean-remove-tree-dir [path : String])
-  (:cold) : i64
-  (match (fs.try-read-dir (& path))
-    [(ErrIoStringVector error)
-      (clean-report-error "clean: failed to read directory " path error)]
-    [(OkIoStringVector entries)
-      (let
-        [sorted : fs.FsStringVector entries]
-        (clean_sort.sort! (&mut sorted.items) sort.string-less?)
-        (let
-          [status : i64 (clean-remove-tree-entries path sorted)]
-          (if (= status 0)
-            (clean-remove path true false)
-            status)))]))
-
-(define (clean-remove-tree [dry-run : bool] [path : String])
-  (:cold) : i64
-  (match (io.try-file-exists? (& path))
-    [(ErrIoBool error)
-      (clean-report-error "clean: failed to inspect " (& path) error)]
-    [(OkIoBool exists)
-      (cond
-        [(not exists) 0]
-        [dry-run
-          (clean-report true path)
-          0]
-        [else
-          (let
-            [status : i64 (clean-remove-tree-entry (string.copy (& path)))]
-            (when (= status 0) (clean-report false path))
-            status)])]))
 
 (define (clean-merge-status [left : i64] [right : i64])
   (:cold) : i64
@@ -376,6 +307,28 @@
         (str_cat.str-cat "clean: refusing unsafe artifact path " path ""))
       1)))
 
+(define (clean-package-directory? [path : (& str)]) : bool
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind) (fs.file-kind-directory? kind)]
+    [(ErrFsFileKind error) (io.error-not-found? error)]))
+
+(define (clean-package-generations [dir : (& str)] [dry-run : bool]) : i64
+  (let
+    [parent (pg.generations-dir dir)]
+    (when (gen.absent? (& parent)) (return 0))
+    (unless
+      (clean-package-directory? (& parent))
+      (events.report-error
+        (str_cat.str-cat "clean: refusing unsafe generations path " parent))
+      (return 1))
+    (when dry-run (clean-report true parent) (return 0))
+    (if (pg.clean-generations! dir)
+      0
+      (begin
+        (events.report-error
+          (str_cat.str-cat "clean: failed to clean generations " parent))
+        1))))
+
 (define (clean-package-profile-outputs
   [manifest-dir : String]
   [name : String]
@@ -383,7 +336,21 @@
   [profile : pkg_profile.PackageProfile])
   (:cold) : i64
   (let
+    [output-dir
+      (build_cli_core.build-package-output-dir-profile
+        (string.copy (& manifest-dir))
+        (& name)
+        profile)]
+    [dep-dir
+      (load.compiler-load-join-root-path (string.copy (& output-dir)) "deps")]
     [status : i64 0]
+    (unless
+      (and
+        (clean-package-directory? (& (fs.dirname (& output-dir))))
+        (clean-package-directory? (& output-dir))
+        (clean-package-directory? (& dep-dir)))
+      (events.report-error "clean: refusing unsafe package output directory")
+      (return 1))
     (set!
       status
       (clean-merge-status
@@ -497,20 +464,30 @@
             (& manifest-dir)
             (& name)
             profile))))
-    (let
-      [output-dir : String
-        (build_cli_core.build-package-output-dir-profile
+    (set!
+      status
+      (clean-merge-status
+        status
+        (clean-remove-package-file
           (string.copy (& manifest-dir))
           (& name)
-          profile)]
-      [generations : String (pg.generations-dir (& output-dir))]
-      [dependency-asm : String
-        (tli_cli.tli-package-dependency-path
-          (&
-            (build_cli_core.build-package-asm-path-profile
-              (& manifest-dir)
-              (& name)
-              profile)))]
+          dry-run
+          (tli_cli.tli-package-dependency-path
+            (&
+              (build_cli_core.build-package-asm-path-profile
+                (& manifest-dir)
+                (& name)
+                profile))))))
+    (for [c-path
+      (array
+        (build_cli_core.build-package-c-header-path-profile
+          (& manifest-dir)
+          (& name)
+          profile)
+        (build_cli_core.build-package-c-manifest-path-profile
+          (& manifest-dir)
+          (& name)
+          profile))]
       (set!
         status
         (clean-merge-status
@@ -519,35 +496,35 @@
             (string.copy (& manifest-dir))
             (& name)
             dry-run
-            (string.copy (& dependency-asm)))))
+            (string.copy (& c-path)))))
       (set!
         status
         (clean-merge-status
           status
-          (clean-remove-package-dir
+          (clean-remove-package-file
             (string.copy (& manifest-dir))
             (& name)
             dry-run
-            (fs.dirname (& dependency-asm)))))
-      ;; Generations are directories, removed whole; an unsafe output
-      ;; directory is refused below.
-      (when
-        (clean-package-artifact-safe?
-          (string.copy (& manifest-dir))
-          (& name)
-          (& generations))
+            (tli_cli.tli-package-dependency-path (& c-path))))))
+    (let
+      [dirs (__tl_make-array String 2)]
+      (set! (array-ref dirs 0) dep-dir)
+      (set! (array-ref dirs 1) output-dir)
+      (for [dir (& dirs)]
         (set!
           status
-          (clean-merge-status status (clean-remove-tree dry-run generations))))
-      (set!
-        status
-        (clean-merge-status
-          status
-          (clean-remove-package-dir
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
-            dry-run
-            output-dir))))
+          (clean-merge-status status (clean-package-generations dir dry-run)))
+        (when
+          (or dry-run (pg.dir-empty? dir))
+          (set!
+            status
+            (clean-merge-status
+              status
+              (clean-remove-package-dir
+                (string.copy (& manifest-dir))
+                (& name)
+                dry-run
+                (string.copy dir)))))))
     status))
 
 (define (clean-package-profile
@@ -567,6 +544,10 @@
         (pkg_profile.clone-package-profile (& profile)))]
     [target-dir : String (fs.dirname (& output-dir))]
     ;; A missing target has no outputs. Avoid creating a lock file there.
+    (unless
+      (clean-package-directory? (& target-dir))
+      (events.report-error "clean: refusing unsafe package target directory")
+      (return 1))
     (match (io.try-file-exists? (& target-dir))
       [(ErrIoBool error)
         (return
@@ -645,64 +626,8 @@
       [(CompilerLoadNoPath) (clean-missing-manifest)]
       [(CompilerLoadSomePath path) (clean-package-from-path path dry-run)])))
 
-(define (clean-experiments-artifact-path
-  [manifest-path : (& manifest-path str)])
-  (:cold) : String
-  (load.compiler-load-normalize-path
-    (load.compiler-load-join-root-path
-      (load.compiler-load-dirname manifest-path)
-      "target/exp")))
-
-(define (clean-experiments-artifact-safe?
-  [manifest-path : (& manifest-path str)]
-  [path : (& path str)])
-  (:cold) : bool
-  (let
-    [expected : String (clean-experiments-artifact-path manifest-path)]
-    [normalized : String (load.compiler-load-normalize-path path)]
-    (and
-      (not (clean-dangerous-path? normalized))
-      (string.eq normalized expected)
-      (or
-        (string.eq expected "target/exp")
-        (source_text.ends-with? expected "/target/exp")
-        (source_text.ends-with? expected "\\target\\exp")))))
-
-(define (clean-experiments-from-path
-  [manifest-path : (& manifest-path str)]
-  [dry-run : bool])
-  (:cold) : i64
-  (match (build_cli_core.build-load-manifest (string.copy manifest-path))
-    [(Err failure)
-      (build_cli_core.build-package-print-failure failure)
-      1]
-    [(Ok _)
-      (let
-        [path : String (clean-experiments-artifact-path manifest-path)]
-        (if (clean-experiments-artifact-safe? manifest-path path)
-          (clean-remove-tree dry-run path)
-          (begin
-            (events.report-error
-              (str_cat.str-cat
-                "clean: refusing unsafe experiment artifact path "
-                path
-                ""))
-            1)))]))
-
-(define (clean-experiments
-  [manifest-path : String]
-  [has-manifest : bool]
-  [dry-run : bool])
-  (:cold) : i64
-  (let
-    [resolved-manifest : load.CompilerLoadMaybePath
-      (load.compiler-load-select-manifest-path manifest-path has-manifest)]
-    (match resolved-manifest
-      [(CompilerLoadNoPath) (clean-missing-manifest)]
-      [(CompilerLoadSomePath path) (clean-experiments-from-path path dry-run)])))
-
 (define (clean-cli-options) : String
-  "--dry-run --experiments --manifest-path <file>")
+  "--dry-run --manifest-path <file>")
 
 (define (clean-config-from [idx : i64] [count : i64])
   (:cold) : ResultCleanConfig
@@ -713,17 +638,10 @@
     [has-source : bool false]
     [manifest : String ""]
     [has-manifest : bool false]
-    [experiments : bool false]
     [dry-run : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(string.eq args.name "--dry-run") (set! dry-run true)]
-        [(string.eq args.name "--experiments")
-          (if experiments
-            (cli_option.cli-args-fail!
-              (&mut args)
-              "clean: --experiments was provided more than once")
-            (set! experiments true))]
         [(string.eq args.name "--manifest-path")
           (if has-manifest
             (cli_option.cli-args-fail!
@@ -745,10 +663,7 @@
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
         (Err "clean: cannot combine a source file with --manifest-path")]
-      [(and has-source experiments)
-        (Err "clean: cannot combine a source file with --experiments")]
       [has-source (Ok (Source source dry-run))]
-      [experiments (Ok (Experiments manifest has-manifest dry-run))]
       [else (Ok (Package manifest has-manifest dry-run))])))
 
 (define (clean-run-from [idx : i64] [count : i64])
@@ -758,9 +673,7 @@
       (match config
         [(Source source dry-run) (clean-source source dry-run)]
         [(Package manifest has-manifest dry-run)
-          (clean-package manifest has-manifest dry-run)]
-        [(Experiments manifest has-manifest dry-run)
-          (clean-experiments manifest has-manifest dry-run)])]
+          (clean-package manifest has-manifest dry-run)])]
     [(Err message)
       (events.report-error message)
       1]))

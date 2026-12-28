@@ -85,7 +85,8 @@ stderr contains --trace-passes                 Trace optimizer pass/function siz
 run repl -h
 stderr contains REPL Commands:
 run clean -h
-stderr contains --experiments
+stderr contains --dry-run
+stderr not-contains --experiments
 
 case explain
 step explain-detailed

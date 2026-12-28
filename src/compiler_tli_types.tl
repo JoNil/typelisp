@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  19)
+  27)
 (define tli-header-size : i64
   144)
 
@@ -89,7 +89,8 @@
   (MutPtr (Box TliType))
   (Slice (Box TliType))
   (CFunc (Box TliType) i64)
-  (Invalidate String (Box TliType)))
+  (Invalidate String (Box TliType))
+  (ElemPtr i64))
 
 (defenum TliCleanup
   (No)
@@ -191,6 +192,7 @@
       (TliType.Ref (string.copy l) (box (tli-clone-type (& (deref inner)))))]
     [(TliType.MutRef l inner)
       (TliType.MutRef (string.copy l) (box (tli-clone-type (& (deref inner)))))]
+    [(TliType.ElemPtr size) (TliType.ElemPtr size)]
     [(TliType.Invalidate l inner)
       (TliType.Invalidate
         (string.copy l)
@@ -282,8 +284,22 @@
 ;; its own choice (#11653).
 (define tli-fn-stores-chosen-arena : i64
   262144)
+
+;; Every exit path returns static text (sync return origin 1).
+(define tli-fn-sync-return-static : i64
+  524288)
+
+;; Every exit path returns static text or a fresh allocation in the caller's
+;; active arena (sync return origin 2).
+(define tli-fn-sync-return-fresh : i64
+  1048576)
+
+;; The function may transitively switch the active arena (or invoke an indirect
+;; or foreign callee that could).
+(define tli-fn-sync-switches-arena : i64
+  2097152)
 (define tli-fn-effect-flags-mask : i64
-  524287)
+  4194303)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -485,7 +501,6 @@
 
 (defenum TliCompactValue
   (Var i64)
-  (Global String)
   (GlobalAddr String)
   (Function String)
   (I64 i64)
@@ -495,7 +510,11 @@
   (String String)
   (StrDesc String)
   (Bytes (__tl_dyn-array u8))
-  (Unit)
+  (Unit))
+
+;; A compact global's initializer: a literal, or a constant array's static data.
+(defenum TliCompactGlobalInit
+  (Const TliCompactValue)
   (StaticArray (__tl_dyn-array u8)))
 
 (defstruct TliCompactCallArgs
@@ -508,8 +527,6 @@
   (Mul)
   (Div)
   (Mod)
-  (SafeDiv)
-  (SafeMod)
   (Eq)
   (Ne)
   (Lt)
@@ -546,6 +563,7 @@
   (Mov i64 TliCompactValue TliType)
   (Alloc i64 TliType)
   (AddrOf i64 i64 i64)
+  (Lend i64 TliCompactValue TliType)
   (Gep i64 TliCompactValue TliCompactValue TliType)
   (Load i64 TliCompactValue TliType)
   (StoreOwned TliCompactValue TliCompactValue TliType)
@@ -660,7 +678,7 @@
   (symbol String)
   (ty TliType)
   (flags i64)
-  (init TliCompactValue))
+  (init TliCompactGlobalInit))
 
 (define (tli-compact-ir-body-empty) : TliCompactIrBody
   (TliCompactIrBody

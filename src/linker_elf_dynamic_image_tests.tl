@@ -159,6 +159,9 @@
     "/lib64/ld-linux-x86-64.so.2"
     ""
     "$ORIGIN/lib"
+    false
+    false
+    0
     dynamic.df-bind-now
     (bit-or dynamic.df-1-now dynamic.df-1-pie)
     true
@@ -172,6 +175,9 @@
     ""
     "libdemo.so.1"
     ""
+    false
+    false
+    0
     dynamic.df-bind-now
     dynamic.df-1-now
     false
@@ -672,6 +678,9 @@
           "/lib64/ld-linux-x86-64.so.2"
           ""
           ""
+          false
+          false
+          0
           dynamic.df-bind-now
           dynamic.df-1-now
           true
@@ -1871,6 +1880,9 @@
     "/lib64/ld-linux-x86-64.so.2"
     ""
     "$ORIGIN/lib"
+    false
+    false
+    0
     (cast 0 : u64)
     dynamic.df-1-pie
     true
@@ -2442,6 +2454,9 @@
         ""
         "libdemo.so.1"
         ""
+        false
+        false
+        0
         dynamic.df-bind-now
         dynamic.df-1-now
         false
@@ -2631,3 +2646,98 @@
           (string.contains (& why) "mysec")
           (string.contains (& why) "undefined symbol"))
         why)]))
+
+(define (link-pie-with-plan [plan : loader.LoaderPlan]) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 64)]
+    [dead : i64 (section! (&mut g) ".text.dead" input.code 64)]
+    [data : i64 (section! (&mut g) ".data" input.data 16)]
+    [start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [_dead-sym : i64 (symbol! (&mut g) "dead_fn" dead 0 2)]
+    [puts : i64 (symbol! (&mut g) "puts" graph.undefined 0 0)]
+    [out : i64 (symbol! (&mut g) "stdout" graph.undefined 0 0)]
+    [names : (__tl_dyn-array String) (__tl_make-array String 2)]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (set! (array-ref names 0) "puts")
+    (set! (array-ref names 1) "stdout")
+    (edge! (&mut g) text 4 puts r-plt32 -4)
+    (edge! (&mut g) text 12 puts r-rex-gotpcrelx -4)
+    (edge! (&mut g) text 20 start r-pc32 -4)
+    (edge! (&mut g) text 28 out r-rex-gotpcrelx -4)
+    (edge! (&mut g) data 0 puts r-64 0)
+    (edge! (&mut g) data 8 start r-64 0)
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 2)
+      (& (selection (& names)))
+      (& plan)
+      "_start")))
+
+(test
+  dynamic-image-rpath-build-id-and-gc-sections
+  (let
+    [plan : loader.LoaderPlan (pie-plan)]
+    [no-gc-plan : loader.LoaderPlan (pie-plan)]
+    (set! plan.runpath "/opt/custom/lib")
+    (set! plan.use-rpath true)
+    (set! plan.build-id 1)
+    (set! plan.gc-sections true)
+    (set! no-gc-plan.runpath "/opt/custom/lib")
+    (set! no-gc-plan.use-rpath true)
+    (set! no-gc-plan.build-id 2)
+    (set! no-gc-plan.gc-sections false)
+    (match (link-pie-with-plan plan)
+      [(Ok gc-img)
+        (let
+          [rpath-tag : bool false]
+          [note-sec : i64 -1]
+          [text-size : i64 0]
+          (for [i (iterator.range 0 (array-length gc-img.dynamic))]
+            (when
+              (= (array-ref gc-img.dynamic i).tag dynamic.dt-rpath)
+              (set! rpath-tag true)))
+          (for [i (iterator.range 0 (array-length gc-img.sections))]
+            (let
+              [sec (& (array-ref gc-img.sections i))]
+              (when
+                (string.eq (& sec.name) ".note.gnu.build-id")
+                (set! note-sec i))
+              (when (string.eq (& sec.name) ".text") (set! text-size sec.size))))
+          (test.assert-true rpath-tag "DT_RPATH emitted")
+          (test.assert-true (>= note-sec 0) "SHA-1 build-id section emitted")
+          (test.assert-i64-eq
+            (array-ref gc-img.sections note-sec).size
+            36
+            "SHA-1 build-id note size")
+          (test.assert-i64-eq
+            text-size
+            64
+            "dead section dropped by gc-sections"))]
+      [(Err why) (test.assert-owned-string-eq why "" "rpath + sha1 + gc")])
+    (match (link-pie-with-plan no-gc-plan)
+      [(Ok full-img)
+        (let
+          [note-sec : i64 -1]
+          [text-size : i64 0]
+          (for [i (iterator.range 0 (array-length full-img.sections))]
+            (let
+              [sec (& (array-ref full-img.sections i))]
+              (when
+                (string.eq (& sec.name) ".note.gnu.build-id")
+                (set! note-sec i))
+              (when (string.eq (& sec.name) ".text") (set! text-size sec.size))))
+          (test.assert-true (>= note-sec 0) "SHA-256 build-id section emitted")
+          (test.assert-i64-eq
+            (array-ref full-img.sections note-sec).size
+            48
+            "SHA-256 build-id note size")
+          (test.assert-i64-eq text-size 128 "dead section kept without gc"))]
+      [(Err why) (test.assert-owned-string-eq why "" "rpath + sha256 + no-gc")])))

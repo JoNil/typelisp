@@ -518,11 +518,7 @@
   (:cold) : parser.ResultAstProgramRecovery
   (match entry
     [(Text source)
-      (parser.parse-ast-source-recovery-diagnostic
-        (string.copy path)
-        (& source)
-        cfgs
-        error-limit)]
+      (compiler_load.compiler-load-parse-root path (& source) cfgs error-limit)]
     [(Parsed program)
       (parser.ResultAstProgramRecovery.Parsed
         program
@@ -770,9 +766,10 @@
         (compiler_load.clone-compiler-pkg-deps deps)))
     (match (tli_cli.tli-open-catalog-for-session!
       (& load-state)
-      entry-path
+      false
       target
       stdlib-roots
+      cfgs
       cfgs
       1
       false
@@ -782,26 +779,19 @@
           (box
             (cdiag.compiler-diagnostic-at-start (string.copy entry-path) msg)))]
       [(Ok)
-        (if overlay-active
-          (let
-            [profile
-              (compiler_load.compiler-load-session-package-profile
-                (& load-state))]
-            (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
-              load-state
-              true)
-            (tli_cli.tli-check-overlay-package-dep-tlci!
-              profile
-              manifest-dir
-              deps))
-          (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
-            (& load-state)
-            manifest-dir
-            deps
-            target
-            graph-cfgs
-            graph-roots
-            false))])))
+        (when
+          overlay-active
+          (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
+            load-state
+            true))
+        (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
+          (& load-state)
+          manifest-dir
+          deps
+          target
+          graph-cfgs
+          graph-roots
+          false)])))
 
 (define (compiler-check-package-finish-tli-and-deps!)
   (:cold) : unit
@@ -1167,9 +1157,10 @@
     (cfg compile-profile (compiler-check-profile-start))
     (match (tli_cli.tli-open-catalog-for-session!
       (& (compiler_load.compiler-load-serial-test-session-state))
-      path
+      false
       (compiler-check-target-from-cfgs cfgs)
       (& stdlib-roots)
+      cfgs
       cfgs
       1
       false

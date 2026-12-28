@@ -474,7 +474,7 @@
       [(I32) (surface-ast-write-i64! out 1)]
       [(I16) (surface-ast-write-i64! out 2)]
       [(I8) (surface-ast-write-i64! out 3)]
-      [(U64) (surface-ast-write-i64! out 4)]
+      [(or (ElemPtr _) (U64)) (surface-ast-write-i64! out 4)]
       [(U32) (surface-ast-write-i64! out 5)]
       [(U16) (surface-ast-write-i64! out 6)]
       [(U8) (surface-ast-write-i64! out 7)]

@@ -500,7 +500,6 @@
         [st (mir_obj.mir-data-sink-begin-unit sink)]
         (mir_obj.mir-data-sink-push-align! sink 8)
         (mir_obj.mir-data-sink-push-global! sink "root_blob")
-        (unless coff (mir_obj.mir-data-sink-push-type-object! sink "root_blob"))
         (mir_obj.mir-data-sink-push-label! sink "root_blob")
         (mir_obj.mir-data-sink-push-bytes!
           sink
@@ -1138,10 +1137,9 @@
     [lbl-entry (ir_types.compiler-ir-label "entry")]
     [lbl-body (ir_types.compiler-ir-label "while_body.1")]
     [lbl-bounds (ir_types.compiler-ir-label "_i1.bounds_ok.2")]
-    ;; Data unit in .rodata to verify `.section .rodata` and `.type ,@object`.
+    ;; Data unit in .rodata to verify `.section .rodata`.
     (let
       [ro-st (mir_obj.mir-data-sink-begin-unit sink)]
-      (mir_obj.mir-data-sink-push-type-object! sink "ro_item")
       (mir_obj.mir-data-sink-push-label! sink "ro_item")
       (mir_obj.mir-data-sink-push-word-const! sink 7 8)
       (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 0 ro-st))
@@ -1245,9 +1243,6 @@
         (test.assert-true
           (string.contains (& printed) ".section .rodata\n")
           "ELF rodata uses .section .rodata")
-        (test.assert-true
-          (string.contains (& printed) "    .type ro_item,@object\n")
-          "ELF data .type omits space after comma")
         (test.assert-true
           (string.contains (& printed) "    movq %rax, 0(%rsp)\n")
           "stack zero-disp prints 0(%rsp)")

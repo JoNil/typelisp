@@ -21,11 +21,10 @@
     (with
       ([root
           (rooted.open-root "." rooted.never-cancelled)
-          rooted.drop-directory]
-        [pins (stage.new-identities) stage.drop-identities])
+          rooted.drop-directory])
       (match (stage.materialize-into
         (& checked)
-        (stage.Target (& root) (&mut pins))
+        (& root)
         record-lookup
         stage.never-cancelled
         (stage.Options false))
