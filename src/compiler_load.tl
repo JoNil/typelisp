@@ -143,33 +143,67 @@
 (defstruct DiskInput
   (path String)
   (status DiskStatus)
-  (text String))
+  (text String)
+  (users (__tl_dyn-array bool))
+  (retired bool))
 
 (import (vector.vector DiskInput core) as disk_inputs)
 
 (defstruct DiskObserver
   (owner arena.Arena)
-  (inputs disk_inputs.Vec))
+  (inputs disk_inputs.Vec)
+  (reads load_path_map.Map)
+  (probes load_path_map.Map)
+  (document i64)
+  (retired i64)
+  (bytes i64)
+  (retired-bytes i64))
 
 (define (disk-observer) : (MutPtr DiskObserver)
   (compiler-load-session-data compiler-load-active-session-state).disk-observer)
 
 (define (observe-disk!) : unit
+  (unless (ptr-null? (disk-observer)) (return unit))
   (let
     [owner
       (compiler-load-session-data compiler-load-active-session-state).owner-arena-handle]
-    (set!
-      (compiler-load-session-data compiler-load-active-session-state).disk-observer
-      (in-arena
-        owner
-        (unsafe
-          (__tl_array-data
-            (__tl_make-array (DiskObserver owner (disk_inputs.new)))))))))
+    (in-arena
+      owner
+      (let
+        [log
+          (DiskObserver
+            owner
+            (disk_inputs.new)
+            (load_path_map.new)
+            (load_path_map.new)
+            0
+            0
+            0
+            0)]
+        (set!
+          (compiler-load-session-data compiler-load-active-session-state).disk-observer
+          (unsafe
+            (__tl_array-data (__tl_make-array log))))))))
 
 (define (disk-probe? [status : (& DiskStatus)]) : bool
   (match status
     [(or (Probed _) (ProbeError)) true]
     [_ false]))
+
+(define (disk-index [paths : (& load_path_map.Map)] [path : (& str)]) : i64
+  (load_path_map.lookup-value-or (load_path_map.get-borrowed paths path) -1))
+
+(define (use-disk-input! [log : (&mut DiskObserver)] [index : i64]) : bool
+  (when (< index 0) (return false))
+  (let
+    [input (&mut (array-ref log.inputs.slots index))]
+    (when input.retired (return false))
+    (in-arena
+      log.owner
+      (while (<= (array-length input.users) log.document)
+        (__tl_array-push! input.users false))
+      (set! (array-ref input.users log.document) true))
+    true))
 
 (define (record-disk!
   [state : (& CompilerLoadSessionState)]
@@ -181,18 +215,52 @@
     (when (ptr-null? slot) (return unit))
     (unsafe
       (let
-        [observer (ptr-read slot)]
+        [log (ptr-read slot)]
+        [probe (disk-probe? (& status))]
+        [index
+          (disk-index
+            (if probe
+              (& log.probes)
+              (& log.reads))
+            path)]
         (unless
-          (any? [input (disk_inputs.view (& observer.inputs))]
-            (and
-              (string.eq (& input.path) path)
-              (= (disk-probe? (& input.status)) (disk-probe? (& status)))))
+          (use-disk-input! (&mut log) index)
           (in-arena
-            observer.owner
-            (disk_inputs.push-ref!
-              (&mut observer.inputs)
-              (DiskInput (string.copy path) status (string.copy text))))
-          (ptr-write! slot observer))))))
+            log.owner
+            (let
+              [users (__tl_make-array bool (+ log.document 1))]
+              (set! (array-ref users log.document) true)
+              (+= log.bytes (string.string-length text))
+              (load_path_map.insert-ref!
+                (if probe
+                  (&mut log.probes)
+                  (&mut log.reads))
+                (string.copy path)
+                log.inputs.len)
+              (disk_inputs.push-ref!
+                (&mut log.inputs)
+                (DiskInput
+                  (string.copy path)
+                  status
+                  (string.copy text)
+                  users
+                  false))))
+          (ptr-write! slot log))))))
+
+(define (cached-disk-input
+  [state : (& CompilerLoadSessionState)]
+  [key : (& CompilerLoadProgramCacheKey)]) : i64
+  (let
+    [slot (compiler-load-session-data state).disk-observer]
+    (if (ptr-null? slot)
+      -1
+      (match key.kind
+        [(CompilerLoadProgramEmbedded) -1]
+        [(CompilerLoadProgramFile)
+          (unsafe
+            (let
+              [log (ptr-read slot)]
+              (disk-index (& log.reads) (& (ci.intern-str key.path-id)))))]))))
 
 (define (probe-disk [state : (& CompilerLoadSessionState)] [path : (& str)]) : io.ResultIoBool
   (let
@@ -799,7 +867,7 @@
 
 (defenum CompilerLoadProgramCacheSlot
   (CompilerLoadProgramCacheEmpty)
-  (CompilerLoadProgramCacheFull CompilerLoadProgramCacheKey ast.AstProgram))
+  (CompilerLoadProgramCacheFull CompilerLoadProgramCacheKey ast.AstProgram i64))
 
 (defenum CompilerLoadProgramAdmissionSlot
   (CompilerLoadProgramAdmissionEmpty)
@@ -4661,9 +4729,18 @@
     (match (&
       (array-ref (compiler-load-session-data state).program-cache index))
       [(CompilerLoadProgramCacheEmpty) (break)]
-      [(CompilerLoadProgramCacheFull slot-key program)
+      [(CompilerLoadProgramCacheFull slot-key program input)
         (when
           (compiler-load-program-cache-key-equal? (& slot-key) key)
+          (unless
+            (or
+              (< input 0)
+              (unsafe
+                (let
+                  [log
+                    (ptr-read (compiler-load-session-data state).disk-observer)]
+                  (use-disk-input! (&mut log) input))))
+            (break))
           (return (CompilerLoadProgramCacheHit (ast.clone-ast-program program))))]))
   (CompilerLoadProgramCacheMiss))
 
@@ -4706,7 +4783,7 @@
         (match (&
           (array-ref (compiler-load-session-data state).program-cache index))
           [(CompilerLoadProgramCacheEmpty) true]
-          [(CompilerLoadProgramCacheFull slot-key _)
+          [(CompilerLoadProgramCacheFull slot-key _ _)
             (compiler-load-program-cache-key-equal? (& slot-key) (& key))])]
       (when
         store?
@@ -4717,7 +4794,8 @@
             index
             (CompilerLoadProgramCacheFull
               key
-              (compiler-load-program-cache-copy program)))
+              (compiler-load-program-cache-copy program)
+              (cached-disk-input state (& key))))
           (compiler-load-session-state-program-cache-note-store! state))
         (return true))))
   false)
@@ -4746,7 +4824,7 @@
     (match (&
       (array-ref (compiler-load-session-data state).program-cache index))
       [(CompilerLoadProgramCacheEmpty) (return true)]
-      [(CompilerLoadProgramCacheFull slot-key _)
+      [(CompilerLoadProgramCacheFull slot-key _ _)
         (when
           (compiler-load-program-cache-key-equal? (& slot-key) key)
           (return true))]))

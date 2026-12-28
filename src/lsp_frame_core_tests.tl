@@ -4871,6 +4871,13 @@
         (lsp-test-document-event "textDocument/didClose" alias "" 9)
         transport
         job))
+    (let
+      [published (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains published (lsp.lsp-resolved-path-to-file-uri dep))
+          (string.contains published "E0206"))
+        (io.panic "closing the overlay hid the canonical disk error")))
     (set!
       state
       (lsp-test-deliver
@@ -5022,3 +5029,244 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-shared-external-diagnostic-clears-on-last-release
+  (for [reverse (array false true)]
+    (for [closing (array false true)]
+      (compiler_load.compiler-load-session-cache-disable-for-test!)
+      (lsp.lsp-frame-session-cache-enable!)
+      (let
+        [transport (arena.make)]
+        [job (tc.tc-job-state-new)]
+        [state (lsp.lsp-server-state-new)]
+        [a (lsp.lsp-resolved-path-to-file-uri "target/lsp_shared_error/a.tl")]
+        [b (lsp.lsp-resolved-path-to-file-uri "target/lsp_shared_error/b.tl")]
+        [dep "target/lsp_shared_error/lib.tl"]
+        [bridge "target/lsp_shared_error/bridge.tl"]
+        [canonical (lsp.lsp-resolved-path-to-file-uri dep)]
+        [clear (cat.str-cat canonical "\",\"diagnostics\":[]")]
+        (lsp-dep-view-test-mkdir "target/lsp_shared_error")
+        (lsp-dep-view-test-write dep "(define (bar) : i64 (+ 41 false))")
+        (lsp-dep-view-test-write
+          bridge
+          "(import lib.*)\n(define (baz) : i64 (bar))")
+        (for [first (array true false)]
+          (set!
+            state
+            (lsp-test-deliver
+              state
+              (if (= first reverse)
+                (lsp-test-document-event
+                  "textDocument/didOpen"
+                  b
+                  "(import bridge.*)\n(define (boo) : i64 (baz))"
+                  1)
+                (lsp-test-document-event
+                  "textDocument/didOpen"
+                  a
+                  "(import lib.*)\n(define (foo) : i64 (bar))"
+                  1))
+              transport
+              job))
+          (unless
+            (string.contains (lsp.lsp-frame-memory-copy-stdout) "E0206")
+            (io.panic "an importer did not publish the shared error")))
+        (unless
+          closing
+          (lsp-dep-view-test-write bridge "(define (baz) : i64 42)"))
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (if closing
+              (lsp-test-document-event "textDocument/didClose" b "" 1)
+              (lsp-disk-test-check b))
+            transport
+            job))
+        (let
+          [published (lsp.lsp-frame-memory-copy-stdout)]
+          (when
+            (or
+              (string.contains published clear)
+              (and (not closing) (not (string.contains published "E0206"))))
+            (io.panic "one importer cleared the other's error")))
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (if closing
+              (lsp-test-document-event "textDocument/didClose" a "" 1)
+              (lsp-test-document-event
+                "textDocument/didChange"
+                a
+                "(define (foo) : i64 0)"
+                2))
+            transport
+            job))
+        (unless
+          (string.contains (lsp.lsp-frame-memory-copy-stdout) clear)
+          (io.panic "the final importer did not clear the error"))
+        (lsp.lsp-server-state-destroy! state)
+        (tc.tc-job-state-retire-owned-storage! job)
+        (lsp.lsp-frame-memory-reset!)
+        (arena.destroy-safe! transport)
+        (lsp.lsp-frame-fresh-session-reset!)))))
+
+(test
+  lsp-last-importer-releases-disk-inputs
+  (for [kind (iterator.range 0 3)]
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [transport (arena.make)]
+      [job (tc.tc-job-state-new)]
+      [state (lsp.lsp-server-state-new)]
+      [a (lsp.lsp-resolved-path-to-file-uri "target/lsp_input_owners/a.tl")]
+      [b (lsp.lsp-resolved-path-to-file-uri "target/lsp_input_owners/b.tl")]
+      [dep "target/lsp_input_owners/lib.tl"]
+      [plain "(import stable.*)\n(define (main) : i64 (stable-value))"]
+      [source
+        (if (= kind 2)
+          "(include-str payload \"lib.tl\")\n(define (main) : i64 1)"
+          "(import lib.*)\n(define (main) : i64 (bar))")]
+      (lsp-dep-view-test-mkdir "target/lsp_input_owners")
+      (lsp-dep-view-test-write
+        "target/lsp_input_owners/stable.tl"
+        "(define (stable-value) : i64 1337)")
+      (if (= kind 1)
+        (begin
+          (fs.try-remove-file-if-exists dep)
+          unit)
+        (lsp-dep-view-test-write dep "(define (bar) : i64 42)"))
+      (for [v (iterator.range 1 4)]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event
+              (if (= v 1)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              a
+              source
+              v)
+            transport
+            job)))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didOpen" b source 1)
+          transport
+          job))
+      (unless
+        (= (!= kind 1) (lsp-documents-smoke-check-cache-ok? state.documents b))
+        (io.panic "unexpected initial disk state"))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didClose" a "" 3)
+          transport
+          job))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didChange" b plain 2)
+          transport
+          job))
+      (if (= kind 2)
+        (begin
+          (fs.try-remove-file-if-exists dep)
+          unit)
+        (lsp-dep-view-test-write
+          dep
+          (if (= kind 1)
+            "(define (bar) : i64 42)"
+            "(define (baz) : i64 42)")))
+      (set!
+        state
+        (lsp-test-deliver state (lsp-disk-test-check b) transport job))
+      (when
+        (string.contains
+          (lsp.lsp-frame-memory-copy-stdout)
+          "publishDiagnostics")
+        (io.panic "an unused disk input triggered reanalysis"))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didOpen" a source 4)
+          transport
+          job))
+      (unless
+        (= (= kind 1) (lsp-documents-smoke-check-cache-ok? state.documents a))
+        (io.panic "the reopened document saw a retired disk input"))
+      (lsp-dep-view-test-write
+        dep
+        (if (= kind 1)
+          "(define (baz) : i64 42)"
+          "(define (bar) : i64 42)"))
+      (set!
+        state
+        (lsp-test-deliver state (lsp-disk-test-check a) transport job))
+      (unless
+        (= (!= kind 1) (lsp-documents-smoke-check-cache-ok? state.documents a))
+        (io.panic "the reopened document lost its disk input"))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didChange" b source 3)
+          transport
+          job))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didClose" a "" 4)
+          transport
+          job))
+      (if (= kind 2)
+        (begin
+          (fs.try-remove-file-if-exists dep)
+          unit)
+        (lsp-dep-view-test-write
+          dep
+          (if (= kind 1)
+            "(define (bar) : i64 42)"
+            "(define (baz) : i64 42)")))
+      (set!
+        state
+        (lsp-test-deliver state (lsp-disk-test-check b) transport job))
+      (unless
+        (= (= kind 1) (lsp-documents-smoke-check-cache-ok? state.documents b))
+        (io.panic "closing one importer retired the other's disk input"))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            "textDocument/didChange"
+            b
+            "(define (main) : i64 42)"
+            4)
+          transport
+          job))
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didOpen" a plain 5)
+          transport
+          job))
+      (when
+        (string.contains (lsp.lsp-frame-memory-copy-stdout) b)
+        (io.panic "retiring imports republished an unchanged document"))
+      (lsp.lsp-server-state-destroy! state)
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!))))
