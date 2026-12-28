@@ -10728,7 +10728,7 @@
         (reg.compiler-reg-id-seq-prepend
           (cabi.compiler-abi-xmm-register-id 1)
           (clone-compiler-reg-id-seq
-            (reg.compiler-reg-xmm-registers-for-abi target-abi))))]
+            (reg.compiler-reg-xmm-registers-for-abi target-abi true))))]
     [registers : reg.CompilerRegIdSeq
       (reg.compiler-reg-id-seq-append
         (reg.compiler-reg-greedy-integer-pool-for-abi (Linux))
@@ -14628,9 +14628,9 @@
 (define (compiler-reg-xmm-clobbers-ok?) : bool
   (let
     [sysv-pool : (& program reg.CompilerRegIdSeq)
-      (reg.compiler-reg-xmm-registers-for-abi Linux)]
+      (reg.compiler-reg-xmm-registers-for-abi Linux true)]
     [win-pool : (& program reg.CompilerRegIdSeq)
-      (reg.compiler-reg-xmm-registers-for-abi Windows)]
+      (reg.compiler-reg-xmm-registers-for-abi Windows true)]
     [win-vector-pool : (& program reg.CompilerRegIdSeq)
       (reg.compiler-reg-vector-registers-for-abi Windows)]
     [sysv-callers : reg.CompilerRegIdSeq
@@ -14643,14 +14643,38 @@
       (compiler-reg-win64-callee-saved-xmm-registers)]
     [pool-ok : bool
       (and
-        ;; Families 14 and 15 are fixed YMM/ZMM spill scratch. They must stay
-        ;; outside both scalar-XMM and vector allocation pools so an implicit
-        ;; spill temporary cannot overwrite an unrelated resident value.
+        ;; Families 14 and 15 are fixed temporaries of vector lowering. In a
+        ;; function with vectors they must stay outside both the scalar-XMM and
+        ;; the vector pool, so that no temporary overwrites a resident value.
         (= (reg.compiler-reg-id-seq-count sysv-pool) 12)
         (= (reg.compiler-reg-id-seq-count win-pool) 12)
         (= (reg.compiler-reg-id-seq-count win-vector-pool) 12)
-        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Linux) 12)
-        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Windows) 4)
+        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Linux true) 12)
+        (= (reg.compiler-reg-xmm-caller-register-count-for-abi Windows true) 4)
+        ;; A function without vectors has both for its floats, on Win64 among
+        ;; the registers that survive a call.
+        (all? [abi-index (iterator.range 0 2)]
+          (let
+            [win? : bool (= abi-index 1)]
+            [abi : cabi.CompilerRegTargetAbi
+              (if win?
+                (cabi.CompilerRegTargetAbi.Windows)
+                (cabi.CompilerRegTargetAbi.Linux))]
+            [pool (reg.compiler-reg-xmm-registers-for-abi abi false)]
+            [callees (reg.compiler-reg-xmm-callee-registers-for-abi abi false)]
+            (and
+              (= (reg.compiler-reg-id-seq-count pool) 14)
+              (=
+                (reg.compiler-reg-xmm-caller-register-count-for-abi abi false)
+                (if win?
+                  4
+                  14))
+              (all? [family (iterator.range 14 16)]
+                (let
+                  [id : i64 (cabi.compiler-abi-xmm-register-id family)]
+                  (and
+                    (reg.compiler-reg-id-seq-contains-ref? pool id)
+                    (= win? (reg.compiler-reg-id-seq-contains-ref? callees id))))))))
         (not
           (reg.compiler-reg-id-seq-contains-ref?
             sysv-pool
@@ -14750,7 +14774,7 @@
         [regs
           (if vector
             (reg.compiler-reg-vector-registers-for-abi target-abi)
-            (reg.compiler-reg-xmm-registers-for-abi target-abi))]
+            (reg.compiler-reg-xmm-registers-for-abi target-abi true))]
         [assignments (reg.compiler-reg-assignment-table-make 1)]
         [interval-index (reg.compiler-reg-interval-index-build (& intervals) 1)]
         [group-vars (live.compiler-live-set-empty)]
@@ -14778,10 +14802,10 @@
           shift-points
           (if vector
             (reg.compiler-reg-vector-callee-registers-for-abi target-abi)
-            (reg.compiler-reg-xmm-callee-registers-for-abi target-abi))
+            (reg.compiler-reg-xmm-callee-registers-for-abi target-abi true))
           (if vector
             (reg.compiler-reg-vector-caller-register-count-for-abi target-abi)
-            (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi))
+            (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi true))
           -1
           (& (__tl_make-array bool 0))))]
     (match state
@@ -23300,14 +23324,14 @@
   test
   (test
     regalloc-loop-region-xmm-win64-callee-saved-abi
-    ;; On Win64, xmm6..xmm15 are callee-saved (xmm6..xmm13 allocatable by greedy).
-    ;; With 9 call-spanning floats, the 9th spills; inside a call-free loop the
+    ;; On Win64, xmm6..xmm15 are callee-saved and all of them allocatable by greedy.
+    ;; With 11 call-spanning floats, the 11th spills; inside a call-free loop the
     ;; rescue must use ONLY Win64 caller-saved xmm2..xmm5 (never xmm0/1, never
     ;; Win64 callee-saved xmm6..xmm15).
     (let
       [func : ir.CompilerIrFunction
         (irt.func
-          "function @win64_xmm_loop(n=%0:i64) -> f32 vars 37 {
+          "function @win64_xmm_loop(n=%0:i64) -> f32 vars 43 {
          entry:
            %1 = call @mk1() : f32
            %2 = call @mk2() : f32
@@ -23318,6 +23342,8 @@
            %7 = call @mk7() : f32
            %8 = call @mk8() : f32
            %9 = call @mk9() : f32
+           %37 = call @mk10() : f32
+           %38 = call @mk11() : f32
            %10 = call @barrier() : i64
            jump pre
          pre:
@@ -23337,7 +23363,9 @@
            %20 = sub %7, %19 : f32
            %21 = sub %8, %20 : f32
            %22 = sub %9, %21 : f32
-           %36 = sub %1, %22 : f32
+           %39 = sub %37, %22 : f32
+           %40 = sub %38, %39 : f32
+           %36 = sub %1, %40 : f32
            %23 = sub %2, %36 : f32
            %24 = sub %3, %23 : f32
            %25 = sub %4, %24 : f32
@@ -23345,7 +23373,9 @@
            %27 = sub %6, %26 : f32
            %29 = sub %7, %27 : f32
            %30 = sub %8, %29 : f32
-           %28 = sub %9, %30 : f32
+           %41 = sub %37, %30 : f32
+           %42 = sub %38, %41 : f32
+           %28 = sub %9, %42 : f32
            %16 = add %11, 1 : i64
            jump header
          exit:
@@ -23383,7 +23413,7 @@
             (when (or (< fam 2) (> fam 5)) (set! bad-win64-reg true)))))
       (test.assert-true
         found-xmm
-        "Win64 call-free loop rescues spilled 9th float into caller-saved XMM")
+        "Win64 call-free loop rescues spilled 11th float into caller-saved XMM")
       (test.assert-true
         (not bad-win64-reg)
         "Win64 XMM loop shadow strictly uses xmm2..xmm5, never xmm0/1 or callee-saved xmm6..15")

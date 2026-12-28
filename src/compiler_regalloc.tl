@@ -1127,8 +1127,9 @@
 ;; Volatile XMM registers form the allocator's caller-saved prefix and
 ;; ABI-nonvolatile registers its suffix, so the greedy clobber constraint can
 ;; restrict call-spanning values to the suffix. XMM0/XMM1 stay reserved as
-;; backend scratch, and XMM14/XMM15 stay reserved because the legacy vector
-;; spill paths use their YMM/ZMM aliases as fixed temporaries.
+;; backend scratch. Vector lowering has XMM14/XMM15 as fixed temporaries, so
+;; `reserve?` keeps them out of a function with a vector or mask value; every
+;; other function has them for its floats.
 (define (compiler-reg-xmm-class-register [reg : i64] [vector : bool]) : i64
   (cabi.compiler-abi-register-with-vector-class reg vector))
 
@@ -1141,7 +1142,8 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [idx : i64]
   [end : i64]
-  [vector : bool]) : CompilerRegIdSeq
+  [vector : bool]
+  [reserve? : bool]) : CompilerRegIdSeq
   (let
     [limit : i64
       (if (<
@@ -1165,7 +1167,9 @@
             target-abi
             (Internal)
             index)]
-        (if (or (compiler-reg-xmm-fixed-spill-scratch? reg) (< index 2))
+        (if (or
+          (and reserve? (compiler-reg-xmm-fixed-spill-scratch? reg))
+          (< index 2))
           unit
           (set!
             out
@@ -1177,17 +1181,20 @@
 (define (compiler-reg-xmm-caller-registers-for-abi-from
   [target-abi : cabi.CompilerRegTargetAbi]
   [idx : i64]
-  [vector : bool]) : CompilerRegIdSeq
+  [vector : bool]
+  [reserve? : bool]) : CompilerRegIdSeq
   (compiler-reg-xmm-caller-registers-for-abi-range
     target-abi
     idx
     (cabi.compiler-abi-caller-saved-xmm-register-count target-abi (Internal))
-    vector))
+    vector
+    reserve?))
 
 (define (compiler-reg-xmm-callee-registers-for-abi-from
   [target-abi : cabi.CompilerRegTargetAbi]
   [idx : i64]
-  [vector : bool]) : CompilerRegIdSeq
+  [vector : bool]
+  [reserve? : bool]) : CompilerRegIdSeq
   (let
     [count : i64
       (cabi.compiler-abi-callee-saved-xmm-register-count target-abi (Internal))]
@@ -1203,7 +1210,7 @@
             target-abi
             (Internal)
             index)]
-        (if (compiler-reg-xmm-fixed-spill-scratch? reg)
+        (if (and reserve? (compiler-reg-xmm-fixed-spill-scratch? reg))
           unit
           (set!
             out
@@ -1213,10 +1220,11 @@
     out))
 
 (define (compiler-reg-xmm-registers-for-abi-build
-  [target-abi : cabi.CompilerRegTargetAbi]) : CompilerRegIdSeq
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : CompilerRegIdSeq
   (compiler-reg-id-seq-append
-    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false)
-    (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 false)))
+    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false reserve?)
+    (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 false reserve?)))
 
 (define (compiler-reg-vector-registers-for-abi-build
   [target-abi : cabi.CompilerRegTargetAbi]) : CompilerRegIdSeq
@@ -1224,8 +1232,8 @@
     [(Linux)
       ;; Preserve the established high-register vector preference, then use
       ;; XMM2-XMM5 as overflow capacity. XMM0/XMM1 stay out of the vector class
-      ;; until every vector lowering has explicit scratch; XMM14/XMM15 stay out
-      ;; while their YMM/ZMM aliases are fixed spill temporaries.
+      ;; until every vector lowering has explicit scratch; XMM14/XMM15 are its
+      ;; fixed temporaries.
       (compiler-reg-id-seq-append
         (compiler-reg-xmm-caller-registers-for-abi-range
           target-abi
@@ -1233,41 +1241,67 @@
           (cabi.compiler-abi-caller-saved-xmm-register-count
             target-abi
             (Internal))
+          true
           true)
-        (compiler-reg-xmm-caller-registers-for-abi-range target-abi 2 6 true))]
+        (compiler-reg-xmm-caller-registers-for-abi-range
+          target-abi
+          2
+          6
+          true
+          true))]
     [(Windows)
       ;; Keep XMM2-XMM5 as the volatile prefix before XMM6-XMM13. The final two
       ;; physical families are fixed vector spill temporaries.
       (compiler-reg-id-seq-append
-        (compiler-reg-xmm-caller-registers-for-abi-range target-abi 2 6 true)
-        (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 true))]))
+        (compiler-reg-xmm-caller-registers-for-abi-range
+          target-abi
+          2
+          6
+          true
+          true)
+        (compiler-reg-xmm-callee-registers-for-abi-from target-abi 0 true true))]))
 
+(define compiler-reg-linux-all-xmm-registers : (in program CompilerRegIdSeq)
+  (compiler-reg-xmm-registers-for-abi-build Linux false))
 (define compiler-reg-linux-xmm-registers : (in program CompilerRegIdSeq)
-  (compiler-reg-xmm-registers-for-abi-build Linux))
+  (compiler-reg-xmm-registers-for-abi-build Linux true))
+(define compiler-reg-windows-all-xmm-registers : (in program CompilerRegIdSeq)
+  (compiler-reg-xmm-registers-for-abi-build Windows false))
 (define compiler-reg-windows-xmm-registers : (in program CompilerRegIdSeq)
-  (compiler-reg-xmm-registers-for-abi-build Windows))
+  (compiler-reg-xmm-registers-for-abi-build Windows true))
 (define compiler-reg-linux-vector-registers : (in program CompilerRegIdSeq)
   (compiler-reg-vector-registers-for-abi-build Linux))
 (define compiler-reg-windows-vector-registers : (in program CompilerRegIdSeq)
   (compiler-reg-vector-registers-for-abi-build Windows))
 (define compiler-reg-linux-xmm-callee-registers : (in program CompilerRegIdSeq)
-  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 false))
+  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 false true))
 (define compiler-reg-windows-xmm-callee-registers : (in
     program
     CompilerRegIdSeq)
-  (compiler-reg-xmm-callee-registers-for-abi-from Windows 0 false))
+  (compiler-reg-xmm-callee-registers-for-abi-from Windows 0 false true))
 (define compiler-reg-linux-vector-callee-registers : (in
     program
     CompilerRegIdSeq)
-  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 true))
+  (compiler-reg-xmm-callee-registers-for-abi-from Linux 0 true true))
+(define compiler-reg-windows-all-xmm-callee-registers : (in
+    program
+    CompilerRegIdSeq)
+  (compiler-reg-xmm-callee-registers-for-abi-from Windows 0 false false))
 (define compiler-reg-empty-id-seq : (in program CompilerRegIdSeq)
   (compiler-reg-id-seq-empty))
 
 (define (compiler-reg-xmm-registers-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : (& program CompilerRegIdSeq)
   (match target-abi
-    [(Linux) (& compiler-reg-linux-xmm-registers)]
-    [(Windows) (& compiler-reg-windows-xmm-registers)]))
+    [(Linux)
+      (if reserve?
+        (& compiler-reg-linux-xmm-registers)
+        (& compiler-reg-linux-all-xmm-registers))]
+    [(Windows)
+      (if reserve?
+        (& compiler-reg-windows-xmm-registers)
+        (& compiler-reg-windows-all-xmm-registers))]))
 
 (define (compiler-reg-vector-registers-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
@@ -1276,10 +1310,14 @@
     [(Windows) (& compiler-reg-windows-vector-registers)]))
 
 (define (compiler-reg-xmm-callee-registers-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : (& program CompilerRegIdSeq)
   (match target-abi
     [(Linux) (& compiler-reg-linux-xmm-callee-registers)]
-    [(Windows) (& compiler-reg-windows-xmm-callee-registers)]))
+    [(Windows)
+      (if reserve?
+        (& compiler-reg-windows-xmm-callee-registers)
+        (& compiler-reg-windows-all-xmm-callee-registers))]))
 
 (define (compiler-reg-vector-callee-registers-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]) : (& program CompilerRegIdSeq)
@@ -1294,9 +1332,10 @@
       (& compiler-reg-empty-id-seq)]))
 
 (define (compiler-reg-xmm-caller-register-count-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]) : i64
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [reserve? : bool]) : i64
   (compiler-reg-id-seq-count
-    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false)))
+    (compiler-reg-xmm-caller-registers-for-abi-from target-abi 0 false reserve?)))
 
 (define (compiler-reg-vector-caller-register-count-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]) : i64
@@ -6511,7 +6550,7 @@
       (= reg cabi.compiler-reg-id-invalid)
       (not
         (compiler-reg-id-seq-contains-ref?
-          (compiler-reg-xmm-registers-for-abi target-abi)
+          (compiler-reg-xmm-registers-for-abi target-abi true)
           reg)))
       No
       (Some reg))))
@@ -22501,8 +22540,9 @@
           [else 0])]
       [(No) 0])))
 
-;; Prepare per-bank state (`bank` 0 = GP, 1 = caller-saved XMM: xmm2..13 Linux,
-;; xmm2..5 Win64) and populate `reg-in-plan`, `homed`, and `spilled`.
+;; Prepare per-bank state (`bank` 0 = GP, 1 = caller-saved XMM: Linux xmm2 on,
+;; without xmm14/15 if `reserve?`, Win64 xmm2..5) and populate `reg-in-plan`,
+;; `homed`, and `spilled`.
 (define (reg-lr-setup-bank!
   [st : (&mut st CompilerRegLoopOcc)]
   [abi : cabi.CompilerRegTargetAbi]
@@ -22510,12 +22550,18 @@
   [gp-occ : (& gp-occ CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [vcls : (& vcls (__tl_dyn-array u8))]
-  [bank : i64]) : CompilerRegGreedyOccupancy
+  [bank : i64]
+  [reserve? : bool]) : CompilerRegGreedyOccupancy
   (let
     [xocc : CompilerRegGreedyOccupancy
       (if (= bank 1)
         (let
-          [xs (compiler-reg-xmm-caller-registers-for-abi-from abi 0 false)]
+          [xs
+            (compiler-reg-xmm-caller-registers-for-abi-from
+              abi
+              0
+              false
+              reserve?)]
           [xc : i64 (compiler-reg-id-seq-count (& xs))]
           [xr (__tl_make-array i64 xc)]
           (compiler-reg-greedy-id-seq-to-array xs (&mut xr) 0)
@@ -22822,7 +22868,7 @@
                   (let
                     [gen : i64 (* 2 nest.header-count)]
                     ;; Bank 0: GP; Bank 1: caller-saved XMM in call-free loops
-                    ;; (xmm2..13 Linux, xmm2..5 Win64; xmm0/1 & Win64 xmm6..15 excluded).
+                    ;; (Linux xmm2 on, Win64 xmm2..5; xmm0/1 & Win64 xmm6..15 excluded).
                     (for [bank (iterator.range 0 2)]
                       (when
                         (!= (bit-and banks (shl 1 bank)) 0)
@@ -22835,7 +22881,8 @@
                               occ
                               interval-index
                               (& vcls)
-                              bank)]
+                              bank
+                              (not prepared.vector-mask-empty?))]
                           (when
                             (> st.rcount 0)
                             (for [mode (iterator.range 0 2)]
@@ -28752,7 +28799,7 @@
   (let
     [prefs : (__tl_dyn-array i64) (compiler-reg-make-i64-filled n -1)]
     [parents : (__tl_dyn-array i64) coalesce.parents]
-    [pool (compiler-reg-xmm-registers-for-abi target-abi)]
+    [pool (compiler-reg-xmm-registers-for-abi target-abi true)]
     (match func
       [(Function _ _ _ _ blocks _ _)
         (compiler-reg-float-arg-pref-blocks!
@@ -32308,7 +32355,9 @@
               type-info
               (& scalar-eff-blocked)
               true))
-          (compiler-reg-xmm-registers-for-abi target-abi)
+          (compiler-reg-xmm-registers-for-abi
+            target-abi
+            (not vector-mask-empty?))
           integer-assignments
           (& eff-index)
           (& prepared.group-vars)
@@ -32321,8 +32370,12 @@
           (& prepared.call-clobbers)
           (& prepared.div-points)
           (& prepared.shift-points)
-          (compiler-reg-xmm-callee-registers-for-abi target-abi)
-          (compiler-reg-xmm-caller-register-count-for-abi target-abi)
+          (compiler-reg-xmm-callee-registers-for-abi
+            target-abi
+            (not vector-mask-empty?))
+          (compiler-reg-xmm-caller-register-count-for-abi
+            target-abi
+            (not vector-mask-empty?))
           -1
           (& fn-in-loop))
         (State (compiler-reg-active-seq-empty) integer-assignments))]
