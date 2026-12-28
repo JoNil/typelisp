@@ -703,7 +703,38 @@
     status))
 
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
+  (load.compiler-load-test-mkdir "target/lint_unsafe_operands")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_operands/unsafe_templates.tl"
+    "(defmacro (skip [_v : i64]) : i64 `(cast 1 : i64))
+(defmacro (keep [v : i64]) : i64 v)
+(defmacro (with-own [p : Expr]) : Expr
+  `(unsafe (skip (deref ,p).x)))
+(defmacro (emit [p : Expr]) : Expr
+  `(unsafe (deref ,p).x))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (skip ,v)))
+(defmacro (forward [v : Expr]) : Expr `(surround ,v))")
   (let
+    [imported
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/caller.tl"
+        "(import unsafe_templates as ops)
+(defstruct Pair (x i64))
+(define (safe [boxedptrs : (Box Pair)]) : i64
+   (unsafe (deref boxedptrs).x))
+(define (boxed [bb : (Box Pair)]) : i64
+   (unsafe (deref bb).x))
+(define (dropped [p : (Ptr Pair)]) : i64
+  (ops.skip (ops.with-own p)))
+(define (kept [p : (Ptr Pair)]) : i64
+  (ops.keep (ops.with-own p)))
+(define (own [p : (Ptr Pair)]) : i64
+  (unsafe (ops.emit p)))
+(define (nested [p : (Ptr Pair)]) : i64
+  (unsafe (ops.forward (deref p).x)))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
     [roots (lint_svec.new)]
     [_stdlib : unit (lint_svec.push-ref! (&mut roots) "stdlib")]
     [operands
@@ -730,6 +761,12 @@
 (defmacro (forward [v : Expr]) : Expr `(skip ,v))
 (define (forwarded [p : (Ptr Pair)]) : i64
   (unsafe (forward (deref p).x)))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (skip ,v)))
+(define (wrapped [p : (Ptr Pair)]) : i64
+  (unsafe (surround (deref p).x)))
+(defmacro (own [p : Expr]) : Expr `(unsafe (skip (deref ,p).x)))
+(define (retained [p : (Ptr Pair)]) : i64
+  (unsafe (own p)))
 (define (main) : i64 0)"
         roots
         false)]
@@ -845,7 +882,18 @@
         (lint_svec.new)
         false)]
     (let
-      [lines : (Array i64 5) (array 9 11 13 16 18)]
+      [lines : (Array i64 3) (array 4 6 12)]
+      (unless (= imported.len (array-length lines)) (return 184))
+      (for [i (iterator.range 0 imported.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            imported
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref lines i))
+          (return 185))))
+    (let
+      [lines : (Array i64 7) (array 9 11 13 16 18 22 27)]
       (unless (= operands.len (array-length lines)) (return 182))
       (for [i (iterator.range 0 operands.len)]
         (unless

@@ -352,7 +352,8 @@
   ;; Scoped-runtime saves of the caller-origin operands whose environment
   ;; hygiene cleared, innermost last; kept here so each save stays small.
   (macro-unsafe-scoped-saves (__tl_dyn-array TcTypeEnvScopedRuntimeSave))
-  (macro-unsafe-scoped-len i64))
+  (macro-unsafe-scoped-len i64)
+  (macro-origin i64))
 
 (defstruct TcUnusedUnsafeState
   (address i64))
@@ -996,7 +997,8 @@
         0
         0
         (__tl_make-array TcTypeEnvScopedRuntimeSave 0)
-        0))
+        0
+        -1))
     (TcUnusedUnsafeState
       (cast
         (unsafe
@@ -7732,7 +7734,21 @@
       (if (or compact? (not (tc-selected-query? sink)))
         (tc-selected-expansion-span (& ctx) span-id given-span)
         given-span)]
-    [origin-path-id (macro-expansion-origin-path-id provenance-id)]
+    [tracking
+      (tc-unused-unsafe-state-ptr
+        (tc-job-state-unused-unsafe (tc-context-job-state ctx)))]
+    [track?
+      (unsafe
+        (deref tracking).enabled)]
+    [previous-origin
+      (if track?
+        (unsafe
+          (let
+            [previous (deref tracking).macro-origin]
+            [origin (macro-expansion-origin-path-id provenance-id)]
+            (when (>= origin 0) (set! (deref tracking).macro-origin origin))
+            previous))
+        -1)]
     [observed? (tc-semantic-observer-active? ctx)]
     (when
       observed?
@@ -7740,7 +7756,10 @@
         (tc-context-semantic-observer ctx)
         ctx
         env
-        (ExpansionEnter origin-path-id macro-name-id id)))
+        (ExpansionEnter
+          (macro-expansion-origin-path-id provenance-id)
+          macro-name-id
+          id)))
     (match (tc-macro-unsafe-enter-splice! ctx env macro-name-id marker)
       [(TcMacroUnsafeEnterResult inner-env unsafe-save)
         (let
@@ -7772,6 +7791,10 @@
               ordinary?
               sink)]
           (tc-macro-unsafe-leave! ctx unsafe-save)
+          (when
+            track?
+            (unsafe
+              (set! (deref tracking).macro-origin previous-origin)))
           (when
             observed?
             (tc-semantic-observer-send!
@@ -7820,7 +7843,7 @@
                                 (tc-macro-framed-error-prefix)
                                 path-id
                                 span
-                                origin-path-id
+                                (macro-expansion-origin-path-id provenance-id)
                                 macro-name-id
                                 (tc-unbound-finalize-located-error located))))]))
                     next)]
@@ -7848,7 +7871,7 @@
       (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
     [prev : i64
       (if (tc-unused-unsafe-tracking-enabled? unused-unsafe)
-        (tc-unused-unsafe-enter-block unused-unsafe span)
+        (tc-unused-unsafe-enter-at! unused-unsafe ctx span)
         -1)]
     [open : i64 (tc-macro-unsafe-block-enter! ctx)]
     [result : (TcSelectedResult store lease intern bind)
@@ -40655,25 +40678,38 @@
       (set! (deref data).block-len 0)
       (set! (deref data).enabled true))))
 
-;; The source a tracker attributes the declaration checked at `path` to: a
-;; package build checks package-owned paths, and the declaration's provenance
-;; names the tracked source file.
-(define (tc-unused-unsafe-source-path
+(define (tc-unused-unsafe-enter-at!
   [state : TcUnusedUnsafeState]
   [ctx : TcContext]
-  [path : (& str)]) : String
-  ;; Every declaration of every check asks; only a tracked check reads more.
-  (unless
-    (tc-unused-unsafe-tracking-enabled? state)
-    (return (string.copy path)))
-  (let
-    [provenance : i64 (tc-context-provider-provenance-id ctx)]
-    [targets : (__tl_dyn-array String)
-      (unsafe
-        (deref (tc-unused-unsafe-state-view state)).target-paths)]
-    (if (or (< provenance 0) (tc-path-listed? (& targets) path))
-      (string.copy path)
-      (ci.intern-str provenance))))
+  [span : TcMaybeAstSourceSpan]) : i64
+  (unsafe
+    (let
+      [data (tc-unused-unsafe-state-view state)]
+      [active (macro-active-decl-path-id ctx)]
+      [decl
+        (if (>= active 0)
+          (ci.intern-str active)
+          (deref data).current-path)]
+      [origin (deref data).macro-origin]
+      [path
+        (cond
+          [(>= origin 0) (ci.intern-str origin)]
+          [(>= active 0) (macro-invocation-path ctx)]
+          [else (string.copy (& decl))])]
+      [provenance (tc-context-provider-provenance-id ctx)]
+      [targets (deref data).target-paths]
+      [previous
+        (tc-unused-unsafe-set-current-path!
+          state
+          (if (and
+            (>= provenance 0)
+            (string.eq path decl)
+            (not (tc-path-listed? (& targets) (& path))))
+            (ci.intern-str provenance)
+            path))]
+      [block (tc-unused-unsafe-enter-block state span)]
+      (tc-unused-unsafe-restore-current-path! state previous)
+      block)))
 
 ;; Also record the unsafe blocks of `path` while tracking is on.
 (define (tc-unused-unsafe-track-path!
@@ -40746,24 +40782,18 @@
   [path : String]) : String
   (unsafe
     (let
-      [data : (MutPtr TcUnusedUnsafeStateData)
-        (tc-unused-unsafe-state-ptr state)]
-      [current : String (deref data).current-path]
-      [prev : String (string.copy (& current))]
-      (if (deref data).enabled
-        (set! (deref data).current-path path)
-        unit)
-      prev)))
+      [data (tc-unused-unsafe-state-ptr state)]
+      [previous (deref data).current-path]
+      (when (deref data).enabled (set! (deref data).current-path path))
+      previous)))
 
 (define (tc-unused-unsafe-restore-current-path!
   [state : TcUnusedUnsafeState]
   [path : String]) : unit
-  (let
-    [data : (MutPtr TcUnusedUnsafeStateData) (tc-unused-unsafe-state-ptr state)]
-    (unsafe
-      (if (deref data).enabled
-        (set! (deref data).current-path path)
-        unit))))
+  (unsafe
+    (let
+      [data (tc-unused-unsafe-state-ptr state)]
+      (when (deref data).enabled (set! (deref data).current-path path)))))
 
 (define (tc-unused-unsafe-span-eq?
   [a : ast.AstSourceSpan]
@@ -40776,50 +40806,40 @@
 
 (define (tc-unused-unsafe-find-existing
   [state : TcUnusedUnsafeState]
-  [path : String]
-  [span : ast.AstSourceSpan]
-  [index : i64]) : i64
-  (let
-    [data : TcUnusedUnsafeStateData (tc-unused-unsafe-state-data state)]
-    (if (>= index data.block-len)
-      -1
-      (if (and
-        (string.eq (array-ref data.block-paths index) path)
-        (tc-unused-unsafe-span-eq? (array-ref data.block-spans index) span))
-        index
-        (tc-unused-unsafe-find-existing state path span (+ index 1))))))
+  [span : ast.AstSourceSpan]) : i64
+  (unsafe
+    (let
+      [data (tc-unused-unsafe-state-view state)]
+      [path (deref data).current-path]
+      (for [i (iterator.range 0 (deref data).block-len)]
+        (when
+          (and
+            (tc-unused-unsafe-span-eq?
+              (array-ref (deref data).block-spans i)
+              span)
+            (string.eq (array-ref (deref data).block-paths i) path))
+          (return i)))
+      -1)))
 
 (define (tc-unused-unsafe-grow-copy
   [data : (& data TcUnusedUnsafeStateData)]
   [new-spans : (&mut new-spans (__tl_dyn-array ast.AstSourceSpan))]
   [new-paths : (&mut new-paths (__tl_dyn-array String))]
-  [new-used : (&mut new-used (__tl_dyn-array bool))]
-  [index : i64]) : unit
-  (unless
-    (>= index data.block-len)
-    (let
-      [span : ast.AstSourceSpan (array-ref data.block-spans index)]
-      (set!
-        (array-ref new-spans index)
-        (ast.AstSourceSpan
-          span.start-line
-          span.start-col
-          span.end-line
-          span.end-col)))
+  [new-used : (&mut new-used (__tl_dyn-array bool))]) : unit
+  (for [i (iterator.range 0 data.block-len)]
+    (set! (array-ref new-spans i) (array-ref data.block-spans i))
     (set!
-      (array-ref new-paths index)
-      (string.copy (& (array-ref data.block-paths index))))
-    (set! (array-ref new-used index) (array-ref data.block-used index))
-    (tc-unused-unsafe-grow-copy data new-spans new-paths new-used (+ index 1))))
+      (array-ref new-paths i)
+      (string.copy (& (array-ref data.block-paths i))))
+    (set! (array-ref new-used i) (array-ref data.block-used i))))
 
 (define (tc-unused-unsafe-push
   [state : TcUnusedUnsafeState]
   [span : ast.AstSourceSpan]) : i64
   (unsafe
     (let
-      [data : (Ptr TcUnusedUnsafeStateData) (tc-unused-unsafe-state-view state)]
-      [existing : i64
-        (tc-unused-unsafe-find-existing state (deref data).current-path span 0)]
+      [data (tc-unused-unsafe-state-ptr state)]
+      [existing (tc-unused-unsafe-find-existing state span)]
       (if (>= existing 0)
         existing
         (let
@@ -40848,25 +40868,22 @@
                     data
                     (&mut new-spans)
                     (&mut new-paths)
-                    (&mut new-used)
-                    0)
+                    (&mut new-used))
                   (set! data.block-spans new-spans)
                   (set! data.block-paths new-paths)
                   (set! data.block-used new-used)
                   (tc-unused-unsafe-state-data-set! state data))))
             unit)
           (let
-            [next : TcUnusedUnsafeStateData (tc-unused-unsafe-state-data state)]
-            (set! (array-ref next.block-spans slot) span)
+            [path (deref data).current-path]
+            (set! (array-ref (deref data).block-spans slot) span)
             (set!
-              (array-ref next.block-paths slot)
+              (array-ref (deref data).block-paths slot)
               (in-arena
-                (unsafe
-                  (arena.from-raw-handle next.fixed-storage-arena))
-                (string.copy (& next.current-path))))
-            (set! (array-ref next.block-used slot) false)
-            (set! next.block-len (+ slot 1))
-            (tc-unused-unsafe-state-data-set! state next)
+                (arena.from-raw-handle (deref data).fixed-storage-arena)
+                (string.copy (& path))))
+            (set! (array-ref (deref data).block-used slot) false)
+            (set! (deref data).block-len (+ slot 1))
             slot))))))
 
 (define (tc-unused-unsafe-enter-block
@@ -40877,7 +40894,7 @@
       [data (tc-unused-unsafe-state-ptr state)]
       [prev (deref data).current-block]
       (unless (deref data).enabled (return prev))
-      (when (deref data).macro-probe (set! (deref data).current-block -1))
+      (set! (deref data).current-block -1)
       (let
         [paths (deref data).target-paths]
         [path (deref data).current-path]
@@ -40894,12 +40911,10 @@
 (define (tc-unused-unsafe-restore-block!
   [state : TcUnusedUnsafeState]
   [prev : i64]) : unit
-  (let
-    [data : (MutPtr TcUnusedUnsafeStateData) (tc-unused-unsafe-state-ptr state)]
-    (unsafe
-      (if (deref data).enabled
-        (set! (deref data).current-block prev)
-        unit))))
+  (unsafe
+    (let
+      [data (tc-unused-unsafe-state-ptr state)]
+      (when (deref data).enabled (set! (deref data).current-block prev)))))
 
 (define (tc-unused-unsafe-mark-current-used! [state : TcUnusedUnsafeState]) : unit
   (unsafe
@@ -40916,11 +40931,13 @@
 
 (define (tc-unused-unsafe-set-macro-probe!
   [state : TcUnusedUnsafeState]
-  [probe : bool]) : unit
-  (when
-    (tc-unused-unsafe-tracking-enabled? state)
-    (unsafe
-      (set! (deref (tc-unused-unsafe-state-ptr state)).macro-probe probe))))
+  [probe : bool]) : bool
+  (unsafe
+    (let
+      [data (tc-unused-unsafe-state-ptr state)]
+      [previous (deref data).macro-probe]
+      (when (deref data).enabled (set! (deref data).macro-probe probe))
+      previous)))
 
 (define (tc-unused-unsafe-keep-macro-uses!
   [state : TcUnusedUnsafeState]
@@ -137794,10 +137811,7 @@
             [macro-state : TcMacroState (tc-context-macro-state ctx)]
             [journal-mark : i64 (tc-dotted-macro-journal-start! macro-state)]
             [tracking (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
-            [probe?
-              (unsafe
-                (deref (tc-unused-unsafe-state-view tracking)).macro-probe)]
-            [_ (when probe? (tc-unused-unsafe-set-macro-probe! tracking false))]
+            [probe? (tc-unused-unsafe-set-macro-probe! tracking false)]
             [result : ResultMacroCheck
               (match (tc-expr-with-expected-or-actual
                 ctx
@@ -137836,7 +137850,7 @@
                             (tc-message-with-prefix
                               "typecheck: macro operand typecheck failed: "
                               message))))))])]
-            (when probe? (tc-unused-unsafe-set-macro-probe! tracking true))
+            (tc-unused-unsafe-set-macro-probe! tracking probe?)
             (tc-dotted-macro-journal-restore-to! macro-state journal-mark)
             result)))]))
 
@@ -146781,19 +146795,11 @@
             (let
               [tracking (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
               [track? (tc-unused-unsafe-tracking-enabled? tracking)]
-              [path
-                (if track?
-                  (tc-unused-unsafe-set-current-path!
-                    tracking
-                    (tc-unused-unsafe-source-path
-                      tracking
-                      ctx
-                      (& (macro-invocation-path ctx))))
-                  "")]
               [prev
                 (if track?
-                  (tc-unused-unsafe-enter-block
+                  (tc-unused-unsafe-enter-at!
                     tracking
+                    ctx
                     (tc-context-expr-view-span ctx expr-id))
                   -1)]
               [open : i64 (tc-macro-unsafe-block-enter! ctx)]
@@ -146807,10 +146813,7 @@
                   expected)]
               [_open-restore : unit (tc-macro-unsafe-block-leave! ctx open)]
               [_restore : unit
-                (when
-                  track?
-                  (tc-unused-unsafe-restore-block! tracking prev)
-                  (tc-unused-unsafe-restore-current-path! tracking path))]
+                (when track? (tc-unused-unsafe-restore-block! tracking prev))]
               [nexprs (try expand-result)]
               (Ok (ast.ast-node-push (ast.AstExpr.Unsafe nexprs))))]
           [(WithRegion region exprs)
@@ -153997,10 +154000,7 @@
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [tracking (tc-job-state-unused-unsafe job-state)]
     [start (tc-unused-unsafe-block-count tracking)]
-    [probe?
-      (unsafe
-        (deref (tc-unused-unsafe-state-view tracking)).macro-probe)]
-    [_ (tc-unused-unsafe-set-macro-probe! tracking true)]
+    [probe? (tc-unused-unsafe-set-macro-probe! tracking true)]
     [phase-result : ResultMacroExpand
       (begin
         (tc-job-state-clear-expanded-test-paths! job-state)
@@ -163042,7 +163042,7 @@
                     (if uu?
                       (tc-unused-unsafe-set-current-path!
                         uu
-                        (tc-unused-unsafe-source-path uu dctx (& dp)))
+                        (string.copy (& dp)))
                       "")]
                   [bo? (> tile.len 0)]
                   [prev-sp : String ""]
