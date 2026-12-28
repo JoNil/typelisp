@@ -1,5 +1,3 @@
-# Package dead-code linting sees tuple element assignments. Tuple writes encode
-# their index as a negative StructSet field id, which is not a name id.
 do none
 target -
 opt -
