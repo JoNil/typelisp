@@ -58,10 +58,15 @@
 ;# the same context across String and streaming destinations.
 (import stdlib.clone)
 (import stdlib.comptime)
-(import stdlib.debug_unordered)
 (import stdlib.format_writer_core)
 (import stdlib.str_cat)
 (import stdlib.string)
+
+(defmacro (debug-ordering) : Decls
+  `(begin
+    (import stdlib.debug_unordered)))
+
+(debug-ordering)
 
 ;: Runtime panic entry used by formatting without depending on `stdlib.io`.
 ;:

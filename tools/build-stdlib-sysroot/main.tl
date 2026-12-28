@@ -55,6 +55,7 @@
           (string.copy (& load.compiler-load-runtime-prelude-path))
           (string.copy (& load.compiler-load-core-macro-prelude-path))
           "stdlib/io.tl"
+          "stdlib/debug_unordered.tl"
           "stdlib/thread.tl")]
         (ast.ast-decl-path-list-push-with-owner-id (&mut out) path 0))
       (return out))
