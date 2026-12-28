@@ -12,16 +12,6 @@
 (import (hashmap.hashmap i64 i64) as label_map)
 (import (vector.vector String core) as root_vec)
 
-;; At -O2 every generated function entry starts on a 16-byte boundary, as
-;; with GCC's -falign-functions: otherwise each entry lands wherever the
-;; previous function's last byte left off, and a one-byte change anywhere earlier in
-;; `.text` moves every later hot loop across fetch and uop-cache lines. The
-;; backend puts this line before a function's `.globl`, so `.type S` stays
-;; adjacent to `S:` and the padding lies outside the symbol, its size and its
-;; COFF .pdata row. Text sections pad with multi-byte NOPs.
-(define (function-entry-align) : String
-  "    .p2align 4\n")
-
 (define optional-begin : String
   "# typelisp optional runtime begin\n")
 (define optional-end : String

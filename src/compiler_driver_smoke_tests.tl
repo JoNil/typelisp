@@ -1133,22 +1133,6 @@
       (=
         (be_state.compiler-backend-state-intern-generation backend-state)
         (ci.intern-compat-state-generation intern-state))
-      (= (test_support.compiler-backend-state-lazy-table-arena backend-state) 0)
-      (=
-        (test_support.compiler-backend-state-slot-cache-capacity backend-state)
-        0)
-      (=
-        (test_support.compiler-backend-state-frame-offset-cache-capacity
-          backend-state)
-        0)
-      (=
-        (test_support.compiler-backend-state-immediate-cache-capacity
-          backend-state)
-        0)
-      (=
-        (test_support.compiler-backend-state-operand-cache-retained-bytes
-          backend-state)
-        0)
       (=
         (test_support.compiler-backend-state-user-symbol-cache-count
           backend-state)

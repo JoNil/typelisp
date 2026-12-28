@@ -394,13 +394,12 @@ normalize_asm() {
                 next
             }
 
-            # Function entry alignment (runtime_prune.function-entry-align)
-            # sits right before the `.globl` of the function it aligns. ELF
-            # program text has no section switch between functions, so the
-            # line trails the previous body; a COFF COMDAT function switches
-            # section first, so it follows the switch. Attach it to the
-            # function whose `.globl` follows on both targets. Any other use
-            # of the line is compared as body code.
+            # Function entry alignment sits right before the `.globl` of the
+            # function it aligns. ELF program text has no section switch
+            # between functions, so the line trails the previous body; a COFF
+            # COMDAT function switches section first, so it follows the
+            # switch. Attach it to the function whose `.globl` follows on both
+            # targets. Any other use of the line is compared as body code.
             if (line == ".p2align 4" || line == ".balign 16") {
                 if (active) {
                     flush_held_align()
