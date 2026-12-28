@@ -7321,6 +7321,7 @@
             (&mut cli-options.paths.sysroot)
             (& resolved.values)))
         (set! cli-options.paths.debug-info resolved.values.debug)
+        (set! cli-options.paths.force-stdlib-source resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (build_run_core.source-tool-enter-package-session!
             (&mut cli-options)

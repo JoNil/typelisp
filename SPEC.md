@@ -12621,6 +12621,8 @@ For `build` and `run` with `--debug`, a matching `stdlib-d.tli` and
 `libstdlib-d.a` supply the implicit prelude, `stdlib.io`, `stdlib.thread` and
 their dependencies at every optimization level. Other modules load from
 source. Older sysroots without the debug pair use source for debug builds.
+Debug builds with path remapping also use source. When a package enables
+a cfg that changes the stdlib, the whole graph uses source.
 On Linux these prebuilt modules retain unwind frames and symbolized fatal
 backtraces. Use `--no-prebuilt-stdlib` to step through their source and
 inspect their arguments in GDB.

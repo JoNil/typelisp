@@ -930,7 +930,7 @@
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-toolchain-profile <id> <origin> <generation> <store>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
-            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
+            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --graph-source-stdlib --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
           (cli_option.cli-package-options)
           (tli_cli.tli-sysroot-cli-options))
         idx
@@ -997,6 +997,7 @@
           (cli_svec.new)
           false
           (cli_svec.new)
+          false
           false
           false
           (cli_option.CompilerInvocationOrigins "" "" "" "")
@@ -1081,6 +1082,8 @@
             (&mut graph-roots)
             (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--graph-debug") (set! graph-debug true)]
+        [(string.eq args.name "--graph-source-stdlib")
+          (set! options.paths.force-stdlib-source true)]
         [(string.eq args.name "--worker-lint")
           (for [index (iterator.range 1 9)]
             (cli_svec.push-ref!
@@ -7457,53 +7460,48 @@
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
     [manifest-digest : String (string.copy (& manifest.source-digest))]
-    (set!
+    (text_buf.append!
       out
-      (text_buf.append
-        out
-        (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest)))
+      (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest))
     (unless
-      (string.eq paths.embedded-stdlib-source-manifest "")
-      (set!
-        out
-        (text_buf.append
-          out
-          (build-package-transcript-field
-            "embedded-stdlib-source-manifest"
-            (string.copy (& paths.embedded-stdlib-source-manifest))))))
-    (set!
-      out
-      (text_buf.append
+      (string.eq paths.debug-path-remap "")
+      (text_buf.append!
         out
         (build-package-transcript-field
-          "force-source"
-          (if paths.force-dependency-source
-            "true"
-            "false"))))
-    (set!
+          "debug-path-remap"
+          (string.copy (& paths.debug-path-remap)))))
+    (unless
+      (string.eq paths.embedded-stdlib-source-manifest "")
+      (text_buf.append!
+        out
+        (build-package-transcript-field
+          "embedded-stdlib-source-manifest"
+          (string.copy (& paths.embedded-stdlib-source-manifest)))))
+    (text_buf.append!
       out
-      (text_buf.append
-        out
-        (build-package-transcript-field "manifest-sha256" manifest-digest)))
+      (build-package-transcript-field
+        "force-source"
+        (if paths.force-dependency-source
+          "true"
+          "false")))
+    (text_buf.append!
+      out
+      (build-package-transcript-field "manifest-sha256" manifest-digest))
     (for [i (iterator.range 0 (cli_svec.len stdlib-roots))]
-      (set!
+      (text_buf.append!
         out
-        (text_buf.append
-          out
-          (build-package-transcript-field
-            "stdlib-root"
-            (cli_svec.get stdlib-roots i "")))))
+        (build-package-transcript-field
+          "stdlib-root"
+          (cli_svec.get stdlib-roots i ""))))
     (for [i (iterator.range 0 (cli_svec.len sources))]
       (let
         [src : String (cli_svec.get sources i "")]
         [src-digest : String (try (build-package-file-sha256-hex (& src)))]
-        (set!
+        (text_buf.append!
           out
-          (text_buf.append
-            out
-            (build-package-transcript-field
-              (str_cat.str-cat "source-sha256:" src)
-              src-digest)))))
+          (build-package-transcript-field
+            (str_cat.str-cat "source-sha256:" src)
+            src-digest))))
     (let
       [visited : build_string_i64_map.Map
         (build_string_i64_map.with-capacity 16)]

@@ -555,6 +555,12 @@
     archive-path
     ": stdlib archive build identity mismatch or missing\n"))
 
+(define (tli-sysroot-missing-archive [path : (& str)] [explicit? : bool]) : TliSysrootOpenCatalog
+  (if explicit?
+    (Error
+      (str_cat.str-cat "sysroot: missing prebuilt stdlib archive: " path "\n"))
+    Inactive))
+
 ;; Open a job-scoped TliCatalog in the caller's current arena using a
 ;; precomputed stdlib-scoped cfg digest.
 (define (tli-sysroot-open-catalog-with-digest
@@ -606,14 +612,7 @@
             (and
               require-archive
               (not (tli-sysroot-file-exists? (& archive-path))))
-            (if explicit?
-              (return
-                (Error
-                  (str_cat.str-cat
-                    "sysroot: missing prebuilt stdlib archive: "
-                    archive-path
-                    "\n")))
-              (return Inactive))))
+            (return (tli-sysroot-missing-archive (& archive-path) explicit?))))
         (match (tli-sysroot-directory
           (& bundle-path)
           (& triple)
@@ -669,14 +668,8 @@
                       (and
                         require-archive
                         (not (tli-sysroot-file-exists? (& archive-path))))
-                      (if explicit?
-                        (return
-                          (Error
-                            (str_cat.str-cat
-                              "sysroot: missing prebuilt stdlib archive: "
-                              archive-path
-                              "\n")))
-                        (return Inactive)))
+                      (return
+                        (tli-sysroot-missing-archive (& archive-path) explicit?)))
                     (Active catalog dir archive-path)]
                   [(Err failure)
                     (match failure.kind
@@ -691,35 +684,12 @@
                               (tli-sysroot-decode-message (& failure))
                               failure.message)))])])])]))]))
 
-;; Open a job-scoped TliCatalog in the caller's current arena when prebuilt
-;; stdlib is eligible for this invocation. Returns Active(catalog, sysroot-dir,
-;; archive-path), Inactive (clean source fallback), or Error (explicit bad
-;; sysroot).
-(define (tli-sysroot-open-catalog
-  [options : (& cli.TliSysrootOptions)]
-  [debug-link? : bool]
-  [target : target_cfg.CompilerTargetCfg]
-  [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [opt-level : i64]
-  [require-archive : bool]
-  [strict : bool]) : TliSysrootOpenCatalog
-  (let
-    [env-stdlib-root : String (string.copy (& options.environment-stdlib-root))]
-    [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
-    (tli-sysroot-open-catalog-with-digest
-      options
-      target
-      (& stdlib-roots.slots)
-      (svec.len stdlib-roots)
-      (& env-stdlib-root)
-      (& cfg-digest)
-      opt-level
-      require-archive
-      false
-      strict
-      true
-      debug-link?)))
+(define (tli-stdlib-custom-cfg? [names : (& svec.Vec)]) : bool
+  (any? [name names]
+    (and
+      (hydrate.tli-hydrate-stdlib-cfg-atom? name)
+      (not (target_cfg.compiler-target-derived-cfg? name))
+      (not (string.eq name "compiler-backtrace")))))
 
 (define (tli-batch-catalog-entry-matches?
   [entry : (& TliBatchCatalogEntry)]
@@ -1253,7 +1223,14 @@
     load-state
     stdlib-roots)
   (when
-    (and tli-batch-cache-enabled (not strict) (not debug-link?))
+    (and
+      tli-batch-cache-enabled
+      (not strict)
+      (not debug-link?)
+      (not
+        (compiler_load.compiler-load-session-state-force-stdlib-source?
+          load-state
+          false)))
     (let
       [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
       [slot : i64
@@ -1322,18 +1299,29 @@
       ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
       (arena.tl_arena_set tli-arena))
     (let
-      [opened : TliSysrootOpenCatalog
-        (tli-sysroot-open-catalog
-          (&
-            (compiler_load.compiler-load-session-state-sysroot-options
-              load-state))
-          debug-link?
+      [options
+        (compiler_load.compiler-load-session-state-sysroot-options load-state)]
+      [opened
+        (tli-sysroot-open-catalog-with-digest
+          (& options)
           target
-          stdlib-roots
-          cfgs
+          (& stdlib-roots.slots)
+          (svec.len stdlib-roots)
+          (& options.environment-stdlib-root)
+          (& (hydrate.tli-hydrate-stdlib-cfg-digest cfgs))
           opt-level
           require-archive
-          strict)]
+          false
+          strict
+          true
+          debug-link?)]
+      (when
+        (compiler_load.compiler-load-session-state-force-stdlib-source?
+          load-state
+          debug-link?)
+        (match opened
+          [(Active _ _ _) (set! opened Inactive)]
+          [_ unit]))
       (unsafe
         ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
         (arena.tl_arena_set enclosing))

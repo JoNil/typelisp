@@ -3706,6 +3706,15 @@
   [state : (& CompilerLoadSessionState)]) : bool
   (compiler-load-session-invocation-paths-ref state).force-dependency-source)
 
+(define (compiler-load-session-state-force-stdlib-source?
+  [state : (& CompilerLoadSessionState)]
+  [debug-link? : bool]) : bool
+  (let
+    [paths (& (compiler-load-session-invocation-paths-ref state))]
+    (or
+      paths.force-stdlib-source
+      (and debug-link? (not (string.eq paths.debug-path-remap ""))))))
+
 (define (compiler-load-session-state-debug-info?
   [state : (& CompilerLoadSessionState)]) : bool
   (compiler-load-session-invocation-paths-ref state).debug-info)
