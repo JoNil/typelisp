@@ -13,6 +13,7 @@
 (import linker_explain as explain)
 (import stdlib.byte_buf as buf)
 (import stdlib.string)
+(import stdlib.sort)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.iterator)
 (import stdlib.vector)
@@ -108,6 +109,8 @@
 (defstruct Libraries
   (files files.Vec)
   (members members.Vec)
+  (first-hints (__tl_dyn-array index.ArSymbolHint))
+  (first-order (__tl_dyn-array i32))
   (index HintTable)
   (policy rc.Policy)
   (bytes i64))
@@ -115,7 +118,14 @@
 (define (new) : Libraries
   (let
     [empty (HintTable (__tl_make-array i32 0) -1 (entries.new))]
-    (Libraries (files.new) (members.new) empty (rc.new) 0)))
+    (Libraries
+      (files.new)
+      (members.new)
+      (__tl_make-array index.ArSymbolHint 0)
+      (__tl_make-array i32 0)
+      empty
+      (rc.new)
+      0)))
 
 ;; Full-string avalanched hash of `text[start..start+n)` in 8-byte words.
 (define (hint-hash [text : (& str)] [start : i64] [n : i64]) : i64
@@ -192,7 +202,41 @@
         (set! cur (cast e.next : i64))))
     (SymbolHint -1 0 0)))
 
+(define (ordered-hint [libs : (& lib Libraries)] [name : (& str)]) : SymbolHint
+  (let
+    [raw : (& lib str) (& (array-ref libs.files.slots 0).bytes)]
+    [low : i64 0]
+    [high (array-length libs.first-order)]
+    (while (< low high)
+      (let
+        [mid (shr (+ low high) 1)]
+        [entry (cast (array-ref libs.first-order mid) : i64)]
+        [hint (& (array-ref libs.first-hints entry))]
+        (if (sort.string-less-borrowed?
+          (string.substring-view raw hint.name-offset hint.name-size)
+          name)
+          (set! low (+ mid 1))
+          (set! high mid))))
+    (when (= low (array-length libs.first-order)) (return (SymbolHint -1 0 0)))
+    (let
+      [entry (cast (array-ref libs.first-order low) : i64)]
+      [hint : (& lib index.ArSymbolHint) (& (array-ref libs.first-hints entry))]
+      (if (string.eq
+        (string.substring-view raw hint.name-offset hint.name-size)
+        name)
+        (SymbolHint
+          hint.target.ordinal
+          (cast entry : u32)
+          (cast hint.name-offset : u32))
+        (SymbolHint -1 0 0)))))
+
 (define (find-hint [libs : (& Libraries)] [name : (& str)]) : SymbolHint
+  (when
+    (> (array-length libs.first-order) 0)
+    (let
+      [hint (ordered-hint libs name)]
+      (when (>= hint.member 0) (return hint))))
+  (when (= libs.index.entries.len 0) (return (SymbolHint -1 0 0)))
   (probe-hint libs -1 "" name (hint-hash name 0 (string.string-length name))))
 
 (define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
@@ -216,6 +260,11 @@
                   member.payload-offset
                   member.payload-size
                   false))))
+          (when
+            (and (= file 0) (> (array-length library.coff-order) 0))
+            (set! libs.first-hints library.hints)
+            (set! libs.first-order library.coff-order)
+            (return (Ok)))
           (reserve-heads! (&mut libs.index) (array-length library.hints))
           (for [i (iterator.range 0 (array-length library.hints))]
             (let
