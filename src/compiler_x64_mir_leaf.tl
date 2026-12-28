@@ -14465,15 +14465,15 @@
   [off : i64]) : unit
   (vec-store-at! b t x (rsp-addr off)))
 
-;; `d` of type `t` with each `size`-byte lane its own number. The table has two
-;; vectors of 8-byte lanes, then one of 4, 2 and 1.
+;; `d` of type `t` with each `size`-byte lane its own number. The table has a
+;; vector each of 8-, 4-, 2- and 1-byte lanes.
 (define (vec-lane-id!
   [b : (&mut mo.MirFnBuilder)]
   [t : i64]
   [d : i64]
   [size : i64]) : bool
   (let
-    [row : i64 (cond [(= size 8) 0] [(= size 4) 2] [(= size 2) 3] [else 4])]
+    [row : i64 (cond [(= size 8) 0] [(= size 4) 1] [(= size 2) 2] [else 3])]
     [label : String
       (if (ty-vz? t)
         (bf.compiler-backend-avx512-i64-lane-id-label)

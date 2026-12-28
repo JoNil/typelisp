@@ -26,8 +26,8 @@ contains vaddps
 not-match vp?gather
 
 # Gather safety is a runtime property: a full gang with several invalid active
-# lanes takes the ordinary bounds abort in every mode, because the lowering
-# checks logical lanes before the gather loads any.
+# lanes takes the ordinary bounds abort in every mode, because each
+# lane's index is checked, in lane order, before that lane is loaded.
 case gather-oob
 source tests/integration/spmd_gather_oob.tl
 do link-run

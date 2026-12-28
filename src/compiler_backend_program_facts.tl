@@ -27,8 +27,7 @@
 (define (compiler-backend-tail-mask-table-label) : String
   ".L_tl_tail_mask_bytes")
 
-;; Two vectors of qword lane numbers (the second for a gather of dwords), then one
-;; each of dword, word and byte lane numbers.
+;; A vector each of qword, dword, word and byte lane numbers.
 (define (compiler-backend-avx512-i64-lane-id-data) : String
   "    .quad 0
     .quad 1
@@ -38,14 +37,6 @@
     .quad 5
     .quad 6
     .quad 7
-    .quad 8
-    .quad 9
-    .quad 10
-    .quad 11
-    .quad 12
-    .quad 13
-    .quad 14
-    .quad 15
     .quad 0x0000000100000000
     .quad 0x0000000300000002
     .quad 0x0000000500000004
@@ -77,10 +68,6 @@
     .quad 1
     .quad 2
     .quad 3
-    .quad 4
-    .quad 5
-    .quad 6
-    .quad 7
     .quad 0x0000000100000000
     .quad 0x0000000300000002
     .quad 0x0000000500000004
