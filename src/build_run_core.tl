@@ -3947,10 +3947,15 @@
         (if sysroot.disabled
           (source-tool-args-append args9 "--no-prebuilt-stdlib")
           args9)]
-      (if paths.extra-tli-select-cfg
-        args10
+      [args11 : process.ProcessStringList
         (source-tool-worker-append-values
           args10
+          (& paths.stdlib-root-spellings)
+          "--worker-stdlib-root-spelling")]
+      (if paths.extra-tli-select-cfg
+        args11
+        (source-tool-worker-append-values
+          args11
           (& paths.extra-tli-paths)
           "--worker-extra-tli")))))
 

@@ -898,7 +898,7 @@
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-toolchain-profile <id> <origin> <generation> <store>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
-            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
+            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-stdlib-root-spelling <dir> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
           (cli_option.cli-package-options)
           (tli_cli.tli-sysroot-cli-options))
         idx
@@ -912,6 +912,7 @@
     [inputs : load.CompilerPackageManifestInputs
       (load.compiler-package-manifest-inputs-empty)]
     [extra-tli : cli_svec.Vec (cli_svec.new)]
+    [stdlib-root-spellings : cli_svec.Vec (cli_svec.new)]
     [origins : load.ResolvedCompilerOrigins
       (load.ResolvedCompilerOrigins
         ""
@@ -1013,6 +1014,10 @@
         [(string.eq args.name "--worker-extra-tli")
           (cli_svec.push-ref!
             (&mut extra-tli)
+            (cli_option.cli-args-value (& args)))]
+        [(string.eq args.name "--worker-stdlib-root-spelling")
+          (cli_svec.push-ref!
+            (&mut stdlib-root-spellings)
             (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--worker-config-origins")
           (set!
@@ -1319,6 +1324,9 @@
             (unless (string.eq (& why) "") (return (Err why)))))
         (set! options.paths.sysroot sysroot)
         (set! options.paths.extra-tli-paths extra-tli)
+        (when
+          has-invocation
+          (set! options.paths.stdlib-root-spellings stdlib-root-spellings))
         (set! manifest.deps (load.compiler-pkg-deps-from-list resolved-deps))
         (let
           [opt-level : i64 (cli_option.cli-package-opt-level (& options))]
@@ -1330,9 +1338,11 @@
             (& graph-options)
             true)
           (when args.failed (return (Err args.error)))
-          (set!
-            graph-options.paths.stdlib-root-spellings
-            (cli_svec.clone-vec (& graph-roots)))
+          (unless
+            has-invocation
+            (set!
+              graph-options.paths.stdlib-root-spellings
+              (cli_svec.clone-vec (& graph-roots))))
           (set! graph-options.stdlib-roots graph-roots)
           (set! graph-options.debug graph-debug)
           (if has-origins
