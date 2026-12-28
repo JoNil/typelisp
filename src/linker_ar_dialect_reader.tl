@@ -42,7 +42,8 @@
   (second-index-member i64)
   (long-table-member i64)
   (retained-left i64)
-  (hints (__tl_dyn-array ArSymbolHint)))
+  (hints (__tl_dyn-array ArSymbolHint))
+  (coff-order (__tl_dyn-array i32)))
 
 (defenum ArErrorKind
   (Container archive.ArchiveErrorKind)
@@ -578,11 +579,23 @@
         [ap : (Ptr u8) (ptr-offset base a-off)]
         [bp : (Ptr u8) (ptr-offset base b-off)]
         (while (<= (+ i 8) scan)
-          (when
-            (!=
-              (ptr-read (ptr-cast (ptr-offset ap i) : (Ptr i64)))
-              (ptr-read (ptr-cast (ptr-offset bp i) : (Ptr i64))))
-            (break))
+          (let
+            [different
+              (bit-xor
+                (ptr-read (ptr-cast (ptr-offset ap i) : (Ptr i64)))
+                (ptr-read (ptr-cast (ptr-offset bp i) : (Ptr i64))))]
+            (when
+              (!= different 0)
+              (when
+                (= (bit-and different 0xffffffff) 0)
+                (+= i 4)
+                (set! different (shr different 32)))
+              (when
+                (= (bit-and different 0xffff) 0)
+                (+= i 2)
+                (set! different (shr different 16)))
+              (when (= (bit-and different 255) 0) (+= i 1))
+              (break)))
           (+= i 8))
         (while (< i scan)
           (let
@@ -984,7 +997,8 @@
                     second-index-member
                     long-table-member
                     check.retained-left
-                    hints)))
+                    hints
+                    (__tl_make-array i32 0))))
               (ReadFailed check.error))))])))
 
 (define (read
