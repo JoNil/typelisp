@@ -11,6 +11,9 @@
 ;# resolves it, symlinks included. The tool then reopens every path itself,
 ;# so this is a check immediately before use, not sealing through use.
 (import external_link_plan as plan)
+(import external_link_plan_windows as win_plan)
+(import linker_coff_directive_reader as dr)
+(import linker_coff_object_reader as coff_reader)
 (import native_link_facts as nlf)
 (import native_link_lower as lower)
 (import native_link_manifest_types as n)
@@ -276,3 +279,395 @@
             (ExternalVerified))
             [(ExternalStale why) (ExternalHostRejected why)]
             [_ (ExternalHostReady (command (& step)))])]))))
+
+;; --- Windows sealed execution & COFF .drectve preflight (#7423) ---
+(defenum WindowsExternalAdmit
+  (WindowsExternalAdmitted win_plan.WindowsToolBinding)
+  (WindowsExternalAdmitFailed String))
+
+(define (strip-lib-suffix [name : (& s str)]) : String
+  (let
+    [low : String (win_plan.ascii-lower name)]
+    [len : i64 (string.string-length (& low))]
+    (if (and (>= len 4) (string.is-string-prefix-at (& low) ".lib" (- len 4)))
+      (string.substring (& low) 0 (- len 4))
+      low)))
+
+(define (vec-contains-lib? [vec : (& v svec.Vec)] [name : (& s str)]) : bool
+  (let
+    [needle : String (strip-lib-suffix name)]
+    (any? [i (iterator.range 0 vec.len)]
+      (string.eq (& needle) (& (strip-lib-suffix (& (array-ref vec.slots i))))))))
+
+(define (vec-contains-exact? [vec : (& v svec.Vec)] [name : (& s str)]) : bool
+  (any? [i (iterator.range 0 vec.len)]
+    (string.eq name (& (array-ref vec.slots i)))))
+
+(define (drectve-record-admitted?
+  [policy : (& p win_plan.WindowsDrectvePolicy)]
+  [directive : (& d dr.CoffDirective)]) : bool
+  (match directive
+    [(dr.DefaultLib name)
+      (and
+        policy.allow-directives
+        (vec-contains-lib? (& policy.admitted-default-libs) name))]
+    [(dr.NoDefaultLibAll) policy.allow-nodefaultlib-all]
+    [(dr.NoDefaultLib name)
+      (or
+        policy.allow-nodefaultlib-all
+        (vec-contains-lib? (& policy.admitted-nodefaultlibs) name))]
+    [(dr.Include name) (vec-contains-exact? (& policy.admitted-includes) name)]
+    [(dr.Export spec) (vec-contains-exact? (& policy.admitted-exports) spec)]
+    [(dr.AlternateName from to)
+      (any? [i (iterator.range 0 policy.admitted-alternatename-count)]
+        (let
+          [pair : (& p win_plan.WindowsDrectvePair)
+            (& (array-ref policy.admitted-alternatenames i))]
+          (and (string.eq from (& pair.first)) (string.eq to (& pair.second)))))]
+    [(dr.FailIfMismatch key value)
+      (and
+        policy.allow-directives
+        (any? [i (iterator.range 0 policy.admitted-mismatch-count)]
+          (let
+            [pair : (& p win_plan.WindowsDrectvePair)
+              (& (array-ref policy.admitted-mismatches i))]
+            (and
+              (string.eq
+                (& (win_plan.ascii-lower key))
+                (& (win_plan.ascii-lower (& pair.first))))
+              (string.eq
+                (& (win_plan.ascii-lower value))
+                (& (win_plan.ascii-lower (& pair.second))))))))]
+    [(or (dr.DelayLoad _) (dr.DelayUnload) (dr.DelayNoBind)) false]))
+
+(define (expected-directive-matches?
+  [expected : (& e win_plan.WindowsExpectedObjectDirective)]
+  [directive : (& d dr.CoffDirective)]) : bool
+  (match directive
+    [(dr.DefaultLib name)
+      (and
+        (= expected.kind 0)
+        (string.eq
+          (& (strip-lib-suffix name))
+          (& (strip-lib-suffix (& expected.first)))))]
+    [(dr.NoDefaultLibAll) (= expected.kind 1)]
+    [(dr.NoDefaultLib name)
+      (and
+        (= expected.kind 2)
+        (string.eq
+          (& (strip-lib-suffix name))
+          (& (strip-lib-suffix (& expected.first)))))]
+    [(dr.Include name)
+      (and (= expected.kind 3) (string.eq name (& expected.first)))]
+    [(dr.Export spec)
+      (and (= expected.kind 4) (string.eq spec (& expected.first)))]
+    [(dr.AlternateName from to)
+      (and
+        (= expected.kind 5)
+        (string.eq from (& expected.first))
+        (string.eq to (& expected.second)))]
+    [(dr.FailIfMismatch key value)
+      (and
+        (= expected.kind 6)
+        (string.eq
+          (& (win_plan.ascii-lower key))
+          (& (win_plan.ascii-lower (& expected.first))))
+        (string.eq
+          (& (win_plan.ascii-lower value))
+          (& (win_plan.ascii-lower (& expected.second)))))]
+    [_ false]))
+
+(define (preflight-one-coff
+  [policy : (& p win_plan.WindowsDrectvePolicy)]
+  [root-id : (& r str)]
+  [relative : (& rel str)]
+  [host : (& h str)]) : ExternalVerify
+  (match (io.try-read-file host)
+    [(ErrIoBytes error)
+      (ExternalStale
+        (str_cat.str-cat
+          "COFF .drectve preflight cannot read "
+          (string.copy root-id)
+          "/"
+          (string.copy relative)
+          ": "
+          (io.error-message error)))]
+    [(OkIoBytes contents)
+      (let
+        [raw : (__tl_dyn-array u8) (byte_buf.to-array contents)]
+        [limits : coff_reader.CoffObjectLimits (coff_reader.default-limits)]
+        (match (coff_reader.read (& raw) (& limits))
+          [(coff_reader.Failed err)
+            (ExternalStale
+              (str_cat.str-cat
+                "COFF .drectve preflight rejected object "
+                (string.copy root-id)
+                "/"
+                (string.copy relative)
+                ": "
+                (coff_reader.describe (& err))))]
+          [(coff_reader.ShortImport)
+            (ExternalStale
+              (str_cat.str-cat
+                "COFF .drectve preflight rejected short import as object: "
+                (string.copy root-id)
+                "/"
+                (string.copy relative)))]
+          [(coff_reader.Object obj)
+            (let
+              [object-label : String
+                (str_cat.str-cat
+                  (string.copy root-id)
+                  "/"
+                  (string.copy relative))]
+              [dlimits : dr.CoffDirectiveLimits (dr.default-limits)]
+              [expected-count : i64 0]
+              [expected-seen : i64 0]
+              (for [e (iterator.range 0 policy.expected-object-directive-count)]
+                (let
+                  [row : (& p win_plan.WindowsExpectedObjectDirective)
+                    (& (array-ref policy.expected-object-directives e))]
+                  (when
+                    (and
+                      (string.eq (& row.root-id) root-id)
+                      (string.eq (& row.relative) relative))
+                    (set! expected-count (+ expected-count 1)))))
+              (for [s (iterator.range 0 obj.sections.len)]
+                (let
+                  [sec : (& obj coff_reader.CoffSection)
+                    (& (array-ref obj.sections.slots s))]
+                  (when
+                    (string.eq (& sec.name) ".drectve")
+                    (let
+                      [header : dr.CoffDirectiveSection
+                        (dr.CoffDirectiveSection
+                          (string.copy (& object-label))
+                          (+ s 1)
+                          ".drectve"
+                          sec.characteristics
+                          sec.relocation-count
+                          sec.line-count)]
+                      (match (dr.read-directives
+                        (& header)
+                        (& raw)
+                        sec.offset
+                        sec.size
+                        (& dlimits))
+                        [(dr.Err err) (return (ExternalStale err.message))]
+                        [(dr.Ok records)
+                          (for [r (iterator.range 0 records.len)]
+                            (let
+                              [rec : (& records dr.CoffDirectiveRecord)
+                                (& (array-ref records.slots r))]
+                              (unless
+                                (drectve-record-admitted?
+                                  policy
+                                  (& rec.directive))
+                                (return
+                                  (ExternalStale
+                                    (str_cat.str-cat
+                                      "COFF .drectve preflight rejected unadmitted option in "
+                                      (string.copy (& object-label))
+                                      ": "
+                                      (string.copy (& rec.spelling))))))
+                              (when
+                                (> expected-count 0)
+                                (let
+                                  [nth : i64 0]
+                                  [matched : bool false]
+                                  (for [e
+                                    (iterator.range
+                                      0
+                                      policy.expected-object-directive-count)]
+                                    (let
+                                      [row : (&
+                                        p
+                                        win_plan.WindowsExpectedObjectDirective)
+                                        (&
+                                          (array-ref
+                                            policy.expected-object-directives
+                                            e))]
+                                      (when
+                                        (and
+                                          (string.eq (& row.root-id) root-id)
+                                          (string.eq (& row.relative) relative))
+                                        (when
+                                          (= nth expected-seen)
+                                          (set!
+                                            matched
+                                            (expected-directive-matches?
+                                              row
+                                              (& rec.directive))))
+                                        (set! nth (+ nth 1)))))
+                                  (unless
+                                    matched
+                                    (return
+                                      (ExternalStale
+                                        (str_cat.str-cat
+                                          "COFF .drectve preflight directive disagrees with canonical manifest in "
+                                          (string.copy (& object-label))
+                                          ": "
+                                          (string.copy (& rec.spelling))))))
+                                  (set! expected-seen (+ expected-seen 1))))))])))))
+              (when
+                (and (> expected-count 0) (!= expected-seen expected-count))
+                (return
+                  (ExternalStale
+                    (str_cat.str-cat
+                      "COFF .drectve preflight missing expected manifest directive in "
+                      object-label))))
+              (ExternalVerified))]))]))
+
+(define (verify-private-empty-cwd [cwd : (& c str)]) : ExternalVerify
+  (match (fs.try-read-dir cwd)
+    [(ErrIoStringVector error)
+      (ExternalStale
+        (str_cat.str-cat
+          "private working directory unavailable: "
+          (io.error-message error)))]
+    [(OkIoStringVector entries)
+      (if (= entries.items.len 0)
+        (ExternalVerified)
+        (ExternalStale
+          "private working directory is not empty; sealed Windows tools require an empty cwd"))]))
+
+(define (verify-windows-tool [tool : (& t win_plan.WindowsToolBinding)]) : ExternalVerify
+  (let
+    [digest : FileDigest (digest-tool (& tool.host-path))]
+    (cond
+      [(not (string.eq (& digest.error) ""))
+        (ExternalStale
+          (str_cat.str-cat (string.copy (& tool.host-path)) ": " digest.error))]
+      [(not (same-content? (& tool.content) (& digest)))
+        (ExternalStale
+          (str_cat.str-cat
+            (string.copy (& tool.host-path))
+            ": tool bytes differ from the sealed identity"))]
+      [else (ExternalVerified)])))
+
+(define (windows-input-seals [step : (& s win_plan.WindowsExternalStep)]) : (__tl_dyn-array
+    rv.ToolchainFileSeal)
+  (let
+    [seals : (__tl_dyn-array rv.ToolchainFileSeal)
+      (__tl_make-array rv.ToolchainFileSeal step.input-count)]
+    (for [i (iterator.range 0 step.input-count)]
+      (let
+        [seal : (& s rv.ToolchainFileSeal) (& (array-ref step.inputs i))]
+        (set!
+          (array-ref seals i)
+          (rv.ToolchainFileSeal
+            (string.copy (& seal.root-id))
+            (string.copy (& seal.relative))
+            (clone.deep seal.shape)
+            seal.size
+            (clone.deep seal.content)))))
+    seals))
+
+;: Revalidate private empty cwd, tool identity, every rooted input beneath its
+;: bound root, and every input COFF object's `.drectve` section before spawn.
+(define (verify-windows [step : (& s win_plan.WindowsExternalStep)]) : ExternalVerify
+  (match (verify-private-empty-cwd (& step.cwd))
+    [(ExternalStale why) (return (ExternalStale why))]
+    [_ unit])
+  (unless
+    step.tool-rooted
+    (match (verify-windows-tool (& step.tool))
+      [(ExternalStale why) (return (ExternalStale why))]
+      [_ unit]))
+  (let
+    [bindings : rv.ToolchainRootBindings
+      (rv.ToolchainRootBindings
+        rv.bindings-version
+        (rv.copy-roots (& step.roots)))]
+    [seals : (__tl_dyn-array rv.ToolchainFileSeal) (windows-input-seals step)]
+    (match (rv.revalidate (& bindings) (& seals) false rv.max-total-bytes)
+      [(rv.InventoryRejected why)
+        (return
+          (ExternalStale (str_cat.str-cat "input " (rv.rejection-text (& why)))))]
+      [_ unit]))
+  (for [i (iterator.range 0 step.input-count)]
+    (let
+      [seal : (& s rv.ToolchainFileSeal) (& (array-ref step.inputs i))]
+      (match seal.shape
+        [(rv.CoffFile)
+          (let
+            [bound : (Tuple bool String)
+              (win_plan.root-host (& step.roots) (& seal.root-id))]
+            (unless
+              (tuple-ref bound 0)
+              (return
+                (ExternalStale
+                  (str_cat.str-cat
+                    "missing root binding for COFF object "
+                    (string.copy (& seal.root-id))))))
+            (let
+              [host : String
+                (win_plan.join-host-path
+                  (& (tuple-ref bound 1))
+                  (& seal.relative)
+                  (& step.path-mode))]
+              (match (preflight-one-coff
+                (& step.drectve)
+                (& seal.root-id)
+                (& seal.relative)
+                (& host))
+                [(ExternalStale why) (return (ExternalStale why))]
+                [_ unit])))]
+        [_ unit])))
+  (ExternalVerified))
+
+;: Seal a Windows tool by its explicit closed flavor and absolute host path.
+(define (bind-windows-tool
+  [flavor : win_plan.WindowsToolFlavor]
+  [path : (& path str)]
+  [mode : win_plan.WindowsPathMode]
+  [seal? : bool]) : WindowsExternalAdmit
+  (when
+    (not (win_plan.safe-host-path? path (& mode)))
+    (return
+      (WindowsExternalAdmitFailed
+        (str_cat.str-cat
+          "Windows tool '"
+          (string.copy path)
+          "' is not a safe absolute path"))))
+  (let
+    [digest : FileDigest
+      (if seal?
+        (digest-tool path)
+        (failed-digest ""))]
+    (if (string.eq (& digest.error) "")
+      (WindowsExternalAdmitted
+        (win_plan.WindowsToolBinding
+          flavor
+          (win_plan.normalize-host-path path (& mode))
+          (n.ExactContent (n.ContentIdentity (cast 1 : u32) digest.sha256))))
+      (WindowsExternalAdmitFailed
+        (str_cat.str-cat (string.copy path) ": " digest.error)))))
+
+(define (admit-windows-tool
+  [flavor : win_plan.WindowsToolFlavor]
+  [path : (& path str)]
+  [mode : win_plan.WindowsPathMode]) : WindowsExternalAdmit
+  (bind-windows-tool flavor path mode true))
+
+;: The exact process command for a planned Windows external step: exact argv
+;: (#7565), exact child environment (#7547), and explicit private empty cwd.
+(define (command-windows [step : (& s win_plan.WindowsExternalStep)]) : process.ProcessCommand
+  (let
+    [env : process.ProcessEnvList (process.env-empty)]
+    [i : i64 (- (array-length (& step.env)) 1)]
+    (while (>= i 0)
+      (set!
+        env
+        (process.env-cons
+          (string.copy (& (array-ref step.env i).name))
+          (string.copy (& (array-ref step.env i).value))
+          env))
+      (set! i (- i 1)))
+    (process.command-with-cwd
+      (process.command-with-exact-env-list
+        (process.command
+          (string.copy (& step.tool.host-path))
+          (process.args-from-string-vec (& step.argv)))
+        env)
+      (string.copy (& step.cwd)))))

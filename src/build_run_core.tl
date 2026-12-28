@@ -9,12 +9,15 @@
 (import package_source_core)
 (import user_config_core as user_config)
 (import native_tool_config_core as native_tools)
+(import external_link_plan as external_plan)
+(import external_link_plan_windows as win_plan)
 (import external_link_plan_exec as external_exec)
 (import build_native_dynamic_link as native_dynamic)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_profile_core as pkg_profile)
 (import native_link_facts as nlf)
 (import native_link_lower as native_lower)
+(import native_link_manifest_builder as native_builder)
 (import native_link_manifest_profiles as native_profiles)
 (import native_link_manifest_types as native_types)
 
@@ -1701,11 +1704,41 @@
 (define (source-tool-windows-runtime-path [obj-path : (& str)]) : String
   (str_cat.str-cat obj-path ".runtime.obj"))
 
+(define (source-tool-windows-cwd-path [obj-path : (& str)]) : String
+  (str_cat.str-cat obj-path ".link-cwd"))
+
 (define (source-tool-remove-link-file [path : String]) : unit
   (if (string.eq (& path) "")
     0
     (fs.remove-file-status-owned path))
   unit)
+
+(define (source-tool-remove-link-dir [path : String]) : unit
+  (unless
+    (string.eq (& path) "")
+    (match (fs.try-remove-dir-if-exists (& path))
+      [_ unit]))
+  unit)
+
+(define (source-tool-prepare-empty-dir [path : (& str)]) : SourceToolCommandStatus
+  (match (fs.try-read-dir path)
+    [(OkIoStringVector entries)
+      (for [i (iterator.range 0 entries.items.len)]
+        (let
+          [child : String
+            (fs.path-join path (& (array-ref entries.items.slots i)))]
+          (source-tool-remove-link-file child)))
+      (source-tool-remove-link-dir (string.copy path))]
+    [(ErrIoStringVector _) unit])
+  (match (fs.try-mkdir-if-missing path)
+    [(OkIoUnit) (Ok)]
+    [(ErrIoUnit error)
+      (Err
+        (str_cat.str-cat
+          "failed to prepare private empty link working directory '"
+          (string.copy path)
+          "': "
+          (io.error-message error)))]))
 
 (define (source-tool-stage-pe-input
   [path : (& str)]
@@ -1772,6 +1805,494 @@
               (process.args-cons (str_cat.str-cat "/PDBALTPATH:" pdb-name) args))
             args))))))
 
+(defstruct WindowsSealedLinkPlan
+  (command process.ProcessCommand)
+  (cwd String)
+  (artifacts win_plan.WindowsArtifactInventory)
+  (sealed? bool))
+
+(defenum ResultWindowsSealedLinkPlan
+  (Ok WindowsSealedLinkPlan)
+  (Err String))
+
+(define (source-tool-windows-empty-inventory [bin-path : (& str)]) : win_plan.WindowsArtifactInventory
+  (win_plan.WindowsArtifactInventory (string.copy bin-path) "" "" true "" "" ""))
+
+(define (source-tool-windows-lib-filename [name : (& str)]) : String
+  (let
+    [low : String (win_plan.ascii-lower name)]
+    [len : i64 (string.string-length (& low))]
+    (if (and (>= len 4) (string.is-string-prefix-at (& low) ".lib" (- len 4)))
+      (string.copy name)
+      (str_cat.str-cat (string.copy name) ".lib"))))
+
+(define (source-tool-windows-lib-title-filename [name : (& str)]) : String
+  (let
+    [low : String (win_plan.ascii-lower name)]
+    [len : i64 (string.string-length (& low))]
+    (if (and (>= len 4) (string.is-string-prefix-at (& low) ".lib" (- len 4)))
+      (str_cat.str-cat (string.substring name 0 (- len 4)) ".Lib")
+      (str_cat.str-cat (string.copy name) ".Lib"))))
+
+(define (source-tool-windows-file-exists? [path : (& str)]) : bool
+  (match (io.try-file-exists? path)
+    [(OkIoBool ok) ok]
+    [(ErrIoBool _) false]))
+
+(define (source-tool-windows-resolve-lib-in-roots
+  [roots : (& r (__tl_dyn-array native_types.NativeRootBinding))]
+  [count : i64]
+  [name : (& str)]
+  [mode : (& win_plan.WindowsPathMode)]) : (Tuple bool String String)
+  (let
+    [lower-name : String (source-tool-windows-lib-filename name)]
+    [title-name : String (source-tool-windows-lib-title-filename name)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [root : (& r native_types.NativeRootBinding)
+          (& (array-ref (deref roots) i))]
+        [cand1 : String
+          (win_plan.join-host-path (& root.host-path) (& lower-name) mode)]
+        (when
+          (source-tool-windows-file-exists? (& cand1))
+          (return (tuple true (string.copy (& root.root-id)) lower-name)))
+        (let
+          [cand2 : String
+            (win_plan.join-host-path (& root.host-path) (& title-name) mode)]
+          (when
+            (source-tool-windows-file-exists? (& cand2))
+            (return (tuple true (string.copy (& root.root-id)) title-name)))))))
+  (tuple false "" ""))
+
+(define (source-tool-windows-sealed-link-plan
+  [tools : (& native_tools.SourceToolBindings)]
+  [sealed : (& s native_tools.SealedSelection)]
+  [obj-path : (& str)]
+  [bin-path : (& str)]
+  [link-inputs : (& l SourceToolNativeLink)]
+  [debug? : bool]
+  [pdb-name : (& str)]
+  [verify? : bool])
+  (:cold) : ResultWindowsSealedLinkPlan
+  (let
+    [abs-obj : String
+      (native_tools.compiler-invocation-path obj-path (& tools.cwd))]
+    [abs-bin : String
+      (native_tools.compiler-invocation-path bin-path (& tools.cwd))]
+    [scratch : String
+      (native_tools.compiler-invocation-path
+        (& (fs.dirname (& abs-obj)))
+        (& tools.cwd))]
+    [cwd-path : String (source-tool-windows-cwd-path (& abs-obj))]
+    [path-mode : win_plan.WindowsPathMode
+      (cfg
+        windows
+        (win_plan.WindowsHostPaths)
+        (if (win_plan.windows-absolute-path? (& scratch))
+          (win_plan.WindowsHostPaths)
+          (win_plan.PosixFakeToolHostPaths)))]
+    [profile : native_types.NativeToolchainProfile
+      (win_plan.freestanding-windows-profile
+        (clone_gen.deep sealed.windows-linker-flavor)
+        debug?)]
+    [facts : nlf.NativeLinkFacts (source-tool-link-rows link-inputs)]
+    [include-manifest? : bool
+      (match (& link-inputs.windows-manifest.mode)
+        [(None) false]
+        [_ true])]
+    [manifest-path : String (source-tool-windows-manifest-path (& abs-obj))]
+    [runtime-path : String (source-tool-windows-runtime-path (& abs-obj))]
+    [providers : (__tl_dyn-array String)
+      (runtime_bindings.compiler-runtime-binding-providers "windows-x86_64")]
+    [max-roots : i64
+      (+
+        1
+        (array-length (& sealed.library-roots))
+        (nlf.native-link-facts-len (& facts))
+        facts.archives.items.len)]
+    [root-bindings : (__tl_dyn-array native_types.NativeRootBinding)
+      (__tl_make-array native_types.NativeRootBinding max-roots)]
+    [root-count : i64 0]
+    [search-bindings : (__tl_dyn-array native_types.NativeRootBinding)
+      (__tl_make-array
+        native_types.NativeRootBinding
+        (+ 1 (nlf.native-link-facts-len (& facts))))]
+    [search-count : i64 0]
+    [ev : native_builder.NativeEventBuilder
+      (native_builder.event-builder
+        (+
+          32
+          (nlf.native-link-facts-len (& facts))
+          (array-length (& providers))))]
+    [origin : native_types.NativeLinkProvenance
+      (native_types.CommandLineOrigin (cast 0 : u64))]
+    [effective-pdb : String
+      (if debug?
+        (if (> (string.string-length pdb-name) 0)
+          (string.copy pdb-name)
+          (fs.basename (& (source-tool-pdb-path (& abs-bin)))))
+        "")]
+    ;; Root 0: work directory holding the primary object, runtime.obj and manifest.res.
+    (set!
+      (array-ref root-bindings 0)
+      (native_types.NativeRootBinding "work" (string.copy (& scratch))))
+    (set! root-count 1)
+    ;; Profile library roots (e.g., vc-lib, ucrt-lib, um-lib).
+    (for [i (iterator.range 0 (array-length (& sealed.library-roots)))]
+      (let
+        [r : (& s native_types.NativeRootBinding)
+          (& (array-ref sealed.library-roots i))]
+        (set!
+          (array-ref root-bindings root-count)
+          (native_types.NativeRootBinding
+            (string.copy (& r.root-id))
+            (string.copy (& r.host-path))))
+        (set! root-count (+ root-count 1))))
+    (native_builder.append!
+      (&mut ev)
+      (clone_gen.deep origin)
+      (native_types.FileInput
+        (native_types.NativePathRef
+          "work"
+          (fs.basename (& abs-obj))
+          (native_types.ObjectFile)
+          (native_types.UnspecifiedContent))))
+    (when
+      include-manifest?
+      (native_builder.append!
+        (&mut ev)
+        (clone_gen.deep origin)
+        (native_types.ResourceInput
+          (native_types.NativePathRef
+            "work"
+            (fs.basename (& manifest-path))
+            (native_types.ResourceFile)
+            (native_types.UnspecifiedContent)))))
+    (when
+      link-inputs.win64-runtime
+      (native_builder.append!
+        (&mut ev)
+        (clone_gen.deep origin)
+        (native_types.FileInput
+          (native_types.NativePathRef
+            "work"
+            (fs.basename (& runtime-path))
+            (native_types.ObjectFile)
+            (native_types.UnspecifiedContent)))))
+    (for [i (iterator.range 0 (nlf.native-link-facts-len (& facts)))]
+      (let
+        [row : (& facts nlf.NativeLinkFact) (& (array-ref facts.rows.slots i))]
+        (match (& row.kind)
+          [(nlf.NativeLinkKind.SearchPath)
+            (let
+              [dir : String
+                (native_tools.compiler-invocation-path
+                  (& row.value)
+                  (& tools.cwd))]
+              [rid : String
+                (str_cat.str-cat "search-" (string.int->string search-count))]
+              (set!
+                (array-ref root-bindings root-count)
+                (native_types.NativeRootBinding
+                  (string.copy (& rid))
+                  (string.copy (& dir))))
+              (set! root-count (+ root-count 1))
+              (set!
+                (array-ref search-bindings search-count)
+                (native_types.NativeRootBinding rid dir))
+              (set! search-count (+ search-count 1)))]
+          [(nlf.NativeLinkKind.RawArg)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "Error: external link plan rejected: unsafe-argument: ExternalCompatibilityArg '"
+                  (string.copy (& row.value))
+                  "' is rejected fail-closed on Windows")))]
+          [(nlf.NativeLinkKind.Archive)
+            (let
+              [idx : i64 (pa.find (& facts.archives) (& row.value))]
+              [file-path : String
+                (native_tools.compiler-invocation-path
+                  (if (>= idx 0)
+                    (& (array-ref facts.archives.items.slots idx).file)
+                    (& row.value))
+                  (& tools.cwd))]
+              [dir : String (fs.dirname (& file-path))]
+              [rid : String (str_cat.str-cat "archive-" (string.int->string i))]
+              (set!
+                (array-ref root-bindings root-count)
+                (native_types.NativeRootBinding (string.copy (& rid)) dir))
+              (set! root-count (+ root-count 1))
+              (native_builder.append!
+                (&mut ev)
+                (clone_gen.deep origin)
+                (native_types.FileInput
+                  (native_types.NativePathRef
+                    rid
+                    (fs.basename (& file-path))
+                    (native_types.StaticArchiveFile)
+                    (native_types.UnspecifiedContent)))))]
+          [(nlf.NativeLinkKind.WindowsResource)
+            (let
+              [file-path : String
+                (native_tools.compiler-invocation-path
+                  (& row.value)
+                  (& tools.cwd))]
+              [dir : String (fs.dirname (& file-path))]
+              [rid : String (str_cat.str-cat "res-" (string.int->string i))]
+              (set!
+                (array-ref root-bindings root-count)
+                (native_types.NativeRootBinding (string.copy (& rid)) dir))
+              (set! root-count (+ root-count 1))
+              (native_builder.append!
+                (&mut ev)
+                (clone_gen.deep origin)
+                (native_types.ResourceInput
+                  (native_types.NativePathRef
+                    rid
+                    (fs.basename (& file-path))
+                    (native_types.ResourceFile)
+                    (native_types.UnspecifiedContent)))))]
+          [(nlf.NativeLinkKind.WindowsManifest) unit]
+          [(nlf.NativeLinkKind.Library)
+            (let
+              [found-search : (Tuple bool String String)
+                (source-tool-windows-resolve-lib-in-roots
+                  (& search-bindings)
+                  search-count
+                  (& row.value)
+                  (& path-mode))]
+              [found : (Tuple bool String String)
+                (if (tuple-ref found-search 0)
+                  found-search
+                  (source-tool-windows-resolve-lib-in-roots
+                    (& sealed.library-roots)
+                    (array-length (& sealed.library-roots))
+                    (& row.value)
+                    (& path-mode)))]
+              (unless
+                (tuple-ref found 0)
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "Error: external link plan rejected: library '"
+                      (string.copy (& row.value))
+                      "' not found beneath declared search roots or selected profile roots; ambient LIB is never searched"))))
+              (native_builder.append!
+                (&mut ev)
+                (clone_gen.deep origin)
+                (native_types.FileInput
+                  (native_types.NativePathRef
+                    (tuple-ref found 1)
+                    (tuple-ref found 2)
+                    (native_types.ImportLibraryFile)
+                    (native_types.UnspecifiedContent)))))])))
+    ;; Freestanding runtime import libraries (`kernel32.lib`, `ntdll.lib`) resolved
+    ;; strictly from the sealed profile's files and bound library roots.
+    (for [p (iterator.range 0 (array-length (& providers)))]
+      (let
+        [prov : String (string.copy (& (array-ref providers p)))]
+        [prov-low : String (win_plan.ascii-lower (& prov))]
+        [matched-sealed : bool false]
+        (for [f (iterator.range 0 (array-length (& sealed.files)))]
+          (let
+            [pf : (& s native_types.ProfileFile) (& (array-ref sealed.files f))]
+            [pf-low : String (win_plan.ascii-lower (& pf.path.relative))]
+            (when
+              (and (not matched-sealed) (string.eq (& pf-low) (& prov-low)))
+              (set! matched-sealed true)
+              (native_builder.append!
+                (&mut ev)
+                (clone_gen.deep origin)
+                (native_types.FileInput (clone_gen.deep pf.path))))))
+        (unless
+          matched-sealed
+          (let
+            [found : (Tuple bool String String)
+              (source-tool-windows-resolve-lib-in-roots
+                (& sealed.library-roots)
+                (array-length (& sealed.library-roots))
+                (& prov)
+                (& path-mode))]
+            (if (tuple-ref found 0)
+              (native_builder.append!
+                (&mut ev)
+                (clone_gen.deep origin)
+                (native_types.FileInput
+                  (native_types.NativePathRef
+                    (tuple-ref found 1)
+                    (tuple-ref found 2)
+                    (native_types.ImportLibraryFile)
+                    (native_types.UnspecifiedContent))))
+              ;; `ntdll.lib` only backs the `abi-fixture` NtCreateFile binding;
+              ;; minimal xwin profiles seal kernel32.lib without ntdll.lib.
+              ;; Never pass a bare library name or search ambient LIB.
+              (when
+                (not (string.eq (& prov-low) "ntdll.lib"))
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "Error: external link plan rejected: required system import library '"
+                      prov
+                      "' not found beneath selected profile roots; ambient LIB is never searched")))))))))
+    (let
+      [limits (native_lower.lower-limits)]
+      [out-kind : native_types.NativeOutputKind
+        (native_types.FreestandingStaticExecutable)]
+      (native_builder.append-controls-with-section-gc!
+        (&mut ev)
+        (& profile)
+        (& out-kind)
+        (native_types.CollectUnusedSections)
+        (native_builder.ProfileSectionGcOrigin)
+        (& limits))
+      (when
+        debug?
+        (for [k (iterator.range 0 ev.count)]
+          (match (& (array-ref ev.slots k).payload)
+            [(native_types.Control (native_types.DebugControl _))
+              (set!
+                (array-ref ev.slots k).payload
+                (native_types.Control
+                  (native_types.DebugControl
+                    (native_types.DebugPolicy
+                      (native_types.CodeViewDebug)
+                      (native_types.NoBuildId)
+                      (native_types.LogicalPdb
+                        (native_types.NativePathRef
+                          "work"
+                          (string.copy (& effective-pdb))
+                          (native_types.DebugFile)
+                          (native_types.UnspecifiedContent)))
+                      true))))]
+            [_ unit])))
+      (let
+        [logical-roots : (__tl_dyn-array native_types.LogicalRoot)
+          (__tl_make-array native_types.LogicalRoot root-count)]
+        [final-bindings : (__tl_dyn-array native_types.NativeRootBinding)
+          (__tl_make-array native_types.NativeRootBinding root-count)]
+        (for [i (iterator.range 0 root-count)]
+          (set!
+            (array-ref logical-roots i)
+            (native_types.LogicalRoot
+              (string.copy (& (array-ref root-bindings i).root-id))
+              (native_types.UnspecifiedContent)))
+          (set!
+            (array-ref final-bindings i)
+            (native_types.NativeRootBinding
+              (string.copy (& (array-ref root-bindings i).root-id))
+              (string.copy (& (array-ref root-bindings i).host-path)))))
+        (let
+          [built : native_builder.NativeBuildResult
+            (native_builder.finish
+              ev
+              (& profile)
+              (native_types.FreestandingStaticExecutable)
+              "windows-external-link"
+              logical-roots
+              (native_types.HermeticInputs)
+              (& limits))]
+          [manifest : native_types.NativeLinkManifest
+            (match built
+              [(native_builder.BuiltManifest m) m]
+              [(native_builder.BuildRejected why)
+                (return
+                  (Err
+                    (str_cat.str-cat "Error: external link plan rejected: " why)))])]
+          [semantic : native_types.NativeLinkSemanticInput
+            (native_types.NativeLinkSemanticInput manifest profile)]
+          [env-rows : (__tl_dyn-array external_plan.ExternalEnvRow)
+            (__tl_make-array external_plan.ExternalEnvRow 2)]
+          (set!
+            (array-ref env-rows 0)
+            (external_plan.ExternalEnvRow
+              "TMP"
+              (win_plan.normalize-host-path (& scratch) (& path-mode))))
+          (set!
+            (array-ref env-rows 1)
+            (external_plan.ExternalEnvRow
+              "TEMP"
+              (win_plan.normalize-host-path (& scratch) (& path-mode))))
+          (let
+            [tool-binding : win_plan.WindowsToolBinding
+              (win_plan.WindowsToolBinding
+                (clone_gen.deep sealed.windows-linker-flavor)
+                (process.command-executable (& tools.linker))
+                (clone_gen.deep sealed.linker))]
+            [request : win_plan.WindowsLinkRequest
+              (win_plan.WindowsLinkRequest
+                semantic
+                final-bindings
+                tool-binding
+                env-rows
+                (string.copy (& cwd-path))
+                (string.copy (& abs-bin))
+                (if debug?
+                  (source-tool-pdb-path (& abs-bin))
+                  "")
+                ""
+                path-mode)]
+            (match (win_plan.render (& request))
+              [(win_plan.WindowsRejected why)
+                (Err
+                  (str_cat.str-cat
+                    "Error: external link plan rejected: "
+                    (external_plan.rejection-text (& why))))]
+              [(win_plan.WindowsPlanned step)
+                (when
+                  verify?
+                  (match (external_exec.verify-windows (& step))
+                    [(external_exec.ExternalStale why)
+                      (return
+                        (Err
+                          (str_cat.str-cat
+                            "Error: external link plan rejected: "
+                            why)))]
+                    [_ unit]))
+                (Ok
+                  (WindowsSealedLinkPlan
+                    (external_exec.command-windows (& step))
+                    (string.copy (& step.cwd))
+                    (clone_gen.deep step.artifacts)
+                    true))])))))))
+
+(define (source-tool-windows-link-plan
+  [tools : (& native_tools.SourceToolBindings)]
+  [obj-path : String]
+  [bin-path : String]
+  [link-inputs : (& SourceToolNativeLink)]
+  [debug? : bool]
+  [pdb-name : String]
+  [verify? : bool])
+  (:cold) : ResultWindowsSealedLinkPlan
+  (match (& tools.selection)
+    [(ProfileSealed sealed)
+      (source-tool-windows-sealed-link-plan
+        tools
+        sealed
+        (& obj-path)
+        (& bin-path)
+        link-inputs
+        debug?
+        (& pdb-name)
+        verify?)]
+    [_
+      (let
+        [args : process.ProcessStringList
+          (source-tool-windows-linker-args
+            obj-path
+            (string.copy (& bin-path))
+            link-inputs
+            (& (source-tool-link-rows link-inputs))
+            debug?
+            pdb-name)]
+        (Ok
+          (WindowsSealedLinkPlan
+            (source-tool-bind-command (& tools.linker) args)
+            ""
+            (source-tool-windows-empty-inventory (& bin-path))
+            false)))]))
+
 (define (source-tool-windows-linker-command
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
@@ -1780,37 +2301,16 @@
   [debug? : bool]
   [pdb-name : String])
   (:cold) : ResultSourceToolCommand
-  (let
-    [scratch : String
-      (native_tools.compiler-invocation-path
-        (& (fs.dirname (& obj-path)))
-        (& tools.cwd))]
-    [args : process.ProcessStringList
-      (source-tool-windows-linker-args
-        obj-path
-        bin-path
-        link-inputs
-        (& (source-tool-link-rows link-inputs))
-        debug?
-        pdb-name)]
-    (match (& tools.selection)
-      ;; A selected profile names its library roots; LIB is never read. The
-      ;; linker's exact environment holds only TMP and TEMP, set to the
-      ;; object's own directory (link.exe stages its CVTRES conversion there),
-      ;; never an inherited value.
-      [(ProfileSealed sealed)
-        (Ok
-          (process.command-with-exact-env-list
-            (process.command
-              (process.command-executable (& tools.linker))
-              (process.args-append
-                (process.clone-process-string-list (& sealed.libpaths))
-                args))
-            (process.env-cons
-              "TMP"
-              (string.copy (& scratch))
-              (process.env-cons "TEMP" scratch (process.env-empty)))))]
-      [_ (Ok (source-tool-bind-command (& tools.linker) args))])))
+  (match (source-tool-windows-link-plan
+    tools
+    obj-path
+    bin-path
+    link-inputs
+    debug?
+    pdb-name
+    false)
+    [(Ok plan) (Ok plan.command)]
+    [(Err message) (Err message)]))
 
 (define (source-tool-bind-command
   [binding : (& process.ProcessCommand)]
@@ -2571,18 +3071,19 @@
             (if runtime?
               (source-tool-windows-runtime-path (& obj-path))
               "")]
-          [command
-            (try
-              (source-tool-windows-linker-command
-                tools
-                obj-path
-                bin-path
-                (& link-inputs)
-                debug?
-                pdb-name))]
+          [sealed? : bool (native_tools.sealed? tools)]
+          [cwd-path
+            (if sealed?
+              (source-tool-windows-cwd-path
+                (&
+                  (native_tools.compiler-invocation-path
+                    (& obj-path)
+                    (& tools.cwd))))
+              "")]
           (with
             ([manifest manifest-path source-tool-remove-link-file]
-              [runtime runtime-path source-tool-remove-link-file])
+              [runtime runtime-path source-tool-remove-link-file]
+              [link-cwd cwd-path source-tool-remove-link-dir])
             (when
               include-manifest?
               (try
@@ -2595,19 +3096,46 @@
                 (source-tool-stage-pe-input
                   (& runtime)
                   (source-tool-windows-runtime true))))
-            (match (source-tool-run-command-for
-              tools
-              target
-              command
-              link-inputs
-              cancel)
-              [(Ok) (Ok)]
-              [(Err message)
-                (Err
-                  (str_cat.str-cat
-                    message
-                    "\nnote: Windows host linker selected for "
-                    reason))]))))]))
+            (when sealed? (try (source-tool-prepare-empty-dir (& link-cwd))))
+            (let
+              [link-plan : WindowsSealedLinkPlan
+                (try
+                  (source-tool-windows-link-plan
+                    tools
+                    obj-path
+                    bin-path
+                    (& link-inputs)
+                    debug?
+                    pdb-name
+                    true))]
+              (match (source-tool-run-command-for
+                tools
+                target
+                link-plan.command
+                link-inputs
+                cancel)
+                [(Ok)
+                  (when
+                    (and link-plan.sealed? link-plan.artifacts.ilk-disabled)
+                    (source-tool-remove-link-file
+                      (source-tool-replace-extension
+                        (string.copy (& link-plan.artifacts.primary-out))
+                        ".ilk")))
+                  (Ok)]
+                [(Err message)
+                  (when
+                    link-plan.sealed?
+                    (source-tool-remove-link-file
+                      (string.copy (& link-plan.artifacts.pdb-path)))
+                    (source-tool-remove-link-file
+                      (string.copy (& link-plan.artifacts.implib-path)))
+                    (source-tool-remove-link-file
+                      (string.copy (& link-plan.artifacts.exp-path))))
+                  (Err
+                    (str_cat.str-cat
+                      message
+                      "\nnote: Windows host linker selected for "
+                      reason))])))))]))
 
 (define (source-tool-assemble-and-link
   [tools : (& native_tools.SourceToolBindings)]

@@ -11,6 +11,8 @@
 ;; The tools then run with an exact, empty environment and ambient lookup is
 ;; never reached for that target.
 (import native_link_manifest_types as n)
+(import external_link_plan as plan)
+(import external_link_plan_windows as win_plan)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as store)
 (import stdlib.clone as clone_gen)
@@ -125,14 +127,15 @@
 (clone_gen.gen-clone SelectionSource)
 
 ;: A selection whose generation this process loaded and revalidated, at
-;: `source.generation`, with the `/LIBPATH:` arguments of a Windows profile's
-;: bound library roots and the linker row's identity, which the spawn checks
-;: the linker's bytes against. The profile itself is not carried: these
-;: bindings sit in every invocation's paths, and a consumer that needs it (the
-;: Linux C-runtime link) reloads that exact generation.
+;: `source.generation`, with the bound library roots, sealed profile files,
+;: explicit profile-declared Windows linker flavor (never inferred from a
+;: basename), and the linker row's identity, which the spawn checks the
+;: linker's bytes against.
 (defstruct SealedSelection
   (source SelectionSource)
-  (libpaths process.ProcessStringList)
+  (library-roots (__tl_dyn-array n.NativeRootBinding))
+  (files (__tl_dyn-array n.ProfileFile))
+  (windows-linker-flavor win_plan.WindowsToolFlavor)
   (linker n.ExpectedContent))
 
 (clone_gen.gen-clone SealedSelection)
@@ -525,6 +528,23 @@
           [bindings : rv.ToolchainRootBindings stored.bindings]
           [roots : (& bindings (__tl_dyn-array n.NativeRootBinding))
             (& bindings.roots)]
+          [win-flavor : win_plan.WindowsToolFlavor
+            (if linux?
+              (win_plan.MsvcLink)
+              (match (win_plan.profile-tool-flavor
+                (& stored.profile)
+                (& (win_plan.WindowsLinker)))
+                [(win_plan.ProfileFlavorSelected flavor) flavor]
+                [(win_plan.ProfileFlavorRejected why)
+                  (return
+                    (placeholder
+                      cwd
+                      (ProfileRejected
+                        (clone-selection-source source)
+                        (str_cat.str-cat
+                          origin
+                          ": "
+                          (plan.rejection-text (& why))))))]))]
           (SourceToolBindings
             (profile-tool (& stored.profile) roots 2)
             (if linux?
@@ -548,33 +568,51 @@
                   (string.copy (& stored.generation))
                   (string.copy (& source.store)))
                 (if linux?
-                  (process.args-empty)
-                  (library-paths (& stored.profile) roots))
+                  (__tl_make-array n.NativeRootBinding 0)
+                  (library-root-bindings (& stored.profile) roots))
+                (if linux?
+                  (__tl_make-array n.ProfileFile 0)
+                  (clone_gen.deep stored.profile.files))
+                win-flavor
                 (tool-content (& stored.profile) 2)))))])))
 
-;: `/LIBPATH:` for each bound root the profile's library files lie beneath,
-;: in profile root order.
-(define (library-paths
+;: Bound logical roots referenced by the profile's library files, in profile
+;: root order. Tool roots are excluded so tool directories are never searched
+;: for libraries.
+(define (library-root-bindings
   [profile : (& p n.NativeToolchainProfile)]
-  [roots : (& (__tl_dyn-array n.NativeRootBinding))]) : process.ProcessStringList
+  [roots : (& (__tl_dyn-array n.NativeRootBinding))]) : (__tl_dyn-array
+    n.NativeRootBinding)
   (let
-    [out : process.ProcessStringList (process.args-empty)]
+    [count : i64 0]
     (for [i (iterator.range 0 (array-length (& profile.roots)))]
       (let
         [id : (& p str) (& (array-ref profile.roots i).id)]
         (when
-          (any? [file (& profile.files)]
-            (string.eq (& file.path.root-id) id))
-          (let
-            [host-path : String (store.bound-path roots id "")]
-            (unless
-              (string.eq (& host-path) "")
-              (set!
-                out
-                (process.args-append
-                  out
-                  (process.args-single (str_cat.str-cat "/LIBPATH:" host-path)))))))))
-    out))
+          (and
+            (any? [file (& profile.files)]
+              (string.eq (& file.path.root-id) id))
+            (not (string.eq (& (store.bound-path roots id "")) "")))
+          (set! count (+ count 1)))))
+    (let
+      [out : (__tl_dyn-array n.NativeRootBinding)
+        (__tl_make-array n.NativeRootBinding count)]
+      [next : i64 0]
+      (for [i (iterator.range 0 (array-length (& profile.roots)))]
+        (let
+          [id : (& p str) (& (array-ref profile.roots i).id)]
+          (when
+            (any? [file (& profile.files)]
+              (string.eq (& file.path.root-id) id))
+            (let
+              [host-path : String (store.bound-path roots id "")]
+              (unless
+                (string.eq (& host-path) "")
+                (set!
+                  (array-ref out next)
+                  (n.NativeRootBinding (string.copy id) host-path))
+                (set! next (+ next 1)))))))
+      out)))
 
 (define (linux-target? [target : (& target_cfg.CompilerTargetCfg)]) : bool
   (match target

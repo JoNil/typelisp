@@ -16,6 +16,9 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
+(import native_tool_config_core as native_tools)
+(import native_link_manifest_types as native_types)
+(import external_link_plan_windows as win_plan)
 (import native_link_facts as nlf)
 (import native_link_lower as native_lower)
 (import linker_pe_manifest as pe_manifest)
@@ -1619,3 +1622,148 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       (& out)
       "-Wl,-Bstatic p -lpick -Wl,-lpick -Wl,-l,pick -Wl,--library=pick -Wl,--library,pick -pthread a.o ./b.so -Wl,-z,relro,-Bdynamic p -lpick -Wl,-lpick -Wl,-l,pick -Wl,--library=pick -Wl,--library,pick -pthread -Wl,-z,now,-Bstatic,--as-needed -lmix -Wl,-Bdynamic -lmix -Wl,--no-as-needed -lmix "
       "libraries repeated across -Bstatic/-Bdynamic")))
+
+(test
+  source-tool-windows-sealed-link-plan-wiring
+  (let
+    [tmp : String
+      (match (fs.try-create-temp-dir "win-sealed-plan")
+        [(OkIoString d) d]
+        [(ErrIoString _) ""])]
+    [um-dir : String (fs.path-join (& tmp) "um")]
+    [work-dir : String (fs.path-join (& tmp) "work")]
+    [arch : (__tl_dyn-array u8)
+      (byte_buf.to-array (byte_buf.from-string "!<arch>\n"))]
+    [sha : (Array u8 32) (make-array u8 32)]
+    [lib-roots : (__tl_dyn-array native_types.NativeRootBinding)
+      (__tl_make-array native_types.NativeRootBinding 1)]
+    [pfiles : (__tl_dyn-array native_types.ProfileFile)
+      (__tl_make-array native_types.ProfileFile 1)]
+    (match (fs.try-mkdir-if-missing (& um-dir))
+      [_ unit])
+    (match (fs.try-mkdir-if-missing (& work-dir))
+      [_ unit])
+    (io.write-file
+      (& (fs.path-join (& um-dir) "kernel32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (io.write-file
+      (& (fs.path-join (& um-dir) "ntdll.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (io.write-file
+      (& (fs.path-join (& um-dir) "user32.lib"))
+      (__tl_bytes-view (& arch) 0 (array-length (& arch))))
+    (set!
+      (array-ref lib-roots 0)
+      (native_types.NativeRootBinding "um-lib" (string.copy (& um-dir))))
+    (set!
+      (array-ref pfiles 0)
+      (native_types.ProfileFile
+        "kernel32"
+        (native_types.NativePathRef
+          "um-lib"
+          "kernel32.lib"
+          (native_types.ImportLibraryFile)
+          (native_types.ExactContent
+            (native_types.ContentIdentity (cast 1 : u32) sha)))))
+    (let
+      [tools : native_tools.SourceToolBindings
+        (native_tools.SourceToolBindings
+          (process.command-with-exact-env-list
+            (process.command
+              (fs.path-join (& tmp) "link.exe")
+              (process.args-empty))
+            (process.env-empty))
+          (process.command "" (process.args-empty))
+          (string.copy (& work-dir))
+          (process.env-empty)
+          (native_tools.SourceToolOrigins "" "toolchain profile test" "unused")
+          (native_tools.ProfileSealed
+            (native_tools.SealedSelection
+              (native_tools.SelectionSource
+                "test.md.console"
+                "--toolchain-profile"
+                "gen1"
+                "")
+              lib-roots
+              pfiles
+              (win_plan.MsvcLink)
+              (native_types.ExactContent
+                (native_types.ContentIdentity (cast 1 : u32) sha)))))]
+      [inputs-ok : build_run.SourceToolNativeLink
+        (source-tool-link-test-add
+          (build_run.source-tool-link-inputs-empty)
+          (nlf.NativeLinkKind.Library)
+          "user32")]
+      [inputs-raw : build_run.SourceToolNativeLink
+        (source-tool-link-test-add
+          (build_run.source-tool-link-inputs-empty)
+          (nlf.NativeLinkKind.RawArg)
+          "/NOLOGO")]
+      [obj : String (fs.path-join (& work-dir) "app.obj")]
+      [bin : String (fs.path-join (& work-dir) "app.exe")]
+      (match (build_run.source-tool-windows-link-plan
+        (& tools)
+        (string.copy (& obj))
+        (string.copy (& bin))
+        (& inputs-ok)
+        true
+        "app.pdb"
+        false)
+        [(Ok plan)
+          (let
+            [argv : process.ProcessStringList
+              (process.command-argv (& plan.command))]
+            (test.assert-true plan.sealed? "plan is marked sealed")
+            (test.assert-true
+              plan.artifacts.ilk-disabled
+              "ILK disabled in inventory")
+            (test.assert-true
+              (string.eq (& plan.artifacts.pdb-altpath) "app.pdb")
+              "logical PDB altpath")
+            (test.assert-true
+              (process.command-env-exact? (& plan.command))
+              "exact child env")
+            (test.assert-true
+              (source-tool-string-list-contains? argv "/INCREMENTAL:NO")
+              "pins /INCREMENTAL:NO")
+            (test.assert-true
+              (source-tool-string-list-contains? argv "/PDBALTPATH:app.pdb")
+              "pins /PDBALTPATH")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "user32.lib"))
+              "never passes bare user32.lib")
+            (test.assert-true
+              (not (source-tool-string-list-contains? argv "kernel32.lib"))
+              "never passes bare kernel32.lib"))]
+        [(Err why) (test.assert-true false why)])
+      (match (build_run.source-tool-windows-link-plan
+        (& tools)
+        obj
+        bin
+        (& inputs-raw)
+        false
+        ""
+        false)
+        [(Ok _)
+          (test.assert-true
+            false
+            "raw --link-arg must fail closed on sealed Windows path")]
+        [(Err why)
+          (test.assert-true
+            (string.contains (& why) "unsafe-argument")
+            (str_cat.str-cat "expected unsafe-argument rejection, got: " why))]))
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-dir) "kernel32.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-dir) "ntdll.lib")))
+      [_ unit])
+    (match (fs.try-remove-file-if-exists
+      (& (fs.path-join (& um-dir) "user32.lib")))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& um-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& work-dir))
+      [_ unit])
+    (match (fs.try-remove-dir-if-exists (& tmp))
+      [_ unit])))

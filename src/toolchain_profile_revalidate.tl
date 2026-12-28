@@ -58,6 +58,7 @@
 ;: nothing is read; an empty relative path names the bound root itself.
 (defenum FileShape
   (ElfFile)
+  (CoffFile)
   (HostExecutable)
   (ArchiveFile)
   (AnyFile)
@@ -887,6 +888,28 @@
     4))
 
 ;: Archives start with "!<arch>\n". A tool
+(define (coff? [observed : (& o ToolchainFileObservation)]) : bool
+  (or
+    ;; Ordinary AMD64 COFF object (Machine = 0x8664 little-endian).
+    (and
+      (>= observed.head-length 20)
+      (= (array-ref observed.head 0) (cast 0x64 : u8))
+      (= (array-ref observed.head 1) (cast 0x86 : u8)))
+    ;; Microsoft bigobj AMD64 COFF (Sig1 = 0, Sig2 = 0xFFFF, Version >= 2, Machine = 0x8664).
+    (and
+      (>= observed.head-length 8)
+      (= (array-ref observed.head 0) (cast 0 : u8))
+      (= (array-ref observed.head 1) (cast 0 : u8))
+      (= (array-ref observed.head 2) (cast 0xff : u8))
+      (= (array-ref observed.head 3) (cast 0xff : u8))
+      (>=
+        (+
+          (cast (array-ref observed.head 4) : i64)
+          (* 256 (cast (array-ref observed.head 5) : i64)))
+        2)
+      (= (array-ref observed.head 6) (cast 0x64 : u8))
+      (= (array-ref observed.head 7) (cast 0x86 : u8)))))
+
 ;: runs on the host, so it is a PE image ("MZ") on Windows and ELF elsewhere,
 ;: whatever target its profile links for.
 (define (shape-ok?
@@ -894,6 +917,7 @@
   [observed : (& o ToolchainFileObservation)]) : bool
   (match shape
     [(ElfFile) (elf? observed)]
+    [(CoffFile) (coff? observed)]
     [(HostExecutable)
       (cfg
         windows
@@ -988,10 +1012,18 @@
           (ToolchainFileSeal
             (string.copy (& path.root-id))
             (string.copy (& path.relative))
-            (match path.kind
-              [(or (n.ObjectFile) (n.SharedObjectFile)) (ElfFile)]
-              [(n.StaticArchiveFile) (ArchiveFile)]
-              [_ (AnyFile)])
+            (match profile.target
+              [(n.WindowsX86_64)
+                (match path.kind
+                  [(n.ObjectFile) (CoffFile)]
+                  [(or (n.StaticArchiveFile) (n.ImportLibraryFile))
+                    (ArchiveFile)]
+                  [_ (AnyFile)])]
+              [(n.LinuxX86_64)
+                (match path.kind
+                  [(or (n.ObjectFile) (n.SharedObjectFile)) (ElfFile)]
+                  [(n.StaticArchiveFile) (ArchiveFile)]
+                  [_ (AnyFile)])])
             -1
             (clone.deep path.content)))))
     (for [i (iterator.range 0 (array-length (& profile.tools)))]
