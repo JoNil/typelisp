@@ -18417,6 +18417,10 @@
     [(<= size 8) 1]
     [else (/ (+ size 7) 8)]))
 
+(define (lower-aligned-inline-storage-slot-count [size : i64] [align : i64]) : i64
+  (lower-inline-storage-slot-count
+    (tc_core.tc-inline-layout-add size (- (tc_core.tc-max-i64 8 align) 8))))
+
 ;; One var per word and one `Alloc`, of the last: `compiler-ir-object-words`.
 (define (lower-reserve-inline-slot-vars
   [state : LowerState]
@@ -18471,11 +18475,7 @@
   (if (<= align 8)
     (lower-reserve-inline-storage state size ty)
     (let
-      [padded-size : i64 (tc_core.tc-inline-layout-add size (- align 8))]
-      [slots : i64
-        (if (< padded-size 0)
-          -1
-          (lower-inline-storage-slot-count padded-size))]
+      [slots : i64 (lower-aligned-inline-storage-slot-count size align)]
       (if (< slots 0)
         (Err
           (lower-err
@@ -44044,6 +44044,29 @@
                                                                         result-base
                                                                         result-ty)))])]))])]))])])])])])])])])])])]))
 
+(define (lower-array-take-storage
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (match (lower-inline-aggregate-type-layout-borrowed ctx ty)
+    [(Ok (TcLayoutInfo size align))
+      (let
+        [slots : i64 (lower-aligned-inline-storage-slot-count size align)]
+        (if (and
+          (> slots 0)
+          (<=
+            slots
+            (- lower-frame-check-first-vars (lower-state-next-var state))))
+          (lower-reserve-inline-storage-aligned state size align ty)
+          (Ok
+            (lower-reserve-heap-storage-aligned
+              state
+              size
+              align
+              ty
+              (lower-tl-alloc-symbol)))))]
+    [(Err message) (Err (lower-err message))]))
+
 (define (lower-array-take
   [scope : LowerExprScope]
   [state : LowerState]
@@ -44083,22 +44106,11 @@
                                     (lower-type-align scope.ctx (& elem-ir-ty))]
                                   [elem-offset : i64
                                     (lower-align-up 1 elem-align)]
-                                  [result-storage-size : i64
-                                    (lower-type-list-storage-size
+                                  (match (try
+                                    (lower-array-take-storage
                                       scope.ctx
-                                      (&
-                                        (ast.ast-type-cons
-                                          (& (Bool))
-                                          (&
-                                            (ast.ast-type-cons
-                                              (& elem-ir-ty)
-                                              (& (ast.ast-type-list-new)))))))]
-                                  (match (lower-reserve-heap-storage-aligned
-                                    index-state
-                                    result-storage-size
-                                    elem-align
-                                    (& result-ty)
-                                    (lower-tl-alloc-symbol))
+                                      index-state
+                                      (& result-ty)))
                                     [(Expr result-state result-base _)
                                       (lower-array-take-after-result-flag
                                         scope.ctx
