@@ -27141,16 +27141,18 @@
               done)
             (tc-selected-unrepresented (ResultTcType.Ok ast.AstType.Unit) done))])]))
 
-(define (tc-selected-deref-tuple-query?
+(define (tc-selected-raw-place-probe?
   [ctx : TcContext]
-  [tuple : i64]
+  [id : i64]
   [sink : (& sink (TcSelectedSink store lease intern bind))]) : bool
-  (and
-    (tc-selected-query? sink)
-    (match (ast.ast-expr-segment-bases-get-unspanned
-      (tc-context-expr-bases ctx)
-      tuple)
-      [(ast.AstExpr.BoxTake _) true]
+  (let
+    [bases : i64 (tc-context-expr-bases ctx)]
+    (match (ast.ast-expr-segment-bases-get-unspanned bases id)
+      [(ast.AstExpr.TupleRef tuple _)
+        (match (ast.ast-expr-segment-bases-get-unspanned bases tuple)
+          [(ast.AstExpr.BoxTake _) (not (tc-selected-query? sink))]
+          [_ true])]
+      [(or (ast.AstExpr.StructGet _ _) (ast.AstExpr.ArrayRef _ _)) true]
       [_ false])))
 
 (define (tc-infer-selected-place-id
@@ -27247,13 +27249,7 @@
         [observed? : bool (tc-semantic-capture-observed? ctx (& sink))]
         (when observed? (tc-semantic-observe-enter! ctx env id))
         (match (if (and
-          (match (ast.ast-expr-segment-bases-get-unspanned
-            (tc-context-expr-bases ctx)
-            id)
-            [(ast.AstExpr.TupleRef tuple _)
-              (not (tc-selected-deref-tuple-query? ctx tuple (& sink)))]
-            [(or (ast.AstExpr.StructGet _ _) (ast.AstExpr.ArrayRef _ _)) true]
-            [_ false])
+          (tc-selected-raw-place-probe? ctx id (& sink))
           (tc-raw-deref-place? ctx env (tc-context-expr-get ctx id)))
           (match (tc-expr-id ctx env id)
             [(ResultTcType.Err message)
@@ -27268,6 +27264,11 @@
                 (& source)
                 sink)
                 [(TcSelectedArgsResult.Err message next)
+                  (when
+                    (tc-selected-query? (& next))
+                    (set!
+                      (deref raw-deref?)
+                      (tc-raw-pointer-type? (& (tc-resolve-type ctx ty)))))
                   (TcSelectedPlaceResult.Err message next)]
                 [(TcSelectedArgsResult.Ok operands represented? next)
                   (if (not represented?)
@@ -27485,19 +27486,19 @@
                 ctx
                 index
                 (& source)
-                (if (tc-selected-deref-tuple-query? ctx receiver (& sink))
+                (if (tc-selected-raw-place-probe? ctx id (& sink))
+                  (tc-infer-selected-receiver-place
+                    ctx
+                    env
+                    receiver
+                    (& source)
+                    sink)
                   (tc-infer-selected-place-path
                     ctx
                     env
                     receiver
                     (& source)
                     raw-deref?
-                    sink)
-                  (tc-infer-selected-receiver-place
-                    ctx
-                    env
-                    receiver
-                    (& source)
                     sink)))]
             [(ast.AstExpr.StructGet receiver field)
               (tc-selected-place-field
@@ -27522,12 +27523,22 @@
             [(or (ast.AstExpr.BoxTake receiver) (ast.AstExpr.BoxGet receiver))
               (let
                 [r
-                  (tc-infer-selected-receiver-place
-                    ctx
-                    env
-                    receiver
-                    (& source)
-                    sink)]
+                  (if (and
+                    (tc-selected-query? (& sink))
+                    (tc-selected-raw-place-probe? ctx receiver (& sink)))
+                    (tc-infer-selected-place-path
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      raw-deref?
+                      sink)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
                 (match (& r)
                   [(TcSelectedPlaceResult.Ok t _ s)
                     (if (tc-selected-query? s)
