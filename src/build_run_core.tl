@@ -942,6 +942,11 @@
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
       (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
     [_strict : unit (set! scope.state.sysroot-strict strict)]
+    [_
+      (set!
+        scope.state.debug-stdlib
+        (load.compiler-load-session-state-debug-info?
+          (& scope.state.load-session)))]
     [ir-report? : bool
       (>
         (string.string-length
@@ -3962,6 +3967,9 @@
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]
       (set! out (source-tool-args-append out (& (array-ref values index)))))
+    (when
+      paths.force-stdlib-source
+      (set! out (source-tool-args-append out "--graph-source-stdlib")))
     (set!
       out
       (source-tool-worker-append-option
@@ -4577,6 +4585,21 @@
         (let
           [target
             (load.compiler-pkg-graph-target (& manifest.settings) options)]
+          (when
+            (any? [input (& manifests)]
+              (match (& input.value)
+                [(Admitted m)
+                  (or
+                    (tli_cli.tli-stdlib-custom-cfg? (& m.settings.project.cfgs))
+                    (match target
+                      [(Linux)
+                        (tli_cli.tli-stdlib-custom-cfg?
+                          (& m.settings.linux.cfgs))]
+                      [(Windows)
+                        (tli_cli.tli-stdlib-custom-cfg?
+                          (& m.settings.windows.cfgs))]))]
+                [_ false]))
+            (set! options.paths.force-stdlib-source true))
           (set!
             options.stdlib-roots
             (load.compiler-pkg-merge-stdlib-roots
@@ -4726,11 +4749,10 @@
               (cli_option.clone-cli-backend-mode (& options.backend-mode)))))))
     (when
       options.has-debug
-      (set!
-        opts
-        (source-tool-args-append
-          (source-tool-args-append opts "--debug")
-          "--graph-debug")))
+      (set! opts (source-tool-args-append opts "--debug")))
+    (when
+      (or options.has-debug options.paths.debug-info)
+      (set! opts (source-tool-args-append opts "--graph-debug")))
     (let
       [a7 : process.ProcessStringList
         (source-tool-worker-append-values

@@ -325,6 +325,7 @@
   (lower-state-address (__tl_dyn-array i64))
   (load-session compiler_load.CompilerLoadSessionState)
   (sysroot-strict bool)
+  (debug-stdlib bool)
   (typecheck-state compiler_typecheck_core.TcJobState)
   (backend-state be_state.CompilerBackendState)
   (typecheck-prefix-cache compiler_typecheck_core.TcPrefixSnapshotCacheState)
@@ -439,6 +440,7 @@
             builtin-cell
             lower-cell
             load-session
+            false
             false
             typecheck-state
             backend-state
@@ -1463,7 +1465,7 @@
 
 (define (compiler-driver-open-tli-catalog-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [entry-path : (& str)]
+  [debug-link? : bool]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -1473,50 +1475,14 @@
   (compiler-driver-clear-last-hydrated-archive-path!)
   (tli_cli.tli-open-catalog-for-session!
     load-state
-    entry-path
+    debug-link?
     target
     stdlib-roots
+    cfgs
     cfgs
     opt-level
     require-archive
     strict))
-
-(define (compiler-driver-open-package-tli-catalogs-for-session!
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [entry-path : (& str)]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [target : target_cfg.CompilerTargetCfg]
-  [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [graph-cfgs : sym_i64_env.SymI64Env]
-  [graph-roots : (& svec.Vec)]
-  [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
-  (match (compiler-driver-open-tli-catalog-for-session!
-    load-state
-    entry-path
-    target
-    stdlib-roots
-    cfgs
-    opt-level
-    require-archive
-    false)
-    [(or (Err msg) (InvalidSysroot msg))
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            (string.copy entry-path)
-            msg)))]
-    [(Ok)
-      (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
-        load-state
-        manifest-dir
-        deps
-        target
-        graph-cfgs
-        graph-roots
-        require-archive)]))
 
 (define (compiler-driver-copy-string-array [src : (& (__tl_dyn-array String))]) : (__tl_dyn-array
     String)
@@ -5073,7 +5039,7 @@
           tli_cli.ResultTliCatalogOpen.Ok)
         (compiler-driver-open-tli-catalog-for-session!
           (& state.load-session)
-          input-path
+          state.debug-stdlib
           (compiler-driver-target-cfg-from-backend target)
           (& stdlib-roots)
           cfgs
@@ -5859,23 +5825,38 @@
   [deps : (& compiler_load.CompilerPkgDeps)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : (& svec.Vec)]
+  [stdlib-cfgs : sym_i64_env.SymI64Env]
   [cfgs : sym_i64_env.SymI64Env]
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& svec.Vec)]
   [opt-level : i64]
   [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
-  (compiler-driver-open-package-tli-catalogs-for-session!
+  (compiler-driver-clear-last-hydrated-archive-path!)
+  (match (tli_cli.tli-open-catalog-for-session!
     (& scope.state.load-session)
-    entry-path
-    manifest-dir
-    deps
+    scope.state.debug-stdlib
     (compiler-driver-target-cfg-from-backend target)
     stdlib-roots
+    stdlib-cfgs
     cfgs
-    graph-cfgs
-    graph-roots
     opt-level
-    require-archive))
+    require-archive
+    false)
+    [(or (Err msg) (InvalidSysroot msg))
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            (string.copy entry-path)
+            msg)))]
+    [(Ok)
+      (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
+        (& scope.state.load-session)
+        manifest-dir
+        deps
+        (compiler-driver-target-cfg-from-backend target)
+        graph-cfgs
+        graph-roots
+        require-archive)]))
 
 (define (compiler-driver-package-runtime-load-entry
   [scope : (&mut CompilerDriverPackageRuntimeScope)]
