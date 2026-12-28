@@ -190,16 +190,6 @@
     item.path-id
     (compiler_ast_types.clone-ast-source-span (& item.span))))
 
-(define (driver-clone-source-spans-instr-entry
-  [item : (& compiler_ir_types.CompilerSourceSpansInstrEntry)]) : compiler_ir_types.CompilerSourceSpansInstrEntry
-  (compiler_ir_types.CompilerSourceSpansInstrEntry
-    (compiler_ir_types.CompilerIrSymbolId item.function.value)
-    item.id
-    item.path-id
-    (compiler_ast_types.clone-ast-source-span (& item.span))
-    item.kind
-    item.offset))
-
 (define (clone-compiler-source-spans
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : compiler_ir_types.CompilerSourceSpans
   (match spans
@@ -238,7 +228,7 @@
         (for [index (iterator.range 0 instr-count)]
           (set!
             (array-ref instr-slots index)
-            (driver-clone-source-spans-instr-entry
+            (compiler_ir_types.clone-compiler-source-spans-instr-entry
               (& (array-ref instructions.slots index)))))
         (for [index (iterator.range 0 decision-count)]
           (set!

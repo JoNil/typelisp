@@ -1,0 +1,68 @@
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+
+case bounds-operands
+run build "{{root}}/tests/codegen/bounds_operands.tl" --opt-level {{opt}} --backend-mode {{mode}} -o "{{dir}}/bounds{{exe}}"
+exit 0
+step slice-start
+exec "{{dir}}/bounds{{exe}}" 0 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:36:27: array index out of bounds: index=18446744073709551615 length=3$
+step slice-length
+exec "{{dir}}/bounds{{exe}}" 1 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:37:27: array index out of bounds: index=18446744073709551615 length=2$
+step mutable-start
+exec "{{dir}}/bounds{{exe}}" 2 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:38:27: array index out of bounds: index=18446744073709551615 length=3$
+step mutable-length
+exec "{{dir}}/bounds{{exe}}" 3 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:39:27: array index out of bounds: index=18446744073709551615 length=2$
+step signed-start
+exec "{{dir}}/bounds{{exe}}" 4 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:40:27: array index out of bounds: index=-1 length=3$
+step signed-length
+exec "{{dir}}/bounds{{exe}}" 5 -1
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:41:27: array index out of bounds: index=-1 length=2$
+step unsigned-write
+exec "{{dir}}/bounds{{exe}}" 6 10
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:6:25: array index out of bounds: index=9223372036854775808 length=9$
+step signed-write
+exec "{{dir}}/bounds{{exe}}" 6 -10
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:7:25: array index out of bounds: index=-9223372036854775808 length=9$
+step unsigned-read
+exec "{{dir}}/bounds{{exe}}" 7 10
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:17:22: array index out of bounds: index=9223372036854775808 length=9$
+step signed-read
+exec "{{dir}}/bounds{{exe}}" 7 -10
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?bounds_operands[.]tl:18:44: array index out of bounds: index=-9223372036854775808 length=9$
+step empty-at-end
+exec "{{dir}}/bounds{{exe}}" 0 3
+exit 0
+stdout empty
+stderr empty
+step mutable-to-end
+exec "{{dir}}/bounds{{exe}}" 3 2
+exit 2
+stdout empty
+stderr empty

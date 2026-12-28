@@ -5432,6 +5432,7 @@
                 (& whole-globals)
                 (& whole-functions)
                 (& whole-externs)
+                (& whole-spans)
                 (& fn-skip)
                 (& fn-link-syms)
                 (& gl-link-syms))

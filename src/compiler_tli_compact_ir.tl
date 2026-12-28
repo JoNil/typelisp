@@ -1141,6 +1141,7 @@
   [whole-globals : (& ir.CompilerIrGlobalSeq)]
   [whole-functions : (& ir.CompilerIrFunctionSeq)]
   [whole-externs : (& ir.CompilerIrExternSeq)]
+  [spans : (& ir.CompilerSourceSpans)]
   [fn-skip : (& (__tl_dyn-array bool))]
   [fn-link-syms : (& (__tl_dyn-array String))]
   [gl-link-syms : (& (__tl_dyn-array String))]) : unit
@@ -1167,6 +1168,18 @@
     [gl-lit-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-links-copy : (__tl_dyn-array String) (__tl_make-array String gl-count)]
     [out-globals : global_vec.Vec (global_vec.new)]
+    [unsigned-bounds : i64_map.Map (i64_map.with-capacity 0)]
+    (match spans
+      [(Spans _ entries _ _)
+        (for [i (iterator.range 0 entries.len)]
+          (let
+            [entry (& (array-ref entries.slots i))]
+            (when
+              entry.unsigned-index?
+              (i64_map.insert-ref!
+                (&mut unsigned-bounds)
+                entry.function.value
+                1))))])
     (for [i (iterator.range 0 fn-count)]
       (set! (array-ref fn-skip-copy i) (array-ref (deref fn-skip) i))
       (set!
@@ -1491,6 +1504,9 @@
                               (array-ref bundle.modules mi).functions
                               fi).summary.effect-flags
                             tli.tli-fn-no-module-inits)))
+                      (when
+                        (i64_map.contains? (& unsigned-bounds) fsym-id)
+                        (continue))
                       (match (tli-encode-compact-ir-function
                         pools
                         (& tables)
