@@ -352,7 +352,7 @@
           (& entry.path)
           false))))
   (with
-    ([child (rooted.reopen-directory parent name) rooted.drop-directory])
+    ([child (rooted.inspect-directory parent name) rooted.drop-directory])
     (let
       [opened (rooted.directory-status (& child))]
       (unless
@@ -382,7 +382,7 @@
 ;; Only a physical untracked output directory gets the cached exclusion.
 (define (package-inventory-output [parent : (& rooted.Directory)]) : ResultPackageInventoryWalk
   (with
-    ([target (rooted.reopen-directory parent "target") rooted.drop-directory])
+    ([target (rooted.inspect-directory parent "target") rooted.drop-directory])
     (let
       [opened (rooted.directory-status (& target))]
       (match opened.operation
