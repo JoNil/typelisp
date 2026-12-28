@@ -32796,6 +32796,19 @@
       (string.>int (tc-located-error-field message name-start name-end))]
     [origin-path-id : i64
       (string.>int (tc-located-error-field message origin-start origin-end))]
+    [site-line : i64
+      (string.>int (tc-located-error-field message line-start line-end))]
+    [site-col : i64
+      (string.>int (tc-located-error-field message col-start col-end))]
+    [at-invocation : bool
+      (and
+        (not spmd?)
+        (>= macro-name-id 0)
+        (>= path-id 0)
+        (= (cdiag.compiler-diagnostic-line inner-diag) site-line)
+        (= (cdiag.compiler-diagnostic-col inner-diag) site-col)
+        (= (cdiag.compiler-diagnostic-end-line inner-diag) site-line)
+        (= (cdiag.compiler-diagnostic-end-col inner-diag) site-col))]
     [claim-origin : bool
       (and (>= origin-path-id 0) (not inner-decoded.primary-origin-claimed))]
     [authored : bool
@@ -32813,7 +32826,11 @@
       (if claim-origin
         (cdiag.compiler-diagnostic-with-path
           (& inner-diag)
-          (& (ci.intern-str origin-path-id)))
+          (&
+            (ci.intern-str
+              (if at-invocation
+                path-id
+                origin-path-id))))
         inner-diag)]
     ;; Decode recursively, then prepend this boundary. The resulting stable
     ;; order is explicitly outer-to-inner. Caller-origin markers only repath
