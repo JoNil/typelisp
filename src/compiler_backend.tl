@@ -1,4 +1,5 @@
 ;; compiler_backend.tl - Selfhost CompilerIrProgram -> x86_64 .s emitter.
+(import compiler_backend_copy_thunks as be_copy)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_reader as asm_reader)
 (import compiler_linux_asm_resolve as asm_resolve)
@@ -204,7 +205,7 @@
             (arena.set! home)))
         unit)
       (in-arena
-        (be_debug.compiler-backend-copy-thunk-arena-ensure! state)
+        (be_copy.compiler-backend-copy-thunk-arena-ensure! state)
         (let
           [fresh : backend_string_i64_map.Map
             (backend_string_i64_map.with-capacity 1)]
@@ -546,7 +547,9 @@
       (compiler_regalloc.compiler-reg-direct-call-convention name))
     (not (be_operand.compiler-backend-index-c-export? program-index name))
     (not
-      (be_debug.compiler-backend-optional-runtime-function? backend-state name))
+      (be_operand.compiler-backend-optional-runtime-function?
+        backend-state
+        name))
     (not (cbi.compiler-builtin-backend-tl-alloc-id? name))
     (!= name cbi.compiler-builtin-id-tl-alloc-global)
     (not (be_calls.compiler-backend-tls-current-arena-call-id? name))
@@ -1950,7 +1953,7 @@ tl_shared_object_init:
                               (text_buf.append
                                 with-adapters
                                 (str_cat.str-cat
-                                  (be_debug.compiler-backend-copy-thunk-text
+                                  (be_copy.compiler-backend-copy-thunk-text
                                     program-index)
                                   (if inline-runtime?
                                     (be_data.compiler-backend-runtime-functions-for-target

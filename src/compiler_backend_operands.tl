@@ -702,56 +702,6 @@
             (cbi.compiler-builtin-backend-tl-alloc-zeroed-id? name-id)
             (cbi.compiler-builtin-backend-tl-alloc-tail-id? name-id))))]))
 
-;; First index of a byte in [start, end), or end if absent.
-(defmacro (compiler-backend-peephole-scan-byte-range
-  [data : Expr]
-  [start : Expr]
-  [end : Expr]
-  [target : Expr]) : i64
-  `(let
-    [__scan_data : (Ptr u8) ,data]
-    [__scan_start : i64 ,start]
-    [__scan_end : i64 ,end]
-    [__scan_offset : i64
-      (unsafe
-        (string.string-runtime-index-of-byte
-          (ptr-offset __scan_data __scan_start)
-          (- __scan_end __scan_start)
-          (cast ,target : u8)))]
-    (if (< __scan_offset 0)
-      __scan_end
-      (+ __scan_start __scan_offset))))
-
-(define (compiler-backend-peephole-register-operand?
-  [operand : (& operand str)]) : bool
-  (and
-    (> (string.string-length operand) 0)
-    (= (string.string-ref operand 0) '%')))
-
-;; Both ranges must contain length readable bytes.
-(define (compiler-backend-peephole-bytes-eq?
-  [left : (Ptr u8)]
-  [right : (Ptr u8)]
-  [length : i64]) : bool
-  (unsafe
-    (string.string-bytes-eq left right length)))
-
-;; True iff the byte range [s,e) of data equals lit exactly.
-(define (compiler-backend-peephole-range-eq?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [lit : (& lit str)]) : bool
-  (let
-    [ln : i64 (string.string-length lit)]
-    (and
-      (= (- e s) ln)
-      (unsafe
-        (compiler-backend-peephole-bytes-eq?
-          (ptr-offset data s)
-          (string-data lit)
-          ln)))))
-
 (define (compiler-backend-string-prefix-at?
   [text : (& text str)]
   [prefix : (& prefix str)]
@@ -798,60 +748,48 @@
             (set! done true)))
         found))))
 
-;; True iff `[s,e)` starts with `lit`.
-(define (compiler-backend-peephole-prefix-eq?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [lit : (& lit str)]) : bool
+(define (compiler-backend-function-readable-symbol
+  [index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : String
   (let
-    [n : i64 (string.string-length lit)]
-    (if (> n (- e s))
-      false
-      (if (= n 0)
-        true
-        (unsafe
-          (let
-            [lp : (Ptr u8) (ptr-offset data s)]
-            [rp : (Ptr u8) (string-data lit)]
-            [mid : i64 (shr n 1)]
-            (if (!=
-              (ptr-read (ptr-offset lp mid))
-              (ptr-read (ptr-offset rp mid)))
-              false
-              (string.string-bytes-eq lp rp n))))))))
+    [name-text : String
+      (be_state.compiler-backend-symbol-text-index index name)]
+    (if (and
+      (not
+        (be_state.compiler-backend-state-library-object? index.backend-state))
+      (compiler-backend-compact-function-symbol? name-text)
+      (not (compiler-backend-index-extern-provided? index name)))
+      (be_state.compiler-backend-user-symbol-uncached
+        (compiler-backend-symbol-leaf name-text))
+      "")))
 
-;; First non-space byte of the record's line, or its end.
-(define (compiler-backend-cold-line-first
-  [data : (Ptr u8)]
-  [start : i64]
-  [end : i64]) : i64
-  (if (and
-    ;; The emitter's four-space instruction indent.
-    (< (+ start 4) end)
-    (=
-      (unsafe
-        (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u32))))
-      538976288)
-    (!= (be_state.compiler-backend-peephole-byte-at data (+ start 4)) 32))
-    (+ start 4)
-    (let
-      [i : i64 start]
-      (while (and
-        (< i end)
-        (= (be_state.compiler-backend-peephole-byte-at data i) 32))
-        (+= i 1))
-      i)))
-
-;; End of the line with trailing spaces removed.
-(define (compiler-backend-cold-line-last
-  [data : (Ptr u8)]
-  [first : i64]
-  [end : i64]) : i64
+;; Cold runtime-abort provenance for the instruction currently being emitted.
+;; The descriptor itself is placed inline after the non-returning call; the
+;; normal path branches over all argument setup and descriptor bytes.
+(define (compiler-backend-stdlib-io-panic-name?
+  [backend-state : be_state.CompilerBackendState]
+  [name : i64]) : bool
   (let
-    [e : i64 end]
-    (while (and
-      (> e first)
-      (= (be_state.compiler-backend-peephole-byte-at data (- e 1)) 32))
-      (-= e 1))
-    e))
+    [text : String
+      (be_state.compiler-backend-symbol-text-state backend-state name)]
+    [leaf-start : i64 (- (string.string-length (& text)) 5)]
+    (or
+      (string.eq text "_tl_stdlib_io_stdlib_io_panic")
+      (and
+        (> leaf-start 0)
+        (string.is-string-prefix-at (& text) "panic" leaf-start)
+        (let
+          [delimiter : char (string.string-ref (& text) (- leaf-start 1))]
+          (or (= delimiter '/') (= delimiter ':')))
+        (or
+          (compiler-backend-string-contains? text "stdlib/io.tl::")
+          (compiler-backend-string-contains? text "stdlib\\io.tl::")
+          (compiler-backend-string-contains? text "stdlib.io/"))))))
+
+(define (compiler-backend-optional-runtime-function?
+  [backend-state : be_state.CompilerBackendState]
+  [name : i64]) : bool
+  (or
+    (compiler-backend-stdlib-runtime-function-name?
+      (& (be_state.compiler-backend-symbol-text-state backend-state name)))
+    (compiler-backend-stdlib-io-panic-name? backend-state name)))

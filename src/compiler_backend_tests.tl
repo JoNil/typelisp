@@ -1,4 +1,6 @@
 ;; compiler_backend_tests.tl - Selfhost backend test helpers split from production backend.
+(import compiler_backend_ir_prepare as be_prepare)
+(import compiler_backend_copy_thunks as be_copy)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -14,7 +16,6 @@
 (import compiler_backend as backend)
 (import tests.backend_mir_text as mir_text)
 (import compiler_x64_mir_print as mir_print)
-(import compiler_backend_calls as be_calls)
 (import compiler_backend_debug_tables as be_debug)
 (import compiler_backend_win64_unwind as be_unwind)
 (import compiler_backend_simd as be_simd)
@@ -7080,13 +7081,13 @@ entry:
   (for [found (iterator.range 0 4)]
     (test.assert-true
       (=
-        (be_debug.compiler-backend-bounds-record-whole?
+        (be_prepare.compiler-backend-bounds-record-whole?
           (ir.compiler-ir-label "lose__run2")
           (compiler-backend-short-record-count found))
         (= found 2))
       "only the two checks the label counts"))
   (test.assert-true
-    (be_debug.compiler-backend-bounds-record-whole?
+    (be_prepare.compiler-backend-bounds-record-whole?
       (ir.compiler-ir-label "plain")
       0)
     "a check that did not move has no record"))
@@ -16681,7 +16682,7 @@ entry:
 (define (compiler-backend-shift-count-bounds-ok?) : bool
   (let
     [bounds : (__tl_dyn-array i64)
-      (be_debug.compiler-backend-shift-count-bounds
+      (be_prepare.compiler-backend-shift-count-bounds
         13
         (& (irt.params "x=%0:i64"))
         (&
@@ -20234,11 +20235,11 @@ entry:
   backend-cross-bank-float-moves-reject-gp-movsd
   (let
     [group-cross-a : String
-      (be_debug.compiler-backend-emit-group-word-move "%rax" "%xmm4" true)]
+      (be_data.compiler-backend-emit-group-word-move "%rax" "%xmm4" true)]
     [group-cross-b : String
-      (be_debug.compiler-backend-emit-group-word-move "%xmm2" "%r13" true)]
+      (be_data.compiler-backend-emit-group-word-move "%xmm2" "%r13" true)]
     [group-xmm : String
-      (be_debug.compiler-backend-emit-group-word-move "%xmm2" "%xmm3" true)]
+      (be_data.compiler-backend-emit-group-word-move "%xmm2" "%xmm3" true)]
     [all : String
       (str_cat.str-cat
         (string.copy (& group-cross-a))
@@ -20839,7 +20840,7 @@ entry:
           index.backend-state
           size?)
         (irt.blocks-text
-          (be_calls.compiler-backend-sret-reuse-blocks
+          (be_prepare.compiler-backend-sret-reuse-blocks
             index
             (& params)
             vars
@@ -21007,7 +21008,7 @@ entry:
         (match func
           [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
             (irt.blocks-text
-              (be_calls.compiler-backend-fuse-alloc-zero-blocks
+              (be_prepare.compiler-backend-fuse-alloc-zero-blocks
                 index
                 (compiler-backend-fuse-test-bind-blocks blocks)))]))]))
 
@@ -23251,11 +23252,11 @@ entry:
               (&mut functions)
               (& externs))]
           (test.assert-i64-eq
-            (be_debug.compiler-backend-copy-thunk-size-count state 64)
+            (be_copy.compiler-backend-copy-thunk-size-count state 64)
             1
             "fused scan counts CopyBytes before a returning call and skips tail-call-only functions")
           (test.assert-i64-eq
-            (be_debug.compiler-backend-copy-thunk-size-count state 96)
+            (be_copy.compiler-backend-copy-thunk-size-count state 96)
             1
             "fused scan flushes multiple pending CopyBytes buckets when a returning call follows")
           (test.assert-i64-eq
