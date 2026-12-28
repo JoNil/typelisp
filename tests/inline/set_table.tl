@@ -2,6 +2,81 @@
 (import stdlib.string)
 (import stdlib.test)
 (import (set.set i64) as ints)
+(import (set.set String) as strings)
+
+(test
+  set-generated-helpers
+  (let
+    [a : String "ab"]
+    [b : String "aa"]
+    (test.assert-true (strings.key-eq-borrowed? (& a) (& a)) "equal bytes")
+    (test.assert-false (strings.key-eq-borrowed? (& a) (& b)) "different bytes")
+    (test.assert-i64-eq (strings.key-length (& a)) 2 "key length")
+    (test.assert-i64-eq (cast (strings.key-ref (& a) 1) : i64) 98 "key byte")
+    (test.assert-i64-eq (ints.next-index 41 64) 42 "advance")
+    (test.assert-i64-eq (ints.next-index 63 64) 0 "wrap")
+    (test.assert-i64-eq (ints.insert-slot 3 6) 3 "use tombstone")
+    (test.assert-i64-eq (strings.insert-slot -1 6) 6 "use empty slot")
+    (test.assert-i64-eq (ints.hash-normalize -1) 2147483646 "negative hash")
+    (test.assert-i64-eq (strings.hash-normalize 2147483647) 0 "modulus")))
+
+(test
+  set-probe-from-sentinel-slots
+  (let
+    [s : ints.Set (ints.new)]
+    [cap : i64 (ints.capacity (& s))]
+    [minimum : i64 (- -9223372036854775807 1)]
+    [start : i64 (- cap 2)]
+    (ints.insert! s 0)
+    (ints.insert! s minimum)
+    (while (< start cap)
+      (match (ints.probe-from (& s) cap 1 (ints.hash-key 1) start 0 -1)
+        [(ints.Probe.Absent index) (test.assert-i64-eq index 0 "skip markers")]
+        [_ (test.assert-true false "presence marker is not a key")])
+      (match (ints.probe-from (& s) cap 0 (ints.hash-key 0) start 0 -1)
+        [(ints.Probe.Found index) (test.assert-i64-eq index (- cap 2) "zero")]
+        [_ (test.assert-true false "missing zero")])
+      (match (ints.probe-from
+        (& s)
+        cap
+        minimum
+        (ints.hash-key minimum)
+        start
+        0
+        -1)
+        [(ints.Probe.Found index)
+          (test.assert-i64-eq index (- cap 1) "minimum")]
+        [_ (test.assert-true false "missing minimum")])
+      (+= start 1))))
+
+(test
+  set-deleted-slot-cleanup
+  (let
+    [s : ints.Set (ints.with-capacity 8)]
+    [t : strings.Set (strings.with-capacity 8)]
+    [initial : i64 (ints.capacity (& s))]
+    [text-initial : i64 (strings.capacity (& t))]
+    [i : i64 1]
+    (while (<= i 128)
+      (when (= i 65) (ints.insert! s 0) (strings.insert! t "keep"))
+      (ints.insert! s i)
+      (ints.remove! s i)
+      (strings.insert! t (string.int->string i))
+      (strings.remove! t (string.int->string i))
+      (test.assert-true (<= (+ s.len s.deleted) 6) "scalar slots reclaimed")
+      (test.assert-true (<= (+ t.len t.deleted) 6) "String slots reclaimed")
+      (+= i 1))
+    (test.assert-i64-eq (ints.capacity (& s)) initial "bounded scalar capacity")
+    (test.assert-i64-eq
+      (strings.capacity (& t))
+      text-initial
+      "bounded String capacity")
+    (test.assert-i64-eq (ints.len (& s)) 1 "scalar count")
+    (test.assert-i64-eq (strings.len (& t)) 1 "String count")
+    (test.assert-true (ints.contains? (& s) 0) "zero survives cleanup")
+    (test.assert-true
+      (strings.contains? (& t) "keep")
+      "String survives cleanup")))
 
 (define (check-probes [s : (& ints.Set)] [key : i64] [index : i64]) : unit
   (let

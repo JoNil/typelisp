@@ -300,11 +300,7 @@
             (return (Found cursor))
             unit)
           (if (= slot-key 0)
-            (return
-              (Absent
-                (if (>= first 0)
-                  first
-                  cursor)))
+            (return (Absent (insert-slot first cursor)))
             unit)
           (if (and (= (shl slot-key 1) 0) (< first 0))
             (set! first cursor)
@@ -313,11 +309,7 @@
           [slot : (& slots GeneratedHashmapSlot) (& (array-ref slots cursor))]
           (match (__tl-project-field-name slot "state")
             [GeneratedHashmapSlotState.Empty
-              (return
-                (Absent
-                  (if (>= first 0)
-                    first
-                    cursor)))]
+              (return (Absent (insert-slot first cursor)))]
             [GeneratedHashmapSlotState.Tombstone
               (if (< first 0)
                 (set! first cursor)
@@ -351,6 +343,14 @@
           (if (>= first 0)
             (Absent first)
             (Full))))]
+    [set-probe-start : comptime.Expr
+      (if scalar-family
+        `(let
+          [raw : i64 (array-length slots)]
+          [buckets : i64 (bucket-count raw)]
+          (when (> capacity buckets) (set! capacity buckets))
+          (when (and (>= cursor buckets) (< cursor raw)) (set! cursor 0)))
+        `unit)]
     [probe-decl : comptime.Expr
       (if set?
         `(define (probe-slots
@@ -361,6 +361,7 @@
           [cursor : i64]
           [walked : i64]
           [first : i64]) : Probe
+          ,set-probe-start
           ,probe-body)
         `(define (probe
           [slots : (& slots (__tl_dyn-array GeneratedHashmapSlot))]
@@ -596,6 +597,8 @@
             (slots (__tl_dyn-array GeneratedHashmapSlot))
             (len i64)
             (deleted i64))
+          (define (hash-normalize [value : i64]) : i64
+            (stdlib.hash.normalize value))
           (defenum Entry
             (None)
             (Some ,K)))
@@ -633,10 +636,18 @@
       (if set?
         `(set! map.deleted 0)
         `(set! map.growth-limit (growth-limit-for cap)))]
-    [grow-name : comptime.Expr
+    [grow-signature : comptime.Expr
       (if set?
-        `grow
-        `grow!)]
+        `(rehash! [map : (&mut map Set)] [compact? : bool])
+        `(grow! [map : (&mut map Map)]))]
+    [double-capacity : comptime.Expr
+      `(stdlib.checked_size.add old-capacity old-capacity)]
+    [grow-target : comptime.Expr
+      (if set?
+        `(if compact?
+          old-capacity
+          ,double-capacity)
+        double-capacity)]
     `(begin
       ,@debug-decls
       ,slot-payload-decl
@@ -660,6 +671,10 @@
             (while (< rounded capacity)
               (set! rounded (stdlib.checked_size.add rounded rounded)))
             rounded)))
+      (define (insert-slot [first-tombstone : i64] [empty-index : i64]) : i64
+        (if (>= first-tombstone 0)
+          first-tombstone
+          empty-index))
       ,probe-decl
       (define (with-capacity [capacity : i64]) : ,table-type
         (let
@@ -686,15 +701,10 @@
               ,clear-slot
               (set! map.len (- map.len 1))
               true))))
-      (define (,grow-name [map : (&mut map ,table-type)]) : unit
+      (define ,grow-signature : unit
         (let
           [old-capacity : i64 (bucket-count (__tl_array-length map.slots))]
-          ;; `slots` is a public field, so the old length need not be a
-          ;; power of two. Rounding keeps the rehash walk below a full cycle
-          ;; over `fresh`, which holds more slots than the old table, so
-          ;; each unbounded placement loop reaches an Empty slot.
-          [new-capacity : i64
-            (round-capacity (stdlib.checked_size.add old-capacity old-capacity))]
+          [new-capacity : i64 (round-capacity ,grow-target)]
           [fresh : (__tl_dyn-array GeneratedHashmapSlot)
             (__tl_make-array GeneratedHashmapSlot ,grow-alloc-count)]
           [scan : i64 0]

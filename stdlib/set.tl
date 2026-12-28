@@ -74,6 +74,18 @@
       (if borrowed?
         `probe-borrowed-from
         `probe-from)]
+    [string-api : comptime.Expr
+      (if (string-eq type-key-name "String")
+        `(begin
+          (define (key-length [key : (& key str)]) : i64
+            (__tl_string_length key))
+          (define (key-ref [key : (& key str)] [index : i64]) : char
+            (__tl_string_ref key index))
+          (define (key-eq-borrowed?
+            [left : (& left str)]
+            [right : (& right str)]) : bool
+            (key-eq? left right)))
+        `(begin))]
     [borrowed-api : comptime.Expr
       (if borrowed?
         `(begin
@@ -91,6 +103,13 @@
         `(match (__tl-project-field-name (array-ref s.slots index) "state")
           [GeneratedHashmapSlotState.Tombstone true]
           [_ false]))]
+    [clear-slot : comptime.Expr
+      (if scalar?
+        `(__tl-project-set-field-name (array-ref s.slots i) "key" 0)
+        `(__tl-project-set-field-name
+          (array-ref s.slots i)
+          "state"
+          (GeneratedHashmapSlotState.Empty)))]
     [store : comptime.Expr
       (if scalar?
         `(publish-occupied!
@@ -110,6 +129,7 @@
     `(begin
       (module ,module-name)
       (stdlib.hashmap.table ,(comptime.type-expr T) unit)
+      ,string-api
       (define (new) : Set
         (with-capacity 8))
       (define (capacity [s : (& Set)]) : i64
@@ -117,7 +137,13 @@
       (define (capacity-mut [s : (& Set)]) : i64
         (capacity s))
       (define (needs-grow? [s : (&mut Set)]) : bool
-        (> (* (+ s.len 1) 4) (* (bucket-count (capacity s)) 3)))
+        (> (* (+ s.len s.deleted 1) 4) (* (bucket-count (capacity s)) 3)))
+      (define (grow [s : (&mut Set)]) : unit
+        (rehash! s false))
+      (define (next-index [index : i64] [capacity : i64]) : i64
+        (if (>= (+ index 1) capacity)
+          0
+          (+ index 1)))
       (define (bucket-index [hash : i64] [capacity : i64]) : i64
         (slot-index hash (- (bucket-count capacity) 1)))
       (define (,probe-from-name
@@ -146,7 +172,17 @@
         (>= (find-index s ,key-arg) 0))
       (define (insert-ref! [s : (&mut Set)] [key : ,T]) : unit
         (if (needs-grow? s)
-          (grow s)
+          (let
+            [compact? : bool
+              (and (> s.deleted 0) (<= (* s.len 2) (bucket-count (capacity s))))]
+            (if (and compact? (= s.len 0))
+              (let
+                [i : i64 0]
+                (while (< i (capacity s))
+                  ,clear-slot
+                  (+= i 1))
+                (set! s.deleted 0))
+              (rehash! s compact?)))
           unit)
         (let
           [hash : i64 (hash-key ,key-arg)]
