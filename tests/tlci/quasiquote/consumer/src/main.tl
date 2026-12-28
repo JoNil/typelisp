@@ -1,5 +1,6 @@
 (cfg
   (any
+    template-literal-types
     template-resource
     template-resource-module
     template-resource-splice
@@ -29,6 +30,33 @@
 
 (define (release [value : i64]) : unit
   (set! released value))
+
+(cfg
+  template-literal-types
+  (defmacro (check-types
+    [U : type]
+    [I : type]
+    [F : type]
+    [B : type]
+    [C : type]
+    [S : type]) : Decls
+    (if (and
+      (string-eq (type-kind U) "unit")
+      (string-eq (type-kind I) "i64")
+      (string-eq (type-kind F) "f64")
+      (string-eq (type-kind B) "bool")
+      (string-eq (type-kind C) "char")
+      (string-eq (type-kind S) "string"))
+      `(define (literal-answer) : i64
+        42)
+      (comptime-error "unexpected reflected literal type"))))
+
+(cfg template-literal-types (fixture.literal-types check-types))
+
+(cfg
+  template-literal-types
+  (define (main) : i64
+    (literal-answer)))
 
 (cfg
   template-resource

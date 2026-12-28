@@ -863,5 +863,5 @@ for native_asm in "$QUASIQUOTE"/*.native.s; do
         > "$QUASIQUOTE/$case_name.diff" ||
         fail "quasiquote $case_name consumer functions differ: $(cat "$QUASIQUOTE/$case_name.diff")"
 done
-[ "$(ls "$QUASIQUOTE"/*.native.s | wc -l)" -eq 21 ] ||
+[ "$(ls "$QUASIQUOTE"/*.native.s | wc -l)" -eq 22 ] ||
     fail "quasiquote template parity did not save every case's assembly"
