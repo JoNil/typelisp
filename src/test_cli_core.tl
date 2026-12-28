@@ -7386,23 +7386,17 @@
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       profile)
-    ;; A list only reads the sources, but the worker fetches the remote ones.
-    (when
-      (or
-        (not invocation.tool.list-only)
-        (build_run_core.source-tool-declares-remote? (& deps.ordered)))
-      (match (build_run_core.source-tool-build-package-deps!
-        (& source-set.manifest-path)
-        (target_cfg.clone-compiler-target-cfg (& effective.target))
-        (package_dep_core.PackageDepContext.TestContext)
-        (& cli-options)
-        (& manifest)
-        (& invocation.compiler.package-builder))
-        [(Ok resolved) (set! deps resolved)]
-        [(Err failure)
-          (return
-            (build_run_core.source-tool-report-dependency-worker-failure
-              failure))]))
+    (match (build_run_core.source-tool-build-package-deps!
+      (& source-set.manifest-path)
+      (target_cfg.clone-compiler-target-cfg (& effective.target))
+      (package_dep_core.PackageDepContext.TestContext)
+      (& cli-options)
+      (& manifest)
+      (& invocation.compiler.package-builder))
+      [(Ok resolved) (set! deps resolved)]
+      [(Err failure)
+        (return
+          (build_run_core.source-tool-report-dependency-worker-failure failure))])
     (unless
       invocation.tool.list-only
       (unless
