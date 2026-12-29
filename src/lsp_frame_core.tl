@@ -11781,19 +11781,58 @@
                     (and
                       (> form 0)
                       (> (array-ref tree.slots form).close 0)
-                      (not (array-ref tree.slots form).quoted)
-                      (match (&
-                        (array-ref
-                          tree.stream.tokens
-                          (- (array-ref tree.slots form).head 1)))
-                        [(Symbol kw) (lsp-def-keyword? kw)]
-                        [_ false]))
-                    (lsp-outline-name!
-                      tree
-                      form
-                      idx
-                      (string.copy (& record.display-name))
-                      kind)))
+                      (not (array-ref tree.slots form).quoted))
+                    (match (&
+                      (array-ref
+                        tree.stream.tokens
+                        (- (array-ref tree.slots form).head 1)))
+                      [(Symbol kw)
+                        (when
+                          (lsp-def-keyword? kw)
+                          (let
+                            [outer (array-ref tree.slots form).group]
+                            [target
+                              (if (and
+                                (or
+                                  (string.eq kw "define")
+                                  (string.eq kw "extern"))
+                                (> outer 0)
+                                (> (array-ref tree.slots outer).head 0)
+                                (>
+                                  (array-ref tree.slots outer).close
+                                  (array-ref tree.slots outer).head)
+                                (not (array-ref tree.slots outer).quoted)
+                                (match (&
+                                  (array-ref tree.stream.tokens (- outer 1)))
+                                  [(LParen) true]
+                                  [_ false])
+                                (match (&
+                                  (array-ref
+                                    tree.stream.tokens
+                                    (- (array-ref tree.slots outer).head 1)))
+                                  [(Symbol okw) (string.eq okw "unsafe")]
+                                  [_ false])
+                                (=
+                                  (lsp-outline-next-datum
+                                    tree
+                                    (+ (array-ref tree.slots outer).head 1)
+                                    (array-ref tree.slots outer).close)
+                                  form)
+                                (=
+                                  (lsp-outline-next-datum
+                                    tree
+                                    (+ (array-ref tree.slots form).close 1)
+                                    (array-ref tree.slots outer).close)
+                                  (array-ref tree.slots outer).close))
+                                outer
+                                form)]
+                            (lsp-outline-name!
+                              tree
+                              target
+                              idx
+                              (string.copy (& record.display-name))
+                              kind)))]
+                      [_ unit])))
                 (return unit))
               (unless lsp-hierarchical-symbols (return unit))
               (let

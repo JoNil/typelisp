@@ -3414,7 +3414,7 @@
       "(extern (f) : i64 (:safe))"
       "parse: a foreign declaration must be `(unsafe (extern ...))`; add `(:safe)` when every call is safe")
     (compiler-parse-error-ok?
-      "(unsafe (extern x : i64 (:safe)))"
+      "(unsafe (extern x (:safe) : i64))"
       "parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`")
     (compiler-parse-error-ok?
       "(unsafe (extern (f [x : i64] ...) : i64 (:safe)))"
