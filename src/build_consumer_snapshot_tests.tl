@@ -2745,7 +2745,7 @@
                   (process.args-cons
                     "/C"
                     (process.args-single
-                      "for /L %i in (1,1,30000) do @rem&& echo multi-poll-ok"))
+                      "ping -n 2 127.0.0.1 >nul& echo multi-poll-ok"))
                   (process.args-empty))]
               [rep
                 (snap.run-executable-snapshot!
