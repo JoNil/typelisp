@@ -25293,6 +25293,62 @@
         [_ false])]
     [_ false]))
 
+;; The region owning the loan at slot INDEX (-1 for result, 0..arity-1 for a
+;; parameter) of SIGNATURE when that slot is a loan, or -1 otherwise.
+;; Ownership status comes from the declaration (before any substitution
+;; coalesced lifetimes), while the owner identity comes from the slot as
+;; currently instantiated.
+(define (tc-selected-signature-loan-region
+  [ctx : TcContext]
+  [signature : (& signature ast.AstType)]
+  [index : i64]) : i64
+  (if (tc-selected-signature-view? ctx signature index)
+    (match signature
+      [(Func params ret)
+        (match (ast.ty-node-get
+          (if (< index 0)
+            ret
+            (ast.ty-node-list-get params index)))
+          [(ast.AstType.Region region _) region]
+          [_ -1])]
+      [_ -1])
+    -1))
+
+;; Whether ACTUAL's callback loan slots match EXPECTED's when both sides share
+;; equal reference-lifetime structure (`tc-type-eq-ref`).
+;; - A slot where only one side declares a loan follows ownership variance
+;;   (covariant when INVARIANT? is false, exact when INVARIANT? is true).
+;; - A slot where both sides declare a loan must name the same owning region
+;;   (in both modes: distinct loan owners are never equal; in covariant
+;;   position the structural `Func` coercion still handles any outlives proof
+;;   in `env`).
+(define (tc-selected-function-loans-compatible?
+  [ctx : TcContext]
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]
+  [count : i64]
+  [invariant? : bool]) : bool
+  (let
+    [want-ret : i64 (tc-selected-signature-loan-region ctx expected -1)]
+    [got-ret : i64 (tc-selected-signature-loan-region ctx actual -1)]
+    (cond
+      [(and (< want-ret 0) (>= got-ret 0)) (return false)]
+      [(and invariant? (>= want-ret 0) (< got-ret 0)) (return false)]
+      [(and (>= want-ret 0) (>= got-ret 0) (!= want-ret got-ret))
+        (return false)]
+      [else unit]))
+  (for [i (iterator.range 0 count)]
+    (let
+      [want-param : i64 (tc-selected-signature-loan-region ctx expected i)]
+      [got-param : i64 (tc-selected-signature-loan-region ctx actual i)]
+      (cond
+        [(and (>= want-param 0) (< got-param 0)) (return false)]
+        [(and invariant? (< want-param 0) (>= got-param 0)) (return false)]
+        [(and (>= want-param 0) (>= got-param 0) (!= want-param got-param))
+          (return false)]
+        [else unit])))
+  true)
+
 ;; A function cannot return a view to a caller expecting ownership, or
 ;; take ownership of an argument the caller is allowed to lend.
 (define (tc-selected-function-ownership?
@@ -57995,10 +58051,12 @@
             (let
               [arity : i64 (ast.ty-node-list-len expected-params)]
               (and
-                (tc-selected-function-ownership? ctx (& want) (& got) arity)
-                (or
-                  (not invariant?)
-                  (tc-selected-function-ownership? ctx (& got) (& want) arity))
+                (tc-selected-function-loans-compatible?
+                  ctx
+                  (& want)
+                  (& got)
+                  arity
+                  invariant?)
                 (tc-type-list-loans-kept-mode?
                   ctx
                   actual-params
@@ -58522,24 +58580,17 @@
                 (match (& unsize)
                   [(Mutable _ got-elem) got-elem]
                   [_ (ast.ty-node-get got-inner)])]
-              (cond
-                [(and
-                    unsize?
-                    (not
-                      (tc-lifetime-outlives-lifetime-id? env source required)))
-                  (tc-lifetime-coercion-outlives-detail source required)]
-                [(tc-coercion-invariant-equal?
-                    ctx
-                    (& want-inner-ty)
-                    (& got-inner-ty))
-                  (if (tc-lifetime-outlives-lifetime-id? env source required)
-                    ""
-                    (tc-lifetime-coercion-outlives-detail source required))]
-                [else
-                  (tc-lifetime-coercion-invariant-detail
-                    "mutable reference referent type"
-                    want-inner-ty
-                    got-inner-ty)]))]
+              (if (tc-coercion-invariant-equal?
+                ctx
+                (& want-inner-ty)
+                (& got-inner-ty))
+                (if (tc-lifetime-outlives-lifetime-id? env source required)
+                  ""
+                  (tc-lifetime-coercion-outlives-detail source required))
+                (tc-lifetime-coercion-invariant-detail
+                  "mutable reference referent type"
+                  want-inner-ty
+                  got-inner-ty)))]
           [_ ""])]
       [(MutPtr want-inner)
         (match got
@@ -81675,7 +81726,9 @@
                   (ResultTcType.Err
                     (cdiag.compiler-diagnostic-typecheck-error-text diagnostic)))]))
           (ResultTcType.Ok elem-ty)))]
-    (tc-expect
+    (tc-expect-noting-shadow
+      ctx
+      env
       (& elem-ty)
       (& item-ty)
       "typecheck: scalar for item annotation mismatch")))
@@ -94141,7 +94194,8 @@
         [field-ty : ast.AstType ty]
         [ty : ast.AstType (tc-resolve-type ctx field-ty)]
         (match pattern
-          [(or (Var name _) (Binding name))
+          [(Var _ _) (tc-bind-sub-pattern ctx env regions pattern ty)]
+          [(Binding name)
             (let
               [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
               (Ok (tc-bind-pattern-var-id ctx env name ty)))]
@@ -94192,7 +94246,15 @@
       (let
         [elem-ty : ast.AstType ty]
         (match pattern
-          [(or (ast.AstPattern.Var name _) (ast.AstPattern.Binding name))
+          [(ast.AstPattern.Var name maybe-ty)
+            (tc-bind-borrowed-var-pattern
+              ctx
+              env
+              lifetime
+              name
+              maybe-ty
+              elem-ty)]
+          [(ast.AstPattern.Binding name)
             (let
               [_ (try (tc-payload-binder-variant-check ctx name (& elem-ty)))]
               (ResultTcEnv.Ok
@@ -95354,7 +95416,9 @@
                 [expected : ast.AstType (tc-resolve-type ctx annotation)]
                 [_
                   (try
-                    (tc-expect
+                    (tc-expect-noting-shadow
+                      ctx
+                      env
                       (& ty)
                       (& expected)
                       "typecheck: pattern binding type mismatch"))]
@@ -95509,6 +95573,36 @@
     args
     Nil))
 
+(define (tc-bind-borrowed-var-pattern
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [lifetime : i64]
+  [name : i64]
+  [maybe-ty : ast.AstMaybeType]
+  [ty : ast.AstType]) : ResultTcEnv
+  (let
+    [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+    [borrowed-ty : ast.AstType (tc-borrowed-binding-type ctx lifetime ty)]
+    (match maybe-ty
+      [(No) (Ok (tc-bind-pattern-var-id ctx env name borrowed-ty))]
+      [(Some annotation)
+        (let
+          [expected : ast.AstType (tc-resolve-type ctx annotation)]
+          [_
+            (try
+              (tc-expect-noting-shadow
+                ctx
+                env
+                (& borrowed-ty)
+                (& expected)
+                "typecheck: pattern binding type mismatch"))]
+          (Ok
+            (tc-bind-pattern-var-id
+              ctx
+              env
+              name
+              (tc-contextual-result-type-inline expected borrowed-ty))))])))
+
 (define (tc-bind-borrowed-sub-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -95518,7 +95612,9 @@
   (let
     [ty : ast.AstType (tc-resolve-type ctx field-ty)]
     (match pattern
-      [(or (ast.AstPattern.Var name _) (ast.AstPattern.Binding name))
+      [(ast.AstPattern.Var name maybe-ty)
+        (tc-bind-borrowed-var-pattern ctx env lifetime name maybe-ty ty)]
+      [(ast.AstPattern.Binding name)
         (let
           [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
           (ResultTcEnv.Ok
@@ -95712,7 +95808,9 @@
               [expected : ast.AstType (tc-resolve-type ctx annotation)]
               [_
                 (try
-                  (tc-expect
+                  (tc-expect-noting-shadow
+                    ctx
+                    env
                     (& actual)
                     (& expected)
                     "typecheck: pattern binding type mismatch"))]
