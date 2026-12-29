@@ -37,7 +37,8 @@
 
 ;: Existing runtime abort ABI: writes the message to stderr and exits 134
 ;: without reaching stdlib.io's descriptor writer.
-(extern (text-buf-family-abort [message : String]) : never (:symbol "tl_abort_string"))
+(unsafe
+  (extern (text-buf-family-abort [message : String]) : never (:symbol "tl_abort_string") (:safe)))
 
 ;: Abort for a dense chunk count beyond its store's slots. Shared and cold so
 ;: each generated check stays one call.
