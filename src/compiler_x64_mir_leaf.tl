@@ -20756,6 +20756,13 @@
       [(and (>= disp -128) (< disp 128)) 1]
       [else 4])))
 
+;; The bytes an access at `disp`(%rsp) saves off an anchored %rbp.
+(define (anchor-gain [disp : i64]) : i64
+  (let
+    [gain : i64
+      (- (base-bytes r-rsp disp 8) (base-bytes r-rbp (- disp frame-anchor) 8))]
+    (pick (> gain 0) gain 0)))
+
 ;; Net-byte check for anchoring a cold frame at `%rbp = %rsp + frame-anchor`:
 ;; counts base-byte savings on spilled locals and incoming stack params against
 ;; `pushq %rbp` (1) + `leaq 112(%rsp), %rbp` (5) + `popq %rbp` (1) + 9B margin.
@@ -20790,19 +20797,14 @@
                 (+
                   (array-ref scan.use-counts v)
                   (pick (and (< dp 0) (array-ref scan.var-written v)) 1 0))]
-              [gain : i64
-                (-
-                  (base-bytes r-rsp disp 8)
-                  (base-bytes r-rbp (- disp frame-anchor) 8))]
-              (when (and (> uses 0) (> gain 0)) (+= save (* uses gain)))
+              (when (> uses 0) (+= save (* uses (anchor-gain disp))))
               (when
                 (and (> uses 0) (grp? (array-ref scan.var-tys v)))
-                (let
-                  [gain1 : i64
-                    (-
-                      (base-bytes r-rsp (+ disp 8) 8)
-                      (base-bytes r-rbp (- (+ disp 8) frame-anchor) 8))]
-                  (when (> gain1 0) (+= save (* uses gain1)))))))))
+                (+= save (* uses (anchor-gain (+ disp 8)))))
+              ;; Each further word of an object is written once.
+              (for [k (it.range 1 (array-ref scan.addr-words v))]
+                (when (>= save 16) (return true))
+                (+= save (anchor-gain (+ disp (* k 8)))))))))
       (>= save 16))))
 
 ;; Address the frame off a register that holds an address in it, where that is
@@ -25587,7 +25589,6 @@
                         (when
                           (and
                             (not vo2?)
-                            (> orig-vars 16)
                             (not (bs.compiler-backend-state-debug-info? st))
                             (let
                               [raw-n : String
