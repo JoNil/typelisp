@@ -1,0 +1,512 @@
+# Entry-module bindings referenced hygienically from a macro template keep
+# their entry-module identity inside a named/generated module even when that
+# module brings a same-named binding into scope via a wildcard, selected, or
+# generated flat import (#12966).
+do none
+opt -
+target -
+
+case star-wrapped
+file dep.tl
+(define (helper) : i64 3)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.*) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define (helper) : i64 2)
+(defmacro (mine) : i64 `(helper))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 2
+run run "{{dir}}/main.tl" --opt-level 2
+exit 2
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 2
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 2
+
+case star-inmodule
+file dep.tl
+(define (helper) : i64 3)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.*) (define (get) : i64 ,v)))
+end-file
+file user.tl
+(import g)
+(define (helper) : i64 2)
+(defmacro (mine) : i64 `(helper))
+(import (g.mk (mine)) as m)
+(define (go) : i64 (m.get))
+end-file
+file main.tl
+(import user)
+(define (main) : i64 (user.go))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 2
+run run "{{dir}}/main.tl" --opt-level 2
+exit 2
+
+case entry-global-and-fnval-under-wildcard
+file dep.tl
+(define k : i64 90)
+(define (pick) : i64 50)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.*) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define k : i64 10)
+(define (pick) : i64 7)
+(defmacro (mine) : i64
+  `(+ k (let [f pick] (f))))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 17
+run run "{{dir}}/main.tl" --opt-level 2
+exit 17
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 17
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 17
+
+case entry-struct-enum-sret-under-wildcard
+file dep.tl
+(defstruct Boxed (v i64) (w i64))
+(defstruct Big (a i64) (b i64) (c i64) (d i64))
+(defenum Tag (Miss) (Hit i64))
+(define (make-big) : Big (Big 80 81 82 83))
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.*) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(defstruct Boxed (v i64))
+(defstruct Big (a i64) (b i64) (c i64) (d i64))
+(defenum Tag (Hit i64) (Miss))
+(define (make-big) : Big (Big 3 4 5 6))
+(defmacro (mine) : i64
+  `(let
+    [b : Boxed (Boxed 5)]
+    [big : Big (make-big)]
+    (match (Tag.Hit (+ b.v big.b))
+      [(Tag.Hit n) (+ n big.c)]
+      [(Tag.Miss) 0])))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 14
+run run "{{dir}}/main.tl" --opt-level 2
+exit 14
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 14
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 14
+
+case entry-helper-dce-reachable-under-wildcard
+file dep.tl
+(define (only-via-macro) : i64 99)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.*) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define (only-via-macro) : i64 42)
+(defmacro (mine) : i64 `(only-via-macro))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 42
+run run "{{dir}}/main.tl" --opt-level 2
+exit 42
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 42
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 42
+
+case entry-under-selected-import
+file dep.tl
+(define (helper) : i64 3)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.helper) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define (helper) : i64 2)
+(defmacro (mine) : i64 `(helper))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 2
+run run "{{dir}}/main.tl" --opt-level 2
+exit 2
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 2
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 2
+
+case entry-under-generated-flat-import
+file g.tl
+(defmacro (lib) : Module
+  `(begin (module lib) (define (helper) : i64 3)))
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import g) (import (g.lib)) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define (helper) : i64 2)
+(defmacro (mine) : i64 `(helper))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 2
+run run "{{dir}}/main.tl" --opt-level 2
+exit 2
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 2
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 2
+
+case entry-dotted-field-under-wildcard
+file dep.tl
+(defstruct Pair (a i64) (b i64))
+(define p : Pair (Pair 77 1))
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.*) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(defstruct Pair (a i64) (b i64))
+(define p : Pair (Pair 19 1))
+(defmacro (mine) : i64 `p.a)
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 19
+run run "{{dir}}/main.tl" --opt-level 2
+exit 19
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 19
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 19
+
+case generated-module-own-wildcard-unaffected
+file dep.tl
+(define (helper) : i64 3)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import dep.*) (define (get) : i64 (+ (* 10 ,v) (helper)))))
+end-file
+file main.tl
+(import g)
+(define (helper) : i64 2)
+(defmacro (mine) : i64 `(helper))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 23
+run run "{{dir}}/main.tl" --opt-level 2
+exit 23
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 23
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 23
+
+case entry-global-fnval-init-under-wildcard
+file dep.tl
+(define (pick) : i64 50)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made)
+    (import dep.*)
+    (define fp : (-> i64) ,v)
+    (define (get) : i64 (+ (fp) (- (pick) 50)))))
+end-file
+file main.tl
+(import g)
+(define (pick) : i64 7)
+(defmacro (mine) : (-> i64) `pick)
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --opt-level 2
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 7
+
+case entry-float-to-bits-dce-under-math-wildcard
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import stdlib.math.*) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define (f64-to-bits [_x : f64]) : i64 29)
+(defmacro (mine) : i64 `(f64-to-bits 1.0))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 29
+run run "{{dir}}/main.tl" --opt-level 2
+exit 29
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 29
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 29
+
+case nonroot-fma-name-under-math-wildcard
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (import stdlib.math.*) (define (get) : i64 ,v)))
+end-file
+file user.tl
+(import g)
+(define (f64-mul-add [_a : f64] [_b : f64] [_c : f64]) : f64 33.0)
+(defmacro (mine) : i64 `(cast (f64-mul-add 2.0 3.0 4.0) : i64))
+(import (g.mk (mine)) as m)
+(define (go) : i64 (m.get))
+end-file
+file main.tl
+(import user)
+(define (main) : i64 (user.go))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 33
+run run "{{dir}}/main.tl" --opt-level 2
+exit 33
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 33
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 33
+if-isa avx2
+run run "{{dir}}/main.tl" --backend-mode avx2 --opt-level 2
+exit 33
+run run "{{dir}}/main.tl" --backend-mode avx2 --no-prebuilt-stdlib --opt-level 2
+exit 33
+end-if
+
+case entry-defdispatch-variant-under-wildcard
+file dep.tl
+(define (helper [x : i64]) : i64 (+ x 90))
+end-file
+file main.tl
+(define (helper [x : i64]) : i64 (+ x 12))
+(defmacro (mine) : Module
+  `(begin
+    (module made)
+    (import dep.*)
+    (defdispatch go (scalar helper))
+    (define (run-go) : i64 (+ (go 5) (- (dep.helper 0) 90)))))
+(import (mine) as m)
+(define (main) : i64 (m.run-go))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 17
+run run "{{dir}}/main.tl" --opt-level 2
+exit 17
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 17
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 17
+
+case entry-global-value-under-wildcard-fn
+file dep.tl
+(define (k) : i64 50)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made)
+    (import dep.*)
+    (define x : i64 ,v)
+    (define (get) : i64 (+ x (- (k) 50)))))
+end-file
+file main.tl
+(import g)
+(define k : i64 7)
+(defmacro (mine) : i64 `k)
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --opt-level 2
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 7
+
+case entry-global-fnval-var-under-wildcard-fn
+file dep.tl
+(define (k) : i64 50)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made)
+    (import dep.*)
+    (define fp : (-> i64) ,v)
+    (define (get) : i64 (+ (fp) (- (k) 50)))))
+end-file
+file main.tl
+(import g)
+(define (real-fn) : i64 7)
+(define k : (-> i64) real-fn)
+(defmacro (mine) : (-> i64) `k)
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --opt-level 2
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 7
+
+case entry-c-extern-wrapper-under-wildcard
+if-host linux
+file dep.tl
+(define (c-fn [_x : i8]) : i64 99)
+end-file
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made)
+    (import dep.*)
+    (define fp : (-> i8 i64) (unsafe ,v))
+    (define (get) : i64 (+ (fp (cast -1 : i8)) (- (c-fn (cast 0 : i8)) 99)))))
+end-file
+file main.tl
+(import g)
+(unsafe (extern (c-fn [x : i8]) : i64 (:abi c) (:symbol "labs") (:link-lib "c")))
+(defmacro (mine) : (-> i8 i64) `c-fn)
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 1
+run run "{{dir}}/main.tl" --opt-level 2
+exit 1
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 1
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 1
+end-if
+
+case entry-string-concat-not-fused-under-wildcard
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made)
+    (import stdlib.string.*)
+    (define (get) : i64 (string-length (string-concat ,v "c")))))
+end-file
+file main.tl
+(import g)
+(define (string-concat [_a : String] [_b : String]) : String "CUSTOM")
+(defmacro (mine) : String `(string-concat "a" "b"))
+(import (g.mk (mine)) as m)
+(define (main) : i64 (m.get))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --opt-level 2
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 7
+
+case nonroot-string-concat-not-fused-under-wildcard
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made)
+    (import stdlib.string.*)
+    (define (get) : i64 (string-length (string-concat ,v "c")))))
+end-file
+file user.tl
+(import g)
+(define (string-concat [_a : String] [_b : String]) : String "CUSTOM")
+(defmacro (mine) : String `(string-concat "a" "b"))
+(import (g.mk (mine)) as m)
+(define (go) : i64 (m.get))
+end-file
+file main.tl
+(import user)
+(define (main) : i64 (user.go))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --opt-level 2
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 7
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 7
+
+case entry-struct-cleanup-under-wildcard
+file dep.tl
+(define (close-val [_x : i64]) : unit unit)
+end-file
+file main.tl
+(define hits : i64 0)
+(define (close-val [x : i64]) : unit (set! hits (+ hits x)))
+(define (read-hits) : i64 hits)
+(defstruct Guard (:cleanup drop-guard) (v i64 (:cleanup close-val)))
+(defmacro (mine) : Module
+  `(begin
+    (module made)
+    (import dep.*)
+    (defstruct Wrap (:cleanup drop-wrap) (g Guard (:owned)))
+    (define (run-guard) : i64
+      (begin
+        (with ([_w (Wrap (Guard 13)) drop-wrap]) unit)
+        (read-hits)))))
+(import (mine) as m)
+(define (main) : i64 (m.run-guard))
+end-file
+run run "{{dir}}/main.tl" --opt-level 0
+exit 13
+run run "{{dir}}/main.tl" --opt-level 2
+exit 13
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 13
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level 2
+exit 13
