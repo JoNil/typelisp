@@ -7871,7 +7871,13 @@
     [relative : String
       (cond
         [(> prefix-len 0)
-          (if (compiler-load-string-prefix-at? (& canonical-path) (& prefix) 0)
+          (if (cfg
+            windows
+            (compiler-load-string-prefix-at?
+              (& (source_overlay.compiler-source-path-fold (& canonical-path)))
+              (& (source_overlay.compiler-source-path-fold (& prefix)))
+              0)
+            (compiler-load-string-prefix-at? (& canonical-path) (& prefix) 0))
             (string.substring
               (& canonical-path)
               prefix-len

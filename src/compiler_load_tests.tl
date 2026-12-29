@@ -8657,6 +8657,22 @@
             "C:\\w\\src\\nested\\helper.tl"
             "src")
           "nested.helper")
+        (cfg
+          windows
+          (and
+            (string.eq
+              (load.compiler-load-source-identity-below-root-at
+                "C:/w"
+                "src/native_link_manifest_encoder.tl"
+                "c:/w/src")
+              "native_link_manifest_encoder")
+            (string.eq
+              (load.compiler-load-source-identity-below-root-at
+                "C:\\w"
+                "src\\Nested\\Helper.tl"
+                "C:\\W\\SRC")
+              "Nested.Helper"))
+          true)
         (string.eq
           (load.compiler-load-source-identity
             (& load.compiler-load-active-session-state)
