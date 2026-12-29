@@ -27,9 +27,10 @@ put c "(module c)\n(import ${p}a as mine)\n(define (get) : i64 (mine.two))\n"
 put e "(module e)\n(import ${p}b as mine)\n(define (get) : i64 (mine.two))\n"
 put idle "(module idle)\n(import ${p}a as _mine)\n(define (get) : i64 3)\n"
 put reflect "(module reflect)\n(import stdlib.comptime)\n(defmacro (seen?) : bool (comptime.module-value? \"util\" \"two\"))\n"
+put ma "(defmacro (mk [T : type]) : Module\n  \`(begin (module madea) (import a as d) (define (get) : i64 (d.two))))\n"
 put mb "(defmacro (mk [T : type]) : Module\n  \`(begin (module madeb) (import b as d) (define (get) : i64 (d.two))))\n"
 one="(import ${p}b as d)" two="(import ${p}a as mine)" body='(+ (* 10 (d.two)) (mine.two))'
-generated() { echo "(import ${p}$1) (import ($1.mk i64) as g)"; }
+generated() { echo "(import ${p}$1) (import ($1.mk i64) as ${2:-g})"; }
 case $form in
   alias) ;;
   selected) two="(import ${p}a.two)" body='(+ (* 10 (d.two)) (two))' ;;
@@ -45,6 +46,9 @@ case $form in
   idle-reflected) two="(import ${p}a as _mine) (import ${p}reflect as r)" body='(if (r.seen?) (+ 21 (d.two)) 0)' ;;
   entry) head='(module util)' two= own='(define (two) : i64 9)' body='(d.two)' ;;
   entry-indirect) head='(module util)' one="(import ${p}e as ee)" two= own='(define (two) : i64 9)' body='(ee.get)' ;;
+  generated) one="(import ${p}a as mine)" two=$(generated mb) body='(+ (* 10 (g.get)) (mine.two))' ;;
+  both-generated) one=$(generated mb g) two=$(generated ma h) body='(+ (* 10 (g.get)) (h.get))' ;;
+  entry-generated) head='(module util)' one=$(generated mb) two= own='(define (two) : i64 9)' body='(g.get)' ;;
   ok-idle-alias) two="(import ${p}a as _mine)" body='(+ 21 (d.two))' ;;
   ok-idle-no-line) one="(import ${p}util as d)" two="(import ${p}named as _mine)" body='(+ 21 (d.two))' ;;
   ok-idle-own-name) one="(import ${p}own as _d)" two="(import ${p}alias_own as mine)" body='(+ 20 (mine.two))' ;;
@@ -111,7 +115,7 @@ frame() { printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -
 end-file
 
 case module-one-identity-files
-each alias selected renamed wildcard own-name other-names no-line indirect both-indirect idle-selected idle-wildcard idle-reflected entry entry-indirect
+each alias selected renamed wildcard own-name other-names no-line indirect both-indirect idle-selected idle-wildcard idle-reflected entry entry-indirect generated both-generated entry-generated
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/plain"
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/file"
@@ -273,6 +277,18 @@ file body-first/joined_main.tl
 (import joined) (import b)
 (define (main) : i64 (+ (* 10 (b.two)) (joined.three)))
 end-file
+file mk.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module made) (import b) (define (get) : i64 (b.two))))
+end-file
+file file-first/generated_main.tl
+(import mk) (import (mk.mk i64) as g) (import joined)
+(define (main) : i64 (+ (* 10 (g.get)) (joined.three)))
+end-file
+file body-first/generated_main.tl
+(import joined) (import mk) (import (mk.mk i64) as g)
+(define (main) : i64 (+ (* 10 (g.get)) (joined.three)))
+end-file
 file file-first/twice_main.tl
 (import b) (import twice)
 (define (main) : i64 (+ (* 10 (b.two)) (twice.three)))
@@ -281,11 +297,14 @@ file body-first/twice_main.tl
 (import twice) (import b)
 (define (main) : i64 (+ (* 10 (b.two)) (twice.three)))
 end-file
-sh cp "{{dir}}/b.tl" "{{dir}}/joined.tl" "{{dir}}/twice.tl" "{{dir}}/{{each}}/"
+sh cp "{{dir}}/b.tl" "{{dir}}/joined.tl" "{{dir}}/twice.tl" "{{dir}}/mk.tl" "{{dir}}/{{each}}/"
 cwd {{dir}}/{{each}}
 step joined
 exec sh "{{work}}/want.sh" 23 "{{compiler}}" run joined_main.tl
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" check joined_main.tl
+step joined-generated
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run generated_main.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check generated_main.tl
 step twice
 run check twice_main.tl
 exit 1
@@ -1068,3 +1087,91 @@ exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" build
 exec sh "{{work}}/want.sh" 23 "{{compiler}}" run
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" test
+
+# Macro-generated import clashes through relative and absolute --manifest-path.
+case module-one-identity-generated-manifest
+each generated both-generated entry-generated
+sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
+file ab.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ab.tl"))
+end-file
+file ba.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ba.tl"))
+end-file
+sh case "{{each}}" in entry*) CCV_w=ab.tl:b.tl CCV_v=ba.tl:b.tl ;; *) CCV_w=a.tl:b.tl CCV_v=a.tl:b.tl ;; esac
+cwd {{dir}}/pkg
+sh cp "{{dir}}/ab.pkg" "{{dir}}/pkg/typelisp.pkg"
+step relative-ab
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" check --manifest-path ./typelisp.pkg
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" build --manifest-path ../pkg/typelisp.pkg
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" run --manifest-path ./typelisp.pkg
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" test --manifest-path ../pkg/typelisp.pkg
+step absolute-ab
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" check --manifest-path "{{native-dir}}/pkg/typelisp.pkg"
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" build --manifest-path "{{native-dir}}/pkg/typelisp.pkg"
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" run --manifest-path "{{native-dir}}/pkg/typelisp.pkg"
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" test --manifest-path "{{native-dir}}/pkg/typelisp.pkg"
+sh cp "{{dir}}/ba.pkg" "{{dir}}/pkg/typelisp.pkg"
+step relative-ba
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" check --manifest-path ./typelisp.pkg
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" run --manifest-path ../pkg/typelisp.pkg
+step absolute-ba
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" check --manifest-path "{{native-dir}}/pkg/typelisp.pkg"
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" run --manifest-path "{{native-dir}}/pkg/typelisp.pkg"
+
+# Macro-generated imports with nameless entry files: a second file claiming the
+# entry's implicit identity is E0305, while a back-import of the entry itself
+# (#13329) and a single generated import stay accepted.
+case module-one-identity-generated-entry
+file pkg/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/util.tl"))
+end-file
+file pkg/src/b.tl
+(module src.util)
+(define (two) : i64 2)
+end-file
+file pkg/src/viab.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module made) (import b as d) (define (from-b) : i64 (d.two))))
+end-file
+file pkg/src/util.tl
+(import src.viab as viab)
+(import (viab.mk i64) as g)
+(define (two) : i64 9)
+(define (main) : i64 (g.from-b))
+end-file
+file back/g.tl
+(defmacro (emit) : Module
+  `(begin (module gen.m) (import main as q) (define (run) : i64 (q.seven))))
+end-file
+file back/main.tl
+(import g)
+(import (g.emit) as m)
+(define (seven) : i64 7)
+(define (main) : i64 (m.run))
+end-file
+file one/b.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file one/viab.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module made) (import b as d) (define (from-b) : i64 (d.two))))
+end-file
+file one/one.tl
+(import viab)
+(import (viab.mk i64) as g)
+(define (main) : i64 (g.from-b))
+end-file
+cwd {{dir}}/pkg
+step nameless-entry-clash
+exec sh "{{work}}/want.sh" src.util:util.tl:b.tl "{{compiler}}" check
+exec sh "{{work}}/want.sh" src.util:util.tl:b.tl "{{compiler}}" run
+cwd {{dir}}/back
+step nameless-entry-back-import
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check main.tl
+exec sh "{{work}}/want.sh" 7 "{{compiler}}" run main.tl
+cwd {{dir}}/one
+step single-generated
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check one.tl
+exec sh "{{work}}/want.sh" 2 "{{compiler}}" run one.tl

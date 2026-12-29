@@ -16181,7 +16181,8 @@
 (define (compiler-load-imported-here
   [diag : (Box cdiag.CompilerDiagnostic)]
   [importer-path : (& str)]
-  [span : (& ast.AstSourceSpan)])
+  [span : (& ast.AstSourceSpan)]
+  [label : (& str)])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box
     (cdiag.compiler-diagnostic-with-secondary-if-new
@@ -16193,7 +16194,7 @@
               (string.copy importer-path)
               (ast.clone-ast-source-span span)
               ""))))
-      (& (cdiag.CompilerDiagnosticSomeString "imported here")))))
+      (& (cdiag.CompilerDiagnosticSomeString (string.copy label))))))
 
 ;; The declaration walk for a list whose head is NOT an ordinary declaration.
 ;; Every arm recurses through
@@ -16687,10 +16688,15 @@
                             (compiler-load-imported-here
                               diag
                               (& importer-path)
-                              span)))]))]
+                              span
+                              "imported here")))]))]
                 [(ManifestError diag)
                   (Err
-                    (compiler-load-imported-here diag (& importer-path) span))]
+                    (compiler-load-imported-here
+                      diag
+                      (& importer-path)
+                      span
+                      "imported here"))]
                 [(Err message)
                   (compiler-load-session-state-partial-report-import!
                     load-state
@@ -17269,7 +17275,7 @@
                   [(Ok)
                     (let
                       [seen? : bool
-                        (sym_i64_env.sym-i64-contains-id seen module-name-id)]
+                        (compiler-load-seen-file? (& seen) module-name-id)]
                       [view : i64
                         (compiler-load-module-view-open!
                           path
@@ -19782,6 +19788,13 @@
       (str_cat.str-cat "the compiler's own " (ci.intern-str module-id))]
     [else (ci.intern-str source-id)]))
 
+(define (compiler-load-seen-file? [seen : (& sym_i64_env.SymI64Env)] [id : i64]) : bool
+  (>=
+    (sym_i64_env.sym-i64-lookup-id-or seen id -1)
+    (if (compiler-load-stdlib-module-id? id)
+      1
+      2)))
+
 ;; One module identity, one file: a second file's declarations would be lost and
 ;; its importers would use the first one's. Reject the file SOURCE-PATH-ID if
 ;; another one holds its module. Holder 1 names a prebuilt interface.
@@ -19801,7 +19814,17 @@
     [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
     [source : i64 source-path-id]
     [path : String ""]
-    (when (and (< holder 0) (not stdlib?)) (set! holder entry))
+    (when
+      (< entry 0)
+      (let
+        [entries (& (compiler-load-session-data state).entry-sources)]
+        (for [i (iterator.range 0 (array-ref entries 0))]
+          (when
+            (= (array-ref entries (+ 2 (* 2 i))) module-id)
+            (set! entry (array-ref entries (+ 1 (* 2 i))))
+            (when (< entry 0) (set! entry (- 0 entry)))
+            (break)))))
+    (when (and (< holder 2) (not stdlib?) (>= entry 2)) (set! holder entry))
     (when
       (or
         (= module-id cbi.compiler-builtin-id-fix-empty)
@@ -20553,7 +20576,8 @@
                                     (compiler-load-imported-here
                                       diag
                                       (& importer-path)
-                                      span)))]
+                                      span
+                                      "imported here")))]
                               [_ unit]))
                           (when
                             (not
@@ -20728,10 +20752,15 @@
                             (compiler-load-imported-here
                               diag
                               (& importer-path)
-                              span)))]))]
+                              span
+                              "imported here")))]))]
                 [(ManifestError diag)
                   (Err
-                    (compiler-load-imported-here diag (& importer-path) span))]
+                    (compiler-load-imported-here
+                      diag
+                      (& importer-path)
+                      span
+                      "imported here"))]
                 [(Err message)
                   (compiler-load-session-state-partial-report-import!
                     (& compiler-load-active-session-state)
@@ -21002,7 +21031,7 @@
                   [(Ok)
                     (let
                       [seen? : bool
-                        (sym_i64_env.sym-i64-contains-id seen module-name-id)]
+                        (compiler-load-seen-file? (& seen) module-name-id)]
                       [view : i64
                         (compiler-load-module-view-open!
                           path

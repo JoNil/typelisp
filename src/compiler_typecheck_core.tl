@@ -157357,11 +157357,13 @@
     [cur-module-id : i64 module-id]
     [bound-owner : i64 empty]
     [out : sym_i64_env.SymI64Env seen]
+    [last-source-id : i64 -1]
     (for [index (iterator.range 0 count)]
       (let
         [decl-path : String (ast.ast-decl-path-list-get paths index "")]
         [decl-owner-id : i64
           (ast.ast-decl-path-list-owner-id paths index empty)]
+        [source-id : i64 (ast.ast-decl-path-list-provenance-id paths index 1)]
         (when
           (and
             (!= decl-owner-id bound-owner)
@@ -157376,22 +157378,26 @@
               1)))
         (match (ast.ast-decl-list-ref-borrowed decls index)
           [(Module name)
+            ;; Whole-program rows own their file; in-file bodies and macro
+            ;; outputs are no file, while synthetic provenance keeps its origin.
             (unless
-              (or (= name empty) (sym_i64_env.sym-i64-contains-id out name))
+              (or (= name empty) (cload.compiler-load-seen-file? (& out) name))
               (let
-                [p (ast.ast-decl-path-list-provenance-id paths index 1)]
                 [v
                   (if (and
-                    (> p 1)
-                    (!= p empty)
-                    (cload.compiler-load-synthetic-provenance-path?
-                      (& (ci.intern-str p))))
-                    p
+                    (> source-id 1)
+                    (!= source-id empty)
+                    (or
+                      (and (< seen.head 0) (!= source-id last-source-id))
+                      (cload.compiler-load-synthetic-provenance-path?
+                        (& (ci.intern-str source-id)))))
+                    source-id
                     1)]
                 (set! out (sym_i64_env.sym-i64-bind-id out name v))))
             (set! bound-owner empty)
             (set! cur-module-id name)]
-          [_ unit])))
+          [_ unit])
+        (set! last-source-id source-id)))
     out))
 
 (define (macro-materialize-import-diagnostic
@@ -157607,7 +157613,20 @@
               [expected : ast.AstMaybeModuleName import.expected-module]
               [alias : ast.AstMaybeImportAlias import.alias]
               [provided? : bool
-                (macro-materialize-provided-module? load-state expected seen)]
+                (and
+                  (macro-materialize-provided-module? load-state expected seen)
+                  ;; Another file of that name is loaded, and rejected there.
+                  (match expected
+                    [(Some module-id)
+                      (match (cload.compiler-load-check-module-holder
+                        (& (deref load-state))
+                        module-id
+                        (cload.compiler-load-source-path-id resolved)
+                        seen
+                        false)
+                        [(Ok) true]
+                        [(Err _) false])]
+                    [(No) true]))]
               [_handwritten-provided : unit
                 (when
                   provided?
@@ -157750,34 +157769,18 @@
                   ;; Keep the dependency's primary error and attach the actual
                   ;; generated import site, including for a nonexistent file.
                   (Err
-                    (box
-                      (cdiag.compiler-diagnostic-with-secondary-if-new
-                        (deref diag)
-                        (&
-                          (cdiag.CompilerDiagnosticSpan
-                            decl-path
-                            (ast.ast-source-span-start-line span)
-                            (ast.ast-source-span-start-col span)
-                            (ast.ast-source-span-end-line span)
-                            (ast.ast-source-span-end-col span)))
-                        (&
-                          (CompilerDiagnosticSomeString
-                            "generated import requested here")))))]))]
+                    (cload.compiler-load-imported-here
+                      diag
+                      (& decl-path)
+                      (& span)
+                      "generated import requested here"))]))]
           [(ManifestError diag)
             (Err
-              (box
-                (cdiag.compiler-diagnostic-with-secondary-if-new
-                  (__tl-box-place diag)
-                  (&
-                    (cdiag.CompilerDiagnosticSpan
-                      decl-path
-                      (ast.ast-source-span-start-line span)
-                      (ast.ast-source-span-start-col span)
-                      (ast.ast-source-span-end-line span)
-                      (ast.ast-source-span-end-col span)))
-                  (&
-                    (CompilerDiagnosticSomeString
-                      "generated import requested here")))))]
+              (cload.compiler-load-imported-here
+                diag
+                (& decl-path)
+                (& span)
+                "generated import requested here"))]
           [(Err message)
             (Err
               (box (macro-materialize-import-diagnostic decl-path span message)))]))]))
