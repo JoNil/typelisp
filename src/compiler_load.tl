@@ -6503,7 +6503,11 @@
   [path : (& path str)]
   [load-failure? : bool]
   [secondary? : bool]) : String
-  (when (compiler-load-embedded-path? path) (return (string.copy path)))
+  (when
+    (or
+      (compiler-load-embedded-path? path)
+      (compiler-load-string-prefix-at? path "<tli-stdlib>:stdlib/" 0))
+    (return (string.copy path)))
   (if (compiler-load-prelude-importer? path)
     (match (ci.intern-lookup
       (compiler-load-stdlib-suffix (& (compiler-load-normalize-path path))))
@@ -24888,15 +24892,17 @@
   (:cold) : CompilerLoadCanonicalSource
   (let
     [state : CompilerLoadSessionState (compiler-load-serial-test-session-state)]
+    [tagged-stdlib? : bool
+      (or
+        (compiler-load-embedded-path? path)
+        (compiler-load-string-prefix-at? path "<tli-stdlib>:stdlib/" 0))]
     [disk-exists? : bool
       (cfg
         windows
         false
-        (and
-          (compiler-load-embedded-path? path)
-          (io.file-exists? (string.copy path))))]
+        (and tagged-stdlib? (io.file-exists? (string.copy path))))]
     (when
-      (and (compiler-load-embedded-path? path) (not disk-exists?))
+      (and tagged-stdlib? (not disk-exists?))
       (let
         [shown : String (cdiag.compiler-diagnostic-shown-path path)]
         (return
@@ -24908,28 +24914,11 @@
               (CanonicalUnavailable (IoNotFound (string.copy path)))]))))
     (let
       [normalized : String (compiler-load-normalize-path path)]
-      [embedded? : bool
-        (match (ci.intern-lookup (string.copy (& normalized)))
-          [(InternLookupFound id)
-            (sym_i64_env.sym-i64-contains-id
-              (&
-                (array-ref
-                  (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
-                  0))
-              id)]
-          [(InternLookupMissing) false])]
-      (if embedded?
-        (match (ces.compiler-embedded-stdlib-lookup-view
-          (compiler-load-stdlib-suffix (& normalized))
-          true)
-          [(CompilerEmbeddedStdlibSomeSource text) (CanonicalEmbedded text)]
-          [(CompilerEmbeddedStdlibNoSource)
-            (CanonicalUnavailable (IoNotFound (string.copy path)))])
-        (match (compiler-load-session-state-try-read-source-text
-          (& state)
-          (& (compiler-load-prelude-source-path (& normalized) false)))
-          [(OkIoString text) (CanonicalDisk text)]
-          [(ErrIoString error) (CanonicalUnavailable error)])))))
+      (match (compiler-load-session-state-try-read-source-text
+        (& state)
+        (& (compiler-load-prelude-source-path (& normalized) false)))
+        [(OkIoString text) (CanonicalDisk text)]
+        [(ErrIoString error) (CanonicalUnavailable error)]))))
 
 ;: Record a `<tli-stdlib>:...` provenance ID hydrated from a prebuilt stdlib
 ;: `.tli` in STATE's provenance arena (#8733).

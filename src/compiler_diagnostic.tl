@@ -2714,11 +2714,14 @@
           ": "
           (str_cat.str-cat (compiler-diagnostic-message diag) "\n"))])))
 
-;; PATH as a message shows it: a bundled stdlib file without its tag.
+;; PATH as a message shows it: a bundled or hydrated stdlib file without its tag.
 (define (compiler-diagnostic-shown-path [path : (& str)]) : String
-  (if (string.is-string-prefix-at path "<embedded-stdlib>:" 0)
-    (string.substring path 18 (- (string.string-length path) 18))
-    (string.copy path)))
+  (cond
+    [(string.is-string-prefix-at path "<embedded-stdlib>:" 0)
+      (string.substring path 18 (- (string.string-length path) 18))]
+    [(string.is-string-prefix-at path "<tli-stdlib>:" 0)
+      (string.substring path 13 (- (string.string-length path) 13))]
+    [else (string.copy path)]))
 
 (define (compiler-diagnostic-render-span-location-with-fallback
   [fallback-path : (& str)]

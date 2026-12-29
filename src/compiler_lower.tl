@@ -4003,7 +4003,9 @@
     path-id
     (let
       [raw : String (ci.intern-str path-id)]
-      (if (string.is-string-prefix-at (& raw) "<embedded-stdlib>:" 0)
+      (if (or
+        (string.is-string-prefix-at (& raw) "<embedded-stdlib>:" 0)
+        (string.is-string-prefix-at (& raw) "<tli-stdlib>:" 0))
         (ci.intern (cdiag.compiler-diagnostic-shown-path (& raw)))
         path-id))))
 

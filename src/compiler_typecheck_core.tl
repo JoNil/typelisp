@@ -126775,19 +126775,18 @@
     [_ unit]))
 
 ;; Diagnostic path for a declaration: a bundled or hydrated stdlib file carries
-;; `<embedded-stdlib>:stdlib/...` so diagnostic quoting reads the bundled text
-;; without touching an unrelated `./stdlib/...` on disk.
+;; its provenance tag (`<embedded-stdlib>:` or `<tli-stdlib>:`) so diagnostic
+;; quoting reads the bundled text without touching an unrelated `./stdlib/...`
+;; on disk while preserving authentic stdlib provider provenance.
 (define (tc-diagnostic-path-for-provenance [path : String] [prov-id : i64]) : String
   (if (>= prov-id 0)
     (let
       [prov : String (ci.intern-str prov-id)]
-      (cond
-        [(cload.compiler-load-embedded-path? (& prov)) prov]
-        [(tli_hydrate.tli-hydrate-string-starts-with? (& prov) "<tli-stdlib>:")
-          (str_cat.str-cat
-            "<embedded-stdlib>:"
-            (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix (& prov)))]
-        [else path]))
+      (if (or
+        (cload.compiler-load-embedded-path? (& prov))
+        (tli_hydrate.tli-hydrate-string-starts-with? (& prov) "<tli-stdlib>:"))
+        prov
+        path))
     path))
 
 (define (macro-definition-paths-index!

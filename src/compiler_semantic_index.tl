@@ -5924,10 +5924,12 @@
             [decl : ast.AstDecl
               (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
             [path : String
-              (ast.ast-decl-path-list-get
-                (& paths)
-                index
-                (string.copy entry-path))]
+              (tc.tc-diagnostic-path-for-provenance
+                (ast.ast-decl-path-list-get
+                  (& paths)
+                  index
+                  (string.copy entry-path))
+                (ast.ast-decl-path-list-provenance-id (& paths) index -1))]
             ;; Path owners identify loaded files, including moduleless package
             ;; files. The checker enters lexical modules from these markers.
             [_enter-module : unit
@@ -6093,9 +6095,9 @@
                                 (match maybe-origin
                                   [(None) true]
                                   [(Some _) false])))
-                              (unlocated-span path range)
+                              (unlocated-span (& state.path) range)
                               (definition-span
-                                path
+                                (& state.path)
                                 state.source
                                 (& state.line-starts)
                                 name

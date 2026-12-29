@@ -205,7 +205,10 @@
     [seen : doc_path_map.Map (doc_path_map.with-capacity 64)]
     (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
       (let
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        [path : String
+          (tc.tc-diagnostic-path-for-provenance
+            (ast.ast-decl-path-list-get (& paths) index "")
+            (ast.ast-decl-path-list-provenance-id (& paths) index -1))]
         (when
           (doc_path_map.insert-if-absent-ref!
             (&mut seen)
@@ -233,7 +236,10 @@
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
     (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
       (let
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+        [path : String
+          (tc.tc-diagnostic-path-for-provenance
+            (ast.ast-decl-path-list-get (& paths) index "")
+            (ast.ast-decl-path-list-provenance-id (& paths) index -1))]
         (when
           (doc_path_map.insert-if-absent-ref!
             (&mut seen)

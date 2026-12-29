@@ -66,35 +66,29 @@
 (define (main) : i64
   (unless (projected-columns?) (return 8))
   (let
+    [embedded : String "<embedded-stdlib>:stdlib/string.tl"]
     [slash : String "stdlib/string.tl"]
     [backslash : String "stdlib\\string.tl"]
-    (unless (load-string? (& backslash)) (return 1))
+    (when (load-string? (& backslash)) (return 1))
+    (unless (load-string? (& embedded)) (return 2))
     (let
       [canonical : String
-        (match (load.compiler-load-canonical-source (& backslash))
+        (match (load.compiler-load-canonical-source (& embedded))
           [(CanonicalEmbedded text) text]
-          [_ (return 2)])]
-      (unless (embedded-matches? (& slash) (& canonical)) (return 3))
-      (load.compiler-load-session-fresh-reset!)
+          [_ (return 3)])]
       (match (load.compiler-load-canonical-source (& backslash))
         [(CanonicalUnavailable _) unit]
         [_ (return 4)])
-      (unless (load-string? (& slash)) (return 5))
       (let
         [replacement : String
           ";: Local disk witness.\n(define replacement : i64 123)\n"]
         [bytes : byte_buf.ByteBuf
           (byte_buf.from-string (string.copy (& replacement)))]
         (io.write-file (string.copy (& slash)) (byte_buf.as-bytes (& bytes)))
-        (unless
-          (and
-            (embedded-matches? (& slash) (& canonical))
-            (embedded-matches? (& backslash) (& canonical)))
-          (return 6))
-        (load.compiler-load-session-fresh-reset!)
+        (unless (embedded-matches? (& embedded) (& canonical)) (return 5))
         (if (and
           (load-string? (& slash))
           (disk-matches? (& slash) (& replacement))
           (disk-matches? (& backslash) (& replacement)))
           42
-          7)))))
+          6)))))

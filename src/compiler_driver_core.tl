@@ -6593,8 +6593,16 @@
       [(OkIoString text)
         (return (compiler_diagnostic.compiler-diagnostic-source-index text))]
       [(ErrIoString _)
-        (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
-          path)
+        (match (if (or
+          (compiler_load.compiler-load-embedded-path? path)
+          (compiler_load.compiler-load-string-prefix-at?
+            path
+            "<tli-stdlib>:stdlib/"
+            0))
+          (compiler_load.compiler-load-embedded-stdlib-source
+            (compiler_load.compiler-load-stdlib-suffix
+              (compiler_diagnostic.compiler-diagnostic-shown-path path)))
+          (embedded_stdlib.CompilerEmbeddedStdlibNoSource))
           [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
             (return (compiler_diagnostic.compiler-diagnostic-source-index text))]
           [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) unit])
@@ -6627,7 +6635,14 @@
 (define (compiler-driver-diagnostic-physical-path
   [path : String]
   [provenance : (& sym_i64_env.SymI64Env)]) : String
-  (when (compiler_load.compiler-load-embedded-path? (& path)) (return path))
+  (when
+    (or
+      (compiler_load.compiler-load-embedded-path? (& path))
+      (compiler_load.compiler-load-string-prefix-at?
+        (& path)
+        "<tli-stdlib>:stdlib/"
+        0))
+    (return path))
   (match (ci.intern-lookup (string.copy (& path)))
     [(InternLookupFound path-id)
       (let
