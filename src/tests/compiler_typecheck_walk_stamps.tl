@@ -3,6 +3,7 @@
 ;; is main's own, above it completed results of the same root walk are
 ;; reused. The equalities below are checked by construction.
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_typecheck_core as tc)
 (import compiler_intern as ci)
 (import compiler_symbols as csym)
@@ -26,12 +27,12 @@
 (define (walk-push [ty : ast.AstType]) : i64
   (let
     [node : ast.AstType ty]
-    (ast.ty-node-push-raw (& node))))
+    (ast_tests.ty-node-push-raw (& node))))
 
 (define (walk-tuple [items : ast.AstTypeList]) : i64
   (let
     [node : ast.AstType (ast.ast-ty-tuple items)]
-    (ast.ty-node-push-raw (& node))))
+    (ast_tests.ty-node-push-raw (& node))))
 
 ;; A flat tuple of `count` leaves (fan-out visits = count); the last leaf is
 ;; `last`, every other one is i64.

@@ -1,0 +1,29 @@
+# Safety corpus cases: `&mut` referent callback loan contracts are invariant
+# in both directions, while shared `&` and owned containers remain covariant.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+mutref_array_param_loan_peek_to_eat_reject|check-fail|tests/safety/mutref_array_param_loan_peek_to_eat_reject.tl|tests/safety/mutref_array_param_loan_peek_to_eat_reject.tl:15:19|error[E0206]:
+mutref_array_param_loan_eat_to_peek_reject|check-fail|tests/safety/mutref_array_param_loan_eat_to_peek_reject.tl|tests/safety/mutref_array_param_loan_eat_to_peek_reject.tl:16:20|error[E0206]:
+mutref_array_return_loan_make_to_get_reject|check-fail|tests/safety/mutref_array_return_loan_make_to_get_reject.tl|tests/safety/mutref_array_return_loan_make_to_get_reject.tl:12:65|error[E0206]:
+mutref_array_return_loan_get_to_make_reject|check-fail|tests/safety/mutref_array_return_loan_get_to_make_reject.tl|tests/safety/mutref_array_return_loan_get_to_make_reject.tl:10:58|error[E0206]:
+mutref_callback_direct_peek_to_eat_reject|check-fail|tests/safety/mutref_callback_direct_peek_to_eat_reject.tl|tests/safety/mutref_callback_direct_peek_to_eat_reject.tl:14:18|error[E0206]:
+mutref_callback_direct_eat_to_peek_reject|check-fail|tests/safety/mutref_callback_direct_eat_to_peek_reject.tl|tests/safety/mutref_callback_direct_eat_to_peek_reject.tl:14:19|error[E0206]:
+mutref_nested_mutref_peek_to_eat_reject|check-fail|tests/safety/mutref_nested_mutref_peek_to_eat_reject.tl|tests/safety/mutref_nested_mutref_peek_to_eat_reject.tl:9:20|error[E0206]:
+mutref_nested_ref_mutref_peek_to_eat_reject|check-fail|tests/safety/mutref_nested_ref_mutref_peek_to_eat_reject.tl|tests/safety/mutref_nested_ref_mutref_peek_to_eat_reject.tl:10:25|error[E0206]:
+mutref_box_tuple_loan_peek_to_eat_reject|check-fail|tests/safety/mutref_box_tuple_loan_peek_to_eat_reject.tl|tests/safety/mutref_box_tuple_loan_peek_to_eat_reject.tl:17:25|error[E0206]:
+mutref_shorten_array_peek_to_eat_reject|check-fail|tests/safety/mutref_shorten_array_peek_to_eat_reject.tl|tests/safety/mutref_shorten_array_peek_to_eat_reject.tl:18:32|error[E0206]:
+mutref_slice_unsize_peek_to_eat_reject|check-fail|tests/safety/mutref_slice_unsize_peek_to_eat_reject.tl|tests/safety/mutref_slice_unsize_peek_to_eat_reject.tl:16:25|error[E0206]:
+mutref_slice_unsize_eat_to_peek_reject|check-fail|tests/safety/mutref_slice_unsize_eat_to_peek_reject.tl|tests/safety/mutref_slice_unsize_eat_to_peek_reject.tl:16:26|error[E0206]:
+mutref_branch_join_loan_reject|check-fail|tests/safety/mutref_branch_join_loan_reject.tl|tests/safety/mutref_branch_join_loan_reject.tl:16:3|error[E0206]:
+mutref_array_return_loan_owner_mismatch_reject|check-fail|tests/safety/mutref_array_return_loan_owner_mismatch_reject.tl|tests/safety/mutref_array_return_loan_owner_mismatch_reject.tl:8:3|error[E0206]:
+mutref_array_param_loan_owner_mismatch_reject|check-fail|tests/safety/mutref_array_param_loan_owner_mismatch_reject.tl|tests/safety/mutref_array_param_loan_owner_mismatch_reject.tl:8:3|error[E0206]:
+mutref_branch_join_loan_owner_mismatch_reject|check-fail|tests/safety/mutref_branch_join_loan_owner_mismatch_reject.tl|tests/safety/mutref_branch_join_loan_owner_mismatch_reject.tl:13:3|error[E0206]:
+mutptr_return_loan_owner_mismatch_reject|check-fail|tests/safety/mutptr_return_loan_owner_mismatch_reject.tl|tests/safety/mutptr_return_loan_owner_mismatch_reject.tl:7:3|error[E0206]:
+callback_direct_return_loan_owner_mismatch_reject|check-fail|tests/safety/callback_direct_return_loan_owner_mismatch_reject.tl|tests/safety/callback_direct_return_loan_owner_mismatch_reject.tl:9:3|error[E0206]:
+callback_direct_param_loan_owner_mismatch_reject|check-fail|tests/safety/callback_direct_param_loan_owner_mismatch_reject.tl|tests/safety/callback_direct_param_loan_owner_mismatch_reject.tl:10:3|error[E0206]:
+mutref_for_annotated_peek_to_eat_reject|check-fail|tests/safety/mutref_for_annotated_peek_to_eat_reject.tl|stdlib/core_macros.tl|error[E0206]:
+mutref_for_annotated_eat_to_peek_reject|check-fail|tests/safety/mutref_for_annotated_eat_to_peek_reject.tl|stdlib/core_macros.tl|error[E0206]:
+mutref_match_annotated_eat_to_peek_reject|check-fail|tests/safety/mutref_match_annotated_eat_to_peek_reject.tl|tests/safety/mutref_match_annotated_eat_to_peek_reject.tl:20:5|error[E0206]:
+mutref_payload_pattern_annotated_eat_to_peek_reject|check-fail|tests/safety/mutref_payload_pattern_annotated_eat_to_peek_reject.tl|tests/safety/mutref_payload_pattern_annotated_eat_to_peek_reject.tl:28:5|error[E0206]:
+mutref_field_pattern_annotated_eat_to_peek_reject|check-fail|tests/safety/mutref_field_pattern_annotated_eat_to_peek_reject.tl|tests/safety/mutref_field_pattern_annotated_eat_to_peek_reject.tl:28:5|error[E0206]:
+mutref_loan_invariance_ok|run-exit|tests/safety/mutref_loan_invariance_ok.tl|62|-

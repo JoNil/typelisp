@@ -454,11 +454,17 @@ end-file
 step ad-o0-cold
 run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
 exit 1
-stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+stderr contains error[E0305]: compiler-load: 
+stderr contains import gives module 'detail' two sources
+stderr match dep[/\\]detail[.]tl
+stderr match (ad|da)[/\\]detail[.]tl
 step da-o0-cold
 run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
 exit 1
-stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+stderr contains error[E0305]: compiler-load: 
+stderr contains import gives module 'detail' two sources
+stderr match dep[/\\]detail[.]tl
+stderr match (ad|da)[/\\]detail[.]tl
 
 # The parser resolves a cfg inside a quoted template when it parses the module
 # that defines the macro, so the arm it keeps splits the provider like any

@@ -2216,14 +2216,12 @@
 
 (define (compiler-builtin-lower-length-call-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
-  (or
-    (compiler-builtin-id-any4?
-      name-id
-      compiler-builtin-id-array-length
-      compiler-builtin-id-length
-      compiler-builtin-id-string-length
-      compiler-builtin-id-private-array-length)
-    (= name-id compiler-builtin-id-tl-private-string-length)))
+  (compiler-builtin-id-any4?
+    name-id
+    compiler-builtin-id-array-length
+    compiler-builtin-id-length
+    compiler-builtin-id-private-array-length
+    compiler-builtin-id-tl-private-string-length))
 
 (define (compiler-builtin-lower-array-length-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)

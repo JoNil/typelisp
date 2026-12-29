@@ -3787,12 +3787,50 @@
                 [(CommitFaultRenameIoFailure)
                   (rooted.Mutation rooted.IoFailure rooted.Closed rooted.Closed)]
                 [_
-                  (rooted.replace-entry!
-                    (state-stage (& inner.state))
-                    (& spec.name)
-                    (state-parent (& inner.state))
-                    (& request.final-name)
-                    cancel)])]
+                  (cfg
+                    windows
+                    (let
+                      [cut-attempt : i64 0]
+                      [max-cut-attempts : i64 16]
+                      [result : rooted.Mutation
+                        (rooted.Mutation
+                          rooted.Closed
+                          rooted.Closed
+                          rooted.Closed)]
+                      (while (< cut-attempt max-cut-attempts)
+                        (set!
+                          result
+                          (rooted.replace-entry!
+                            (state-stage (& inner.state))
+                            (& spec.name)
+                            (state-parent (& inner.state))
+                            (& request.final-name)
+                            cancel))
+                        ;; Bounded Windows retry only on transient sharing /
+                        ;; delete-pending contention (never masks persistent
+                        ;; sharing conflicts or non-transient failures).
+                        (if (and
+                          (match result.operation
+                            [(SharingViolation) true]
+                            [_ false])
+                          (outcome-ok-or-closed? result.close)
+                          (< (+ cut-attempt 1) max-cut-attempts)
+                          (not (cancel)))
+                          (begin
+                            (when
+                              (>= cut-attempt 1)
+                              (let
+                                [_ (time.sleep-ms (+ cut-attempt 1))]
+                                unit))
+                            (+= cut-attempt 1))
+                          (break)))
+                      result)
+                    (rooted.replace-entry!
+                      (state-stage (& inner.state))
+                      (& spec.name)
+                      (state-parent (& inner.state))
+                      (& request.final-name)
+                      cancel))])]
             (unless
               (rooted.ok? cut.operation)
               (let
@@ -3948,18 +3986,42 @@
                           [cstatus : rooted.Status
                             (rooted.reader-status (& cur-reader))]
                           (if (not (rooted.ok? cstatus.operation))
-                            (begin
-                              (set!
-                                current-verify
-                                (match cstatus.operation
-                                  [(Cancelled) (Cancelled)]
-                                  [_ (RootedError cstatus.operation)]))
-                              (set!
-                                current-close
+                            (let
+                              [transient-reopen : bool
+                                (cfg
+                                  windows
+                                  (match cstatus.operation
+                                    [(SharingViolation) true]
+                                    [_ false])
+                                  false)]
+                              [rc : rooted.Outcome
                                 (match cstatus.close
                                   [(Closed)
                                     (rooted.close-reader! (&mut cur-reader))]
-                                  [_ cstatus.close])))
+                                  [_ cstatus.close])]
+                              (if (and
+                                transient-reopen
+                                (< (+ attempt 1) max-reopen-attempts)
+                                (not (cancel)))
+                                (begin
+                                  (when
+                                    (and
+                                      (not (outcome-ok-or-closed? rc))
+                                      (outcome-ok-or-closed? current-close))
+                                    (set! current-close rc))
+                                  (when
+                                    (>= attempt 2)
+                                    (let
+                                      [_ (time.sleep-ms 1)]
+                                      unit))
+                                  (set! retry true))
+                                (begin
+                                  (set!
+                                    current-verify
+                                    (match cstatus.operation
+                                      [(Cancelled) (Cancelled)]
+                                      [_ (RootedError cstatus.operation)]))
+                                  (set! current-close rc))))
                             (let
                               [cur-snap : rooted.ReaderSnapshot
                                 (rooted.reader-snapshot

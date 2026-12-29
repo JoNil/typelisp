@@ -116,7 +116,8 @@
   (all linux compiler-backtrace)
   (define (worker-stack [_arg : i64]) : i64
     (if (entry-stack?)
-      (runtime.runtime-backtrace-stack-low)
+      (unsafe
+        (runtime.runtime-backtrace-stack-low))
       0)))
 
 (cfg
@@ -124,8 +125,12 @@
   (define (stacks-ok?) : bool
     (unless (entry-stack?) (return false))
     (let
-      [main-low : i64 (runtime.runtime-backtrace-stack-low)]
-      [main-high : i64 (runtime.runtime-backtrace-stack-high)]
+      [main-low : i64
+        (unsafe
+          (runtime.runtime-backtrace-stack-low))]
+      [main-high : i64
+        (unsafe
+          (runtime.runtime-backtrace-stack-high))]
       (match (unsafe
         (thread.spawn worker-stack 0))
         [(ThreadSpawnErr _) false]

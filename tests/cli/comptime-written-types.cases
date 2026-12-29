@@ -175,7 +175,7 @@ file splice.tl
   `(defstruct Late (z i64)))
 (defmacro (made) : Module
   `(begin
-    (module made)
+    (module spliced)
     (defstruct Made (a i64))))
 end-file
 file splices

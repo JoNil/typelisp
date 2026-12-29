@@ -39,6 +39,33 @@
 (import compiler_ownership_core as ownership)
 (import compiler_ownership_normalize as ownership_normalize)
 
+(define (tc-build-compiler-symbols [program : (& program ast.AstProgram)]) : csym.ResultCompilerSymbols
+  (match program
+    [(Program decls)
+      (let
+        [symbols
+          (try
+            (csym.build-compiler-symbol-list-in-module
+              decls
+              (& (ast.ast-decl-path-list-new))
+              (csym.compiler-symbols-empty-with-decls
+                (csym.compiler-decl-list-index-count decls))
+              0
+              (csym.compiler-symbol-root-module-id)
+              cbi.compiler-builtin-id-fix-empty))]
+        [aliased : csym.CompilerSymbols
+          (csym.build-compiler-symbol-aliases-list
+            decls
+            decls
+            symbols
+            (csym.compiler-symbol-root-module-id))]
+        (Ok aliased))]))
+
+(define (tc-build-compiler-registries [program : (& program ast.AstProgram)]) : csym.ResultCompilerRegistries
+  (let
+    [symbols (try (tc-build-compiler-symbols program))]
+    (csym.build-compiler-registries-with-symbols program (& symbols))))
+
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
 ;; lint-allow: unused-import
@@ -596,7 +623,8 @@
       (ast.ast-node-pool-context-publish-to-compat! pools)
       (let
         [before : i64 (ast.ast-node-pool-context-expr-len pools)]
-        [respans : i64 (ast.ast-node-pool-context-expr-respan-count pools)]
+        [respans : i64
+          (ast_tests.ast-node-pool-context-expr-respan-count pools)]
         [env : tc_core.MacroHygieneEnv
           (tc_core.macro-hygiene-env-empty state pools)]
         [_bind : unit
@@ -663,7 +691,7 @@
                 1
                 2))
             (=
-              (ast.ast-node-pool-context-expr-respan-count pools)
+              (ast_tests.ast-node-pool-context-expr-respan-count pools)
               (+
                 respans
                 (if nested?
@@ -699,7 +727,7 @@
                 [(Var actual) (= actual renamed)]
                 [_ false])
               true)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? pools))]
+            (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools))]
         [unrelated : i64
           (ast.ast-node-pool-context-expr-push
             pools
@@ -717,7 +745,7 @@
               (ast.ast-node-pool-context-expr-source-owner pools out-view)
               out-view)
             (tc-hygiene-span-line? pools out-view false 2)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? pools)))
+            (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools)))
         (tc_core.tc-job-state-retire-owned-storage! job)
         (unsafe
           (ast.ast-node-pool-context-install! previous))
@@ -800,7 +828,7 @@
           (= (ast.ast-node-pool-context-expr-source-owner pools literal) view)
           (tc-hygiene-span-line? pools literal true 42)
           (tc-hygiene-span-line? pools view false 42)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools))
+          (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools))
         "hygiene on another pool must preserve the installed owner"))
     (unsafe
       (ast.ast-node-pool-context-install! previous))
@@ -1284,7 +1312,7 @@
   (let
     [program (ast.ast-program (tc-module-carry-test-decls pools source))]
     [symbols
-      (match (csym.build-compiler-symbols (& program))
+      (match (tc-build-compiler-symbols (& program))
         [(Ok value) value]
         [(Err message) (io.panic message)])]
     [registries
@@ -2688,12 +2716,19 @@
         (ast.ast-expr-clone-node (& call-expr))
         (& (ast.ast-expr-clone-node (& call-expr))))
         [(Ok form)
-          (match (parser.parse-ast-decl-maybe dispatch form)
-            [(SomeDecl decl)
-              (match decl
-                [(Def _ name _ _) name]
-                [_ -1])]
-            [_ -1])]
+          (let
+            [prev-pools : ast.AstNodePoolContext
+              (ast.ast-node-pool-context-capture-active)]
+            [parsed : parser.ResultAstMaybeDecl
+              (parser.parse-ast-decl-maybe-with-pools dispatch prev-pools form)]
+            (unsafe
+              (ast.ast-node-pool-context-install! prev-pools))
+            (match parsed
+              [(SomeDecl decl)
+                (match decl
+                  [(Def _ name _ _) name]
+                  [_ -1])]
+              [_ -1]))]
         [(Err _) -1])]
     [_decoy-for-parse : unit
       (unsafe
@@ -7577,7 +7612,7 @@
       (ast.ast-lifetime-list-push (&mut lifetimes) i))
     (let
       [node : i64
-        (ast.ty-node-push-raw
+        (ast_tests.ty-node-push-raw
           (& (ast.ast-ty-struct-args (ci.intern "Inner") lifetimes)))]
       (ast.ast-type-list-push (&mut fields) node)
       (let
@@ -7627,14 +7662,17 @@
             (if (= step 1)
               16
               32))]
-        [leaf : i64 (ast.ty-node-push-raw (& (I64)))]
-        [node : i64 (ast.ty-node-push-raw (& (ast.AstType.Ref from leaf)))]
+        [leaf : i64 (ast_tests.ty-node-push-raw (& (I64)))]
+        [node : i64
+          (ast_tests.ty-node-push-raw (& (ast.AstType.Ref from leaf)))]
         (for [_level (iterator.range 0 depth)]
           (let
             [elems : ast.AstTypeList (ast.ast-type-list-with-capacity 2)]
             (ast.ast-type-list-push (&mut elems) node)
             (ast.ast-type-list-push (&mut elems) node)
-            (set! node (ast.ty-node-push-raw (& (ast.ast-ty-tuple elems))))))
+            (set!
+              node
+              (ast_tests.ty-node-push-raw (& (ast.ast-ty-tuple elems))))))
         (let
           [expansions : i64 tc_core.tc-lifetime-subst-shared-expansions]
           [created : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
@@ -8127,7 +8165,10 @@
       [_test : unit
         (ast.ast-decl-list-push
           (&mut base)
-          (ast.ast-decl-test-id test-name 22 (ast.ast-source-span 1 2 3 4)))]
+          (ast_tests.ast-decl-test-id
+            test-name
+            22
+            (ast.ast-source-span 1 2 3 4)))]
       [_bin : unit
         (ast.ast-decl-list-push (&mut base) (IncludeBin bin-name "summary.bin"))]
       [_str : unit
@@ -8347,7 +8388,7 @@
               (= (ast.ast-source-span-start-line span) 93)
               (= (ast.ast-source-span-start-col span) 5))]
           [_ false])
-        (ast.ast-node-pool-context-expr-span-oracle-ok? pools-c)))
+        (ast_tests.ast-node-pool-context-expr-span-oracle-ok? pools-c)))
     (unsafe
       (ast.ast-node-pool-context-install! pools-b))
     (set!
@@ -10843,10 +10884,10 @@
         (Module p1)
         (ast.ast-decl-list-singleton (Module p0)))]
     [prefix-paths-rev : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "p1"
         11
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "p0"
           10
           (ast.ast-decl-path-list-new)))]
@@ -10857,13 +10898,13 @@
           (Module b)
           (ast.ast-decl-list-singleton (Module c))))]
     [source-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "a"
         20
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "b"
           21
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "c"
             22
             (ast.ast-decl-path-list-new))))]
@@ -10872,16 +10913,19 @@
         (Module x)
         (ast.ast-decl-list-singleton (Module y)))]
     [xy-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "x"
         30
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "y"
           31
           (ast.ast-decl-path-list-new)))]
     [zs : ast.AstDeclList (ast.ast-decl-list-singleton (Module z))]
     [z-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id "z" 40 (ast.ast-decl-path-list-new))]
+      (ast_tests.ast-decl-path-cons-with-owner-id
+        "z"
+        40
+        (ast.ast-decl-path-list-new))]
     [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
     (tc_core.macro-expand-scratch-begin!
       (tc_core.tc-job-state-macro-state state))
@@ -12563,12 +12607,12 @@
     [right-decls : ast.AstDeclList
       (ast.ast-decl-list-singleton (Module right-id))]
     [left-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "left"
         51
         (ast.ast-decl-path-list-new))]
     [right-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "right"
         61
         (ast.ast-decl-path-list-new))]
@@ -14317,18 +14361,8 @@
             [(Hit pos) (= pos -1)]
             [_ false])))
       ;; Interleave generated-declaration and generated-module memos.
-      (tc_core.macro-generated-decls-memo-put!
-        state-a
-        0
-        "tc-macro-state-isolation"
-        (& (ast.ast-decl-list-new))
-        0)
-      (tc_core.macro-generated-decls-memo-put!
-        state-b
-        0
-        "tc-macro-state-isolation"
-        (& (ast.ast-decl-list-new))
-        0)
+      (memo-test-put! state-a 0 "tc-macro-state-isolation" 0)
+      (memo-test-put! state-b 0 "tc-macro-state-isolation" 0)
       (tc_core.macro-generated-module-memo-put!
         state-a
         "tc-macro-state-isolation-module"
@@ -14369,18 +14403,8 @@
         ok
         (and
           ok
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-a
-              0
-              "tc-macro-state-isolation")
-            0)
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-b
-              0
-              "tc-macro-state-isolation")
-            0)
+          (= (memo-test-get state-a 0 "tc-macro-state-isolation") 0)
+          (= (memo-test-get state-b 0 "tc-macro-state-isolation") 0)
           (let
             [slot-a : i64
               (tc_core.macro-generated-module-memo-lookup-slot
@@ -14535,8 +14559,12 @@
       (ctfe_support.ctfe-result-hygiene-free-note-for-state!
         (tc_core.tc-macro-ctfe-state state-a)
         17)
-      (ctfe_support.ctfe-result-hygiene-free-reset-for-state!
-        (tc_core.tc-macro-ctfe-state state-b))
+      (unsafe
+        (set!
+          (deref
+            (ctfe_support.compiler-ctfe-macro-state-ptr
+              (tc_core.tc-macro-ctfe-state state-b))).result-hygiene-free-node
+          -1))
       (let
         [failed-env : ctfe_support.CtfeEnv
           (ctfe_support.ctfe-env-empty-with-pools-and-source-names-and-macro-state
@@ -14598,12 +14626,7 @@
           (match (tc_core.macro-surface-call-decl-cache-get state-b 501 601)
             [(Hit pos) (= pos -1)]
             [_ false])
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-b
-              0
-              "tc-macro-state-isolation")
-            0)
+          (= (memo-test-get state-b 0 "tc-macro-state-isolation") 0)
           (<
             (tc_core.macro-generated-module-memo-lookup-slot
               state-a
@@ -15024,93 +15047,59 @@
 ;; --- generated-declarations memo re-arm (#8158) ---------------------------------
 (cfg
   test
-  (define (memo-test-decls [count : i64]) : ast.AstDeclList
+  (define (memo-test-put!
+    [state : tc_core.TcMacroState]
+    [owner : i64]
+    [identity : (& str)]
+    [content : i64]) : unit
+    (tc_core.macro-generated-row-put!
+      state
+      (tc_core.TcMacroGeneratedRow
+        owner
+        (tc_core.tc-macro-identity-intern-for-state state identity)
+        content
+        0
+        -1
+        0))))
+
+;; The content memoized for `identity`, or -1 when it misses.
+(cfg
+  test
+  (define (memo-test-get
+    [state : tc_core.TcMacroState]
+    [owner : i64]
+    [identity : (& str)]) : i64
     (let
-      [out : ast.AstDeclList (ast.ast-decl-list-new)]
-      (for [index (iterator.range 0 count)]
-        (set!
-          out
-          (ast.ast-decl-list-prepend-builder
-            (ast.ast-decl-def-fn-id
-              (ci.intern-generated-name "memo-test-decl")
-              (ast.ast-param-list-new)
-              (Unit)
-              (ast.ast-node-push (Literal (Unit))))
-            out)))
-      out)))
+      [slot : i64
+        (tc_core.macro-generated-row-slot
+          state
+          owner
+          (tc_core.tc-macro-identity-intern-for-state state identity))]
+      (if (< slot 0)
+        -1
+        (tc_core.macro-generated-row-at state slot).digest))))
 
 (cfg
   test
   (define (memo-test-identity [index : i64]) : String
     (str_cat.str-cat "memo-test-identity-" (string.int->string index))))
 
-;; The number of decls memoized for `identity`, or -1 when it misses.
-(cfg
-  test
-  (define (memo-test-lookup
-    [state : tc_core.TcMacroState]
-    [module-id : i64]
-    [index : i64]) : i64
-    (tc_core.macro-generated-decls-memo-decl-len
-      state
-      module-id
-      (memo-test-identity index))))
-
-;; An identity index past 0 whose bucket is identity 0's, so it probes past it.
-(cfg
-  test
-  (define (memo-test-colliding-index
-    [state : tc_core.TcMacroState]
-    [module-id : i64]) : i64
-    (let
-      [home : i64
-        (tc_core.macro-generated-decls-memo-bucket
-          state
-          (tc_core.macro-generated-decls-identity-id
-            state
-            module-id
-            (memo-test-identity 0)))]
-      [index : i64 1]
-      (while (!=
-        (tc_core.macro-generated-decls-memo-bucket
-          state
-          (tc_core.macro-generated-decls-identity-id
-            state
-            module-id
-            (memo-test-identity index)))
-        home)
-        (+= index 1))
-      index)))
-
 (cfg
   test
   (test
-    macro-generated-decls-memo-rearm-clears-only-keys
+    macro-generated-decls-memo-keeps-every-row-and-rearms
     (let
       [module-id : i64 (ci.intern "decls.memo.rearm")]
       [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
-      [other : i64 (memo-test-colliding-index state module-id)]
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity 0)
-        (& (memo-test-decls 1))
-        0)
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity other)
-        (& (memo-test-decls 2))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
-        1
-        "home slot entry")
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        2
-        "an entry that probes past the home slot")
+      ;; The memo once stopped recording at 512 rows and said nothing.
+      (for [index (iterator.range 0 2000)]
+        (memo-test-put! state module-id (memo-test-identity index) (+ index 1)))
+      (for [index (iterator.range 0 2000)]
+        (test.assert-i64-eq
+          (memo-test-get state module-id (memo-test-identity index))
+          (+ index 1)
+          "every row is kept"))
       (tc_core.macro-generated-decls-memo-reset! state)
       (let
         [before : i64 (profile.alloc-total)]
@@ -15120,40 +15109,16 @@
           0
           "re-arming the memo allocates nothing"))
       (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
+        (memo-test-get state module-id (memo-test-identity 7))
         -1
-        "no stale home entry")
+        "no stale row")
+      (memo-test-put! state module-id (memo-test-identity 7) 3)
+      (memo-test-put! state module-id (memo-test-identity 7) 4)
       (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        -1
-        "no stale probed entry")
-      ;; After the re-arm `other` takes the empty home slot. Identity 0 then
-      ;; probes past it into the zeroed slot that still holds the old list,
-      ;; and must miss rather than return that list.
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity other)
-        (& (memo-test-decls 3))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        3
-        "put/get round-trips after a re-arm")
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
-        -1
-        "a key probing past a zeroed slot misses")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity 0)
-        (& (memo-test-decls 4))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
+        (memo-test-get state module-id (memo-test-identity 7))
         4
-        "the zeroed slot is reused"))))
+        "a row is replaced")
+      (tc_core.tc-job-state-retire-owned-storage! job))))
 
 (cfg
   test
@@ -15693,6 +15658,11 @@
     cbi.compiler-builtin-id-fix-empty
     pools))
 
+(define (tc-typed-resolution-unavailable
+  [_state : (& context ci.InternCompatState)]) : (typed.TypedResolutionAuthority
+    context)
+  typed.TypedResolutionAuthority.None)
+
 (define (tc-selected-test-lease
   [ctx : tc_core.TcContext]
   [intern-state : (& intern-state ci.InternCompatState)]) : (typed.TypedBodyLease
@@ -15713,7 +15683,7 @@
       intern-state
       body
       0
-      (typed.typed-resolution-unavailable intern-state))))
+      (tc-typed-resolution-unavailable intern-state))))
 
 (define (tc-selected-test-store
   [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
@@ -19110,19 +19080,19 @@
       (begin
         (ast.ast-field-def-list-push
           (&mut fields-a)
-          (ast.ast-field-def-id
+          (ast_tests.ast-field-def-id
             (ci.intern-syntax-id-from-raw first)
             ast.AstType.Bool
             ast.AstFieldCleanup.No))
         (ast.ast-field-def-list-push
           (&mut fields-a)
-          (ast.ast-field-def-id
+          (ast_tests.ast-field-def-id
             (ci.intern-syntax-id-from-raw member)
             ast.AstType.I64
             ast.AstFieldCleanup.No))
         (ast.ast-field-def-list-push
           (&mut fields-b)
-          (ast.ast-field-def-id
+          (ast_tests.ast-field-def-id
             (ci.intern-syntax-id-from-raw member)
             ast.AstType.Bool
             ast.AstFieldCleanup.No)))]
@@ -19145,7 +19115,7 @@
             fields-b)))]
     [program : ast.AstProgram (ast.ast-program decls)]
     [symbols : csym.CompilerSymbols
-      (match (csym.build-compiler-symbols (& program))
+      (match (tc-build-compiler-symbols (& program))
         [(csym.ResultCompilerSymbols.Ok value) value]
         [(csym.ResultCompilerSymbols.Err message) (io.panic message)])]
     [registries : csym.CompilerRegistries
@@ -20173,57 +20143,36 @@
       [module-a : i64 (ci.intern "decls.memo.scope.a")]
       [module-b : i64 (ci.intern "decls.memo.scope.b")]
       [key-a : i64
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-a
-          "same-expansion")]
+          (ci.intern "same-expansion"))]
       [key-b : i64
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-b
-          "same-expansion")]
+          (ci.intern "same-expansion"))]
       (test.assert-true
         (!= key-a key-b)
         "consumer module participates in memo identity")
       (test.assert-i64-eq
         key-a
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-a
-          "same-expansion")
+          (ci.intern "same-expansion"))
         "same module identity is stable")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-a
-        "same-expansion"
-        (& (memo-test-decls 1))
-        0)
+      (memo-test-put! state module-a "same-expansion" 1)
       (test.assert-true
-        (<
-          (tc_core.macro-generated-decls-memo-decl-len
-            state
-            module-b
-            "same-expansion")
-          0)
+        (< (memo-test-get state module-b "same-expansion") 0)
         "other module has no admitted expansion")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-b
-        "same-expansion"
-        (& (memo-test-decls 2))
-        0)
+      (memo-test-put! state module-b "same-expansion" 2)
       (test.assert-i64-eq
-        (tc_core.macro-generated-decls-memo-decl-len
-          state
-          module-a
-          "same-expansion")
+        (memo-test-get state module-a "same-expansion")
         1
         "first scope retains its own output")
       (test.assert-i64-eq
-        (tc_core.macro-generated-decls-memo-decl-len
-          state
-          module-b
-          "same-expansion")
+        (memo-test-get state module-b "same-expansion")
         2
         "second scope retains its own output")
       (test.assert-true
@@ -20235,15 +20184,14 @@
         (tc_core.macro-decls-segment-scope state module-a 1)
         (tc_core.macro-decls-segment-scope state module-a 1)
         "same segment scope is stable")
-      (tc_core.macro-generated-decls-memo-put!
+      (memo-test-put!
         state
         (tc_core.macro-decls-segment-scope state module-a 0)
         "segment-expansion"
-        (& (memo-test-decls 1))
-        0)
+        1)
       (test.assert-true
         (<
-          (tc_core.macro-generated-decls-memo-decl-len
+          (memo-test-get
             state
             (tc_core.macro-decls-segment-scope state module-a 1)
             "segment-expansion")
@@ -20251,12 +20199,7 @@
         "another segment of the same owner has no admitted output")
       (tc_core.macro-generated-decls-memo-reset! state)
       (test.assert-true
-        (<
-          (tc_core.macro-generated-decls-memo-decl-len
-            state
-            module-a
-            "same-expansion")
-          0)
+        (< (memo-test-get state module-a "same-expansion") 0)
         "reset invalidates all module admissions")
       (tc_core.tc-job-state-retire-owned-storage! job))))
 
@@ -20403,11 +20346,12 @@
             (& parse-state)
             (check.compiler-check-language-cfgs))]
         [decls : ast.AstDeclList
-          (match (parser.parse-ast-source-recovery-diagnostic-with-cfg
+          (match (parser.parse-ast-source-recovery-diagnostic
             (string.copy (& path))
             "(define (immediate) : i64
                ((lambda ([lambda-arg : i64]) : i64 (+ lambda-arg 1)) 41))"
-            cfgs)
+            cfgs
+            parser.parse-recovery-unlimited)
             [(Parsed (Program decls) _) (deref decls)]
             [_ (io.panic "immediate lambda fixture must parse")])]
         [recorder : facts.CompilerSemanticFactRecorder
@@ -20950,7 +20894,7 @@
         [_
           (ast.ast-field-def-list-push
             (&mut fields)
-            (ast.ast-field-def-id
+            (ast_tests.ast-field-def-id
               (ci.InternSyntaxId (cast (ci.intern "value") : u64))
               ref-x-i64
               ast.AstFieldCleanup.No))]
@@ -20965,7 +20909,7 @@
               fields))]
         [program : ast.AstProgram (ast.ast-program decls)]
         [symbols : csym.CompilerSymbols
-          (match (csym.build-compiler-symbols (& program))
+          (match (tc-build-compiler-symbols (& program))
             [(Ok value) value]
             [(Err message) (io.panic message)])]
         [registries : csym.CompilerRegistries
@@ -22336,11 +22280,11 @@
       (match (parser.parse-ast-source (& src))
         [(Err _) (test.assert-true false "c361 cross-bit fixture must parse")]
         [(Ok program)
-          (match (csym.build-compiler-symbols (& program))
+          (match (tc-build-compiler-symbols (& program))
             [(Err _)
               (test.assert-true false "c361 cross-bit symbols must build")]
             [(Ok symbols)
-              (match (csym.build-compiler-registries (& program))
+              (match (tc-build-compiler-registries (& program))
                 [(Err _)
                   (test.assert-true
                     false
@@ -23951,7 +23895,7 @@
           [buf : String
             (str_cat.str-cat
               "(defstruct TileBox (val String) (n i64))\n"
-              "(extern (tile-ext-id [x : i64]) : i64 (:symbol \"tl_tile_ext_id\"))\n"
+              "(unsafe (extern (tile-ext-id [x : i64]) : i64 (:symbol \"tl_tile_ext_id\")))\n"
               "(define (take-box [b : TileBox]) : i64 b.n)\n")]
           [i : i64 0]
           (while (< i 35)
@@ -23983,7 +23927,7 @@
             (set! i (+ i 1)))
           (str_cat.str-cat
             buf
-            "(define (main) : i64 (+ (tile-iscalar-0 (tile-ifn-0 (TileBox \"ok\" 1))) (tile-ext-id 0)))\n"))]
+            "(define (main) : i64 (+ (tile-iscalar-0 (tile-ifn-0 (TileBox \"ok\" 1))) (unsafe (tile-ext-id 0))))\n"))]
       (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
         "tile_interleave_base.tl"
         "(define (main) : i64 0)\n"
@@ -24193,7 +24137,9 @@
   (let
     [user-a : i64 (ci.intern "ordinary_user_fn_alpha")]
     [user-b : i64 (ci.intern "ordinary_user_fn_beta")]
-    [comptime-type-info-id : i64 (ci.intern "comptime/type-info")]
+    [comptime-type-info-id : i64 (ci.intern "stdlib.comptime/type-info")]
+    ;; A user's own module `comptime`, which is no stdlib helper (#12877).
+    [user-type-info-id : i64 (ci.intern "comptime/type-info")]
     [stdlib-string-len-id : i64 (ci.intern "stdlib.string/string-length")]
     [slice-id : i64 (ci.intern "slice-view")]
     [atomic-id : i64 (ci.intern "atomic-load")]
@@ -24275,24 +24221,30 @@
       [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
       [comptime-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env comptime-type-info-id 1)]
+      [user-info : tc_core.TcCallBuiltinName
+        (tc_core.tc-call-builtin-name ctx env user-type-info-id 1)]
       [stdlib-len-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env stdlib-string-len-id 1)]
       (test.assert-true
         (< comptime-type-info-id pool-len0)
-        "comptime/type-info is source-interned before filter build")
+        "stdlib.comptime/type-info is source-interned before filter build")
       (test.assert-true
         (< stdlib-string-len-id pool-len0)
         "stdlib.string/string-length is source-interned before filter build")
       (test.assert-true
         (ci.intern-qualified? comptime-type-info-id)
-        "comptime/type-info is slash-qualified")
+        "stdlib.comptime/type-info is slash-qualified")
       (test.assert-true
         (ci.intern-qualified? stdlib-string-len-id)
         "stdlib.string/string-length is slash-qualified")
       (test.assert-i64-eq
         comptime-info.arm
         18
-        "comptime/type-info bypasses bare-name bloom filter and resolves to arm 18")
+        "stdlib.comptime/type-info bypasses bare-name bloom filter and resolves to arm 18")
+      (test.assert-i64-eq
+        user-info.arm
+        0
+        "a user module's comptime/type-info is an ordinary function")
       (test.assert-i64-eq
         stdlib-len-info.arm
         2

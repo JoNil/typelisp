@@ -1,0 +1,4 @@
+branded_pool_vector_push_ok|run-exit|tests/safety/branded_pool_vector_push_ok.tl|42|-
+branded_pool_builder_ok|run-exit|tests/safety/branded_pool_builder_ok.tl|42|-
+branded_pool_builder_nested_scopes_ok|run-exit|tests/safety/branded_pool_builder_nested_scopes_ok.tl|42|-
+branded_pool_nested_aggregates_ok|run-exit|tests/safety/branded_pool_nested_aggregates_ok.tl|42|-

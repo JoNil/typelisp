@@ -1,0 +1,25 @@
+# Safety corpus cases: a view of borrowed storage is no value of its own in any position, whatever form it comes through; its valid neighbours. Each row names its issue.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+# #12723
+view_12723_copy_under_write_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:91:21|error[E0207]: typecheck: 
+# #12724
+view_12724_shared_payload_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:98:13|error[E0207]: typecheck: 
+view_12724_payload_under_borrow_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:104:7|error[E0207]: typecheck: 
+# #12730
+view_12730_call_part_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:118:12|error[E0208]: typecheck: 
+view_12730_call_part_bound_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:124:18|error[E0207]: typecheck: 
+view_12730_call_part_replaced_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:130:21|error[E0208]: typecheck: 
+view_12730_call_with_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:134:14|error[E0208]: typecheck: 
+view_12730_call_lent_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:137:9|error[E0207]: typecheck: 
+view_12730_begin_lent_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:141:5|error[E0207]: typecheck: 
+view_12730_if_part_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:152:12|error[E0208]: typecheck: 
+view_12730_arena_part_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:157:12|error[E0208]: typecheck: 
+view_12730_copy_part_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:164:16|error[E0208]: typecheck: 
+view_12730_deref_cond_reject|check-fail|tests/safety/view_positions_reject.tl|stdlib/core_macros.tl:167:17|error[E0208]: typecheck: 
+view_12730_deref_fresh_join_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:173:9|error[E0208]: typecheck: 
+# #12731
+view_12731_with_element_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:178:14|error[E0208]: typecheck: 
+view_12731_with_box_contents_reject|check-fail|tests/safety/view_positions_reject.tl|tests/safety/view_positions_reject.tl:182:24|error[E0208]: typecheck: 
+# Valid neighbours of all of them
+view_positions|run-exit|tests/safety/view_positions.tl|15|-

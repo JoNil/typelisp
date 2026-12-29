@@ -364,7 +364,8 @@
 ;: Windows process exit for unrecoverable synchronization misuse.
 (cfg
   windows
-  (extern (sync-windows-exit-process [code : i32]) : never (:symbol "ExitProcess")))
+  (unsafe
+    (extern (sync-windows-exit-process [code : i32]) : never (:symbol "ExitProcess") (:safe))))
 
 ;: Abort the process on impossible safe-surface lock failures.
 (define (abort [code : i64]) : never

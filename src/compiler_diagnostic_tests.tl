@@ -16,6 +16,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.arena)
 (import stdlib.json)
+(import cli_event_core as events)
 
 (define (compiler-diagnostic-string-eq? [left : String] [right : String]) : bool
   (let
@@ -32,6 +33,37 @@
           (+= idx 1))
         ok)
       false)))
+
+(define (compiler-diagnostic-text-edit-span
+  [edit : cdiag.CompilerDiagnosticTextEdit]) : cdiag.CompilerDiagnosticSpan
+  edit.span)
+
+(define (compiler-diagnostic-text-edit-replacement
+  [edit : cdiag.CompilerDiagnosticTextEdit]) : String
+  edit.replacement)
+
+(define (compiler-diagnostic-fix-title [fix : cdiag.CompilerDiagnosticFix]) : String
+  fix.title)
+
+(define (compiler-diagnostic-fix-edits [fix : cdiag.CompilerDiagnosticFix]) : cdiag.CompilerDiagnosticTextEditSeq
+  fix.edits)
+
+(define (compiler-diagnostic-event-text
+  [diag : (& cdiag.CompilerDiagnostic)]
+  [phase : (& str)]
+  [read-source : (-> (& callback-path str) cdiag.CompilerDiagnosticSource)]) : String
+  (let
+    [sources : cdiag.CompilerDiagnosticSources
+      (cdiag.compiler-diagnostic-sources-new)]
+    (events.record-text
+      (cdiag.diagnostic-json-record
+        diag
+        phase
+        ""
+        (&mut sources)
+        read-source
+        cdiag.diagnostic-identity-path
+        (& (cdiag.compiler-diagnostic-source-unavailable))))))
 
 (define (compiler-diagnostic-render-ok?) : bool
   (string.eq
@@ -1088,7 +1120,7 @@
     (= (cdiag.compiler-diagnostic-fixes diag).len 0)))
 
 (define (compiler-diagnostic-event-text-fixture) : String
-  (cdiag.compiler-diagnostic-event-text
+  (compiler-diagnostic-event-text
     (& (compiler-diagnostic-event-fixture))
     "typecheck"
     compiler-diagnostic-event-source))

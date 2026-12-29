@@ -1119,7 +1119,8 @@
   (cond
     [(= status (cast 0 : i32)) Ok]
     [(= status (cast 0xc0000035 : i32)) AlreadyExists]
-    [(= status (cast 0xc0000043 : i32)) SharingViolation]
+    [(or (= status (cast 0xc0000043 : i32)) (= status (cast 0xc0000056 : i32)))
+      SharingViolation]
     [(= status (cast 0xc0000022 : i32)) PermissionDenied]
     [(= status (cast 0xc00000a2 : i32)) ReadOnly]
     [(= status (cast 0xc00000d4 : i32)) CrossVolume]
@@ -1498,12 +1499,41 @@
               (return (tuple (Publication dst-vol NotAttempted) Closed))))
           (with
             ([entry
-                (unsafe
-                  (open-mutation-entry
-                    parent
-                    (__tl_array-data units)
-                    (cast (* 2 (array-length units)) : u16)
-                    directory-mutation-access))
+                ;; Share DELETE on ReplaceExisting: once NtSetInformationFile
+                ;; succeeds, this handle points to the shared destination until
+                ;; close-directory! runs, so omitting FILE_SHARE_DELETE would
+                ;; block concurrent ReplaceExisting renames with a sharing
+                ;; violation. NoReplace keeps exclusive DELETE pinning.
+                (match policy
+                  [(ReplaceExisting)
+                    (unsafe
+                      (let
+                        [result : fs.FsWindowsNtCreateResult
+                          (fs.windows-nt-create-file-relative
+                            src-handle
+                            (__tl_array-data units)
+                            (cast (* 2 (array-length units)) : u16)
+                            directory-mutation-access
+                            child-share
+                            fs.fs-windows-file-open
+                            fs.fs-windows-file-synchronous-io-nonalert)]
+                        (match result
+                          [(OkWindowsNtCreate child)
+                            (let
+                              [state : (MutPtr HandleState)
+                                (new-state child Ok)]
+                              (set! (deref state).owned-child true)
+                              (Directory state))]
+                          [_
+                            (Directory
+                              (new-state -1 (relative-open-error result)))])))]
+                  [(NoReplace)
+                    (unsafe
+                      (open-mutation-entry
+                        parent
+                        (__tl_array-data units)
+                        (cast (* 2 (array-length units)) : u16)
+                        directory-mutation-access))])
                 drop-directory])
             (let
               [status : Status (directory-status (& entry))]
@@ -2200,7 +2230,10 @@
     (cond
       [(not (ok-outcome? queried)) queried]
       [(!= standard.directory (cast 0 : u8)) WrongKind]
-      [(!= standard.delete-pending (cast 0 : u8)) NotFound]
+      [(or
+          (!= standard.delete-pending (cast 0 : u8))
+          (= standard.links (cast 0 : u32)))
+        NotFound]
       [(< standard.length 0) IoFailure]
       [else Ok])))
 
@@ -2670,6 +2703,9 @@
   (test.assert-true
     (and
       (match (rename-outcome (cast 0xc0000043 : i32))
+        [(SharingViolation) true]
+        [_ false])
+      (match (rename-outcome (cast 0xc0000056 : i32))
         [(SharingViolation) true]
         [_ false])
       (match (rename-outcome (cast 0xc0000022 : i32))

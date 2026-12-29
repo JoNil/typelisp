@@ -209,20 +209,25 @@
 ;: Windows kernel32 `GetSystemTimeAsFileTime` binding.
 (cfg
   windows
-  (extern (windows-get-system-time-as-file-time [arg0 : (MutPtr u32)]) : unit (:symbol "GetSystemTimeAsFileTime")))
+  (unsafe
+    (extern (windows-get-system-time-as-file-time [arg0 : (MutPtr u32)]) : unit (:symbol "GetSystemTimeAsFileTime"))))
 
 ;: Windows kernel32 high-resolution performance counter bindings.
 (cfg
   windows
-  (extern (windows-query-performance-counter [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter")))
+  (unsafe
+    (extern (windows-query-performance-counter [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter"))))
+
 (cfg
   windows
-  (extern (windows-query-performance-frequency [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceFrequency")))
+  (unsafe
+    (extern (windows-query-performance-frequency [arg0 : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceFrequency"))))
 
 ;: Windows kernel32 blocking `Sleep` binding.
 (cfg
   windows
-  (extern (windows-sleep [milliseconds : u32]) : unit (:symbol "Sleep")))
+  (unsafe
+    (extern (windows-sleep [milliseconds : u32]) : unit (:symbol "Sleep") (:safe))))
 
 ;: Windows wall-clock Unix milliseconds via `GetSystemTimeAsFileTime`.
 (cfg
@@ -231,9 +236,12 @@
     (let
       [file-time : (Array u32 2) (array (cast 0 : u32) (cast 0 : u32))]
       [_ok : unit
-        (stdlib.time.windows-get-system-time-as-file-time
+        (let
+          [arg0 : (MutPtr u32)
+            (unsafe
+              (ptr-cast (ptr-addr-of file-time) : (MutPtr u32)))]
           (unsafe
-            (ptr-cast (ptr-addr-of file-time) : (MutPtr u32))))]
+            (stdlib.time.windows-get-system-time-as-file-time arg0)))]
       [milliseconds : i64
         (stdlib.time.timespec-ms
           2
@@ -256,13 +264,19 @@
       [counter : i64 0]
       [frequency : i64 0]
       [counter-ok : i32
-        (stdlib.time.windows-query-performance-counter
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of counter))]
           (unsafe
-            (ptr-addr-of counter)))]
+            (stdlib.time.windows-query-performance-counter arg0)))]
       [freq-ok : i32
-        (stdlib.time.windows-query-performance-frequency
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of frequency))]
           (unsafe
-            (ptr-addr-of frequency)))]
+            (stdlib.time.windows-query-performance-frequency arg0)))]
       [milliseconds : i64
         (stdlib.time.timespec-ms
           1
@@ -329,13 +343,19 @@
       [counter : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       [frequency-buffer : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       [counter-ok : i32
-        (stdlib.time.windows-query-performance-counter
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (__tl_array-data counter))]
           (unsafe
-            (__tl_array-data counter)))]
+            (stdlib.time.windows-query-performance-counter arg0)))]
       [frequency-ok : i32
-        (stdlib.time.windows-query-performance-frequency
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (__tl_array-data frequency-buffer))]
           (unsafe
-            (__tl_array-data frequency-buffer)))]
+            (stdlib.time.windows-query-performance-frequency arg0)))]
       [frequency : i64 (array-ref frequency-buffer 0)]
       [start : i64 (array-ref counter 0)]
       [remaining : i64 milliseconds]
@@ -356,9 +376,12 @@
             (set! remaining 0))
           (let
             [status : i32
-              (stdlib.time.windows-query-performance-counter
+              (let
+                [arg0 : (MutPtr i64)
+                  (unsafe
+                    (__tl_array-data counter))]
                 (unsafe
-                  (__tl_array-data counter)))]
+                  (stdlib.time.windows-query-performance-counter arg0)))]
             [elapsed : i64 (- (array-ref counter 0) start)]
             (cond
               [(or (= status (cast 0 : i32)) (< elapsed 0)) (set! done true)]

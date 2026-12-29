@@ -3,4 +3,6 @@
 (import stdlib.thread)
 
 (define (main) : i64
-  (thread.thread-windows-entry 0))
+  ((unsafe
+      thread.thread-windows-entry)
+    0))

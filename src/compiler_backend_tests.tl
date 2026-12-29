@@ -84,7 +84,8 @@
     [(Zero count) (+ offset count)]
     [(or (F32 _) (SymbolRva32 _)) (+ offset 4)]))
 
-(extern (compiler-backend-test-runtime-alloc [bytes : i64]) : i64 (:symbol "tl_alloc"))
+(unsafe
+  (extern (compiler-backend-test-runtime-alloc [bytes : i64]) : i64 (:symbol "tl_alloc")))
 
 ;; Emitted-text assertions. `(asm-has? text s ...)` holds when `text` contains
 ;; every `s` and `(asm-lacks? text s ...)` when it contains none of them; each
@@ -563,7 +564,7 @@
   (step6 finish6 1 2 3 4 5 27))")
 
 (define (compiler-backend-raw-pointer-fixture-source) : String
-  "(extern (tl_alloc [arg0 : i64]) : (MutPtr u8))
+  "(unsafe (extern (tl_alloc [arg0 : i64]) : (MutPtr u8)))
 
 (define (write-i64 [p : (MutPtr i64)] [offset : i64] [value : i64]) : unit
   (unsafe
@@ -584,7 +585,7 @@
   (let
     [keep : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (let
-      [bytes : (MutPtr u8) (tl_alloc 24)]
+      [bytes : (MutPtr u8) (unsafe (tl_alloc 24))]
       (let
         [items : (MutPtr i64) (unsafe (ptr-cast bytes : (MutPtr i64)))]
         (begin
@@ -1081,13 +1082,13 @@
   (score (Some 42)))")
 
 (define (compiler-backend-never-branch-register-group-source) : String
-  "(extern (fail) : never)
+  "(unsafe (extern (fail) : never))
 (defenum Token (TInt i64) (TPlus) (TEnd))
 (define (single [c : char]) : Token
   (if (= c '+')
     TPlus
     (begin
-      (fail)
+      (unsafe (fail))
       TEnd)))
 (define (main) : i64
   (match (single '+')
@@ -1417,19 +1418,19 @@
   (let [result : i64 (seven 1 2 3 4 5 6 42)]
     (+ result 0)))"]
     [seven-argument-extern-source : String
-      "(extern (wide [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]) : i64 (:symbol \"wide\"))
+      "(unsafe (extern (wide [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]) : i64 (:symbol \"wide\")))
 (define (main) : i64
-  (let [result : i64 (wide 1 2 3 4 5 6 42)]
+  (let [result : i64 (unsafe (wide 1 2 3 4 5 6 42))]
     (+ result 0)))"]
     [float-argument-source : String
-      "(extern (take-float [value : f64]) : i64 (:symbol \"take_float\"))
-(define (main) : i64 (take-float 1.0))"]
+      "(unsafe (extern (take-float [value : f64]) : i64 (:symbol \"take_float\")))
+(define (main) : i64 (unsafe (take-float 1.0)))"]
     [mixed-argument-source : String
-      "(extern (take-mixed [left : i64] [middle : f64] [right : i64]) : i64 (:symbol \"take_mixed\"))
-(define (main) : i64 (take-mixed 1 2.0 3))"]
+      "(unsafe (extern (take-mixed [left : i64] [middle : f64] [right : i64]) : i64 (:symbol \"take_mixed\")))
+(define (main) : i64 (unsafe (take-mixed 1 2.0 3)))"]
     [float-result-source : String
-      "(extern (give-float) : f64 (:symbol \"give_float\"))
-(define (main) : i64 (let [ignored : f64 (give-float)] 42))"]
+      "(unsafe (extern (give-float) : f64 (:symbol \"give_float\")))
+(define (main) : i64 (let [ignored : f64 (unsafe (give-float))] 42))"]
     [float-return-source : String
       "(define (give-float) : f64 1.0)
 (define (main) : i64 42)"]
@@ -1437,11 +1438,11 @@
       "(define (do-nothing) : unit unit)
 (define (main) : i64 42)"]
     [six-gp-source : String
-      "(extern (six [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64 (:symbol \"six\"))
-(define (main) : i64 (six 1 2 3 4 5 42))"]
+      "(unsafe (extern (six [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64 (:symbol \"six\")))
+(define (main) : i64 (unsafe (six 1 2 3 4 5 42)))"]
     [eleven-gp-source : String
-      "(extern (eleven [a0 : i64] [a1 : i64] [a2 : i64] [a3 : i64] [a4 : i64] [a5 : i64] [a6 : i64] [a7 : i64] [a8 : i64] [a9 : i64] [a10 : i64]) : i64 (:symbol \"eleven\"))
-(define (main) : i64 (eleven 0 1 2 3 4 5 6 7 8 9 42))"]
+      "(unsafe (extern (eleven [a0 : i64] [a1 : i64] [a2 : i64] [a3 : i64] [a4 : i64] [a5 : i64] [a6 : i64] [a7 : i64] [a8 : i64] [a9 : i64] [a10 : i64]) : i64 (:symbol \"eleven\")))
+(define (main) : i64 (unsafe (eleven 0 1 2 3 4 5 6 7 8 9 42)))"]
     (and
       (compiler-backend-final-source-assembles? seven-parameter-source linux)
       (compiler-backend-final-source-assembles?
@@ -1492,12 +1493,12 @@
                 "malformed source calls are diagnosed before emitting assembly")]))))))
 
 (define (compiler-backend-object-image-source) : String
-  "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
-(extern (unused-foreign-call [arg0 : i64]) : i64 (:symbol \"unused_foreign_exact\"))
-(extern unused-foreign-data (:symbol \"unused_foreign_data\") : i64)
-(extern unused-foreign-fn (:symbol \"unused_foreign_fn\") : (CFunc non-null (-> i64 i64)))
-(extern foreign-data (:symbol \"foreign_data_exact\") : i64)
-(extern foreign-fn (:symbol \"foreign_fn_exact\") : (CFunc non-null (-> i64 i64)))
+  "(unsafe (extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\")))
+(unsafe (extern (unused-foreign-call [arg0 : i64]) : i64 (:symbol \"unused_foreign_exact\")))
+(unsafe (extern unused-foreign-data (:symbol \"unused_foreign_data\") : i64))
+(unsafe (extern unused-foreign-fn (:symbol \"unused_foreign_fn\") : (CFunc non-null (-> i64 i64))))
+(unsafe (extern foreign-data (:symbol \"foreign_data_exact\") : i64))
+(unsafe (extern foreign-fn (:symbol \"foreign_fn_exact\") : (CFunc non-null (-> i64 i64))))
 (define answer : i64 40)
 (define greeting : String \"hi\")
 (define pi : f64 3.5)
@@ -1511,19 +1512,19 @@
   (let
     [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (+
-      foreign-data
+      (unsafe foreign-data)
       (+
-        (foreign-fn 1)
+        ((unsafe foreign-fn) 1)
         (+
-          (foreign-call (inc (+ answer (array-length items))))
+          (let [arg0 : i64 (inc (+ answer (array-length items)))] (unsafe (foreign-call arg0)))
           (+ (float-ok) (float32-ok)))))))")
 
 (define (compiler-backend-coff-real-text-source) : String
-  "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
+  "(unsafe (extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\")))
 (define answer : i64 40)
 (define (inc [x : i64]) : i64 (+ x 1))
 (define (main) : i64
-  (+ (foreign-call (inc answer)) 1))")
+  (+ (let [arg0 : i64 (inc answer)] (unsafe (foreign-call arg0))) 1))")
 
 (define (compiler-backend-final-image-shape-ok?) : bool
   (match (source_tests.assemble-source-for-target
@@ -1568,11 +1569,11 @@
 ;; merge is the next block. The outer `if` is in tail position, so its arms
 ;; return directly.
 (define (compiler-backend-object-phi-edge-copy-source) : String
-  "(extern (f [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [g : i64]) : i64 (:symbol \"f\"))
+  "(unsafe (extern (f [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [g : i64]) : i64 (:symbol \"f\")))
 (define (chain [x : i64]) : i64
   (let [s0 : i64
-    (let [q0 : i64 (f x 0 0 0 0 0)]
-      (if (not (= q0 0)) q0 (f 0 0 0 0 0 0)))]
+    (let [q0 : i64 (unsafe (f x 0 0 0 0 0))]
+      (if (not (= q0 0)) q0 (unsafe (f 0 0 0 0 0 0))))]
     (if (not (= s0 0)) s0 0)))
 (define (main) : i64
   (chain 0))")
@@ -1723,14 +1724,14 @@
   [op : String]
   [zero? : bool]) : String
   (str_cat.str-cat
-    "(extern (f [a : i64]) : i64 (:symbol \"f\"))\n"
+    "(unsafe (extern (f [a : i64]) : i64 (:symbol \"f\")))\n"
     "(define (pick [x : i64] [y : i64]) : i64\n  (if ("
     op
     " x "
     (if zero?
       "0"
       "y")
-    ") (f x) (f y)))\n(define (main) : i64 (pick -1 2))"))
+    ") (unsafe (f x)) (unsafe (f y))))\n(define (main) : i64 (pick -1 2))"))
 
 (define (compiler-backend-final-branch-flags-ok?) : bool
   (let
@@ -2223,9 +2224,9 @@
 (define (compiler-backend-windows-external-call-source) : String
   "(define (string.int->string [value : i64]) : String
   \"3\")
-(extern (runtime-emit-string [arg0 : String]) : unit (:symbol \"external_emit_string\"))
+(unsafe (extern (runtime-emit-string [arg0 : String]) : unit (:symbol \"external_emit_string\")))
 (define (io.emit-string [text : String]) : unit
-  (runtime-emit-string text))
+  (unsafe (runtime-emit-string text)))
 (define (emit-newline) : unit
   (io.emit-string \"\\n\"))
 (define (io.emit-int [value : i64]) : unit
@@ -2258,10 +2259,10 @@
 
 (define (compiler-backend-varargs-ffi-common-source [symbol : String]) : String
   (str_cat.str-cat
-    "(extern (tl_alloc [arg0 : i64]) : (MutPtr u8))
-(extern (snprintf [buf : (MutPtr u8)] [len : i64] [fmt : (Ptr u8)] [value : ...f64]) : i32 (:symbol \""
+    "(unsafe (extern (tl_alloc [arg0 : i64]) : (MutPtr u8)))
+(unsafe (extern (snprintf [buf : (MutPtr u8)] [len : i64] [fmt : (Ptr u8)] [value : ...f64]) : i32 (:symbol \""
     symbol
-    "\"))
+    "\")))
 
 (define (write-byte! [p : (MutPtr u8)] [offset : i64] [value : i64]) : unit
   (unsafe
@@ -2269,7 +2270,7 @@
 
 (define (snprintf-format) : (Ptr u8)
   (let
-    [fmt : (MutPtr u8) (tl_alloc 3)]
+    [fmt : (MutPtr u8) (unsafe (tl_alloc 3))]
     (begin
       (write-byte! fmt 0 37)
       (write-byte! fmt 1 103)
@@ -2278,8 +2279,9 @@
 
 (define (main) : i64
   (let
-    [buf : (MutPtr u8) (tl_alloc 64)]
-    [n : i32 (snprintf buf 64 (snprintf-format) 1.5)]
+    [buf : (MutPtr u8) (unsafe (tl_alloc 64))]
+    [fmt : (Ptr u8) (snprintf-format)]
+    [n : i32 (unsafe (snprintf buf 64 fmt 1.5))]
     (cast n : i64)))"))
 
 (define (compiler-backend-varargs-ffi-linux-source) : String
@@ -2290,17 +2292,13 @@
 
 (define (compiler-backend-c-abi-aggregate-source) : String
   "(defstruct Color (r u8) (g u8) (b u8) (a u8))
-(extern (color-make [arg0 : u8] [arg1 : u8] [arg2 : u8] [arg3 : u8]) : Color (:symbol \"tl_cabi_color_make\"))
-(extern (color-use [arg0 : Color]) : i64 (:symbol \"tl_cabi_color_use\"))
+(unsafe (extern (color-make [arg0 : u8] [arg1 : u8] [arg2 : u8] [arg3 : u8]) : Color (:symbol \"tl_cabi_color_make\")))
+(unsafe (extern (color-use [arg0 : Color]) : i64 (:symbol \"tl_cabi_color_use\")))
 (define (main) : i64
   (let
     [c : Color
-      (color-make
-        (cast 5 : u8)
-        (cast 7 : u8)
-        (cast 11 : u8)
-        (cast 13 : u8))]
-    [weighted : i64 (color-use c)]
+      (let [arg0 : u8 (cast 5 : u8)] [arg1 : u8 (cast 7 : u8)] [arg2 : u8 (cast 11 : u8)] [arg3 : u8 (cast 13 : u8)] (unsafe (color-make arg0 arg1 arg2 arg3)))]
+    [weighted : i64 (unsafe (color-use c))]
     [sum : i64
       (+
         (cast c.r : i64)
@@ -2371,21 +2369,16 @@
   (:repr c)
   (a u64)
   (b u64))
-(extern (wide-make [a : u32] [b : u32] [c : u32] [d : u32] [tag : u64]) : Wide (:symbol \"tl_cabi_wide_make\"))
-(extern wide-maker (:symbol \"tl_cabi_wide_make_ptr\") : (CFunc non-null (-> u32 u32 u32 u32 u64 Wide)))
+(unsafe (extern (wide-make [a : u32] [b : u32] [c : u32] [d : u32] [tag : u64]) : Wide (:symbol \"tl_cabi_wide_make\")))
+(unsafe (extern wide-maker (:symbol \"tl_cabi_wide_make_ptr\") : (CFunc non-null (-> u32 u32 u32 u32 u64 Wide))))
 (define (wide-score [value : Wide]) : i64
   (+ (cast value.a : i64) (cast value.b : i64)))
 (define (main) : i64
   (let
     [direct : Wide
-      (wide-make
-        (cast 1 : u32)
-        (cast 2 : u32)
-        (cast 3 : u32)
-        (cast 4 : u32)
-        (cast 10 : u64))]
+      (let [a : u32 (cast 1 : u32)] [b : u32 (cast 2 : u32)] [c : u32 (cast 3 : u32)] [d : u32 (cast 4 : u32)] [tag : u64 (cast 10 : u64)] (unsafe (wide-make a b c d tag)))]
     [via-ptr : Wide
-      (wide-maker
+      ((unsafe wide-maker)
         (cast 5 : u32)
         (cast 6 : u32)
         (cast 7 : u32)
@@ -2431,14 +2424,14 @@
   (:repr c)
   (a u64)
   (b f64))
-(extern (wide-arg-score [arg : WideArg] [tag : u64]) : i64 (:symbol \"tl_cabi_wide_arg_score\"))
-(extern wide-arg-scorer (:symbol \"tl_cabi_wide_arg_score_ptr\") : (CFunc non-null (-> WideArg u64 i64)))
+(unsafe (extern (wide-arg-score [arg : WideArg] [tag : u64]) : i64 (:symbol \"tl_cabi_wide_arg_score\")))
+(unsafe (extern wide-arg-scorer (:symbol \"tl_cabi_wide_arg_score_ptr\") : (CFunc non-null (-> WideArg u64 i64))))
 (define (main) : i64
   (let
     [direct-arg : WideArg (WideArg (cast 10 : u64) 1.5)]
     [ptr-arg : WideArg (WideArg (cast 20 : u64) 2.5)]
-    [direct : i64 (wide-arg-score direct-arg (cast 7 : u64))]
-    [via-ptr : i64 (wide-arg-scorer ptr-arg (cast 5 : u64))]
+    [direct : i64 (let [tag : u64 (cast 7 : u64)] (unsafe (wide-arg-score direct-arg tag)))]
+    [via-ptr : i64 ((unsafe wide-arg-scorer) ptr-arg (cast 5 : u64))]
     (if (= direct 32)
       (if (= via-ptr 75) 42 2)
       1)))")
@@ -2471,46 +2464,46 @@
 (defenum SmallChoice (None) (Some i64))
 (defenum WideChoice (None) (Some u64 f64))
 (defenum ReturnChoice (None) (Pair u64 u64))
-(extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol \"tl_win64_status_pick\"))
-(extern status-pick-ptr (:symbol \"tl_win64_status_pick_ptr\") : (CFunc non-null (->
+(unsafe (extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol \"tl_win64_status_pick\")))
+(unsafe (extern status-pick-ptr (:symbol \"tl_win64_status_pick_ptr\") : (CFunc non-null (->
   Status
   Status
   i64
-  Status)))
-(extern (small-score [arg : SmallChoice] [bias : i64]) : i64 (:symbol \"tl_win64_small_score\"))
-(extern small-scorer (:symbol \"tl_win64_small_score_ptr\") : (CFunc non-null (->
+  Status))))
+(unsafe (extern (small-score [arg : SmallChoice] [bias : i64]) : i64 (:symbol \"tl_win64_small_score\")))
+(unsafe (extern small-scorer (:symbol \"tl_win64_small_score_ptr\") : (CFunc non-null (->
   SmallChoice
   i64
-  i64)))
-(extern (wide-score [arg : WideChoice] [tag : u64]) : i64 (:symbol \"tl_win64_wide_score\"))
-(extern wide-scorer (:symbol \"tl_win64_wide_score_ptr\") : (CFunc non-null (->
+  i64))))
+(unsafe (extern (wide-score [arg : WideChoice] [tag : u64]) : i64 (:symbol \"tl_win64_wide_score\")))
+(unsafe (extern wide-scorer (:symbol \"tl_win64_wide_score_ptr\") : (CFunc non-null (->
   WideChoice
   u64
-  i64)))
-(extern (return-choice-make [a : u32] [b : u32] [tag : u64]) : ReturnChoice (:symbol \"tl_win64_return_choice_make\"))
-(extern return-choice-maker (:symbol \"tl_win64_return_choice_make_ptr\") : (CFunc non-null (->
+  i64))))
+(unsafe (extern (return-choice-make [a : u32] [b : u32] [tag : u64]) : ReturnChoice (:symbol \"tl_win64_return_choice_make\")))
+(unsafe (extern return-choice-maker (:symbol \"tl_win64_return_choice_make_ptr\") : (CFunc non-null (->
   u32
   u32
   u64
-  ReturnChoice)))
+  ReturnChoice))))
 (define (return-score [r : ReturnChoice]) : i64
   (match r
     [ReturnChoice.None 0]
     [(ReturnChoice.Pair lo hi) (+ (cast lo : i64) (cast hi : i64))]))
 (define (main) : i64
   (let
-    [status-copy : (CFunc non-null (-> Status Status i64 Status)) status-pick-ptr]
-    [small-copy : (CFunc non-null (-> SmallChoice i64 i64)) small-scorer]
-    [wide-copy : (CFunc non-null (-> WideChoice u64 i64)) wide-scorer]
-    [return-copy : (CFunc non-null (-> u32 u32 u64 ReturnChoice)) return-choice-maker]
-    [picked : Status (status-pick (Ready) (Done) 1)]
+    [status-copy : (CFunc non-null (-> Status Status i64 Status)) (unsafe status-pick-ptr)]
+    [small-copy : (CFunc non-null (-> SmallChoice i64 i64)) (unsafe small-scorer)]
+    [wide-copy : (CFunc non-null (-> WideChoice u64 i64)) (unsafe wide-scorer)]
+    [return-copy : (CFunc non-null (-> u32 u32 u64 ReturnChoice)) (unsafe return-choice-maker)]
+    [picked : Status (let [arg0 (Ready)] [arg1 (Done)] (unsafe (status-pick arg0 arg1 1)))]
     [picked-via-ptr : Status (status-copy (Ready) (Failed) 1)]
-    [small-direct : i64 (small-score (SmallChoice.Some 11) 5)]
+    [small-direct : i64 (let [arg (SmallChoice.Some 11)] (unsafe (small-score arg 5)))]
     [small-via-ptr : i64 (small-copy SmallChoice.None 7)]
-    [wide-direct : i64 (wide-score (WideChoice.Some (cast 20 : u64) 2.5) (cast 3 : u64))]
+    [wide-direct : i64 (let [arg (WideChoice.Some (cast 20 : u64) 2.5)] [tag : u64 (cast 3 : u64)] (unsafe (wide-score arg tag)))]
     [wide-via-ptr : i64 (wide-copy WideChoice.None (cast 4 : u64))]
     [made : ReturnChoice
-      (return-choice-make (cast 3 : u32) (cast 4 : u32) (cast 10 : u64))]
+      (let [a : u32 (cast 3 : u32)] [b : u32 (cast 4 : u32)] [tag : u64 (cast 10 : u64)] (unsafe (return-choice-make a b tag)))]
     [made-via-ptr : ReturnChoice
       (return-copy (cast 5 : u32) (cast 6 : u32) (cast 2 : u64))]
     (+ small-direct
@@ -2555,19 +2548,19 @@
 (defstruct Outer (inner Inner) (hi i64))
 (defstruct Mixed (tag u64) (value f64))
 (defstruct Vec2 (x f32) (y f32))
-(extern (outer-use [arg0 : Outer]) : i64 (:symbol \"tl_cabi_outer_use\"))
-(extern (mixed-use [arg0 : Mixed]) : i64 (:symbol \"tl_cabi_mixed_use\"))
-(extern (vec2-use [arg0 : Vec2]) : i64 (:symbol \"tl_cabi_vec2_use\"))
-(extern (vec2-make [seed : i64]) : Vec2 (:symbol \"tl_cabi_vec2_make\"))
+(unsafe (extern (outer-use [arg0 : Outer]) : i64 (:symbol \"tl_cabi_outer_use\")))
+(unsafe (extern (mixed-use [arg0 : Mixed]) : i64 (:symbol \"tl_cabi_mixed_use\")))
+(unsafe (extern (vec2-use [arg0 : Vec2]) : i64 (:symbol \"tl_cabi_vec2_use\")))
+(unsafe (extern (vec2-make [seed : i64]) : Vec2 (:symbol \"tl_cabi_vec2_make\")))
 (define (main) : i64
   (let
     [outer : Outer (Outer (Inner 10) 20)]
     [mixed : Mixed (Mixed (cast 7 : u64) 2.5)]
     [vec : Vec2 (Vec2 1.5 2.25)]
-    [made : Vec2 (vec2-make 5)]
-    (+ (outer-use outer)
-       (+ (mixed-use mixed)
-          (+ (vec2-use vec) (cast made.x : i64))))))")
+    [made : Vec2 (unsafe (vec2-make 5))]
+    (+ (unsafe (outer-use outer))
+       (+ (unsafe (mixed-use mixed))
+          (+ (unsafe (vec2-use vec)) (cast made.x : i64))))))")
 
 (define (compiler-backend-c-abi-sysv-register-aggregate-arg-linux-ok?) : bool
   (match (mir_text.emit-source-for-target
@@ -2608,13 +2601,13 @@
   (:repr c)
   (inner InnerMem)
   (tail u64))
-(extern (wide-mem-score [arg0 : WideMem] [salt : u64]) : i64 (:symbol \"tl_cabi_wide_mem_score\"))
-(extern wide-mem-scorer (:symbol \"tl_cabi_wide_mem_score_ptr\") : (CFunc non-null (->
+(unsafe (extern (wide-mem-score [arg0 : WideMem] [salt : u64]) : i64 (:symbol \"tl_cabi_wide_mem_score\")))
+(unsafe (extern wide-mem-scorer (:symbol \"tl_cabi_wide_mem_score_ptr\") : (CFunc non-null (->
   WideMem
   u64
-  i64)))
-(extern (wide-mem-make [seed : u64]) : WideMem (:symbol \"tl_cabi_wide_mem_make\"))
-(extern (nested-mem-score [arg0 : NestedMem]) : i64 (:symbol \"tl_cabi_nested_mem_score\"))
+  i64))))
+(unsafe (extern (wide-mem-make [seed : u64]) : WideMem (:symbol \"tl_cabi_wide_mem_make\")))
+(unsafe (extern (nested-mem-score [arg0 : NestedMem]) : i64 (:symbol \"tl_cabi_nested_mem_score\")))
 (define (main) : i64
   (let
     [wide : WideMem
@@ -2623,13 +2616,13 @@
       (NestedMem
         (InnerMem (cast 4 : u64) (cast 5 : u64))
         (cast 6 : u64))]
-    [score-copy : (CFunc non-null (-> WideMem u64 i64)) wide-mem-scorer]
-    [direct : i64 (wide-mem-score wide (cast 7 : u64))]
+    [score-copy : (CFunc non-null (-> WideMem u64 i64)) (unsafe wide-mem-scorer)]
+    [direct : i64 (let [salt : u64 (cast 7 : u64)] (unsafe (wide-mem-score wide salt)))]
     [via-ptr : i64 (score-copy wide (cast 8 : u64))]
-    [made : WideMem (wide-mem-make (cast 9 : u64))]
+    [made : WideMem (let [seed : u64 (cast 9 : u64)] (unsafe (wide-mem-make seed)))]
     (+ direct
       (+ via-ptr
-        (+ (nested-mem-score nested) (cast made.a : i64))))))")
+        (+ (unsafe (nested-mem-score nested)) (cast made.a : i64))))))")
 
 (define (compiler-backend-c-abi-sysv-memory-aggregate-arg-linux-ok?) : bool
   (match (mir_text.emit-source-for-target
@@ -2667,16 +2660,16 @@
   "(defstruct PairI64 (:repr c) (lo i64) (hi i64))
 (defstruct MixIF (:repr c) (tag u64) (value f64))
 (defstruct PairF64 (:repr c) (x f64) (y f64))
-(extern (pair-i64-make [seed : i64]) : PairI64 (:symbol \"tl_cabi_pair_i64_make\"))
-(extern pair-i64-maker (:symbol \"tl_cabi_pair_i64_make_ptr\") : (CFunc non-null (-> i64 PairI64)))
-(extern (mix-if-make [seed : i64]) : MixIF (:symbol \"tl_cabi_mix_if_make\"))
-(extern (pair-f64-make [seed : i64]) : PairF64 (:symbol \"tl_cabi_pair_f64_make\"))
+(unsafe (extern (pair-i64-make [seed : i64]) : PairI64 (:symbol \"tl_cabi_pair_i64_make\")))
+(unsafe (extern pair-i64-maker (:symbol \"tl_cabi_pair_i64_make_ptr\") : (CFunc non-null (-> i64 PairI64))))
+(unsafe (extern (mix-if-make [seed : i64]) : MixIF (:symbol \"tl_cabi_mix_if_make\")))
+(unsafe (extern (pair-f64-make [seed : i64]) : PairF64 (:symbol \"tl_cabi_pair_f64_make\")))
 (define (main) : i64
   (let
-    [pair : PairI64 (pair-i64-make 1)]
-    [pair2 : PairI64 (pair-i64-maker 4)]
-    [mixed : MixIF (mix-if-make 2)]
-    [floats : PairF64 (pair-f64-make 3)]
+    [pair : PairI64 (unsafe (pair-i64-make 1))]
+    [pair2 : PairI64 ((unsafe pair-i64-maker) 4)]
+    [mixed : MixIF (unsafe (mix-if-make 2))]
+    [floats : PairF64 (unsafe (pair-f64-make 3))]
     (+ pair.lo
       (+ pair.hi
         (+ pair2.lo
@@ -2736,9 +2729,9 @@
       [(Err _) false])))
 
 (define (compiler-backend-c-abi-bool-return-source) : String
-  "(extern (foreign-bool) : bool (:symbol \"tl_cabi_bool_return\"))
+  "(unsafe (extern (foreign-bool) : bool (:symbol \"tl_cabi_bool_return\")))
 (define (main) : i64
-  (if (foreign-bool) 42 1))")
+  (if (unsafe (foreign-bool)) 42 1))")
 
 (define (compiler-backend-c-abi-direct-bool-return-ok?) : bool
   (asm-ok?
@@ -2754,11 +2747,11 @@
   (compiler-backend-c-abi-direct-bool-return-ok?))
 
 (define (compiler-backend-extern-value-fnptr-source) : String
-  "(extern raw-value (:symbol \"tl_test_raw_value\") : i64)
-(extern raw-fn (:symbol \"tl_test_raw_fn\") : (CFunc non-null (-> i64 i64)))
-(extern (direct-fn [x : i64]) : i64 (:symbol \"tl_test_direct_fn\"))
+  "(unsafe (extern raw-value (:symbol \"tl_test_raw_value\") : i64))
+(unsafe (extern raw-fn (:symbol \"tl_test_raw_fn\") : (CFunc non-null (-> i64 i64))))
+(unsafe (extern (direct-fn [x : i64]) : i64 (:symbol \"tl_test_direct_fn\")))
 (define (main) : i64
-  (+ raw-value (+ (raw-fn 41) (direct-fn 1))))")
+  (+ (unsafe raw-value) (+ ((unsafe raw-fn) 41) (unsafe (direct-fn 1)))))")
 
 (define (compiler-backend-extern-value-fnptr-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -2811,12 +2804,12 @@
       (be_state.CompilerBackendTarget.Windows))))
 
 (define (compiler-backend-program-argv-entry-capture-source) : String
-  "(extern (fixture-strlen [arg0 : (Ptr u8)]) : i64 (:symbol \"strlen\"))
+  "(unsafe (extern (fixture-strlen [arg0 : (Ptr u8)]) : i64 (:symbol \"strlen\")))
 (define (main) : i64
   (let
     [argv : (Ptr (Ptr u8)) (unsafe (program-argv))]
     [raw : (Ptr u8) (unsafe (ptr-read (ptr-offset argv 1)))]
-    (fixture-strlen raw)))")
+    (unsafe (fixture-strlen raw))))")
 
 (define (compiler-backend-program-argv-entry-capture-ok?) : bool
   (match (mir_text.emit-source
@@ -2838,9 +2831,9 @@
     [(Err _) false]))
 
 (define (compiler-backend-arg-runtime-source) : String
-  "(extern (runtime-arg [arg0 : i64]) : String (:symbol \".L_tl_arg\"))
+  "(unsafe (extern (runtime-arg [arg0 : i64]) : String (:symbol \".L_tl_arg\")))
 (define (io.arg [index : i64]) : String
-  (runtime-arg index))
+  (unsafe (runtime-arg index)))
 (define (main) : i64
   (length (io.arg 0)))")
 
@@ -3751,19 +3744,19 @@
     [(Err diag) (Err diag)]))
 
 (define compiler-backend-stack-only-frame-color-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
+  "(unsafe (extern (opaque [value : i64]) : i64 (:symbol \"opaque\")))
 (define (stack-only-branch-storage [condition : bool]) : i64
   (if condition
     (let
       [items : (Array i64 8) (array 1 2 3 4 5 6 7 8)]
-      (opaque (array-ref items 7)))
+      (let [value : i64 (array-ref items 7)] (unsafe (opaque value))))
     (let
       [items : (Array i64 8) (array 11 12 13 14 15 16 17 18)]
-      (opaque (array-ref items 6)))))
+      (let [value : i64 (array-ref items 6)] (unsafe (opaque value))))))
 (define keep-stack-only-branch-storage : (-> bool i64)
   stack-only-branch-storage)
 (define (main) : i64
-  (stack-only-branch-storage (= (opaque 0) 0)))")
+  (stack-only-branch-storage (= (unsafe (opaque 0)) 0)))")
 
 (define (compiler-backend-stack-only-frame-color-target-level-ok?
   [target : be_state.CompilerBackendTarget]
@@ -3779,10 +3772,10 @@
         [frame : String
           (if windows?
             (if (= level 0)
-              "    subq $368, %rsp\n"
+              "    subq $384, %rsp\n"
               "    subq $192, %rsp\n")
             (if (= level 0)
-              "    subq $336, %rsp\n"
+              "    subq $352, %rsp\n"
               "    subq $160, %rsp\n"))]
         (and
           (asm-has? asm "#t _tl_f0 _tl_stack_only_branch_storage\n")
@@ -3803,35 +3796,35 @@
 ;; storage shape above: one at 48 elements per branch, and one at 8 under a
 ;; `stdlib-crypto-` name short enough to keep its full link symbol.
 (define compiler-backend-stack-only-frame-color-large-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
+  "(unsafe (extern (opaque [value : i64]) : i64 (:symbol \"opaque\")))
 (define (big-branch-storage [condition : bool]) : i64
   (if condition
     (let
       [items : (Array i64 48)
         (array 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48)]
-      (opaque (array-ref items 47)))
+      (let [value : i64 (array-ref items 47)] (unsafe (opaque value))))
     (let
       [items : (Array i64 48)
         (array 1001 1002 1003 1004 1005 1006 1007 1008 1009 1010 1011 1012 1013 1014 1015 1016 1017 1018 1019 1020 1021 1022 1023 1024 1025 1026 1027 1028 1029 1030 1031 1032 1033 1034 1035 1036 1037 1038 1039 1040 1041 1042 1043 1044 1045 1046 1047 1048)]
-      (opaque (array-ref items 46)))))
+      (let [value : i64 (array-ref items 46)] (unsafe (opaque value))))))
 (define keep-big-branch-storage : (-> bool i64)
   big-branch-storage)
 (define (main) : i64
-  (big-branch-storage (= (opaque 0) 0)))")
+  (big-branch-storage (= (unsafe (opaque 0)) 0)))")
 (define compiler-backend-stack-only-frame-color-crypto-source : String
-  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
+  "(unsafe (extern (opaque [value : i64]) : i64 (:symbol \"opaque\")))
 (define (stdlib-crypto-bs [condition : bool]) : i64
   (if condition
     (let
       [items : (Array i64 8) (array 1 2 3 4 5 6 7 8)]
-      (opaque (array-ref items 7)))
+      (let [value : i64 (array-ref items 7)] (unsafe (opaque value))))
     (let
       [items : (Array i64 8) (array 11 12 13 14 15 16 17 18)]
-      (opaque (array-ref items 6)))))
+      (let [value : i64 (array-ref items 6)] (unsafe (opaque value))))))
 (define keep-stdlib-crypto-bs : (-> bool i64)
   stdlib-crypto-bs)
 (define (main) : i64
-  (stdlib-crypto-bs (= (opaque 0) 0)))")
+  (stdlib-crypto-bs (= (unsafe (opaque 0)) 0)))")
 
 ;; Opt1 stack-only emission of `source`; `symbol` is the function's label.
 ;; `colored` is the exact frame; `uncolored` is the size measured with one slot
@@ -6191,12 +6184,12 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-target-linux-crt-entry-source) : String
-  "(extern (arg-count) : i64 (:symbol \"tl_arg_count\"))
+  "(unsafe (extern (arg-count) : i64 (:symbol \"tl_arg_count\")))
 (define (seed) : i64 41)
 (define value
   (seed))
 (define (main) : i64
-  (+ value (arg-count)))")
+  (+ value (unsafe (arg-count))))")
 
 (define (compiler-backend-target-linux-crt-entry-ok?) : bool
   (match (lower.lower-compiler-source
@@ -6696,9 +6689,9 @@ entry:
       [(Err message) (io.panic message)])))
 
 (define (compiler-backend-target-windows-abi-source) : String
-  "(extern (ext [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64]) : i64)
+  "(unsafe (extern (ext [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64]) : i64))
 (define (call5 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64]) : i64
-  (ext a b c d e))
+  (unsafe (ext a b c d e)))
 (define (main) : i64
   (call5 1 2 3 4 5))")
 
@@ -6728,11 +6721,11 @@ entry:
         ;; Keep every value live across a call so this remains an allocated
         ;; frame/SEH control when six register arguments need no local slots.
         (str_cat.str-cat
-          "(extern (callee-save-sink) : unit)\n"
+          "(unsafe (extern (callee-save-sink) : unit))\n"
           (string.replace
             (compiler-backend-callee-save-source)
             "[v5 : i64 (+ f 6)]"
-            "[v5 : i64 (+ f 6)]\n    (callee-save-sink)"))
+            "[v5 : i64 (+ f 6)]\n    (unsafe (callee-save-sink))"))
         (be_state.CompilerBackendTarget.Windows))
         [(Ok program spans lower-owner)
           (let
@@ -6771,31 +6764,31 @@ entry:
     ok))
 
 (define (compiler-backend-windows-driver-runtime-source) : String
-  "(extern (arg-count) : i64 (:symbol \"tl_arg_count\"))
-(extern (io.arg [arg0 : i64]) : String (:symbol \"tl_arg\"))
-(extern (raw-read-file [arg0 : String]) : String (:symbol \"tl_read_file\"))
-(extern (raw-write-file [arg0 : String] [arg1 : String]) : unit (:symbol \"tl_write_file\"))
-(extern (io.file-exists? [arg0 : String]) : bool (:symbol \"tl_file_exists\"))
-(extern (io.print-error [arg0 : String]) : unit (:symbol \"tl_print_err\"))
-(extern (string.eq [arg0 : String] [arg1 : String]) : bool (:symbol \"tl_string_eq\"))
-(extern (string.>int [arg0 : String]) : i64 (:symbol \"tl_string_to_int\"))
-(extern (string.int->string [arg0 : i64]) : String (:symbol \"tl_int_to_string\"))
+  "(unsafe (extern (arg-count) : i64 (:symbol \"tl_arg_count\")))
+(unsafe (extern (io.arg [arg0 : i64]) : String (:symbol \"tl_arg\")))
+(unsafe (extern (raw-read-file [arg0 : String]) : String (:symbol \"tl_read_file\")))
+(unsafe (extern (raw-write-file [arg0 : String] [arg1 : String]) : unit (:symbol \"tl_write_file\")))
+(unsafe (extern (io.file-exists? [arg0 : String]) : bool (:symbol \"tl_file_exists\")))
+(unsafe (extern (io.print-error [arg0 : String]) : unit (:symbol \"tl_print_err\")))
+(unsafe (extern (string.eq [arg0 : String] [arg1 : String]) : bool (:symbol \"tl_string_eq\")))
+(unsafe (extern (string.>int [arg0 : String]) : i64 (:symbol \"tl_string_to_int\")))
+(unsafe (extern (string.int->string [arg0 : i64]) : String (:symbol \"tl_int_to_string\")))
 (define (main) : i64
-  (if (< (arg-count) 3)
+  (if (< (unsafe (arg-count)) 3)
     (begin
-      (io.print-error \"runtime driver: expected input and output paths\")
+      (unsafe (io.print-error \"runtime driver: expected input and output paths\"))
       2)
-    (let [input : String (io.arg 1)]
-      [output : String (io.arg 2)]
-      (let [content : String (raw-read-file (io.arg 1))]
-        (if (io.file-exists? input)
-          (let [n : i64 (string.>int content)]
-            (let [rendered : String (string.int->string (+ n 1))]
+    (let [input : String (unsafe (io.arg 1))]
+      [output : String (unsafe (io.arg 2))]
+      (let [content : String (let [arg0 : String (unsafe (io.arg 1))] (unsafe (raw-read-file arg0)))]
+        (if (unsafe (io.file-exists? input))
+          (let [n : i64 (unsafe (string.>int content))]
+            (let [rendered : String (let [arg0 : i64 (+ n 1)] (unsafe (string.int->string arg0)))]
               (begin
-                (if (string.eq (raw-read-file (io.arg 1)) \"41\")
-                  (io.print-error \"ok\")
-                  (io.print-error \"mismatch\"))
-                (raw-write-file output rendered)
+                (if (let [arg0 : String (let [arg0 : String (unsafe (io.arg 1))] (unsafe (raw-read-file arg0)))] (unsafe (string.eq arg0 \"41\")))
+                  (unsafe (io.print-error \"ok\"))
+                  (unsafe (io.print-error \"mismatch\")))
+                (unsafe (raw-write-file output rendered))
                 42)))
           3)))))")
 
@@ -6835,9 +6828,9 @@ entry:
       (lambda ([target : be_state.CompilerBackendTarget]) : bool
         (match (mir_text.emit-source-for-target
           (str_cat.str-cat
-            "(extern (local-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))\n"
+            "(unsafe (extern (local-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\")))\n"
             "(define (normal) : i64 1)\n"
-            "(define (main) : i64 (+ (local-call 7) (normal)))")
+            "(define (main) : i64 (+ (unsafe (local-call 7)) (normal)))")
           target)
           [(Ok asm)
             (and
@@ -6918,12 +6911,12 @@ entry:
     [(Err message) false]))
 
 (define (compiler-backend-windows-runtime-guard-source) : String
-  "(extern (tl_alloc [arg0 : u64]) : u64)
-(extern (tl_region_reset [arg0 : u64]) : unit)
+  "(unsafe (extern (tl_alloc [arg0 : u64]) : u64))
+(unsafe (extern (tl_region_reset [arg0 : u64]) : unit))
 (define (main) : i64
   (begin
-    (tl_region_reset (cast 0 : u64))
-    (cast (tl_alloc (cast 0 : u64)) : i64)))")
+    (let [arg0 : u64 (cast 0 : u64)] (unsafe (tl_region_reset arg0)))
+    (cast (let [arg0 : u64 (cast 0 : u64)] (unsafe (tl_alloc arg0))) : i64)))")
 
 (define (compiler-backend-windows-runtime-guard-ok?) : bool
   (match (mir_text.emit-source-for-target
@@ -12265,13 +12258,13 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-process-output-source) : String
-  "(extern (tl_process_output [arg0 : i64]) : i64)
-(define (main) : i64 (tl_process_output 0))")
+  "(unsafe (extern (tl_process_output [arg0 : i64]) : i64))
+(define (main) : i64 (unsafe (tl_process_output 0)))")
 
 (define (compiler-backend-process-async-source) : String
-  "(extern (tl_process_start [arg0 : i64]) : i64)
-(extern (tl_process_wait [arg0 : i64]) : i64)
-(define (main) : i64 (+ (tl_process_start 0) (tl_process_wait 0)))")
+  "(unsafe (extern (tl_process_start [arg0 : i64]) : i64))
+(unsafe (extern (tl_process_wait [arg0 : i64]) : i64))
+(define (main) : i64 (+ (unsafe (tl_process_start 0)) (unsafe (tl_process_wait 0))))")
 
 (define (compiler-backend-process-fallback-labels-absent? [asm : (& asm str)]) : bool
   (and
@@ -12333,13 +12326,13 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-env-runtime-source) : String
-  "(extern (var-exists? [arg0 : String]) : bool (:symbol \"tl_env_var_exists\"))
-(extern (var-value [arg0 : String]) : String (:symbol \"tl_env_var_value\"))
-(extern (path-separator) : String)
+  "(unsafe (extern (var-exists? [arg0 : String]) : bool (:symbol \"tl_env_var_exists\")))
+(unsafe (extern (var-value [arg0 : String]) : String (:symbol \"tl_env_var_value\")))
+(unsafe (extern (path-separator) : String))
 (define (main) : i64
-  (if (var-exists? \"TYPELISP_TEST_ENV\")
-    (length (var-value \"TYPELISP_TEST_ENV\"))
-    (length (path-separator))))")
+  (if (unsafe (var-exists? \"TYPELISP_TEST_ENV\"))
+    (length (unsafe (var-value \"TYPELISP_TEST_ENV\")))
+    (length (unsafe (path-separator)))))")
 
 ;; Environment helpers are not emitted as backend asm — `stdlib/env.tl`
 ;; implements them in TypeLisp. A program that externs the legacy symbols sees
@@ -12419,8 +12412,8 @@ entry:
 (define (compiler-backend-append-file-status-ok?) : bool
   (asm-ok?
     (mir_text.emit-source
-      "(extern (raw-append-file-status [arg0 : String] [arg1 : String]) : i64 (:symbol \"tl_append_file_status\"))
-(define (main) : i64 (raw-append-file-status \"out.txt\" \"x\"))")
+      "(unsafe (extern (raw-append-file-status [arg0 : String] [arg1 : String]) : i64 (:symbol \"tl_append_file_status\")))
+(define (main) : i64 (unsafe (raw-append-file-status \"out.txt\" \"x\")))")
     (lacks ".L_tl_append_file_status:\n")
     (has "    call tl_append_file_status\n" ".extern tl_append_file_status\n")))
 
@@ -12477,91 +12470,57 @@ entry:
     (compiler-backend-no-public-runtime-symbol? asm "tl_flush_stdout")))
 
 (define (compiler-backend-private-io-fs-runtime-source) : String
-  "(extern (runtime-read-file [arg0 : (Ptr u8)] [arg1 : i64]) : String (:symbol \".L_tl_read_file\"))
-(extern (runtime-write-file [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : unit (:symbol \".L_tl_write_file\"))
-(extern (runtime-file-exists? [arg0 : (Ptr u8)] [arg1 : i64]) : bool (:symbol \".L_tl_file_exists\"))
-(extern (runtime-read-file-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_read_file_status\"))
-(extern (runtime-write-file-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : i64 (:symbol \".L_tl_write_file_status\"))
-(extern (runtime-append-file-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : i64 (:symbol \".L_tl_append_file_status\"))
-(extern (runtime-file-exists-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_file_exists_status\"))
-(extern (runtime-file-open-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : i64]) : i64 (:symbol \".L_tl_file_open_status\"))
-(extern (runtime-file-close-status [arg0 : i64]) : i64 (:symbol \".L_tl_file_close_status\"))
-(extern (runtime-file-write-status [arg0 : i64] [arg1 : (Ptr u8)] [arg2 : i64]) : i64 (:symbol \".L_tl_file_write_status\"))
-(extern (runtime-file-flush-status [arg0 : i64]) : i64 (:symbol \".L_tl_file_flush_status\"))
-(extern (runtime-file-read-chunk-status [arg0 : i64] [arg1 : i64]) : i64 (:symbol \".L_tl_file_read_chunk_status\"))
-(extern (runtime-file-read-chunk-bytes [arg0 : i64]) : String (:symbol \".L_tl_file_read_chunk_bytes\"))
-(extern (runtime-file-read-chunk-eof [arg0 : i64]) : bool (:symbol \".L_tl_file_read_chunk_eof\"))
-(extern (runtime-fs-mkdir-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_fs_mkdir_status\"))
-(extern (runtime-fs-remove-file-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_fs_remove_file_status\"))
-(extern (runtime-fs-remove-dir-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_fs_remove_dir_status\"))
-(extern (runtime-fs-rename-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : i64 (:symbol \".L_tl_fs_rename_status\"))
-(extern (runtime-fs-process-id) : i64 (:symbol \".L_tl_fs_process_id\"))
-(extern (runtime-read-stdin-line) : String (:symbol \".L_tl_read_stdin_line\"))
-(extern (runtime-read-stdin-bytes [arg0 : i64]) : String (:symbol \".L_tl_read_stdin_bytes\"))
-(extern (runtime-stdin-eof) : bool (:symbol \".L_tl_stdin_eof\"))
-(extern (runtime-flush-stdout) : unit (:symbol \".L_tl_flush_stdout\"))
+  "(unsafe (extern (runtime-read-file [arg0 : (Ptr u8)] [arg1 : i64]) : String (:symbol \".L_tl_read_file\")))
+(unsafe (extern (runtime-write-file [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : unit (:symbol \".L_tl_write_file\")))
+(unsafe (extern (runtime-file-exists? [arg0 : (Ptr u8)] [arg1 : i64]) : bool (:symbol \".L_tl_file_exists\")))
+(unsafe (extern (runtime-read-file-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_read_file_status\")))
+(unsafe (extern (runtime-write-file-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : i64 (:symbol \".L_tl_write_file_status\")))
+(unsafe (extern (runtime-append-file-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : i64 (:symbol \".L_tl_append_file_status\")))
+(unsafe (extern (runtime-file-exists-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_file_exists_status\")))
+(unsafe (extern (runtime-file-open-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : i64]) : i64 (:symbol \".L_tl_file_open_status\")))
+(unsafe (extern (runtime-file-close-status [arg0 : i64]) : i64 (:symbol \".L_tl_file_close_status\")))
+(unsafe (extern (runtime-file-write-status [arg0 : i64] [arg1 : (Ptr u8)] [arg2 : i64]) : i64 (:symbol \".L_tl_file_write_status\")))
+(unsafe (extern (runtime-file-flush-status [arg0 : i64]) : i64 (:symbol \".L_tl_file_flush_status\")))
+(unsafe (extern (runtime-file-read-chunk-status [arg0 : i64] [arg1 : i64]) : i64 (:symbol \".L_tl_file_read_chunk_status\")))
+(unsafe (extern (runtime-file-read-chunk-bytes [arg0 : i64]) : String (:symbol \".L_tl_file_read_chunk_bytes\")))
+(unsafe (extern (runtime-file-read-chunk-eof [arg0 : i64]) : bool (:symbol \".L_tl_file_read_chunk_eof\")))
+(unsafe (extern (runtime-fs-mkdir-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_fs_mkdir_status\")))
+(unsafe (extern (runtime-fs-remove-file-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_fs_remove_file_status\")))
+(unsafe (extern (runtime-fs-remove-dir-status [arg0 : (Ptr u8)] [arg1 : i64]) : i64 (:symbol \".L_tl_fs_remove_dir_status\")))
+(unsafe (extern (runtime-fs-rename-status [arg0 : (Ptr u8)] [arg1 : i64] [arg2 : (Ptr u8)] [arg3 : i64]) : i64 (:symbol \".L_tl_fs_rename_status\")))
+(unsafe (extern (runtime-fs-process-id) : i64 (:symbol \".L_tl_fs_process_id\")))
+(unsafe (extern (runtime-read-stdin-line) : String (:symbol \".L_tl_read_stdin_line\")))
+(unsafe (extern (runtime-read-stdin-bytes [arg0 : i64]) : String (:symbol \".L_tl_read_stdin_bytes\")))
+(unsafe (extern (runtime-stdin-eof) : bool (:symbol \".L_tl_stdin_eof\")))
+(unsafe (extern (runtime-flush-stdout) : unit (:symbol \".L_tl_flush_stdout\")))
 (define (main) : i64
   (let
     [path : String \"target/private-runtime.txt\"]
     [data : String \"x\"]
     (begin
-      (runtime-read-file (unsafe (string-data path)) (length path))
-      (runtime-write-file
-        (unsafe (string-data path))
-        (length path)
-        (unsafe (string-data data))
-        (length data))
-      (runtime-file-exists?
-        (unsafe (string-data path))
-        (length path))
-      (runtime-read-file-status
-        (unsafe (string-data path))
-        (length path))
-      (runtime-write-file-status
-        (unsafe (string-data path))
-        (length path)
-        (unsafe (string-data data))
-        (length data))
-      (runtime-append-file-status
-        (unsafe (string-data path))
-        (length path)
-        (unsafe (string-data data))
-        (length data))
-      (runtime-file-exists-status
-        (unsafe (string-data path))
-        (length path))
-      (runtime-file-open-status
-        (unsafe (string-data path))
-        (length path)
-        0)
-      (runtime-file-close-status 1)
-      (runtime-file-write-status
-        1
-        (unsafe (string-data data))
-        (length data))
-      (runtime-file-flush-status 1)
-      (runtime-file-read-chunk-status 1 8)
-      (runtime-file-read-chunk-bytes 1)
-      (runtime-file-read-chunk-eof 1)
-      (runtime-fs-mkdir-status
-        (unsafe (string-data path))
-        (length path))
-      (runtime-fs-remove-file-status
-        (unsafe (string-data path))
-        (length path))
-      (runtime-fs-remove-dir-status
-        (unsafe (string-data path))
-        (length path))
-      (runtime-fs-rename-status
-        (unsafe (string-data path))
-        (length path)
-        (unsafe (string-data data))
-        (length data))
-      (runtime-fs-process-id)
-      (runtime-read-stdin-line)
-      (runtime-read-stdin-bytes 1)
-      (runtime-stdin-eof)
-      (runtime-flush-stdout)
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-read-file arg0 arg1)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] [arg2 : (Ptr u8) (unsafe (string-data data))] [arg3 : i64 (length data)] (unsafe (runtime-write-file arg0 arg1 arg2 arg3)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-file-exists? arg0 arg1)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-read-file-status arg0 arg1)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] [arg2 : (Ptr u8) (unsafe (string-data data))] [arg3 : i64 (length data)] (unsafe (runtime-write-file-status arg0 arg1 arg2 arg3)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] [arg2 : (Ptr u8) (unsafe (string-data data))] [arg3 : i64 (length data)] (unsafe (runtime-append-file-status arg0 arg1 arg2 arg3)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-file-exists-status arg0 arg1)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-file-open-status arg0 arg1 0)))
+      (unsafe (runtime-file-close-status 1))
+      (let [arg1 : (Ptr u8) (unsafe (string-data data))] [arg2 : i64 (length data)] (unsafe (runtime-file-write-status 1 arg1 arg2)))
+      (unsafe (runtime-file-flush-status 1))
+      (unsafe (runtime-file-read-chunk-status 1 8))
+      (unsafe (runtime-file-read-chunk-bytes 1))
+      (unsafe (runtime-file-read-chunk-eof 1))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-fs-mkdir-status arg0 arg1)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-fs-remove-file-status arg0 arg1)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] (unsafe (runtime-fs-remove-dir-status arg0 arg1)))
+      (let [arg0 : (Ptr u8) (unsafe (string-data path))] [arg1 : i64 (length path)] [arg2 : (Ptr u8) (unsafe (string-data data))] [arg3 : i64 (length data)] (unsafe (runtime-fs-rename-status arg0 arg1 arg2 arg3)))
+      (unsafe (runtime-fs-process-id))
+      (unsafe (runtime-read-stdin-line))
+      (unsafe (runtime-read-stdin-bytes 1))
+      (unsafe (runtime-stdin-eof))
+      (unsafe (runtime-flush-stdout))
       0)))")
 
 (define (compiler-backend-private-io-fs-runtime-target-ok?
@@ -12631,22 +12590,22 @@ entry:
       true)))
 
 (define (compiler-backend-fs-runtime-source) : String
-  "(extern (process-id) : i64 (:symbol \"tl_fs_process_id\"))
-(extern (mkdir-status [arg0 : String]) : i64 (:symbol \"tl_fs_mkdir_status\"))
-(extern (remove-file-status [arg0 : String]) : i64 (:symbol \"tl_fs_remove_file_status\"))
-(extern (remove-dir-status [arg0 : String]) : i64 (:symbol \"tl_fs_remove_dir_status\"))
-(extern (rename-status [arg0 : String] [arg1 : String]) : i64 (:symbol \"tl_fs_rename_status\"))
+  "(unsafe (extern (process-id) : i64 (:symbol \"tl_fs_process_id\")))
+(unsafe (extern (mkdir-status [arg0 : String]) : i64 (:symbol \"tl_fs_mkdir_status\")))
+(unsafe (extern (remove-file-status [arg0 : String]) : i64 (:symbol \"tl_fs_remove_file_status\")))
+(unsafe (extern (remove-dir-status [arg0 : String]) : i64 (:symbol \"tl_fs_remove_dir_status\")))
+(unsafe (extern (rename-status [arg0 : String] [arg1 : String]) : i64 (:symbol \"tl_fs_rename_status\")))
 (define (main) : i64
   (let
     [dir : String \"target/typelisp-fs\"]
     [artifact : String \"target/typelisp-fs/artifact.o\"]
     [from : String \"target/typelisp-fs/from name\"]
     [to : String \"target/typelisp-fs/to name\"]
-    (+ (process-id)
-      (+ (mkdir-status \"target/typelisp-fs\")
-        (+ (remove-file-status artifact)
-          (+ (remove-dir-status dir)
-            (rename-status from to)))))))")
+    (+ (unsafe (process-id))
+      (+ (unsafe (mkdir-status \"target/typelisp-fs\"))
+        (+ (unsafe (remove-file-status artifact))
+          (+ (unsafe (remove-dir-status dir))
+            (unsafe (rename-status from to))))))))")
 
 (define (compiler-backend-fs-runtime-ok?) : bool
   (match (mir_text.emit-source (compiler-backend-fs-runtime-source))
@@ -12682,20 +12641,20 @@ entry:
     true))
 
 (define (compiler-backend-fs-current-dir-source) : String
-  "(extern (tl_fs_current_dir_status) : i64)
-(extern (tl_fs_current_dir) : String)
+  "(unsafe (extern (tl_fs_current_dir_status) : i64))
+(unsafe (extern (tl_fs_current_dir) : String))
 (define (current-dir-status) : i64
-  (tl_fs_current_dir_status))
+  (unsafe (tl_fs_current_dir_status)))
 (define (current-dir) : String
-  (tl_fs_current_dir))
+  (unsafe (tl_fs_current_dir)))
 (define (main) : i64
   (+ (current-dir-status) (length (current-dir))))")
 
 (define (compiler-backend-fs-current-dir-extern-source) : String
-  "(extern (tl_fs_current_dir_status) : i64)
-(extern (tl_fs_current_dir) : String)
+  "(unsafe (extern (tl_fs_current_dir_status) : i64))
+(unsafe (extern (tl_fs_current_dir) : String))
 (define (main) : i64
-  (+ (tl_fs_current_dir_status) (length (tl_fs_current_dir))))")
+  (+ (unsafe (tl_fs_current_dir_status)) (length (unsafe (tl_fs_current_dir)))))")
 
 (define (compiler-backend-fs-current-dir-extern-only-source-ok?
   [source : String]) : bool
@@ -13506,7 +13465,7 @@ entry:
 ;; match the count width; this makes the sized test/cmp instructions and the
 ;; narrow diagnostic normalization observable in each function body.
 (define (compiler-backend-scalar-shift-matrix-source) : String
-  "(extern (shift_matrix_count) : u64 (:symbol \"tl_arg_count\"))
+  "(unsafe (extern (shift_matrix_count) : u64 (:symbol \"tl_arg_count\")))
 (define (shift_u64_lit [count : u64]) : u64
   (let
     [seed : u64 (cast 1 : u64)]
@@ -13538,7 +13497,7 @@ entry:
     [f : i64 (cast (shift_ui32 (cast 1 : u32) (cast 0 : u32)) : i64)]
     [g : i64 (shift_si64 (cast 1 : i64) (cast 0 : i64))]
     [h : i64 (cast (shift_ui64 (cast 1 : u64) (cast 0 : u64)) : i64)]
-    [i : i64 (cast (shift_u64_lit (shift_matrix_count)) : i64)]
+    [i : i64 (cast (shift_u64_lit (unsafe (shift_matrix_count))) : i64)]
     (+ a (+ b (+ c (+ d (+ e (+ f (+ g (+ h i))))))))))")
 
 (define (compiler-backend-shift-count-reg [suffix : (& suffix str)]) : String
@@ -14516,7 +14475,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-export-symbol-fixed-fault-source) : String
-  "(extern (tl_oob_abort) : never)
+  "(unsafe (extern (tl_oob_abort) : never (:safe)))
 (define (oob-abort) (:export-symbol \"tl_oob_abort\") : never
   (tl_oob_abort))
 (define (main) : i64 0)")
@@ -14528,7 +14487,7 @@ entry:
     (lacks ".extern tl_oob_abort\n")))
 
 (define (compiler-backend-export-symbol-abort-string-source) : String
-  "(extern (runtime-abort [message : String]) : never (:symbol \"tl_abort_string\"))
+  "(unsafe (extern (runtime-abort [message : String]) : never (:symbol \"tl_abort_string\") (:safe)))
 (define (abort-string [message : String]) (:export-symbol \"tl_abort_string\") : never
   (runtime-abort message))
 (define (main) : i64 0)")
@@ -14570,9 +14529,9 @@ entry:
 (define (main) : i64 (bad))")
 
 (define (compiler-backend-export-symbol-extern-collision-source) : String
-  "(extern (imported) : i64 (:symbol \"dup_link\"))
+  "(unsafe (extern (imported) : i64 (:symbol \"dup_link\")))
 (define (exported) (:export-symbol \"dup_link\") : i64 42)
-(define (main) : i64 (imported))")
+(define (main) : i64 (unsafe (imported)))")
 
 (define (compiler-backend-export-symbol-diagnostics-ok?) : bool
   (and
@@ -14871,14 +14830,14 @@ entry:
   [expected : i64]) : bool
   (match (compiler-backend-emit-source-opt2-for-target
     (str_cat.str-cat
-      "(extern (tl_alloc [bytes : i64]) : u64)\n(extern (reserve [bytes : i64]) : "
+      "(unsafe (extern (tl_alloc [bytes : i64]) : u64))\n(unsafe (extern (reserve [bytes : i64]) : "
       result-type
       abi
       (str_cat.str-cat
         " (:symbol \""
         symbol
-        "\"))\n(define (main) : i64 (begin (tl_alloc 128) (reserve "
-        (str_cat.str-cat (string.int->string size) ") 42))")))
+        "\")))\n(define (main) : i64 (begin (unsafe (tl_alloc 128)) (unsafe (reserve "
+        (str_cat.str-cat (string.int->string size) ")) 42))")))
     target)
     [(Ok asm)
       (if (> expected 0)
@@ -15905,7 +15864,7 @@ entry:
         (not (= extern-id same-name-id))))))
 
 (define (compiler-backend-profile-runtime-source) : String
-  "(extern (tl_profile_alloc_total) : i64)
+  "(unsafe (extern (tl_profile_alloc_total) : i64 (:safe)))
 (define (main) : i64 (tl_profile_alloc_total))")
 
 (define (compiler-backend-profile-runtime-target-ok?
@@ -16004,18 +15963,18 @@ entry:
 (test
   backend-returning-extern-u32
   (check-returning-extern-calls
-    "(extern (value) : u32 (:symbol \"first_value\"))
-(extern (tl_div_abort) : u32 (:symbol \"second_value\"))
-(define (sum) (:cold) : i64 (+ (cast (value) : i64) (cast (tl_div_abort) : i64)))
+    "(unsafe (extern (value) : u32 (:symbol \"first_value\")))
+(unsafe (extern (tl_div_abort) : u32 (:symbol \"second_value\")))
+(define (sum) (:cold) : i64 (+ (cast (unsafe (value)) : i64) (cast (unsafe (tl_div_abort)) : i64)))
 (define (main) : i64 (sum))"))
 
 (test
   backend-returning-extern-unit
   (check-returning-extern-calls
-    "(extern (value) : u32 (:symbol \"first_value\"))
-(extern (tl_div_abort) : unit (:symbol \"second_value\"))
+    "(unsafe (extern (value) : u32 (:symbol \"first_value\")))
+(unsafe (extern (tl_div_abort) : unit (:symbol \"second_value\")))
 (define (sum) (:cold) : i64
-  (let [x (cast (value) : i64)] (tl_div_abort) (+ x 31)))
+  (let [x (cast (unsafe (value)) : i64)] (unsafe (tl_div_abort)) (+ x 31)))
 (define (main) : i64 (sum))"))
 
 ;; A `tl_` spelling must not select the runtime's internal convention: the
@@ -16025,10 +15984,10 @@ entry:
   (check-returning-extern-calls
     "(defstruct Wide (:repr c) (a u64) (b u64))
 (defstruct Large (:repr c) (a i64) (b i64) (c i64))
-(extern (value [arg : Large]) : Wide (:symbol \"first_value\"))
-(extern (tl_div_abort [arg : Large]) : Wide (:symbol \"second_value\"))
+(unsafe (extern (value [arg : Large]) : Wide (:symbol \"first_value\")))
+(unsafe (extern (tl_div_abort [arg : Large]) : Wide (:symbol \"second_value\")))
 (define (sum [arg : Large]) (:cold) : i64
-  (let [p : Wide (value arg)] [q : Wide (tl_div_abort arg)]
+  (let [p : Wide (unsafe (value arg))] [q : Wide (unsafe (tl_div_abort arg))]
     (+ (cast p.a : i64) (cast q.b : i64))))
 (define (main) : i64 (sum (Large 1 2 3)))"))
 
@@ -16051,11 +16010,11 @@ entry:
           "(defstruct S (:repr c) "
           fields
           ")
-(extern (make [n : u64]) : S (:symbol \"c_make\"))
-(extern (score [k : i64] [s : S]) : i64 (:symbol \"c_score\"))
+(unsafe (extern (make [n : u64]) : S (:symbol \"c_make\")))
+(unsafe (extern (score [k : i64] [s : S]) : i64 (:symbol \"c_score\")))
 (define (apply-make [f : (-> u64 S)]) (:cold) : S (f (cast 17 : u64)))
 (define (apply-score [f : (-> i64 S i64)] [s : S]) (:cold) : i64 (f 5 s))
-(define (main) : i64 (apply-score score (apply-make make)))")]
+(define (main) : i64 (apply-score (unsafe score) (apply-make (unsafe make))))")]
       [asm : String
         (match (compiler-backend-emit-source-opt2-for-target source (Windows))
           [(Ok text) text]
@@ -16771,18 +16730,18 @@ entry:
           (Linux)
           (Windows))]
       [source : String
-        "(extern foreign-data (:symbol \"foreign-exact\") : i64)
-(extern plain : i64)
-(extern (touch) : i64)
+        "(unsafe (extern foreign-data (:symbol \"foreign-exact\") : i64))
+(unsafe (extern plain : i64))
+(unsafe (extern (touch) : i64))
 (define saved : (MutPtr i64) (unsafe (ptr-addr-of foreign-data)))
 (define local : i64 7)
 (define (main) : i64
   (begin
-    (set! foreign-data 40)
-    (set! plain 2)
+    (unsafe (set! foreign-data 40))
+    (unsafe (set! plain 2))
     (set! local 9)
-    (touch)
-    (+ (unsafe (ptr-read saved)) (+ foreign-data (+ plain local)))))"]
+    (unsafe (touch))
+    (+ (unsafe (ptr-read saved)) (+ (unsafe foreign-data) (+ (unsafe plain) local)))))"]
       [emitted : be_state.ResultCompilerBackend
         (match (test_support.compiler-backend-lower-source-for-target
           source
@@ -17283,8 +17242,8 @@ entry:
 (define (compiler-backend-owned-object-payloads-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (match (mir_text.emit-source-for-target
-    "(extern (sink [value : String]) : i64)
-(define (main) : i64 (sink \"lower-owned-object-payload\"))"
+    "(unsafe (extern (sink [value : String]) : i64))
+(define (main) : i64 (unsafe (sink \"lower-owned-object-payload\")))"
     target)
     [(Ok text)
       (let
@@ -17322,22 +17281,22 @@ entry:
   (ir.compiler-ir-test-symbol name))
 
 (define (compiler-backend-runtime-helper-source) : String
-  "(extern (tl_alloc [arg0 : i64]) : i64)
-(extern (tl_substring [arg0 : i64] [arg1 : i64] [arg2 : i64]) : i64)
-(extern (tl_string_concat [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64]) : i64)
-(extern (tl_string_concat3 [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64] [arg5 : i64]) : i64)
-(extern (tl_string_concat4 [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64] [arg5 : i64] [arg6 : i64] [arg7 : i64]) : i64)
-(extern (tl_string_concat5 [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64] [arg5 : i64] [arg6 : i64] [arg7 : i64] [arg8 : i64] [arg9 : i64]) : i64)
-(extern (tl_int_to_string [arg0 : i64]) : String)
+  "(unsafe (extern (tl_alloc [arg0 : i64]) : i64))
+(unsafe (extern (tl_substring [arg0 : i64] [arg1 : i64] [arg2 : i64]) : i64))
+(unsafe (extern (tl_string_concat [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64]) : i64))
+(unsafe (extern (tl_string_concat3 [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64] [arg5 : i64]) : i64))
+(unsafe (extern (tl_string_concat4 [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64] [arg5 : i64] [arg6 : i64] [arg7 : i64]) : i64))
+(unsafe (extern (tl_string_concat5 [arg0 : i64] [arg1 : i64] [arg2 : i64] [arg3 : i64] [arg4 : i64] [arg5 : i64] [arg6 : i64] [arg7 : i64] [arg8 : i64] [arg9 : i64]) : i64))
+(unsafe (extern (tl_int_to_string [arg0 : i64]) : String))
 (define (main) : i64
   (begin
-    (tl_alloc 8)
-    (tl_substring 0 0 0)
-    (tl_string_concat 0 0 0 0)
-    (tl_string_concat3 0 0 0 0 0 0)
-    (tl_string_concat4 0 0 0 0 0 0 0 0)
-    (tl_string_concat5 0 0 0 0 0 0 0 0 0 0)
-    (tl_int_to_string 1)
+    (unsafe (tl_alloc 8))
+    (unsafe (tl_substring 0 0 0))
+    (unsafe (tl_string_concat 0 0 0 0))
+    (unsafe (tl_string_concat3 0 0 0 0 0 0))
+    (unsafe (tl_string_concat4 0 0 0 0 0 0 0 0))
+    (unsafe (tl_string_concat5 0 0 0 0 0 0 0 0 0 0))
+    (unsafe (tl_int_to_string 1))
     42))")
 
 (define (compiler-backend-no-stdlib-forwarding-labels? [asm : String]) : bool
@@ -17588,12 +17547,12 @@ entry:
 (define (compiler-backend-file-handle-open-close-runtime-ok?) : bool
   (asm-ok?
     (mir_text.emit-source
-      "(extern (io.file-open-status [arg0 : String] [arg1 : i64]) : i64 (:symbol \"tl_file_open_status\"))
-(extern (io.file-close-status [arg0 : i64]) : i64 (:symbol \"tl_file_close_status\"))
+      "(unsafe (extern (io.file-open-status [arg0 : String] [arg1 : i64]) : i64 (:symbol \"tl_file_open_status\")))
+(unsafe (extern (io.file-close-status [arg0 : i64]) : i64 (:symbol \"tl_file_close_status\")))
 (define (main) : i64
   (let
-    [handle : i64 (io.file-open-status \"input.txt\" 0)]
-    (+ handle (io.file-close-status handle))))")
+    [handle : i64 (unsafe (io.file-open-status \"input.txt\" 0))]
+    (+ handle (unsafe (io.file-close-status handle)))))")
     (lacks ".L_tl_file_open_status:\n" ".L_tl_file_close_status:\n")
     (has
       "    call tl_file_open_status\n"
@@ -20073,7 +20032,7 @@ entry:
     "C export names and collision diagnostics")
   (let
     [source : String
-      "(extern address (:symbol \"tl_entry_address\") : u8)
+      "(unsafe (extern address (:symbol \"tl_entry_address\") : u8))
 (define (entry [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tl_entry_address\") : i64 (+ a b c d e f))
 (define (main) : i64 (cast (unsafe (ptr->int (ptr-addr-of address))) : i64))"]
     (test.assert-true
@@ -20091,7 +20050,7 @@ entry:
       "the C entry and its address alias resolve to one defined COFF symbol"))
   (test.assert-true
     (match (mir_text.emit-source-for-target
-      "(extern address (:symbol \"_tl_storage\") : u8)
+      "(unsafe (extern address (:symbol \"_tl_storage\") : u8))
 (define storage : i64 42)
 (define (main) : i64 (cast (unsafe (ptr->int (ptr-addr-of address))) : i64))"
       (Windows))
@@ -20435,37 +20394,37 @@ entry:
       (io.panic "small array/tuple global init backend emission failed")]))
 
 (define (compiler-backend-direct-stack-params-source) : String
-  "(extern (ext_sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64)
-(extern (ext_ref_sink [p : (MutPtr i64)]) : i64)
+  "(unsafe (extern (ext_sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64))
+(unsafe (extern (ext_ref_sink [p : (MutPtr i64)]) : i64))
 (define (dsp_leaf [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
   (+ g h))
 (define (dsp_reader [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
-  (let [r : i64 (ext_sink a b c d e f)]
+  (let [r : i64 (unsafe (ext_sink a b c d e f))]
     (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ r (+ g h))))))
 (define (dsp_mut [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
-  (let [r : i64 (ext_sink a b c d e f)]
+  (let [r : i64 (unsafe (ext_sink a b c d e f))]
     (when (> r 0) (set! g (+ g 1)))
     (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ r (+ g h))))))
 (define (dsp_addr [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
   (let [p : (MutPtr i64) (unsafe (ptr-addr-of g))]
-    (let [r : i64 (ext_ref_sink p)]
+    (let [r : i64 (unsafe (ext_ref_sink p))]
       (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ r h))))))
 (define (dsp_narrow [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i32] [h : bool]) : i64
-  (let [r : i64 (ext_sink a b c d e f)]
+  (let [r : i64 (unsafe (ext_sink a b c d e f))]
     (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ r (+ (cast g : i64) (if h 1 0)))))))
 (define (dsp_tc_cal [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
-  (let [r : i64 (ext_sink a b c d e f)]
+  (let [r : i64 (unsafe (ext_sink a b c d e f))]
     (if (= r -999)
       (dsp_tc_cal a b c d e f g h)
       (+ r (+ g h)))))
 (define (dsp_tc_stk [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
-  (let [r : i64 (ext_sink a b c d e f)]
+  (let [r : i64 (unsafe (ext_sink a b c d e f))]
     (dsp_tc_cal (+ r a) b c d e f h g)))
 (define (dsp_tr_cal [x : i64]) : i64
-  (let [r : i64 (ext_sink x x x x x x)]
+  (let [r : i64 (unsafe (ext_sink x x x x x x))]
     (if (= r -999) (dsp_tr_cal r) (+ r 1))))
 (define (dsp_tr_reg [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
-  (let [r : i64 (ext_sink a b c d e f)]
+  (let [r : i64 (unsafe (ext_sink a b c d e f))]
     (dsp_tr_cal (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ r (+ g h)))))))
 (define keep0 : (-> i64 i64 i64 i64 i64 i64 i64 i64 i64) dsp_leaf)
 (define keep1 : (-> i64 i64 i64 i64 i64 i64 i64 i64 i64) dsp_reader)
@@ -20702,18 +20661,18 @@ entry:
 ;; (registers) with `u` (stack), so `u` is copied at entry and `t` is stored
 ;; into its slots. Both are true tail jumps, on Win64 too.
 (define (compiler-backend-tail-group-stack-source) : String
-  "(extern (ext_sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64)
+  "(unsafe (extern (ext_sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64))
 (define (tg_cal [a : i64] [s : (& (Slice i64))] [t : (& (Slice i64))] [u : (& (Slice i64))] [x : i64] [y : i64]) : i64
   (if (= a -999)
     (tg_cal a t s u y x)
     (+ (+ a (array-ref s 0)) (+ (array-ref t 0) (+ (array-ref u 1) (+ x y))))))
 (define (tg_fwd [a : i64] [s : (& (Slice i64))] [t : (& (Slice i64))] [u : (& (Slice i64))] [x : i64] [y : i64]) : i64
-  (let [r : i64 (ext_sink a a a a x x)]
+  (let [r : i64 (unsafe (ext_sink a a a a x x))]
     (if (= r -999)
       (tg_fwd r s t u x y)
       (tg_cal (+ r a) s t u x y))))
 (define (tg_swap [a : i64] [s : (& (Slice i64))] [t : (& (Slice i64))] [u : (& (Slice i64))] [x : i64] [y : i64]) : i64
-  (let [r : i64 (ext_sink a a a a x x)]
+  (let [r : i64 (unsafe (ext_sink a a a a x x))]
     (if (= r -999)
       (tg_swap r s t u x y)
       (tg_cal (+ r a) s u t x y))))
@@ -20821,8 +20780,8 @@ entry:
   ;; tail calls retain the 32-byte home area.
   (let
     [src : String
-      "(extern (ext_c6 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64)
-(extern (ext_c2 [a : i64] [b : i64]) : i64)
+      "(unsafe (extern (ext_c6 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64))
+(unsafe (extern (ext_c2 [a : i64] [b : i64]) : i64))
 (define (int_leaf8 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
   (+ g h))
 (define (int_rec8 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) : i64
@@ -20832,11 +20791,11 @@ entry:
 (define (call_int8 [x : i64]) : i64
   (int_rec8 x 2 3 4 5 6 7 8))
 (define (call_ext6 [x : i64]) : i64
-  (ext_c6 x 2 3 4 5 6))
+  (unsafe (ext_c6 x 2 3 4 5 6)))
 (define (tail_to_int [x : i64]) : i64
   (int_rec8 x 2 3 4 5 6 7 8))
 (define (tail_to_ext [x : i64]) : i64
-  (ext_c2 x 9))
+  (unsafe (ext_c2 x 9)))
 (define (call_cfunc [fp : (CFunc non-null (-> i64 i64 i64 i64 i64 i64))] [x : i64]) : i64
   (fp x 2 3 4 5))
 (define keep_int8 : (-> i64 i64 i64 i64 i64 i64 i64 i64 i64) int_leaf8)
@@ -21747,14 +21706,14 @@ entry:
   (let
     [src : String
       "(defstruct Pair (a i64) (b i64))
-(extern (ext_c_touch [x : i64]) : i64)
+(unsafe (extern (ext_c_touch [x : i64]) : i64))
 (define (make_pair [x : i64] [y : i64]) : Pair
   (if (< x 0)
     (Pair y x)
     (Pair x y)))
 (define (peek_pair [p : (& p Pair)] [n : i64]) : i64
   (if (<= n 0)
-    (+ (ext_c_touch p.a) p.b)
+    (+ (unsafe (ext_c_touch p.a)) p.b)
     (+ 1 (peek_pair p (- n 1)))))
 (define (int_sink [s : Pair] [k : i64]) : i64
   (if (<= k 0)
@@ -21770,7 +21729,7 @@ entry:
 (define (w64_plat [x : i64] [y : i64] [k : i64]) : i64
   (let
     [a : Pair (make_pair x y)]
-    [c : i64 (ext_c_touch k)]
+    [c : i64 (unsafe (ext_c_touch k))]
     (+ c (+ a.a a.b))))
 (define (w64_tail [f : (-> Pair i64 i64)] [s : Pair] [k : i64]) : i64
   (f s k))
@@ -22259,17 +22218,17 @@ entry:
   backend-spilled-addr-of-remat-linux-and-windows
   (let
     [source : String
-      "(extern (ext_touch [p : (MutPtr i64)] [v : i64]) : i64)
+      "(unsafe (extern (ext_touch [p : (MutPtr i64)] [v : i64]) : i64))
 (define (remat_addr_multi [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64
   (let [x : i64 (+ a b)]
     [p : (MutPtr i64) (unsafe (ptr-addr-of x))]
-    [r0 : i64 (ext_touch p (+ c d))]
-    [r1 : i64 (ext_touch p (+ e f))]
-    [r2 : i64 (ext_touch p (+ r0 r1))]
-    [r3 : i64 (ext_touch p (+ a c))]
-    [r4 : i64 (ext_touch p (+ b d))]
-    [r5 : i64 (ext_touch p (+ c e))]
-    [r6 : i64 (ext_touch p (+ d f))]
+    [r0 : i64 (let [v : i64 (+ c d)] (unsafe (ext_touch p v)))]
+    [r1 : i64 (let [v : i64 (+ e f)] (unsafe (ext_touch p v)))]
+    [r2 : i64 (let [v : i64 (+ r0 r1)] (unsafe (ext_touch p v)))]
+    [r3 : i64 (let [v : i64 (+ a c)] (unsafe (ext_touch p v)))]
+    [r4 : i64 (let [v : i64 (+ b d)] (unsafe (ext_touch p v)))]
+    [r5 : i64 (let [v : i64 (+ c e)] (unsafe (ext_touch p v)))]
+    [r6 : i64 (let [v : i64 (+ d f)] (unsafe (ext_touch p v)))]
     (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ (+ (+ r0 r1) (+ r2 r3)) (+ (+ r4 r5) r6))))))
 (define keep0 : (-> i64 i64 i64 i64 i64 i64 i64) remat_addr_multi)
 (define (main) : i64 (remat_addr_multi 1 2 3 4 5 6))"]

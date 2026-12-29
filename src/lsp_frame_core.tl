@@ -7953,6 +7953,27 @@
   (:cold) : lvf.LspDeclEntry
   (lvf.LspDeclEntry "" "" 0 0 0 0 0 0 0 13 false))
 
+;; Where the definition form that `text[i]` opens starts: inside
+;; `(unsafe ...)`, else at I itself.
+(define (lsp-unsafe-inner-start [text : (& text str)] [i : i64] [n : i64])
+  (:cold) : i64
+  (let
+    [head : i64 (source_text.source-text-skip-space text (+ i 1) n)]
+    [head-end : i64 (lsp-scan-ident text head n)]
+    (if (string.eq (string.substring text head (- head-end head)) "unsafe")
+      (let
+        [inner : i64 head-end]
+        [done : bool false]
+        (while (not done)
+          (set! inner (source_text.source-text-skip-space text inner n))
+          (if (and (< inner n) (= (string.string-ref text inner) ';'))
+            (set! inner (source_text.source-text-skip-line text inner n))
+            (set! done true)))
+        (if (and (< inner n) (= (string.string-ref text inner) '('))
+          inner
+          i))
+      i)))
+
 (define (lsp-decl-kind-at [text : (& text str)] [i : i64] [n : i64])
   (:cold) : String
   (let
@@ -8023,13 +8044,14 @@
             (when
               (= depth 1)
               (let
-                [name-off : i64 (lsp-def-name-offset-at text i n)]
+                [inner : i64 (lsp-unsafe-inner-start text i n)]
+                [name-off : i64 (lsp-def-name-offset-at text inner n)]
                 (when
                   (>= name-off 0)
                   (let
                     [name : String (lsp-symbol-at-offset text name-off)]
-                    [kind : String (lsp-decl-kind-at text i n)]
-                    [symbol-kind : i64 (lsp-decl-symbol-kind-at text i n)]
+                    [kind : String (lsp-decl-kind-at text inner n)]
+                    [symbol-kind : i64 (lsp-decl-symbol-kind-at text inner n)]
                     [form-end : i64 (lsp-skip-paren-group text i n)]
                     [form-start-lc : LspLineCol
                       (lsp-line-col-cache-at-offset! (&mut lc-cache) text i)]

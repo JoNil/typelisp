@@ -2945,7 +2945,9 @@
 ;; A store with room for the multi-dozen occurrences the growth tests build.
 (define (normalize-test-large-store
   [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
-  (match (typed.typed-store-new lease (typed.TypedLimits 512 1024 128 1000000))
+  (match (fixture.typed-store-new
+    lease
+    (typed.TypedLimits 512 1024 128 1000000))
     [(typed.TypedStoreResult.Ok store) store]
     [_ (io.panic "normalize fixture large store")]))
 

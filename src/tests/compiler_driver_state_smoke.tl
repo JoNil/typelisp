@@ -14,6 +14,7 @@
 (import compiler_typecheck_core as tc_core)
 (import compiler_typecheck_core_tests as core_tests)
 (import compiler_intern as ci)
+(import compiler_intern_tests as intern_tests)
 (import compiler_specialize as spec)
 (import compiler_specialize_tests as spec_tests)
 (import compiler_parse_core as parser)
@@ -52,7 +53,7 @@
         (=
           (load.compiler-load-session-state-intern-floor-value session-b)
           (ci.intern-compat-state-pool-len b))
-        (> (ci.intern-compat-state-persistent-arena-floor-mark b) 0)))))
+        (> (intern_tests.intern-compat-state-persistent-arena-floor-mark b) 0)))))
 
 (define (driver-state-smoke-installed-ok? [a : ci.InternCompatState]) : bool
   (let

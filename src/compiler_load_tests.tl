@@ -1005,7 +1005,7 @@
 (emit-generated VecI64)
 (define value : i64 1)
 (define (pub [x : i64]) (:export-symbol \"pub\") : i64 x)
-(extern (foreign [x : i64]) : i64)
+(unsafe (extern (foreign [x : i64]) : i64 (:safe)))
 (unsafe (extern (danger [x : i64]) : i64))
 (defstruct Resource (:cleanup close-resource) (:must-use) (fd i64 (:cleanup close-fd)))
 (defenum Maybe (:cleanup close-maybe) (:must-use) (None) (Some i64 (:cleanup close-i64)))
@@ -2569,7 +2569,7 @@
                         (= after.rows warm.rows)
                         (= after.origins.runs warm.origins.runs)
                         (= after.origins.occurrences warm.origins.occurrences)
-                        (= (ast.ast-node-protected-journal-count) 0)
+                        (= (ast_tests.ast-node-protected-journal-count) 0)
                         (match (ast.ast-node-get node)
                           [(Var id) (= id cbi.compiler-builtin-id-fix-input)]
                           [_ false])
@@ -4736,13 +4736,13 @@
     [main-path-id : i64
       (load.compiler-load-source-path-id "C:/pkg/src/main.tl")]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-path-cons-with-owner-id
+      (ast_tests.ast-decl-path-cons-with-owner-id
         "target/exp/compiler-load-owner/stdlib/runtime.tl"
         runtime-path-id
-        (ast.ast-decl-path-cons-with-owner-id
+        (ast_tests.ast-decl-path-cons-with-owner-id
           "C:/pkg/src/main.tl"
           main-path-id
-          (ast.ast-decl-path-cons-with-owner-id
+          (ast_tests.ast-decl-path-cons-with-owner-id
             "C:/pkg/src/main.tl"
             main-path-id
             (ast.ast-decl-path-list-new))))]
@@ -7920,6 +7920,8 @@
     [mod-comptime : i64 (load.compiler-load-source-path-id "stdlib.comptime")]
     [mod-other : i64 (load.compiler-load-source-path-id "app.other")]
     [raw-id : i64 (load.compiler-load-source-path-id "stdlib/comptime.tl")]
+    [forged-id : i64
+      (load.compiler-load-source-path-id "forged/stdlib/comptime.tl")]
     [other-id : i64 (load.compiler-load-source-path-id "src/other.tl")]
     [embedded-path : String "<embedded-stdlib>:stdlib/comptime.tl"]
     [embedded-id : i64 (load.compiler-load-source-path-id (& embedded-path))]
@@ -7964,19 +7966,25 @@
           [holder-dedup : i64
             (sym_i64_env.sym-i64-lookup-id-or (& out-seen) dedup-key -1)]
           [closure-ok? : bool
-            (<
-              (load.compiler-load-imported-closure-identity-clash
-                (& out-decls)
-                (& out-paths)
-                out-seen).holder
-              0)]
+            (match (load.compiler-load-check-imported-closure
+              (& (load.compiler-load-serial-test-session-state))
+              (& out-decls)
+              (& out-paths)
+              out-seen
+              true)
+              [(Ok) true]
+              [(Err _) false])]
+          [seen-forged : sym_i64_env.SymI64Env
+            (sym_i64_env.sym-i64-bind-id out-seen mod-comptime forged-id)]
           [forged-rejected? : bool
-            (>=
-              (load.compiler-load-imported-closure-identity-clash
-                (& out-decls)
-                (& out-paths)
-                seen0).holder
-              0)]
+            (match (load.compiler-load-check-imported-closure
+              (& (load.compiler-load-serial-test-session-state))
+              (& out-decls)
+              (& out-paths)
+              seen-forged
+              true)
+              [(Ok) false]
+              [(Err _) true])]
           [same-id-ok? : bool
             (and
               (load.compiler-load-same-source-path-id? embedded-id embedded-id)
@@ -8582,3 +8590,109 @@
   (unless
     (compiler-load-pkg-manifest-github-validation-ok?)
     (io.panic "manifest git/github validation test failed")))
+
+(test
+  compiler-load-source-identity-canonical-roots
+  (let
+    [cwd : String (load.compiler-load-invocation-cwd)]
+    [abs-src : String (load.compiler-load-join-root-path (& cwd) "src")]
+    [abs-encoder : String
+      (load.compiler-load-join-root-path
+        (& abs-src)
+        "native_link_manifest_encoder.tl")]
+    [abs-roots : svec.Vec
+      (compiler-load-string-vec-one (string.copy (& abs-src)))]
+    [rel-roots : svec.Vec (compiler-load-string-vec-one "src")]
+    (unless
+      (and
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "src/native_link_manifest_encoder.tl"
+            "/w/src")
+          "native_link_manifest_encoder")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "/w/src/nested/helper.tl"
+            "src")
+          "nested.helper")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w/v1.2"
+            "target/in-memory/sub/mod.tl"
+            "/w/v1.2/target/in-memory")
+          "sub.mod")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "src/v1.2/helper.tl"
+            "/w/src")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w"
+            "src_extra/helper.tl"
+            "/w/src")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "/w/sub"
+            "../outside.tl"
+            ".")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            ""
+            "src/helper.tl"
+            "")
+          "src.helper")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            ""
+            "../outside.tl"
+            ".")
+          "")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "C:\\w"
+            "src\\native_link_manifest_encoder.tl"
+            "C:\\w\\src")
+          "native_link_manifest_encoder")
+        (string.eq
+          (load.compiler-load-source-identity-below-root-at
+            "C:/w"
+            "C:\\w\\src\\nested\\helper.tl"
+            "src")
+          "nested.helper")
+        (cfg
+          windows
+          (and
+            (string.eq
+              (load.compiler-load-source-identity-below-root-at
+                "C:/w"
+                "src/native_link_manifest_encoder.tl"
+                "c:/w/src")
+              "native_link_manifest_encoder")
+            (string.eq
+              (load.compiler-load-source-identity-below-root-at
+                "C:\\w"
+                "src\\Nested\\Helper.tl"
+                "C:\\W\\SRC")
+              "Nested.Helper"))
+          true)
+        (string.eq
+          (load.compiler-load-source-identity
+            (& load.compiler-load-active-session-state)
+            "src/native_link_manifest_encoder.tl"
+            "src/tests"
+            (& abs-roots))
+          "native_link_manifest_encoder")
+        (string.eq
+          (load.compiler-load-source-identity
+            (& load.compiler-load-active-session-state)
+            (& abs-encoder)
+            "src/tests"
+            (& rel-roots))
+          "native_link_manifest_encoder"))
+      (io.panic "source identity canonical root test failed"))))

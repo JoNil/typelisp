@@ -18,11 +18,6 @@
   (None)
   (Symbols (symbols.CompilerResolutionLease context)))
 
-(define (typed-resolution-unavailable
-  [_state : (& context ci.InternCompatState)]) : (TypedResolutionAuthority
-    context)
-  TypedResolutionAuthority.None)
-
 ;; A lease is a value fixed at construction. A different body, pool, interner
 ;; or resolver is a different lease, built by `typed-body-lease` with a fresh
 ;; serial; a store validates a lease in full before it first accepts that
@@ -555,10 +550,20 @@
   (serial u32)
   (source own.OwnershipSource))
 
+;; The kinds of `TypedType.view`.
+(define (typed-view-none) : i64
+  0)
+
+(define (typed-view-loan) : i64
+  1)
+
+(define (typed-view-part) : i64
+  2)
+
 (defstruct TypedType
   (serial u32)
-  ;; Whether this is a view, a move-only value reached through a loan: 0 no,
-  ;; 1 one whose uses go through that loan, 2 one that is reached as the part
+  ;; Whether this is a view, a move-only value reached through a loan: `loan`
+  ;; is one whose uses go through that loan, `part` one that is reached as what
   ;; it stands for, so that each reference the part holds keeps its own loans
   ;; (a pattern's binder of such a part). No view may move out of its owner.
   ;; Its Region may also be the active allocation region. Keep these records
@@ -608,7 +613,7 @@
   (place-count i64)
   (call-count i64)
   ;; The record capacity charged so far, shared by the seven record tables
-  ;; (`typed-reserve-records!`), and the opening capacity each table starts at.
+  ;; and the opening capacity each table starts at.
   (record-capacity i64)
   (initial-record-capacity i64)
   ;; Committed arena lender publications (ArenaOwner calls, ArenaScope
@@ -616,8 +621,7 @@
   ;; decrements it, so it may overcount but never misses a mint. Zero means
   ;; the body has no lender and normalization skips all lender work.
   (lender-sites i64)
-  ;; Whether a type record of a view reached as its part was added
-  ;; (`TypedType.view` 2). Sticky as `lender-sites` is.
+  ;; Whether a type record of a view was added. Sticky as `lender-sites` is.
   (part-views? bool)
   ;; Type record index + 1 by shallow type (`typed-type-add!`), 0 empty; the
   ;; used count includes entries a rollback left stale past `type-count`.
@@ -736,11 +740,6 @@
         (* limits.children (comptime (size-of (type TypedOccurrenceId))))
         (* limits.attempts (comptime (size-of (type TypedCheckpoint))))))))
 
-(define (typed-store-new
-  [lease : (& lease (TypedBodyLease intern))]
-  [limits : TypedLimits]) : TypedStoreResult
-  (typed-store-new-reserved lease limits limits))
-
 ;; Production inference does not know the selected occurrence count in advance.
 ;; Start small and charge later growth as it occurs, without traversing the AST
 ;; or replaying inference to predict storage. The configured maxima remain hard.
@@ -825,7 +824,7 @@
           false
           0
           ;; Each record table is allocated when it is first needed
-          ;; (`typed-reserve-records!`), within the charged capacity.
+          ;; within the charged capacity.
           (__tl_make-array TypedOccurrence 0)
           (__tl_make-array TypedBinder 0)
           (__tl_make-array TypedProjection 0)
@@ -1053,21 +1052,6 @@
     [(TypedTable.Calls) (array-length store.calls)]
     [(TypedTable.Origins) (array-length store.origins)]
     [(TypedTable.Types) (array-length store.types)]))
-
-(define (typed-reserve-records!
-  [store : (&mut store TypedStore)]
-  [lease : (& lease (TypedBodyLease intern))]
-  [needed : i64]
-  [table : TypedTable]) : TypedResult
-  (typed-charge-fast! store lease 1)
-  (cond
-    [(or (< needed 0) (> needed store.limits.records))
-      (typed-resource-fail! store TypedError.Budget)]
-    [(> needed store.record-capacity)
-      (typed-grow-records! store lease needed table)]
-    [(> needed (typed-table-length (& store) (& table)))
-      (typed-grow-table! store (& table) needed)]
-    [else (TypedResult.Ok unit)]))
 
 (defmacro (typed-mint-reserve!
   [store : Expr]
@@ -1328,11 +1312,23 @@
       (set!
         (array-ref store.types store.type-count)
         (TypedType handle.serial view type))
-      (when (= view 2) (set! store.part-views? true))
+      (when (!= view (typed-view-none)) (set! store.part-views? true))
       (set! store.type-count (+ store.type-count 1))
       (set! (array-ref store.type-slots slot) store.type-count)
       (set! store.type-slots-used (+ store.type-slots-used 1))
       (TypedTypeIdResult.Ok (TypedTypeId handle)))))
+
+;; Which kind of view the value of `binder` is.
+(define (typed-binder-view
+  [store : (& store TypedStore)]
+  [binder : (& binder TypedBinderId)]) : i64
+  (array-ref
+    store.types
+    (array-ref store.binders binder.handle.index).type.handle.index).view)
+
+;; Which kind of view the value that place `index` names is.
+(define (typed-place-view [store : (& store TypedStore)] [index : i64]) : i64
+  (array-ref store.types (array-ref store.places index).type.handle.index).view)
 
 ;; Which kind of view (`TypedType.view`) a value of `type` moved out of `place`
 ;; comes out of: that of the binder it is an owned part of, and 0 when its path
@@ -1343,12 +1339,9 @@
   [place : (& place TypedPlaceId)]
   [type : (& type ast.AstType)]) : i64
   (if (typed-reference-type? type)
-    0
+    (typed-view-none)
     (match (& (array-ref store.places place.handle.index).kind)
-      [(TypedPlaceKind.Root binder)
-        (array-ref
-          store.types
-          (array-ref store.binders binder.handle.index).type.handle.index).view]
+      [(TypedPlaceKind.Root binder) (typed-binder-view store binder)]
       [(TypedPlaceKind.Projection parent step)
         (let
           [container : i64
@@ -1359,6 +1352,40 @@
             store
             parent
             (& (array-ref store.types container).value)))])))
+
+;; Which kind of view the value of occurrence `row` is, a place's the storage it
+;; names. A read asks its binder, whatever type it was published with, and a
+;; part moved out of a view is one too.
+(define (typed-row-view
+  [store : (& store TypedStore)]
+  [row : (& row TypedOccurrence)]) : i64
+  (let
+    [type (& (array-ref store.types row.type.handle.index))]
+    (match (& row.operation)
+      [(TypedOperation.Read binder) (typed-binder-view store binder)]
+      [(TypedOperation.MovePlace place)
+        (typed-moved-view store place (& type.value))]
+      [_ type.view])))
+
+;; `typed-row-view` of occurrence `id`, where forming a place takes nothing by
+;; itself. Every question about a value's ownership starts here, before its type.
+(define (typed-value-view
+  [store : (& store TypedStore)]
+  [id : (& id TypedOccurrenceId)]) : i64
+  (let
+    [row (& (array-ref store.occurrences id.handle.index))]
+    (match (& row.operation)
+      [(TypedOperation.FormPlace _) (typed-view-none)]
+      [_ (typed-row-view store row)])))
+
+;; The value of match arm `arm`, its second child.
+(define (typed-arm-value [store : (& store TypedStore)] [arm : i64]) : TypedOccurrenceId
+  (TypedOccurrenceId
+    (typed-handle-copy
+      (&
+        (array-ref
+          store.children
+          (+ (array-ref store.occurrences arm).child-start 1)).handle))))
 
 ;; The index of the binder `place` starts at.
 (define (typed-place-binder

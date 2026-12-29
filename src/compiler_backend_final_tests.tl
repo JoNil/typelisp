@@ -226,9 +226,9 @@
   (let
     [src
       (if bridges
-        "(extern (image) : i64 (:symbol \"tl_tlci_call_image_entry\"))
-(extern (macro-entry) : i64 (:symbol \"tl_tlci_call_macro_entry\"))
-(define (main) : i64 (+ (image) (macro-entry)))"
+        "(unsafe (extern (image) : i64 (:symbol \"tl_tlci_call_image_entry\")))
+(unsafe (extern (macro-entry) : i64 (:symbol \"tl_tlci_call_macro_entry\")))
+(define (main) : i64 (+ (unsafe (image)) (unsafe (macro-entry))))"
         "(define (main) : i64 42)")]
     (match (test_support.compiler-backend-lower-source-for-target src target)
       [(Err _) (io.panic "startup fixture failed to lower")]
