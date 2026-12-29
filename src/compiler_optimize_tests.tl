@@ -113133,33 +113133,33 @@ return %3"]
         (if (string.eq mode "driver-cycle")
           "function @bounce(p=%0:u64, x=%1:i64) -> i64 vars 3 {\nentry:\n%2 = call drive(%0, %1) : i64\nreturn %2\n}\n"
           "")
-        "function @drive(p=%0:u64, x=%1:i64) -> i64 vars 20 {
+        "function @drive(p=%0:u64, x=%1:i64) -> i64 vars 13 {
        entry:
        "
         (if (string.eq mode "driver-cycle")
-          "%16 = call bounce(%0, %1) : i64\n"
+          "%9 = call bounce(%0, %1) : i64\n"
           "")
         "%2 = call guard(%1) : i64
-         %10 = alloc i64
-         %11 = addr_of %10 storage 8
+         %3 = alloc i64
+         %4 = addr_of %3 storage 8
          jump inner
        inner:
        "
         (if aggregate?
           (str_cat.str-cat
-            "%12 = call payload([sret arg 0] %11, %0, %2) : u64\n"
+            "%5 = call payload([sret arg 0] %4, %0, %2) : u64\n"
             (if (string.eq mode "split")
               "jump other\nother:\n"
               "")
             (if (string.eq mode "alias")
-              "%13 = call payload([sret arg 0] %11, %11, %2) : u64\n"
-              "%13 = call payload([sret arg 0] %11, %0, %2) : u64\n")
-            "%14 = load %11 : i64\n")
-          "%14 = call payload(%0, %2, %2, %2, %2, %2, %2, %2) : i64\n")
-        "%15 = gt %14, 0 : bool
-       branch %15, inner, finish
+              "%6 = call payload([sret arg 0] %4, %4, %2) : u64\n"
+              "%6 = call payload([sret arg 0] %4, %0, %2) : u64\n")
+            "%7 = load %4 : i64\n")
+          "%7 = call payload(%0, %2, %2, %2, %2, %2, %2, %2) : i64\n")
+        "%8 = gt %7, 0 : bool
+       branch %8, inner, finish
        finish:
-         return %14
+         return %7
        }
        function @guard(n=%0:i64) -> i64 vars 2 {
        entry:
@@ -113293,8 +113293,8 @@ return %3"]
                     (string.eq mode "near")
                     (test.assert-true
                       (and
-                        (> (opt.opt-function-frame driver) 3000)
-                        (<= (opt.opt-function-frame driver) 3072))
+                        (> (opt.opt-inline-function-frame-vars driver) 3000)
+                        (<= (opt.opt-inline-function-frame-vars driver) 3072))
                       "two copies fit only just below the cumulative frame cap"))
                   (test.assert-true
                     (opt.opt-verify-ok? (& (opt.opt-verify-function driver)))
