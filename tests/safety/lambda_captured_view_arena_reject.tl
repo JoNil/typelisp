@@ -151,5 +151,33 @@
               (return g.b)))))
       1)))
 
+(define (same-lifetime-with-arena [g : (& x (G x))]) : i64
+  (with-arena
+    z
+    (let
+      [_f
+        (lambda () : (Box (&mut x V))
+          g.b)]
+      1)))
+
+(define (same-lifetime-fn-type [g : (& x (G x))]) : i64
+  (let
+    [f : (-> (Box (&mut x V)))
+      (lambda () : (Box (&mut x V))
+        g.b)]
+    (let
+      [_r (f)]
+      1)))
+
+(define (same-lifetime-explicit-view-mut [g : (& x (G x))]) : i64
+  (with-arena
+    z
+    (begin
+      (close
+        (deref
+          ((lambda () : (in x (Box (&mut x V)))
+              g.b))))
+      1)))
+
 (define (main) : i64
   0)

@@ -93,6 +93,16 @@
       [r (f)]
       (read-v (& (deref (deref r)))))))
 
+(define (ok-lambda-capture-same-lifetime-view [g : (& x (G x))]) : i64
+  (with-arena
+    z
+    (let
+      [f
+        (lambda () : (in x (Box (&mut x V)))
+          g.b)]
+      [r (f)]
+      (read-v (& (deref (deref r)))))))
+
 (define (main) : i64
   (let
     [bits : i64 0]
@@ -110,7 +120,11 @@
           (ok-with-mut-ref-match (&mut g))
           (when (= (ok-with-copy-field (& g)) 5) (set! bits (+ bits 8)))
           (when (= (ok-lambda-param-view (& g)) 9) (set! bits (+ bits 16)))
-          (when (= (ok-lambda-capture-view (& g)) 9) (set! bits (+ bits 32))))
+          (when
+            (and
+              (= (ok-lambda-capture-view (& g)) 9)
+              (= (ok-lambda-capture-same-lifetime-view (& g)) 9))
+            (set! bits (+ bits 32))))
         (when (= (read-v (& v1)) 42) (set! bits (+ bits 4)))))
     (let
       [v3 (V.A (S (box 3) 1))]

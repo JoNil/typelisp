@@ -33,6 +33,9 @@ view_12873_lambda_nested_view_to_owned_reject|check-fail|tests/safety/lambda_cap
 view_12873_lambda_explicit_view_mut_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:133:11|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
 view_12873_lambda_indirect_view_mut_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:141:21|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
 view_12873_lambda_explicit_return_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:151:23|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_same_lifetime_with_arena_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:160:11|error[E0208]: typecheck: cannot move a `(Box (&mut x V))` out of a shared reference
+view_12873_lambda_same_lifetime_fn_type_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:167:9|error[E0208]: typecheck: cannot move a `(Box (&mut x V))` out of a shared reference
+view_12873_lambda_same_lifetime_explicit_view_mut_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:178:11|error[E0208]: typecheck: cannot move a `(Box (&mut x V))` out of a shared reference
 
 # Valid neighbours for both #12871 and #12873
 view_with_mut_lambda_ok|run-exit|tests/safety/view_with_mut_lambda_ok.tl|127|-

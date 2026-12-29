@@ -101680,9 +101680,9 @@
                   ast.AstMaybeType.No)]))]
         [(Err message) (TcLambdaSignature.Err message)])]))
 
-;; Drop outer non-arena region tags from `ty` that `declared` does not name, so
-;; a lambda declared to return an owned value does not silently inherit a view's
-;; tag from its body (#12873).
+;; Drop outer non-arena region tags from `ty` that `declared` does not declare
+;; as outer `Region` tags, so a lambda declared to return an owned value does
+;; not silently inherit a view's tag from its body (#12873).
 (define (tc-strip-undeclared-view-regions
   [env : TcTypeEnv]
   [declared : (& declared ast.AstType)]
@@ -101697,7 +101697,7 @@
             (ast.ty-node-get inner))]
         (if (or
           (tc-selected-arena-region? env region)
-          (tc-type-pred-any? declared 0 region))
+          (tc-type-outer-has-region? declared region))
           (ast.ast-ty-region region (& rest))
           rest))]
     [_ ty]))
