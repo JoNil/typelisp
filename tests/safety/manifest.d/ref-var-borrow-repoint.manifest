@@ -1,0 +1,31 @@
+# Safety corpus cases: borrowing a reference variable pins it against reassignment/replace while live (#12657), and reassigned local reference cursors use opaque referents soundly (#12655).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+ref_var_borrow_if_join_set_reject|check-fail|tests/safety/ref_var_borrow_if_join_set_reject.tl|tests/safety/ref_var_borrow_if_join_set_reject.tl:21:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_cond_join_set_reject|check-fail|tests/safety/ref_var_borrow_cond_join_set_reject.tl|tests/safety/ref_var_borrow_cond_join_set_reject.tl:18:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_match_join_set_reject|check-fail|tests/safety/ref_var_borrow_match_join_set_reject.tl|tests/safety/ref_var_borrow_match_join_set_reject.tl:25:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_plain_set_reject|check-fail|tests/safety/ref_var_borrow_plain_set_reject.tl|tests/safety/ref_var_borrow_plain_set_reject.tl:18:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_mut_shared_set_reject|check-fail|tests/safety/ref_var_borrow_mut_shared_set_reject.tl|tests/safety/ref_var_borrow_mut_shared_set_reject.tl:22:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_mut_exclusive_set_reject|check-fail|tests/safety/ref_var_borrow_mut_exclusive_set_reject.tl|tests/safety/ref_var_borrow_mut_exclusive_set_reject.tl:22:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_two_phase_mut_set_reject|check-fail|tests/safety/ref_var_borrow_two_phase_mut_set_reject.tl|tests/safety/ref_var_borrow_two_phase_mut_set_reject.tl:25:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_two_phase_sibling_set_reject|check-fail|tests/safety/ref_var_borrow_two_phase_sibling_set_reject.tl|tests/safety/ref_var_borrow_two_phase_sibling_set_reject.tl:24:15|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_implicit_sibling_set_reject|check-fail|tests/safety/ref_var_borrow_implicit_sibling_set_reject.tl|tests/safety/ref_var_borrow_implicit_sibling_set_reject.tl:21:15|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_field_replace_reject|check-fail|tests/safety/ref_var_borrow_field_replace_reject.tl|tests/safety/ref_var_borrow_field_replace_reject.tl:27:10|error[E0207]: typecheck: cannot mutably borrow borrowed place `w.r`
+ref_var_borrow_loop_backedge_reject|check-fail|tests/safety/ref_var_borrow_loop_backedge_reject.tl|tests/safety/ref_var_borrow_loop_backedge_reject.tl:27:15|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_struct_held_reject|check-fail|tests/safety/ref_var_borrow_struct_held_reject.tl|tests/safety/ref_var_borrow_struct_held_reject.tl:25:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_tuple_held_reject|check-fail|tests/safety/ref_var_borrow_tuple_held_reject.tl|tests/safety/ref_var_borrow_tuple_held_reject.tl:21:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_call_returned_reject|check-fail|tests/safety/ref_var_borrow_call_returned_reject.tl|tests/safety/ref_var_borrow_call_returned_reject.tl:24:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_nested_reborrow_reject|check-fail|tests/safety/ref_var_borrow_nested_reborrow_reject.tl|tests/safety/ref_var_borrow_nested_reborrow_reject.tl:22:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_var_borrow_mut_target_write_reject|check-fail|tests/safety/ref_var_borrow_mut_target_write_reject.tl|tests/safety/ref_var_borrow_mut_target_write_reject.tl:21:11|error[E0207]: typecheck: cannot assign to borrowed place `r`
+ref_cursor_loop_write_initial_reject|check-fail|tests/safety/ref_cursor_loop_write_initial_reject.tl|tests/safety/ref_cursor_loop_write_initial_reject.tl:22:15|error[E0207]: typecheck: cannot assign to borrowed place `g.m.a`
+ref_cursor_loop_write_repoint_reject|check-fail|tests/safety/ref_cursor_loop_write_repoint_reject.tl|tests/safety/ref_cursor_loop_write_repoint_reject.tl:24:15|error[E0207]: typecheck: cannot assign to borrowed place `g.o.a`
+ref_cursor_loop_move_target_reject|check-fail|tests/safety/ref_cursor_loop_move_target_reject.tl|tests/safety/ref_cursor_loop_move_target_reject.tl:28:16|error[E0207]: typecheck: cannot move borrowed place `g`
+ref_cursor_loop_repoint_ok|run-exit|tests/safety/ref_cursor_loop_repoint_ok.tl|42|-
+ref_var_borrow_diverging_arg_ok|run-exit|tests/safety/ref_var_borrow_diverging_arg_ok.tl|42|-
+ref_var_borrow_dead_holder_escape_ok|run-exit|tests/safety/ref_var_borrow_dead_holder_escape_ok.tl|42|-
+ref_var_borrow_cleanup_holder_escape_reject|check-fail|tests/safety/ref_var_borrow_cleanup_holder_escape_reject.tl|tests/safety/ref_var_borrow_cleanup_holder_escape_reject.tl:22:10|error[E0207]: typecheck: cannot move borrowed place `h`
+ref_var_borrow_array_elem_escape_ok|run-exit|tests/safety/ref_var_borrow_array_elem_escape_ok.tl|42|-
+ref_var_borrow_array_elem_write_reject|check-fail|tests/safety/ref_var_borrow_array_elem_write_reject.tl|tests/safety/ref_var_borrow_array_elem_write_reject.tl:26:11|error[E0207]: typecheck: cannot assign to borrowed place `arr`
+ref_var_store_array_rhs_repoint_reject|check-fail|tests/safety/ref_var_store_array_rhs_repoint_reject.tl|tests/safety/ref_var_store_array_rhs_repoint_reject.tl:14:15|error[E0207]: typecheck: a stored value cannot change `r`, which its own store goes through; bind the value with `let` first
+ref_var_store_field_rhs_repoint_reject|check-fail|tests/safety/ref_var_store_field_rhs_repoint_reject.tl|tests/safety/ref_var_store_field_rhs_repoint_reject.tl:18:15|error[E0207]: typecheck: a stored value cannot change `r`, which its own store goes through; bind the value with `let` first
+ref_var_store_array_index_repoint_reject|check-fail|tests/safety/ref_var_store_array_index_repoint_reject.tl|tests/safety/ref_var_store_array_index_repoint_reject.tl:15:17|error[E0207]: typecheck: an index cannot change `r`, which its own store goes through; bind the index with `let` first

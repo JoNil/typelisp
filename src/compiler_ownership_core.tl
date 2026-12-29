@@ -275,7 +275,8 @@
   (place i64)
   (parent i64)
   (exclusive? bool)
-  (shallow? bool))
+  (shallow? bool)
+  (pin? bool))
 
 (defenum OwnershipAccess
   (Read)
@@ -773,7 +774,7 @@
             (if (< idx 0)
               -2
               idx))])]
-    (OwnershipLoan p parent exclusive? false)))
+    (OwnershipLoan p parent exclusive? false false)))
 
 (define (ownership-terminator-goto
   [body-id : (& body-id OwnershipBodyId)]
@@ -4080,6 +4081,7 @@
   [grant : i64]
   [write? : bool]
   [shallow? : bool]
+  [inv? : bool]
   [work : (&mut work i64)]
   [limit : i64]) : i64
   (let
@@ -4156,6 +4158,7 @@
             (unless
               (or
                 exempt?
+                (and inv? (array-ref body.loans i).pin?)
                 (and
                   (> place (array-ref body.loans i).place)
                   (array-ref body.loans i).shallow?)
@@ -4223,8 +4226,24 @@
                (OwnershipInstruction.Reborrow l))
             (array-ref body.loans l).shallow?]
           [_ false]))]
+    [inv? : bool
+      (and
+        (< instruction (array-length instrs))
+        (match (& (array-ref instrs instruction))
+          [(OwnershipInstruction.Invalidate _) true]
+          [_ false]))]
     [conflict : i64
-      (ownership-loan-conflict body live state place grant write? s work limit)]
+      (ownership-loan-conflict
+        body
+        live
+        state
+        place
+        grant
+        write?
+        s
+        inv?
+        work
+        limit)]
     (cond
       [(= conflict -2)
         (ownership-failure
@@ -7611,7 +7630,12 @@
             (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref loans i)
-            (OwnershipLoan loan.place loan.parent loan.exclusive? loan.shallow?))
+            (OwnershipLoan
+              loan.place
+              loan.parent
+              loan.exclusive?
+              loan.shallow?
+              loan.pin?))
           (set! (array-ref loan-sources i) (ownership-source-copy loan-source))
           (set! i (+ i 1))))
       (set! i 0)

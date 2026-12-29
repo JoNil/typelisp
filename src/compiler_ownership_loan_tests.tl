@@ -16,6 +16,7 @@
       -1
       parent)
     exclusive?
+    false
     false))
 
 (define (loan-test-op [kind : i64] [loan : i64] [place : i64]) : own.OwnershipInstruction
@@ -1311,6 +1312,7 @@
                             place
                             grant
                             (= access 1)
+                            false
                             false
                             (&mut fused-work)
                             limit)]
