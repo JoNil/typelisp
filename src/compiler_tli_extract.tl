@@ -2162,8 +2162,7 @@
       (tli-extract-write-set! out facts (& spawn-reads-out))
       (tli-extract-spawn-call-set! out ctx roots (& spawn-calls-out))
       (tli-extract-spawn-call-set! out ctx roots (& plain-calls-out))
-      ;; A call of a dispatch is not followed.
-      (tli.tli-call-flow-opaque)
+      (array-ref facts.call-flow index)
       -1
       (cast 0 : u8)
       0
