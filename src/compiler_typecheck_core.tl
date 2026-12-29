@@ -163467,13 +163467,6 @@
       (tc-checked-let-binding-facts-finish!
         (tc-job-state-checked-let-binding-facts job-state))
       (surface_facts.surface-typecheck-facts-clear!)
-      (cfg
-        (any
-          compiler-surface-producer
-          compiler-build-identity
-          embedded-stdlib-tlci)
-        (surface_facts.surface-typecheck-facts-recording-abort!)
-        unit)
       (tc-unbound-suggestion-snapshot-reset!)
       (tc-type-walk-table-release! job-state)
       (tc-job-state-release-scratch-arenas! job-state)
