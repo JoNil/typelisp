@@ -4631,6 +4631,114 @@
     (test.assert-i64-eq (dir-entry-count (& out)) 1 "all stages cleaned")
     (cleanup-test-tree (& root))))
 
+;; Diagnostic formatters for concurrent cutover failures.
+(define (rooted-outcome-name [outcome : (& rooted.Outcome)]) : String
+  (match outcome
+    [(Ok) (string.copy "Ok")]
+    [(InvalidComponent) (string.copy "InvalidComponent")]
+    [(InvalidUtf8 off)
+      (cat.str-cat (string.copy "InvalidUtf8(") (string.int->string off) ")")]
+    [(NameTooLong) (string.copy "NameTooLong")]
+    [(NotFound) (string.copy "NotFound")]
+    [(AlreadyExists) (string.copy "AlreadyExists")]
+    [(UnsafeResolution) (string.copy "UnsafeResolution")]
+    [(WrongKind) (string.copy "WrongKind")]
+    [(PermissionDenied) (string.copy "PermissionDenied")]
+    [(Unsupported) (string.copy "Unsupported")]
+    [(IoFailure) (string.copy "IoFailure")]
+    [(Cancelled) (string.copy "Cancelled")]
+    [(LengthMismatch) (string.copy "LengthMismatch")]
+    [(WriteFailure) (string.copy "WriteFailure")]
+    [(ModeFailure) (string.copy "ModeFailure")]
+    [(FlushFailure) (string.copy "FlushFailure")]
+    [(CloseFailure) (string.copy "CloseFailure")]
+    [(Closed) (string.copy "Closed")]
+    [(SharingViolation) (string.copy "SharingViolation")]
+    [(ReadOnly) (string.copy "ReadOnly")]
+    [(CrossDevice) (string.copy "CrossDevice")]))
+
+(define (commit-status-name [status : (& txn.CommitStatus)]) : String
+  (match status
+    [(CommitInvalidStage) (string.copy "CommitInvalidStage")]
+    [(CommitPreFailure) (string.copy "CommitPreFailure")]
+    [(CommittedCurrent) (string.copy "CommittedCurrent")]
+    [(CommittedThenSuperseded) (string.copy "CommittedThenSuperseded")]
+    [(CommittedDurabilityFailed) (string.copy "CommittedDurabilityFailed")]
+    [(CommittedSelectedVerifyFailed)
+      (string.copy "CommittedSelectedVerifyFailed")]
+    [(CommittedCurrentVerifyFailed)
+      (string.copy "CommittedCurrentVerifyFailed")]))
+
+(define (stage-failure-name [kind : (& txn.StageFailureKind)]) : String
+  (match kind
+    [(Ok) (string.copy "Ok")]
+    [(Cancelled) (string.copy "Cancelled")]
+    [(SizeOverflow) (string.copy "SizeOverflow")]
+    [(ZeroProgress) (string.copy "ZeroProgress")]
+    [(ShortInput) (string.copy "ShortInput")]
+    [(InputChanged) (string.copy "InputChanged")]
+    [(ModeMismatch) (string.copy "ModeMismatch")]
+    [(LinkCountMismatch) (string.copy "LinkCountMismatch")]
+    [(LengthMismatch) (string.copy "LengthMismatch")]
+    [(DigestMismatch) (string.copy "DigestMismatch")]
+    [(DigestError) (string.copy "DigestError")]
+    [(VerifierRejected code)
+      (cat.str-cat
+        (string.copy "VerifierRejected(")
+        (string.int->string code)
+        ")")]
+    [(SelectedIdentityMismatch) (string.copy "SelectedIdentityMismatch")]
+    [(DurabilityNotSatisfied) (string.copy "DurabilityNotSatisfied")]
+    [(UnsupportedDurability) (string.copy "UnsupportedDurability")]
+    [(RootedError out)
+      (cat.str-cat
+        (string.copy "RootedError(")
+        (rooted-outcome-name (& out))
+        ")")]
+    [_ (string.copy "OtherStageFailure")]))
+
+(define (format-commit-failure [rep : (& txn.CommitReport)]) : String
+  (cat.str-cat
+    (string.copy "status=")
+    (commit-status-name (& rep.status))
+    " primary="
+    (stage-failure-name (& rep.primary))
+    " rename="
+    (rooted-outcome-name (& rep.rename-operation))
+    "/"
+    (rooted-outcome-name (& rep.rename-close))
+    " selected="
+    (stage-failure-name (& rep.selected-verify))
+    " current="
+    (stage-failure-name (& rep.current-verify))
+    "/"
+    (rooted-outcome-name (& rep.current-close))
+    " durability="
+    (rooted-outcome-name (& rep.durability-outcome))
+    " cleanup=("
+    (if (txn.cleanup-ok? (& rep.cleanup))
+      "ok"
+      "FAIL")
+    " writers="
+    (rooted-outcome-name (& rep.cleanup.writer-close))
+    " readers="
+    (rooted-outcome-name (& rep.cleanup.readers-close))
+    " id="
+    (rooted-outcome-name (& rep.cleanup.stage-identity))
+    "/"
+    (rooted-outcome-name (& rep.cleanup.stage-identity-close))
+    " unlink="
+    (rooted-outcome-name (& rep.cleanup.unlink-components))
+    " rmdir="
+    (rooted-outcome-name (& rep.cleanup.remove-stage))
+    "/"
+    (rooted-outcome-name (& rep.cleanup.remove-stage-close))
+    " stage-close="
+    (rooted-outcome-name (& rep.cleanup.stage-close))
+    " parent-close="
+    (rooted-outcome-name (& rep.cleanup.parent-close))
+    ")"))
+
 ;; Globals & workers for real OS-thread concurrent writer tests.
 (define test-conc-out : String
   "")
@@ -4646,7 +4754,7 @@
         (if (= worker-id 0)
           (string.copy "concurrent-writer-alpha-payload")
           (string.copy "concurrent-writer-beta-different-payload")))]
-    (for [_i (iterator.range 0 10)]
+    (for [iter (iterator.range 0 10)]
       (let
         [v
           (make-verified-primary
@@ -4664,11 +4772,36 @@
             (& req)
             length-tag-verifier
             rooted.never-cancelled)]
-        (unless (txn.commit-fully-clean? (& rep)) (return 10))
+        (unless
+          (txn.commit-fully-clean? (& rep))
+          (let
+            [detail : String (format-commit-failure (& rep))]
+            (io.eprintln
+              "concurrent-writer-worker {} iter {} not clean: {}"
+              worker-id
+              iter
+              (& detail)))
+          (return 10))
         (if test-conc-equal-mode
-          (unless (txn.commit-current? (& rep)) (return 11))
+          (unless
+            (txn.commit-current? (& rep))
+            (let
+              [detail : String (format-commit-failure (& rep))]
+              (io.eprintln
+                "concurrent-writer-worker {} iter {} not current: {}"
+                worker-id
+                iter
+                (& detail)))
+            (return 11))
           (unless
             (or (txn.commit-current? (& rep)) (txn.commit-superseded? (& rep)))
+            (let
+              [detail : String (format-commit-failure (& rep))]
+              (io.eprintln
+                "concurrent-writer-worker {} iter {} bad status: {}"
+                worker-id
+                iter
+                (& detail)))
             (return 12)))))
     0))
 
@@ -4771,6 +4904,230 @@
       (dir-entry-count (& out))
       1
       "different writers left no stages")
+    (cleanup-test-tree (& root))))
+
+;; Globals & workers for tight back-to-back replace-entry! concurrency stress
+;; (exercises Windows NTFS FILE_SHARE_DELETE on ReplaceExisting handles with
+;; concurrent open-reader and a held destination reader).
+(define test-rapid-out : String
+  "")
+(define test-rapid-count : i64
+  32)
+
+(define (rapid-replace-writer-worker [worker-id : i64]) : i64
+  (let
+    [out : String (string.copy (& test-rapid-out))]
+    [stage-name : String
+      (cat.str-cat (string.copy "rapid-stage-") (string.int->string worker-id))]
+    (with
+      ([parent
+          (rooted.open-root (& out) rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (rooted.ok? (rooted.directory-status (& parent)).operation)
+        (return 30))
+      (with
+        ([stage
+            (rooted.reopen-directory
+              (& parent)
+              (& stage-name)
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (rooted.ok? (rooted.directory-status (& stage)).operation)
+          (return 31))
+        (for [i (iterator.range 0 test-rapid-count)]
+          (let
+            [src : String
+              (cat.str-cat (string.copy "f-") (string.int->string i))]
+            [cut : rooted.Mutation
+              (rooted.replace-entry!
+                (& stage)
+                (& src)
+                (& parent)
+                "rapid-shared.bin"
+                rooted.never-cancelled)]
+            (unless
+              (and
+                (rooted.ok? cut.operation)
+                (or
+                  (rooted.ok? cut.close)
+                  (match cut.close
+                    [(Closed) true]
+                    [_ false])))
+              (let
+                [op-name : String (rooted-outcome-name (& cut.operation))]
+                [cl-name : String (rooted-outcome-name (& cut.close))]
+                (io.eprintln
+                  "rapid-replace-writer {} iter {} failed: op={} close={}"
+                  worker-id
+                  i
+                  (& op-name)
+                  (& cl-name)))
+              (return 32))))
+        (unless (rooted.ok? (rooted.close-directory! (&mut stage))) (return 33)))
+      (unless (rooted.ok? (rooted.close-directory! (&mut parent))) (return 34)))
+    0))
+
+(define (rapid-replace-reader-worker) : i64
+  (let
+    [out : String (string.copy (& test-rapid-out))]
+    (with
+      ([parent
+          (rooted.open-root (& out) rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (rooted.ok? (rooted.directory-status (& parent)).operation)
+        (return 40))
+      (for [_i (iterator.range 0 64)]
+        (let
+          [buf : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 64))]
+          (with
+            ([r
+                (rooted.open-reader
+                  (& parent)
+                  "rapid-shared.bin"
+                  rooted.continue-read)
+                rooted.drop-reader])
+            (let
+              [st : rooted.Status (rooted.reader-status (& r))]
+              (unless
+                (rooted.ok? st.operation)
+                (let
+                  [op-name : String (rooted-outcome-name (& st.operation))]
+                  [cl-name : String (rooted-outcome-name (& st.close))]
+                  (io.eprintln
+                    "rapid-replace-reader open failed: op={} close={}"
+                    (& op-name)
+                    (& cl-name)))
+                (return 41))
+              (match (rooted.read-into!
+                (&mut r)
+                (byte_buf.as-mut-bytes (&mut buf))
+                64
+                rooted.continue-read)
+                [(Ok n)
+                  (let
+                    [got : String
+                      (string.substring (& (byte_buf.to-string buf)) 0 n)]
+                    (unless
+                      (or
+                        (string.eq (& got) "rapid-initial-seed")
+                        (string.eq (& got) "rapid-payload-writer-0")
+                        (string.eq (& got) "rapid-payload-writer-1-longer"))
+                      (return 42)))]
+                [(Err why)
+                  (let
+                    [why-name : String (rooted-outcome-name (& why))]
+                    (io.eprintln
+                      "rapid-replace-reader read failed: {}"
+                      (& why-name)))
+                  (return 43)])
+              (unless (rooted.ok? (rooted.close-reader! (&mut r))) (return 44))))))
+      (unless (rooted.ok? (rooted.close-directory! (&mut parent))) (return 45)))
+    0))
+
+;; 17b. Regression test for #13289: tight concurrent replace-entry! bursts with
+;;      a held destination reader and concurrent open-reader loop.
+(test
+  replace-entry-concurrent-share-delete-stress
+  (let
+    [root (make-test-root "typelisp-txn-rapid-replace")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "rapid-shared.bin")]
+    (make-dir-checked (& out))
+    (write-raw-file (& final-path) "rapid-initial-seed")
+    ;; Pre-stage all files before spawning threads so both writers execute
+    ;; tight back-to-back replace-entry! loops with maximal NTFS overlap.
+    (for [w (iterator.range 0 2)]
+      (let
+        [sdir
+          (join-path
+            (& out)
+            (&
+              (cat.str-cat (string.copy "rapid-stage-") (string.int->string w))))]
+        [payload : String
+          (if (= w 0)
+            (string.copy "rapid-payload-writer-0")
+            (string.copy "rapid-payload-writer-1-longer"))]
+        (make-dir-checked (& sdir))
+        (for [i (iterator.range 0 test-rapid-count)]
+          (write-raw-file
+            (&
+              (join-path
+                (& sdir)
+                (& (cat.str-cat (string.copy "f-") (string.int->string i)))))
+            (& payload)))))
+    (set! test-rapid-out (string.copy (& out)))
+    (with
+      ([parent
+          (rooted.open-root (& out) rooted.never-cancelled)
+          rooted.drop-directory])
+      (test.assert-true
+        (rooted.ok? (rooted.directory-status (& parent)).operation)
+        "rapid stress open-root")
+      ;; Hold a destination reader open across the entire concurrent burst.
+      (with
+        ([held
+            (rooted.open-reader
+              (& parent)
+              "rapid-shared.bin"
+              rooted.continue-read)
+            rooted.drop-reader])
+        (test.assert-true
+          (rooted.ok? (rooted.reader-status (& held)).operation)
+          "rapid stress held reader")
+        (match (unsafe
+          (thread.spawn rapid-replace-writer-worker 0))
+          [(ThreadSpawnErr _) (test.assert-true false "spawn rapid w0")]
+          [(ThreadSpawnOk w0)
+            (match (unsafe
+              (thread.spawn rapid-replace-writer-worker 1))
+              [(ThreadSpawnErr _) (test.assert-true false "spawn rapid w1")]
+              [(ThreadSpawnOk w1)
+                (let
+                  [r-rc (rapid-replace-reader-worker)]
+                  [rc0
+                    (match (unsafe
+                      (thread.join w0))
+                      [(ThreadJoinOk code) code]
+                      [(ThreadJoinErr _) -1])]
+                  [rc1
+                    (match (unsafe
+                      (thread.join w1))
+                      [(ThreadJoinOk code) code]
+                      [(ThreadJoinErr _) -1])]
+                  (test.assert-i64-eq rc0 0 "rapid writer 0 clean")
+                  (test.assert-i64-eq rc1 0 "rapid writer 1 clean")
+                  (test.assert-i64-eq r-rc 0 "rapid reader clean"))])])
+        ;; The held reader must still read the original unlinked payload cleanly.
+        (let
+          [buf : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 64))]
+          (match (rooted.read-into!
+            (&mut held)
+            (byte_buf.as-mut-bytes (&mut buf))
+            64
+            rooted.continue-read)
+            [(Ok n)
+              (test.assert-true
+                (string.eq
+                  (& (string.substring (& (byte_buf.to-string buf)) 0 n))
+                  "rapid-initial-seed")
+                "held reader preserved initial bytes")]
+            [(Err _) (test.assert-true false "held reader read ok")]))
+        (test.assert-true
+          (rooted.ok? (rooted.close-reader! (&mut held)))
+          "held reader close ok"))
+      (test.assert-true
+        (rooted.ok? (rooted.close-directory! (&mut parent)))
+        "rapid stress close parent"))
+    (let
+      [final-got (read-raw-string (& final-path))]
+      (test.assert-true
+        (or
+          (string.eq (& final-got) "rapid-payload-writer-0")
+          (string.eq (& final-got) "rapid-payload-writer-1-longer"))
+        "rapid stress left complete winning payload"))
     (cleanup-test-tree (& root))))
 
 ;; 18. Final symlink replacement without traversal, post-cutover symlink
