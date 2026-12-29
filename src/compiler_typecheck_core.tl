@@ -162338,6 +162338,13 @@
     ;; A `&mut` reached through a shared reference: the `&mut` borrow rule
     ;; (`tc-borrow-place-result-type`), whatever form writes through it.
     [(= access 7) (tc-borrow-through-shared-message)]
+    [(= access 11)
+      (tc-kind-message
+        (cdiag.CompilerTypecheckKind.BorrowViolation)
+        (str_cat.str-cat
+          "typecheck: an index cannot change `"
+          name
+          "`, which its own borrow goes through; bind the index with `let` first"))]
     [else (tc-borrow-check-read-message name)]))
 
 ;; A binder and field path as the legacy checkers render it (`h.items`,
