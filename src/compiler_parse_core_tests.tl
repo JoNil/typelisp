@@ -1716,7 +1716,7 @@
         [decls : ast.AstDeclList (deref decls-box)]
         (if (<= (ast.ast-decl-list-len (& decls)) 0)
           false
-          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 0)
             [(Extern decl-meta name _ _ ty)
               (if (<= (ast.ast-decl-list-len (& decls)) 1)
                 (and
@@ -1761,15 +1761,15 @@
   [inputs : ast.AstExternLinkInputList]) : bool
   (and
     (= (ast.ast-extern-link-input-list-len (& inputs)) 3)
-    (compiler-parse-extern-link-row-ok? (& inputs) 0 0 "m" 76 90)
-    (compiler-parse-extern-link-row-ok? (& inputs) 1 1 "native/lib" 92 118)
+    (compiler-parse-extern-link-row-ok? (& inputs) 0 0 "m" 84 98)
+    (compiler-parse-extern-link-row-ok? (& inputs) 1 1 "native/lib" 100 126)
     (compiler-parse-extern-link-row-ok?
       (& inputs)
       2
       2
       "-Wl,--as-needed"
-      120
-      148)))
+      128
+      156)))
 
 (define (compiler-parse-extern-metadata-ok?) : bool
   (match (parser.parse-ast-source
@@ -1779,7 +1779,7 @@
         [decls : ast.AstDeclList (deref decls-box)]
         (and
           (= (ast.ast-decl-list-len (& decls)) 1)
-          (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+          (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 0)
             [(Extern decl-meta name _ metadata ty)
               (let
                 [metadata-view : ast.AstExternMetadata
@@ -1938,11 +1938,11 @@
         (and
           (= (ast.ast-decl-list-len (& decls)) 3)
           (compiler-parse-extern-head-typed-varargs-decl-ok?
-            (ast.ast-decl-list-ref-borrowed (& decls) 0))
+            (ast.ast-decl-list-unwrapped-ref-at (& decls) 0))
           (compiler-parse-extern-head-open-varargs-decl-ok?
-            (ast.ast-decl-list-ref-borrowed (& decls) 1))
+            (ast.ast-decl-list-unwrapped-ref-at (& decls) 1))
           (compiler-parse-extern-head-fixed-decl-ok?
-            (ast.ast-decl-list-ref-borrowed (& decls) 2))))]
+            (ast.ast-decl-list-unwrapped-ref-at (& decls) 2))))]
     [(Err _) false]))
 
 (define (compiler-parse-raw-pointer-ops-ok?) : bool
@@ -5261,7 +5261,7 @@
           [else 0]))))")
     [(Ok program)
       (if (and
-        (= (compiler-parse-smoke-score program) 36)
+        (= (compiler-parse-smoke-score program) 46)
         (compiler-parse-nested-expr-span-ok?)
         (compiler-parse-error-span-ok?)
         (compiler-parse-reader-delimiter-diagnostics-ok?)

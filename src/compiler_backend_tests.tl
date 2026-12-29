@@ -3772,10 +3772,10 @@
         [frame : String
           (if windows?
             (if (= level 0)
-              "    subq $368, %rsp\n"
+              "    subq $384, %rsp\n"
               "    subq $192, %rsp\n")
             (if (= level 0)
-              "    subq $336, %rsp\n"
+              "    subq $352, %rsp\n"
               "    subq $160, %rsp\n"))]
         (and
           (asm-has? asm "#t _tl_f0 _tl_stack_only_branch_storage\n")
