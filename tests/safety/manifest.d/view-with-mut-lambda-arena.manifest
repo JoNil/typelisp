@@ -1,0 +1,38 @@
+# Safety corpus cases for #12871 (`with` on view-routed `&mut`) and #12873 (lambda returning captured view inside arenas), plus valid neighbours.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+# #12871: `with` cleanup writes through a view-routed `&mut`
+view_12871_with_shared_repro_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:59:33|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_with_mut_live_borrow_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:71:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12871_with_mut_inner_borrow_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:83:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12871_nested_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:96:9|error[E0207]: typecheck: cannot mutably borrow borrowed place `g.e`
+view_12871_let_copy_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:106:20|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_if_join_views_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:116:17|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_if_join_owned_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:131:15|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_with_arena_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:142:25|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_move_aware_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:149:13|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_struct_view_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:157:23|error[E0208]: typecheck: cannot move a `(M p)` out of a shared reference
+view_12871_struct_field_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:162:23|error[E0208]: typecheck: cannot move a `(&mut p V)` out of a shared reference
+view_12871_struct_wrap_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:167:26|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_tuple_wrap_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:172:30|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_box_wrap_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:177:28|error[E0207]: typecheck: mutable borrow through a shared reference
+view_12871_arena_handle_with_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:182:23|error[E0208]: typecheck: cannot move a `(&mut p V)` out of a shared reference
+view_12871_assign_field_reject|check-fail|tests/safety/view_with_mut_reject.tl|tests/safety/view_with_mut_reject.tl:189:17|error[E0208]: typecheck: cannot move a `(&mut p V)` out of a shared reference
+
+# #12873: lambda returning captured view as owned/arena value
+view_12873_lambda_with_arena_repro_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:31:19|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_let_with_arena_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:41:11|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_unused_with_arena_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:52:11|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_unused_outside_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:59:9|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_begin_with_arena_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:69:13|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_if_with_arena_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:79:13|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_in_arena_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:90:15|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_with_escape_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:102:17|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_nested_owned_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:113:19|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_nested_view_to_owned_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:123:15|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_explicit_view_mut_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:133:11|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_indirect_view_mut_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:141:21|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+view_12873_lambda_explicit_return_reject|check-fail|tests/safety/lambda_captured_view_arena_reject.tl|tests/safety/lambda_captured_view_arena_reject.tl:151:23|error[E0208]: typecheck: cannot move a `(Box (&mut p V))` out of a shared reference
+
+# Valid neighbours for both #12871 and #12873
+view_with_mut_lambda_ok|run-exit|tests/safety/view_with_mut_lambda_ok.tl|127|-

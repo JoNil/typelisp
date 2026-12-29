@@ -28154,10 +28154,22 @@
                     ;; leaves a body as an arena's value (E0208). Any other
                     ;; region no parameter mentions is not known.
                     (and
-                      (match given
-                        [(ast.AstType.Region arena _)
-                          (tc-selected-arena-region-in? ctx regions arena)]
-                        [_ false])
+                      (let
+                        [cursor : ast.AstType (deref given)]
+                        [seen? : bool false]
+                        [all-arena? : bool true]
+                        (while all-arena?
+                          (match (& cursor)
+                            [(ast.AstType.Region arena next)
+                              (set! seen? true)
+                              (if (tc-selected-arena-region-in?
+                                ctx
+                                regions
+                                arena)
+                                (set! cursor (ast.ty-node-get next))
+                                (set! all-arena? false))]
+                            [_ (break)]))
+                        (and seen? all-arena?))
                       (not
                         (or
                           (tc-type-list-pred-any? args 0 region)
@@ -101668,6 +101680,28 @@
                   ast.AstMaybeType.No)]))]
         [(Err message) (TcLambdaSignature.Err message)])]))
 
+;; Drop outer non-arena region tags from `ty` that `declared` does not name, so
+;; a lambda declared to return an owned value does not silently inherit a view's
+;; tag from its body (#12873).
+(define (tc-strip-undeclared-view-regions
+  [env : TcTypeEnv]
+  [declared : (& declared ast.AstType)]
+  [ty : ast.AstType]) : ast.AstType
+  (match (& ty)
+    [(ast.AstType.Region region inner)
+      (let
+        [rest : ast.AstType
+          (tc-strip-undeclared-view-regions
+            env
+            declared
+            (ast.ty-node-get inner))]
+        (if (or
+          (tc-selected-arena-region? env region)
+          (tc-type-pred-any? declared 0 region))
+          (ast.ast-ty-region region (& rest))
+          rest))]
+    [_ ty]))
+
 (define (tc-lambda-return-type
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -101695,7 +101729,10 @@
           (& ret)
           "typecheck: lambda return type mismatch")
           [(ResultTcUnit.Ok)
-            (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
+            (ResultTcType.Ok
+              (tc-contextual-result-type
+                ret
+                (tc-strip-undeclared-view-regions env (& ret) body-ty)))]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))
