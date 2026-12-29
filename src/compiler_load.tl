@@ -9093,7 +9093,11 @@
               (return
                 (compiler-load-include-embedded-contents
                   state
-                  include-path
+                  (&
+                    (if (compiler-load-stdlib-import? include-path)
+                      (compiler-load-embedded-stdlib-provenance-path
+                        include-path)
+                      (string.copy include-path)))
                   pack?))])
           (match (compiler-load-fetched-source
             (& (compiler-load-session-invocation-paths-ref state))
