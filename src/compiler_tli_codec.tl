@@ -504,7 +504,7 @@
   (when
     (!= (bit-and row.effect-flags tli.tli-fn-has-indirect-effects) 0)
     (tli-write-u32! ctx (+ row.call-set 1)))
-  (for [role (iterator.range 0 4)]
+  (for [role (iterator.range 0 (array-length row.call-flow))]
     (tli-write-u64! ctx (array-ref row.call-flow role)))
   (tli-write-u64! ctx row.call-memory)
   (tli-write-u8! ctx (cast row.call-clean : i64))
@@ -2525,10 +2525,10 @@
   true)
 
 (define (tli-read-call-flow!
-  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : (Array i64 4)
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : (Array i64 5)
   (let
-    [facts : (Array i64 4) (make-array i64 4)]
-    (for [role (iterator.range 0 4)]
+    [facts : (Array i64 5) (make-array i64 5)]
+    (for [role (iterator.range 0 (array-length facts))]
       (let
         [fact : i64 (tli-read-u64! rd)]
         (when
@@ -2597,7 +2597,7 @@
       (if (= (bit-and effect-flags tli.tli-fn-has-indirect-effects) 0)
         -1
         (- (tli-read-u32! rd) 1))]
-    [call-flow : (Array i64 4) (tli-read-call-flow! rd)]
+    [call-flow : (Array i64 5) (tli-read-call-flow! rd)]
     [call-memory : i64 (cursor.read-u64! (&mut rd.cursor))]
     [call-clean-raw : i64 (cursor.read-u8! (&mut rd.cursor))]
     [return-alias : i64 (cursor.read-u64! (&mut rd.cursor))]
@@ -2762,7 +2762,7 @@
   (read-counted-ordered!
     rd
     tli.TliFnDecl
-    149
+    157
     (tli-read-fn-decl! rd pool directory)
     previous
     item
@@ -2848,7 +2848,7 @@
           (tli-skim-set! rd (&mut rows.call-sets)))
         ;; Call flow, call memory and cleanliness, the return alias, then the
         ;; compact body's offset, length and digest.
-        (tli-skim-bytes! rd 93)
+        (tli-skim-bytes! rd 101)
         (tli.TliFnRowRef
           at
           name-id
@@ -2871,7 +2871,7 @@
   [pool : (& pool TliPool)]) : tli.TliFnRows
   (let
     [count : i64
-      (tli-read-count! rd 149 (comptime (size-of (type tli.TliFnRowRef))))]
+      (tli-read-count! rd 157 (comptime (size-of (type tli.TliFnRowRef))))]
     [out : tli.TliFnRows
       (tli.TliFnRows (__tl_make-array tli.TliFnRowRef count) 0 0)]
     [index : i64 0]
@@ -3973,7 +3973,9 @@
     [types : i64 (array-length record.arena-call-types)]
     [bad : bool
       (or
-        (>= record.assumed-call-set sets)
+        (and
+          (!= record.assumed-call-set tli.tli-assume-any)
+          (>= record.assumed-call-set sets))
         (> record.skimmed-fns.call-sets sets))]
     (for [index (iterator.range 0 (array-length record.functions))]
       (when

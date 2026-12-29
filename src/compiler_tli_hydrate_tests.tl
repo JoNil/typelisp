@@ -1740,7 +1740,7 @@
           -1
           -1
           -1
-          (tli.tli-call-flow-opaque)
+          (array 0 0 0 0 tli.tli-call-flow-own)
           -1
           (cast 0 : u8)
           0
@@ -2888,7 +2888,7 @@
       [(string.eq damage "call-clean")
         ;; Row head, two empty lists, the `i64` result, flags, mask, no extras
         ;; and five sets precede the call flow and call memory.
-        (set! (array-ref wire (+ row-at 27 4 4 1 4 8 4 20 32 8)) (cast 16 : u8))]
+        (set! (array-ref wire (+ row-at 27 4 4 1 4 8 4 20 40 8)) (cast 16 : u8))]
       [damaged?
         (set!
           (array-ref wire (tli-test-text-at (& wire) damage))
@@ -2977,6 +2977,12 @@
               (hydrate.tli-hydrated-facts-fn-summary-at facts by-link).link-symbol-id
               link
               "the summary carries the archive symbol")
+            (test.assert-i64-eq
+              (array-ref
+                (hydrate.tli-hydrated-facts-fn-summary-at facts by-link).call-flow
+                4)
+              tli.tli-call-flow-own
+              "the deferred row preserves the extern callback allocation")
             (test.assert-string-eq
               (& (hydrate.tli-deferred-failure facts.self-ptr))
               ""

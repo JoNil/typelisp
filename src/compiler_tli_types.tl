@@ -7,7 +7,9 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  27)
+  34)
+(define tli-assume-any : i64
+  4294967294)
 (define tli-header-size : i64
   144)
 
@@ -331,10 +333,10 @@
   576460752303423488)
 
 ;; The `call-flow` of a function nothing is known of.
-(define (tli-call-flow-opaque) : (Array i64 4)
+(define (tli-call-flow-opaque) : (Array i64 5)
   (let
-    [facts : (Array i64 4) (make-array i64 4)]
-    (for [role (iterator.range 0 4)]
+    [facts : (Array i64 5) (make-array i64 5)]
+    (for [role (iterator.range 0 (array-length facts))]
       (set! (array-ref facts role) tli-call-flow-unknown))
     facts))
 
@@ -364,7 +366,7 @@
   ;; Whose content (`tli-call-flow-own`) the function may store into a global,
   ;; store through an argument and return, and which parameters it calls
   ;; (#11653).
-  (call-flow (Array i64 4))
+  (call-flow (Array i64 5))
   (call-memory i64)
   (call-clean u8)
   (return-alias i64)

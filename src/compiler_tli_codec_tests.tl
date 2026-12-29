@@ -688,14 +688,17 @@
 
 (test
   tli-rejects-reserved-call-flow-bits
-  (let
-    [bundle : tli.TliBundle (tli-test-bundle false)]
+  (for [role (iterator.range 0 5)]
     (let
-      [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
-      (set! (array-ref row.summary.call-flow 3) (+ tli.tli-call-flow-mask 1)))
-    (tli-test-invalid-bundle!
-      (& (codec.tli-encode-bundle (& bundle)))
-      (tli.TliDecodeError.Flags))))
+      [bundle : tli.TliBundle (tli-test-bundle false)]
+      (let
+        [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
+        (set!
+          (array-ref row.summary.call-flow role)
+          (+ tli.tli-call-flow-mask 1)))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& bundle)))
+        (tli.TliDecodeError.Flags)))))
 
 (test
   tli-rejects-empty-global-write-set
@@ -777,6 +780,32 @@
         (io.panic "skim accepted a call set its record lacks")])))
 
 (test
+  tli-assumed-call-set-round-trip-and-fail-closed
+  (for [set : i64 (array (ann -1 : i64) 0 tli.tli-assume-any)]
+    (let
+      [bundle : tli.TliBundle (tli-test-bundle false)]
+      (set! (array-ref bundle.modules 0).assumed-call-set set)
+      (let
+        [back (tli-test-round-trip (& (codec.tli-encode-bundle (& bundle))))]
+        (test.assert-i64-eq
+          (array-ref back.modules 0).assumed-call-set
+          set
+          "assumption"))))
+  (for [set : i64 (array (ann 1 : i64) (- tli.tli-assume-any 1))]
+    (let
+      [bundle : tli.TliBundle (tli-test-bundle false)]
+      (set! (array-ref bundle.modules 0).assumed-call-set set)
+      (let
+        [bytes (codec.tli-encode-bundle (& bundle))]
+        (tli-test-invalid-bundle!
+          (& bytes)
+          (tli.TliDecodeError.OffsetOutOfRange))
+        (match (tli-test-skim (& (tli-test-owned-directory (& bytes))))
+          [(codec.TliBudgetedModuleResult.Err error)
+            (tli-test-error! (& error) (tli.TliDecodeError.OffsetOutOfRange))]
+          [_ (io.panic "skim accepted an invalid assumed call set")])))))
+
+(test
   tli-rejects-unknown-global-access
   (for [access (iterator.range 0 6)]
     (let
@@ -812,6 +841,9 @@
     (le.set-u32! (&mut bytes) 0 tli.tli-magic)
     (le.set-u32! (&mut bytes) 4 1)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion))
+    (for [version : i64 (array (ann 27 : i64) 30)]
+      (le.set-u32! (&mut bytes) 4 version)
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion)))
     (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
     (le.set-u32! (&mut bytes) 8 8)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.Flags))
@@ -1081,7 +1113,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v27-wire-tags-and-digests
+  tli-v34-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1091,7 +1123,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 27 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 34 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1104,7 +1136,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "b98c9f755a9fcf90cac97386edee2b69724bb3b92982910725e0c40eb8300adb"
+            "2161b46b0065f01d51bd544060735fee970e4752dd91e8ddd1f5aab069eab373"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1114,7 +1146,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "464cc183338c5aec7a79a2be0b179beccc020831315bd5775d2313cef8513d93"
+              "e4919369bb9fc993bf4adce9f59d2c3ecf886d2574e70cbc6b873d3b7246b3f1"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -2277,7 +2309,7 @@
     (let
       [damaged : codec.TliDirectory
         (tli-test-owned-directory
-          (& (tli-test-byte-set (& bytes) (+ tail 24 32 8) 16)))]
+          (& (tli-test-byte-set (& bytes) (+ tail 24 40 8) 16)))]
       (match (tli-test-skim (& damaged))
         [(codec.TliBudgetedModuleResult.Err error) (io.panic (& error.message))]
         [(codec.TliBudgetedModuleResult.Ok record _)

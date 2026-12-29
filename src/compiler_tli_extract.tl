@@ -722,7 +722,7 @@
   ;; call signatures that reached it (`tc-arena-store-call-node`).
   (arena-bucket-calls (__tl_dyn-array indices.Vec))
   ;; Per declaration: its row's `call-flow`.
-  (call-flow (__tl_dyn-array (Array i64 4)))
+  (call-flow (__tl_dyn-array (Array i64 5)))
   ;; Per plain graph node of a call signature: its type id. Per node: the
   ;; signature type ids of every call through a function value it reaches; -1
   ;; stands for the whole union or a node no call site typed.
@@ -1402,6 +1402,9 @@
   (let
     [row : indices.Vec (indices.new)]
     [slot : i64 (call_sets.len (& out.call-sets))]
+    (when
+      (= (indices.get buckets 0 -1) tli.tli-assume-any)
+      (return tli.tli-assume-any))
     (for [k (iterator.range 0 (indices.len buckets))]
       (let
         [signatures : (& facts indices.Vec)
@@ -1551,6 +1554,18 @@
       (for [i (iterator.range 0 roots.len)]
         (let
           [r (effect_words.get (& roots) i 0)]
+          [callback : i64
+            (if (< r 0)
+              (array-ref
+                (array-ref facts.call-flow (bit-not r))
+                tc.tc-flow-extern-store)
+              0)]
+          (when
+            (or
+              (= r tli.tli-assume-any)
+              (!= (bit-and callback tli.tli-call-flow-own) 0))
+            (indices.push-ref! (&mut out) tli.tli-assume-any)
+            (return out))
           (when
             (and
               (>= r 0)

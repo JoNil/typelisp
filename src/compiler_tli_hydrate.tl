@@ -1116,7 +1116,7 @@
   (spawn-call-set i64)
   ;; The slot of every call through a function value (`TliFnSummary.call-set`).
   (call-set i64)
-  (call-flow (Array i64 4))
+  (call-flow (Array i64 5))
   (link-symbol-id i64)
   (call-memory i64)
   (call-clean u8)
@@ -2962,7 +2962,9 @@
       (>= record.assumed-call-set 0)
       (tli_i64_vec.push-ref!
         (&mut facts.arena-assumed)
-        (+ facts.arena-call-set-base record.assumed-call-set)))
+        (if (= record.assumed-call-set tli.tli-assume-any)
+          tli.tli-assume-any
+          (+ facts.arena-call-set-base record.assumed-call-set))))
     (set! facts.write-set-base facts.write-sets.len)
     (for [i (iterator.range 0 (array-length record.global-write-sets))]
       (let
