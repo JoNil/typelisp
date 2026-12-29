@@ -205,3 +205,128 @@ run check --manifest-path "{{dir}}/app-diff/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0503]: typecheck: Module macro output for generated identity
 stderr contains has incompatible payload
+
+# Dotted and pattern names referencing caller's later `: Decls` enum or import
+# alias keep caller scope instead of being captured by `made`.
+case module-operand-later-dotted-and-pattern
+file one.tl
+(define (helper) : i64 22)
+end-file
+file two.tl
+(define (helper) : i64 99)
+end-file
+file g.tl
+(defmacro (mk-enum [v : Expr]) : Module
+  `(begin (module made_enum) (defenum E (B i64) (A i64)) (define (get) : i64 ,v)))
+(defmacro (mk-alias [v : Expr]) : Module
+  `(begin (module made_alias) (import two as la) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk-enum (match (A 4) [(E.A n) n] [(E.B n) (+ n 10)])) as me)
+(import (g.mk-alias (la.helper)) as ma)
+(define (main) : i64 (+ (me.get) (ma.get)))
+(defmacro (decl-e) : Decls `(defenum E (A i64) (B i64)))
+(defmacro (decl-imp) : Decls `(import one as la))
+(decl-e)
+(decl-imp)
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 26
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 26
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 26
+
+# Bare operands referring to caller's later `: Decls` function/type or a
+# shadowed builtin keep caller scope.
+case module-operand-bare-later-and-builtin
+file g.tl
+(defmacro (mk-bare-fn [v : Expr]) : Module
+  `(begin (module made_bfn) (define (helper) : i64 1) (define (get) : i64 (,v))))
+(defmacro (mk-bare-type [t : Expr]) : Module
+  `(begin (module made_bty) (defstruct P (x i64)) (define (get [p : ,t]) : i64 p.y)))
+(defmacro (mk-bare-builtin [v : Expr]) : Module
+  `(begin
+    (module made_bb)
+    (define (string-length [s : (& str)]) : i64 1)
+    (define (get) : i64 (,v "hello"))))
+end-file
+file main.tl
+(import g)
+(import (g.mk-bare-fn helper) as mf)
+(import (g.mk-bare-type P) as mt)
+(import (g.mk-bare-builtin string-length) as mb)
+(define (main) : i64 (+ (mf.get) (+ (mt.get (P 1 6)) (mb.get))))
+(defmacro (decl-fn [n : Expr]) : Decls `(define (,n) : i64 2))
+(defmacro (decl-p) : Decls `(defstruct P (x i64) (y i64)))
+(decl-fn helper)
+(decl-p)
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 13
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 13
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 13
+
+# Root caller's later `: Expr` macro is not eclipsed by a same-named value in
+# the generated module.
+case module-operand-root-later-expr-macro
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made_mac)
+    (define (later-mac [x : i64]) : i64 99)
+    (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk (later-mac 5)) as m)
+(define (main) : i64 (m.get))
+(defmacro (decl-mac) : Decls `(defmacro (later-mac [x : Expr]) : Expr `15))
+(decl-mac)
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 15
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 15
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 15
+
+# Caller operand passed to a stdlib-provided `: Module` macro preserves caller
+# provider rights and cannot invoke stdlib-private intrinsics (#12932).
+case module-operand-private-intrinsic-denied
+file std/privgen.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made_priv)
+    (define (get [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)]) : i64
+      ,v)))
+end-file
+file main.tl
+(import stdlib.comptime)
+(import stdlib.privgen as pg)
+(defmacro (sneak) : Expr
+  (let [fn : Expr (comptime.expr-var "__tl_array-take!")]
+    `(tuple-ref (,fn items live 0) 1)))
+(import (pg.mk (sneak)) as m)
+(define (main) : i64 0)
+end-file
+step prebuilt
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/std"
+exit 1
+stderr contains __tl_array-take!
+step source
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/std" --no-prebuilt-stdlib
+exit 1
+stderr contains __tl_array-take!
