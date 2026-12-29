@@ -1395,8 +1395,9 @@
         "typecheck: cannot reflect an opaque field outside its module family")
       "typecheck: pathless opaque foreign offset-of failed")
     (compiler-typecheck-smoke-require
-      (tc_tests.compiler-typecheck-error-ok?
-        "(import stdlib.crypto_secret)
+      (and
+        (tc_tests.compiler-typecheck-error-ok?
+          "(import stdlib.crypto_secret)
 (defmacro (spoof) : Module
   `(begin
     (module stdlib.crypto_secret.pathless_spoof)
@@ -1406,7 +1407,19 @@
 (import (spoof) as spoof)
 (define (main) : i64
   0)"
-        "typecheck: cannot access a field of the opaque type stdlib.crypto_secret/SecretStorage outside its module family; there it is usable only behind Ptr, MutPtr, & or &mut")
+          "__tl_tc_kind:E0221:typecheck: module `stdlib.crypto_secret.pathless_spoof` is reserved for the stdlib; rename the module, or name its directory with --stdlib-root")
+        (tc_tests.compiler-typecheck-error-ok?
+          "(import stdlib.crypto_secret)
+(defmacro (spoof) : Module
+  `(begin
+    (module other.crypto_secret.pathless_spoof)
+    (import stdlib.crypto_secret as cs)
+    (define (storage-state [storage : (& cs.SecretStorage)]) : u64
+      storage.state)))
+(import (spoof) as spoof)
+(define (main) : i64
+  0)"
+          "typecheck: cannot access a field of the opaque type stdlib.crypto_secret/SecretStorage outside its module family; there it is usable only behind Ptr, MutPtr, & or &mut"))
       "typecheck: pathless opaque foreign provider failed")))
 
 (define (compiler-typecheck-smoke-module-macro-identity-tests-ok?) : bool
@@ -5239,21 +5252,24 @@
 
 (define (compiler-typecheck-core-macro-bodies-observed?) : bool
   (and
-    (tc_tests.compiler-typecheck-error-ok?
+    (tc_tests.compiler-typecheck-stdlib-error-ok?
+      "stdlib/core_macros.tl"
       "(module stdlib.core_macros)
 (defmacro (and [_args : bool ...]) : bool
   (expr-var \"core-and-body-observed\"))
 (module main)
 (define (main) : bool (and true))"
       "typecheck: unbound name core-and-body-observed")
-    (tc_tests.compiler-typecheck-error-ok?
+    (tc_tests.compiler-typecheck-stdlib-error-ok?
+      "stdlib/core_macros.tl"
       "(module stdlib.core_macros)
 (defmacro (or [_args : bool ...]) : bool
   (expr-var \"core-or-body-observed\"))
 (module main)
 (define (main) : bool (or false))"
       "typecheck: unbound name core-or-body-observed")
-    (tc_tests.compiler-typecheck-error-ok?
+    (tc_tests.compiler-typecheck-stdlib-error-ok?
+      "stdlib/core_macros.tl"
       "(module stdlib.core_macros)
 (defmacro (cond [_arms : ExprClause ...]) : Expr
   (expr-var \"core-cond-body-observed\"))
