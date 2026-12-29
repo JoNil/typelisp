@@ -1073,6 +1073,9 @@
 (define (ctfe-captured-expr-type-id) : i64
   -4)
 
+(define (ctfe-probed-expr-type-id) : i64
+  -7)
+
 ;; Binding-clause syntax has no pool-bearing value variant of its own. Carry a
 ;; caller source-path identity beside its produced type until the initializer is
 ;; projected as an Expr; the projection can then allocate the diagnostic-only
@@ -1354,7 +1357,10 @@
 
 (define (ctfe-captured-expr-type? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(Region name _) (= name (ctfe-captured-expr-type-id))]
+    [(Region name _)
+      (or
+        (= name (ctfe-captured-expr-type-id))
+        (<= name (ctfe-probed-expr-type-id)))]
     [_ false]))
 
 (define (ctfe-expr-type-obs!
@@ -1376,16 +1382,22 @@
       (ctfe-caller-origin-expr-type-inner-with-pools pools (deref ty))]
     (match (deref (& inner))
       [(Region name captured)
-        (if (= name (ctfe-captured-expr-type-id))
+        (if (or
+          (= name (ctfe-captured-expr-type-id))
+          (<= name (ctfe-probed-expr-type-id)))
           (begin
-            (unsafe
-              (let
-                [d (compiler-ctfe-macro-state-view state)]
-                (when
-                  (!= (deref d).expr-type-obs-ctx 0)
-                  (let
-                    [obs (deref d).expr-type-obs]
-                    (obs (deref d).expr-type-obs-ctx captured)))))
+            (when
+              (<= name (ctfe-probed-expr-type-id))
+              (unsafe
+                (let
+                  [d (compiler-ctfe-macro-state-view state)]
+                  (when
+                    (!= (deref d).expr-type-obs-ctx 0)
+                    (let
+                      [obs (deref d).expr-type-obs]
+                      (obs
+                        (deref d).expr-type-obs-ctx
+                        (- (ctfe-probed-expr-type-id) name)))))))
             (ast.ast-node-pool-context-type-get pools captured))
           inner)]
       [_ inner])))
@@ -15379,11 +15391,22 @@
       (ctfe-value-to-literal-for-type value (& (ast.ty-node-get inner)))]
     [_ (ctfe-value-to-literal value)]))
 
+(define (ctfe-strip-probed-expr-type [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
+    [(Region name captured)
+      (if (<= name (ctfe-probed-expr-type-id))
+        (Region (ctfe-captured-expr-type-id) captured)
+        (deref ty))]
+    [_ (deref ty)]))
+
 (define (ctfe-type-eq-in-env
   [env : (& env CtfeEnv)]
   [a : (& ast.AstType)]
   [b : (& ast.AstType)]) : bool
-  (ast.ast-type-eq-with-pools? (ctfe-env-pools env) a b))
+  (let
+    [la : ast.AstType (ctfe-strip-probed-expr-type a)]
+    [lb : ast.AstType (ctfe-strip-probed-expr-type b)]
+    (ast.ast-type-eq-with-pools? (ctfe-env-pools env) (& la) (& lb))))
 
 (define (ctfe-type-eq [a : (& ast.AstType)] [b : (& ast.AstType)]) : bool
   (let

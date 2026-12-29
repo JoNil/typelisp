@@ -139206,9 +139206,13 @@
         (tc-context-capture-active-pools! ctx)
         (let
           [ty-id : i64 (tc-context-type-push ctx (tc-resolve-type ctx actual))]
-          (tc-unused-unsafe-probe! u mark ty-id)
+          [end (tc-unused-unsafe-probe! u mark mark)]
           (tc-context-install-pools! ctx)
-          (Region (ctfe_support.ctfe-captured-expr-type-id) ty-id))]
+          (Region
+            (if (> end mark)
+              (- (ctfe_support.ctfe-probed-expr-type-id) mark)
+              (ctfe_support.ctfe-captured-expr-type-id))
+            ty-id))]
       [(Err _)
         (tc-unused-unsafe-probe! u mark -1)
         (ctfe_support.ctfe-failed-expr-type)])))
@@ -143428,124 +143432,139 @@
   [call-id : i64]
   [call-expr : (& ast.AstExpr)]) : ResultMacroValueEnv
   (let
-    [env
-      (try
-        (macro-bind-transformer-expanded-profiled
-          ctx
-          decls
-          fallback-module
-          fallback-module-id
-          type-env
-          macro-name-id
-          declaration-id
-          macro-name
-          params
-          expanded-args
-          call-expr))]
-    [invocation-span : TcMaybeAstSourceSpan
-      (macro-expansion-site-span-id ctx call-id)]
-    (begin
-      ;; Both routes publish per-transformer syntax metadata. Reset before
-      ;; native dispatch as well as before an interpreted fallback so an
-      ;; earlier expansion cannot leak either marker into this result.
-      (ctfe_support.ctfe-begin-macro-expansion!
-        (tc-context-ctfe-macro-state ctx)
-        (tc-context-module-id ctx))
-      (macro-result-provenance-reset-with-captured-body!
-        (tc-context-ctfe-macro-state ctx)
-        (macro-binding-prefix-transformer?
-          ctx
-          fallback-module
-          fallback-module-id
-          params))
-      (let
-        [state : TcMacroState (tc-context-macro-state ctx)]
-        (macro-hygiene-produced-eval-start-with-pools!
-          state
-          (ctfe_support.ctfe-env-syntax-pool-context env)))
-      (cfg compile-profile (compiler-tc-macro-profile-start))
-      (match (let
-        [native-result : MacroNativeStdlibTlciResult
-          (macro-try-stdlib-tlci-native
-            ctx
-            fallback-module
-            declaration-id
-            macro-name
-            params
-            ret
-            env
-            call-expr)]
-        native-result)
-        [(Value value)
-          (begin
-            (when
-              comptime_diagnostics.compiler-comptime-route-journal?
-              (match invocation-span
-                [(Some site)
-                  (comptime_diagnostics.compiler-comptime-route-note-native!
-                    macro-name
-                    (macro-invocation-path-id ctx)
-                    site)]
-                [_ unit]))
-            (try (macro-check-made-names ctx invocation-span))
-            (macro-adopt-transformer-env-pools! ctx env)
-            (cfg
-              compile-profile
-              (compiler-tc-macro-profile-finish
-                (tc-context-macro-state ctx)
-                (ci.intern-composite-pair-id fallback-module-id macro-name-id)
-                macro-name
-                expanded-args))
-            (Ok value env))]
-        [(Err diag)
-          (begin
-            (cfg
-              compile-profile
-              (compiler-tc-macro-profile-finish
-                (tc-context-macro-state ctx)
-                (ci.intern-composite-pair-id fallback-module-id macro-name-id)
-                macro-name
-                expanded-args))
-            (Err
-              (if (macro-stdlib-body? fallback-module-id)
-                (macro-error-at-invocation ctx (box diag) invocation-span)
-                (macro-native-error-located
+    [u (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
+    [probe-mark (tc-unused-unsafe-probe! u -1 -1)]
+    [result : ResultMacroValueEnv
+      (match (macro-bind-transformer-expanded-profiled
+        ctx
+        decls
+        fallback-module
+        fallback-module-id
+        type-env
+        macro-name-id
+        declaration-id
+        macro-name
+        params
+        expanded-args
+        call-expr)
+        [(Err diag) (Err diag)]
+        [(Ok env)
+          (let
+            [invocation-span : TcMaybeAstSourceSpan
+              (macro-expansion-site-span-id ctx call-id)]
+            (begin
+              ;; Both routes publish per-transformer syntax metadata. Reset before
+              ;; native dispatch as well as before an interpreted fallback so an
+              ;; earlier expansion cannot leak either marker into this result.
+              (ctfe_support.ctfe-begin-macro-expansion!
+                (tc-context-ctfe-macro-state ctx)
+                (tc-context-module-id ctx))
+              (macro-result-provenance-reset-with-captured-body!
+                (tc-context-ctfe-macro-state ctx)
+                (macro-binding-prefix-transformer?
                   ctx
                   fallback-module
                   fallback-module-id
-                  declaration-id
-                  macro-name-id
-                  macro-name
-                  params
-                  body
-                  depth
-                  expanded-args
-                  env
-                  invocation-span
-                  (box diag)))))]
-        [(or (No) (Shell))
-          (macro-note-stdlib-tlci-route
-            (tc-context-macro-state ctx)
-            fallback-module
-            macro-name
-            ret)
-          (macro-eval-transformer-interpreted-with-env
-            ctx
-            fallback-module-id
-            declaration-id
-            macro-name-id
-            macro-name
-            params
-            body
-            depth
-            (macro-binding-prefix-transformer?
-              ctx
-              fallback-module
-              fallback-module-id
-              params)
-            expanded-args
-            env
-            invocation-span)]))))
+                  params))
+              (let
+                [state : TcMacroState (tc-context-macro-state ctx)]
+                (macro-hygiene-produced-eval-start-with-pools!
+                  state
+                  (ctfe_support.ctfe-env-syntax-pool-context env)))
+              (cfg compile-profile (compiler-tc-macro-profile-start))
+              (match (let
+                [native-result : MacroNativeStdlibTlciResult
+                  (macro-try-stdlib-tlci-native
+                    ctx
+                    fallback-module
+                    declaration-id
+                    macro-name
+                    params
+                    ret
+                    env
+                    call-expr)]
+                native-result)
+                [(Value value)
+                  (begin
+                    (when
+                      comptime_diagnostics.compiler-comptime-route-journal?
+                      (match invocation-span
+                        [(Some site)
+                          (comptime_diagnostics.compiler-comptime-route-note-native!
+                            macro-name
+                            (macro-invocation-path-id ctx)
+                            site)]
+                        [_ unit]))
+                    (match (macro-check-made-names ctx invocation-span)
+                      [(Err diag) (Err diag)]
+                      [(Ok)
+                        (macro-adopt-transformer-env-pools! ctx env)
+                        (cfg
+                          compile-profile
+                          (compiler-tc-macro-profile-finish
+                            (tc-context-macro-state ctx)
+                            (ci.intern-composite-pair-id
+                              fallback-module-id
+                              macro-name-id)
+                            macro-name
+                            expanded-args))
+                        (Ok value env)]))]
+                [(Err diag)
+                  (begin
+                    (cfg
+                      compile-profile
+                      (compiler-tc-macro-profile-finish
+                        (tc-context-macro-state ctx)
+                        (ci.intern-composite-pair-id
+                          fallback-module-id
+                          macro-name-id)
+                        macro-name
+                        expanded-args))
+                    (Err
+                      (if (macro-stdlib-body? fallback-module-id)
+                        (macro-error-at-invocation
+                          ctx
+                          (box diag)
+                          invocation-span)
+                        (macro-native-error-located
+                          ctx
+                          fallback-module
+                          fallback-module-id
+                          declaration-id
+                          macro-name-id
+                          macro-name
+                          params
+                          body
+                          depth
+                          expanded-args
+                          env
+                          invocation-span
+                          (box diag)))))]
+                [(or (No) (Shell))
+                  (macro-note-stdlib-tlci-route
+                    (tc-context-macro-state ctx)
+                    fallback-module
+                    macro-name
+                    ret)
+                  (macro-eval-transformer-interpreted-with-env
+                    ctx
+                    fallback-module-id
+                    declaration-id
+                    macro-name-id
+                    macro-name
+                    params
+                    body
+                    depth
+                    (macro-binding-prefix-transformer?
+                      ctx
+                      fallback-module
+                      fallback-module-id
+                      params)
+                    expanded-args
+                    env
+                    invocation-span)])))])]
+    (tc-unused-unsafe-probe! u probe-mark -1)
+    result))
 
 ;; Run a macro transformer via CTFE. Callers decide how to interpret the
 ;; returned syntax value for expression, module, or declaration positions.

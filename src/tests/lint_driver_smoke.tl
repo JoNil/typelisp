@@ -1267,6 +1267,59 @@
 (define (main) : i64 0)"
         roots3
         false)]
+    [roots4 (lint_svec.new)]
+    [_s4 : unit (lint_svec.push-ref! (&mut roots4) "stdlib")]
+    [same-and-decls
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_expr_type_same_and_decls.tl"
+        "(import stdlib.comptime)
+(defmacro (reflect [x : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defmacro (drop-macro [_x : Expr]) : i64 `(cast 1 : i64))
+(defmacro (reflect-first-expr [a : Expr] [_b : Expr]) : i64
+  (let [_ty (comptime.expr-type a)] `(cast 1 : i64)))
+(defmacro (reflect-second-expr [_a : Expr] [b : Expr]) : i64
+  (let [_ty (comptime.expr-type b)] `(cast 1 : i64)))
+(defmacro (reflect-first-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 0)))]
+    `(cast 1 : i64)))
+(defmacro (reflect-second-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 1)))]
+    `(cast 1 : i64)))
+(defmacro (fwd-first [a : Expr] [b : Expr]) : Expr `(reflect-first-expr ,a ,b))
+(defmacro (outer-first-drop [a : Expr] [b : Expr]) : Expr
+  (let [_ty (comptime.expr-type a)] `(drop-macro ,b)))
+(defmacro (outer-first-fwd [a : Expr] [b : Expr]) : Expr
+  (let [_ty (comptime.expr-type a)] `(reflect ,b)))
+(defmacro (if-same [a : Expr] [b : Expr]) : Expr
+  (let [_ty (comptime.expr-type a)] (comptime.expr-if `true a b)))
+(defmacro (decl-probe [flag : Expr] [x : Expr]) : Decls
+  (if (comptime.expr-bool-value flag)
+    (let [_ty (comptime.expr-type x)] `(define (from-probe-1) : i64 0))
+    `(define (from-probe-0) : i64 0)))
+(defmacro (decl-first-emit [a : Expr] [_b : Expr]) : Decls
+  (let [_ty (comptime.expr-type a)] `(define (from-decl) : i64 ,a)))
+(defstruct Pair (x i64))
+(decl-probe false (unsafe (ptr-read (int->ptr 0 : (Ptr i64)))))
+(decl-probe true (unsafe (ptr-read (int->ptr 0 : (Ptr i64)))))
+(decl-first-emit (unsafe (ann 1 : i64)) (unsafe (ptr-read (int->ptr 0 : (Ptr i64)))))
+(define (c-fe [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-expr (deref p).x x)))
+(define (c-se [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-expr x (deref p).x)))
+(define (c-fc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-clause [a (deref p).x] [b x])))
+(define (c-sc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-clause [a x] [b (deref p).x])))
+(define (c-ff [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (fwd-first (deref p).x x)))
+(define (c-of [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (outer-first-fwd x (deref p).x)))
+(define (c-if [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (if-same x (deref p).x)))
+(define (w-fe [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-expr x (deref p).x)))
+(define (w-se [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-expr (deref p).x x)))
+(define (w-fc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-clause [a x] [b (deref p).x])))
+(define (w-sc [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (reflect-second-clause [a (deref p).x] [b x])))
+(define (w-two [p : (Ptr Pair)]) : i64 (unsafe (reflect-first-expr (unsafe (deref p).x) (deref p).x)))
+(define (w-ff [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (fwd-first x (deref p).x)))
+(define (w-od [x : i64] [p : (Ptr Pair)]) : i64 (unsafe (outer-first-drop x (deref p).x)))
+(define (main) : i64 0)"
+        roots4
+        false)]
     (unless (= repro-findings.len 0) (return 203))
     (unless
       (string.eq
@@ -1310,9 +1363,23 @@
 (defmacro (reflect [x : Expr]) : i64
   (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
 (defmacro (drop-macro [_x : Expr]) : i64 `(cast 1 : i64))
+(defmacro (reflect-first-expr [a : Expr] [_b : Expr]) : i64
+  (let [_ty (comptime.expr-type a)] `(cast 1 : i64)))
+(defmacro (reflect-second-expr [_a : Expr] [b : Expr]) : i64
+  (let [_ty (comptime.expr-type b)] `(cast 1 : i64)))
+(defmacro (reflect-first-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 0)))]
+    `(cast 1 : i64)))
+(defmacro (reflect-second-clause [cs : ExprBindingClause ...]) : i64
+  (let [_ty (comptime.expr-type (comptime.expr-binding-clause-init (comptime.expr-binding-clause-list-nth cs 1)))]
+    `(cast 1 : i64)))
 (defstruct Pair (x i64))
 (define (safe-ok) : i64 (reflect (+ 1 2)))
 (define (drop-ok [p : (Ptr Pair)]) : i64 (drop-macro (deref p).x))
+(define (fe-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-first-expr x (deref p).x))
+(define (se-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-second-expr (deref p).x x))
+(define (fc-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-first-clause [a x] [b (deref p).x]))
+(define (sc-ok [x : i64] [p : (Ptr Pair)]) : i64 (reflect-second-clause [a (deref p).x] [b x]))
 (define (main) : i64 0)")
         "OK")
       (return 208))
@@ -1338,6 +1405,17 @@
             (lint_core.lint-rule-unused-unsafe-id)
             (array-ref ilines i))
           (return 212))))
+    (let
+      [slines : (Array i64 8) (array 31 39 40 41 42 43 44 45)]
+      (unless (= same-and-decls.len (array-length slines)) (return 213))
+      (for [i (iterator.range 0 same-and-decls.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            same-and-decls
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref slines i))
+          (return 214))))
     0))
 
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
