@@ -33976,10 +33976,6 @@
           unit)))
     ends))
 
-;; First slot id at or after `from` that is not identity-pinned to a
-;; parameter (pins mark slot-ends with i64-max). Fresh slots fill the gaps a
-;; sparse parameter id leaves behind, so slot ids never run past the pinned
-;; band and the overall renumbering stays inside [0, vars).
 ;; Lowest used slot whose previous occupant ended strictly before `start`.
 ;; STRICT `<`: phi parallel copies at a block edge read inputs and write
 ;; destinations at the same interval position, so same-position reuse would let
@@ -35331,9 +35327,10 @@
                   (set! (array-ref range-ends root) end))))))))))
 
 ;; The first `size` neighbouring slots at or above `from` whose last occupant ends
-;; before `start`. The table has a slot for every word a frame can need: each
-;; value takes slots others left, or the ones right above the highest in use, so
-;; no more are ever in use than the values have words.
+;; before `start`. The table has a slot for every word a frame can need: a value
+;; takes slots others left, or the ones right above the highest in use, and never
+;; more than its own words, or for a register group those and a pair: an object
+;; of two words can have both a storage range and a pair.
 (define (compiler-reg-color-next-free-range
   [slot-ends : (& slot-ends (__tl_dyn-array i64))]
   [from : i64]
@@ -37715,7 +37712,7 @@
               (+
                 vars
                 (compiler-reg-vector-stack-extra-slots vector-stack-words 0))
-              group-count)
+              (* 2 group-count))
             8)]
         [slot-ends : (__tl_dyn-array i64)
           (compiler-reg-make-i64-filled slots (- 0 1))]
