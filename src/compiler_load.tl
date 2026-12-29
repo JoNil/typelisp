@@ -2287,7 +2287,9 @@
             (tli_hydrate.tli-multi-catalog-has-module?
               (& multi)
               "stdlib.core_macros"))
-          (set! (deref holder).facts.projection-end -3))))))
+          (set!
+            (deref holder).facts.projection-end
+            tli_hydrate.tli-provisional-prelude))))))
 
 (defenum CompilerLoadRestoredPrelude
   (No)
@@ -2366,6 +2368,11 @@
         [roots : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         (unless (= (deref holder).facts.projection-end -2) (return unit))
         (set! (deref holder).facts.projection-end -1)
+        (when
+          (and
+            (> (deref holder).facts.deferred.len 0)
+            (> (compiler-load-session-state-partial-count state) 0))
+          (return unit))
         (let
           [held : CompilerLoadTliCatalogBox
             (ptr-read

@@ -4437,20 +4437,23 @@
             (startup_profile.compiler-startup-profile-mark-user-entry-start!)
             unit)
           (compiler_load.compiler-load-plan-entry-projection! load-state)
-          (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
-            load-state
-            input-path
-            prelude-seen
-            stdlib-roots
-            cfgs
-            pools
-            (&mut restored))
+          (match (let
+            [entry
+              (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
+                load-state
+                input-path
+                prelude-seen
+                stdlib-roots
+                cfgs
+                pools
+                (&mut restored))]
+            (try
+              (compiler_load.compiler-load-restore-prelude!
+                load-state
+                pools
+                (&mut restored)))
+            entry)
             [(Ok entry-decls entry-paths entry-modules seen)
-              (try
-                (compiler_load.compiler-load-restore-prelude!
-                  load-state
-                  pools
-                  (&mut restored)))
               (match restored
                 [(No) unit]
                 [(Yes decls paths modules)
@@ -4489,6 +4492,11 @@
                   (__tl-box-place diag))
                 diag)]))]
       [(Err diag)
+        (try
+          (compiler_load.compiler-load-restore-prelude!
+            load-state
+            pools
+            (&mut restored)))
         (compiler-driver-load-failed
           (compiler_load.compiler-load-session-take-load-diagnostics
             load-state

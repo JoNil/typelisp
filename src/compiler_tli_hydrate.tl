@@ -3039,6 +3039,9 @@
               facts
               (& (array-ref variant.payloads k).cleanup)))))]))
 
+(define tli-provisional-prelude : i64
+  -3)
+
 (define (tli-plain-function? [row : (& tli.TliFnDecl)]) : bool
   (and
     (not row.is-extern)
@@ -3085,7 +3088,8 @@
     [fn-count : i64 (tli.tli-record-fn-count record)]
     [deferred-start : i64 facts.deferred.len]
     [skimmed : bool (> (array-length record.skimmed-fns.rows) 0)]
-    [defer-fns : bool (and defer (or skimmed (= facts.projection-end -3)))]
+    [defer-fns : bool
+      (and defer (or skimmed (= facts.projection-end tli-provisional-prelude)))]
     [val-count : i64 (array-length record.values)]
     [archive-symbols : (__tl_dyn-array i64)
       (in-arena
@@ -3145,35 +3149,49 @@
         (if skimmed
           (array-ref record.skimmed-fns.rows i).plain?
           (tli-plain-function? (& (array-ref record.functions i)))))
-        (match (if skimmed
-          (codec.tli-directory-text
-            directory
-            (array-ref record.skimmed-fns.rows i).name-id)
-          (codec.TliTextResult.Ok
-            (string.copy (& (array-ref record.functions i).name))))
-          [(Err failure)
-            (set! facts.failure (TliOptionalFailure.Some failure))
-            (return unit)]
-          [(Ok name)
-            ;; Any row may name a parameter `program`; its summary tells.
-            (set! facts.any-fn-program-shadow true)
-            (set! (array-ref archive-symbols i) -1)
-            (in-arena
-              (unsafe
-                (arena.from-raw-handle facts.owner-arena))
-              (deferred_vec.push-ref!
-                (&mut facts.deferred)
-                (TliDeferredFn
-                  mod-id
-                  prov-id
-                  (tli-hydrate-name (& name))
-                  (- (ast.ast-decl-list-len decls) base)
-                  (if skimmed
-                    (array-ref record.skimmed-fns.rows i).effect-flags
-                    (array-ref record.functions i).summary.effect-flags)
-                  facts.deferred-modules.len
-                  i
-                  -1)))])
+        (let
+          [name-id : i64 -1]
+          (if skimmed
+            (match (codec.tli-directory-text
+              directory
+              (array-ref record.skimmed-fns.rows i).name-id)
+              [(Err failure)
+                (set! facts.failure (TliOptionalFailure.Some failure))
+                (return unit)]
+              [(Ok name)
+                (set! facts.any-fn-program-shadow true)
+                (set! (array-ref archive-symbols i) -1)
+                (set! name-id (tli-hydrate-name (& name)))])
+            (let
+              [row (& (array-ref record.functions i))]
+              [info (tli-hydrate-function row)]
+              [symbol
+                (tli-hydrate-archive-fn-symbol-with-mode
+                  is-stdlib
+                  (& physical-path)
+                  row)]
+              (set! (array-ref archive-symbols i) (tli-hydrate-name (& symbol)))
+              (csym.compiler-symbol-module-key-id-by-id mod-id info.name)
+              (when
+                (tli-hydrate-fn-params-shadow-program? (& row.params))
+                (set! facts.any-fn-program-shadow true))
+              (set! name-id info.name)))
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle facts.owner-arena))
+            (deferred_vec.push-ref!
+              (&mut facts.deferred)
+              (TliDeferredFn
+                mod-id
+                prov-id
+                name-id
+                (- (ast.ast-decl-list-len decls) base)
+                (if skimmed
+                  (array-ref record.skimmed-fns.rows i).effect-flags
+                  (array-ref record.functions i).summary.effect-flags)
+                facts.deferred-modules.len
+                i
+                -1))))
         (match (codec.tli-record-fn-row directory record local-index i)
           [(Err failure)
             (set! facts.failure (TliOptionalFailure.Some failure))
@@ -4360,7 +4378,7 @@
     [dummy-body-id : i64 -1]
     [defer : bool
       (or
-        (= facts.projection-end -3)
+        (= facts.projection-end tli-provisional-prelude)
         (< multi.projected-cursor facts.projection-end))]
     (for [pos (iterator.range multi.projected-cursor ready-count)]
       (let
