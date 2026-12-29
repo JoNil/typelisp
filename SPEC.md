@@ -1009,7 +1009,12 @@ module, which is one family.
 Arena ownership, thread and synchronization checks, and the calls the compiler
 replaces with its own code ask for this provider too: a module that only has a
 stdlib module's name is an ordinary module. A `(stdlib-root ...)` or
-`--stdlib-root` therefore grants trust, as `unsafe` does.
+`--stdlib-root` therefore grants trust, as `unsafe` does. The `stdlib` module
+name and the `stdlib.*` module namespace are reserved for stdlib-provided
+sources and stdlib macros of the same module family (plus `sort.vec` extending
+`stdlib.vector.generated.*`); declaring one from any other source, including
+in-memory inputs (LSP, REPL, stdin) or a non-stdlib macro, is rejected with
+E0221.
 
 Outside the family the type's name stays visible but is usable only as the
 immediate referent of `Ptr`, `MutPtr`, `&` or `&mut`, including inside

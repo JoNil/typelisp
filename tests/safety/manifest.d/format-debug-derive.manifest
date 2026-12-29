@@ -1,5 +1,5 @@
 format_debug_derive_recursive_unsafe|check-fail|tests/safety/format_debug_derive_recursive_unsafe.tl|stdlib/format.tl|debug-root requires unsafe context
-format_debug_derive_wrong_root|check-fail|tests/safety/format_debug_derive_wrong_root.tl|-|wrong-shaped structural Debug root
+format_debug_derive_wrong_root|check-fail|tests/safety/format_debug_derive_wrong_root.tl|-|error[E0221]: typecheck: module `stdlib.debug.generated.struct_0_5_Point` is reserved for the stdlib
 format_debug_derive_unsupported|check-fail|tests/safety/format_debug_derive_unsupported.tl|stdlib/debug.tl:523:22|.branch.Next[0].tuple[1]
 format_debug_derive_missing|check-fail|tests/safety/format_debug_derive_missing.tl|-|add (import (stdlib.debug.derive Point) as type-debug)
 format_debug_derive_unsafe_hook|check-fail|tests/safety/format_debug_derive_unsafe_hook.tl|stdlib/format.tl|debug-root requires unsafe context
@@ -12,5 +12,5 @@ format_debug_derive_anonymous_missing_windows|check-fail-windows|tests/safety/fo
 format_debug_derive_anonymous_missing_frame_windows|check-fail-windows|tests/safety/format_debug_derive_anonymous_missing.tl|-|(format.format "{:?}" pair)
 format_debug_derive_mixed_pointer_before|check-fail|tests/safety/format_debug_derive_mixed_pointer_before.tl|-|format: 'p' selector requires (Ptr T), (MutPtr T), or a shared borrow of a raw-pointer value
 format_debug_derive_mixed_pointer_after|check-fail|tests/safety/format_debug_derive_mixed_pointer_after.tl|-|format: 'p' selector requires (Ptr T), (MutPtr T), or a shared borrow of a raw-pointer value
-format_debug_derive_metadata_missing|check-fail|tests/safety/format_debug_derive_metadata_missing.tl|stdlib/format.tl|debug-root requires unsafe context
-format_debug_derive_metadata_malformed|check-fail|tests/safety/format_debug_derive_metadata_malformed.tl|stdlib/format.tl|debug-root requires unsafe context
+format_debug_derive_metadata_missing|check-fail|tests/safety/format_debug_derive_metadata_missing.tl|-|error[E0221]: typecheck: module `stdlib.debug.generated.struct_0_4_Item` is reserved for the stdlib
+format_debug_derive_metadata_malformed|check-fail|tests/safety/format_debug_derive_metadata_malformed.tl|-|error[E0221]: typecheck: module `stdlib.debug.generated.struct_0_4_Item` is reserved for the stdlib

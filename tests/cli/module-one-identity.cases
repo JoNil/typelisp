@@ -64,13 +64,20 @@ end-file
 file want.sh
 # want.sh WANT COMMAND...: WANT is an exit status, or MODULE:TEXT:TEXT for the
 # E0305 that names MODULE and both TEXTs, or root:MODULE for the one that asks
-# for the file's stdlib root. Runs prebuilt and from source.
+# for the file's stdlib root, or reserved:MODULE for E0221 reserving stdlib.
+# Runs prebuilt and from source.
 set -eu
 want=$1; shift
 for route in "" --no-prebuilt-stdlib; do
   status=0
   out=$("$@" $route 2>&1 < /dev/null) || status=$?
   case $want in
+    reserved:*)
+      module=${want#reserved:}
+      [ "$status" -ne 0 ] || { echo "exit $status, want E0221: $* $route" >&2; echo "$out" >&2; exit 1; }
+      for text in 'error[E0221]: typecheck: ' "module \`$module\` is reserved for the stdlib" '--stdlib-root'; do
+        case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+      done ;;
     *:*)
       module=${want%%:*} files=${want#*:} advice='rename one module, or give the file its own `(module ...)` line'
       [ "$module" != root ] || { module=$files; files=".tl:the compiler's own $module"; advice='--stdlib-root'; }
@@ -346,17 +353,23 @@ step lsp
 exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" {{each}}.tl
 stdout contains "code":"E0305"
 
-# Every program links the runtime, so no file can take its name: not in a
-# library, whose build loads no runtime, and not in a program that uses it.
+# Every program links the runtime, and `stdlib.*` is reserved for the stdlib,
+# so no file can take its name: not in a library, whose build loads no runtime,
+# not in a program that uses it, and not in the LSP.
 case module-one-identity-runtime
 each macro foreach comptime
 sh CCV_name=c254_private_intrinsic_forged_runtime_{{each}}_reject
 sh cp "{{root}}/tests/safety/{{name}}.tl" "{{dir}}/forged.tl"
 cwd {{dir}}
 step forged
-exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" check forged.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" check forged.tl
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" build forged.tl -o "{{native-dir}}/out{{exe}}"
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" compile forged.tl --no-entry -o "{{native-dir}}/out.s"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh grep -v '^[[:space:]]*;;' "{{dir}}/forged.tl" > "{{dir}}/forged_lsp.tl"
+step lsp
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" forged_lsp.tl
+stdout contains "code":"E0221"
 
 case module-one-identity-runtime-library
 each entry import
@@ -383,17 +396,17 @@ file app/src/main.tl
 end-file
 cwd {{dir}}/lib
 step library
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" check
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" test
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" test
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" build
 sh ! find "{{dir}}/lib" -name "*.tli" -o -name "*.a" -o -name "*.lib" | grep .
 cwd {{dir}}/app
 step user
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" check
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" build
-exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" run
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" run
 
-# A stdlib name that no loaded module has is the program's own.
+# Even a `stdlib.*` name that no loaded module has is reserved for the stdlib (#12654).
 case module-one-identity-stdlib-free
 file own.tl
 (module stdlib.base64)
@@ -408,21 +421,24 @@ file only.tl
 (define (main) : i64 (+ (* 10 (mine.base64-value 67)) (fresh.three)))
 end-file
 cwd {{dir}}
-exec sh "{{work}}/want.sh" 33 "{{compiler}}" run only.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run only.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.mything "{{compiler}}" check fresh.tl
 
 # An edited file of the prelude checked by its name, without its root, is a
-# second file for a module that the compiler already loaded (#12859). `test`
+# second file for a module that the compiler already loaded (#12859); an edited
+# `stdlib/runtime.tl` is rejected as a reserved stdlib name (#12654). `test`
 # loads the named file as the prelude instead, and runs its tests (#8813).
 case module-one-identity-stdlib-file
 each clone core_macros comptime runtime
 sh mkdir -p "{{dir}}/stdlib" "{{dir}}/tested/stdlib"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/stdlib/{{each}}.tl"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(test edited-oops (panic "edited test runs"))\n'; } > "{{dir}}/tested/stdlib/{{each}}.tl"
+sh case "{{each}}" in runtime) CCV_want=reserved:stdlib.runtime; CCV_compile_want=root:stdlib.runtime ;; *) CCV_want=root:stdlib.{{each}}; CCV_compile_want=root:stdlib.{{each}} ;; esac
 cwd {{dir}}
 step edited
-exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" check stdlib/{{each}}.tl
-exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" check ./stdlib/{{each}}.tl
-exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" compile stdlib/{{each}}.tl --no-entry -o "{{native-dir}}/out.s"
+exec sh "{{work}}/want.sh" "{{want}}" "{{compiler}}" check stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" "{{want}}" "{{compiler}}" check ./stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" "{{compile-want}}" "{{compiler}}" compile stdlib/{{each}}.tl --no-entry -o "{{native-dir}}/out.s"
 # By its full path it is an ordinary file, which the compiler checks.
 exec sh "{{work}}/want.sh" 1 "{{compiler}}" check "{{native-dir}}/stdlib/{{each}}.tl"
 step named
@@ -430,6 +446,7 @@ run check stdlib/{{each}}.tl --stdlib-root stdlib
 exit 1
 stderr contains edited-oops
 stderr not-contains E0305
+stderr not-contains E0221
 cwd {{dir}}/tested
 step test
 run test stdlib/{{each}}.tl
@@ -471,7 +488,7 @@ file stdlib/user_b64_rev.tl
 end-file
 cwd {{dir}}
 step runtime
-exec sh "{{work}}/want.sh" stdlib.runtime:stdlib/runtime.tl:stdlib "{{compiler}}" check stdlib/user_rt.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.user_rt "{{compiler}}" check stdlib/user_rt.tl
 exec sh "{{work}}/want.sh" stdlib.runtime:stdlib/runtime.tl:stdlib "{{compiler}}" run stdlib/user_rt.tl
 step comptime-prebuilt
 run check stdlib/user_ct.tl

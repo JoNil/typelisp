@@ -11,7 +11,7 @@ case prebuilt-stdlib-root-claims-prebuilt-module-id
 sh printf '%s\n' '(module stdlib.base64)' '(import stdlib.io)' '(define bad : (& str) "x")' '(define (main) : i64 (io.print "hi") 0)' > "{{dir}}/claim.tl"
 run compile "{{dir}}/claim.tl" --target {{host-target}} -o "{{dir}}/claim.s"
 exit nonzero
-stderr contains elided reference lifetime is only allowed in function signatures
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
 
 case prebuilt-stdlib-root-claims-prebuilt-extern-policy
 file claim_extern.tl
@@ -22,7 +22,7 @@ file claim_extern.tl
 end-file
 run compile "{{dir}}/claim_extern.tl" --target {{host-target}} -o "{{dir}}/claim_extern.s"
 exit nonzero
-stderr contains elided reference lifetime is only allowed in function signatures
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
 
 case prebuilt-stdlib-root-claims-prebuilt-defmacro-body
 file claim_defmacro.tl
@@ -33,7 +33,7 @@ file claim_defmacro.tl
 end-file
 run compile "{{dir}}/claim_defmacro.tl" --target {{host-target}} -o "{{dir}}/claim_defmacro.s"
 exit nonzero
-stderr contains macro body must return Expr
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
 
 case prebuilt-stdlib-root-claims-prebuilt-inert-check
 file claim_inert.tl
@@ -43,7 +43,7 @@ file claim_inert.tl
 end-file
 run check "{{dir}}/claim_inert.tl"
 exit nonzero
-stderr contains macro body must return Expr
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
 
 case prebuilt-stdlib-root-claims-hydrated-lowering
 file claim_lower.tl

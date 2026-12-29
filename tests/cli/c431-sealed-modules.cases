@@ -94,63 +94,63 @@ step plain-check-prebuilt
 run check --manifest-path "{{dir}}/plain/typelisp.pkg"
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step plain-build-prebuilt
 run build --manifest-path "{{dir}}/plain/typelisp.pkg"
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step plain-test-prebuilt
 run test --manifest-path "{{dir}}/plain/typelisp.pkg"
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step plain-check-source
 run check --manifest-path "{{dir}}/plain/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step plain-build-source
 run build --manifest-path "{{dir}}/plain/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step plain-test-source
 run test --manifest-path "{{dir}}/plain/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step path-check-prebuilt
 run check --manifest-path "{{dir}}/path/typelisp.pkg"
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/stdlib/thread/generated/i64.tl:2:1
+stderr contains src/stdlib/thread/generated/i64.tl:1:1
 step path-check-source
 run check --manifest-path "{{dir}}/path/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/stdlib/thread/generated/i64.tl:2:1
+stderr contains src/stdlib/thread/generated/i64.tl:1:1
 step dep-build-prebuilt
 run build --manifest-path "{{dir}}/dep/typelisp.pkg"
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step dep-build-source
 run build --manifest-path "{{dir}}/dep/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 sh test ! -e "{{dir}}/dep/target/dev/dep.tli"
 step app-check-prebuilt
 run check --manifest-path "{{dir}}/app/typelisp.pkg"
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 step app-check-source
 run check --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
-stderr contains src/fake.tl:2:1
+stderr contains src/fake.tl:1:1
 
 case c431-sealed-dependency-instance
 file dep/typelisp.pkg

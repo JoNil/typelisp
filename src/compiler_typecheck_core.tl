@@ -56404,6 +56404,15 @@
         [decl (ast.ast-decl-list-ref-borrowed decls cursor)]
         [abs-path-index : i64 (+ path-index cursor)]
         [has-path? : bool (< abs-path-index (ast.ast-decl-path-list-len paths))]
+        [_
+          (try
+            (tc-stdlib-decl-ok
+              ctx
+              decls
+              cursor
+              paths
+              abs-path-index
+              fallback-path))]
         (match decl
           [(Module next-module)
             (let
@@ -73726,31 +73735,125 @@
         -1))
     (cload.compiler-load-provider-stdlib)))
 
-;; Whether the macro GENERATOR, spelled `module/name`, is one the stdlib
-;; defines: its module and source decide, never what it generated (#12562).
-(define (tc-stdlib-macro? [ctx : TcContext] [generator : (& str)]) : bool
+(define (tc-stdlib-macro-ok? [ctx : TcContext] [g : (& str)] [t : (& str)]) : bool
   (let
-    [slash : i64 (tc-qualified-name-last-slash generator)]
-    (and
-      (ctfe_support.ctfe-string-prefix? generator "stdlib.")
-      (> slash 0)
-      (=
-        (macro-hygiene-definition-provider-id
-          ctx
-          -1
-          (ci.intern (string.substring generator 0 slash))
-          (ci.intern
-            (string.substring
-              generator
-              (+ slash 1)
-              (- (string.string-length generator) (+ slash 1)))))
-        (cload.compiler-load-provider-stdlib)))))
+    [s (tc-sealed-module-generator t)]
+    [u? (string.eq (& s) "")]
+    [sl (tc-qualified-name-last-slash g)]
+    (or
+      (not (or (string.eq t "stdlib") (tc-string-prefix? t "stdlib.")))
+      (and
+        u?
+        (= (tc-context-provider-id ctx) (cload.compiler-load-provider-stdlib)))
+      (and
+        (tc-string-prefix? g "stdlib.")
+        (> sl 0)
+        (let
+          [m (string.substring g 0 sl)]
+          [nm
+            (string.substring g (+ sl 1) (- (string.string-length g) (+ sl 1)))]
+          (and
+            (=
+              (macro-hygiene-definition-provider-id
+                ctx
+                -1
+                (ci.intern-borrowed (& m))
+                (ci.intern nm))
+              (cload.compiler-load-provider-stdlib))
+            (if u?
+              (or
+                (string.eq t (& m))
+                (tc-string-prefix? t (str_cat.str-cat m ".")))
+              (or
+                (string.eq g (& s))
+                (and
+                  (string.eq g "stdlib.sort/vec")
+                  (string.eq (& s) "stdlib.vector/vector"))))))))))
 
-;; The macro that may declare a module named like `module`, or "" when any code
-;; may; `stdlib.sort/vec` may add to a vector's. The checker trusts these module
-;; names: a `.tli` row keeps nothing else of its generator, and
-;; `tc-sealed-module-ok` rejects every other source of one before a `.tli` can
-;; hold it (#12644, #12647).
+(define (tc-stdlib-reserved-msg [m : (& str)])
+  (:cold) : String
+  (let
+    [g (tc-sealed-module-generator m)]
+    (tc-kind-message
+      (OpaqueRepresentation)
+      (if (string.eq (& g) "")
+        (str_cat.str-cat
+          "typecheck: module `"
+          m
+          "` is reserved for the stdlib; rename the module, or name its directory with --stdlib-root")
+        (str_cat.str-cat
+          "typecheck: only the stdlib macro "
+          g
+          " may declare module `"
+          m
+          "`")))))
+
+(define (tc-stdlib-decl-ok
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [cur : i64]
+  [paths : (& ast.AstDeclPathList)]
+  [pi : i64]
+  [fb : (& str)]) : ResultTcSourcePolicyDiagnostic
+  (let
+    [d (ast.ast-decl-list-ref-borrowed decls cur)]
+    [id
+      (match d
+        [(or (Module x) (ModuleBody x _)) x]
+        [_ 0])]
+    [m (tc-env-key-name-text id)]
+    (unless
+      (or (string.eq (& m) "stdlib") (tc-string-prefix? (& m) "stdlib."))
+      (return Ok))
+    (let
+      [p
+        (ast.ast-decl-path-list-provenance-id
+          paths
+          pi
+          (tc-context-provider-provenance-id ctx))]
+      [h (tc-tli-hydrated-module-provenance-id ctx id)]
+      (when
+        (or
+          (and (>= h 0) (= p h))
+          (=
+            (tc-provider-id-for-provenance ctx p)
+            (cload.compiler-load-provider-stdlib))
+          (tc-macro-module-generated-target? (tc-context-macro-state ctx) id)
+          (= p (ci.intern-borrowed "<stdlib-generated>"))
+          (cload.compiler-load-stdlib-file-ok? p (& m)))
+        (return Ok))
+      (Err
+        (box
+          (tc-typecheck-diag-with-path
+            (tc-context-pools-ref (& ctx))
+            decls
+            (+ decls.offset cur)
+            d
+            (ast.ast-decl-path-list-get paths pi (string.copy fb))
+            (tc-stdlib-reserved-msg (& m))))))))
+
+(define (macro-admit-target!
+  [ctx : TcContext]
+  [g : (& str)]
+  [call : (& ast.AstExpr)]
+  [tid : i64]
+  [note? : bool]) : ResultMacroCheck
+  (let
+    [st (tc-context-macro-state ctx)]
+    [t (tc-env-key-name-text tid)]
+    [hw? (and note? (tc-macro-module-handwritten? st tid))]
+    (if (or hw? (not (tc-stdlib-macro-ok? ctx g (& t))))
+      (Err
+        (macro-diag-box
+          (MacroOutput)
+          call
+          (if hw?
+            (macro-handwritten-module-target-message (& t))
+            (tc-stdlib-reserved-msg (& t)))))
+      (begin
+        (when note? (tc-macro-note-generated-target-module! st tid))
+        Ok))))
+
 (define (tc-sealed-module-generator [module : (& str)]) : String
   (cond
     [(not (tc-string-prefix? module "stdlib.")) ""]
@@ -73766,31 +73869,16 @@
 
 (define (tc-sealed-module-ok [ctx : TcContext] [decl : (& ast.AstDecl)]) : ResultTcUnit
   (let
-    [generator : String (tc-sealed-module-generator (tc-context-module ctx))]
+    [m : String (tc-context-module ctx)]
     (if (or
-      (string.eq generator "")
+      (string.eq (tc-sealed-module-generator (& m)) "")
       (macro-decl-import? decl)
       (tc-tli-hydrated-context? ctx)
       (match (ast.ast-decl-generated-meta-ref decl)
-        [(Some by _ _ _)
-          (and
-            (or
-              (string.eq by generator)
-              (and
-                (string.eq by "stdlib.sort/vec")
-                (string.eq generator "stdlib.vector/vector")))
-            (tc-stdlib-macro? ctx by))]
+        [(Some by _ _ _) (tc-stdlib-macro-ok? ctx by (& m))]
         [(No) false]))
       Ok
-      (Err
-        (tc-kind-message
-          (OpaqueRepresentation)
-          (str_cat.str-cat
-            "typecheck: only the stdlib macro "
-            generator
-            " may declare module `"
-            (tc-context-module ctx)
-            "`"))))))
+      (Err (tc-stdlib-reserved-msg (& m))))))
 
 ;; Whether qualified `name` is `item` of a module the sealed macro `generator`
 ;; generated.
@@ -127366,16 +127454,31 @@
     [out : ast.AstDeclPathList
       (ast.ast-decl-path-list-with-capacity (ast.ast-decl-list-len decls))]
     [count : i64 (ast.ast-decl-list-len decls)]
+    [owner-id : i64
+      (if (>= (tc-macro-walk-field state macro-active-decl-owner-id) 0)
+        (tc-macro-walk-field state macro-active-decl-owner-id)
+        cbi.compiler-builtin-id-fix-empty)]
+    [base-prov : i64
+      (if (>= (tc-macro-walk-field state macro-active-decl-provenance-id) 0)
+        (tc-macro-walk-field state macro-active-decl-provenance-id)
+        cbi.compiler-builtin-id-fix-empty)]
     (for [index (iterator.range 0 count)]
       (ast.ast-decl-path-list-push-with-owner-and-provenance-id
         (&mut out)
         (ci.intern-str path-id)
-        (if (>= (tc-macro-walk-field state macro-active-decl-owner-id) 0)
-          (tc-macro-walk-field state macro-active-decl-owner-id)
-          cbi.compiler-builtin-id-fix-empty)
-        (if (>= (tc-macro-walk-field state macro-active-decl-provenance-id) 0)
-          (tc-macro-walk-field state macro-active-decl-provenance-id)
-          cbi.compiler-builtin-id-fix-empty)))
+        owner-id
+        (match (ast.ast-decl-list-ref-borrowed decls index)
+          [(Module mid)
+            (if (and
+              (tc-macro-module-generated-target? state mid)
+              (let
+                [nm (tc-env-key-name-text mid)]
+                (or
+                  (string.eq (& nm) "stdlib")
+                  (tc-string-prefix? (& nm) "stdlib."))))
+              (ci.intern-borrowed "<stdlib-generated>")
+              base-prov)]
+          [_ base-prov])))
     out))
 
 (define (macro-decls-final-module-id
@@ -128849,13 +128952,15 @@
 ;; remain even for an empty replay: they also determine the owner of
 ;; declarations following the splice.
 (define (macro-decls-splice-scoped-modules
-  [pools : (& pools ast.AstNodePoolContext)]
-  [job : TcJobState]
+  [ctx : TcContext]
   [module-id : i64]
+  [macro-name : (& str)]
   [identity : String]
   [wrapped : ast.AstDeclList]
   [call-id : i64]) : ResultMacroDeclExpansion
   (let
+    [pools (tc-context-pools-ref (& ctx))]
+    [job : TcJobState (tc-context-job-state ctx)]
     [state : TcMacroState (tc-job-state-macro-state job)]
     [count : i64 (ast.ast-decl-list-len (& wrapped))]
     [groups : (__tl_dyn-array MacroDeclsSpliceGroup)
@@ -128872,17 +128977,16 @@
               (and
                 (!= next module-id)
                 (!= next cbi.compiler-builtin-id-fix-empty))
-              (if (tc-macro-module-handwritten? state next)
-                (return
-                  (Err
-                    (box
-                      (macro-handwritten-module-target-diag
-                        (&
-                          (ast.ast-expr-segment-bases-get
-                            (ast.ast-node-pool-context-expr-segment-bases pools)
-                            call-id))
-                        (& (tc-env-key-name-text next))))))
-                (tc-macro-note-generated-target-module! state next)))
+              (try
+                (macro-admit-target!
+                  ctx
+                  macro-name
+                  (&
+                    (ast.ast-expr-segment-bases-get
+                      (ast.ast-node-pool-context-expr-segment-bases pools)
+                      call-id))
+                  next
+                  true)))
             (set! current next)
             (+= segment 1))
           (begin
@@ -128956,9 +129060,9 @@
         (Ok out paths)))))
 
 (define (macro-decls-splice-with-memo
-  [pools : (& pools ast.AstNodePoolContext)]
-  [job : TcJobState]
+  [ctx : TcContext]
   [module-id : i64]
+  [macro-name : (& str)]
   [identity : String]
   [wrapped : ast.AstDeclList]
   [call-id : i64]) : ResultMacroDeclExpansion
@@ -128967,16 +129071,16 @@
       (!= (ast.ast-decl-list-module-id-at (& wrapped) i -2) -2)
       (return
         (macro-decls-splice-scoped-modules
-          pools
-          job
+          ctx
           module-id
+          macro-name
           identity
           wrapped
           call-id))))
   (match (macro-decls-splice-admit
-    pools
-    job
-    (tc-job-state-macro-state job)
+    (tc-context-pools-ref (& ctx))
+    (tc-context-job-state ctx)
+    (tc-context-macro-state ctx)
     module-id
     0
     (& identity)
@@ -129004,10 +129108,10 @@
               pending))]
         [paths : ast.AstDeclPathList
           (macro-paths-for-decls
-            (tc-job-state-macro-state job)
+            (tc-context-macro-state ctx)
             (& out)
             (tc-macro-call-site-state-active-path-id
-              (tc-job-state-macro-call-sites job)))]
+              (tc-job-state-macro-call-sites (tc-context-job-state ctx))))]
         (Ok out paths))]))
 
 (define (macro-decl-generated? [decl : (& ast.AstDecl)]) : bool
@@ -140202,14 +140306,6 @@
     target-module
     "`"))
 
-(define (macro-handwritten-module-target-diag
-  [call-expr : (& ast.AstExpr)]
-  [target-module : (& str)]) : cdiag.CompilerDiagnostic
-  (ctfe_support.ctfe-diagnostic-at-expr
-    (MacroOutput)
-    call-expr
-    (macro-handwritten-module-target-message target-module)))
-
 (define (macro-handwritten-module-target-diag-at-span
   [decl-path : (& str)]
   [span : ast.AstSourceSpan]
@@ -149409,6 +149505,14 @@
         decl-path
         origin-path-id
         span)]
+    [_admit
+      (try
+        (macro-admit-target!
+          ctx
+          macro-name
+          (& call-expr)
+          target-module-id
+          (not replaying)))]
     [_replay : unit
       (when
         replaying
@@ -149418,17 +149522,6 @@
               (ast.ast-decl-module-id target-module-id)
               generated-body-raw)
             (ast.ast-decl-path-list-new))))]
-    [_handwritten : unit
-      (if (tc-macro-module-handwritten?
-        (tc-context-macro-state ctx)
-        target-module-id)
-        (return
-          (Err
-            (box
-              (macro-handwritten-module-target-diag (& call-expr) target-module))))
-        (tc-macro-note-generated-target-module!
-          (tc-context-macro-state ctx)
-          target-module-id))]
     [generated-body : ast.AstDeclList
       (macro-collapse-existing-module-imports
         ctx
@@ -149764,17 +149857,14 @@
                                         memo-slot)]
                                     [target-module : String
                                       (tc-env-key-name-text target-id)]
-                                    [_handwritten : unit
-                                      (when
-                                        (tc-macro-module-handwritten?
-                                          (tc-context-macro-state call-ctx)
-                                          target-id)
-                                        (return
-                                          (Err
-                                            (box
-                                              (macro-handwritten-module-target-diag
-                                                (& call-expr)
-                                                (& target-module))))))]
+                                    [_admit
+                                      (try
+                                        (macro-admit-target!
+                                          call-ctx
+                                          (& macro-display)
+                                          (& call-expr)
+                                          target-id
+                                          true))]
                                     [marker : ast.AstDeclList
                                       (macro-module-import-marker-decls
                                         target-id
@@ -149993,9 +150083,9 @@
                                             wrapped
                                             (ast.ast-decl-path-list-new))
                                           (macro-decls-splice-with-memo
-                                            (tc-context-pools-ref (& call-ctx))
-                                            (tc-context-job-state call-ctx)
+                                            call-ctx
                                             module-id
+                                            (& macro-display)
                                             identity
                                             wrapped
                                             bare-call-id)))))]

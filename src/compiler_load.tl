@@ -7286,7 +7286,8 @@
 (define (compiler-load-stdlib-source-module-import? [path : (& path str)]) : bool
   (and
     (compiler-load-stdlib-import? path)
-    (not (compiler-load-stdlib-test-import? path))))
+    (not (compiler-load-stdlib-test-import? path))
+    (compiler-load-tl-path? path)))
 
 (define (compiler-load-stdlib-suffix [path : (& path str)]) : String
   (string.substring path 7 (- (string.string-length path) 7)))
@@ -19287,24 +19288,12 @@
   (let
     [path : String (compiler-load-normalize-path (ci.intern-str source-id))]
     [suffix : String (compiler-load-stdlib-suffix module-path)]
-    (or
-      (string.eq
-        (compiler-load-session-state-settled-stdlib-suffix
-          state
-          (& path)
-          (compiler-load-source-path-id (& path)))
-        suffix)
-      ;; For the unloaded runtime below: the file a named root would supply.
-      (and
-        (< (compiler-load-session-state-stdlib-claimant state module-path) 0)
-        (match (compiler-load-resolve-stdlib-root
-          (& suffix)
-          (& (compiler-load-session-stdlib-roots-snapshot)))
-          [(RootFound file)
-            (compiler-load-same-source-path-id?
-              source-id
-              (compiler-load-source-path-id (& file)))]
-          [_ false])))))
+    (string.eq
+      (compiler-load-session-state-settled-stdlib-suffix
+        state
+        (& path)
+        (compiler-load-source-path-id (& path)))
+      suffix)))
 
 ;; Whether the stdlib supplied SOURCE-ID as the module at MODULE-PATH: the
 ;; compiler, the resolver or, if no root has the module, an unchanged copy.
@@ -19329,6 +19318,33 @@
               [_ false])]
           [_ false])))))
 
+(define (compiler-load-stdlib-file-ok? [sid : i64] [mod : (& str)]) : bool
+  (and
+    (> sid 1)
+    (ci.intern-renderable-id? sid)
+    (let
+      [p (ci.intern-str sid)]
+      [mp (compiler-load-dotted-module-path-uncached mod)]
+      (and
+        (not (compiler-load-synthetic-provenance-path? (& p)))
+        (compiler-load-stdlib-import? (& mp))
+        (compiler-load-path-suffix?
+          (& (compiler-load-normalize-path (& p)))
+          (& mp))
+        (or
+          (and
+            (string.eq (& p) (& mp))
+            (compiler-load-embedded-stdlib-provider-path? (& p)))
+          (compiler-load-source-from-stdlib?
+            (& compiler-load-active-session-state)
+            sid
+            (& mp))
+          (match (compiler-load-resolve-stdlib-root
+            (& (compiler-load-stdlib-suffix (& mp)))
+            (& (compiler-load-session-stdlib-roots-snapshot)))
+            [(RootFound f) (= (compiler-load-same-disk-file (& p) (& f)) 1)]
+            [_ false]))))))
+
 (define (compiler-load-source-label [source-id : i64] [module-id : i64])
   (:cold) : String
   (cond
@@ -19339,7 +19355,7 @@
 
 ;; One module identity, one file: a second file's declarations would be lost and
 ;; its importers would use the first one's. Reject the file SOURCE-PATH-ID if
-;; another one holds its module. Holder 1 names no file.
+;; another one holds its module. Holder 1 names a prebuilt interface.
 (define (compiler-load-check-module-holder
   [state : (& CompilerLoadSessionState)]
   [module-id : i64]
@@ -19356,16 +19372,7 @@
     [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
     [source : i64 source-path-id]
     [path : String ""]
-    (when
-      (< holder 0)
-      ;; A library build and `check` don't load the runtime every program links.
-      ;; Goes when #12654 step 2 reserves the `stdlib.` names.
-      (set!
-        holder
-        (cond
-          [(not stdlib?) entry]
-          [(and (= module-id (ci.intern "stdlib.runtime")) (>= seen.head 0)) 1]
-          [else holder])))
+    (when (and (< holder 0) (not stdlib?)) (set! holder entry))
     (when
       (or
         (= module-id cbi.compiler-builtin-id-fix-empty)

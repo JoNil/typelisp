@@ -58,6 +58,20 @@ file own.tl
     (deref b)))
 (define (main) : i64 (work 42))
 end-file
+file local-arena.tl
+(module local_arena)
+(defstruct Arena (handle i64))
+(define (make) : Arena (Arena 12345678))
+end-file
+file local.tl
+(import local-arena as arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
 step source
 run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 42
@@ -65,9 +79,14 @@ stderr empty
 step own-name
 run check "{{dir}}/own.tl" --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
-stderr contains own.tl:3:3
-stderr contains name it with --stdlib-root
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+stderr contains own-arena.tl:1:1
+stderr contains --stdlib-root
+step local-alias
+run check "{{dir}}/local.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena
+stderr contains local.tl:3:3
 step prebuilt
 run run "{{dir}}/main.tl" --opt-level {{opt}}
 exit 42
@@ -89,12 +108,20 @@ step unnamed
 run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
 exit 42
 stderr empty
+file local_math.tl
+(module local_math)
+(define (main) : i64 (cast (__tl_float_to_bits 1.0) : i64))
+end-file
 cwd {{dir}}
 step unnamed-private-name
 run check stdlib/math.tl --no-prebuilt-stdlib
 exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.math` is reserved for the stdlib
+stderr contains --stdlib-root
+step local-private-name
+run check local_math.tl --no-prebuilt-stdlib
+exit 1
 stderr contains error[E0201]: typecheck: unbound name __tl_float_to_bits
-stderr contains name it with --stdlib-root
 step named
 run run "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/stdlib" --opt-level {{opt}}
 exit 42
@@ -210,6 +237,31 @@ file string_name_ok.tl
 (define (main) : i64
   (* 21 (string-length (st.append (st.append "ab" "cdefg") "z"))))
 end-file
+file math_alias_lib.tl
+(module math_alias_lib)
+
+(define (f64-from-bits [_x : i64]) : f64
+  5.0)
+
+(define (f32-to-bits [_x : f32]) : i32
+  (cast 6 : i32))
+
+(define (f64-mul-add [_a : f64] [_b : f64] [_c : f64]) : f64
+  7.0)
+
+(define (f64-to-bits [_x : f64]) : i64
+  24)
+end-file
+file math_alias_ok.tl
+(import math_alias_lib as math)
+
+(define (main) : i64
+  (+
+    (cast (math.f64-from-bits 0) : i64)
+    (cast (math.f32-to-bits (cast 1.0 : f32)) : i64)
+    (cast (math.f64-mul-add 1.0 1.0 1.0) : i64)
+    (cast (math.f64-to-bits 1.0) : i64)))
+end-file
 step string-alias-prebuilt
 run run "{{root}}/tests/safety/stdlib_origin/string_alias_ok.tl" --opt-level {{opt}}
 exit 42
@@ -218,22 +270,30 @@ step string-alias-source
 run run "{{root}}/tests/safety/stdlib_origin/string_alias_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
 exit 42
 stderr empty
+step math-alias-prebuilt
+run run "{{dir}}/math_alias_ok.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step math-alias-source
+run run "{{dir}}/math_alias_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
 step string-name-prebuilt
-run run "{{dir}}/string_name_ok.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+run check "{{dir}}/string_name_ok.tl"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step string-name-source
-run run "{{dir}}/string_name_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
-exit 42
-stderr empty
+run check "{{dir}}/string_name_ok.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step math-prebuilt
-run run "{{dir}}/math_ok.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+run check "{{dir}}/math_ok.tl"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.math` is reserved for the stdlib
 step math-source
-run run "{{dir}}/math_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
-exit 42
-stderr empty
+run check "{{dir}}/math_ok.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.math` is reserved for the stdlib
 
 # Only the real arena type may be written without its lifetime.
 case c431-origin-bare-lifetime
@@ -245,10 +305,28 @@ file arena_lifetime_lib.tl
   (:lifetimes r)
   (value (& r i64)))
 end-file
+file local_arena_lifetime_lib.tl
+(module local_arena)
+
+(defstruct Arena
+  (:lifetimes r)
+  (value (& r i64)))
+end-file
 file main.tl
-;; #12654: a borrowed value of a fake `Arena` keeps its lifetime: only the real
-;; type may be written without one.
 (import arena_lifetime_lib as arena)
+
+(define (leak) : arena.Arena
+  (let
+    [n : i64 5]
+    (arena.Arena (& n))))
+
+(define (main) : i64
+  (deref (leak).value))
+end-file
+file local_main.tl
+;; #12654: a borrowed value of a user `Arena` keeps its lifetime: only the real
+;; type may be written without one.
+(import local_arena_lifetime_lib as arena)
 
 (define (leak) : arena.Arena
   (let
@@ -261,8 +339,12 @@ end-file
 step check
 run check "{{dir}}/main.tl"
 exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+step check-alias
+run check "{{dir}}/local_main.tl"
+exit 1
 stderr contains error[E0200]: typecheck: missing nominal lifetime arguments
-stderr contains main.tl:5:18
+stderr contains local_main.tl:5:18
 
 # A module named `stdlib.string` gets no builtin treatment either: its functions
 # are typed and called as its own, exactly like the renamed twin (`*c`). Typing
@@ -399,9 +481,7 @@ end-file
 step conf-prebuilt
 run check "{{dir}}/conf.tl"
 exit 1
-stderr contains error[E0206]: typecheck: call `
-stderr contains argument 1 type mismatch
-stderr contains conf.tl:2:
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step confc-prebuilt
 run check "{{dir}}/confc.tl"
 exit 1
@@ -411,9 +491,7 @@ stderr contains confc.tl:2:
 step conf2-prebuilt
 run check "{{dir}}/conf2.tl"
 exit 1
-stderr contains error[E0206]: typecheck: call `
-stderr contains argument 1 type mismatch
-stderr contains conf2.tl:2:
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step conf2c-prebuilt
 run check "{{dir}}/conf2c.tl"
 exit 1
@@ -421,33 +499,33 @@ stderr contains error[E0206]: typecheck: call `
 stderr contains argument 1 type mismatch
 stderr contains conf2c.tl:2:
 step bare1-prebuilt
-run run "{{dir}}/bare1.tl" --opt-level {{opt}}
-exit 22
-stderr empty
+run check "{{dir}}/bare1.tl"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step bare1c-prebuilt
 run run "{{dir}}/bare1c.tl" --opt-level {{opt}}
 exit 22
 stderr empty
 step bare2-prebuilt
-run run "{{dir}}/bare2.tl" --opt-level {{opt}}
-exit 222
-stderr empty
+run check "{{dir}}/bare2.tl"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step bare2c-prebuilt
 run run "{{dir}}/bare2c.tl" --opt-level {{opt}}
 exit 222
 stderr empty
 step mac1-prebuilt
-run run "{{dir}}/mac1.tl" --opt-level {{opt}}
-exit 43
-stderr empty
+run check "{{dir}}/mac1.tl"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step mac1c-prebuilt
 run run "{{dir}}/mac1c.tl" --opt-level {{opt}}
 exit 43
 stderr empty
 step mac2-prebuilt
-run run "{{dir}}/mac2.tl" --opt-level {{opt}}
-exit 2
-stderr empty
+run check "{{dir}}/mac2.tl"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step mac2c-prebuilt
 run run "{{dir}}/mac2c.tl" --opt-level {{opt}}
 exit 2
@@ -455,14 +533,11 @@ stderr empty
 step package-prebuilt
 run check --manifest-path "{{dir}}/pk/app/typelisp.pkg"
 exit 1
-stderr contains error[E0410]: 
-stderr contains duplicate TLI module name: stdlib.string
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step conf-source
 run check "{{dir}}/conf.tl" --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0206]: typecheck: call `
-stderr contains argument 1 type mismatch
-stderr contains conf.tl:2:
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step confc-source
 run check "{{dir}}/confc.tl" --no-prebuilt-stdlib
 exit 1
@@ -472,9 +547,7 @@ stderr contains confc.tl:2:
 step conf2-source
 run check "{{dir}}/conf2.tl" --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0206]: typecheck: call `
-stderr contains argument 1 type mismatch
-stderr contains conf2.tl:2:
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step conf2c-source
 run check "{{dir}}/conf2c.tl" --no-prebuilt-stdlib
 exit 1
@@ -482,33 +555,33 @@ stderr contains error[E0206]: typecheck: call `
 stderr contains argument 1 type mismatch
 stderr contains conf2c.tl:2:
 step bare1-source
-run run "{{dir}}/bare1.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 22
-stderr empty
+run check "{{dir}}/bare1.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step bare1c-source
 run run "{{dir}}/bare1c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 22
 stderr empty
 step bare2-source
-run run "{{dir}}/bare2.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 222
-stderr empty
+run check "{{dir}}/bare2.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step bare2c-source
 run run "{{dir}}/bare2c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 222
 stderr empty
 step mac1-source
-run run "{{dir}}/mac1.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 43
-stderr empty
+run check "{{dir}}/mac1.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step mac1c-source
 run run "{{dir}}/mac1c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 43
 stderr empty
 step mac2-source
-run run "{{dir}}/mac2.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 2
-stderr empty
+run check "{{dir}}/mac2.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step mac2c-source
 run run "{{dir}}/mac2c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 2
@@ -516,9 +589,7 @@ stderr empty
 step package-source
 run check --manifest-path "{{dir}}/pk/app/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0206]: typecheck: call `
-stderr contains argument 1 type mismatch
-stderr contains src/main.tl:2:
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step headerless-source
 run check "{{dir}}/hs2/main.tl" --no-prebuilt-stdlib
 exit 0
@@ -664,13 +735,11 @@ end-file
 step len-prebuilt
 run check "{{dir}}/len.tl"
 exit 1
-stderr contains error[E0201]: typecheck: unbound name stdlib.string/string-length
-stderr contains len_lib.tl:3:42
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step len-source
 run check "{{dir}}/len.tl" --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0201]: typecheck: unbound name stdlib.string/string-length
-stderr contains len_lib.tl:3:42
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step lenc-prebuilt
 run check "{{dir}}/lenc.tl"
 exit 1
@@ -684,13 +753,11 @@ stderr contains lenc_lib.tl:3:42
 step length-prebuilt
 run check "{{dir}}/length.tl"
 exit 1
-stderr contains error[E0201]: typecheck: unbound name stdlib.string/length
-stderr contains length_lib.tl:3:42
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step length-source
 run check "{{dir}}/length.tl" --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0201]: typecheck: unbound name stdlib.string/length
-stderr contains length_lib.tl:3:42
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step lengthc-prebuilt
 run check "{{dir}}/lengthc.tl"
 exit 1
@@ -704,13 +771,11 @@ stderr contains lengthc_lib.tl:3:42
 step atomic-prebuilt
 run check "{{dir}}/atomic.tl"
 exit 1
-stderr contains error[E0201]: typecheck: unbound name stdlib.string/atomic-load
-stderr contains atomic_lib.tl:3:42
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step atomic-source
 run check "{{dir}}/atomic.tl" --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0201]: typecheck: unbound name stdlib.string/atomic-load
-stderr contains atomic_lib.tl:3:42
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step atomicc-prebuilt
 run check "{{dir}}/atomicc.tl"
 exit 1
