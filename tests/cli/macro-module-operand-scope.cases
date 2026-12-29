@@ -330,3 +330,162 @@ step source
 run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/std" --no-prebuilt-stdlib
 exit 1
 stderr contains __tl_array-take!
+
+# Later plain imports (module, aliased, selective) whose target defines items
+# via `: Decls` macros are not captured by same-named bindings in `made`.
+case module-operand-later-plain-import-decls
+file one.tl
+(defmacro (decl-h) : Decls `(define (helper) : i64 22))
+(decl-h)
+end-file
+file two.tl
+(define (helper) : i64 99)
+end-file
+file g.tl
+(defmacro (mk-mod [v : Expr]) : Module
+  `(begin (module made_lmod) (import two as one) (define (get) : i64 ,v)))
+(defmacro (mk-alias [v : Expr]) : Module
+  `(begin (module made_lalias) (import two as la) (define (get) : i64 ,v)))
+(defmacro (mk-item [v : Expr]) : Module
+  `(begin (module made_litem) (define (helper) : i64 99) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk-mod (one.helper)) as m1)
+(import (g.mk-alias (la.helper)) as m2)
+(import (g.mk-item (helper)) as m3)
+(import one)
+(import one as la)
+(import one.helper)
+(define (main) : i64 (+ (m1.get) (+ (m2.get) (m3.get))))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 66
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 66
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 66
+
+# Root caller's selectively or flatly imported `: Expr` macro is not eclipsed
+# by a tentative bare value alias from `made`.
+case module-operand-root-imported-macro-not-eclipsed
+file maclib.tl
+(defmacro (later-mac [x : Expr]) : Expr `15)
+end-file
+file macgen.tl
+(defmacro (mk) : Module
+  `(begin (module macgen_made) (defmacro (flat-mac [x : Expr]) : Expr `17)))
+end-file
+file g.tl
+(defmacro (mk-sel [v : Expr]) : Module
+  `(begin
+    (module made_selmac)
+    (define (later-mac [x : i64]) : i64 99)
+    (define (get) : i64 ,v)))
+(defmacro (mk-flat [v : Expr]) : Module
+  `(begin
+    (module made_flatmac)
+    (define (flat-mac [x : i64]) : i64 99)
+    (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import macgen)
+(import (g.mk-sel (later-mac 5)) as m1)
+(import (g.mk-flat (flat-mac 5)) as m2)
+(define (main) : i64 (+ (m1.get) (m2.get)))
+(defmacro (decl-imp) : Decls `(import maclib.later-mac))
+(decl-imp)
+(import (macgen.mk))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 32
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 32
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 32
+
+# `(test a b)` as an expression operand preserves hygiene on `a` and `test`,
+# while `(wrap (test my_suite unit))` beside a qualified-only `(import other)`
+# defining `test` does not panic when parsing the test name.
+case module-operand-test-call-and-decl-safety
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made_tcall)
+    (define a : i64 99)
+    (define (test [x : i64] [y : i64]) : i64 (+ x y))
+    (define (get) : i64 ,v)))
+end-file
+file expr_main.tl
+(import g)
+(import (g.mk (test a b)) as m)
+(defmacro (decl-test) : Decls
+  `(define (test [x : i64] [y : i64]) : i64 (* x y)))
+(decl-test)
+(define a : i64 5)
+(define b : i64 6)
+(define (main) : i64 (m.get))
+end-file
+file pkg/typelisp.pkg
+(package (name "test_guard_pkg") (version "1") (kind bin))
+end-file
+file pkg/src/other.tl
+(define (test [x : i64]) : i64 x)
+end-file
+file pkg/src/main.tl
+(import src.other)
+(defmacro (wrap [d : Expr]) : Decls d)
+(wrap (test my_suite unit))
+(define (main) : i64 0)
+end-file
+step expr-prebuilt-o0
+run run "{{dir}}/expr_main.tl" --target {{host-target}} --opt-level 0
+exit 30
+step expr-source-o0
+run run "{{dir}}/expr_main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 30
+step decl-test-run
+run test --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok my_suite
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+# `AstDecl.Test` emitted by a `: Module` macro settles deferred caller operands
+# referencing later `: Decls` declarations.
+case module-operand-generated-test-later-decls
+file typelisp.pkg
+(package (name "gen_test_pkg") (version "1") (kind bin))
+end-file
+file src/g.tl
+(import stdlib.io)
+(defmacro (mk-test [v : Expr]) : Module
+  `(begin
+    (module made_gentest)
+    (import stdlib.io)
+    (define (helper) : i64 99)
+    (test t1 (when (!= ,v 2) (io.panic "bad")))))
+end-file
+file src/main.tl
+(import src.g as g)
+(import (g.mk-test (helper)) as m)
+(defmacro (decl-h) : Decls `(define (helper) : i64 2))
+(decl-h)
+(define (main) : i64 0)
+end-file
+step prebuilt
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok t1
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step source
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 0
+stderr contains ok t1
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)

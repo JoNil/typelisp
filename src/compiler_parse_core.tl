@@ -11522,11 +11522,17 @@
                     "parse: test needs at least one expression"))]
               [_
                 (let
+                  [raw-name : i64 (ci.intern-syntax-id-value name)]
+                  [test-name : i64
+                    (ci.intern-active-syntax-source-name-id-or
+                      raw-name
+                      true
+                      raw-name)]
                   [exprs
                     (try (parse-ast-expr-list dispatch pools parsed-body-forms))]
                   (Ok
                     (ast.ast-decl-test-metadata-id
-                      (ci.intern-syntax-id-value name)
+                      test-name
                       (parse-ast-test-body pools exprs)
                       metadata
                       form-span)))])]))]
@@ -11691,7 +11697,23 @@
                     (parse-ast-removed-declaration-message)))]
               [(= tag (compiler-parse-tag-expr-unsafe))
                 (parse-ast-unsafe-decl dispatch pools rest)]
-              [(= tag (compiler-parse-tag-decl-test))
+              [(or
+                  (= tag (compiler-parse-tag-decl-test))
+                  (and
+                    (= tag (compiler-parse-tag-unknown))
+                    (=
+                      (ci.intern-active-structural-record-kind-or
+                        (ci.intern-syntax-id-value head)
+                        -1)
+                      (ci.intern-structural-kind-macro-local))
+                    (=
+                      (compiler-parse-dispatch-tag
+                        dispatch
+                        (ci.intern-active-syntax-source-name-id-or
+                          (ci.intern-syntax-id-value head)
+                          true
+                          -1))
+                      (compiler-parse-tag-decl-test))))
                 (parse-ast-test
                   dispatch
                   pools

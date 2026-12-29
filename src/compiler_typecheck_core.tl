@@ -129763,7 +129763,12 @@
             (macro-spanned-symbol-id
               (if (or
                 (= tag (parser.compiler-parse-tag-unknown))
-                (macro-hygiene-global-id? (macro-sexpr-session owner) name-id))
+                (macro-hygiene-global-id? (macro-sexpr-session owner) name-id)
+                (match (cis.intern-structural-session-macro-local-record-for-raw
+                  (macro-sexpr-session owner)
+                  name-id)
+                  [(Some r) (= r.scope-id 2048)]
+                  [(No) false]))
                 (macro-output-source-identity-id-at
                   (macro-sexpr-session owner)
                   name-id
@@ -131992,6 +131997,8 @@
       [data : MacroSegmentedProgramViewData
         (macro-segmented-program-view-data
           (tc-job-state-macro-program-view-address job-state))]
+      [session : cis.InternStructuralSessionHandle
+        (tc-context-structural-session ctx)]
       [leading : i64 (ci.intern-leading-dot-id source-id)]
       [head-name : i64
         (if (>= leading 0)
@@ -132009,21 +132016,58 @@
           (while (< idx len)
             (match (ast.ast-decl-list-unwrapped-ref-at (& decls) idx)
               [(Module next) (set! cur-mod next)]
-              [(Import _ (Spec kind _ _ alias _))
-                (when
-                  (= cur-mod target-module-id)
-                  (match kind
-                    [(MacroDecls _) (return true)]
-                    [(Macro _)
-                      (match alias
-                        [(No) (return true)]
-                        [(Some a)
+              [(Import _ (Spec kind path expected alias _))
+                (match kind
+                  [(MacroDecls _) (return true)]
+                  [_
+                    (when
+                      (= cur-mod target-module-id)
+                      (match kind
+                        [(ModuleAll) (return true)]
+                        [(ModuleItem item)
                           (when
-                            (or
-                              (= a cbi.compiler-builtin-id-fix-empty)
-                              (= a head-name))
-                            (return true))])]
-                    [_ unit]))]
+                            (=
+                              (match alias
+                                [(Some a) a]
+                                [(No) item])
+                              head-name)
+                            (return true))]
+                        [(Macro _)
+                          (match alias
+                            [(No) (return true)]
+                            [(Some a)
+                              (when
+                                (or
+                                  (= a cbi.compiler-builtin-id-fix-empty)
+                                  (= a head-name))
+                                (return true))])]
+                        [(Module)
+                          (match alias
+                            [(Some a)
+                              (when
+                                (or
+                                  (= a cbi.compiler-builtin-id-fix-empty)
+                                  (= a head-name))
+                                (return true))]
+                            [(No)
+                              (let
+                                [target : i64
+                                  (match expected
+                                    [(Some t) t]
+                                    [(No) (ci.intern-borrowed path)])]
+                                [tail : i64 (ci.intern-dotted-final-id target)]
+                                (when
+                                  (or
+                                    (= target head-name)
+                                    (= tail head-name)
+                                    (and
+                                      (>= leading 0)
+                                      (tc-module-identity-id-eq?
+                                        session
+                                        target
+                                        (ci.intern-dotted-prefix-id source-id))))
+                                  (return true)))])]
+                        [_ unit]))])]
               [_ unit])
             (+= idx 1))
           (set! node-addr node.next)
@@ -132760,56 +132804,103 @@
   [source-name-id : i64]) : i64
   (let
     [lookup-module-id : i64 (macro-source-module-id module-id)]
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
     [value-handle : i64
       (csym.compiler-symbols-lookup-value-in-module-id-or
         symbols
         lookup-module-id
         source-name-id
-        (csym.compiler-symbols-missing-handle))]
+        missing)]
     [type-handle : i64
       (csym.compiler-symbols-lookup-type-in-module-id-or
         symbols
         lookup-module-id
         source-name-id
-        (csym.compiler-symbols-missing-handle))]
+        missing)]
     [macro-handle : i64
       (csym.compiler-symbols-lookup-macro-in-module-id-or
         symbols
         lookup-module-id
         source-name-id
-        (csym.compiler-symbols-missing-handle))]
-    [root? : bool (csym.compiler-symbol-root-module-id? lookup-module-id)]
+        missing)]
     (cond
-      [(and
-          (csym.compiler-symbols-handle-found? value-handle)
-          (or
-            (not root?)
-            (csym.compiler-symbols-handle-declared-in?
-              symbols
-              value-handle
-              lookup-module-id)))
-        value-handle]
-      [(and
-          (csym.compiler-symbols-handle-found? type-handle)
-          (or
-            (not root?)
-            (csym.compiler-symbols-handle-declared-in?
-              symbols
-              type-handle
-              lookup-module-id)))
-        type-handle]
-      [(and
-          (csym.compiler-symbols-handle-found? macro-handle)
-          (or
-            (not root?)
-            (csym.compiler-symbols-handle-declared-in?
-              symbols
-              macro-handle
-              lookup-module-id)))
-        macro-handle]
       [(csym.compiler-symbols-handle-found? value-handle) value-handle]
       [(csym.compiler-symbols-handle-found? type-handle) type-handle]
       [else macro-handle])))
+
+(define (macro-hygiene-root-handle-bound?
+  [ctx : TcContext]
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [lookup-module-id : i64]
+  [source-name-id : i64]
+  [handle : i64]) : bool
+  (and
+    (csym.compiler-symbols-handle-found? handle)
+    (or
+      (not (csym.compiler-symbol-root-module-id? lookup-module-id))
+      (let
+        [decl-index : i64 (csym.compiler-symbols-handle-decl-index handle)]
+        [owner-id : i64
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            symbols
+            decl-index
+            -2)]
+        (or
+          (csym.compiler-symbol-root-module-id? owner-id)
+          (=
+            (macro-source-module-id owner-id)
+            cbi.compiler-builtin-id-core-macros-module)
+          (macro-hygiene-root-import-binds-decl? ctx source-name-id decl-index))))))
+
+(define (macro-hygiene-binding-handle-in-context
+  [ctx : TcContext]
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [module-id : i64]
+  [source-name-id : i64]) : i64
+  (let
+    [lookup-module-id : i64 (macro-source-module-id module-id)]
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
+    [value-handle : i64
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        symbols
+        lookup-module-id
+        source-name-id
+        missing)]
+    [type-handle : i64
+      (csym.compiler-symbols-lookup-type-in-module-id-or
+        symbols
+        lookup-module-id
+        source-name-id
+        missing)]
+    [macro-handle : i64
+      (csym.compiler-symbols-lookup-macro-in-module-id-or
+        symbols
+        lookup-module-id
+        source-name-id
+        missing)]
+    (cond
+      [(macro-hygiene-root-handle-bound?
+          ctx
+          symbols
+          lookup-module-id
+          source-name-id
+          value-handle)
+        value-handle]
+      [(macro-hygiene-root-handle-bound?
+          ctx
+          symbols
+          lookup-module-id
+          source-name-id
+          type-handle)
+        type-handle]
+      [(macro-hygiene-root-handle-bound?
+          ctx
+          symbols
+          lookup-module-id
+          source-name-id
+          macro-handle)
+        macro-handle]
+      [else missing])))
 
 ;; A declaration `module-id` itself owns, not one a lookup in it reaches
 ;; through the prelude or an import.
@@ -132837,7 +132928,11 @@
   (let
     [symbols (macro-hygiene-symbols hygiene)]
     [handle : i64
-      (macro-hygiene-binding-handle symbols module-id source-name-id)]
+      (macro-hygiene-binding-handle-in-context
+        hygiene.use-context
+        symbols
+        module-id
+        source-name-id)]
     [declaration-id : i64
       (if (csym.compiler-symbols-handle-found? handle)
         (if (= hygiene.declaration-id -2)
@@ -132879,7 +132974,11 @@
   (let
     [symbols (macro-hygiene-symbols hygiene)]
     [handle : i64
-      (macro-hygiene-binding-handle symbols module-id source-name-id)]
+      (macro-hygiene-binding-handle-in-context
+        hygiene.use-context
+        symbols
+        module-id
+        source-name-id)]
     [item-name-id : i64
       (if (csym.compiler-symbols-handle-found? handle)
         (csym.compiler-symbols-decl-name-id-at-index
@@ -132892,7 +132991,11 @@
       (>= item-name-id 0)
       (!= item-name-id source-name-id)
       (=
-        (macro-hygiene-binding-handle symbols owner-module-id item-name-id)
+        (macro-hygiene-binding-handle-in-context
+          hygiene.use-context
+          symbols
+          owner-module-id
+          item-name-id)
         handle))
       item-name-id
       source-name-id)))
@@ -133202,7 +133305,13 @@
             [(Some renamed-id) renamed-id]
             [(No)
               (if (or
-                (not (= syntax-tag (parser.compiler-parse-tag-unknown)))
+                (and
+                  (not (= syntax-tag (parser.compiler-parse-tag-unknown)))
+                  (not
+                    (and
+                      (= macro-name.declaration-id -2)
+                      (not env.decl-position?)
+                      (= syntax-tag (parser.compiler-parse-tag-decl-test)))))
                 (= template-source-id cbi.compiler-builtin-id-fix-colon)
                 (ci.intern-colon-keyword-id? template-source-id))
                 template-source-id
@@ -133442,35 +133551,86 @@
         (tc-macro-ctfe-state env.state)))
     result))
 
+(define (macro-hygiene-module-binds-decl-index?
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [module-id : i64]
+  [name : i64]
+  [decl-index : i64]) : bool
+  (let
+    [m : i64 (macro-source-module-id module-id)]
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
+    [vh : i64
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        symbols
+        m
+        name
+        missing)]
+    [th : i64
+      (csym.compiler-symbols-lookup-type-in-module-id-or symbols m name missing)]
+    [mh : i64
+      (csym.compiler-symbols-lookup-macro-in-module-id-or
+        symbols
+        m
+        name
+        missing)]
+    (or
+      (and
+        (csym.compiler-symbols-handle-found? vh)
+        (= (csym.compiler-symbols-handle-decl-index vh) decl-index))
+      (and
+        (csym.compiler-symbols-handle-found? th)
+        (= (csym.compiler-symbols-handle-decl-index th) decl-index))
+      (and
+        (csym.compiler-symbols-handle-found? mh)
+        (= (csym.compiler-symbols-handle-decl-index mh) decl-index)))))
+
 ;; An import row binds `name` bare: a selected item, or a flat import whose
 ;; target declares it. A qualified import binds only its alias.
-(define (macro-hygiene-import-row-binds?
+(define (macro-hygiene-import-row-binds-decl?
   [symbols : (& symbols csym.CompilerSymbols)]
   [decl : (& ast.AstDecl)]
-  [name : i64]) : bool
+  [name : i64]
+  [target-decl-index : i64]) : bool
   (match (ast.ast-decl-unwrapped-ref decl)
     [(Import _ (Spec kind _ (Some target) alias _))
       (match kind
         [(ModuleItem item)
-          (=
-            (match alias
-              [(Some bound) bound]
-              [(No) item])
-            name)]
+          (and
+            (=
+              (match alias
+                [(Some bound) bound]
+                [(No) item])
+              name)
+            (or
+              (< target-decl-index 0)
+              (macro-hygiene-module-binds-decl-index?
+                symbols
+                target
+                item
+                target-decl-index)))]
         [_
           (match alias
             [(Some bound)
               (and
                 (= bound cbi.compiler-builtin-id-fix-empty)
-                (>=
-                  (macro-hygiene-module-declaration-index symbols target name)
-                  0))]
+                (if (< target-decl-index 0)
+                  (>=
+                    (macro-hygiene-module-declaration-index symbols target name)
+                    0)
+                  (macro-hygiene-module-binds-decl-index?
+                    symbols
+                    target
+                    name
+                    target-decl-index)))]
             [(No) false])])]
     [_ false]))
 
 ;; The root's own import rows bind `name` bare. Its symbol keys also hold every
 ;; module's bare aliases, so they cannot answer this.
-(define (macro-hygiene-root-import-binds? [ctx : TcContext] [name : i64]) : bool
+(define (macro-hygiene-root-import-binds-decl?
+  [ctx : TcContext]
+  [name : i64]
+  [target-decl-index : i64]) : bool
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [state : TcJobState (tc-context-job-state ctx)]
@@ -133495,10 +133655,11 @@
                 (when
                   (and
                     (= module-id cbi.compiler-builtin-id-fix-empty)
-                    (macro-hygiene-import-row-binds?
+                    (macro-hygiene-import-row-binds-decl?
                       symbols
                       (ast.ast-decl-list-ref-borrowed decls index)
-                      name))
+                      name
+                      target-decl-index))
                   (return true))])
             (macro-segmented-program-iter-advance! (&mut iter))))
         false)
@@ -133519,12 +133680,16 @@
                   (when
                     (and
                       (= module-id cbi.compiler-builtin-id-fix-empty)
-                      (macro-hygiene-import-row-binds?
+                      (macro-hygiene-import-row-binds-decl?
                         symbols
                         (ast.ast-decl-list-ref-borrowed decls index)
-                        name))
+                        name
+                        target-decl-index))
                     (return true))]))
             false)]))))
+
+(define (macro-hygiene-root-import-binds? [ctx : TcContext] [name : i64]) : bool
+  (macro-hygiene-root-import-binds-decl? ctx name -1))
 
 ;; A definition-site binding of a bare output name wins only when the definition
 ;; module binds it bare. Outside the root that is every binding its symbol keys
@@ -133547,24 +133712,8 @@
             cbi.compiler-builtin-id-fix-empty
             name
             (csym.compiler-symbols-missing-handle))))
-      (>= (macro-hygiene-module-declaration-index symbols module-id name) 0)
-      (let
-        [lookup-module-id : i64 (macro-source-module-id module-id)]
-        [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-        [index : i64
-          (macro-hygiene-binding-declaration-index symbols module-id name)]
-        (and
-          (>= index 0)
-          (!=
-            (macro-source-module-id
-              (csym.compiler-symbols-owner-module-id-at-index-or
-                symbols
-                index
-                -2))
-            lookup-module-id)
-          (or
-            (!= lookup-module-id cbi.compiler-builtin-id-fix-empty)
-            (macro-hygiene-root-import-binds? ctx name)))))))
+      (csym.compiler-symbols-handle-found?
+        (macro-hygiene-binding-handle-in-context ctx symbols module-id name)))))
 
 ;; A spelling the compiler itself reads: `else` in a `cond`, a declaration-macro
 ;; result kind or a comptime syntax type.
@@ -135524,17 +135673,7 @@
                           out)]
                       [(and
                           env.decl-position?
-                          (= head-tag (parser.compiler-parse-tag-decl-test))
-                          (or
-                            (!= macro-name.declaration-id -2)
-                            (and
-                              (>= args.len 2)
-                              (not
-                                (csym.compiler-symbols-handle-found?
-                                  (macro-hygiene-binding-handle
-                                    (tc-context-symbols macro-name.use-context)
-                                    macro-name.definition-module-id
-                                    source-head-id))))))
+                          (= head-tag (parser.compiler-parse-tag-decl-test)))
                         (let
                           [exprs : ast.AstExprList args]
                           [body-env : MacroHygieneEnv call-env]
@@ -135545,24 +135684,7 @@
                             (ast.ast-expr-list-push
                               (&mut out)
                               (if (= index 0)
-                                (let
-                                  [name-node
-                                    (ast.ast-expr-list-get (& exprs) 0 0)]
-                                  (if (= macro-name.declaration-id -2)
-                                    (match (ast.ast-expr-segment-bases-get-unspanned
-                                      expr-bases
-                                      name-node)
-                                      [(Var tid)
-                                        (macro-hygiene-expr-push
-                                          env
-                                          (ast.AstExpr.Var
-                                            (tc-hygiene-template-source-id-or
-                                              (macro-hygiene-env-structural-session
-                                                env)
-                                              tid
-                                              tid)))]
-                                      [_ name-node])
-                                    name-node))
+                                (ast.ast-expr-list-get (& exprs) index 0)
                                 (macro-hygiene-expr
                                   expr-bases
                                   (ast.ast-expr-list-get (& exprs) index 0)
@@ -149006,6 +149128,41 @@
               call-expr
               replaying)))])))
 
+(define (macro-decls-single-non-module-quasiquote?
+  [ctx : TcContext]
+  [body : (& body ast.AstExpr)]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
+    [uview (ast.ast-expr-unspan-view-with-pools (& pools) body)]
+    (match (ast.ast-expr-unspan-view-ref (& uview))
+      [(Quasiquote inner)
+        (match (tc-expr-get-unspanned-bases
+          (tc-context-expr-segment-bases ctx)
+          inner)
+          [(Call head _)
+            (match (tc-expr-get-unspanned-bases
+              (tc-context-expr-segment-bases ctx)
+              head)
+              [(Var name-id)
+                (let
+                  [tag : i64
+                    (parser.compiler-parse-default-dispatch-tag-id
+                      (tc-hygiene-template-source-id-or
+                        (tc-context-structural-session ctx)
+                        name-id
+                        name-id))]
+                  (or
+                    (= tag (parser.compiler-parse-tag-decl-define))
+                    (= tag (parser.compiler-parse-tag-decl-extern))
+                    (= tag (parser.compiler-parse-tag-decl-defenum))
+                    (= tag (parser.compiler-parse-tag-decl-defstruct))
+                    (= tag (parser.compiler-parse-tag-decl-defdispatch))
+                    (= tag (parser.compiler-parse-tag-decl-defmacro))
+                    (= tag (parser.compiler-parse-tag-decl-test))))]
+              [_ false])]
+          [_ false])]
+      [_ false])))
+
 ;; The syntax operands of a declaration macro called in `ctx`'s module, read as a
 ;; template of that module: a name it binds is its own wherever the output lands.
 (define (macro-caller-template-operands
@@ -149023,12 +149180,18 @@
     (for [index (iterator.range 0 args.len)]
       (let
         [arg : i64 (ast.ast-expr-list-get (& args) index 0)]
+        [arg-view : ast.AstExpr
+          (tc-expr-get-unspanned-bases (tc-context-expr-segment-bases ctx) arg)]
         [bare? : bool
-          (match (tc-expr-get-unspanned-bases
-            (tc-context-expr-segment-bases ctx)
-            arg)
+          (match (& arg-view)
             [(Var _) true]
             [_ false])]
+        (when
+          (match (& arg-view)
+            [(Literal _) true]
+            [_ false])
+          (ast.ast-expr-list-push (&mut out) arg)
+          (continue))
         (match (ast.ast-macro-param-list-get
           params
           (if (< index count)
@@ -149064,7 +149227,6 @@
                   state
                   (ast.ast-node-pool-context-active-live))]
               (set! env.generated? true)
-              (set! env.decl-position? true)
               ;; A bare name may be one to declare, so it keeps its origin.
               (set! env.operand? bare?)
               (set!
@@ -149161,14 +149323,25 @@
                       (let
                         [expanded-args
                           (try
-                            (macro-caller-template-operands
-                              call-ctx
-                              global-env
-                              orig-decls
-                              (& params)
-                              (macro-decl-module-display definition-module)
-                              definition-module
-                              args))]
+                            (if (and
+                              (not is-module)
+                              (macro-decls-single-non-module-quasiquote?
+                                call-ctx
+                                (& body)))
+                              (macro-expand-exprs
+                                call-ctx
+                                global-env
+                                orig-decls
+                                0
+                                args)
+                              (macro-caller-template-operands
+                                call-ctx
+                                global-env
+                                orig-decls
+                                (& params)
+                                (macro-decl-module-display definition-module)
+                                definition-module
+                                args)))]
                         [call-fetched?
                           (macro-site-fetched?
                             call-ctx
@@ -152233,6 +152406,48 @@
 (define (macro-hygiene-free-local-scope? [scope-id : i64]) : bool
   (and (>= scope-id 1024) (< scope-id 2048)))
 
+(define (macro-decl-output-sync-settled-decl!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decl : (& ast.AstDecl)]
+  [module-id : i64]) : ResultTcEnv
+  (let
+    [handle : i64
+      (match (ast.ast-decl-unwrapped-ref decl)
+        [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
+             (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+          (csym.compiler-symbols-lookup-type-in-module-id-or
+            (tc-context-symbols ctx)
+            module-id
+            name
+            -1)]
+        [(or (Def _ name _ _) (DefFn _ name _ _ _ _))
+          (csym.compiler-symbols-lookup-value-in-module-id-or
+            (tc-context-symbols ctx)
+            module-id
+            name
+            -1)]
+        [_ -1])]
+    (when
+      (>= handle 0)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle
+            (ast.ast-node-pool-context-payload-arena (tc-context-pools ctx))))
+        (match (tc-context-symbols-view ctx)
+          [(CompilerSymbols _ _ _ sym-decls _ _)
+            (let
+              [sym-index : i64 (csym.compiler-symbol-handle-index handle)]
+              (when
+                (and (>= sym-index 0) (< sym-index (array-length sym-decls)))
+                (set! (array-ref sym-decls sym-index) (ast.clone-ast-decl decl))))])))
+    (tc-extend-top-env-for-splice
+      ctx
+      env
+      (& (ast.ast-decl-list-singleton (ast.clone-ast-decl decl)))
+      (tc-env-key-name-text module-id)
+      module-id)))
+
 (define (macro-caller-deferred-settle-decls!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -152254,7 +152469,11 @@
             (when
               (and
                 (macro-decl-output-settled-kind? d)
-                (>= (macro-decl-generated-key-id d) 0))
+                (or
+                  (>= (macro-decl-generated-key-id d) 0)
+                  (match (ast.ast-decl-unwrapped-ref d)
+                    [(Test _ _ _ _) true]
+                    [_ false])))
               (let
                 [changed : bool false]
                 [settled : ast.AstDecl
@@ -152275,60 +152494,13 @@
                   changed
                   (set! any-changed true)
                   (set! (array-ref decls.slots (+ decls.offset index)) settled)
-                  (let
-                    [handle : i64
-                      (match (ast.ast-decl-unwrapped-ref
-                        (& (array-ref decls.slots (+ decls.offset index))))
-                        [(or (DefStruct _ name _ _ _)
-                             (DefStructLifetimes _ name _ _ _ _)
-                             (DefEnum _ name _ _)
-                             (DefEnumLifetimes _ name _ _ _))
-                          (csym.compiler-symbols-lookup-type-in-module-id-or
-                            (tc-context-symbols ctx)
-                            cur-module-id
-                            name
-                            -1)]
-                        [(or (Def _ name _ _) (DefFn _ name _ _ _ _))
-                          (csym.compiler-symbols-lookup-value-in-module-id-or
-                            (tc-context-symbols ctx)
-                            cur-module-id
-                            name
-                            -1)]
-                        [_ -1])]
-                    (when
-                      (>= handle 0)
-                      (in-arena
-                        (unsafe
-                          (arena.from-raw-handle
-                            (ast.ast-node-pool-context-payload-arena
-                              (tc-context-pools ctx))))
-                        (match (tc-context-symbols-view ctx)
-                          [(CompilerSymbols _ _ _ sym-decls _ _)
-                            (let
-                              [sym-index : i64
-                                (csym.compiler-symbol-handle-index handle)]
-                              (when
-                                (and
-                                  (>= sym-index 0)
-                                  (< sym-index (array-length sym-decls)))
-                                (set!
-                                  (array-ref sym-decls sym-index)
-                                  (ast.clone-ast-decl
-                                    (&
-                                      (array-ref
-                                        decls.slots
-                                        (+ decls.offset index)))))))])))
-                    (match (tc-extend-top-env-for-splice
-                      ctx
-                      cur-env
-                      (&
-                        (ast.ast-decl-list-singleton
-                          (ast.clone-ast-decl
-                            (& (array-ref decls.slots (+ decls.offset index))))))
-                      (tc-env-key-name-text cur-module-id)
-                      cur-module-id)
-                      [(Ok next-env) (set! cur-env next-env)]
-                      [(Err _) unit]))))))]))
+                  (match (macro-decl-output-sync-settled-decl!
+                    ctx
+                    cur-env
+                    (& (array-ref decls.slots (+ decls.offset index)))
+                    cur-module-id)
+                    [(Ok next-env) (set! cur-env next-env)]
+                    [(Err _) unit])))))]))
     (when
       any-changed
       (tc-ctfe-env-retry-layouts! ctx)
@@ -152517,7 +152689,7 @@
   (match (ast.ast-decl-unwrapped-ref decl)
     [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _) (DefMacro _ _ _ _ _)
          (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
-         (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
+         (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _) (Test _ _ _ _))
       true]
     [_ false]))
 
@@ -152824,6 +152996,9 @@
     [(DefMacro meta name params ret body)
       (macro-decl-output-settle-expr! ctx s body)
       (DefMacro meta name params ret body)]
+    [(Test name body metadata span)
+      (macro-decl-output-settle-expr! ctx s body)
+      (Test name body metadata span)]
     [(DefStruct meta name repr cleanup fields)
       (DefStruct
         meta
@@ -152981,7 +153156,7 @@
               (tc-context-macro-state ctx)
               macro-caller-deferred-seen)
             (match (ast.ast-decl-unwrapped-ref decl)
-              [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _)) true]
+              [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _) (Test _ _ _ _)) true]
               [_ false]))
           -2]
         [else -1])]
@@ -153040,12 +153215,6 @@
                  (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
               (let
                 [module-id : i64 (macro-decl-output-scope-word scopes scope 0)]
-                [handle : i64
-                  (csym.compiler-symbols-lookup-type-in-module-id-or
-                    (tc-context-symbols ctx)
-                    module-id
-                    name
-                    -1)]
                 (in-arena
                   (unsafe
                     (arena.from-raw-handle
@@ -153065,31 +153234,14 @@
                             scope))
                         (&mut changed)
                         (ast.clone-ast-decl (& (array-ref emitted.slots slot))))]
-                    (set! (array-ref emitted.slots slot) settled)
-                    (match (tc-context-symbols-view ctx)
-                      [(CompilerSymbols _ _ _ decls _ _)
-                        (when
-                          (>= handle 0)
-                          (let
-                            [index : i64
-                              (csym.compiler-symbol-handle-index handle)]
-                            (when
-                              (and (>= index 0) (< index (array-length decls)))
-                              (set!
-                                (array-ref decls index)
-                                (ast.clone-ast-decl
-                                  (& (array-ref emitted.slots slot)))))))])))
+                    (set! (array-ref emitted.slots slot) settled)))
                 (set!
                   env
                   (try
-                    (tc-extend-top-env-for-splice
+                    (macro-decl-output-sync-settled-decl!
                       ctx
                       env
-                      (&
-                        (ast.ast-decl-list-singleton
-                          (ast.clone-ast-decl
-                            (& (array-ref emitted.slots slot)))))
-                      (tc-env-key-name-text module-id)
+                      (& (array-ref emitted.slots slot))
                       module-id))))
               (tc-ctfe-env-retry-layouts! ctx)]
             [_ unit])
