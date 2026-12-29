@@ -1,0 +1,11 @@
+build_consumer_snapshot_construct_reject|check-fail|tests/safety/build_consumer_snapshot_construct_reject.tl|-|cannot construct build_consumer_snapshot/ConsumerSnapshot with an opaque field outside its module family
+build_consumer_snapshot_opaque_field_reject|check-fail|tests/safety/build_consumer_snapshot_opaque_field_reject.tl|-|cannot access a private field of build_consumer_snapshot/ConsumerSnapshot with an opaque field outside its module family
+build_consumer_snapshot_copy_reject|check-fail|tests/safety/build_consumer_snapshot_copy_reject.tl|-|cleanup-required resource already has a cleanup owner
+build_consumer_snapshot_use_after_move_reject|check-fail|tests/safety/build_consumer_snapshot_use_after_move_reject.tl|-|use of moved value `snapshot`
+build_consumer_snapshot_undischarged_reject|check-fail|tests/safety/build_consumer_snapshot_undischarged_reject.tl|-|cleanup obligation of `snapshot` is not discharged at the end of its function
+build_consumer_snapshot_session_construct_reject|check-fail|tests/safety/build_consumer_snapshot_session_construct_reject.tl|-|cannot construct build_consumer_snapshot/SnapshotSession with an opaque field outside its module family
+build_consumer_snapshot_session_use_after_move_reject|check-fail|tests/safety/build_consumer_snapshot_session_use_after_move_reject.tl|-|use of moved value `session`
+build_consumer_snapshot_generation_construct_reject|check-fail|tests/safety/build_consumer_snapshot_generation_construct_reject.tl|-|cannot construct build_artifact_transaction/VerifiedSupportGeneration with an opaque field outside its module family
+build_consumer_snapshot_generation_opaque_field_reject|check-fail|tests/safety/build_consumer_snapshot_generation_opaque_field_reject.tl|-|cannot access a private field of build_artifact_transaction/VerifiedSupportGeneration with an opaque field outside its module family
+build_consumer_snapshot_generation_use_after_move_reject|check-fail|tests/safety/build_consumer_snapshot_generation_use_after_move_reject.tl|-|use of moved value `gen`
+build_consumer_snapshot_generation_undischarged_reject|check-fail|tests/safety/build_consumer_snapshot_generation_undischarged_reject.tl|-|cleanup obligation of `gen` is not discharged at the end of its function

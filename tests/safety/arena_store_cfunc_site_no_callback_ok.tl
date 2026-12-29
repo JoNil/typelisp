@@ -10,16 +10,24 @@
   (set! leaked (string.append "leak-" "x"))
   x)
 
-(extern cb (:symbol "probe_cb") : (CFunc non-null (-> i32 i32)))
+(unsafe
+  (extern cb (:symbol "probe_cb") : (CFunc non-null (-> i32 i32))))
 
 (define (run [f : (CFunc non-null (-> i32 i32))]) : i32
   (with-scratch (f (cast 1 : i32))))
 
 (define (main) : i64
   (leak 1)
-  (run cb)
+  (run
+    (unsafe
+      cb))
   (let
-    [f : (CFunc non-null (-> i32 i32)) cb]
+    [f : (CFunc non-null (-> i32 i32))
+      (unsafe
+        cb)]
     (with-scratch (f (cast 2 : i32))))
-  (with-scratch (cb (cast 3 : i32)))
+  (with-scratch
+    ((unsafe
+        cb)
+      (cast 3 : i32)))
   0)

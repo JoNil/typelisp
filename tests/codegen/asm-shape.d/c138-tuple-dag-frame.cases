@@ -2,10 +2,9 @@
 # value each level while the source grows by one line. Type clone,
 # representation, return-storage type equality and tuple layout visit each
 # distinct type once, so a depth that fits the frame compiles in time and
-# memory linear in its frame words. Lowering still emits one IR var per frame
-# word, so a function whose `let` bindings need more stack frame than a signed
-# 32-bit displacement reaches is rejected before it exhausts the compiler
-# (lower-frame-inline-storage-limit in src/compiler_lower.tl).
+# memory linear in its frame words. A value that needs more stack frame than a
+# signed 32-bit displacement reaches is rejected (compiler-ir-frame-limit in
+# src/compiler_ir_types.tl).
 
 args --stdlib-root {{root}}/stdlib
 
@@ -151,13 +150,13 @@ target linux-x86_64 windows-x86_64
 opt 0 1 2
 exit 1
 in stderr
-contains need more than 2146435072 bytes of stack frame; the value is too big for the target frame
+contains need more than 2146435072 bytes of stack frame
 
-# One binding per `let`: the frame sum follows nested `let` bodies.
+# One binding per `let`.
 case tuple-dag-nested-depth-32-frame-reject
 source {{work}}/tuple_dag_nested_32.tl
 target linux-x86_64
 opt 0 2
 exit 1
 in stderr
-contains too big for the target frame
+contains need more than 2146435072 bytes of stack frame

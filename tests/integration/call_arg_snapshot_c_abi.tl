@@ -2,8 +2,11 @@
 ;; receives the value an argument had when it was evaluated, even when a later
 ;; argument assigns the variable it read. Linked against the C baseline of
 ;; c_abi_slice_ptr_len. Exits 42, or the number of the first failed check.
-(extern (slice-sum [data : (Ptr i64)] [len : i64]) : i64 (:symbol "tl_cabi_slice_ptr_len_sum"))
-(extern (add-first-and-sum [data : (MutPtr i64)] [len : i64] [delta : i64]) : i64 (:symbol "tl_cabi_slice_ptr_len_add_first_and_sum"))
+(unsafe
+  (extern (slice-sum [data : (Ptr i64)] [len : i64]) : i64 (:symbol "tl_cabi_slice_ptr_len_sum")))
+
+(unsafe
+  (extern (add-first-and-sum [data : (MutPtr i64)] [len : i64] [delta : i64]) : i64 (:symbol "tl_cabi_slice_ptr_len_add_first_and_sum")))
 
 ;; The pointer argument selects which owner C sums.
 (define (pointer-argument) : bool
@@ -18,13 +21,19 @@
         (ptr-cast (__tl_array-data large) : (Ptr i64)))]
     (and
       (=
-        (slice-sum
-          data
-          (begin
-            (set! data other)
-            2))
+        (let
+          [data-arg : (Ptr i64) data]
+          [len : i64
+            (begin
+              (set! data other)
+              2)]
+          (unsafe
+            (slice-sum data-arg len)))
         3)
-      (= (slice-sum data 2) 30))))
+      (=
+        (unsafe
+          (slice-sum data 2))
+        30))))
 
 ;; The length argument decides how many elements C sums, and C writes the
 ;; first element through the pointer.
@@ -37,12 +46,14 @@
     [len : i64 2]
     (and
       (=
-        (add-first-and-sum
-          data
-          len
-          (begin
-            (set! len 3)
-            10))
+        (let
+          [len-arg : i64 len]
+          [delta : i64
+            (begin
+              (set! len 3)
+              10)]
+          (unsafe
+            (add-first-and-sum data len-arg delta)))
         13)
       (= len 3)
       (= (array-ref items 0) 11))))

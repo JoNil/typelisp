@@ -7,7 +7,8 @@
 (define g : Big
   (Big 1 2 3 4))
 
-(extern (foreign) : unit (:abi c))
+(unsafe
+  (extern (foreign) : unit (:abi c)))
 
 (define (rebind!) : unit
   (set! g (Big 9 9 9 9)))

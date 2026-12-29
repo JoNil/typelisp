@@ -12,10 +12,12 @@
 (define (mkf) : (CFunc non-null (-> i32 i32))
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
-(extern (probe-get) : (CFunc non-null (-> (MutPtr (-> i64 i64)) i32)) (:symbol "probe_get"))
+(unsafe
+  (extern (probe-get) : (CFunc non-null (-> (MutPtr (-> i64 i64)) i32)) (:symbol "probe_get")))
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
-  ((probe-get)
+  ((unsafe
+      (probe-get))
     (unsafe
       (ptr-addr-of e))))
 

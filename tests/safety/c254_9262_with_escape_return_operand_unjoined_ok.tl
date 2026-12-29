@@ -7,7 +7,8 @@
 (import stdlib.io)
 (import stdlib.time)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (begin

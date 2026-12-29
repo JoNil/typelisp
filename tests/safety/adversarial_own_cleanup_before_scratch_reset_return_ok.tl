@@ -23,7 +23,8 @@
       ([h (Handle (string.int->string 123456789)) close-handle])
       (return 41))))
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (tl_arena_poison_enable)

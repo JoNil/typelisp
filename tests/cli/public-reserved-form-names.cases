@@ -18,4 +18,4 @@ exit 1
 stdout empty
 stderr contains error[E0103]: parse: `neg` is a built-in form and cannot be declared as a function
 stderr after ^error\[E0103\]:
-next-line .*reserved_form_name_extern_reject.tl:2:10$
+next-line .*reserved_form_name_extern_reject.tl:3:12$

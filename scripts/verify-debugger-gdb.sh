@@ -118,9 +118,9 @@ awk '
 # frame CFA must hold through that call, and the entry CFA must be back at its
 # ret. The program only needs an address to call.
 exe="$WORK/adapter-frame"
-printf '%s\n' '(extern (flag [a : i64] [b : f64]) : bool (:symbol "adapter_c_flag"))' \
+printf '%s\n' '(unsafe (extern (flag [a : i64] [b : f64]) : bool (:symbol "adapter_c_flag")))' \
     '(define (ask [f : (-> i64 f64 bool)]) (:cold) : i64 (if (f 1 2.0) 1 2))' \
-    '(define (main) : i64 (ask flag))' > "$exe.tl"
+    '(define (main) : i64 (ask (unsafe flag)))' > "$exe.tl"
 "$COMPILER" compile "$exe.tl" --debug --opt-level 2 -o "$exe.s"
 "$COMPILER" assemble "$exe.s" -o "$exe.o"
 ld -e _tl_start --defsym=adapter_c_flag=0x1000 "$exe.o" -o "$exe"

@@ -627,12 +627,25 @@
 ;; Address-only COFF relocations to these exact local C-ABI entry points.
 ;; Reading the address words as the corresponding table field types keeps the
 ;; observer setup independent of PE exports and additional import symbols.
-(cfg windows (extern select-code (:symbol "tcp_loopback_observe_select") : u8))
-(cfg windows (extern send-code (:symbol "tcp_loopback_observe_send") : u8))
-(cfg windows (extern close-code (:symbol "tcp_loopback_observe_close") : u8))
 (cfg
   windows
-  (extern cleanup-code (:symbol "tcp_loopback_observe_cleanup") : u8))
+  (unsafe
+    (extern select-code (:symbol "tcp_loopback_observe_select") : u8)))
+
+(cfg
+  windows
+  (unsafe
+    (extern send-code (:symbol "tcp_loopback_observe_send") : u8)))
+
+(cfg
+  windows
+  (unsafe
+    (extern close-code (:symbol "tcp_loopback_observe_close") : u8)))
+
+(cfg
+  windows
+  (unsafe
+    (extern cleanup-code (:symbol "tcp_loopback_observe_cleanup") : u8)))
 
 (cfg
   windows

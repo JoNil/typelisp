@@ -23,22 +23,41 @@
   (x f64)
   (y f64))
 
-(extern (pair-i64-make [seed : i64]) : PairI64 (:symbol "tl_cabi_pair_i64_make"))
-(extern pair-i64-maker (:symbol "tl_cabi_pair_i64_make_ptr") : (CFunc
-  non-null
-  (-> i64 PairI64)))
-(extern (mix-if-make [seed : i64]) : MixIF (:symbol "tl_cabi_mix_if_make"))
-(extern (mix-fi-make [seed : i64]) : MixFI (:symbol "tl_cabi_mix_fi_make"))
-(extern (pair-f64-make [seed : i64]) : PairF64 (:symbol "tl_cabi_pair_f64_make"))
+(unsafe
+  (extern (pair-i64-make [seed : i64]) : PairI64 (:symbol "tl_cabi_pair_i64_make")))
+
+(unsafe
+  (extern pair-i64-maker (:symbol "tl_cabi_pair_i64_make_ptr") : (CFunc
+    non-null
+    (-> i64 PairI64))))
+
+(unsafe
+  (extern (mix-if-make [seed : i64]) : MixIF (:symbol "tl_cabi_mix_if_make")))
+
+(unsafe
+  (extern (mix-fi-make [seed : i64]) : MixFI (:symbol "tl_cabi_mix_fi_make")))
+
+(unsafe
+  (extern (pair-f64-make [seed : i64]) : PairF64 (:symbol "tl_cabi_pair_f64_make")))
 
 (define (main) : i64
   (let
-    [pair : PairI64 (pair-i64-make 4)]
-    [pair-copy : (CFunc non-null (-> i64 PairI64)) pair-i64-maker]
+    [pair : PairI64
+      (unsafe
+        (pair-i64-make 4))]
+    [pair-copy : (CFunc non-null (-> i64 PairI64))
+      (unsafe
+        pair-i64-maker)]
     [pair-via-ptr : PairI64 (pair-copy 6)]
-    [mix-if : MixIF (mix-if-make 5)]
-    [mix-fi : MixFI (mix-fi-make 7)]
-    [floats : PairF64 (pair-f64-make 10)]
+    [mix-if : MixIF
+      (unsafe
+        (mix-if-make 5))]
+    [mix-fi : MixFI
+      (unsafe
+        (mix-fi-make 7))]
+    [floats : PairF64
+      (unsafe
+        (pair-f64-make 10))]
     (unless (= pair.lo 14) (return 1))
     (unless (= pair.hi 24) (return 2))
     (unless (= pair-via-ptr.lo 36) (return 3))

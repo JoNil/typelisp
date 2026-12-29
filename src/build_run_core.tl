@@ -2909,7 +2909,8 @@
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
   [inputs : (& SourceToolNativeLink)]
-  [debug? : bool])
+  [debug? : bool]
+  [admit-digests? : bool])
   (:cold) : link_classify.ClassifiedLinkJob
   (let
     [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
@@ -2926,7 +2927,7 @@
       (set!
         facts.windows-manifest-origin
         (nlf.clone-native-link-origin (& inputs.windows-manifest-origin))))
-    (source-tool-admit-fact-digests! (&mut facts))
+    (when admit-digests? (source-tool-admit-fact-digests! (&mut facts)))
     (let
       [win-local? : bool true]
       [win-reason : String ""]
@@ -2943,7 +2944,8 @@
         (& facts)
         debug?
         win-local?
-        (& win-reason)))))
+        (& win-reason)
+        admit-digests?))))
 
 ;; `<name>.lib` in the build's working directory, else `<dir>/<name>.lib` in
 ;; the first search directory that holds it, as link.exe resolves `name.lib`
@@ -3623,7 +3625,7 @@
     [_ (try (source-tool-check-archives (& link-inputs)))]
     ;; Classify the complete job exactly once before creating any output.
     [classified : link_classify.ClassifiedLinkJob
-      (source-tool-classify-link tools target (& link-inputs) debug?)]
+      (source-tool-classify-link tools target (& link-inputs) debug? false)]
     [_
       (when
         (match (& classified.route)

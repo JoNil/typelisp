@@ -7,18 +7,27 @@
   (b u64)
   (c u64))
 
-(extern wide-scorer (:symbol "tl_mir_wide_scorer") : (CFunc
-  non-null
-  (-> Wide u64 i64)))
-(extern raw-scorer (:symbol "tl_mir_raw_scorer") : (CFunc
-  unsafe-non-null
-  (-> Wide i64)))
+(unsafe
+  (extern wide-scorer (:symbol "tl_mir_wide_scorer") : (CFunc
+    non-null
+    (-> Wide u64 i64))))
+
+(unsafe
+  (extern raw-scorer (:symbol "tl_mir_raw_scorer") : (CFunc
+    unsafe-non-null
+    (-> Wide i64))))
 
 (define (main) : i64
   (let
     [arg : Wide (Wide (cast 1 : u64) (cast 2 : u64) (cast 3 : u64))]
-    [copy : (CFunc non-null (-> Wide u64 i64)) wide-scorer]
-    [direct : i64 (wide-scorer arg (cast 4 : u64))]
+    [copy : (CFunc non-null (-> Wide u64 i64))
+      (unsafe
+        wide-scorer)]
+    [direct : i64
+      ((unsafe
+          wide-scorer)
+        arg
+        (cast 4 : u64))]
     [via-copy : i64 (copy arg (cast 5 : u64))]
     [raw : i64
       (unsafe

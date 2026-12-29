@@ -1,6 +1,7 @@
 (import stdlib.string)
 
-(extern (tl_region_mark) : u64)
+(unsafe
+  (extern (tl_region_mark) : u64))
 
 (define (scoped-once [n : i64]) : i64
   (with-arena
@@ -21,9 +22,13 @@
 (define (main) : i64
   (let
     [anchor : String (string.append "keep" "alive")]
-    [before : u64 (tl_region_mark)]
+    [before : u64
+      (unsafe
+        (tl_region_mark))]
     [total : i64 (scoped-loop 2000 0)]
-    [after : u64 (tl_region_mark)]
+    [after : u64
+      (unsafe
+        (tl_region_mark))]
     (unless (= before after) (return 1))
     (unless (> total 0) (return 2))
     (unless (= (string-length anchor) 9) (return 3))

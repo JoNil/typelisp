@@ -4,8 +4,11 @@
 (import stdlib.io)
 (import stdlib.string)
 
-(extern (tl_arena_sanitize_enable) : unit)
-(extern (tl_alloc [bytes : i64]) : u64)
+(unsafe
+  (extern (tl_arena_sanitize_enable) : unit (:safe)))
+
+(unsafe
+  (extern (tl_alloc [bytes : i64]) : u64))
 
 (define (sanitizer-byte [address : u64]) : i64
   (cast
@@ -25,7 +28,9 @@
       (unsafe
         ;; lint-allow: raw-arena-op
         (arena.tl_arena_set owner))]
-    [stale : u64 (tl_alloc 8)]
+    [stale : u64
+      (unsafe
+        (tl_alloc 8))]
     [iteration : i64 0]
     (begin
       (sanitizer-fill! stale (cast 42 : u8))
@@ -43,7 +48,10 @@
             (unsafe
               ;; lint-allow: raw-arena-op
               (arena.tl_arena_set fresh))
-            (sanitizer-fill! (tl_alloc 8) (cast 42 : u8))
+            (sanitizer-fill!
+              (unsafe
+                (tl_alloc 8))
+              (cast 42 : u8))
             (unsafe
               ;; lint-allow: raw-arena-op
               (arena.tl_arena_set home))
@@ -61,7 +69,9 @@
       (unsafe
         ;; lint-allow: raw-arena-op
         (arena.tl_arena_set owner))]
-    [prefix : u64 (tl_alloc 8)]
+    [prefix : u64
+      (unsafe
+        (tl_alloc 8))]
     [_prefix : unit (sanitizer-fill! prefix (cast 42 : u8))]
     [mark : i64 (arena.tl_region_mark)]
     ;; Mode2 forces a later segment; the other modes reclaim one segment's tail.
@@ -69,14 +79,18 @@
       (if (= mode 2)
         16777216
         16384)]
-    [stale : u64 (tl_alloc size)]
+    [stale : u64
+      (unsafe
+        (tl_alloc size))]
     [_write : unit (sanitizer-fill! stale (cast 7 : u8))]
     [_page : unit (sanitizer-fill! (+ stale (cast 8192 : u64)) (cast 9 : u8))]
     [_reset : unit
       (unsafe
         ;; lint-allow: raw-arena-op
         (arena.tl_region_reset mark))]
-    [fresh : u64 (tl_alloc size)]
+    [fresh : u64
+      (unsafe
+        (tl_alloc size))]
     [iteration : i64 0]
     (begin
       (sanitizer-fill! fresh (cast 11 : u8))
@@ -109,7 +123,10 @@
                 (unsafe
                   ;; lint-allow: raw-arena-op
                   (arena.tl_region_reset mark))
-                (sanitizer-fill! (tl_alloc 16384) (cast 13 : u8))
+                (sanitizer-fill!
+                  (unsafe
+                    (tl_alloc 16384))
+                  (cast 13 : u8))
                 (unless (= (sanitizer-byte prefix) 42) (return 7))
                 (set! iteration (+ iteration 1))))
             (unsafe

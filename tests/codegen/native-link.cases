@@ -49,8 +49,8 @@ end-file
 
 case stack-args
 file input.tl
-(extern (f [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f0 : i64] [g : i64]) : i64)
-(define (main) : i64 (f 1 2 3 4 5 6 7))
+(unsafe (extern (f [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f0 : i64] [g : i64]) : i64))
+(define (main) : i64 (unsafe (f 1 2 3 4 5 6 7)))
 end-file
 run compile "{{dir}}/input.tl" -o "{{dir}}/output.s"
 stdout is Wrote {{dir}}/output.s
@@ -86,9 +86,9 @@ ffi_add7_ptr:
     .quad ffi_add7_impl
 end-file
 file input.tl
-(extern base (:symbol "ffi_base_value") : i64)
-(extern add7 (:symbol "ffi_add7_ptr") : (CFunc non-null (-> i64 i64)))
-(define (main) : i64 (+ base (add7 5)))
+(unsafe (extern base (:symbol "ffi_base_value") : i64))
+(unsafe (extern add7 (:symbol "ffi_add7_ptr") : (CFunc non-null (-> i64 i64))))
+(define (main) : i64 (+ (unsafe base) ((unsafe add7) 5)))
 end-file
 # Links directly with bare ld without libstdlib.a, so use source stdlib.
 exec "$NATIVE_LINK_COMPILER" compile "{{dir}}/input.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/input.s"

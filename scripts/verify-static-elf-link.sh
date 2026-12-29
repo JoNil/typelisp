@@ -383,8 +383,8 @@ test ! -e "$ELF_DENIED"
 
 # An unsuccessful selected link cannot damage an earlier executable.
 cat > "$RUN/missing.tl" <<'TL'
-(extern (missing) : i64 (:symbol "missing_static_link_definition"))
-(define (main) : i64 (missing))
+(unsafe (extern (missing) : i64 (:symbol "missing_static_link_definition")))
+(define (main) : i64 (unsafe (missing)))
 TL
 capture "$RUN/missing" denied "$TL" build "$RUN/missing.tl" -o "$RUN/repeat"
 test "$(cat "$RUN/missing.status")" != 0
@@ -730,8 +730,8 @@ XDG_CONFIG_HOME="$RUN/host-cfg" "$TL" toolchain discover-linux \
     --scratch "$RUN/host-probes" --runtime-floor 2.17 \
     --profile-id static-elf-host --store --select dyn-nonpie >/dev/null
 cat > "$RUN/native.tl" <<'TL'
-(extern (pid) : i32 (:symbol "getpid"))
-(define (main) : i64 (if (> (pid) (cast 0 : i32)) 42 1))
+(unsafe (extern (pid) : i32 (:symbol "getpid")))
+(define (main) : i64 (if (> (unsafe (pid)) (cast 0 : i32)) 42 1))
 TL
 XDG_CONFIG_HOME="$RUN/host-cfg" "$TL" build "$RUN/native.tl" --link-lib c -o "$RUN/native"
 capture "$RUN/native-run" "$RUN/native"

@@ -1,0 +1,480 @@
+# A macro that spells an import of a nameless entry file names that file once,
+# in single-file programs and packages, on the prebuilt and source stdlib
+# routes and at O0 and O2 (#12760). Where a generated import reaches the file
+# without the scan seeing it, E0303 asks for the `(module ...)` line that fixes
+# the program. A second file of that name stays E0305.
+do none
+target -
+opt 0 2
+
+file gen.sh
+# gen.sh DIR FORM: writes DIR/main.tl (without a module line) and DIR/g.tl, whose
+# emit macro generates the only import of the entry file.
+set -eu
+d=$1 form=$2
+mkdir -p "$d"
+case $form in
+  as) body='(begin (module gen.m) (import main as q) (define (run) : i64 (q.seven)))' ;;
+  star) body='(begin (module gen.m) (import main.*) (define (run) : i64 (seven)))' ;;
+  template) body='(begin (module gen.m) (import main as q) (define (run) : i64 (q.tmpl (type i64) 3)))' ;;
+  struct) body='(begin (module gen.m) (import main as q) (define (run) : i64 (let [b : q.Box (q.Box 7)] b.v)))' ;;
+  macro) body='(begin (module gen.m) (import main as q) (define (run) : i64 (q.mac)))' ;;
+  state) body='(begin (module gen.m) (import main as q) (define (run) : unit (q.put 9)))' ;;
+  *) echo "unknown form $form" >&2; exit 2 ;;
+esac
+printf '(defmacro (emit) : Module `%s)\n' "$body" > "$d/g.tl"
+cat > "$d/main.tl" <<'END'
+(import stdlib.comptime)
+(cfg test (import stdlib.test))
+(import g)
+(import (g.emit) as m)
+(define k : i64 7)
+(define (put [v : i64]) : unit (set! k v))
+(define (helper [x : i64]) : i64 x)
+(define (tmpl [comptime T : type] [x : T]) : i64 (helper 7))
+(define (seven) : i64 7)
+(defstruct Box (v i64))
+(defmacro (mac) : i64 `7)
+END
+want=7
+if [ "$form" = state ]; then
+  want=9
+  printf '%s\n' '(define (main) : i64 (begin (m.run) k))' >> "$d/main.tl"
+else
+  printf '%s\n' '(define (main) : i64 (m.run))' >> "$d/main.tl"
+fi
+printf '(test imported (test.assert-i64-eq (main) %s "run"))\n' "$want" >> "$d/main.tl"
+end-file
+
+file want.sh
+# want.sh STATUS TEXT COMMAND...: the command's exit status and a text it prints,
+# with the prebuilt and the source stdlib.
+set -eu
+want=$1 text=$2; shift 2
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; }
+  case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+done
+end-file
+
+file err.sh
+# err.sh STATUS FILE TEXT COMMAND...: the status and both texts, on both routes.
+set -eu
+want=$1 file=$2 text=$3; shift 3
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; }
+  case $out in *"$file"*) ;; *) echo "no \`$file\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+  case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+done
+end-file
+
+file want-no.sh
+# want-no.sh STATUS TEXT FORBID COMMAND...: status, text present, forbid absent.
+set -eu
+want=$1 text=$2 forbid=$3; shift 3
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; }
+  case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+  case $out in *"$forbid"*) echo "unexpected \`$forbid\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+done
+end-file
+
+file err-no.sh
+# err-no.sh STATUS FILE TEXT FORBID COMMAND...: error details and absent forbid.
+set -eu
+want=$1 file=$2 text=$3 forbid=$4; shift 4
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; }
+  case $out in *"$file"*) ;; *) echo "no \`$file\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+  case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+  case $out in *"$forbid"*) echo "unexpected \`$forbid\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+done
+end-file
+
+file gen-computed.sh
+# gen-computed.sh DIR: writes a macro whose Expr operand spells the generated
+# import, so the loader scan cannot see the import path before expansion.
+set -eu
+d=$1
+mkdir -p "$d"
+cat > "$d/g.tl" <<'END'
+(defmacro (emit [n : Expr]) : Module
+  `(begin (module gen.m) (import ,n as q) (define (run) : i64 (q.seven))))
+END
+cat > "$d/main.tl" <<'END'
+(import g)
+(import (g.emit main) as m)
+(define (seven) : i64 7)
+(define (main) : i64 (m.run))
+END
+end-file
+
+file outside.sh
+# A new folder with no typelisp.pkg above it.
+for base in "${TMPDIR:-/tmp}" /tmp "${HOME:-/}" "${USERPROFILE:-/}"; do
+  up=$(cd "$base" 2>/dev/null && pwd -P) || continue
+  while [ ! -e "$up/typelisp.pkg" ] && [ "$up" != "$(dirname "$up")" ]; do up=$(dirname "$up"); done
+  [ -e "$up/typelisp.pkg" ] || { mktemp -d "$base/gen-import-outside.XXXXXX"; exit; }
+done
+echo "no folder outside every TypeLisp package: tried TMPDIR, /tmp and HOME" >&2
+exit 1
+end-file
+
+file export.sh
+# export.sh COMPILER DIR: an explicit export name does not change when the scan
+# names the entry file, on either route.
+set -eu
+for route in "" --no-prebuilt-stdlib; do
+  "$1" compile "$2/main.tl" --no-entry --opt-level 0 -o "$2/out.s" $route >/dev/null 2>&1
+  grep -q '^\.globl explicit_export_name$' "$2/out.s" || { echo "lost explicit_export_name" >&2; exit 1; }
+done
+end-file
+
+file no-rename.sh
+# no-rename.sh COMPILER DIR: after the entry gets its `(module main)` line once,
+# a macro with parameters named import and main does not rename it again.
+set -eu
+for route in "" --no-prebuilt-stdlib; do
+  out=$("$1" compile "$2/main.tl" --no-entry --opt-level 0 -o "$2/out.s" $route 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+  grep -q '^\.globl _tl_main_main_seven$' "$2/out.s"
+  ! grep -q '^\.globl _tl_main_main_main_seven$' "$2/out.s"
+done
+end-file
+
+file other-module.sh
+# other-module.sh DIR FORM: main.tl imports user.tl, which drives a macro whose
+# Decls or Module output spells (import main as e).
+set -eu
+d=$1 form=$2
+mkdir -p "$d"
+cat > "$d/main.tl" <<'END'
+(import user as u)
+(define (seven) : i64 7)
+(define (main) : i64 (u.use))
+END
+case $form in
+  decls)
+    cat > "$d/user.tl" <<'END'
+(import g)
+(g.late)
+END
+    cat > "$d/g.tl" <<'END'
+(defmacro (late) : Decls
+  `(begin (import main as e) (define (use) : i64 (e.seven))))
+END
+    ;;
+  module)
+    cat > "$d/user.tl" <<'END'
+(import g)
+(import (g.emit) as m)
+(define (use) : i64 (m.use))
+END
+    cat > "$d/g.tl" <<'END'
+(defmacro (emit) : Module
+  `(begin (module gen.m) (import main as e) (define (use) : i64 (e.seven))))
+END
+    ;;
+  *) echo "unknown form $form" >&2; exit 2 ;;
+esac
+end-file
+
+file symlink-gen.sh
+# symlink-gen.sh DIR DIRECT: writes a nameless real.tl with mutable state, a
+# macro emitting (import link as e), and link.tl -> real.tl. DIRECT adds a file
+# that directly imports real.
+set -eu
+d=$1 direct=$2
+mkdir -p "$d"
+cat > "$d/g.tl" <<'END'
+(defmacro (emit) : Module
+  `(begin (module gen.m) (import link as e) (define (use) : unit (e.put 7))))
+END
+if [ "$direct" = 1 ]; then
+  cat > "$d/other.tl" <<'END'
+(import real as r)
+(define (three) : unit (r.put 3))
+END
+  cat > "$d/real.tl" <<'END'
+(import other as o)
+(import g)
+(import (g.emit) as m)
+(define state : i64 0)
+(define (put [v : i64]) : unit (set! state v))
+(define (main) : i64 (begin (o.three) (m.use) state))
+END
+else
+  cat > "$d/real.tl" <<'END'
+(import g)
+(import (g.emit) as m)
+(define state : i64 0)
+(define (put [v : i64]) : unit (set! state v))
+(define (main) : i64 (begin (m.use) state))
+END
+fi
+ln -s real.tl "$d/link.tl"
+end-file
+
+file stdlib-gen.sh
+# stdlib-gen.sh DIR: a nameless entry named stdlib.tl and a macro that emits a
+# literal (import stdlib as q).
+set -eu
+d=$1
+mkdir -p "$d"
+cat > "$d/g.tl" <<'END'
+(defmacro (emit) : Module
+  `(begin (module gen.m) (import stdlib as q) (define (use) : i64 (q.seven))))
+END
+cat > "$d/stdlib.tl" <<'END'
+(import g)
+(import (g.emit) as m)
+(define (seven) : i64 7)
+(define (main) : i64 (m.use))
+END
+end-file
+
+case generated-import-nameless-entry-forms
+each as star template struct macro state
+sh case {{each}} in state) CCV_want=9 ;; *) CCV_want=7 ;; esac
+sh sh "{{work}}/gen.sh" "{{dir}}/x" {{each}}
+sh sh "{{work}}/gen.sh" "{{dir}}/app/src" {{each}}
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+cwd {{dir}}
+step single-o0
+exec sh "{{work}}/want.sh" {{want}} "" "{{compiler}}" run x/main.tl --opt-level 0
+step single-o2
+exec sh "{{work}}/want.sh" {{want}} "" "{{compiler}}" run x/main.tl --opt-level 2
+step single-test
+exec sh "{{work}}/want.sh" 0 "1 passed; 0 failed" "{{compiler}}" test x/main.tl --opt-level 2
+cwd {{dir}}/app
+step package-o0
+exec sh "{{work}}/want.sh" {{want}} "" "{{compiler}}" run --opt-level 0
+step package-o2
+exec sh "{{work}}/want.sh" {{want}} "" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level 2
+step package-check
+exec sh "{{work}}/want.sh" 0 "" "{{compiler}}" check
+step package-test
+exec sh "{{work}}/want.sh" 0 "1 passed; 0 failed" "{{compiler}}" test
+
+case generated-import-nameless-entry-computed
+sh CCV_made=$(sh "{{work}}/outside.sh") && CCV_out=$(cc_native_path "$CCV_made")
+sh sh "{{work}}/gen-computed.sh" "{{out}}/x"
+sh sh "{{work}}/gen-computed.sh" "{{out}}/app/src"
+sh printf '%s\n' '(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))' > "{{out}}/app/typelisp.pkg"
+cwd {{out}}/x
+step single-error
+exec sh "{{work}}/err.sh" 1 "main.tl" "(module main)" "{{compiler}}" check main.tl
+step single-rewrite
+sh printf '%s\n' '(module main)' | cat - "{{out}}/x/main.tl" > "{{out}}/x/head"; mv "{{out}}/x/head" "{{out}}/x/main.tl"
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run main.tl --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run main.tl --opt-level 2
+cwd {{out}}/app
+step package-error
+exec sh "{{work}}/err.sh" 1 "src/main.tl" "(module src.main)" "{{compiler}}" check
+step package-rewrite
+sh printf '%s\n' '(module src.main)' | cat - "{{out}}/app/src/main.tl" > "{{out}}/app/src/head"; mv "{{out}}/app/src/head" "{{out}}/app/src/main.tl"
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --opt-level 2
+cwd {{dir}}
+sh rm -rf "{{out}}"
+
+case generated-import-nameless-entry-clash
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file app/src/g.tl
+(defmacro (emit) : Module
+  `(begin (module gen.m) (import main as q) (define (use) : i64 (q.seven))))
+end-file
+file app/src/main.tl
+(import other as o)
+(import g)
+(import (g.emit) as m)
+(define (seven) : i64 7)
+(define (main) : i64 (+ (m.use) (o.seven)))
+end-file
+file app/src/other.tl
+(module src.main)
+(define (seven) : i64 5)
+end-file
+cwd {{dir}}/app
+step clash
+exec sh "{{work}}/want.sh" 1 "module 'src.main' two sources" "{{compiler}}" check
+exec sh "{{work}}/want.sh" 1 "module 'src.main' two sources" "{{compiler}}" run
+
+case generated-import-nameless-entry-export
+sh sh "{{work}}/gen.sh" "{{dir}}/x" as
+sh printf '%s\n' '(define (explicit) (:export-symbol "explicit_export_name") : i64 7)' >> "{{dir}}/x/main.tl"
+cwd {{dir}}
+step export-symbol
+exec sh "{{work}}/export.sh" "{{compiler}}" "{{dir}}/x"
+
+
+case generated-import-nameless-entry-user-macro
+each decls module
+sh sh "{{work}}/other-module.sh" "{{dir}}/x" {{each}}
+sh sh "{{work}}/other-module.sh" "{{dir}}/app/src" {{each}}
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+cwd {{dir}}
+step single-o0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run x/main.tl --opt-level 0
+step single-o2
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run x/main.tl --opt-level 2
+cwd {{dir}}/app
+step package-o0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --opt-level 0
+step package-o2
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level 2
+
+
+case generated-import-nameless-entry-symlink
+hosts linux
+sh CCV_made=$(sh "{{work}}/outside.sh") && CCV_out=$(cc_native_path "$CCV_made")
+sh sh "{{work}}/symlink-gen.sh" "{{out}}/x" 0
+sh sh "{{work}}/symlink-gen.sh" "{{out}}/y" 1
+cwd {{out}}/x
+step link-entry
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run link.tl --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run link.tl --opt-level 2
+step real-error
+exec sh "{{work}}/err.sh" 1 "real.tl" "(module real)" "{{compiler}}" check real.tl
+step real-rewrite
+sh printf '%s\n' '(module real)' | cat - "{{out}}/x/real.tl" > "{{out}}/x/head"; mv "{{out}}/x/head" "{{out}}/x/real.tl"
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run real.tl --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run real.tl --opt-level 2
+cwd {{out}}/y
+step direct
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run real.tl --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run real.tl --opt-level 2
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run link.tl --opt-level 0
+cwd {{dir}}
+sh rm -rf "{{out}}"
+
+case generated-import-nameless-entry-weird-macro
+file x/g.tl
+(defmacro (emit [n : Expr]) : Module
+  `(begin (module gen.m) (import ,n as q) (define (use) : i64 (q.seven))))
+end-file
+file x/main.tl
+(import g)
+(import (g.emit main) as m)
+(defmacro (weird [import : Expr] [main : Expr]) : Expr
+  `(+ ,import ,main))
+(define (seven) : i64 7)
+(define (main) : i64 (m.use))
+end-file
+sh CCV_made=$(sh "{{work}}/outside.sh") && CCV_out=$(cc_native_path "$CCV_made")
+sh mkdir -p "{{out}}/x"; cp "{{dir}}/x/g.tl" "{{dir}}/x/main.tl" "{{out}}/x/"
+cwd {{out}}
+step not-named
+exec sh "{{work}}/err.sh" 1 "main.tl" "(module main)" "{{compiler}}" check x/main.tl
+step module-fixed
+sh printf '%s\n' '(module main)' | cat - "{{out}}/x/main.tl" > "{{out}}/x/head"; mv "{{out}}/x/head" "{{out}}/x/main.tl"
+exec sh "{{work}}/no-rename.sh" "{{compiler}}" "{{out}}/x"
+cwd {{dir}}
+sh rm -rf "{{out}}"
+
+case generated-import-nameless-entry-stdlib-file
+sh CCV_made=$(sh "{{work}}/outside.sh") && CCV_out=$(cc_native_path "$CCV_made")
+sh sh "{{work}}/stdlib-gen.sh" "{{out}}/x"
+cwd {{out}}/x
+step literal-stdlib
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run stdlib.tl --opt-level 0
+exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run stdlib.tl --opt-level 2
+cwd {{dir}}
+sh rm -rf "{{out}}"
+
+case generated-import-nameless-entry-combined-cross-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin"))
+end-file
+file app/src/a.tl
+(define (seven) : i64 7)
+end-file
+file app/src/b.tl
+(import a)
+(cfg test (import stdlib.test))
+(define (eight) : i64 (+ (a.seven) 1))
+(test cross (test.assert-i64-eq (eight) 8 "eight"))
+end-file
+file app/order.txt
+src/b.tl
+src/a.tl
+end-file
+cwd {{dir}}/app
+step combined-cross-file
+exec sh "{{work}}/want-no.sh" 0 "TypeLisp test batch passed" "test: --combined load failed" "{{compiler}}" test --batch order.txt --combined
+
+case generated-import-nameless-entry-combined
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file lit/g.tl
+(defmacro (emit) : Module
+  `(begin (module gen.m) (import main as q) (define (use) : unit (q.bump))))
+end-file
+file lit/main.tl
+(import g)
+(import (g.emit) as m)
+(cfg test (import stdlib.test))
+(define state : i64 0)
+(define (bump) : unit (set! state 7))
+(define (main) : i64 (begin (m.use) state))
+(test once (test.assert-i64-eq (main) 7 "once"))
+end-file
+file lit/other.tl
+(cfg test (import stdlib.test))
+(test other (test.assert-i64-eq 1 1 "other"))
+end-file
+file comp/g.tl
+(defmacro (emit [n : Expr]) : Module
+  `(begin (module gen.m) (import ,n as q) (define (use) : i64 (q.seven))))
+end-file
+file comp/main.tl
+(import g)
+(import (g.emit main) as m)
+(cfg test (import stdlib.test))
+(define (seven) : i64 7)
+(define (main) : i64 (m.use))
+(test once (test.assert-i64-eq (main) 7 "once"))
+end-file
+file comp/other.tl
+(cfg test (import stdlib.test))
+(test other (test.assert-i64-eq 1 1 "other"))
+end-file
+file lit.txt
+lit/main.tl
+lit/other.tl
+end-file
+file comp.txt
+comp/main.tl
+comp/other.tl
+end-file
+file lit-r.txt
+lit/other.tl
+lit/main.tl
+end-file
+file comp-r.txt
+comp/other.tl
+comp/main.tl
+end-file
+cwd {{dir}}
+step literal
+exec sh "{{work}}/want.sh" 0 "TypeLisp test file: lit/main.tl (1 test(s))" "{{compiler}}" test --batch lit.txt --combined
+step computed
+exec sh "{{work}}/err.sh" 1 "comp/main.tl" "(module comp.main)" "{{compiler}}" test --batch comp.txt --combined
+step literal-reversed
+exec sh "{{work}}/want.sh" 0 "TypeLisp test file: lit/main.tl (1 test(s))" "{{compiler}}" test --batch lit-r.txt --combined
+step computed-reversed
+exec sh "{{work}}/err-no.sh" 1 "comp/main.tl" "(module comp.main)" "__tl_combined_file_mod_" "{{compiler}}" test --batch comp-r.txt --combined

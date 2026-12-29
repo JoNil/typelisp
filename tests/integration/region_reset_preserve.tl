@@ -1,7 +1,10 @@
 (import stdlib.string)
 
-(extern (tl_region_mark) : u64)
-(extern (tl_region_reset [arg0 : u64]) : unit)
+(unsafe
+  (extern (tl_region_mark) : u64))
+
+(unsafe
+  (extern (tl_region_reset [arg0 : u64]) : unit))
 
 (defenum Box
   (Boxed i64))
@@ -22,9 +25,12 @@
 
 (define (cycle [n : i64]) : unit
   (let
-    [m : u64 (tl_region_mark)]
+    [m : u64
+      (unsafe
+        (tl_region_mark))]
     (string.append "tmp" (string.int->string n))
-    (tl_region_reset m)))
+    (unsafe
+      (tl_region_reset m))))
 
 (define (main) : i64
   (let
@@ -32,11 +38,14 @@
     [arr : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     [box : Box (make-box 7)]
     [pair : Pair (make-pair 5 6)]
-    [m : u64 (tl_region_mark)]
+    [m : u64
+      (unsafe
+        (tl_region_mark))]
     (set! (array-ref arr 0) 20)
     (set! (array-ref arr 1) 22)
     (string.append "temporary" (string.int->string 99))
-    (tl_region_reset m)
+    (unsafe
+      (tl_region_reset m))
     (cycle 1)
     (cycle 2)
     (+

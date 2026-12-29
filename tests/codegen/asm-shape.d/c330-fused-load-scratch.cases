@@ -19,8 +19,8 @@ file c_result_pair.tl
   (:repr c)
   (a f64)
   (b f64))
-(extern (pair [a : f64] [b : f32] [c : IntPair] [d : f32] ...) : FloatPair
-  (:symbol "c330_float_pair"))
+(unsafe (extern (pair [a : f64] [b : f32] [c : IntPair] [d : f32] ...) : FloatPair
+  (:symbol "c330_float_pair")))
 (define failures : i64 0)
 (define (check [ok : bool]) (:cold) : unit
   (unless ok (set! failures (+ failures 1))))
@@ -32,7 +32,7 @@ file c_result_pair.tl
     (while (< i 3)
       (let
         [r : FloatPair
-          (pair f0 f1 (ints (cast 98 : i32)) f3 (+ f4 1.0) (+ i5 1) mixed (FloatPair 37.0 f7) f8 i9 i10)]
+          (let [c (ints (cast 98 : i32))] [arg (+ f4 1.0)] [arg-arg (+ i5 1)] [arg-3 (FloatPair 37.0 f7)] (unsafe (pair f0 f1 c f3 arg arg-arg mixed arg-3 f8 i9 i10)))]
         (check (= r.a 15.0))
         (check (= r.b 95.0)))
       (set! i (+ i 1)))

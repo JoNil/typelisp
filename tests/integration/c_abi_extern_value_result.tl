@@ -11,22 +11,53 @@
   (b i64)
   (c i64))
 
-(extern (equal [a : i64] [b : i64]) : bool (:symbol "cabi_value_dirty_equal"))
-(extern (varargs-equal [a : i64] [b : i64] ...) : bool (:symbol "cabi_value_dirty_varargs_equal"))
-(extern (triple-equal [t : Triple] [b : i64]) : bool (:symbol "cabi_value_dirty_triple_equal"))
-(extern (scale-i8 [a : i64]) : i8 (:symbol "cabi_value_dirty"))
-(extern (triple-i8 [t : Triple]) : i8 (:symbol "cabi_value_dirty_triple"))
-(extern (scale-i16 [a : i64]) : i16 (:symbol "cabi_value_dirty"))
-(extern (triple-i16 [t : Triple]) : i16 (:symbol "cabi_value_dirty_triple"))
-(extern (scale-i32 [a : i64]) : i32 (:symbol "cabi_value_dirty"))
-(extern (varargs-i32 [a : i64] ...) : i32 (:symbol "cabi_value_dirty_varargs"))
-(extern (triple-i32 [t : Triple]) : i32 (:symbol "cabi_value_dirty_triple"))
-(extern (scale-u8 [a : i64]) : u8 (:symbol "cabi_value_dirty"))
-(extern (triple-u8 [t : Triple]) : u8 (:symbol "cabi_value_dirty_triple"))
-(extern (scale-u16 [a : i64]) : u16 (:symbol "cabi_value_dirty"))
-(extern (triple-u16 [t : Triple]) : u16 (:symbol "cabi_value_dirty_triple"))
-(extern (scale-u32 [a : i64]) : u32 (:symbol "cabi_value_dirty"))
-(extern (triple-u32 [t : Triple]) : u32 (:symbol "cabi_value_dirty_triple"))
+(unsafe
+  (extern (equal [a : i64] [b : i64]) : bool (:symbol "cabi_value_dirty_equal")))
+
+(unsafe
+  (extern (varargs-equal [a : i64] [b : i64] ...) : bool (:symbol "cabi_value_dirty_varargs_equal")))
+
+(unsafe
+  (extern (triple-equal [t : Triple] [b : i64]) : bool (:symbol "cabi_value_dirty_triple_equal")))
+
+(unsafe
+  (extern (scale-i8 [a : i64]) : i8 (:symbol "cabi_value_dirty")))
+
+(unsafe
+  (extern (triple-i8 [t : Triple]) : i8 (:symbol "cabi_value_dirty_triple")))
+
+(unsafe
+  (extern (scale-i16 [a : i64]) : i16 (:symbol "cabi_value_dirty")))
+
+(unsafe
+  (extern (triple-i16 [t : Triple]) : i16 (:symbol "cabi_value_dirty_triple")))
+
+(unsafe
+  (extern (scale-i32 [a : i64]) : i32 (:symbol "cabi_value_dirty")))
+
+(unsafe
+  (extern (varargs-i32 [a : i64] ...) : i32 (:symbol "cabi_value_dirty_varargs")))
+
+(unsafe
+  (extern (triple-i32 [t : Triple]) : i32 (:symbol "cabi_value_dirty_triple")))
+
+(unsafe
+  (extern (scale-u8 [a : i64]) : u8 (:symbol "cabi_value_dirty")))
+
+(unsafe
+  (extern (triple-u8 [t : Triple]) : u8 (:symbol "cabi_value_dirty_triple")))
+
+(unsafe
+  (extern (scale-u16 [a : i64]) : u16 (:symbol "cabi_value_dirty")))
+
+(unsafe
+  (extern (triple-u16 [t : Triple]) : u16 (:symbol "cabi_value_dirty_triple")))
+
+(unsafe
+  (extern (scale-u32 [a : i64]) : u32 (:symbol "cabi_value_dirty")))
+
+(unsafe
+  (extern (triple-u32 [t : Triple]) : u32 (:symbol "cabi_value_dirty_triple")))
 
 (define (call-equal [f : (-> i64 i64 bool)] [a : i64])
   (:cold) : i64
@@ -42,23 +73,28 @@
 
 (define (return-equal [a : i64] [b : i64])
   (:cold) : bool
-  (equal a b))
+  (unsafe
+    (equal a b)))
 
 (define (return-varargs-equal [a : i64] [b : i64])
   (:cold) : bool
-  (varargs-equal a b 1.5))
+  (unsafe
+    (varargs-equal a b 1.5)))
 
 (define (return-triple-equal [t : Triple] [b : i64])
   (:cold) : bool
-  (triple-equal t b))
+  (unsafe
+    (triple-equal t b)))
 
 (define (return-i32 [a : i64])
   (:cold) : i32
-  (scale-i32 a))
+  (unsafe
+    (scale-i32 a)))
 
 (define (return-varargs-i32 [a : i64])
   (:cold) : i32
-  (varargs-i32 a 1.5))
+  (unsafe
+    (varargs-i32 a 1.5)))
 
 (define (call-i8 [f : (-> i64 i8)] [a : i64])
   (:cold) : f64
@@ -110,26 +146,122 @@
 
 (define (main) : i64
   (cond
-    [(!= (call-equal equal 4096) 0) 1]
-    [(!= (call-equal equal 2) 1) 2]
-    [(!= (call-triple-equal triple-equal 4096) 0) 3]
-    [(!= (call-triple-equal triple-equal 2) 1) 4]
+    [(!=
+        (call-equal
+          (unsafe
+            equal)
+          4096)
+        0)
+      1]
+    [(!=
+        (call-equal
+          (unsafe
+            equal)
+          2)
+        1)
+      2]
+    [(!=
+        (call-triple-equal
+          (unsafe
+            triple-equal)
+          4096)
+        0)
+      3]
+    [(!=
+        (call-triple-equal
+          (unsafe
+            triple-equal)
+          2)
+        1)
+      4]
     [(return-equal 4096 2) 5]
     [(not (return-equal 2 2)) 6]
     [(return-triple-equal (Triple 4096 0 0) 2) 7]
     [(not (return-triple-equal (Triple 2 0 0) 2)) 8]
-    [(!= (call-i8 scale-i8 100) 44.0) 9]
-    [(!= (call-triple-i8 triple-i8 100) 44.0) 10]
-    [(!= (call-i16 scale-i16 30000) 24464.0) 11]
-    [(!= (call-triple-i16 triple-i16 30000) 24464.0) 12]
-    [(!= (call-i32 scale-i32 2000000000) 1705032704.0) 13]
-    [(!= (call-triple-i32 triple-i32 2000000000) 1705032704.0) 14]
-    [(!= (call-u8 scale-u8 100) 44.0) 15]
-    [(!= (call-triple-u8 triple-u8 100) 44.0) 16]
-    [(!= (call-u16 scale-u16 30000) 24464.0) 17]
-    [(!= (call-triple-u16 triple-u16 30000) 24464.0) 18]
-    [(!= (call-u32 scale-u32 2000000000) 1705032704.0) 19]
-    [(!= (call-triple-u32 triple-u32 2000000000) 1705032704.0) 20]
+    [(!=
+        (call-i8
+          (unsafe
+            scale-i8)
+          100)
+        44.0)
+      9]
+    [(!=
+        (call-triple-i8
+          (unsafe
+            triple-i8)
+          100)
+        44.0)
+      10]
+    [(!=
+        (call-i16
+          (unsafe
+            scale-i16)
+          30000)
+        24464.0)
+      11]
+    [(!=
+        (call-triple-i16
+          (unsafe
+            triple-i16)
+          30000)
+        24464.0)
+      12]
+    [(!=
+        (call-i32
+          (unsafe
+            scale-i32)
+          2000000000)
+        1705032704.0)
+      13]
+    [(!=
+        (call-triple-i32
+          (unsafe
+            triple-i32)
+          2000000000)
+        1705032704.0)
+      14]
+    [(!=
+        (call-u8
+          (unsafe
+            scale-u8)
+          100)
+        44.0)
+      15]
+    [(!=
+        (call-triple-u8
+          (unsafe
+            triple-u8)
+          100)
+        44.0)
+      16]
+    [(!=
+        (call-u16
+          (unsafe
+            scale-u16)
+          30000)
+        24464.0)
+      17]
+    [(!=
+        (call-triple-u16
+          (unsafe
+            triple-u16)
+          30000)
+        24464.0)
+      18]
+    [(!=
+        (call-u32
+          (unsafe
+            scale-u32)
+          2000000000)
+        1705032704.0)
+      19]
+    [(!=
+        (call-triple-u32
+          (unsafe
+            triple-u32)
+          2000000000)
+        1705032704.0)
+      20]
     [(!= (call-i32 return-i32 2000000000) 1705032704.0) 21]
     [(!= (call-i32 return-varargs-i32 2000000000) 1705032704.0) 22]
     [(return-varargs-equal 4096 2) 23]

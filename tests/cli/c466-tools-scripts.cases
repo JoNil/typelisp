@@ -54,11 +54,11 @@ stdout not-contains borrow_place.tl:13:
 # must get a clean located E0720 saying `typelisp test` owns `main`.
 case c466-test-main-symbol-claims
 file extern_main.tl
-(extern (main) : i64)
+(unsafe (extern (main) : i64))
 (test t (begin (unsafe (main)) unit))
 end-file
 file extern_other_main.tl
-(extern (other) (:symbol "main") : i64)
+(unsafe (extern (other) (:symbol "main") : i64))
 (test t (begin (unsafe (other)) unit))
 end-file
 file export_main.tl
@@ -66,14 +66,14 @@ file export_main.tl
 (test t unit)
 end-file
 file extern_renamed.tl
-(extern (main) (:symbol "c466_renamed_main") : i64)
+(unsafe (extern (main) (:symbol "c466_renamed_main") : i64))
 (test t unit)
 end-file
 step extern-main
 run test "{{dir}}/extern_main.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0720]
-stderr contains extern_main.tl:1:1
+stderr contains extern_main.tl:1:9
 stderr contains typelisp test owns `main`
 stderr not-contains E0609
 stderr not-contains compiler invariant failure
@@ -81,7 +81,7 @@ step extern-other-main
 run test "{{dir}}/extern_other_main.tl" --target {{host-target}}
 exit 1
 stderr contains error[E0720]
-stderr contains extern_other_main.tl:1:1
+stderr contains extern_other_main.tl:1:9
 stderr contains typelisp test owns `main`
 stderr not-contains E0609
 step export-main

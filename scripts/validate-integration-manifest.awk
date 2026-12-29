@@ -134,10 +134,10 @@ FILENAME == catalog {
         has_opt_level = 1
         opt_level_spec = extra
         sub(/^opt-level:/, "", opt_level_spec)
-        if (opt_level_spec !~ /^[012]\+/) {
+        if (opt_level_spec !~ /^[012s]\+/) {
             fail("manifest line " FNR " has invalid opt-level prefix for " name ": " extra)
         }
-        sub(/^[012]\+/, "", opt_level_spec)
+        sub(/^[012s]\+/, "", opt_level_spec)
         extra = opt_level_spec
     }
     has_backend_mode = 0

@@ -6,8 +6,12 @@
   (b i64)
   (c i64))
 
-(extern (triple-make [n : i64]) : Triple (:symbol "cabi_value_triple_make"))
-(extern (triple-score [k : i64] [t : Triple] [m : i64]) : i64 (:symbol "cabi_value_triple_score"))
+(unsafe
+  (extern (triple-make [n : i64]) : Triple (:symbol "cabi_value_triple_make")))
+
+(unsafe
+  (extern (triple-score [k : i64] [t : Triple] [m : i64]) : i64 (:symbol "cabi_value_triple_score")))
 
 (define (maker) : (-> i64 Triple)
-  triple-make)
+  (unsafe
+    triple-make))

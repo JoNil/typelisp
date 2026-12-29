@@ -2,17 +2,25 @@
 ;; global, a struct field, through a lambda and from another module (#11809).
 (import dep as d)
 
-(extern (load64 [p : (MutPtr i64)]) : i64 (:symbol "tl_volatile_i64_load_ptr"))
-(extern (store64 [p : (MutPtr i64)] [value : i64]) : unit (:symbol "tl_volatile_i64_store_ptr"))
-(extern (load32 [p : (MutPtr i32)]) : i32 (:symbol "tl_volatile_i32_load_ptr"))
-(extern (store32 [p : (MutPtr i32)] [value : i32]) : unit (:symbol "tl_volatile_i32_store_ptr"))
+(unsafe
+  (extern (load64 [p : (MutPtr i64)]) : i64 (:symbol "tl_volatile_i64_load_ptr")))
+
+(unsafe
+  (extern (store64 [p : (MutPtr i64)] [value : i64]) : unit (:symbol "tl_volatile_i64_store_ptr")))
+
+(unsafe
+  (extern (load32 [p : (MutPtr i32)]) : i32 (:symbol "tl_volatile_i32_load_ptr")))
+
+(unsafe
+  (extern (store32 [p : (MutPtr i32)] [value : i32]) : unit (:symbol "tl_volatile_i32_store_ptr")))
 
 (defstruct Ops
   (load (-> (MutPtr i64) i64))
   (store (-> (MutPtr i64) i64 unit)))
 
 (define global-load : (-> (MutPtr i64) i64)
-  load64)
+  (unsafe
+    load64))
 
 (define (read64 [f : (-> (MutPtr i64) i64)] [p : (MutPtr i64)])
   (:cold) : i64
@@ -44,7 +52,10 @@
 (define (nested)
   (:cold) : (-> (MutPtr i64) i64)
   (lambda ([p : (MutPtr i64)]) : i64
-    (read64 load64 p)))
+    (read64
+      (unsafe
+        load64)
+      p)))
 
 (define (main) : i64
   (let
@@ -57,18 +68,58 @@
     [n : (MutPtr i32)
       (unsafe
         (ptr-addr-of (array-ref narrow 1)))]
-    [signed : i32 (read32 load32 n)]
-    (write64 store64 w 9223372036854775000)
-    (write32 store32 n (cast 5 : i32))
+    [signed : i32
+      (read32
+        (unsafe
+          load32)
+        n)]
+    (write64
+      (unsafe
+        store64)
+      w
+      9223372036854775000)
+    (write32
+      (unsafe
+        store32)
+      n
+      (cast 5 : i32))
     (if (and
       (= signed (cast -7 : i32))
-      (= (read64 load64 w) 9223372036854775000)
+      (=
+        (read64
+          (unsafe
+            load64)
+          w)
+        9223372036854775000)
       (= (global-load w) 9223372036854775000)
       (= ((nested) w) 9223372036854775000)
-      (= (read64 d.peek w) 9223372036854775000)
-      (= (read64 d.tl_volatile_i64_load_ptr w) 9223372036854775000)
-      (= (through (Ops load64 store64) w) 9223372036854775001)
-      (= (read32 load32 n) (cast 5 : i32))
+      (=
+        (read64
+          (unsafe
+            d.peek)
+          w)
+        9223372036854775000)
+      (=
+        (read64
+          (unsafe
+            d.tl_volatile_i64_load_ptr)
+          w)
+        9223372036854775000)
+      (=
+        (through
+          (Ops
+            (unsafe
+              load64)
+            (unsafe
+              store64))
+          w)
+        9223372036854775001)
+      (=
+        (read32
+          (unsafe
+            load32)
+          n)
+        (cast 5 : i32))
       (= (array-ref wide 0) 1)
       (= (array-ref wide 2) 3)
       (= (array-ref narrow 0) (cast 1 : i32))

@@ -3,7 +3,8 @@
 (import stdlib.arena)
 (import stdlib.string)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (main) : i64
   (tl_arena_poison_enable)

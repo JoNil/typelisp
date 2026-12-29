@@ -1516,8 +1516,7 @@
           [(Var sid) (var-ok? sid vars)]
           [_ false]))]
     [(Alloc d _) (var-ok? d vars)]
-    [(AddrOf d src sw)
-      (and (var-ok? d vars) (var-ok? src vars) (> sw 0) (>= (+ (- src sw) 1) 0))]
+    [(AddrOf d src sw) (and (var-ok? d vars) (var-ok? src vars) (> sw 0))]
     [(Lend d (Var src) _) (and (var-ok? d vars) (var-ok? src vars))]
     [(Lend _ _ _) false]
     [(Phi d inputs ty)
@@ -2013,12 +2012,7 @@
               (match instr
                 [(Mov md (I64 n) _)
                   (when (var-ok? md vars) (set! (array-ref lit md) n))]
-                [(AddrOf _ src sw)
-                  (for [k (it.range 0 sw)]
-                    (when
-                      (var-ok? (- src k) vars)
-                      (set! (array-ref defs (- src k)) 2)))]
-                [(Lend _ (Var src) _)
+                [(or (AddrOf _ src _) (Lend _ (Var src) _))
                   (when (var-ok? src vars) (set! (array-ref defs src) 2))]
                 [_ unit])))]))
     (for [v (it.range 0 vars)]
@@ -2653,6 +2647,7 @@
         [va : VecAbi (vec-abi func)]
         ;; The function's vector width, once a vector instruction needs it.
         [width : i64 (pick (> va.width 0) va.width -1)]
+        [object-words : i64 0]
         (when (or (= rt 0) (< va.ret 0)) (return fb-precheck-ret-type))
         (when (> va.width 0) (set! (deref vec-bytes) va.width))
         (match raw-blocks
@@ -2710,7 +2705,13 @@
                           (return (at-instr fb-precheck-instr-shape b i)))
                         (unless
                           (instr-ok? bases tp st plan pi vars instr)
-                          (return (at-instr fb-precheck-instr-ok b i))))))]))]))
+                          (return (at-instr fb-precheck-instr-ok b i)))
+                        ;; Before the allocator, whose tables have an entry
+                        ;; per word.
+                        (+= object-words (ir.compiler-ir-object-words ins i))
+                        (when
+                          (> object-words (/ ir.compiler-ir-frame-limit 8))
+                          (return fb-lower-frame-limit)))))]))]))
       ;; Such a name belongs to a vector helper. Only hand-written IR gives one the
       ;; ordinary ABI.
       (if (and
@@ -2938,8 +2939,6 @@
   (for [u (it.range 0 (array-length tys))]
     (let
       [w : i64 (array-ref awords u)]
-      (for [k (it.range (pick (> w 0) (+ (- u w) 1) u) u)]
-        (when (grp? (array-ref tys k)) (return false)))
       (when
         (and (grp? (array-ref tys u)) (array-ref fstack u) (!= w 1))
         (return false))))
@@ -3576,21 +3575,15 @@
                   (set! (array-ref fstack d) true)
                   (set! (array-ref written d) true)]
                 [(AddrOf d src w)
-                  (let
-                    [lo : i64 (+ (- src w) 1)]
-                    (if (< lo 0)
-                      (set! ok false)
-                      (begin
-                        (when
-                          (> w (array-ref awords src))
-                          (set! (array-ref awords src) w))
-                        (for [k (it.range lo (+ src 1))]
-                          (set! (array-ref fstack k) true)
-                          (set! (array-ref written k) true)
-                          (set! (array-ref refs k) true))))
-                    (unless
-                      (note-def! (&mut refs) (&mut written) (&mut tys) d 8)
-                      (set! ok false)))]
+                  (when
+                    (> w (array-ref awords src))
+                    (set! (array-ref awords src) w))
+                  (set! (array-ref fstack src) true)
+                  (set! (array-ref written src) true)
+                  (set! (array-ref refs src) true)
+                  (unless
+                    (note-def! (&mut refs) (&mut written) (&mut tys) d 8)
+                    (set! ok false))]
                 [(Lend d (Var src) _)
                   (when
                     (< (array-ref awords src) 1)
@@ -4378,14 +4371,7 @@
                   [d : i64 (ir.compiler-ir-instr-dst in)]
                   (when (var-ok? d vars) (+= (array-ref defs d) 1))
                   (match in
-                    [(AddrOf _ src w)
-                      (let
-                        [lo : i64
-                          (pick (< (+ (- src w) 1) 0) 0 (+ (- src w) 1))]
-                        [hi : i64 (pick (< (+ src 1) vars) (+ src 1) vars)]
-                        (for [k (it.range lo hi)]
-                          (set! (array-ref addr-taken k) true)))]
-                    [(Lend _ (Var src) _)
+                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
                       (when
                         (var-ok? src vars)
                         (set! (array-ref addr-taken src) true))]
@@ -17869,9 +17855,30 @@
 (define color-pair : i64
   0x40000000)
 
+;; The most object words a frame can hold and still share slots, 128 MiB. The
+;; coloring needs over 30 bytes for each word.
+(define color-object-words : i64
+  0x1000000)
+
+;; The words of all frame objects, less `apart` for each object.
+(define (object-words-of [blks : (& ir.CompilerIrBlockList)] [apart : i64]) : i64
+  (let
+    [words : i64 0]
+    (match blks
+      [(Array seq)
+        (for [b (it.range 0 seq.len)]
+          (match (& (array-ref seq.slots b))
+            [(Block _ ins)
+              (for [i (it.range 0 ins.len)]
+                (let
+                  [w : i64 (ir.compiler-ir-object-words ins i)]
+                  (when (> w 0) (+= words (- w apart)))))]))])
+    words))
+
 ;; The slots legacy stack coloring gives the planned blocks: values live in
 ;; disjoint ranges, and the copies of one spilled Phi web, share them. A
-;; variable with no slot, or a pair with split words, gets -1.
+;; variable with no slot, or a pair with split words, gets -1. A frame with too
+;; many object words gets no colors, and each value its own slot.
 (define (frame-colors-from-plan
   [bases : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]
@@ -17880,6 +17887,9 @@
   [blks : (& ir.CompilerIrBlockList)]
   [origins : (& regalloc.CompilerRegColorOrigins)]
   [vars : i64]) : (__tl_dyn-array i64)
+  (when
+    (> (object-words-of blks 0) color-object-words)
+    (return (__tl_make-array i64 0)))
   (let
     [groups : live.CompilerLiveI64Set
       (regalloc.compiler-reg-group-vars-fixpoint
@@ -17905,7 +17915,6 @@
       vars
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
-      false
       false
       true
       false
@@ -19030,10 +19039,7 @@
       (let
         [c : i64 (color-slot color scan v)]
         (when (>= c n) (set! n (+ c 1)))
-        (for [k (it.range 0 (array-ref scan.addr-words v))]
-          (when
-            (or (< c k) (!= (color-slot color scan (- v k)) (- c k)))
-            (return 0)))))
+        (when (< c (- (array-ref scan.addr-words v) 1)) (return 0))))
     (let
       ;; 1 for a slot of lone words, 2 for one of a pair or object.
       [kind : (__tl_dyn-array i64) (__tl_make-array i64 n)]
@@ -19056,7 +19062,9 @@
             (if (or pair? (array-ref in-range v))
               (set! (array-ref kind c) 2)
               (when (= (array-ref kind c) 0) (set! (array-ref kind c) 1)))
-            (when pair? (set! (array-ref kind (- c 1)) 2)))))
+            (when pair? (set! (array-ref kind (- c 1)) 2))
+            (for [k (it.range 1 (array-ref scan.addr-words v))]
+              (set! (array-ref kind (- c k)) 2)))))
       (for [want (it.range 1 3)]
         (for [k (it.range 1 (+ n 1))]
           (when
@@ -19111,12 +19119,9 @@
     (let
       [in-range : (__tl_dyn-array bool) (__tl_make-array bool vars)]
       (for [v (it.range 0 vars)]
-        (let
-          [w : i64 (array-ref scan.addr-words v)]
-          (when
-            (> w 0)
-            (for [k (it.range (+ (- v w) 1) (+ v 1))]
-              (set! (array-ref in-range k) true)))))
+        (when
+          (> (array-ref scan.addr-words v) 0)
+          (set! (array-ref in-range v) true)))
       (when
         (any? [v (it.range 0 vars)]
           (and (>= (array-ref dparam v) 0) (grp? (array-ref scan.var-tys v))))
@@ -19152,32 +19157,16 @@
       (when
         (= cur-off 0)
         (set! cur-off (place-hot-spills! vars scan regs slots (&mut done))))
-      (let
-        [i : i64 0]
-        (while (< i vars)
-          (if (and (array-ref in-range i) (not (array-ref done i)))
-            (let
-              [lo : i64 i]
-              [hi : i64 i]
-              (while (and
-                (< (+ hi 1) vars)
-                (array-ref in-range (+ hi 1))
-                (not (array-ref done (+ hi 1)))
-                (not (grp? (array-ref scan.var-tys hi)))
-                (not (grp? (array-ref scan.var-tys (+ hi 1)))))
-                (+= hi 1))
-              (let
-                [w : i64 (+ (- hi lo) 1)]
-                (for [k (it.range 0 w)]
-                  (let
-                    [vid : i64 (- hi k)]
-                    (set! (array-ref slots vid) (+ cur-off (* k 8)))
-                    (set! (array-ref done vid) true)))
-                (+=
-                  cur-off
-                  (* w (pick (grp? (array-ref scan.var-tys lo)) 16 8)))
-                (set! i (+ hi 1))))
-            (+= i 1)))))
+      (for [v (it.range 0 vars)]
+        (when
+          (and (array-ref in-range v) (not (array-ref done v)))
+          (set! (array-ref slots v) cur-off)
+          (set! (array-ref done v) true)
+          (+=
+            cur-off
+            (*
+              (array-ref scan.addr-words v)
+              (pick (grp? (array-ref scan.var-tys v)) 16 8))))))
     (for [v (it.range 0 vars)]
       (when
         (and (not (array-ref done v)) (= (array-ref regs v) reg-spill))
@@ -20264,6 +20253,13 @@
       [(and (>= disp -128) (< disp 128)) 1]
       [else 4])))
 
+;; The bytes an access at `disp`(%rsp) saves off an anchored %rbp.
+(define (anchor-gain [disp : i64]) : i64
+  (let
+    [gain : i64
+      (- (base-bytes r-rsp disp 8) (base-bytes r-rbp (- disp frame-anchor) 8))]
+    (pick (> gain 0) gain 0)))
+
 ;; Net-byte check for anchoring a cold frame at `%rbp = %rsp + frame-anchor`:
 ;; counts base-byte savings on spilled locals and incoming stack params against
 ;; `pushq %rbp` (1) + `leaq 112(%rsp), %rbp` (5) + `popq %rbp` (1) + 9B margin.
@@ -20298,19 +20294,14 @@
                 (+
                   (array-ref scan.use-counts v)
                   (pick (and (< dp 0) (array-ref scan.var-written v)) 1 0))]
-              [gain : i64
-                (-
-                  (base-bytes r-rsp disp 8)
-                  (base-bytes r-rbp (- disp frame-anchor) 8))]
-              (when (and (> uses 0) (> gain 0)) (+= save (* uses gain)))
+              (when (> uses 0) (+= save (* uses (anchor-gain disp))))
               (when
                 (and (> uses 0) (grp? (array-ref scan.var-tys v)))
-                (let
-                  [gain1 : i64
-                    (-
-                      (base-bytes r-rsp (+ disp 8) 8)
-                      (base-bytes r-rbp (- (+ disp 8) frame-anchor) 8))]
-                  (when (> gain1 0) (+= save (* uses gain1)))))))))
+                (+= save (* uses (anchor-gain (+ disp 8)))))
+              ;; Each further word of an object is written once.
+              (for [k (it.range 1 (array-ref scan.addr-words v))]
+                (when (>= save 16) (return true))
+                (+= save (anchor-gain (+ disp (* k 8)))))))))
       (>= save 16))))
 
 ;; Address the frame off a register that holds an address in it, where that is
@@ -24073,7 +24064,7 @@
                               (not (grp? (array-ref scan.var-tys v)))
                               (<= (array-ref scan.addr-words v) 1)))))]
                     (when
-                      (> sub-bytes 2147483640)
+                      (> sub-bytes ir.compiler-ir-frame-limit)
                       (return
                         (refuse! bases st sym use-blocks fb-lower-frame-limit)))
                     (for [v (it.range 0 use-vars)]
@@ -24574,9 +24565,12 @@
                 (and
                   (not cold?)
                   (not (bs.compiler-backend-state-debug-info? st))
+                  ;; For size, only a small frame does without its pointer: a
+                  ;; slot is a byte cheaper through it. An object's first word
+                  ;; is a var.
                   (or
-                    (< orig-vars 32)
-                    (not (bs.compiler-backend-state-optimize-for-size? st))))]
+                    (not (bs.compiler-backend-state-optimize-for-size? st))
+                    (< (+ orig-vars (object-words-of orig-blocks 1)) 32)))]
               [no-disp : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               [o2p : O2Plan
                 (plan-o2 vw bases tp.abi st pi pf (& no-disp) rbp? crypto?)]
@@ -25113,7 +25107,7 @@
                         (when
                           (and
                             (not vo2?)
-                            (> orig-vars 16)
+                            (> (+ orig-vars (object-words-of orig-blocks 1)) 16)
                             (not (bs.compiler-backend-state-debug-info? st))
                             (let
                               [raw-n : String
