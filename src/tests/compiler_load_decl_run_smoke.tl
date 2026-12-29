@@ -18,6 +18,7 @@
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
 (import compiler_parse_core as parser)
+(import compiler_parse_core_tests as parse_tests)
 (import read as reader)
 (import sym_i64_env)
 
@@ -241,7 +242,7 @@
 (define (compiler-load-decl-run-origin-text
   [decls : (& decls ast.AstDeclList)]
   [index : i64]) : String
-  (match (parser.compiler-parse-semantic-origin-run decls index)
+  (match (parse_tests.compiler-parse-semantic-origin-run decls index)
     [(Some run)
       (let
         [origin : parser.CompilerParseSemanticOrigin

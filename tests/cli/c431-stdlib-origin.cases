@@ -235,7 +235,7 @@ file string_name_ok.tl
 (import string_lib as st)
 
 (define (main) : i64
-  (* 21 (string-length (st.append (st.append "ab" "cdefg") "z"))))
+  (* 21 (length (st.append (st.append "ab" "cdefg") "z"))))
 end-file
 file math_alias_lib.tl
 (module math_alias_lib)
@@ -378,13 +378,13 @@ file bare2.tl
 (import bare_lib.string-append)
 (import bare_lib.string-eq)
 (import bare_lib.string-concat)
-(define (main) : i64 (+ (* 10 (string-length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (string-length (string-concat (string-concat "ab" "cd") "ef")))))
+(define (main) : i64 (+ (* 10 (length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (length (string-concat (string-concat "ab" "cd") "ef")))))
 end-file
 file bare2c.tl
 (import barec_lib.string-append)
 (import barec_lib.string-eq)
 (import barec_lib.string-concat)
-(define (main) : i64 (+ (* 10 (string-length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (string-length (string-concat (string-concat "ab" "cd") "ef")))))
+(define (main) : i64 (+ (* 10 (length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (length (string-concat (string-concat "ab" "cd") "ef")))))
 end-file
 file mac1.tl
 (import mac_lib as q)
@@ -395,8 +395,25 @@ file mac1c.tl
 (define (main) : i64 (+ (q.len1 40) (q.string-length (q.string-length 0))))
 end-file
 file mac2.tl
+;; Without the import the bare name is unbound, never the fake module's (#12670).
 (import mac_lib as q)
 (define (len [s : String]) : i64 (string-length s))
+(define (main) : i64 (len (q.app "ab")))
+end-file
+file mac2len.tl
+(import mac_lib as q)
+(define (len [s : String]) : i64 (length s))
+(define (main) : i64 (len (q.app "ab")))
+end-file
+file mac2c_unimported.tl
+;; Without the import the bare name is unbound, never the imported module's (#12670).
+(import macc_lib as q)
+(define (len [s : String]) : i64 (string-length s))
+(define (main) : i64 (len (q.app "ab")))
+end-file
+file mac2clen.tl
+(import macc_lib as q)
+(define (len [s : String]) : i64 (length s))
 (define (main) : i64 (len (q.app "ab")))
 end-file
 file mac2c.tl
@@ -411,7 +428,7 @@ file bare_lib.tl
 (define (string-concat [a : String] [_b : String]) : String a)
 (define (string-eq [_a : String] [_b : String]) : bool false)
 (define (string=? [_a : String] [_b : String]) : bool false)
-(define (inner) : i64 (string-length (string-append (string-append "ab" "cd") "ef")))
+(define (inner) : i64 (length (string-append (string-append "ab" "cd") "ef")))
 (define (inner-eq) : i64 (if (string-eq "ab" "ab") 1 2))
 end-file
 file barec_lib.tl
@@ -420,7 +437,7 @@ file barec_lib.tl
 (define (string-concat [a : String] [_b : String]) : String a)
 (define (string-eq [_a : String] [_b : String]) : bool false)
 (define (string=? [_a : String] [_b : String]) : bool false)
-(define (inner) : i64 (string-length (string-append (string-append "ab" "cd") "ef")))
+(define (inner) : i64 (length (string-append (string-append "ab" "cd") "ef")))
 (define (inner-eq) : i64 (if (string-eq "ab" "ab") 1 2))
 end-file
 file conf2_lib.tl
@@ -526,6 +543,20 @@ step mac2-prebuilt
 run check "{{dir}}/mac2.tl"
 exit 1
 stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
+step mac2len-prebuilt
+run check "{{dir}}/mac2len.tl"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
+step mac2c-unimported-prebuilt
+run run "{{dir}}/mac2c_unimported.tl" --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains mac2c_unimported.tl:3:
+stderr not-contains E0206
+step mac2clen-prebuilt
+run run "{{dir}}/mac2clen.tl" --opt-level {{opt}}
+exit 2
+stderr empty
 step mac2c-prebuilt
 run run "{{dir}}/mac2c.tl" --opt-level {{opt}}
 exit 2
@@ -582,6 +613,20 @@ step mac2-source
 run check "{{dir}}/mac2.tl" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
+step mac2len-source
+run check "{{dir}}/mac2len.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
+step mac2c-unimported-source
+run run "{{dir}}/mac2c_unimported.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains mac2c_unimported.tl:3:
+stderr not-contains E0206
+step mac2clen-source
+run run "{{dir}}/mac2clen.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 2
+stderr empty
 step mac2c-source
 run run "{{dir}}/mac2c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 2

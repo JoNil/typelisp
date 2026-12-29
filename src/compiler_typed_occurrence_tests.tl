@@ -10,6 +10,32 @@
 (import stdlib.io)
 (import stdlib.string)
 
+;; Moved from compiler_typed_occurrence.tl: test-only producer adapters.
+(define (typed-resolution-unavailable
+  [_state : (& context ci.InternCompatState)]) : (typed.TypedResolutionAuthority
+    context)
+  typed.TypedResolutionAuthority.None)
+
+(define (typed-store-new
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [limits : typed.TypedLimits]) : typed.TypedStoreResult
+  (typed.typed-store-new-reserved lease limits limits))
+
+(define (typed-reserve-records!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [needed : i64]
+  [table : typed.TypedTable]) : typed.TypedResult
+  (typed.typed-charge-fast! store lease 1)
+  (cond
+    [(or (< needed 0) (> needed store.limits.records))
+      (typed.typed-resource-fail! store typed.TypedError.Budget)]
+    [(> needed store.record-capacity)
+      (typed.typed-grow-records! store lease needed table)]
+    [(> needed (typed.typed-table-length (& store) (& table)))
+      (typed.typed-grow-table! store (& table) needed)]
+    [else (typed.TypedResult.Ok unit)]))
+
 (define (typed-test-body [owner : u64]) : own.OwnershipBodyId
   (own.OwnershipBodyId owner (cast 4294967303 : u64) (cast 4294967311 : u64)))
 
@@ -24,7 +50,7 @@
       intern-state
       (typed-test-body (cast 4294967321 : u64))
       16
-      (typed.typed-resolution-unavailable intern-state))))
+      (typed-resolution-unavailable intern-state))))
 
 (define (typed-test-limits) : typed.TypedLimits
   (typed.TypedLimits 32 64 8 1000000))
@@ -46,7 +72,7 @@
         (symbols.compiler-resolution-lease-capture declarations registries)))))
 
 (define (typed-test-store [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
-  (match (typed.typed-store-new lease (typed-test-limits))
+  (match (typed-store-new lease (typed-test-limits))
     [(typed.TypedStoreResult.Ok store) store]
     [(typed.TypedStoreResult.Err _)
       (io.panic "typed occurrence: fixture store")]))
@@ -534,7 +560,7 @@
             [(typed.TypedError.Budget) true]
             [_ false])]
         [_ false])
-      (match (typed.typed-store-new
+      (match (typed-store-new
         (& lease)
         (typed.TypedLimits 65536 1048576 65536 1))
         [(typed.TypedStoreResult.Err error)
@@ -587,7 +613,7 @@
         (& intern-state)
         (typed-test-body (cast 4294967321 : u64))
         16
-        (typed.typed-resolution-unavailable (& intern-state)))]
+        (typed-resolution-unavailable (& intern-state)))]
     [stale-lease : bool
       (match (typed.typed-type-add! (&mut store) (& next) ast.AstType.I64)
         [(typed.TypedTypeIdResult.Err error)
@@ -1098,7 +1124,7 @@
         state
         (typed-test-body (cast 4294967321 : u64))
         16
-        (typed.typed-resolution-unavailable state))]
+        (typed-resolution-unavailable state))]
     [store : typed.TypedStore (typed-test-store (& lease))]
     [origin : typed.TypedOriginId (typed-test-origin! (&mut store) (& lease))]
     [type : typed.TypedTypeId
@@ -1127,7 +1153,7 @@
         state
         (typed-test-body (cast 4294967321 : u64))
         16
-        (typed.typed-resolution-unavailable state))]
+        (typed-resolution-unavailable state))]
     [id : typed.TypedOccurrenceId
       (typed.TypedOccurrenceId
         (typed.typed-handle-copy (& fixture.literal.handle)))]
@@ -1155,7 +1181,7 @@
         state
         (typed-test-body (cast 4294967321 : u64))
         16
-        (typed.typed-resolution-unavailable state))]
+        (typed-resolution-unavailable state))]
     (match (typed.typed-type-add!
       (&mut fixture.store)
       (& lease)
@@ -1325,7 +1351,7 @@
       (set! store.limits.work (+ store.work 1))
       (let
         [refused : bool
-          (match (typed.typed-reserve-records!
+          (match (typed-reserve-records!
             (&mut store)
             (& lease)
             65
@@ -1916,7 +1942,7 @@
             old-type-revision
             old-field-revision)))]
     [stale : bool
-      (match (typed.typed-store-new (& stale-lease) (typed-test-limits))
+      (match (typed-store-new (& stale-lease) (typed-test-limits))
         [(typed.TypedStoreResult.Err error)
           (match error
             [(typed.TypedError.Lease) true]
@@ -2060,7 +2086,7 @@
         [unsealed-rejected : bool
           (and
             (typed-test-add-lease-error? (&mut store) (& unsealed))
-            (match (typed.typed-store-new (& unsealed) (typed-test-limits))
+            (match (typed-store-new (& unsealed) (typed-test-limits))
               [(typed.TypedStoreResult.Err error)
                 (match error
                   [(typed.TypedError.Lease) true]
@@ -2123,7 +2149,7 @@
             old-type-revision
             old-field-revision)))]
     [field-stale : bool
-      (match (typed.typed-store-new (& stale-lease) (typed-test-limits))
+      (match (typed-store-new (& stale-lease) (typed-test-limits))
         [(typed.TypedStoreResult.Err error)
           (match error
             [(typed.TypedError.Lease) true]

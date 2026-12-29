@@ -2,6 +2,7 @@
 ;# The arrays span more than one page to expose stale backing bytes. Tag-0
 ;# enum payloads include scalar fields, inline structs and empty strings.
 ;# Holder's boxes are constructed explicitly and checked separately.
+(import stdlib.string)
 (import stdlib.arena)
 
 (defenum Slot

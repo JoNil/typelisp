@@ -1,6 +1,8 @@
 ;; Bare `length` here is the builtin whatever its importer defines (#12358).
 (module call_head_builtin_dep)
 
+(import stdlib.string)
+
 (define (own [n : i64]) : i64
   (+ n (length "abcd")))
 

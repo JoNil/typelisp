@@ -19,6 +19,7 @@
 (import compiler_symbols)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
+(import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
 (import compiler_intern_state_tests as cis_tests)
 (import stdlib.string)
@@ -5026,23 +5027,23 @@
                 [_ false]))]
           [_ false])
         (=
-          (cis.intern-structural-session-kind-count
+          (cis_tests.intern-structural-session-kind-count
             session-a
             (ci.intern-structural-kind-macro-definition))
           2)
         (=
-          (cis.intern-structural-session-kind-count
+          (cis_tests.intern-structural-session-kind-count
             session-a
             (ci.intern-structural-kind-macro-global))
           4)
         (=
-          (cis.intern-structural-session-kind-count
+          (cis_tests.intern-structural-session-kind-count
             session-a
             (ci.intern-structural-kind-macro-local))
           4)
         (= (ci.intern-compat-state-structural-count intern-a) 10)
         (=
-          (ci.intern-structural-record-slot-bytes)
+          (intern_tests.intern-structural-record-slot-bytes)
           (+ 36 (comptime (size-of (type String))))))]
     (ci.intern-compat-state-reset-to! (&mut intern-a) 0)
     (let
@@ -5135,7 +5136,11 @@
           (when
             (string.eq (ci.intern-str name) "Generated")
             (return
-              (match (parser.compiler-parse-semantic-origin-run (& decls) index)
+              (match (parser.compiler-parse-semantic-origin-run-in-state
+                (parser.compiler-parse-control-from-cfg
+                  (sym_i64_env.sym-i64-empty))
+                (& decls)
+                index)
                 [(Some _) false]
                 [(None) true])))]
         [_ unit]))
@@ -5533,12 +5538,15 @@
           (= (ci.intern-compat-state-structural-count intern-a) 1407)
           (= (ci.intern-compat-state-structural-count intern-b) 2)
           (>=
-            (ci.intern-compat-state-structural-entries-capacity intern-a)
+            (intern_tests.intern-compat-state-structural-entries-capacity
+              intern-a)
             2048)
           (=
-            (ci.intern-structural-record-slot-bytes)
+            (intern_tests.intern-structural-record-slot-bytes)
             (+ 36 (comptime (size-of (type String)))))
-          (>= (ci.intern-compat-state-structural-map-capacity intern-a) 2048)
+          (>=
+            (intern_tests.intern-compat-state-structural-map-capacity intern-a)
+            2048)
           (=
             (ci.intern-active-table-id)
             (ci.intern-compat-state-table-id intern-b)))))

@@ -14,6 +14,11 @@
 (cfg test (import compiler_allocation_profile as allocation_profile))
 (import (result.result i64 String) as result_lex_i64)
 
+(defenum ResultTokens
+  (:must-use)
+  (Ok (__tl_dyn-array token.Token))
+  (Err String))
+
 ;; A pool grow preserves its source rows. Exercise interned text across the
 ;; exact capacity boundary as well as the scalar fields.
 (define (sp-node-pool-growth-preserves-string?) : bool
@@ -560,14 +565,45 @@
 
 (define (result-with-intern-state
   [src : (& str)]
-  [intern-state : (&mut intern-state ci.InternCompatState)]) : lexer.ResultTokens
+  [intern-state : (&mut intern-state ci.InternCompatState)]) : ResultTokens
   (ci.intern-compat-state-ensure-ready! intern-state)
-  (lexer.result-with-intern-owner
+  (result-with-intern-owner
     (& src)
     (lexer.LexerInternOwner.State (&mut (deref intern-state)))))
 
+;; Moved from lex.tl: the spanned token stream without positions, copied into
+;; a fresh array that ends in `token.Token.End`, for token-level tests.
+(define (result-with-intern-owner
+  [src : (& str)]
+  [owner : (lexer.LexerInternOwner intern-state)]) : ResultTokens
+  (match (lexer.spanned-result-with-intern-owner src owner)
+    [(Err err) (Err (token.source-error-message err))]
+    [(Ok spanned)
+      (let
+        [toks : (__tl_dyn-array token.Token)
+          (__tl_make-array token.Token (array-length spanned))]
+        [index : i64 0]
+        [more : bool true]
+        (while more
+          (let
+            [tok : token.Token
+              (token.clone-token
+                (token.spanned-token-token-ref (& (array-ref spanned index))))]
+            (set! more (!= (token.tag-ref (& tok)) (token.tag-end)))
+            (set! (array-ref toks index) tok)
+            (+= index 1)))
+        (Ok toks))]))
+
+(define (result [src : String]) : ResultTokens
+  (result-with-intern-owner (& src) (lexer.LexerInternOwner.Active)))
+
+(define (lex [src : String]) : (__tl_dyn-array token.Token)
+  (match (result src)
+    [(Ok toks) toks]
+    [(Err message) (io.panic message)]))
+
 (define (percent-symbol-ok?) : bool
-  (match (lexer.result "(% n 16)")
+  (match (result "(% n 16)")
     [(Ok toks)
       (and
         (= (token.tag-ref (& (array-ref toks 1))) (token.tag-sym))
@@ -575,7 +611,7 @@
     [(Err _) false]))
 
 (define (ampersand-symbol-ok?) : bool
-  (match (lexer.result "(& r String) (&mut r String)")
+  (match (result "(& r String) (&mut r String)")
     [(Ok toks)
       (and
         (= (token.tag-ref (& (array-ref toks 1))) (token.tag-sym))
@@ -585,7 +621,7 @@
     [(Err _) false]))
 
 (define (float-token-ok?) : bool
-  (match (lexer.result "(3.14)")
+  (match (result "(3.14)")
     [(Ok toks)
       (and
         (= (token.tag-ref (& (array-ref toks 1))) (token.tag-float))
@@ -593,7 +629,7 @@
     [(Err _) false]))
 
 (define (negative-int-token-ok?) : bool
-  (match (lexer.result "(-1 - x)")
+  (match (result "(-1 - x)")
     [(Ok toks)
       (and
         (= (token.tag-ref (& (array-ref toks 1))) (token.tag-int))
@@ -627,7 +663,7 @@
       (string.eq (ci.intern-id-str (token.sym-id tok)) value))))
 
 (define (prefixed-int-token-ok?) : bool
-  (match (lexer.result "(0x2a 0x2A -0x2a 0b101010 -0b101010)")
+  (match (result "(0x2a 0x2A -0x2a 0b101010 -0b101010)")
     [(Ok toks)
       (and
         (token-int-eq? (& toks) 1 42)
@@ -650,7 +686,7 @@
   "\\")
 
 (define (basic-token-sequence-ok?) : bool
-  (match (lexer.result "(define [x : i64] -42 \"ok\" '\\n')")
+  (match (result "(define [x : i64] -42 \"ok\" '\\n')")
     [(Ok toks)
       (and
         (= (token.tag-ref (& (array-ref toks 0))) (token.tag-lparen))
@@ -669,7 +705,7 @@
     [(Err _) false]))
 
 (define (colon-annotation-tokens-ok?) : bool
-  (match (lexer.result
+  (match (result
     "[x:i64] [y :i32] (:link \"m\") ( :unknown 1) (import pkg:math.core :as math)")
     [(Ok toks)
       (and
@@ -715,7 +751,7 @@
 
 (define (quote-vs-apostrophe-char-ok?) : bool
   (and
-    (match (lexer.result "'form")
+    (match (result "'form")
       [(Ok toks)
         (and
           (= (token.tag-ref (& (array-ref toks 0))) (token.tag-quote))
@@ -723,7 +759,7 @@
           (token-sym-eq? toks 1 "form")
           (= (token.tag-ref (& (array-ref toks 2))) (token.tag-end)))]
       [(Err _) false])
-    (match (lexer.result "'ab'")
+    (match (result "'ab'")
       [(Ok toks)
         (and
           (= (token.tag-ref (& (array-ref toks 0))) (token.tag-quote))
@@ -732,7 +768,7 @@
           (= (token.tag-ref (& (array-ref toks 2))) (token.tag-quote))
           (= (token.tag-ref (& (array-ref toks 3))) (token.tag-end)))]
       [(Err _) false])
-    (match (lexer.result "'a'")
+    (match (result "'a'")
       [(Ok toks)
         (and
           (= (token.tag-ref (& (array-ref toks 0))) (token.tag-char))
@@ -741,7 +777,7 @@
       [(Err _) false])))
 
 (define (one-apostrophe-char-ok? [body : String] [want : char]) : bool
-  (match (lexer.result (apostrophe-char-source body))
+  (match (result (apostrophe-char-source body))
     [(Ok toks)
       (and
         (= (token.tag-ref (& (array-ref toks 0))) (token.tag-char))
@@ -750,7 +786,7 @@
     [(Err _) false]))
 
 (define (legacy-char-rejected? [src : String]) : bool
-  (match (lexer.result src)
+  (match (result src)
     [(Ok _) false]
     [(Err message) (string.eq message "lexer: unexpected character")]))
 
@@ -918,12 +954,12 @@
     (error-ok? "0b102" 1 1 "lexer: malformed integer literal")))
 
 (define (result-prefixed-int-ok?) : bool
-  (match (lexer.result "(0x2a -0b101010)")
+  (match (result "(0x2a -0b101010)")
     [(Ok _) true]
     [(Err _) false]))
 
 (define (result-prefixed-int-error-ok?) : bool
-  (match (lexer.result "0b102")
+  (match (result "0b102")
     [(Ok _) false]
     [(Err message) (string.eq message "lexer: malformed integer literal")]))
 
@@ -932,7 +968,7 @@
 
 (define (string-token-ok? [src : String] [expected : String]) : bool
   (let
-    [toks : (__tl_dyn-array token.Token) (lexer.lex src)]
+    [toks : (__tl_dyn-array token.Token) (lex src)]
     (and
       (= (token.tag-ref (& (array-ref toks 0))) (token.tag-str))
       (string.eq (token-str-text (& (array-ref toks 0))) expected)
@@ -940,8 +976,7 @@
 
 (define (string-token-retains-id?) : bool
   (let
-    [toks : (__tl_dyn-array token.Token)
-      (lexer.lex (string-source "literal-id"))]
+    [toks : (__tl_dyn-array token.Token) (lex (string-source "literal-id"))]
     [literal (& (array-ref toks 0))]
     [literal-id : ci.InternId (token.str-id (& literal))]
     (and
@@ -987,7 +1022,7 @@
         (str_cat.str-cat (string.copy (& slash)) (string.copy (& quote)))))))
 
 (define (quote-prefix-tokens-ok?) : bool
-  (match (lexer.result "`(if ,x ,@xs)")
+  (match (result "`(if ,x ,@xs)")
     [(Ok toks)
       (and
         (= (token.tag-ref (& (array-ref toks 0))) (token.tag-backtick))

@@ -1,6 +1,8 @@
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_typecheck_core as tc)
 (import compiler_symbols as csym)
+(import compiler_symbols_tests as symbols_tests)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_parse_core as parser)
@@ -14,7 +16,7 @@
   [pools : ast.AstNodePoolContext]) : tc.TcContext
   (let
     [symbols : csym.CompilerSymbols
-      (match (csym.build-compiler-symbols (& program))
+      (match (symbols_tests.build-compiler-symbols (& program))
         [(Ok value) value]
         [(Err message) (io.panic message)])]
     [registries : csym.CompilerRegistries
@@ -78,7 +80,7 @@
     (ast.ast-lifetime-list-push (&mut lifetimes) lifetime)
     (ast.ast-field-def-list-push
       (&mut fields)
-      (ast.ast-field-def-id
+      (ast_tests.ast-field-def-id
         (ci.intern-syntax-id-from-raw (ci.intern "value"))
         root
         ast.AstFieldCleanup.No))

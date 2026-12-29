@@ -1,6 +1,7 @@
 ;; A macro's `Op.A` is this module's variant wherever the macro expands. Each
 ;; local below is spelled like the head of the template's dotted name, and the
 ;; entry modules declare the same enums with the variants in another order.
+(import stdlib.string)
 (import stdlib.iterator)
 (import stdlib.option)
 (import (option.option i64) as opt)
