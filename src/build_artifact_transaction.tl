@@ -18,6 +18,7 @@
 (import stdlib.string)
 (import stdlib.string_utf8)
 (import stdlib.str_cat_runtime as cat)
+(import stdlib.time)
 
 ;: Reusable fixed streaming buffer size (64 KiB) for scratch imports and
 ;: independent verification re-hashing. Artifacts are never buffered whole.
@@ -44,10 +45,14 @@
   (PhaseVerified)
   (PhaseClosed))
 
-;: Durability policy for staged component files.
+;: Durability policy for staged component files and single-primary cutover.
+;: `Visible` requires atomic visibility only, `FileData` flushes file data
+;: before cutover, and `Namespace` additionally requires a post-cutover parent
+;: directory flush (failing pre-cutover on platforms/volumes without support).
 (defenum Durability
   (Visible)
-  (FileData))
+  (FileData)
+  (Namespace))
 
 ;: Stage directory naming policy. Production uses OS cryptographic entropy.
 (defenum StageNameSource
@@ -106,6 +111,13 @@
   (DigestMismatch)
   (DigestError)
   (VerifierRejected i64)
+  (NotSinglePrimary)
+  (PrimaryRoleMismatch)
+  (FinalNameCollidesWithStage)
+  (MissingVerifiedReader)
+  (DurabilityNotSatisfied)
+  (UnsupportedDurability)
+  (SelectedIdentityMismatch)
   (RootedError rooted.Outcome))
 
 ;: Independent status of every exact private cleanup sub-step.
@@ -539,7 +551,8 @@
 (define (copy-durability [durability : (& Durability)]) : Durability
   (match durability
     [(Visible) (Visible)]
-    [(FileData) (FileData)]))
+    [(FileData) (FileData)]
+    [(Namespace) (Namespace)]))
 
 (define (copy-fault [fault : (& StageFault)]) : StageFault
   (match fault
@@ -1340,6 +1353,7 @@
 (define (durability-flush? [durability : Durability]) : bool
   (match durability
     [(FileData) true]
+    [(Namespace) true]
     [(Visible) false]))
 
 ;: Begin direct streaming writes for one declared component `role`.
@@ -2932,3 +2946,1100 @@
     [report : CleanupReport (cleanup-inner! (&mut inner))]
     (drop-stage-inner inner)
     report))
+
+;: Deterministic boundary fault-injection selector for single-primary cutover.
+;: Production callers always use `CommitFaultNone`.
+(defenum CommitFault
+  (CommitFaultNone)
+  (CommitFaultUnsupportedVolume)
+  (CommitFaultUnsupportedNamespace)
+  (CommitFaultRenameCrossDevice)
+  (CommitFaultRenamePermissionDenied)
+  (CommitFaultRenameSharingViolation)
+  (CommitFaultRenameIoFailure)
+  (CommitFaultRenameCloseFailure)
+  (CommitFaultSelectedSnapshotFailure)
+  (CommitFaultSelectedRewindFailure)
+  (CommitFaultSelectedReadFailure)
+  (CommitFaultSelectedDigestMismatch)
+  (CommitFaultCurrentReopenFailure)
+  (CommitFaultCurrentSnapshotFailure)
+  (CommitFaultCurrentReadFailure)
+  (CommitFaultCurrentDigestMismatch)
+  (CommitFaultCurrentVerifierReject)
+  (CommitFaultCurrentCloseFailure)
+  (CommitFaultParentFlushFailure)
+  (CommitFaultParentFlushUnsupported)
+  (CommitFaultCleanupRmdirFailure)
+  (CommitFaultCleanupCloseFailure))
+
+;: High-level disposition of one single-primary atomic cutover.
+;: Every `Committed*` variant means the native replace succeeded and the
+;: destination was never rolled back or deleted afterward.
+;: Last-completed-cutover wins across concurrent writers: equal writers
+;: converge to `CommittedCurrent`, while a different complete verified later
+;: winner classifies as `CommittedThenSuperseded`.
+(defenum CommitStatus
+  (CommitInvalidStage)
+  (CommitPreFailure)
+  (CommittedCurrent)
+  (CommittedThenSuperseded)
+  (CommittedDurabilityFailed)
+  (CommittedSelectedVerifyFailed)
+  (CommittedCurrentVerifyFailed))
+
+;: Single-primary cutover request.
+(defstruct CommitRequest
+  (primary-role String)
+  (final-name String)
+  (durability Durability)
+  (fault CommitFault))
+
+;: Observed state of the current destination name after cutover.
+(defstruct ObservedArtifact
+  (present bool)
+  (same-physical-identity bool)
+  (equal-binding bool)
+  (length i64)
+  (digest sha.Sha256Digest)
+  (mode rooted.FileMode)
+  (verifier-tag i64))
+
+;: Stable machine-readable report for one single-primary cutover.
+;: Preserves cutover, rename close, selected-handle verification, current-name
+;: verification, durability flush, and private cleanup outcomes independently.
+(defstruct CommitReport
+  (status CommitStatus)
+  (committed bool)
+  (superseded bool)
+  (primary StageFailureKind)
+  (rename-operation rooted.Outcome)
+  (rename-close rooted.Outcome)
+  (selected-verify StageFailureKind)
+  (current-verify StageFailureKind)
+  (current-close rooted.Outcome)
+  (current-verifier-code i64)
+  (durability-requested Durability)
+  (durability-outcome rooted.Outcome)
+  (committed-binding ComponentBinding)
+  (observed-current ObservedArtifact)
+  (cleanup CleanupReport))
+
+;: Production single-primary cutover request with no injected fault.
+(define (default-commit-request
+  [primary-role : (& str)]
+  [final-name : (& str)]
+  [durability : Durability]) : CommitRequest
+  (CommitRequest
+    (string.copy primary-role)
+    (string.copy final-name)
+    durability
+    (CommitFaultNone)))
+
+;: True whenever the native replace linearization point succeeded.
+(define (commit-committed? [report : (& CommitReport)]) : bool
+  report.committed)
+
+;: True when the cutover succeeded and the current destination matches the
+;: committed artifact (same physical object or equal-binding convergence).
+(define (commit-current? [report : (& CommitReport)]) : bool
+  (match report.status
+    [(CommittedCurrent) true]
+    [_ false]))
+
+;: True when the cutover succeeded and a different complete verified writer
+;: superseded the final destination afterward.
+(define (commit-superseded? [report : (& CommitReport)]) : bool
+  (match report.status
+    [(CommittedThenSuperseded) true]
+    [_ false]))
+
+;: True when cutover committed cleanly as current or superseded with requested
+;: durability satisfied and no secondary close or cleanup failures.
+(define (commit-fully-clean? [report : (& CommitReport)]) : bool
+  (and
+    report.committed
+    (or (commit-current? report) (commit-superseded? report))
+    (outcome-ref-ok-or-closed? (& report.rename-close))
+    (outcome-ref-ok-or-closed? (& report.current-close))
+    (outcome-ref-ok-or-closed? (& report.durability-outcome))
+    (cleanup-ok? (& report.cleanup))))
+
+(define (namespace-durability? [durability : (& Durability)]) : bool
+  (match durability
+    [(Namespace) true]
+    [_ false]))
+
+(define (copy-binding [binding : (& ComponentBinding)]) : ComponentBinding
+  (ComponentBinding
+    (string.copy (& binding.role))
+    (string.copy (& binding.name))
+    binding.length
+    (sha.Sha256Digest (sha.digest-bytes (& binding.digest)))
+    (copy-mode (& binding.mode))
+    binding.verifier-tag))
+
+(define (empty-binding) : ComponentBinding
+  (ComponentBinding "" "" 0 (zero-digest) rooted.RegularFile 0))
+
+(define (empty-observed-artifact) : ObservedArtifact
+  (ObservedArtifact false false false 0 (zero-digest) rooted.RegularFile 0))
+
+(define (mode-from-linux-permissions [perms : i64] [fallback : rooted.FileMode]) : rooted.FileMode
+  (cond
+    [(= perms 493) rooted.ExecutableFile]
+    [(= perms 420) rooted.RegularFile]
+    [(= perms 384) rooted.PrivateFile]
+    [else fallback]))
+
+(define (merge-cleanup-readers-close
+  [clean : CleanupReport]
+  [reader-close : rooted.Outcome]) : CleanupReport
+  (let
+    [merged : rooted.Outcome
+      (cond
+        [(not (outcome-ok-or-closed? clean.readers-close)) clean.readers-close]
+        [(not (outcome-ok-or-closed? reader-close)) reader-close]
+        [(rooted.ok? reader-close) rooted.Ok]
+        [else clean.readers-close])]
+    (CleanupReport
+      clean.attempted
+      clean.writer-close
+      merged
+      clean.stage-identity
+      clean.stage-identity-close
+      clean.unlink-components
+      clean.unlink-components-close
+      clean.remove-stage
+      clean.remove-stage-close
+      clean.stage-close
+      clean.parent-close)))
+
+(define (pre-cutover-report
+  [status : CommitStatus]
+  [primary : StageFailureKind]
+  [rename-op : rooted.Outcome]
+  [rename-close : rooted.Outcome]
+  [durability : Durability]
+  [binding : ComponentBinding]
+  [clean : CleanupReport]) : CommitReport
+  (CommitReport
+    status
+    false
+    false
+    primary
+    rename-op
+    rename-close
+    (Ok)
+    (Ok)
+    rooted.Closed
+    0
+    durability
+    rooted.Closed
+    binding
+    (empty-observed-artifact)
+    clean))
+
+(define (stream-rehash-reader!
+  [reader : (&mut rooted.Reader)]
+  [buffer : (&mut byte_buf.ByteBuf)]
+  [expected-len : i64]
+  [max-len : i64]
+  [cancel : (-> bool)]
+  [fault-read : bool]) : (Tuple StageFailureKind i64 sha.Sha256Digest)
+  (let
+    [buf-cap : i64 (byte_buf.len buffer)]
+    [read-cancel
+      (lambda ([_step : fs.RootedReadStep]) : bool
+        (cancel))]
+    [hasher : sha.Sha256State (sha.new)]
+    [seen : i64 0]
+    [err : StageFailureKind (Ok)]
+    (when
+      fault-read
+      (return (tuple (RootedError rooted.IoFailure) 0 (zero-digest))))
+    (while true
+      (when (cancel) (set! err (Cancelled)) (break))
+      (match (rooted.read-into!
+        reader
+        (byte_buf.as-mut-bytes buffer)
+        buf-cap
+        read-cancel)
+        [(Err outcome)
+          (set!
+            err
+            (match outcome
+              [(Cancelled) (Cancelled)]
+              [_ (RootedError outcome)]))
+          (break)]
+        [(Ok 0) (break)]
+        [(Ok count)
+          (when
+            (or (< count 0) (> count buf-cap))
+            (set! err (ZeroProgress))
+            (break))
+          (when (< (- max-len seen) count) (set! err (SizeOverflow)) (break))
+          (when
+            (and
+              (>= expected-len 0)
+              (or
+                (< (- expected-len seen) count)
+                (> (+ seen count) expected-len)))
+            (set! err (LengthMismatch))
+            (break))
+          (let
+            [slice
+              (byte_buf.bytes-slice-view (byte_buf.as-bytes buffer) 0 count)]
+            (match (sha.update! (&mut hasher) slice)
+              [(Sha256UpdateOk) (+= seen count)]
+              [(Sha256UpdateErr _)
+                (set! err (DigestError))
+                (break)]))]))
+    (when
+      (and (failure-ok? err) (>= expected-len 0) (!= seen expected-len))
+      (set! err (LengthMismatch)))
+    (unless (failure-ok? err) (return (tuple err seen (zero-digest))))
+    (match (sha.finalize! (&mut hasher))
+      [(Sha256FinalizeOk digest) (tuple (Ok) seen digest)]
+      [(Sha256FinalizeErr _) (tuple (DigestError) seen (zero-digest))])))
+
+(define (flip-first-digest-byte [digest : (& sha.Sha256Digest)]) : sha.Sha256Digest
+  (let
+    [raw : (Array u8 32) (sha.digest-bytes digest)]
+    (set! (array-ref raw 0) (bit-xor (array-ref raw 0) (cast 255 : u8)))
+    (sha.Sha256Digest raw)))
+
+(define (selected-snapshot-matches?
+  [snap-pre : (& rooted.ReaderSnapshot)]
+  [snap-post : (& rooted.ReaderSnapshot)]
+  [expected-length : i64]
+  [_mode : rooted.FileMode]) : StageFailureKind
+  (let
+    [res : rooted.Outcome (copy-outcome (& snap-post.result))]
+    (cond
+      [(not (rooted.ok? res))
+        (match res
+          [(Cancelled) (Cancelled)]
+          [_ (RootedError res)])]
+      [(not (rooted.same-file-identity? snap-pre snap-post))
+        (SelectedIdentityMismatch)]
+      [(!= snap-post.length expected-length) (LengthMismatch)]
+      [else
+        (cfg
+          windows
+          (Ok)
+          (let
+            [want-perm : i64 (expected-linux-permissions _mode)]
+            [want-exec : bool
+              (match _mode
+                [(ExecutableFile) true]
+                [_ false])]
+            (if (and
+              (= snap-post.permissions want-perm)
+              (= snap-post.executable want-exec))
+              (Ok)
+              (ModeMismatch))))])))
+
+;: Consume one verified single-primary stage and atomically replace `final-name`
+;: under the retained output parent directory.
+;:
+;: Policy: last completed atomic cutover wins across concurrent writers.
+;: - Every pre-cutover failure leaves the prior destination authoritative and
+;:   runs exact private cleanup.
+;: - The native `rooted.replace-entry!` call is the cutover linearization point.
+;:   Cancellation observed before it is pre-commit; once `replace-entry!`
+;:   returns `operation == Ok`, the artifact is committed and no subsequent
+;:   verification, durability flush, close, cleanup, or cancellation failure
+;:   ever rolls back or deletes the destination.
+(define (commit-single-primary!
+  [stage : VerifiedStage]
+  [request : (& req CommitRequest)]
+  [verify : (-> (& VerifierInput) (&mut rooted.Reader) VerifierDecision)]
+  [cancel : (-> bool)]) : CommitReport
+  (let
+    [inner : StageInner stage.inner]
+    [req-durability : Durability (copy-durability (& request.durability))]
+    (when
+      (or
+        inner.state.closed
+        inner.state.failed
+        (match inner.state.phase
+          [(PhaseVerified) false]
+          [_ true]))
+      (let
+        [why : StageFailureKind
+          (cond
+            [inner.state.closed (StageClosed)]
+            [inner.state.failed (StageFailed)]
+            [else (WrongPhase)])]
+        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+        (drop-stage-inner inner)
+        (return
+          (pre-cutover-report
+            (CommitInvalidStage)
+            why
+            rooted.Closed
+            rooted.Closed
+            req-durability
+            (empty-binding)
+            clean))))
+    (when
+      (or
+        (!= (array-length inner.state.bindings) 1)
+        (!= (array-length inner.state.plan.specs) 1)
+        (!= (array-length inner.state.snapshots) 1)
+        (!= (array-length inner.state.entries) 1))
+      (let
+        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+        (drop-stage-inner inner)
+        (return
+          (pre-cutover-report
+            (CommitInvalidStage)
+            (NotSinglePrimary)
+            rooted.Closed
+            rooted.Closed
+            req-durability
+            (empty-binding)
+            clean))))
+    (when
+      (or
+        (< (array-length inner.state.readers.live) 1)
+        (not (array-ref inner.state.readers.live 0)))
+      (let
+        [binding : ComponentBinding
+          (copy-binding (& (array-ref inner.state.bindings 0)))]
+        [clean : CleanupReport (cleanup-inner! (&mut inner))]
+        (drop-stage-inner inner)
+        (return
+          (pre-cutover-report
+            (CommitInvalidStage)
+            (MissingVerifiedReader)
+            rooted.Closed
+            rooted.Closed
+            req-durability
+            binding
+            clean))))
+    (let
+      [binding : ComponentBinding
+        (copy-binding (& (array-ref inner.state.bindings 0)))]
+      [spec : ComponentSpec
+        (copy-spec (& (array-ref inner.state.plan.specs 0)))]
+      [role-check : StageFailureKind (validate-role (& request.primary-role))]
+      (unless
+        (failure-ok? role-check)
+        (let
+          [clean : CleanupReport (cleanup-inner! (&mut inner))]
+          (drop-stage-inner inner)
+          (return
+            (pre-cutover-report
+              (CommitInvalidStage)
+              role-check
+              rooted.Closed
+              rooted.Closed
+              req-durability
+              binding
+              clean))))
+      (unless
+        (string.eq (& request.primary-role) (& binding.role))
+        (let
+          [clean : CleanupReport (cleanup-inner! (&mut inner))]
+          (drop-stage-inner inner)
+          (return
+            (pre-cutover-report
+              (CommitInvalidStage)
+              (PrimaryRoleMismatch)
+              rooted.Closed
+              rooted.Closed
+              req-durability
+              binding
+              clean))))
+      (let
+        [name-check : StageFailureKind
+          (validate-component-name (& request.final-name))]
+        (unless
+          (failure-ok? name-check)
+          (let
+            [clean : CleanupReport (cleanup-inner! (&mut inner))]
+            (drop-stage-inner inner)
+            (return
+              (pre-cutover-report
+                (CommitInvalidStage)
+                name-check
+                rooted.Closed
+                rooted.Closed
+                req-durability
+                binding
+                clean)))))
+      (when
+        (string.eq (& request.final-name) (& inner.state.stage-name))
+        (let
+          [clean : CleanupReport (cleanup-inner! (&mut inner))]
+          (drop-stage-inner inner)
+          (return
+            (pre-cutover-report
+              (CommitInvalidStage)
+              (FinalNameCollidesWithStage)
+              rooted.Closed
+              rooted.Closed
+              req-durability
+              binding
+              clean))))
+      ;; Pre-cutover durability tier checks:
+      ;; 1. FileData/Namespace requires the staged component to have flushed data.
+      ;; 2. Namespace fails pre-cutover where unsupported (e.g. Windows) without
+      ;;    issuing a wasted pre-rename fsync on Linux.
+      (when
+        (and
+          (durability-flush? (copy-durability (& req-durability)))
+          (not (durability-flush? (copy-durability (& spec.durability)))))
+        (let
+          [clean : CleanupReport (cleanup-inner! (&mut inner))]
+          (drop-stage-inner inner)
+          (return
+            (pre-cutover-report
+              (CommitInvalidStage)
+              (DurabilityNotSatisfied)
+              rooted.Closed
+              rooted.Closed
+              req-durability
+              binding
+              clean))))
+      (when
+        (namespace-durability? (& req-durability))
+        (when
+          (match request.fault
+            [(CommitFaultUnsupportedNamespace) true]
+            [_ false])
+          (let
+            [clean : CleanupReport (cleanup-inner! (&mut inner))]
+            (drop-stage-inner inner)
+            (return
+              (pre-cutover-report
+                (CommitInvalidStage)
+                (UnsupportedDurability)
+                rooted.Closed
+                rooted.Closed
+                req-durability
+                binding
+                clean))))
+        (cfg
+          windows
+          (let
+            [probe : rooted.Outcome
+              (rooted.directory-flush!
+                (state-parent (& inner.state))
+                rooted.never-cancelled)]
+            (unless
+              (rooted.ok? probe)
+              (let
+                [status : CommitStatus
+                  (match probe
+                    [(Unsupported) (CommitInvalidStage)]
+                    [_ (CommitPreFailure)])]
+                [why : StageFailureKind
+                  (match probe
+                    [(Unsupported) (UnsupportedDurability)]
+                    [_ (RootedError probe)])]
+                [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                (drop-stage-inner inner)
+                (return
+                  (pre-cutover-report
+                    status
+                    why
+                    rooted.Closed
+                    rooted.Closed
+                    req-durability
+                    binding
+                    clean)))))
+          unit))
+      (when
+        (cancel)
+        (let
+          [clean : CleanupReport (cleanup-inner! (&mut inner))]
+          (drop-stage-inner inner)
+          (return
+            (pre-cutover-report
+              (CommitPreFailure)
+              (Cancelled)
+              rooted.Closed
+              rooted.Closed
+              req-durability
+              binding
+              clean))))
+      ;; Revalidate stage identity (guards against ancestor/stage replacement).
+      (let
+        [id-status : rooted.Status
+          (rooted.directory-at
+            (state-parent (& inner.state))
+            (& inner.state.stage-name)
+            (state-stage (& inner.state)))]
+        (unless
+          (and (rooted.ok? id-status.operation) (rooted.ok? id-status.close))
+          (let
+            [why : StageFailureKind
+              (if (rooted.ok? id-status.operation)
+                (RootedError id-status.close)
+                (RootedError id-status.operation))]
+            [clean : CleanupReport (cleanup-inner! (&mut inner))]
+            (drop-stage-inner inner)
+            (return
+              (pre-cutover-report
+                (CommitPreFailure)
+                why
+                rooted.Closed
+                rooted.Closed
+                req-durability
+                binding
+                clean)))))
+      ;; Verify both retained directories admit rooted publication.
+      (let
+        [parent-vol : rooted.Outcome
+          (match request.fault
+            [(CommitFaultUnsupportedVolume) rooted.Unsupported]
+            [_ (rooted.publication-volume (state-parent (& inner.state)))])]
+        [stage-vol : rooted.Outcome
+          (if (rooted.ok? parent-vol)
+            (rooted.publication-volume (state-stage (& inner.state)))
+            parent-vol)]
+        (unless
+          (and (rooted.ok? parent-vol) (rooted.ok? stage-vol))
+          (let
+            [why : StageFailureKind
+              (RootedError
+                (if (rooted.ok? parent-vol)
+                  stage-vol
+                  parent-vol))]
+            [clean : CleanupReport (cleanup-inner! (&mut inner))]
+            (drop-stage-inner inner)
+            (return
+              (pre-cutover-report
+                (CommitPreFailure)
+                why
+                rooted.Closed
+                rooted.Closed
+                req-durability
+                binding
+                clean)))))
+      ;; Retain the verified Reader across cutover and selected-handle recheck.
+      (let
+        [taken : (Tuple bool rooted.Reader)
+          (__tl_array-take!
+            inner.state.readers.slots
+            inner.state.readers.live
+            0)]
+        (unless
+          (tuple-ref taken 0)
+          (let
+            [clean : CleanupReport (cleanup-inner! (&mut inner))]
+            (drop-stage-inner inner)
+            (return
+              (pre-cutover-report
+                (CommitInvalidStage)
+                (MissingVerifiedReader)
+                rooted.Closed
+                rooted.Closed
+                req-durability
+                binding
+                clean))))
+        (with
+          ([selected-reader (tuple-ref taken 1) rooted.drop-reader])
+          (when
+            (cancel)
+            (let
+              [sclose : rooted.Outcome
+                (rooted.close-reader! (&mut selected-reader))]
+              [clean : CleanupReport
+                (merge-cleanup-readers-close
+                  (cleanup-inner! (&mut inner))
+                  sclose)]
+              (drop-stage-inner inner)
+              (return
+                (pre-cutover-report
+                  (CommitPreFailure)
+                  (Cancelled)
+                  rooted.Closed
+                  rooted.Closed
+                  req-durability
+                  binding
+                  clean))))
+          ;; Linearization point: single handle-relative replace-existing rename.
+          (let
+            [cut : rooted.Mutation
+              (match request.fault
+                [(CommitFaultRenameCrossDevice)
+                  (rooted.Mutation
+                    rooted.CrossDevice
+                    rooted.Closed
+                    rooted.Closed)]
+                [(CommitFaultRenamePermissionDenied)
+                  (rooted.Mutation
+                    rooted.PermissionDenied
+                    rooted.Closed
+                    rooted.Closed)]
+                [(CommitFaultRenameSharingViolation)
+                  (rooted.Mutation
+                    rooted.SharingViolation
+                    rooted.Closed
+                    rooted.Closed)]
+                [(CommitFaultRenameIoFailure)
+                  (rooted.Mutation rooted.IoFailure rooted.Closed rooted.Closed)]
+                [_
+                  (rooted.replace-entry!
+                    (state-stage (& inner.state))
+                    (& spec.name)
+                    (state-parent (& inner.state))
+                    (& request.final-name)
+                    cancel)])]
+            (unless
+              (rooted.ok? cut.operation)
+              (let
+                [why : StageFailureKind
+                  (match cut.operation
+                    [(Cancelled) (Cancelled)]
+                    [_ (RootedError cut.operation)])]
+                [sclose : rooted.Outcome
+                  (rooted.close-reader! (&mut selected-reader))]
+                [clean : CleanupReport
+                  (merge-cleanup-readers-close
+                    (cleanup-inner! (&mut inner))
+                    sclose)]
+                (drop-stage-inner inner)
+                (return
+                  (pre-cutover-report
+                    (CommitPreFailure)
+                    why
+                    cut.operation
+                    cut.close
+                    req-durability
+                    binding
+                    clean))))
+            ;; COMMITTED! Immediately clear `created` so private cleanup can
+            ;; never unlink or roll back the committed destination.
+            (let
+              [prev : StagedEntry (array-ref inner.state.entries 0)]
+              (set!
+                (array-ref inner.state.entries 0)
+                (StagedEntry
+                  prev.state
+                  false
+                  prev.length
+                  prev.digest
+                  prev.has-digest)))
+            (let
+              [rename-close : rooted.Outcome
+                (match request.fault
+                  [(CommitFaultRenameCloseFailure)
+                    (if (outcome-ok-or-closed? cut.close)
+                      rooted.CloseFailure
+                      cut.close)]
+                  [_ cut.close])]
+              [read-cancel
+                (lambda ([_step : fs.RootedReadStep]) : bool
+                  (cancel))]
+              [selected-verify : StageFailureKind (Ok)]
+              [current-verify : StageFailureKind (Ok)]
+              [current-close : rooted.Outcome rooted.Closed]
+              [current-verifier-code : i64 0]
+              [observed : ObservedArtifact (empty-observed-artifact)]
+              [durability-outcome : rooted.Outcome rooted.Closed]
+              ;; Post-commit step 1: verify retained selected handle against
+              ;; its role/name-independent binding.
+              (if (cancel)
+                (set! selected-verify (Cancelled))
+                (let
+                  [snap-post : rooted.ReaderSnapshot
+                    (rooted.reader-snapshot (& selected-reader) read-cancel)]
+                  [snap-fault : bool
+                    (match request.fault
+                      [(CommitFaultSelectedSnapshotFailure) true]
+                      [_ false])]
+                  (cond
+                    [snap-fault
+                      (set! selected-verify (RootedError rooted.IoFailure))]
+                    [(match snap-post.result
+                        [(NotFound) true]
+                        [_ false])
+                      ;; Unlinked by a concurrent superseding rename while held
+                      ;; open; continue to rewind and stream-rehash our handle.
+                      unit]
+                    [else
+                      (set!
+                        selected-verify
+                        (selected-snapshot-matches?
+                          (& (array-ref inner.state.snapshots 0))
+                          (& snap-post)
+                          binding.length
+                          (copy-mode (& binding.mode))))])
+                  (when
+                    (failure-ok? selected-verify)
+                    (let
+                      [rw : rooted.Outcome
+                        (match request.fault
+                          [(CommitFaultSelectedRewindFailure) rooted.IoFailure]
+                          [_
+                            (rooted.rewind-reader!
+                              (&mut selected-reader)
+                              read-cancel)])]
+                      (if (not (rooted.ok? rw))
+                        (set!
+                          selected-verify
+                          (match rw
+                            [(Cancelled) (Cancelled)]
+                            [_ (RootedError rw)]))
+                        (let
+                          [rehashed : (Tuple
+                            StageFailureKind
+                            i64
+                            sha.Sha256Digest)
+                            (stream-rehash-reader!
+                              (&mut selected-reader)
+                              (&mut inner.state.buffer)
+                              binding.length
+                              inner.state.max-component-bytes
+                              cancel
+                              (match request.fault
+                                [(CommitFaultSelectedReadFailure) true]
+                                [_ false]))]
+                          [rh-err : StageFailureKind (tuple-ref rehashed 0)]
+                          [rh-digest : sha.Sha256Digest
+                            (match request.fault
+                              [(CommitFaultSelectedDigestMismatch)
+                                (flip-first-digest-byte (& binding.digest))]
+                              [_ (tuple-ref rehashed 2)])]
+                          (cond
+                            [(not (failure-ok? rh-err))
+                              (set! selected-verify rh-err)]
+                            [(not
+                                (sha.digest-eq?
+                                  (& rh-digest)
+                                  (& binding.digest)))
+                              (set! selected-verify (DigestMismatch))]
+                            [else unit])))))))
+              ;; Release our verified Reader before cleanup / directory removal.
+              (let
+                [selected-close : rooted.Outcome
+                  (rooted.close-reader! (&mut selected-reader))]
+                ;; Post-commit step 2: reopen current final name (no link
+                ;; traversal), stream-rehash, verify, and classify.
+                (let
+                  [attempt : i64 0]
+                  [max-reopen-attempts : i64 64]
+                  (while (< attempt max-reopen-attempts)
+                    (when (cancel) (set! current-verify (Cancelled)) (break))
+                    (when
+                      (match request.fault
+                        [(CommitFaultCurrentReopenFailure) true]
+                        [_ false])
+                      (set! current-verify (RootedError rooted.IoFailure))
+                      (break))
+                    (let
+                      [retry : bool false]
+                      (with
+                        ([cur-reader
+                            (rooted.open-reader
+                              (state-parent (& inner.state))
+                              (& request.final-name)
+                              read-cancel)
+                            rooted.drop-reader])
+                        (let
+                          [cstatus : rooted.Status
+                            (rooted.reader-status (& cur-reader))]
+                          (if (not (rooted.ok? cstatus.operation))
+                            (begin
+                              (set!
+                                current-verify
+                                (match cstatus.operation
+                                  [(Cancelled) (Cancelled)]
+                                  [_ (RootedError cstatus.operation)]))
+                              (set!
+                                current-close
+                                (match cstatus.close
+                                  [(Closed)
+                                    (rooted.close-reader! (&mut cur-reader))]
+                                  [_ cstatus.close])))
+                            (let
+                              [cur-snap : rooted.ReaderSnapshot
+                                (rooted.reader-snapshot
+                                  (& cur-reader)
+                                  read-cancel)]
+                              [cur-snap-fault : bool
+                                (match request.fault
+                                  [(CommitFaultCurrentSnapshotFailure) true]
+                                  [_ false])]
+                              (cond
+                                [cur-snap-fault
+                                  (set!
+                                    current-verify
+                                    (RootedError rooted.IoFailure))
+                                  (set!
+                                    current-close
+                                    (rooted.close-reader! (&mut cur-reader)))]
+                                [(and
+                                  (match cur-snap.result
+                                    [(NotFound) true]
+                                    [_ false])
+                                  (< (+ attempt 1) max-reopen-attempts)
+                                  (not (cancel)))
+                                  ;; Entry was replaced mid-lookup between open-reader
+                                  ;; and snapshot (e.g. concurrent rename in flight);
+                                  ;; close and observe the newly linked winner.
+                                  (let
+                                    [rc : rooted.Outcome
+                                      (rooted.close-reader! (&mut cur-reader))]
+                                    (when
+                                      (and
+                                        (not (outcome-ok-or-closed? rc))
+                                        (outcome-ok-or-closed? current-close))
+                                      (set! current-close rc)))
+                                  (when
+                                    (>= attempt 2)
+                                    (let
+                                      [_ (time.sleep-ms 1)]
+                                      unit))
+                                  (set! retry true)]
+                                [(not (rooted.ok? cur-snap.result))
+                                  (set!
+                                    current-verify
+                                    (match cur-snap.result
+                                      [(Cancelled) (Cancelled)]
+                                      [_ (RootedError cur-snap.result)]))
+                                  (set!
+                                    current-close
+                                    (rooted.close-reader! (&mut cur-reader)))]
+                                [(or
+                                  (< cur-snap.length 0)
+                                  (>
+                                    cur-snap.length
+                                    inner.state.max-component-bytes))
+                                  (set! current-verify (SizeOverflow))
+                                  (set!
+                                    current-close
+                                    (rooted.close-reader! (&mut cur-reader)))]
+                                [else
+                                  (let
+                                    [same-phys : bool
+                                      (rooted.same-file-identity?
+                                        (& (array-ref inner.state.snapshots 0))
+                                        (& cur-snap))]
+                                    [rehashed : (Tuple
+                                      StageFailureKind
+                                      i64
+                                      sha.Sha256Digest)
+                                      (stream-rehash-reader!
+                                        (&mut cur-reader)
+                                        (&mut inner.state.buffer)
+                                        cur-snap.length
+                                        inner.state.max-component-bytes
+                                        cancel
+                                        (match request.fault
+                                          [(CommitFaultCurrentReadFailure) true]
+                                          [_ false]))]
+                                    [rh-err : StageFailureKind
+                                      (tuple-ref rehashed 0)]
+                                    [cur-digest : sha.Sha256Digest
+                                      (match request.fault
+                                        [(CommitFaultCurrentDigestMismatch)
+                                          (flip-first-digest-byte
+                                            (& (tuple-ref rehashed 2)))]
+                                        [_ (tuple-ref rehashed 2)])]
+                                    (if (not (failure-ok? rh-err))
+                                      (set! current-verify rh-err)
+                                      (let
+                                        [rw : rooted.Outcome
+                                          (rooted.rewind-reader!
+                                            (&mut cur-reader)
+                                            read-cancel)]
+                                        (if (not (rooted.ok? rw))
+                                          (set!
+                                            current-verify
+                                            (match rw
+                                              [(Cancelled) (Cancelled)]
+                                              [_ (RootedError rw)]))
+                                          (let
+                                            [cur-mode : rooted.FileMode
+                                              (cfg
+                                                windows
+                                                (copy-mode (& binding.mode))
+                                                (mode-from-linux-permissions
+                                                  cur-snap.permissions
+                                                  (copy-mode (& binding.mode))))]
+                                            [vinput : VerifierInput
+                                              (VerifierInput
+                                                (string.copy (& binding.role))
+                                                (string.copy
+                                                  (& request.final-name))
+                                                cur-snap.length
+                                                (sha.Sha256Digest
+                                                  (sha.digest-bytes
+                                                    (& cur-digest)))
+                                                (copy-mode (& cur-mode))
+                                                spec.verifier-context)]
+                                            [decision : VerifierDecision
+                                              (match request.fault
+                                                [(CommitFaultCurrentVerifierReject)
+                                                  (VerifierReject -7615)]
+                                                [_
+                                                  (verify
+                                                    (& vinput)
+                                                    (&mut cur-reader))])]
+                                            (match decision
+                                              [(VerifierReject code)
+                                                (set!
+                                                  current-verify
+                                                  (VerifierRejected code))
+                                                (set!
+                                                  current-verifier-code
+                                                  code)]
+                                              [(VerifierAccept cur-tag)
+                                                (let
+                                                  [mode-matches : bool
+                                                    (cfg
+                                                      windows
+                                                      true
+                                                      (let
+                                                        [want-perm : i64
+                                                          (expected-linux-permissions
+                                                            (copy-mode
+                                                              (& binding.mode)))]
+                                                        [want-exec : bool
+                                                          (match binding.mode
+                                                            [(ExecutableFile)
+                                                              true]
+                                                            [_ false])]
+                                                        (and
+                                                          (=
+                                                            cur-snap.permissions
+                                                            want-perm)
+                                                          (=
+                                                            cur-snap.executable
+                                                            want-exec))))]
+                                                  [len-matches : bool
+                                                    (=
+                                                      cur-snap.length
+                                                      binding.length)]
+                                                  [digest-matches : bool
+                                                    (sha.digest-eq?
+                                                      (& cur-digest)
+                                                      (& binding.digest))]
+                                                  [tag-matches : bool
+                                                    (=
+                                                      cur-tag
+                                                      binding.verifier-tag)]
+                                                  [equal-bind : bool
+                                                    (and
+                                                      len-matches
+                                                      digest-matches
+                                                      mode-matches
+                                                      tag-matches)]
+                                                  (if (and
+                                                    same-phys
+                                                    (not equal-bind))
+                                                    (set!
+                                                      current-verify
+                                                      (cond
+                                                        [(not len-matches)
+                                                          (LengthMismatch)]
+                                                        [(not mode-matches)
+                                                          (ModeMismatch)]
+                                                        [(not digest-matches)
+                                                          (DigestMismatch)]
+                                                        [else
+                                                          (VerifierRejected
+                                                            cur-tag)]))
+                                                    (set!
+                                                      observed
+                                                      (ObservedArtifact
+                                                        true
+                                                        same-phys
+                                                        equal-bind
+                                                        cur-snap.length
+                                                        cur-digest
+                                                        cur-mode
+                                                        cur-tag))))])))))
+                                    (let
+                                      [rc : rooted.Outcome
+                                        (rooted.close-reader! (&mut cur-reader))]
+                                      [rc-final : rooted.Outcome
+                                        (match request.fault
+                                          [(CommitFaultCurrentCloseFailure)
+                                            (if (outcome-ok-or-closed? rc)
+                                              rooted.CloseFailure
+                                              rc)]
+                                          [_ rc])]
+                                      (when
+                                        (or
+                                          (not (outcome-ok-or-closed? rc-final))
+                                          (outcome-ok-or-closed? current-close))
+                                        (set! current-close rc-final))))]))))
+                        (if retry
+                          (+= attempt 1)
+                          (break)))))
+                  ;; Post-commit step 3: parent directory flush for Namespace tier.
+                  (when
+                    (namespace-durability? (& req-durability))
+                    (set!
+                      durability-outcome
+                      (match request.fault
+                        [(CommitFaultParentFlushFailure) rooted.FlushFailure]
+                        [(CommitFaultParentFlushUnsupported) rooted.Unsupported]
+                        [_
+                          (rooted.directory-flush!
+                            (state-parent (& inner.state))
+                            cancel)])))
+                  ;; Post-commit step 4: exact private cleanup of empty stage dir.
+                  ;; Never touches the destination because `entries[0].created` is false.
+                  (match request.fault
+                    [(CommitFaultCleanupRmdirFailure)
+                      (set! inner.state.fault (FaultCleanupRmdirFailure))]
+                    [(CommitFaultCleanupCloseFailure)
+                      (set! inner.state.fault (FaultCleanupCloseFailure))]
+                    [_ unit])
+                  (let
+                    [clean : CleanupReport
+                      (merge-cleanup-readers-close
+                        (cleanup-inner! (&mut inner))
+                        selected-close)]
+                    [superseded : bool
+                      (and
+                        observed.present
+                        (not observed.equal-binding)
+                        (failure-ok? current-verify))]
+                    [durability-failed : bool
+                      (and
+                        (namespace-durability? (& req-durability))
+                        (not (rooted.ok? durability-outcome)))]
+                    [status : CommitStatus
+                      (cond
+                        [(not (failure-ok? selected-verify))
+                          (CommittedSelectedVerifyFailed)]
+                        [(not (failure-ok? current-verify))
+                          (CommittedCurrentVerifyFailed)]
+                        [durability-failed (CommittedDurabilityFailed)]
+                        [observed.equal-binding (CommittedCurrent)]
+                        [else (CommittedThenSuperseded)])]
+                    [primary : StageFailureKind
+                      (cond
+                        [(not (failure-ok? selected-verify)) selected-verify]
+                        [(not (failure-ok? current-verify)) current-verify]
+                        [durability-failed
+                          (match durability-outcome
+                            [(Cancelled) (Cancelled)]
+                            [_ (RootedError durability-outcome)])]
+                        [else (Ok)])]
+                    (drop-stage-inner inner)
+                    (CommitReport
+                      status
+                      true
+                      superseded
+                      primary
+                      cut.operation
+                      rename-close
+                      selected-verify
+                      current-verify
+                      current-close
+                      current-verifier-code
+                      req-durability
+                      durability-outcome
+                      binding
+                      observed
+                      clean)))))))))))

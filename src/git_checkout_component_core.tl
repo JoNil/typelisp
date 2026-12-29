@@ -310,8 +310,5 @@
             [(Count units)
               (finish-admit text size units collision-key windows? ctx)])]))))
 
-(define (admit [text : (& str)] [limits : Limits]) : Admission
-  (admit-raw text limits true))
-
 (define (admit-key [text : (& str)] [limits : Limits]) : Admission
   (admit-raw text limits false))

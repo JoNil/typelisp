@@ -1,6 +1,5 @@
 ;; compiler_object.tl - Section roles and specs, and structured data records.
 (import stdlib.iterator)
-(import stdlib.string)
 (import compiler_owned_view as owned_view)
 
 ;; Lowering asks the target for one of these four semantic roles.
@@ -64,28 +63,6 @@
   (SymbolAddress String)
   (SymbolRva32 String))
 
-;; Canonical physical end offset for data records.  Serializers retain their
-;; target-specific section validation, but must use this walk for record extent
-;; so labels, symbols, and relocation sites cannot drift between sinks.
-(define (compiler-object-data-record-end-offset
-  [record : (& CompilerObjectDataRecord)]
-  [offset : i64]) : i64
-  (match record
-    [(Label _) offset]
-    [(Align align)
-      (if (<= align 1)
-        offset
-        (let
-          [rem : i64 (% offset align)]
-          (if (= rem 0)
-            offset
-            (+ offset (- align rem)))))]
-    [(Bytes bytes) (+ offset (string.string-length bytes))]
-    [(String text) (+ offset (+ (string.string-length text) 1))]
-    [(or (F64 _) (I64 _) (SymbolAddress _)) (+ offset 8)]
-    [(Zero count) (+ offset count)]
-    [(or (F32 _) (SymbolRva32 _)) (+ offset 4)]))
-
 (defstruct CompilerObjectDataRecordList
   (slots (__tl_dyn-array CompilerObjectDataRecord))
   (len i64))
@@ -141,10 +118,6 @@
 (define (compiler-object-data-record-builder-finish
   [builder : CompilerObjectDataRecordBuilder]) : CompilerObjectDataRecordList
   (CompilerObjectDataRecordList builder.slots builder.count))
-
-(define (compiler-object-data-record-list-count
-  [records : (& records CompilerObjectDataRecordList)]) : i64
-  records.len)
 
 (define (compiler-object-data-record-list-ref
   [records : (& records CompilerObjectDataRecordList)]

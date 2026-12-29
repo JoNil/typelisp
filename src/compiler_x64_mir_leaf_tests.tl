@@ -25,6 +25,7 @@
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_print as mir_print)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_x64_mir_wrap as wrap)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
@@ -10529,7 +10530,7 @@ good:
     (if (>= loc 0)
       (mir_obj.mir-fn-builder-add-abort-row! b 1 loc "p.tl" "p.tl")
       (mir_obj.mir-fn-builder-push-instr! b mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
-    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row)))
+    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row 0)))
 
 (test
   mir-identical-abort-stubs-share-their-block
@@ -10586,6 +10587,200 @@ good:
       10
       "line row")
     (test.assert-i64-eq b.rows.len 4 "rows kept")))
+
+(define (push-dbg-nop! [b : (&mut mir_obj.MirFnBuilder)]) : unit
+  (mir_obj.mir-fn-builder-push-instr! b mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
+
+(test
+  mir-dbg-stub-loc-at-lookup
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    ;; Empty b.locs.
+    (test.assert-i64-eq (mir_leaf.dbg-stub-loc-at (& b) 0) 0 "empty at 0")
+    (test.assert-i64-eq (mir_leaf.dbg-stub-loc-at (& b) 5) 0 "empty at 5")
+    ;; Only a mir-debug-loc-home marker at index 2.
+    (push-dbg-nop! (&mut b))
+    (push-dbg-nop! (&mut b))
+    (mir_obj.mir-fn-builder-note-home! (&mut b))
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 1)
+      0
+      "before first home row")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 2)
+      0
+      "only home row on fast path")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 5)
+      0
+      "after only home row on fast path")
+    ;; Duplicate instr indices at 3 ending with mir-debug-loc-home.
+    (push-dbg-nop! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 101)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 102)
+    (mir_obj.mir-fn-builder-note-home! (&mut b))
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 1)
+      0
+      "before first row via binary search")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 2)
+      0
+      "home-only prefix via binary search")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 3)
+      102
+      "fast path skips trailing home at duplicate index")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 4)
+      102
+      "fast path after trailing home")
+    ;; More duplicate instr indices at 5, a row + home at 8, and a row at 10.
+    (push-dbg-nop! (&mut b))
+    (push-dbg-nop! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 201)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 202)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 203)
+    (push-dbg-nop! (&mut b))
+    (push-dbg-nop! (&mut b))
+    (push-dbg-nop! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 301)
+    (mir_obj.mir-fn-builder-note-home! (&mut b))
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 8)
+      301
+      "fast path skips home at 8")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 12)
+      301
+      "fast path after home at 8")
+    (push-dbg-nop! (&mut b))
+    (push-dbg-nop! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 401)
+    ;; Verify before-first-row, binary search across duplicates & home, and fast path.
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 0)
+      0
+      "before first at 0")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 1)
+      0
+      "before first at 1")
+    (test.assert-i64-eq (mir_leaf.dbg-stub-loc-at (& b) 2) 0 "home only at 2")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 3)
+      102
+      "binary search duplicate + home at 3")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 4)
+      102
+      "binary search between 3 and 5")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 5)
+      203
+      "binary search last of triple duplicate at 5")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 7)
+      203
+      "binary search between 5 and 8")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 8)
+      301
+      "binary search skips home at 8")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 9)
+      301
+      "binary search after home at 8")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 10)
+      401
+      "fast path exact at 10")
+    (test.assert-i64-eq
+      (mir_leaf.dbg-stub-loc-at (& b) 99)
+      401
+      "fast path past last row")))
+
+(define (debug-abort-stub-block!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [seen : (&mut lmap.Map)]
+  [row-loc : i64]
+  [dwarf-loc : i64]) : i64
+  (let
+    [row : i64 b.rows.len]
+    (mir_obj.mir-fn-builder-begin-block! b)
+    (let
+      [blk : i64 (- b.block-starts.len 1)]
+      [at : i64 (array-ref b.block-starts.slots blk)]
+      (mir_obj.mir-fn-builder-push-instr!
+        b
+        mir_obj.mir-op-mov-rr
+        8
+        0
+        6
+        0
+        0
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-push-instr!
+        b
+        mir_obj.mir-op-call-sym
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        (mir_obj.mir-fn-builder-intern-sym! b "tl_oob_abort_at"))
+      (mir_obj.mir-fn-builder-add-abort-row! b 1 row-loc "p.tl" "p.tl")
+      (let
+        [shared : i64 (mir_leaf.share-abort-stub! b seen blk row dwarf-loc)]
+        (when (= shared blk) (mir_leaf.dbg-note-stub! b at dwarf-loc))
+        shared))))
+
+(test
+  mir-share-abort-stub-distinguishes-24bit-dwarf-locs
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [seen (lmap.with-capacity 4)]
+    [row1 (be_debug.compiler-backend-abort-row-location 1048580 7)]
+    [row2 (be_debug.compiler-backend-abort-row-location 1048582 7)]
+    [loc1 : i64 (bit-or (shl 1 40) (bit-or (shl 1048580 16) 7))]
+    [loc2 : i64 (bit-or (shl 1 40) (bit-or (shl 1048582 16) 7))]
+    [loc3 : i64 (bit-or (shl 1 40) (bit-or (shl 1048584 16) 7))]
+    (test.assert-i64-eq row1 row2 "20-bit runtime rows collide past 1048575")
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (test.assert-i64-eq
+      (debug-abort-stub-block! (&mut b) (&mut seen) row1 loc1)
+      1
+      "first 24-bit DWARF loc kept")
+    (test.assert-i64-eq
+      (debug-abort-stub-block! (&mut b) (&mut seen) row2 loc2)
+      2
+      "distinct 24-bit DWARF loc does not share colliding 20-bit row")
+    (test.assert-i64-eq
+      (debug-abort-stub-block! (&mut b) (&mut seen) row1 loc1)
+      1
+      "matching 24-bit DWARF loc shares block 1")
+    (test.assert-i64-eq
+      (debug-abort-stub-block! (&mut b) (&mut seen) row2 loc2)
+      2
+      "matching 24-bit DWARF loc shares block 2")
+    ;; Force a hash collision in `seen` pointing loc3's hash at block 1 to
+    ;; verify the `(= loc (dbg-stub-loc-at b y))` equality check rejects it.
+    (let
+      [at1 : i64 (array-ref b.block-starts.slots 1)]
+      [h3 : i64
+        (mir_shrink.mix
+          (mir_shrink.token-hash (& b.syms) (array-ref b.instrs.slots at1))
+          loc3)]
+      (lmap.insert-ref! (&mut seen) h3 1)
+      (test.assert-i64-eq
+        (debug-abort-stub-block! (&mut b) (&mut seen) row1 loc3)
+        5
+        "hash-colliding 24-bit DWARF loc rejected by dbg-stub-loc-at check"))
+    (test.assert-i64-eq b.rows.len 3 "three distinct DWARF locs kept")))
 
 ;; #12658: the stub of a widened check reruns the checks of its record between
 ;; its staging and its call. One at the same position as a plain check, or with
@@ -10647,7 +10842,7 @@ good:
       0
       (mir_obj.mir-fn-builder-intern-sym! b "tl_oob_abort_at"))
     (mir_obj.mir-fn-builder-add-abort-row! b 1 5 "p.tl" "p.tl")
-    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row)))
+    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row 0)))
 
 (test
   mir-widened-abort-stub-shares-only-its-own-record
@@ -10690,7 +10885,7 @@ good:
     (for [key (array 4 4 8)]
       (earlier_checks.push-ref!
         (&mut earlier)
-        (mir_leaf.EarlierCheck (cast key : i64) -1 -1)))
+        (mir_leaf.EarlierCheck (cast key : i64) -1 -1 0)))
     (for [row (array 402 801 600)]
       (let
         [key : i64 (/ (cast row : i64) 100)]

@@ -1566,7 +1566,13 @@ compiler reuses the existing declaration and does not create a second
 namespace item. Repeating the same identity with a different declaration
 kind, signature, field/variant shape, aggregate markers such as `:must-use`,
 body, or namespace effects is an
-incompatible-duplicate diagnostic. Different generated identities that bind
+incompatible-duplicate diagnostic. A module that a `: Module` macro made is one
+only with an expansion that gives the same declarations in the same order, each
+of its names standing for the same declaration; anything else, also an addition,
+is the diagnostic, which names both places. The same holds between packages, and
+the entry files of two packages are two modules. Additions remain possible to a
+`vector.vector` module by `sort.vec`, and to a module created only by `: Decls`
+macros (never to a hand-written module, as below). Different generated identities that bind
 the same visible value/type/constructor/variant name are ordinary duplicate
 namespace errors, with the generated keys included in the diagnostic.
 
@@ -4418,9 +4424,22 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears. A program that uses files of two packages with one module identity is
-rejected, whatever the import order. An import whose alias is never used does
-not count.
+appears.
+
+One module identity belongs to one file. A program that loads a second file for
+an identity that another file holds, the entry file included, is rejected with
+E0305, whatever the import order. The error names both files. Rename one of the
+modules, give a file its own module declaration, or name the directory of an
+edited stdlib file with `--stdlib-root`. An entry file that has no module
+declaration and belongs to no package also holds its file name. An unchanged
+copy of a stdlib module counts as that module. An aliased import of a file with
+a module declaration loads no file and does not count when the importing file
+uses neither the alias nor a name that the module declares, unless another
+loaded module triggers reflection or macro materialization of lazy imports. Any
+other import, one of a stdlib module included, may load its file and then
+counts. A module that a `(module ident body...)` form or a macro declares belongs to no file. Its
+declarations join those of a file with the same identity, and a name that both
+declare is rejected.
 
 Identity resolution maps a dotted identity to a source file:
 
@@ -4548,6 +4567,22 @@ example, `data.value` projects `value` when `data` is a local binding, even if
 `data` is also an imported module alias. Otherwise an existing fully qualified
 value wins; if none exists, a visible ordinary global leading segment also
 selects projection. Remaining names follow the qualified lookup rules below.
+The entry file follows the same rule:
+
+```lisp test=run name=qualified-value-over-global-field exit=42 stdout=""
+(import stdlib.string)
+
+(defstruct Settings
+  (append i64)
+  (width i64))
+
+(define string : Settings
+  (Settings 1 40))
+
+(define (main) : i64
+  ;; `append` is a function of the module, `width` only a field of the global.
+  (+ (string.string-length (string.append "a" "b")) string.width))
+```
 
 Qualified lookup applies to:
 
@@ -8473,8 +8508,11 @@ lambda, directly or through other such locals, stays that function until it is
 assigned or mutably borrowed. The cleanup function of a `with` binding counts as
 not known when a local names it. A function parameter that the enclosing function
 passes on is checked at each call of that function instead. A function inside
-a struct, tuple, enum or array passed to a callee that is not known is checked
-only when the program calls a function of its type inside an arena scope.
+a struct, tuple, enum or array passed to a callee that is not known is deferred
+(checked only when the program calls a function of its type inside an arena
+scope) only when every function that callee may reach has a body checked in this
+program; otherwise (including when compiling a library, or when a library
+function through `.tli` is a candidate) it is checked at the call.
 
 ```lisp test=ignore name=unknown-callee-callback reason="rejected with E0205; pinned by tests/cli/public-c410-strict-callbacks.cases"
 (define (keep) : unit (set! saved (string.append "a" "b")))
@@ -8484,27 +8522,23 @@ only when the program calls a function of its type inside an arena scope.
   [(Twice) (twice keep)])
 ```
 
-Through a dependency's interface, the check can miss a function inside a struct,
-tuple, enum or array:
-
-- when the application or the dependency passes it to a callee that is not known
-  (#12790)
-- when it is passed to a library function used as a value: one that a local,
-  global, parameter, field, element or `with` cleanup names, as in
-  `(let [r dep.run] (r (Hook keep) dep.scoped))`, also when an application
-  function passes on part of its own parameter that way (#12915)
-
-It can also miss a function value that a dependency holds but another one
-declares (#12790), and a dependency's closure called under the application's own
-arena (#12044).
+Through a dependency's interface, the check can still miss a function value that
+a dependency declares and another dependency or a container passes through an
+interface (#12790), and a dependency's closure called under the application's
+own arena (#12044).
 
 The compiler reports the result once it has checked the whole program. The
-exemption for a call inside `unsafe` covers that call only. A function parameter
-passed in `(unsafe (scoped g))` is still followed, as in
+exemption for a call inside `unsafe` covers that call only, and does not apply
+when the call's resolved callee is a named `extern` function or a C function
+pointer (`CFunc`, including extern data of `CFunc` type): calling an ordinary
+TypeLisp helper inside `unsafe` remains the way to exempt the store. A function
+parameter passed in `(unsafe (scoped g))` is still followed, as in
 `(unsafe (with-arena z (g)))`. Part of a parameter, as in
 `(unsafe (scoped h.f))`, is not checked at the callers: whoever writes the
-`unsafe` answers for it. Other calls outside every scoped arena are unaffected,
-so a helper that grows a caller's vector stays valid there.
+`unsafe` answers for it. Function values forged via `unsafe` `ptr-read` and calls
+inside `unsafe` bodies are likewise outside the safe candidate and body check:
+whoever writes the `unsafe` answers for them. Other calls outside every scoped
+arena are unaffected, so a helper that grows a caller's vector stays valid there.
 
 **Bare handles under a scoped arena (#12612, #12852):** a bare handle may be of
 any arena, also of the one active at the call. What the body of an `in-arena`
@@ -8519,7 +8553,12 @@ known to be another's. That is so if
 
 Any other handle may be the caller's, such as one in a parameter, in a field of
 a local, in a capture, from a call or from an `if`. What the body allocates then
-counts as the caller's.
+counts as the caller's. Conversely, a `with-escape` over a handle other than a
+direct local non-escaping `arena.make` or `(arena.from-raw-handle ...)` may
+rewind an arena a global names, so calls inside it whose bodies store or call
+under a global's handle (or call an unknown function value across a library
+boundary) are rejected (E0205), and `arena.rewind-safe!` or `with-escape`
+rejects a local `arena.make` whose handle escaped past the body (#12870, #12967).
 
 Under a known handle, a stored value counts too unless it is known to be new in
 the form. New are:

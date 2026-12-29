@@ -36,6 +36,124 @@
 (cfg test (import tlci_core as tlci_host))
 (import compiler_cfg_core as cfg_core)
 
+(define (cbi-test-state-ctfe-ref
+  [state : (& state cbi.CompilerBuiltinIdsState)]
+  [index : i64]) : i64
+  (array-ref state.ctfe-ids index))
+
+(define (driver-state-new-for-compile) : driver.CompilerDriverState
+  (driver.compiler-driver-state-new-for-compile-with-load-session
+    (compiler_load.compiler-load-session-state-new)
+    (allocation_profile.compiler-allocation-profile-none)))
+
+(define (driver-state-source-name-session
+  [state : (& driver.CompilerDriverState)]) : ci.InternSourceNameSessionHandle
+  (driver.compiler-driver-state-source-name-session-in-arena
+    state
+    (driver.compiler-driver-state-surface-arena state)))
+
+(define (driver-load-file-for-pic-image
+  [input-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
+  (match (compiler_load.compiler-load-core-macro-prelude-with-roots-cfg
+    (sym_i64_env.sym-i64-empty)
+    stdlib-roots
+    cfgs)
+    [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
+      (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg
+        input-path
+        prelude-seen
+        stdlib-roots
+        cfgs)
+        [(Ok entry-decls entry-paths entry-modules seen)
+          (Ok
+            (compiler_load.compiler-load-decl-list-append
+              (& prelude-decls)
+              (& entry-decls))
+            (compiler_load.compiler-load-decl-path-list-append
+              (& prelude-paths)
+              (& entry-paths))
+            (compiler_load.compiler-load-decl-module-list-append
+              (& prelude-modules)
+              (& entry-modules))
+            seen)]
+        [(Err diag)
+          (driver.compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              (& compiler_load.compiler-load-active-session-state)
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (driver.compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          (& compiler_load.compiler-load-active-session-state)
+          (__tl-box-place diag))
+        diag)]))
+
+(define (driver-load-and-lower-pic-image-and-profile-state
+  [input-path : String]
+  [target : be_state.CompilerBackendTarget]
+  [stdlib-roots : svec.Vec]
+  [mode : be_state.CompilerBackendMode]
+  [cfgs : sym_i64_env.SymI64Env]
+  [profile-state : profile_state.CompilerProfileState]) : driver.ResultCompilerDriverLowered
+  (match (driver-load-file-for-pic-image (& input-path) (& stdlib-roots) cfgs)
+    [(Ok decls paths modules _)
+      (let
+        [cache-scope : String
+          (compiler_load.compiler-load-prelude-cache-key
+            "typecheck-prefix-lower"
+            (& stdlib-roots)
+            cfgs)]
+        (match (lower.lower-compiler-program-with-decl-paths-mode-cache
+          (string.copy (& input-path))
+          (ast.ast-program decls)
+          (ast.ast-decl-path-list-with-modules paths (& modules))
+          (driver.compiler-driver-lower-mode-for-target target mode)
+          stdlib-roots
+          cfgs
+          cache-scope)
+          [(Ok program spans lower-state)
+            (if (ast.ast-node-pool-reader-type-exhausted?)
+              (begin
+                (driver.compiler-driver-release-lower-arenas-after-emit!
+                  lower-state)
+                (Err
+                  (box
+                    (driver.compiler-driver-ty-node-pool-exhausted-diagnostic
+                      (& input-path)))
+                  (driver.compiler-driver-advisories-for-job
+                    (tc.tc-serial-job-state))))
+              (let
+                [backend-state : be_state.CompilerBackendState
+                  (be_state.compiler-backend-state-new-with-metrics
+                    (ci.intern-compat-state-capture-active)
+                    (profile_state.compiler-profile-state-metrics profile-state)
+                    (&
+                      (compiler_load.compiler-load-invocation-debug-path-remap)))]
+                [pools : ast.AstNodePoolContext
+                  (if (ast.ast-node-pool-compat-context-active?)
+                    (ast.ast-node-pool-compat-context-current)
+                    (ast.ast-node-pool-context-active-live))]
+                (driver.compiler-driver-lowered-from-pools-and-profile-state-and-backend-state
+                  program
+                  spans
+                  pools
+                  profile-state
+                  backend-state
+                  (tc.tc-serial-job-state)
+                  lower-state)))]
+          [(Err diag)
+            (Err
+              diag
+              (driver.compiler-driver-advisories-for-job
+                (tc.tc-serial-job-state)))]))]
+    [(Err diag)
+      (Err
+        diag
+        (driver.compiler-driver-advisories-for-job (tc.tc-serial-job-state)))]))
+
 (cfg
   test
   (define (compiler-driver-surface-bytes-length [owner : i64]) : i64
@@ -1178,8 +1296,7 @@
       (in-arena
         caller
         (let
-          [state : driver.CompilerDriverState
-            (driver.compiler-driver-state-new-for-compile)]
+          [state : driver.CompilerDriverState (driver-state-new-for-compile)]
           [surface-arena : i64
             (driver.compiler-driver-state-surface-arena state)]
           [state-restored? : bool
@@ -1225,10 +1342,8 @@
 
 (define (compiler-driver-reader-context-smoke-ok? [level : i64]) : bool
   (let
-    [state-a : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-a : driver.CompilerDriverState (driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [source : String (compiler-driver-reader-context-smoke-write-fixture)]
     [target : be_state.CompilerBackendTarget (Linux)]
     [mode : be_state.CompilerBackendMode (Scalar)]
@@ -1369,7 +1484,7 @@
     (cbi.compiler-builtin-reset!)
     (cbi.compiler-builtin-initialize-for-parse!)
     (let
-      [state (driver.compiler-driver-state-new-for-compile)]
+      [state (driver-state-new-for-compile)]
       [text (compiler-driver-reachability-ir (&mut state) false)]
       [summary (compiler-driver-reachability-ir (&mut state) true)]
       [cfgs (compiler-driver-reachability-cfgs (&mut state))]
@@ -1481,8 +1596,7 @@
           false
           (& paths))
         (allocation_profile.compiler-allocation-profile-none))]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [a-enabled : bool
       (compiler-driver-generated-cfg-job-ok? (&mut state-a) Linux true true)]
     [a-intern : ci.InternCompatState
@@ -1550,8 +1664,7 @@
           false
           (& paths))
         (allocation_profile.compiler-allocation-profile-none))]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [first : String
       (compiler-driver-state-job-asm
         (&mut state-a)
@@ -1671,8 +1784,7 @@
   (let
     ;; The persistent state, including its pool-arena cell, is created in the
     ;; process root before any caller scratch exists.
-    [state : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state : driver.CompilerDriverState (driver-state-new-for-compile)]
     [source : String "tests/integration/arena_branded_operands.tl"]
     [macros : String "tests/integration/generated_cfg.tl"]
     [bad : String (compiler-driver-caller-arena-write-error-fixture)]
@@ -1789,8 +1901,7 @@
 ;; generation when the post-load source-name snapshot refreshes its count.
 (define (compiler-driver-lazy-import-reset-source-names-ok?) : bool
   (let
-    [state : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state : driver.CompilerDriverState (driver-state-new-for-compile)]
     [job-state : tc.TcJobState (driver.compiler-driver-state-typecheck state)]
     [macro-state : tc.TcMacroState (tc.tc-job-state-macro-state job-state)]
     (driver.compiler-driver-state-install-pools! state)
@@ -1841,10 +1952,8 @@
 ;; reset at this boundary.
 (define (compiler-driver-post-lower-typecheck-owner-ok?) : bool
   (let
-    [state-a : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-a : driver.CompilerDriverState (driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [job-a : tc.TcJobState (driver.compiler-driver-state-typecheck state-a)]
     [job-b : tc.TcJobState (driver.compiler-driver-state-typecheck state-b)]
     [lower-owner-a : lower.CompilerLowerState
@@ -1937,10 +2046,8 @@
 
 (define (compiler-driver-typecheck-cache-owner-smoke-ok?) : bool
   (let
-    [state-a : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-a : driver.CompilerDriverState (driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [intern-a : ci.InternCompatState
       (driver.compiler-driver-state-owned-interns state-a)]
     [intern-b : ci.InternCompatState
@@ -2020,8 +2127,7 @@
         (= (lower.compiler-lower-arena-state-ir-arena lower-b) 0))]
     [a-scratch : i64 (lower.compiler-lower-arena-state-ensure-scratch! lower-a)]
     [a-ir : i64 (lower.compiler-lower-arena-state-ensure-ir! lower-a)]
-    [fresh : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [fresh : driver.CompilerDriverState (driver-state-new-for-compile)]
     [fresh-arenas : lower.CompilerLowerArenaState
       (lower.compiler-lower-state-arenas
         (driver.compiler-driver-state-owned-lower-state fresh))]
@@ -2227,10 +2333,8 @@
 ;; SPMD package and memo backing) must remain exact throughout.
 (define (compiler-driver-lower-state-isolation-ok?) : bool
   (let
-    [state-a : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-a : driver.CompilerDriverState (driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [lower-a : lower.CompilerLowerState
       (driver.compiler-driver-state-owned-lower-state state-a)]
     [lower-b : lower.CompilerLowerState
@@ -2368,10 +2472,8 @@
 
 (define (compiler-driver-base-transients-smoke-ok?) : bool
   (let
-    [state-a : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-a : driver.CompilerDriverState (driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [intern-a : ci.InternCompatState
       (driver.compiler-driver-state-owned-interns state-a)]
     [intern-b : ci.InternCompatState
@@ -2400,9 +2502,9 @@
           ;; validates against A's own intern identity.
           (cbi.state-table-current-with? builtins-a gen-a table-a)
           (not (cbi.state-table-current-with? builtins-a gen-b0 table-b))
-          (>= (cbi.state-ctfe-ref builtins-a 0) 0)
+          (>= (cbi-test-state-ctfe-ref builtins-a 0) 0)
           (=
-            (cbi.state-ctfe-ref builtins-a 0)
+            (cbi-test-state-ctfe-ref builtins-a 0)
             (cbi.compiler-builtin-ctfe "size-of"))
           ;; Decoy: B's compatibility state never saw a load.
           (not (cbi.state-table-current-with? builtins-b gen-b0 table-b)))]
@@ -2431,7 +2533,7 @@
               (cbi.compiler-builtin-table-current?)
               (cbi.state-table-current-with? builtins-b gen-b table-b)
               (=
-                (cbi.state-ctfe-ref builtins-b 0)
+                (cbi-test-state-ctfe-ref builtins-b 0)
                 (cbi.compiler-builtin-ctfe "size-of")))]
           (and
             loaded-ok?
@@ -2508,10 +2610,8 @@
 
 (define (compiler-driver-advisory-transport-ok?) : bool
   (let
-    [state-a : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
-    [state-b : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+    [state-a : driver.CompilerDriverState (driver-state-new-for-compile)]
+    [state-b : driver.CompilerDriverState (driver-state-new-for-compile)]
     [semantic : cdiag.CompilerDiagnostic
       (compiler-driver-advisory-fixture "semantic")]
     [lowering : cdiag.CompilerDiagnostic
@@ -2624,8 +2724,7 @@
   (test
     compiler-driver-source-name-session-retained-owner
     (let
-      [state : driver.CompilerDriverState
-        (driver.compiler-driver-state-new-for-compile)]
+      [state : driver.CompilerDriverState (driver-state-new-for-compile)]
       [return-arena : i64 (arena.tl_arena_current)]
       [transient-arena : i64 (arena.tl_arena_make)]
       [source-names : ci.InternSourceNameSessionHandle
@@ -2634,7 +2733,7 @@
             (arena.tl_arena_set transient-arena))
           (let
             [session : ci.InternSourceNameSessionHandle
-              (driver.compiler-driver-state-source-name-session (& state))]
+              (driver-state-source-name-session (& state))]
             (unsafe
               (arena.tl_arena_set return-arena))
             session))]
@@ -2898,7 +2997,7 @@
       profile-state
       (driver.compiler-driver-emit-lowered-result-pic-with-level-mode-entry-and-crt
         (& input-path)
-        (driver.compiler-driver-load-and-lower-pic-image-and-profile-state
+        (driver-load-and-lower-pic-image-and-profile-state
           (string.copy (& input-path))
           target
           stdlib-roots

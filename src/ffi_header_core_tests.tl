@@ -16,6 +16,19 @@
 (import (vector.vector abi.FfiAbiExport core) as test_export_vec)
 (import ffi_header_core as header)
 
+(define (ffi-c-abi-manifest-encode [m : (& header.FfiCAbiManifest)]) : String
+  (header.ffi-c-abi-manifest-encode-canonical
+    m.schema
+    (& m.compiler)
+    (& m.package)
+    (& m.version)
+    (& m.target)
+    (& m.profile)
+    (& m.abi-digest)
+    (& m.archive)
+    (& m.header)
+    (& (abi.ffi-abi-table-canonical-serialize (& m.table)))))
+
 (define (ffi-header-test-eq
   [actual : String]
   [expected : String]
@@ -169,13 +182,13 @@ extern \"C\" {
           hdr-art.size
           (string.copy (& hdr-art.sha256)))
         table)]
-    [encoded : String (header.ffi-c-abi-manifest-encode (& m))]
+    [encoded : String (ffi-c-abi-manifest-encode (& m))]
     (test.assert-false (string.contains (& encoded) "src/lib.tl") "path-free")
     (match (header.ffi-c-abi-manifest-decode (& encoded))
       [(Err why) (io.panic why)]
       [(Ok back)
         (ffi-header-test-eq
-          (header.ffi-c-abi-manifest-encode (& back))
+          (ffi-c-abi-manifest-encode (& back))
           (string.copy (& encoded))
           "manifest round trip")
         (ffi-header-test-eq
@@ -438,7 +451,7 @@ extern \"C\" {
           "dev"
           "profile preserved")
         (ffi-header-test-eq
-          (header.ffi-c-abi-manifest-encode (& back))
+          (ffi-c-abi-manifest-encode (& back))
           (string.copy (& encoded))
           "manifest re-encode identical")
         (ffi-header-test-eq

@@ -2704,7 +2704,11 @@
 (define (lint-driver-smoke-reborrow-checks? [source : String]) : bool
   (let
     [ok : bool
-      (match (check.compiler-check-source "fix.tl" source)
+      (match (check.compiler-check-source-with-roots-and-cfg
+        "fix.tl"
+        source
+        (lint_svec.new)
+        (check.compiler-check-language-cfgs))
         [(Ok _ _) true]
         [(Err _ _) false])]
     (lint_driver.selfhost-lint-reset-file-state!)

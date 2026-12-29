@@ -320,3 +320,91 @@ step dotted-root-directory-keeps-names
 run check "{{dir}}/v1.2/main.tl" --target {{target}}
 exit 0
 stderr not-contains error[
+
+# A moduleless source below a configured `--stdlib-root` keeps its identity
+# below that root even when the source path is relative and `--stdlib-root` is
+# absolute, or vice versa, instead of falling through to the repo manifest
+# (#13275).
+
+case loader-stdlib-root-identity-canonical-paths
+cwd .
+file typelisp.pkg
+(package (name "repro") (version "0.1.0") (kind "bin") (entry "src/tests/entry.tl"))
+end-file
+file src/encoder.tl
+(define (answer) : i64 42)
+(defmacro (sub [T : type]) : Module
+  `(begin
+    (module encoder.sub_inst)
+    (define (id [x : ,T]) : ,T x)))
+(defmacro (inner) : Decls
+  `(import (encoder.sub i64) as s))
+(defmacro (gen [T : type]) : Module
+  `(begin
+    (module encoder.gen_inst)
+    (import encoder)
+    (encoder.inner)
+    (define (id [x : ,T]) : ,T (s.id (+ x (encoder.answer))))))
+end-file
+file src/codec.tl
+(import encoder as enc)
+(import (enc.gen i64) as g)
+(define (value) : i64 (g.id 0))
+end-file
+file src/tests/entry.tl
+(import src.codec as codec)
+(define (main) : i64 (codec.value))
+end-file
+file src/tests/a_test.tl
+(import stdlib.test)
+(test a-ok (test.assert-true true "a"))
+end-file
+file src/b_test.tl
+(import codec as c)
+(import encoder as enc)
+(import (enc.gen i64) as g2)
+(import stdlib.test)
+(define (keep) : i64 (+ (c.value) (g2.id 0)))
+(test b-ok (test.assert-true (= (keep) 42) "b"))
+end-file
+file rel.list
+src/tests/a_test.tl
+src/b_test.tl
+end-file
+sh printf '%s/src/tests/a_test.tl\n%s/src/b_test.tl\n' "{{dir}}" "{{dir}}" > "{{dir}}/abs.list"
+step check-relative-path-absolute-stdlib-root-prebuilt
+run check --manifest-path typelisp.pkg --target {{target}} --stdlib-root "{{dir}}/src"
+exit 0
+stderr not-contains error[
+step check-relative-path-absolute-stdlib-root-source
+run check --manifest-path typelisp.pkg --target {{target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/src"
+exit 0
+stderr not-contains error[
+step check-absolute-path-relative-stdlib-root-prebuilt
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}} --stdlib-root src
+exit 0
+stderr not-contains error[
+step check-absolute-path-relative-stdlib-root-source
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}} --no-prebuilt-stdlib --stdlib-root src
+exit 0
+stderr not-contains error[
+step combined-relative-paths-absolute-stdlib-root-prebuilt
+run test --batch rel.list --combined --filter __nonexistent__ --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/src"
+exit 0
+stderr not-contains error[
+stderr not-contains --combined fallback
+step combined-relative-paths-absolute-stdlib-root-source
+run test --batch rel.list --combined --filter __nonexistent__ --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/src"
+exit 0
+stderr not-contains error[
+stderr not-contains --combined fallback
+step combined-absolute-paths-relative-stdlib-root-prebuilt
+run test --batch "{{dir}}/abs.list" --combined --filter __nonexistent__ --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root src
+exit 0
+stderr not-contains error[
+stderr not-contains --combined fallback
+step combined-absolute-paths-relative-stdlib-root-source
+run test --batch "{{dir}}/abs.list" --combined --filter __nonexistent__ --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root src
+exit 0
+stderr not-contains error[
+stderr not-contains --combined fallback

@@ -4,7 +4,6 @@
 (import git_pack_core as pack)
 (import stdlib.byte_buf as bytes)
 (import stdlib.fs_rooted as rooted)
-(import stdlib.arena)
 (import stdlib.string)
 
 (defenum Operation
@@ -112,7 +111,6 @@
 ;; Scratch work is reclaimed at the subtree end, and each child directory
 ;; handle closes as soon as its subtree finishes so open handles stay O(depth).
 (define (stage-children
-  [scratch : arena.Arena]
   [parent : (& rooted.Directory)]
   [parent-index : i64]
   [end : i64]
@@ -135,7 +133,6 @@
             (match (plan.entry-kind row)
               [(Directory)
                 (stage-directory
-                  scratch
                   parent
                   row
                   index
@@ -146,8 +143,7 @@
                   cancel
                   options)]
               [_
-                (with-escape
-                  scratch
+                (with-scratch
                   (if (cancel Polled)
                     (Step.Err (Cancelled index))
                     (let
@@ -187,7 +183,6 @@
       (Err (Filesystem index (CloseDirectory) (rooted.Status (Ok) close))))))
 
 (define (stage-directory
-  [scratch : arena.Arena]
   [parent : (& rooted.Directory)]
   [row : (& plan.Entry)]
   [index : i64]
@@ -197,7 +192,7 @@
   [digest : (-> String String)]
   [cancel : (-> Poll bool)]
   [options : (& Options)]) : Step
-  (when (with-escape scratch (cancel Polled)) (return (Err (Cancelled index))))
+  (when (with-scratch (cancel Polled)) (return (Err (Cancelled index))))
   (with
     ([dir
         (rooted.create-directory
@@ -215,7 +210,6 @@
           (if (cancel Advanced)
             (Step.Err (Cancelled index))
             (stage-children
-              scratch
               (& dir)
               index
               end
@@ -233,18 +227,15 @@
   [lookup : (-> String i64 plan.SourceResult)]
   [cancel : (-> Poll bool)]
   [options : (& Options)]) : Step
-  (with
-    ([scratch (arena.make) arena.destroy-safe!])
-    (stage-children
-      (in-arena scratch (arena.current))
-      dir
-      -1
-      (plan.plan-usage checked).entries
-      checked
-      lookup
-      (native-digest (plan.object-format (plan.plan-root checked)))
-      cancel
-      options)))
+  (stage-children
+    dir
+    -1
+    (plan.plan-usage checked).entries
+    checked
+    lookup
+    (native-digest (plan.object-format (plan.plan-root checked)))
+    cancel
+    options))
 
 ;; Open the caller's existing unique stage and borrow the plan inventory only
 ;; after every operation and close succeeds. The caller owns stage cleanup.

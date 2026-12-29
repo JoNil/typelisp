@@ -389,7 +389,7 @@
 (defmacro (boxext [T : type]) : Module
   (let
     [module-name : comptime.Expr
-      (comptime.expr-var \"doc.generated.fixture.box_i64\")]
+      (comptime.expr-var \"doc.generated.fixture.box_ext_i64\")]
     `(begin
       (module ,module-name)
       (define (twice [value : ,T]) : ,T
@@ -422,6 +422,9 @@
                   (doc_render.doc-render-module-graph-markdown modules)]
                 (if (and
                   (string.contains rendered "doc.generated.fixture.box\\_i64")
+                  (string.contains
+                    rendered
+                    "doc.generated.fixture.box\\_ext\\_i64")
                   (string.contains rendered "(import (boxmod i64) as ibox)")
                   (string.contains rendered "### Box")
                   (string.contains rendered "### Status")
@@ -430,7 +433,11 @@
                   (doc-generated-sections-have-forms?
                     (& modules)
                     "doc.generated.fixture.box_i64"
-                    "(import (boxmod i64) as ibox)\n(import (boxext i64) as iboxext)\n(import (boxmod i64) as ibox2)\n")
+                    "(import (boxmod i64) as ibox)\n(import (boxmod i64) as ibox2)\n")
+                  (doc-generated-sections-have-forms?
+                    (& modules)
+                    "doc.generated.fixture.box_ext_i64"
+                    "(import (boxext i64) as iboxext)\n")
                   (= (doc-generated-collection-smoke) 42))
                   42
                   (io.panic "doc-expand: generated module docs smoke mismatch")))]

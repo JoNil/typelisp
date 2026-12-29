@@ -782,9 +782,6 @@
           (text_buf.append! buf (doc_svec.get chunks index "")))
         (text_buf.render buf)))))
 
-(define (doc-test-run-failure-list-empty) : doc_run_failure_vec.Vec
-  (doc_run_failure_vec.new))
-
 (define (doc-test-run-report-ok? [report : (& DocTestRunReport)]) : bool
   (match report
     [(Report _ failures _) (= (doc_run_failure_vec.len failures) 0)]))
