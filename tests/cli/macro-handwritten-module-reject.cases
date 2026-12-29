@@ -219,12 +219,12 @@ file order3_str.tl
 end-file
 step unimported-prebuilt
 run run "{{dir}}/unimported.tl" --opt-level {{opt}}
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step unimported-source
 run run "{{dir}}/unimported.tl" --opt-level {{opt}} --no-prebuilt-stdlib
-exit 42
-stderr empty
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step imported-prebuilt
 run run "{{dir}}/imported.tl" --opt-level {{opt}}
 exit 1
@@ -236,11 +236,11 @@ stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-w
 step order3-str-prebuilt
 run run "{{dir}}/order3_str.tl" --opt-level {{opt}}
 exit 1
-stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 step order3-str-source
 run run "{{dir}}/order3_str.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.string`
+stderr contains error[E0221]: typecheck: module `stdlib.string` is reserved for the stdlib
 
 case macro-handwritten-dep-tli
 opt 0 2

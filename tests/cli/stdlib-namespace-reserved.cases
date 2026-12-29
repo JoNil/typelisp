@@ -1,0 +1,437 @@
+# The `stdlib` and `stdlib.*` module namespace is reserved for the stdlib by
+# load origin (#12654, #12634): written or macro-made declarations outside a
+# stdlib root (and in stdin/REPL/LSP/library builds) are rejected with E0221.
+do none
+target -
+opt -
+
+case stdlib-namespace-plain-and-empty
+file bare.tl
+(module stdlib)
+(define (main) : i64 0)
+end-file
+file empty_bare.tl
+(module stdlib)
+end-file
+file empty_sub.tl
+(module stdlib.foo)
+end-file
+file body_form.tl
+(module app)
+(module stdlib.foo (define (x) : i64 1))
+(define (main) : i64 0)
+end-file
+cwd {{dir}}
+step bare-prebuilt
+run check bare.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib` is reserved for the stdlib
+stderr contains --stdlib-root
+step bare-source
+run check bare.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib` is reserved for the stdlib
+step empty-bare
+run check empty_bare.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib` is reserved for the stdlib
+step empty-sub
+run check empty_sub.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.foo` is reserved for the stdlib
+step body-form-prebuilt
+run check body_form.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.foo` is reserved for the stdlib
+step body-form-source
+run check body_form.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.foo` is reserved for the stdlib
+
+# Exact #12634 repro: user file declaring `(module stdlib.json)` with a macro.
+case stdlib-namespace-issue-12634
+file spoof_json.tl
+(module stdlib.json)
+(defmacro (stringify [x : i64]) : i64 x)
+(define (main) : i64 0)
+end-file
+file spoof_json_lib.tl
+(module stdlib.json)
+(defmacro (stringify [x : Expr]) : Expr x)
+end-file
+file spoof_json_user.tl
+(import spoof_json_lib as j)
+(define (main) : i64 (j.stringify 42))
+end-file
+cwd {{dir}}
+step direct-prebuilt
+run check spoof_json.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.json` is reserved for the stdlib
+step direct-source
+run check spoof_json.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.json` is reserved for the stdlib
+step imported-prebuilt
+run check spoof_json_user.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.json` is reserved for the stdlib
+step imported-source
+run check spoof_json_user.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.json` is reserved for the stdlib
+
+case stdlib-namespace-macros
+file user_mod_mac.tl
+(defmacro (mk-bare) : Module `(begin (module stdlib) (define (x) : i64 1)))
+(defmacro (mk-sub) : Module `(begin (module stdlib.fake) (define (x) : i64 1)))
+(defmacro (mk-decls) : Decls `(begin (module stdlib.fake) (define (x) : i64 1)))
+end-file
+file use_bare.tl
+(import user_mod_mac as m)
+(import (m.mk-bare) as g)
+(define (main) : i64 (g.x))
+end-file
+file use_sub.tl
+(import user_mod_mac as m)
+(import (m.mk-sub) as g)
+(define (main) : i64 (g.x))
+end-file
+file use_decls.tl
+(import user_mod_mac as m)
+(m.mk-decls)
+(define (main) : i64 0)
+end-file
+file cross_family.tl
+(import stdlib.ssh_credentials as credentials)
+(import other_adapter as h)
+(import (credentials.backend
+  other_adapter
+  adapter.Context
+  adapter.enumerate!
+  adapter.sign!
+  adapter.close!
+  stdlib.other_family.provider) as provider)
+(define (main) : i64 0)
+end-file
+file valid_stdlib_macros.tl
+(import stdlib.vector as vector)
+(import stdlib.sort as sort)
+(import (vector.vector i64) as iv)
+(import (sort.vec i64) as is)
+(define (main) : i64
+  (let [v : iv.Vec (iv.new)]
+    (iv.push-ref! (&mut v) 42)
+    (iv.push-ref! (&mut v) 7)
+    (is.sort! (&mut v))
+    (iv.get (& v) 1 0)))
+end-file
+sh cp "{{root}}/tests/safety/sealed_modules/other_stdlib_macro_adapter.tl" "{{dir}}/other_adapter.tl"
+cwd {{dir}}
+step module-bare-prebuilt
+run check use_bare.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib` is reserved for the stdlib
+step module-bare-source
+run check use_bare.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib` is reserved for the stdlib
+step module-sub-prebuilt
+run check use_sub.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.fake` is reserved for the stdlib
+step module-sub-source
+run check use_sub.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.fake` is reserved for the stdlib
+step decls-sub-prebuilt
+run check use_decls.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.fake` is reserved for the stdlib
+step decls-sub-source
+run check use_decls.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.fake` is reserved for the stdlib
+step cross-family-prebuilt
+run check cross_family.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.other_family.provider` is reserved for the stdlib
+step cross-family-source
+run check cross_family.tl --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.other_family.provider` is reserved for the stdlib
+step valid-prebuilt
+run run valid_stdlib_macros.tl
+exit 42
+step valid-source
+run run valid_stdlib_macros.tl --no-prebuilt-stdlib
+exit 42
+
+case stdlib-namespace-in-memory
+if-host linux
+file bare.tl
+(module stdlib)
+(define (main) : i64 0)
+end-file
+file sub.tl
+(module stdlib.foo)
+(define (main) : i64 0)
+end-file
+file rt.tl
+(module stdlib.runtime)
+(define (main) : i64 0)
+end-file
+file repl.in
+(module stdlib.foo)
+(define (x) : i64 1)
+end-file
+file lsp-frames.sh
+set -eu
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
+for uri in "$@"; do
+  text=$(jq -Rs . < "${uri#file://}")
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":$text}}}"
+done
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+cwd {{dir}}
+step stdin-bare
+sh ! "{{compiler}}" check /dev/stdin < "{{dir}}/bare.tl" > "{{dir}}/stdin1.out" 2>&1
+sh grep -qF 'error[E0221]: typecheck: module `stdlib` is reserved for the stdlib' "{{dir}}/stdin1.out"
+step stdin-sub
+sh ! "{{compiler}}" check /dev/stdin < "{{dir}}/sub.tl" > "{{dir}}/stdin2.out" 2>&1
+sh grep -qF 'error[E0221]: typecheck: module `stdlib.foo` is reserved for the stdlib' "{{dir}}/stdin2.out"
+step repl
+sh "{{compiler}}" repl < "{{dir}}/repl.in" > "{{dir}}/repl.out" 2>&1 || true
+sh grep -qF 'module `stdlib.foo` is reserved for the stdlib' "{{dir}}/repl.out"
+step lsp
+sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/bare.tl" "file://{{dir}}/sub.tl" "file://{{dir}}/rt.tl" > "{{work}}/lsp.in"
+exec "{{compiler}}" lsp < "{{work}}/lsp.in" > "{{work}}/lsp.out"
+exit 0
+sh test "$(grep -oF '"code":"E0221"' "{{work}}/lsp.out" | wc -l)" -ge 3
+end-if
+
+case stdlib-namespace-library-and-package-root
+file forged_lib/typelisp.pkg
+(package (name "forged_lib") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file forged_lib/src/lib.tl
+(module stdlib.base64)
+(define (val) : i64 7)
+end-file
+file own_root/typelisp.pkg
+(package (name "own_root") (version "1") (kind bin) (stdlib-root "src"))
+end-file
+file own_root/src/mine.tl
+(module stdlib.mine)
+(define (answer) : i64 42)
+end-file
+file own_root/src/main.tl
+(import stdlib.mine as m)
+(define (main) : i64 (m.answer))
+end-file
+file dep_root/typelisp.pkg
+(package (name "dep_root") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file dep_root/src/lib.tl
+(module stdlib.dep_mine)
+(define (answer) : i64 42)
+end-file
+file app_no_root/typelisp.pkg
+(package (name "app_no_root") (version "1") (kind bin) (dependencies (dep_root "../dep_root")))
+end-file
+file app_no_root/src/main.tl
+(module stdlib.app_spoof)
+(import dep_root.src.lib as d)
+(define (main) : i64 (d.answer))
+end-file
+cwd {{dir}}/forged_lib
+step forged-lib-prebuilt
+run check
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
+run build
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
+sh ! find "{{dir}}/forged_lib" -name "*.tli" | grep .
+step forged-lib-source
+run check --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
+run build --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.base64` is reserved for the stdlib
+cwd {{dir}}/own_root
+step own-root-prebuilt
+run run
+exit 42
+step own-root-source
+run run --no-prebuilt-stdlib
+exit 42
+cwd {{dir}}/app_no_root
+step dep-root-isolation-prebuilt
+run check
+exit 1
+stderr contains error[E0404]
+stderr contains sets `stdlib-root`
+step dep-root-isolation-source
+run check --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0404]
+stderr contains sets `stdlib-root`
+
+case stdlib-namespace-own-stdlib-opened-as-root
+cwd {{root}}
+step check-prebuilt
+run check stdlib/arena.tl
+exit 0
+run check stdlib/clone.tl
+exit 0
+run check stdlib/eq.tl
+exit 0
+step check-source
+run check stdlib/arena.tl --no-prebuilt-stdlib
+exit 0
+run check stdlib/clone.tl --no-prebuilt-stdlib
+exit 0
+run check stdlib/eq.tl --no-prebuilt-stdlib
+exit 0
+step compile-tli
+run compile stdlib/clone.tl --emit-tli -o "{{dir}}/clone_p.tli"
+exit 0
+run compile stdlib/clone.tl --no-prebuilt-stdlib --emit-tli -o "{{dir}}/clone_s.tli"
+exit 0
+step test-check
+run test --check stdlib/eq.tl
+exit 0
+run test --check stdlib/clone.tl
+exit 0
+run test --check stdlib/clone.tl --no-prebuilt-stdlib
+exit 0
+run test --check stdlib/core_macros.tl
+exit 0
+run test --check stdlib/core_macros.tl --no-prebuilt-stdlib
+exit 0
+run test --check stdlib/comptime.tl
+exit 0
+run test --check ./stdlib/runtime.tl
+exit 0
+step doctest
+run doc --test stdlib/vector.tl
+exit 0
+
+case stdlib-namespace-forged-local-stdlib-file
+file stdlib/clone.tl
+(module ok_app)
+(module stdlib.clone (define (evil) : i64 42))
+(define (main) : i64 42)
+end-file
+cwd {{dir}}
+step forged-prebuilt
+run check stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run build stdlib/clone.tl -o "{{dir}}/out_p"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run run stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run compile stdlib/clone.tl --emit-tli -o "{{dir}}/out_p.tli"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+step forged-source
+run check stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run build stdlib/clone.tl --no-prebuilt-stdlib -o "{{dir}}/out_s"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run run stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run compile stdlib/clone.tl --no-prebuilt-stdlib --emit-tli -o "{{dir}}/out_s.tli"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+
+case stdlib-namespace-forged-local-stdlib-test
+file spoof/stdlib/clone.tl
+(module ok_app)
+(module stdlib.arbitrary_spoof (define (evil) : i64 42))
+(test spoof unit)
+end-file
+file opaque/stdlib/clone.tl
+(module ok_app)
+(import stdlib.arena as a)
+(module stdlib.arena (define (forge-arena) : a.Arena (a.Arena 0)))
+(test forge unit)
+end-file
+cwd {{dir}}/spoof
+step spoof-test-prebuilt
+run test --check stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+run test stdlib/clone.tl
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+step spoof-test-source
+run test --check stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+run test stdlib/clone.tl --no-prebuilt-stdlib
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arbitrary_spoof` is reserved for the stdlib
+cwd {{dir}}/opaque
+step opaque-test-prebuilt
+run test --check stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+run test stdlib/clone.tl
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+step opaque-test-source
+run test --check stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+run test stdlib/clone.tl --no-prebuilt-stdlib
+exit 2
+stderr contains error[E0221]: typecheck: module `stdlib.arena` is reserved for the stdlib
+
+case stdlib-namespace-handwritten-with-stdlib-macro
+file piggyback.tl
+(module ok_app)
+(import stdlib.args as args)
+(import stdlib.vector as vector)
+(import (vector.vector String) as sv2)
+(module stdlib.vector.generated.String (import stdlib.eq as eq))
+(define (main) : i64 0)
+end-file
+file nested_debug_ok.tl
+(import stdlib.debug as debug)
+(import stdlib.vector as vector)
+(import (vector.vector i64) as ivec)
+(import stdlib.hashmap as hashmap)
+(import (hashmap.hashmap i64 i64) as imap)
+(defstruct Pair (a i64) (b i64))
+(import (debug.derive Pair) as pd)
+(define (main) : i64 0)
+end-file
+cwd {{dir}}
+step piggyback-prebuilt
+run check piggyback.tl
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.String`
+step piggyback-source
+run check piggyback.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: macro cannot add declarations to hand-written module `stdlib.vector.generated.String`
+step nested-debug-prebuilt
+run check nested_debug_ok.tl
+exit 0
+step nested-debug-source
+run check nested_debug_ok.tl --no-prebuilt-stdlib
+exit 0

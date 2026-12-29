@@ -1778,8 +1778,9 @@
         4))
     (io.panic "test CLI backend mode did not select its paired lower mode")))
 
-;; #8813: a named module of the implicit prelude gets its own stdlib root unless
-;; a configured root already resolves it; other sources keep their roots.
+;; #8813: a named module of the implicit prelude gets its own stdlib root only
+;; when it matches the embedded stdlib (which this seed build lacks) and no
+;; configured root already resolves it; other sources keep their roots.
 (test
   test-cli-prelude-source-roots-name-the-source-root
   (let
@@ -1802,10 +1803,8 @@
     (compiler_load.compiler-command-session-finish saved 0)
     (unless
       (and
-        (= (cli_svec.len (& own)) 1)
-        (string.eq (cli_svec.get (& own) 0 "") "stdlib/")
-        (= (cli_svec.len (& dotted)) 1)
-        (string.eq (cli_svec.get (& dotted) 0 "") "stdlib/")
+        (= (cli_svec.len (& own)) 0)
+        (= (cli_svec.len (& dotted)) 0)
         (= (cli_svec.len (& configured)) 1)
         (string.eq (cli_svec.get (& configured) 0 "") "stdlib")
         (= (cli_svec.len (& ordinary)) 0))
