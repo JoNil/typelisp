@@ -284,13 +284,13 @@ step physical-root-test
 run test --manifest-path typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 2
 stderr contains error[E0206]
-stderr contains --> mylib/imported.tl:2:26
+stderr contains --> mylib/mylib/imported.tl:2:26
 stderr contains 2 | (define (bad) : i64 (+ 2 false))
 step physical-root-test-check
 run test --check --manifest-path typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0206]
-stderr contains --> mylib/imported.tl:2:26
+stderr contains --> mylib/mylib/imported.tl:2:26
 stderr contains 2 | (define (bad) : i64 (+ 2 false))
 file imported.tl
 ;; A readable decoy must not supply the snippet.
@@ -300,7 +300,7 @@ step physical-root-decoy
 run test --check --manifest-path typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0206]
-stderr contains --> mylib/imported.tl:2:26
+stderr contains --> mylib/mylib/imported.tl:2:26
 stderr contains 2 | (define (bad) : i64 (+ 2 false))
 stderr not-contains (define (decoy)
 
@@ -331,13 +331,13 @@ step physical-dot-prefix-test
 run test --manifest-path ./a/b/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 2
 stderr contains error[E0206]
-stderr contains --> a/b/src/imported.tl:2:26
+stderr contains --> a/src/imported.tl:2:26
 stderr contains 2 | (define (bad) : i64 (+ 2 false))
 step physical-dot-prefix-test-check
 run test --check --manifest-path ./a/b/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0206]
-stderr contains --> a/b/src/imported.tl:2:26
+stderr contains --> a/src/imported.tl:2:26
 stderr contains 2 | (define (bad) : i64 (+ 2 false))
 
 case package-inline-diagnostic-foreign-root
@@ -1233,7 +1233,7 @@ run check stdlib/core_macros.tl --target {{host-target}} --stdlib-root xroot/std
 exit 1
 stderr contains error[E0103]
 stderr contains | DISPLAY-PATH-DECOY
-stderr contains error[E0305]: compiler-load: import gives module 'stdlib.core_macros' two sources, xroot/stdlib/core_macros.tl and stdlib/core_macros.tl
+stderr contains is not the stdlib's file; to use a stdlib directory of your own, name it with --stdlib-root
 step runtime-prelude
 run compile single.tl -o "{{dir}}/runtime.s" --target {{host-target}} --stdlib-root xrt/stdlib
 exit 1

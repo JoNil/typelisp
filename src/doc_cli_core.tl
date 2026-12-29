@@ -209,19 +209,18 @@
           (tc.tc-diagnostic-path-for-provenance
             (ast.ast-decl-path-list-get (& paths) index "")
             (ast.ast-decl-path-list-provenance-id (& paths) index -1))]
+        [shown : String (cdiag.compiler-diagnostic-shown-path (& path))]
         (when
           (doc_path_map.insert-if-absent-ref!
             (&mut seen)
-            (string.copy (& path))
+            (string.copy (& shown))
             1)
           (let
             [docs : doc_extract.DocExtraction
               (try (doc-extract-loaded-file (& path)))]
             (doc_module_vec.push-ref!
               (&mut modules)
-              (doc_render.DocModule.Module
-                (cdiag.compiler-diagnostic-shown-path (& path))
-                docs))))))
+              (doc_render.DocModule.Module shown docs))))))
     (Ok modules)))
 
 (define (doc-generated-modules-from-source-paths
@@ -240,10 +239,11 @@
           (tc.tc-diagnostic-path-for-provenance
             (ast.ast-decl-path-list-get (& paths) index "")
             (ast.ast-decl-path-list-provenance-id (& paths) index -1))]
+        [shown : String (cdiag.compiler-diagnostic-shown-path (& path))]
         (when
           (doc_path_map.insert-if-absent-ref!
             (&mut seen)
-            (string.copy (& path))
+            (string.copy (& shown))
             1)
           (let
             [docs : doc_extract.DocExtraction

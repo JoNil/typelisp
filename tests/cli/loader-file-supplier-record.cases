@@ -1,0 +1,418 @@
+# Every source file carries one supplier record in the loader (bundled, named
+# stdlib root N, package, unchanged entry copy, or none), keyed by directory
+# identity plus folded filename rather than path text or a `stdlib/` prefix.
+do none
+target -
+opt -
+
+# An own `stdlib/` directory, a dependency inside `stdlib/`, a package entry
+# named like a stdlib module, a sibling beside a named root, an unused broken
+# module under relative/absolute roots, `lint --check` across root spellings,
+# and two nested roots in both import orders (#12818).
+case loader-file-record-own-and-root-spellings
+file own/stdlib/env.tl
+(define (mine) : i64 33)
+end-file
+file own/stdlib/app.tl
+(import env) (import stdlib.env as real)
+(define (main) : i64 (+ (env.mine) (if (real.var-exists? "PATH") 1 0)))
+end-file
+file dep-in-stdlib/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib "stdlib/dep")))
+end-file
+file dep-in-stdlib/stdlib/dep/typelisp.pkg
+(package (name "lib") (version "1") (kind lib))
+end-file
+file dep-in-stdlib/stdlib/dep/src/lib.tl
+(define (seven) : i64 7)
+end-file
+file dep-in-stdlib/src/main.tl
+(import lib.src.lib as l) (define (main) : i64 (l.seven))
+end-file
+file pkg-entry/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "stdlib/base64.tl") (stdlib-root "alt"))
+end-file
+file pkg-entry/alt/base64.tl
+(define (sentinel) : i64 5)
+end-file
+file pkg-entry/alt/helper.tl
+(import stdlib.base64 as b) (define (v) : i64 (b.sentinel))
+end-file
+file pkg-entry/stdlib/base64.tl
+(import stdlib.helper as h) (define (sentinel) : i64 77) (define (main) : i64 (h.v))
+end-file
+file sibling/stdlib/helper.tl
+(define (one) : i64 1)
+end-file
+file sibling/alt/helper.tl
+(define (two) : i64 12)
+end-file
+file sibling/stdlib/app.tl
+(import helper as h) (import stdlib.helper as g) (define (main) : i64 (+ (h.one) (g.two)))
+end-file
+file unused/mylib/lz.tl
+(define (good) : i64 3) (define (oops) : i64 "text")
+end-file
+file unused/src/un.tl
+(import stdlib.lz) (define (main) : i64 0)
+end-file
+file lint-root/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file lint-root/mylib/lz.tl
+(define (used) : i64 3) (define (dead) : i64 4)
+end-file
+file lint-root/src/main.tl
+(import stdlib.lz as z) (define (main) : i64 (z.used))
+end-file
+file lint-check.sh
+set -eu
+C=$1; ABS=$2
+c1=$(env TYPELISP_STDLIB_ROOT= "$C" lint --check --stdlib-root mylib 2>&1 | grep -c "lz.tl" || true)
+c2=$(env TYPELISP_STDLIB_ROOT= "$C" lint --check --stdlib-root ./mylib 2>&1 | grep -c "lz.tl" || true)
+c3=$(env TYPELISP_STDLIB_ROOT= "$C" lint --check --stdlib-root "$ABS" 2>&1 | grep -c "lz.tl" || true)
+c4=$(env TYPELISP_STDLIB_ROOT="$ABS" "$C" lint --check 2>&1 | grep -c "lz.tl" || true)
+[ "$c1" = "$c2" ] && [ "$c1" = "$c3" ] && [ "$c1" = "$c4" ] && [ "$c1" = 1 ]
+end-file
+file nested/stdlib/base64.tl
+(define (sentinel) : i64 77)
+end-file
+file nested/long.tl
+(import stdlib.stdlib.base64 as a) (import stdlib.base64 as b)
+(define (main) : i64 (if (= (a.sentinel) (b.sentinel)) 77 1))
+end-file
+file nested/short.tl
+(import stdlib.base64 as b) (import stdlib.stdlib.base64 as a)
+(define (main) : i64 (if (= (a.sentinel) (b.sentinel)) 77 1))
+end-file
+cwd {{dir}}/own
+step own-relative-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/app.tl
+exit 34
+step own-relative-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/app.tl --no-prebuilt-stdlib
+exit 34
+step own-absolute-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/own/stdlib/app.tl"
+exit 34
+step own-absolute-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/own/stdlib/app.tl" --no-prebuilt-stdlib
+exit 34
+cwd {{dir}}/dep-in-stdlib
+step dep-in-stdlib-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run
+exit 7
+step dep-in-stdlib-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --no-prebuilt-stdlib
+exit 7
+cwd {{dir}}/pkg-entry
+step pkg-entry-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run
+exit 5
+step pkg-entry-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --no-prebuilt-stdlib
+exit 5
+cwd {{dir}}/sibling
+step sibling-relative-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/app.tl --stdlib-root alt
+exit 13
+step sibling-absolute-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/sibling/stdlib/app.tl" --stdlib-root "{{dir}}/sibling/alt" --no-prebuilt-stdlib
+exit 13
+cwd {{dir}}/unused
+step unused-rel-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check src/un.tl --stdlib-root mylib
+exit 0
+step unused-abs-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check src/un.tl --stdlib-root "{{dir}}/unused/mylib"
+exit 0
+step unused-rel-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check src/un.tl --stdlib-root mylib --no-prebuilt-stdlib
+exit 0
+step unused-abs-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check src/un.tl --stdlib-root "{{dir}}/unused/mylib" --no-prebuilt-stdlib
+exit 0
+cwd {{dir}}/lint-root
+step lint-consistent-spellings
+exec sh "{{dir}}/lint-check.sh" "{{compiler}}" "{{dir}}/lint-root/mylib"
+exit 0
+cwd {{dir}}/nested
+step nested-long-rel
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run long.tl --stdlib-root . --stdlib-root stdlib
+exit 77
+step nested-short-rel-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run short.tl --stdlib-root ./ --stdlib-root ./stdlib --no-prebuilt-stdlib
+exit 77
+step nested-long-abs
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run long.tl --stdlib-root "{{dir}}/nested" --stdlib-root "{{dir}}/nested/stdlib"
+exit 77
+step nested-short-abs-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run short.tl --stdlib-root "{{dir}}/nested" --stdlib-root "{{dir}}/nested/stdlib" --no-prebuilt-stdlib
+exit 77
+
+# A symlinked checkout shares directory identity with its target on Linux.
+case loader-file-record-symlinked-checkout
+hosts linux
+file real/stdlib/helper.tl
+(define (two) : i64 2)
+end-file
+file real/stdlib/mine.tl
+(import stdlib.helper as g) (define (v) : i64 (g.two))
+end-file
+file real/stdlib/entry.tl
+(import helper as h) (import stdlib.mine as m) (define (main) : i64 (+ (h.two) (m.v)))
+end-file
+sh ln -sfn "{{dir}}/real" "{{dir}}/link"
+cwd {{dir}}/real
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{dir}}/link/stdlib"
+exit 4
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{dir}}/link/stdlib" --no-prebuilt-stdlib
+exit 4
+
+# An edited copy of a bundled stdlib file without `--stdlib-root` is rejected
+# with the `--stdlib-root` hint in text, JSON, batch (both orders), and LSP; an
+# unchanged copy passes (#12859).
+case loader-file-record-edited-stdlib-hint
+sh mkdir -p "{{dir}}/edited/stdlib" "{{dir}}/same/stdlib"
+sh cp "{{root}}/stdlib/clone.tl" "{{dir}}/same/stdlib/clone.tl"
+sh cp "{{root}}/stdlib/clone.tl" "{{dir}}/edited/stdlib/clone.tl" && printf '\n(define (oops) : i64 "text")\n' >> "{{dir}}/edited/stdlib/clone.tl"
+sh cp "{{root}}/stdlib/math.tl" "{{dir}}/edited/stdlib/math.tl" && printf '\n;; edited\n' >> "{{dir}}/edited/stdlib/math.tl"
+file edited/ok.tl
+(define (main) : i64 0)
+end-file
+file edited/b1.txt
+stdlib/math.tl
+ok.tl
+end-file
+file edited/b2.txt
+ok.tl
+stdlib/math.tl
+end-file
+file lsp-hint.sh
+set -eu
+C=$1; URI=$2
+frame() { printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"; }
+{
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$URI\",\"capabilities\":{}}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$URI/stdlib/math.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(define (bits [x : f64]) : i64 (__tl_float_to_bits x))\"}}}"
+  frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+} | env TYPELISP_STDLIB_ROOT= "$C" lsp
+end-file
+cwd {{dir}}/same
+step unchanged-clone-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/clone.tl
+exit 0
+step unchanged-clone-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/clone.tl --no-prebuilt-stdlib
+exit 0
+cwd {{dir}}/edited
+step edited-clone-rel-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/clone.tl
+exit 1
+stderr contains --stdlib-root
+step edited-clone-abs-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{dir}}/edited/stdlib/clone.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains --stdlib-root
+step edited-math-text-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/math.tl
+exit 1
+stderr contains is not the stdlib's file; to use a stdlib directory of your own, name it with --stdlib-root
+step edited-math-json-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/math.tl --message-format json --no-prebuilt-stdlib
+exit 1
+stdout contains --stdlib-root
+step batch-order-math-first
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --batch b1.txt
+exit 0
+stdout contains CHECK_BATCH_ENTRY|0|1|
+stdout contains CHECK_BATCH_ENTRY|1|0|
+stdout contains --stdlib-root
+step batch-order-ok-first
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --batch b2.txt --no-prebuilt-stdlib
+exit 0
+stdout contains CHECK_BATCH_ENTRY|0|0|
+stdout contains CHECK_BATCH_ENTRY|1|1|
+stdout contains --stdlib-root
+sh CCV_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')/edited"
+step lsp-hint
+exec sh "{{dir}}/lsp-hint.sh" "{{compiler}}" "{{uri}}"
+exit 0
+stdout contains --stdlib-root
+
+# Any file declaring `(module stdlib.base64)` or `(module stdlib.runtime)` is
+# refused whether imported or not (E0221 reserved namespace on standalone
+# entries, E0305 when colliding with an imported stdlib module), and partial
+# roots like `.` or `src` never turn an unrelated file claiming a stdlib module
+# into stdlib.
+case loader-file-record-forged-stdlib-module
+file alt/base64.tl
+(define (sentinel) : i64 5)
+end-file
+file unimported/stdlib/base64.tl
+(module stdlib.base64)
+(define (sentinel) : i64 77)
+(define (main) : i64 (sentinel))
+end-file
+file forged-rt/fake_runtime.tl
+(module stdlib.runtime)
+(define (main) : i64 0)
+end-file
+file dot-root/s64.tl
+(module stdlib.base64)
+(define (hey) : i64 5)
+end-file
+file dot-root/std.tl
+(import stdlib.base64 as b) (import s64 as o)
+(define (main) : i64 (+ (o.hey) (cast (b.base64-value 67) : i64)))
+end-file
+cwd {{dir}}/unimported
+step unimported-named-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/base64.tl --stdlib-root "{{dir}}/alt"
+exit 1
+stderr contains error[E0221]
+stderr contains module `stdlib.base64` is reserved for the stdlib
+step unimported-named-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/unimported/stdlib/base64.tl" --stdlib-root "{{dir}}/alt" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]
+stderr contains module `stdlib.base64` is reserved for the stdlib
+cwd {{dir}}/forged-rt
+step forged-runtime-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check fake_runtime.tl
+exit 1
+stderr contains error[E0221]
+stderr contains module `stdlib.runtime` is reserved for the stdlib
+step forged-runtime-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check fake_runtime.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]
+stderr contains module `stdlib.runtime` is reserved for the stdlib
+cwd {{dir}}/dot-root
+step partial-dot-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check std.tl --stdlib-root .
+exit 1
+stderr contains error[E0305]
+stderr contains module 'stdlib.base64' two sources
+step partial-dot-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check std.tl --stdlib-root . --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0305]
+stderr contains module 'stdlib.base64' two sources
+
+# Unchanged and edited copies of stdlib files beside neighbours never mix
+# silently: a copy's `stdlib.` imports stay bundled while plain imports reach
+# the disk neighbour, in single files, packages, and libraries.
+case loader-file-record-copies-beside-neighbours
+sh mkdir -p "{{dir}}/a/stdlib" "{{dir}}/l/dep/src/stdlib" "{{dir}}/l/app/src"
+sh cp "{{root}}/stdlib/pem.tl" "{{dir}}/a/stdlib/pem.tl"
+sh sed 's/(- code 65)\]/-1]/' "{{root}}/stdlib/base64.tl" > "{{dir}}/a/stdlib/base64.tl" && printf '\n(define (mark) : i64 5)\n' >> "{{dir}}/a/stdlib/base64.tl"
+file a/stdlib/m3.tl
+(import pem as p) (import stdlib.base64 as s) (import base64 as b)
+(import stdlib.byte_buf)
+(define (ok) : i64
+  (let [text : String "-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n"]
+    (match (p.decode-certificates (byte_buf.str-as-bytes (& text)) (p.default-limits))
+      [(p.PemOk _) 100]
+      [_ 0])))
+(define (std) : i64 (if (= (s.base64-value (cast 65 : u8)) 0) 10 0))
+(define (main) : i64 (+ (ok) (std) (b.mark)))
+end-file
+sh cp "{{dir}}/a/stdlib/pem.tl" "{{dir}}/l/dep/src/stdlib/pem.tl" && cp "{{dir}}/a/stdlib/base64.tl" "{{dir}}/l/dep/src/stdlib/base64.tl"
+file l/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file l/dep/src/lib.tl
+(import src.stdlib.pem as p) (import src.stdlib.base64 as b)
+(import stdlib.byte_buf)
+(define (ok) : i64
+  (let [text : String "-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n"]
+    (match (p.decode-certificates (byte_buf.str-as-bytes (& text)) (p.default-limits))
+      [(p.PemOk _) 100]
+      [_ 0])))
+(define (answer) : i64 (+ (ok) (b.mark)))
+end-file
+file l/app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file l/app/src/main.tl
+(import dep.src.lib as d) (import stdlib.base64 as s)
+(define (std) : i64 (if (= (s.base64-value (cast 65 : u8)) 0) 10 0))
+(define (main) : i64 (+ (d.answer) (std)))
+end-file
+cwd {{dir}}/a
+step copy-relative-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/m3.tl
+exit 115
+step copy-absolute-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/a/stdlib/m3.tl" --no-prebuilt-stdlib
+exit 115
+step copy-named-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/m3.tl --stdlib-root stdlib
+exit 5
+step copy-named-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/m3.tl --stdlib-root "{{dir}}/a/stdlib" --no-prebuilt-stdlib
+exit 5
+cwd {{dir}}/l/app
+step library-copies-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run
+exit 115
+step library-copies-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --no-prebuilt-stdlib
+exit 115
+
+# On Windows, `c:\...` and `C:\...` (and forward vs backslash separators) name
+# the same file and stdlib root in the file record.
+case loader-file-record-windows-drive-casing
+hosts windows
+file root/base64.tl
+(module stdlib.base64)
+(define (sentinel) : i64 42)
+end-file
+file main.tl
+(import stdlib.base64 as b)
+(define (main) : i64 (b.sentinel))
+end-file
+file win-casing.sh
+set -eu
+export TYPELISP_STDLIB_ROOT=
+compiler=$1
+root_src=$2
+cd "$3"
+mkdir -p edited/stdlib
+{ cat "$root_src/stdlib/base64.tl"; printf '\n(define (bad) : i64 "text")\n'; } > edited/stdlib/base64.tl
+native_root=$(cygpath -aw root)
+native_file=$(cygpath -aw root/base64.tl)
+native_edited=$(cygpath -aw edited/stdlib/base64.tl)
+drive=${native_root%%:*}
+rest_root=${native_root#*:}
+rest_file=${native_file#*:}
+rest_edited=${native_edited#*:}
+up=$(printf %s "$drive" | tr '[:lower:]' '[:upper:]')
+lo=$(printf %s "$drive" | tr '[:upper:]' '[:lower:]')
+root_up="${up}:${rest_root}"
+root_lo="${lo}:${rest_root}"
+file_up="${up}:${rest_file}"
+file_lo="${lo}:${rest_file}"
+edited_up="${up}:${rest_edited}"
+edited_lo="${lo}:${rest_edited}"
+expect() {
+    want=$1; shift; rc=0
+    "$compiler" "$@" > out 2>&1 || rc=$?
+    [ "$rc" = "$want" ] || { echo "$*: exit $rc, want $want"; cat out; exit 1; }
+}
+for route in "" --no-prebuilt-stdlib; do
+    expect 42 run main.tl --stdlib-root "$root_lo" $route
+    expect 42 run main.tl --stdlib-root "$root_up" $route
+    expect 0 check "$file_lo" --stdlib-root "$root_up" $route
+    expect 0 check "$file_up" --stdlib-root "$root_lo" $route
+    expect 1 check "$edited_lo" $route
+    grep -Fq -- "--stdlib-root" out || { echo "missing hint on $edited_lo $route"; cat out; exit 1; }
+    expect 1 check "$edited_up" $route
+    grep -Fq -- "--stdlib-root" out || { echo "missing hint on $edited_up $route"; cat out; exit 1; }
+done
+end-file
+exec sh "{{dir}}/win-casing.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+exit 0

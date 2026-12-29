@@ -7488,15 +7488,12 @@
   (let
     [owner-id : i64
       (ast.ast-decl-path-list-owner-id paths index logical-module-id)]
+    [prov-id : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
     (if (and
       (compiler-lower-state-module-ownership-enabled lower-state)
       (spec.spec-specialization-instance-id? name)
-      (not (load.compiler-load-stdlib-import? decl-path))
-      (load.compiler-load-stdlib-provider-path?
-        (&
-          (ci.intern-syntax-name-text-or
-            (ast.ast-decl-path-list-provenance-id paths index -1)
-            ""))))
+      (load.compiler-load-file-stdlib-id? prov-id)
+      (not (load.compiler-load-file-row-is-stdlib? prov-id decl-path)))
       owner-id
       logical-module-id)))
 
@@ -7660,10 +7657,10 @@
         force-source?)
       (not
         (and
-          (or force-source? (load.compiler-load-stdlib-import? logical))
-          (ci.intern-renderable-id? provenance-id)
-          (load.compiler-load-stdlib-provider-path?
-            (& (ci.intern-str provenance-id))))))))
+          (load.compiler-load-file-stdlib-id? provenance-id)
+          (or
+            force-source?
+            (load.compiler-load-file-row-is-stdlib? provenance-id logical)))))))
 
 (define (lower-decl-logical-name-display
   [lower-state : CompilerLowerState]
@@ -16513,11 +16510,9 @@
     (!= path-id (lower-state-current-source-path-id state)))
     (let
       [path : String (ci.intern-str path-id)]
-      (if (and
-        (string.is-string-prefix-at (& path) "stdlib/" 0)
-        (=
-          (load.compiler-load-embedded-stdlib-path-origin (& path))
-          load.compiler-load-stdlib-origin-embedded))
+      (if (=
+        (load.compiler-load-embedded-stdlib-path-origin (& path))
+        load.compiler-load-stdlib-origin-embedded)
         (load.compiler-load-source-path-id (str_cat.str-cat "embedded:" path))
         path-id))
     path-id))

@@ -1797,6 +1797,9 @@
   (let
     [total : i64 count]
     [previous-path : String last-path]
+    (compiler_load.compiler-load-session-state-note-configured-stdlib-roots!
+      (& compiler_load.compiler-load-active-session-state)
+      stdlib-roots)
     (for [index (iterator.range 0 (ast.ast-decl-path-list-len (& paths)))]
       (let
         [path : String (ast.ast-decl-path-list-get (& paths) index "")]
@@ -1810,17 +1813,6 @@
               (compiler_load.compiler-load-join-root-path
                 (string.copy manifest-dir)
                 (string.copy normalized))))]
-        [stdlib-path : String
-          (if (compiler_load.compiler-load-stdlib-import? normalized)
-            normalized
-            (compiler_load.compiler-load-stdlib-owned-path-from-roots
-              (string.copy rooted)
-              stdlib-roots))]
-        [manifest-stdlib-root : String
-          (compiler_load.compiler-load-normalize-path
-            (compiler_load.compiler-load-join-root-path
-              (string.copy manifest-dir)
-              "stdlib"))]
         [manifest-root : String
           (compiler_load.compiler-load-normalize-path manifest-dir)]
         [manifest-local : bool
@@ -1829,13 +1821,18 @@
               (not (compiler_load.compiler-load-absolute-path? rooted))
               (doc-test-path-under-root? rooted manifest-dir))
             (doc-test-path-under-root? rooted manifest-dir))]
+        [pid : i64 (ast.ast-decl-path-list-provenance-id (& paths) index -1)]
         [package-local : bool
           (and
             (> (string.string-length path) 0)
             (not
               (compiler_load.compiler-load-synthetic-provenance-path? (& path)))
-            (not (compiler_load.compiler-load-stdlib-import? stdlib-path))
-            (not (doc-test-path-under-root? rooted manifest-stdlib-root))
+            (not
+              (if (> pid 1)
+                (compiler_load.compiler-load-file-stdlib-id? pid)
+                (compiler_load.compiler-load-file-stdlib-with-roots?
+                  (& rooted)
+                  stdlib-roots)))
             (not (doc-test-dep-list-path? rooted manifest-dir (& deps.ordered)))
             manifest-local)]
         (when

@@ -919,9 +919,11 @@
   (let
     [cwd : String (fs.current-dir)]
     [root : String (package-source-absolute-path (& cwd) manifest-dir)]
-    [stdlib-dir : String (package-source-root-join (& root) "stdlib")]
     [last-path : String ""]
     [sources : svec.Vec (svec.new)]
+    (compiler_load.compiler-load-session-state-note-configured-stdlib-roots!
+      (& compiler_load.compiler-load-active-session-state)
+      stdlib-roots)
     (for [index (iterator.range 0 (ast.ast-decl-path-list-len paths))]
       (let
         [path : String (ast.ast-decl-path-list-get paths index "")]
@@ -933,24 +935,17 @@
               (compiler_load.compiler-load-root-relative-path
                 (& root)
                 (& absolute))]
+            [pid : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
             (when
               (and
                 (not (string.eq relative absolute))
                 (fs.path-safe-relative? (& relative))
-                (not (compiler_load.compiler-load-stdlib-import? path))
                 (not
-                  (compiler_load.compiler-load-path-under-root?
-                    (& absolute)
-                    (& stdlib-dir)))
-                (not
-                  (compiler_load.compiler-load-stdlib-import?
-                    (compiler_load.compiler-load-stdlib-owned-path-from-roots
-                      (string.copy (& path))
+                  (if (> pid 1)
+                    (compiler_load.compiler-load-file-stdlib-id? pid)
+                    (compiler_load.compiler-load-file-stdlib-with-roots?
+                      (& path)
                       stdlib-roots)))
-                (not
-                  (compiler_load.compiler-load-stdlib-import?
-                    (compiler_load.compiler-load-canonical-stdlib-path
-                      (string.copy (& path)))))
                 (package-source-relative-parent-eligible?
                   (& root)
                   (& relative)

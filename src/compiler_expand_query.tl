@@ -1338,9 +1338,7 @@
                       cfgs
                       (cload.compiler-load-parse-identity
                         (& path)
-                        (&
-                          (cload.compiler-load-canonical-module-id-from-path
-                            (& path)))
+                        (& (cload.compiler-load-entry-file-module-id (& path)))
                         No))]
                   (compiler-expand-loaded
                     path

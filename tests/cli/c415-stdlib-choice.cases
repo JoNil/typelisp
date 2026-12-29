@@ -156,9 +156,10 @@ step elsewhere-package-root
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path own/typelisp.pkg --target {{host-target}} --stdlib-root "{{dir}}/alt"
 exit 23
 
-# An entry spelled `stdlib/base64.tl` is `stdlib.base64` to its importers, so a
-# root with another base64.tl is an error. By its full path the file is an
-# ordinary program, whose importer gets the root's module (#12744).
+# An entry spelled `stdlib/base64.tl` is an ordinary program unless a named root
+# supplies it: with `--stdlib-root alt`, `stdlib.base64` comes from `alt` for
+# every spelling of the entry, and with `--stdlib-root stdlib` the entry itself
+# is `stdlib.base64` (#12744).
 case c415-stdlib-entry-conflict
 file stdlib/base64.tl
 (import helper)
@@ -175,56 +176,31 @@ end-file
 cwd {{dir}}
 step run
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --stdlib-root alt
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
-stderr contains name the file by its full path
+exit 5
 step check
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/base64.tl --stdlib-root alt
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
-stderr contains name the file by its full path
+exit 0
 step build
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" build stdlib/base64.tl -o conflict{{exe}} --stdlib-root alt
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
-stderr contains name the file by its full path
+exit 0
 step test
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test stdlib/base64.tl --stdlib-root alt
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
-stderr contains name the file by its full path
+exit 0
 step compile
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile stdlib/base64.tl -o conflict.s --stdlib-root alt
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
-stderr contains name the file by its full path
+exit 0
 step run-source
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --stdlib-root alt --no-prebuilt-stdlib
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
-stderr contains name the file by its full path
+exit 5
 step run-dot
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run ./stdlib/base64.tl --stdlib-root alt
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
+exit 5
 step run-parent
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/../stdlib/base64.tl --stdlib-root alt --no-prebuilt-stdlib
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
+exit 5
 step env
 exec env TYPELISP_STDLIB_ROOT=alt "{{compiler}}" run stdlib/base64.tl
-exit 1
-stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
-stderr contains alt/base64.tl
-stderr contains name the file by its full path
+exit 5
 step full-path
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/stdlib/base64.tl" --stdlib-root alt
 exit 5
@@ -240,13 +216,13 @@ exit 77
 step no-root
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl
 exit 1
-stderr contains error[E0305]: compiler-load: import gives module 'stdlib.base64' two sources
-stderr contains --stdlib-root
+stderr contains error[E0201]
+stderr contains b.sentinel
 step no-root-source
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0305]: compiler-load: import gives module 'stdlib.base64' two sources
-stderr contains --stdlib-root
+stderr contains error[E0201]
+stderr contains b.sentinel
 
 # Beside a full `stdlib/` of its own, an ordinary program and a package use the
 # named root: the loads the compiler starts itself are no entries (#12744).

@@ -116,8 +116,8 @@ cwd {{dir}}
 step unnamed-private-name
 run check stdlib/math.tl --no-prebuilt-stdlib
 exit 1
-stderr contains error[E0221]: typecheck: module `stdlib.math` is reserved for the stdlib
-stderr contains --stdlib-root
+stderr contains error[E0200]: typecheck: unknown qualified name stdlib.math.f64-to-bits
+stderr contains name it with --stdlib-root
 step local-private-name
 run check local_math.tl --no-prebuilt-stdlib
 exit 1

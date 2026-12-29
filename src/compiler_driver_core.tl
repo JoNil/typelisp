@@ -5857,11 +5857,18 @@
           (compiler_ast_types.ast-decl-path-list-get (& paths) index "")]
         (unless
           (and (> index 0) (string.eq path last-path))
-          (compiler_ast_types.ast-decl-path-list-push-with-owner-and-provenance-id
-            (&mut out)
-            (compiler_diagnostic.compiler-diagnostic-shown-path (& path))
-            -1
-            -1)
+          (unless
+            (compiler_load.compiler-load-file-row-is-stdlib?
+              (compiler_ast_types.ast-decl-path-list-provenance-id
+                (& paths)
+                index
+                -1)
+              (& path))
+            (compiler_ast_types.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut out)
+              (compiler_diagnostic.compiler-diagnostic-shown-path (& path))
+              -1
+              -1))
           (set! last-path path))))
     out))
 
@@ -5957,12 +5964,13 @@
             ;; into the caller's arena.
             [(Ok _ paths _ seen)
               (Ok
-                (if include-module-holders
-                  (compiler_load.compiler-load-package-reachable-paths
-                    (& input-path)
-                    (& paths)
-                    seen)
-                  (compiler-driver-copy-package-discovery-paths paths)))]
+                (compiler-driver-copy-package-discovery-paths
+                  (if include-module-holders
+                    (compiler_load.compiler-load-package-reachable-paths
+                      (& input-path)
+                      (& paths)
+                      seen)
+                    paths)))]
             [(Err diag)
               (Err
                 (box
@@ -6593,12 +6601,7 @@
       [(OkIoString text)
         (return (compiler_diagnostic.compiler-diagnostic-source-index text))]
       [(ErrIoString _)
-        (match (if (or
-          (compiler_load.compiler-load-embedded-path? path)
-          (compiler_load.compiler-load-string-prefix-at?
-            path
-            "<tli-stdlib>:stdlib/"
-            0))
+        (match (if (compiler_load.compiler-load-bundled? path)
           (compiler_load.compiler-load-embedded-stdlib-source
             (compiler_load.compiler-load-stdlib-suffix
               (compiler_diagnostic.compiler-diagnostic-shown-path path)))
@@ -6635,14 +6638,7 @@
 (define (compiler-driver-diagnostic-physical-path
   [path : String]
   [provenance : (& sym_i64_env.SymI64Env)]) : String
-  (when
-    (or
-      (compiler_load.compiler-load-embedded-path? (& path))
-      (compiler_load.compiler-load-string-prefix-at?
-        (& path)
-        "<tli-stdlib>:stdlib/"
-        0))
-    (return path))
+  (when (compiler_load.compiler-load-bundled? (& path)) (return path))
   (match (ci.intern-lookup (string.copy (& path)))
     [(InternLookupFound path-id)
       (let
@@ -6653,11 +6649,28 @@
           path))]
     [(InternLookupMissing) path]))
 
+(define (compiler-driver-diagnostic-with-root-hint
+  [diag : compiler_diagnostic.CompilerDiagnostic])
+  (:cold) : compiler_diagnostic.CompilerDiagnostic
+  (let
+    [note
+      (compiler_load.compiler-load-root-hint-note
+        (& (compiler_diagnostic.compiler-diagnostic-path (& diag))))]
+    (if (and
+      (not (string.eq (& note) ""))
+      (not
+        (string.contains
+          (compiler_diagnostic.compiler-diagnostic-render (& diag))
+          "--stdlib-root")))
+      (compiler_diagnostic.compiler-diagnostic-with-note diag note)
+      diag)))
+
 (define (compiler-driver-render-source-diagnostic-resolving
   [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : compiler_diagnostic.CompilerDiagnostic]
   [provenance : (& sym_i64_env.SymI64Env)])
   (:cold) : String
+  (set! diag (compiler-driver-diagnostic-with-root-hint diag))
   (when
     (compiler_diagnostic.compiler-diagnostic-source-read-failure? (& diag))
     (return
@@ -6722,7 +6735,9 @@
   [diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [phase : (& str)]) : unit
   (compiler_diagnostic.compiler-diagnostic-emit-from!
-    diag
+    (&
+      (compiler-driver-diagnostic-with-root-hint
+        (compiler_diagnostic.clone-compiler-diagnostic diag)))
     phase
     sources
     compiler-driver-diagnostic-source-read

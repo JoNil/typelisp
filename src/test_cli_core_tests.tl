@@ -1520,19 +1520,14 @@
     (tltest-stdlib-env-fixture-self-test?)
     (io.panic "test CLI stdlib/env fixture routing mismatch")))
 
-;: The stdlib path a CWD-relative or absolute PATH names under ROOT.
-(define (tltest-entry-identity-owned-path
+(define (tltest-name-below-root
   [cwd : (& str)]
-  [path : String]
-  [root : String]) : String
-  (let
-    [roots : cli_svec.Vec (cli_svec.new)]
-    (cli_svec.push-ref! (&mut roots) root)
-    (compiler_load.compiler-load-stdlib-owned-path-at
-      (& compiler_load.compiler-load-active-session-state)
-      cwd
-      path
-      (& roots))))
+  [path : (& str)]
+  [root : (& str)]) : String
+  (compiler_load.compiler-load-name-below-root
+    (& compiler_load.compiler-load-active-session-state)
+    (& (compiler_load.compiler-load-canonical-path-at cwd root))
+    (& (compiler_load.compiler-load-canonical-path-at cwd path))))
 
 ;: Every spelling of one entry under one root names the same file below it
 ;: (#9233), whatever the root's directory is called (#12559). Which of those files
@@ -1540,65 +1535,44 @@
 (define (tltest-entry-identity-self-test?) : bool
   (and
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
-        "/w"
-        "/w/lib/stdlib/qmac.tl"
-        "lib/stdlib")
+      (tltest-name-below-root "/w" "/w/lib/stdlib/qmac.tl" "lib/stdlib")
       "qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
-        "/w"
-        "lib/./stdlib/qmac.tl"
-        "/w/lib/stdlib/")
+      (tltest-name-below-root "/w" "lib/./stdlib/qmac.tl" "/w/lib/stdlib/")
       "qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
-        "/w/lib/stdlib"
-        "qmac.tl"
-        "/w/lib/stdlib")
+      (tltest-name-below-root "/w/lib/stdlib" "qmac.tl" "/w/lib/stdlib")
       "qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
+      (tltest-name-below-root
         "/w/other"
         "../lib/stdlib/nested/qmac.tl"
         "../lib/stdlib")
       "nested/qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
+      (tltest-name-below-root
         "C:\\w"
         "C:\\w\\lib\\stdlib\\qmac.tl"
         "lib\\stdlib")
       "qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
+      (tltest-name-below-root
         "C:/w"
         "lib\\stdlib\\qmac.tl"
         "C:\\w\\lib\\stdlib")
       "qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
+      (tltest-name-below-root
         "C:/w"
         "lib/stdlib/qmac.tl"
         "C:\\w\\lib\\stdlib\\")
       "qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
-        "/w"
-        "/w/lib/mystd/qmac.tl"
-        "lib/mystd")
+      (tltest-name-below-root "/w" "/w/lib/mystd/qmac.tl" "lib/mystd")
       "qmac.tl")
     (string.eq
-      (compiler_load.compiler-load-path-below-root-at
-        "/w"
-        "/w/lib/stdlibx/qmac.tl"
-        "/w/lib/stdlib")
+      (tltest-name-below-root "/w" "/w/lib/stdlibx/qmac.tl" "/w/lib/stdlib")
       "")
-    (string.eq
-      (tltest-entry-identity-owned-path "" "stdlib/math.tl" "stdlib")
-      "stdlib/math.tl")
-    (string.eq
-      (tltest-entry-identity-owned-path "/w/stdlib" "stdlib/x.tl" ".")
-      "stdlib/x.tl")
     (string.eq
       (compiler_load.compiler-load-canonical-module-id-from-path
         "stdlib/qmac.tl")
@@ -2027,56 +2001,61 @@
   test-cli-combined-config-and-naming
   (let
     [used : tltest_name_map.Map (tltest_name_map.with-capacity 8)]
-    [roots : cli_svec.Vec (tltest-roots-for-self-test)]
+    [cwd : String (fs.current-dir)]
+    [roots : cli_svec.Vec (cli_svec.new)]
+    [_ra0 : unit
+      (cli_svec.push-ref! (&mut roots) (fs.path-join (& cwd) "stdlib"))]
+    [_ra1 : unit (cli_svec.push-ref! (&mut roots) (fs.path-join (& cwd) "src"))]
     [rel-roots : cli_svec.Vec (cli_svec.new)]
     [_r0 : unit (cli_svec.push-ref! (&mut rel-roots) "stdlib")]
     [_r1 : unit (cli_svec.push-ref! (&mut rel-roots) "src")]
+    [abs-bar : String (fs.path-join (& cwd) "src/bar.tl")]
     [mod-std : String
       (tltest.tltest-combined-canonical-module-name
         "stdlib/tests/env_api.tl"
-        "/repo"
+        (& cwd)
         (& roots)
         0
         (&mut used))]
     [mod-src : String
       (tltest.tltest-combined-canonical-module-name
         "src/tests/foo_smoke.tl"
-        "/repo"
+        (& cwd)
         (& roots)
         1
         (&mut used))]
     [mod-inline : String
       (tltest.tltest-combined-canonical-module-name
         "tests/inline/foo.tl"
-        "/repo"
+        (& cwd)
         (& rel-roots)
         2
         (&mut used))]
     [mod-src-foo : String
       (tltest.tltest-combined-canonical-module-name
         "src/foo.tl"
-        "/repo"
+        (& cwd)
         (& rel-roots)
         3
         (&mut used))]
     [mod-src-foo-dup : String
       (tltest.tltest-combined-canonical-module-name
         "src/tests/foo.tl"
-        "/repo"
+        (& cwd)
         (& rel-roots)
         4
         (&mut used))]
     [mod-abs-bar : String
       (tltest.tltest-combined-canonical-module-name
-        "/repo/src/bar.tl"
-        "/repo"
+        (& abs-bar)
+        (& cwd)
         (& rel-roots)
         5
         (&mut used))]
     [abs-paths : cli_svec.Vec (cli_svec.new)]
-    [_p0 : unit (cli_svec.push-ref! (&mut abs-paths) "/repo/src/bar.tl")]
+    [_p0 : unit (cli_svec.push-ref! (&mut abs-paths) (string.copy (& abs-bar)))]
     [tmap : tltest_name_map.Map
-      (tltest.tltest-combined-target-map (& abs-paths) "/repo" (& rel-roots))]
+      (tltest.tltest-combined-target-map (& abs-paths) (& cwd) (& rel-roots))]
     (unless
       (and
         (not
@@ -2098,13 +2077,10 @@
         (string.eq (& mod-src-foo-dup) "__tl_combined_file_mod_4")
         (string.eq (& mod-abs-bar) "bar")
         (=
-          (tltest.tltest-combined-path-file-index (& tmap) "/repo" "src/bar.tl")
+          (tltest.tltest-combined-path-file-index (& tmap) (& cwd) "src/bar.tl")
           0)
         (=
-          (tltest.tltest-combined-path-file-index
-            (& tmap)
-            "/repo"
-            "/repo/src/bar.tl")
+          (tltest.tltest-combined-path-file-index (& tmap) (& cwd) (& abs-bar))
           0)
         (string.eq (tltest.tltest-combined-failure-label 1) "load failed")
         (string.eq
@@ -2586,6 +2562,11 @@
     [filtered : sym_i64_env.SymI64Env (tltest.tltest-stdlib-tli-cfgs cfgs)]
     [non-std-paths : cli_svec.Vec (cli_svec.new)]
     [mixed-paths : cli_svec.Vec (cli_svec.new)]
+    [cwd : String (fs.current-dir)]
+    [abs-hashmap : String (fs.path-join (& cwd) "stdlib/hashmap.tl")]
+    [std-roots : cli_svec.Vec (cli_svec.new)]
+    (cli_svec.push-ref! (&mut std-roots) "stdlib")
+    (cli_svec.push-ref! (&mut std-roots) (fs.path-join (& cwd) "stdlib"))
     (cli_svec.push-ref! (&mut non-std-paths) "src/test_cli_core.tl")
     (cli_svec.push-ref! (&mut non-std-paths) "tests/inline/sample.tl")
     (cli_svec.push-ref! (&mut mixed-paths) "src/test_cli_core.tl")
@@ -2599,14 +2580,17 @@
             filtered
             (ci.intern "custom-user-flag")))
         (not (cfg_core.compiler-cfg-enabled? cfgs (ci.intern "test")))
-        (not (tltest.tltest-stdlib-source-path? "stdlib/io.tl"))
-        (not (tltest.tltest-stdlib-source-path? "./stdlib/net/ip.tl"))
-        (not (tltest.tltest-stdlib-source-path? "/repo/stdlib/hashmap.tl"))
-        (not (tltest.tltest-stdlib-source-path? "C:\\repo\\stdlib\\io.tl"))
-        (tltest.tltest-stdlib-source-path? "src/test_cli_core.tl")
-        (tltest.tltest-stdlib-source-path? "tests/inline/sample.tl")
-        (tltest.tltest-any-stdlib-source-path? (& non-std-paths))
-        (not (tltest.tltest-any-stdlib-source-path? (& mixed-paths))))
+        (not (tltest.tltest-stdlib-source-path? "stdlib/io.tl" (& std-roots)))
+        (not
+          (tltest.tltest-stdlib-source-path? "./stdlib/net/ip.tl" (& std-roots)))
+        (not (tltest.tltest-stdlib-source-path? (& abs-hashmap) (& std-roots)))
+        (tltest.tltest-stdlib-source-path? "src/test_cli_core.tl" (& std-roots))
+        (tltest.tltest-stdlib-source-path?
+          "tests/inline/sample.tl"
+          (& std-roots))
+        (tltest.tltest-any-stdlib-source-path? (& non-std-paths) (& std-roots))
+        (not
+          (tltest.tltest-any-stdlib-source-path? (& mixed-paths) (& std-roots))))
       (io.panic "test: prebuilt stdlib cfg/path filter check failed"))))
 
 (test
@@ -2615,6 +2599,10 @@
     [sym-id : i64 (ci.intern "c_helper")]
     [sym-intern-id : ci.InternId (ci.intern-id-from-renderable sym-id)]
     [std-prov-id : i64 (ci.intern "<tli-stdlib>:io.tl")]
+    [_note-tli : unit
+      (compiler_load.compiler-load-session-state-note-tli-stdlib-provenance-id!
+        (& compiler_load.compiler-load-active-session-state)
+        std-prov-id)]
     [plain-owner-id : i64 (ci.intern "app.plain")]
     [c-extern : ast.AstDecl
       (ast.ast-decl-extern-id

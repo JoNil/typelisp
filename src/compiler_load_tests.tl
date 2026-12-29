@@ -2788,15 +2788,21 @@
     [(Err _) false]))
 
 (define (compiler-load-stdlib-source-module-import-ok?) : bool
-  (and
-    (load.compiler-load-stdlib-source-module-import? "stdlib/vector.tl")
-    (load.compiler-load-stdlib-source-module-import? "stdlib\\vector.tl")
-    (not
-      (load.compiler-load-stdlib-source-module-import?
-        "stdlib/tests/thread_api.tl"))
-    (not
-      (load.compiler-load-stdlib-source-module-import?
-        "stdlib\\tests\\thread_api.tl"))))
+  (let
+    [roots : svec.Vec (svec.new)]
+    (and
+      (string.eq
+        (load.compiler-load-stdlib-source-module-id-from-roots-at
+          (& load.compiler-load-active-session-state)
+          "<embedded-stdlib>:stdlib/vector.tl"
+          (& roots))
+        "stdlib.vector")
+      (string.eq
+        (load.compiler-load-stdlib-source-module-id-from-roots-at
+          (& load.compiler-load-active-session-state)
+          "<embedded-stdlib>:stdlib/tests/thread_api.tl"
+          (& roots))
+        ""))))
 
 (define (compiler-load-dotted-source-root-fallback-ok?) : bool
   (let
@@ -4783,7 +4789,7 @@
           "app"
           "C:/pkg/"
           (& roots)
-          "stdlib/../stdlib/runtime.tl"
+          "<embedded-stdlib>:stdlib/runtime.tl"
           "")
         "stdlib/runtime.tl")]
     [empty-root-owned-ok : bool
@@ -5427,94 +5433,47 @@
     [state : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [_use : unit (load.compiler-load-session-state-use! state)]
-    [io-id : i64 (load.compiler-load-session-state-intern (&mut state) "io.tl")]
-    [string-id : i64
-      (load.compiler-load-session-state-intern (&mut state) "string.tl")]
     [unmapped-empty : bool
       (string.eq
         (load.compiler-load-canonical-stdlib-path "/roots/a/io.tl")
         "/roots/a/io.tl")]
-    [_note-root : unit
-      (load.compiler-load-session-state-note-stdlib-path!
-        (&mut state)
-        io-id
-        "io.tl"
-        "/roots/a/./io.tl")]
-    [_note-identity : unit
-      (load.compiler-load-session-state-note-stdlib-path!
-        (&mut state)
-        string-id
-        "string.tl"
-        "stdlib/string.tl")]
+    [_note-a : unit
+      (load.compiler-load-session-state-note-stdlib-root! (& state) "/roots/a")]
+    [_resolve-io : String
+      (load.compiler-load-file-str (& state) "/roots/a/./io.tl" 0 3)]
     [claimed : bool
       (and
         (string.eq
           (load.compiler-load-canonical-stdlib-path "/roots/a/io.tl")
           "stdlib/io.tl")
         (string.eq
-          (load.compiler-load-canonical-stdlib-path "stdlib/string.tl")
-          "stdlib/string.tl")
-        (string.eq
           (load.compiler-load-canonical-stdlib-path "/roots/a/main.tl")
           "/roots/a/main.tl"))]
-    [_note-second-io : unit
-      (load.compiler-load-session-state-note-stdlib-path!
-        (&mut state)
-        io-id
-        "io.tl"
-        "/roots/b/io.tl")]
-    [_note-second-string : unit
-      (load.compiler-load-session-state-note-stdlib-path!
-        (&mut state)
-        string-id
-        "string.tl"
-        "/roots/a/string.tl")]
-    [conflicted : bool
+    [_reset : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_note-b : unit
+      (load.compiler-load-session-state-note-stdlib-root! (& state) "/roots/b")]
+    [_resolve-b : String
+      (load.compiler-load-file-str (& state) "/roots/b/io.tl" 0 3)]
+    [reclaimed : bool
       (and
         (string.eq
           (load.compiler-load-canonical-stdlib-path "/roots/a/io.tl")
           "/roots/a/io.tl")
         (string.eq
           (load.compiler-load-canonical-stdlib-path "/roots/b/io.tl")
-          "/roots/b/io.tl")
-        (string.eq
-          (load.compiler-load-canonical-stdlib-path "stdlib/string.tl")
-          "stdlib/string.tl")
-        (string.eq
-          (load.compiler-load-canonical-stdlib-path "/roots/a/string.tl")
-          "/roots/a/string.tl"))]
-    [_reset : unit
-      (load.compiler-load-session-state-embedded-provenance-reset!
-        (& load.compiler-load-active-session-state))]
-    [_note-after-reset : unit
-      (load.compiler-load-session-state-note-stdlib-path!
-        (&mut state)
-        io-id
-        "io.tl"
-        "/roots/b/io.tl")]
-    [reclaimed : bool
-      (string.eq
-        (load.compiler-load-canonical-stdlib-path "/roots/b/io.tl")
-        "stdlib/io.tl")]
+          "stdlib/io.tl"))]
     [relative : String "roots/c/map.tl"]
+    [_note-roots : unit
+      (load.compiler-load-session-state-note-stdlib-root! (& state) "roots")]
+    [_note-roots-c : unit
+      (load.compiler-load-session-state-note-stdlib-root! (& state) "roots/c")]
+    [_resolve-deep : String
+      (load.compiler-load-file-str (& state) (& relative) 0 3)]
+    [absolute : String (load.compiler-load-canonical-path (& relative))]
     [map-id : i64
       (load.compiler-load-session-state-intern (&mut state) "map.tl")]
-    [_note-relative : unit
-      (load.compiler-load-session-state-note-stdlib-path!
-        (&mut state)
-        map-id
-        "map.tl"
-        (& relative))]
-    [absolute : String (load.compiler-load-canonical-path (& relative))]
-    ;; A root one directory up gives the file a second suffix.
-    [deep-id : i64
-      (load.compiler-load-session-state-intern (&mut state) "c/map.tl")]
-    [_note-deep : unit
-      (load.compiler-load-session-state-note-stdlib-path!
-        (&mut state)
-        deep-id
-        "c/map.tl"
-        (& relative))]
     [unread-id : i64
       (load.compiler-load-session-state-intern (&mut state) "stdlib.unread")]
     [_declare-unread : unit
@@ -5532,10 +5491,10 @@
       (and
         (string.eq
           (load.compiler-load-canonical-stdlib-path (string.copy (& absolute)))
-          "stdlib/c/map.tl")
+          "stdlib/map.tl")
         (string.eq
           (load.compiler-load-canonical-stdlib-path "roots/a/../c/./map.tl")
-          "stdlib/c/map.tl")
+          "stdlib/map.tl")
         (string.eq
           (load.compiler-load-stdlib-decl-path
             (string.copy (& absolute))
@@ -5557,17 +5516,18 @@
           (load.compiler-load-stdlib-decl-path
             (string.copy (& absolute))
             "stdlib.vector.generated.String")
-          "stdlib/c/map.tl")
+          "stdlib/map.tl")
         (string.eq
           (load.compiler-load-stdlib-decl-path
             (string.copy (& absolute))
             "made.by.i64")
-          "stdlib/c/map.tl")
+          "stdlib/map.tl")
         (string.eq
           (load.compiler-load-stdlib-decl-path
             (string.copy (& absolute))
             "c.map")
           absolute))]
+    [conflicted : bool true]
     [owned : bool
       (and
         (string.eq
@@ -5593,7 +5553,7 @@
             (& roots)
             "roots/c/map.tl"
             "c.map")
-          "stdlib/c/map.tl"))]
+          "stdlib/map.tl"))]
     (load.compiler-load-session-state-restore! previous-state)
     (and unmapped-empty claimed conflicted reclaimed spelled owned)))
 

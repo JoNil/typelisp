@@ -534,7 +534,7 @@
         [parse-identity : compiler_load.CompilerLoadParseIdentity
           (compiler_load.compiler-load-parse-identity
             path
-            (& (compiler_load.compiler-load-canonical-module-id-from-path path))
+            (& (compiler_load.compiler-load-entry-file-module-id path))
             No)]
         [loaded : compiler_load.ResultCompilerLoadWithPaths
           (events.compiler-phase
@@ -652,7 +652,7 @@
         [parse-identity : compiler_load.CompilerLoadParseIdentity
           (compiler_load.compiler-load-parse-identity
             path
-            (& (compiler_load.compiler-load-canonical-module-id-from-path path))
+            (& (compiler_load.compiler-load-package-file-module-id path))
             No)]
         [loaded : compiler_load.ResultCompilerLoadWithPaths
           (compiler_load.compiler-load-package-program-with-paths-and-roots-expect

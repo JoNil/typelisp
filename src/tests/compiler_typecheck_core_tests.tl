@@ -21691,6 +21691,15 @@
       (let
         [fn-id : i64 (ci.intern "f_scale")]
         [main-id : i64 (ci.intern "main")]
+        [prov-ids : (__tl_dyn-array i64) (__tl_make-array i64 30)]
+        (for [m (iterator.range 0 30)]
+          (set!
+            (array-ref prov-ids m)
+            (ci.intern
+              (str_cat.str-cat
+                "<embedded-stdlib>:stdlib/mod_"
+                (string.int->string m)
+                ".tl"))))
         (with-arena
           scratch
           (let
@@ -21712,10 +21721,11 @@
                     ast.AstType.I64
                     zero-expr
                     ast.AstFnMetadata.No))
-                (ast.ast-decl-path-list-push-with-owner-id
+                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                   (&mut paths)
                   path
-                  (/ i 500))))
+                  (/ i 500)
+                  (array-ref prov-ids (/ i 500)))))
             (ast.ast-decl-list-push
               (&mut decls)
               (ast.AstDecl.DefFn

@@ -831,9 +831,11 @@
                 [sources : cli_svec.Vec (cli_svec.new)]
                 [_add-source : unit
                   (cli_svec.push-ref! (&mut sources) "pkg/src/macros.tl")]
-                ;; A stdlib path is the stdlib's in a package that lists it.
+                ;; A bundled stdlib path is the stdlib's even if listed.
                 [_add-stdlib : unit
-                  (cli_svec.push-ref! (&mut sources) "stdlib/macros.tl")]
+                  (cli_svec.push-ref!
+                    (&mut sources)
+                    "<embedded-stdlib>:stdlib/macros.tl")]
                 [owned-sources : build_string_i64_map.Map
                   (build.build-package-tlci-source-map (& sources))]
                 [names : cli_svec.Vec (cli_svec.new)]
@@ -893,7 +895,7 @@
                     (not
                       (build.build-package-tlci-source-owned?
                         (& owned-sources)
-                        "stdlib/macros.tl"))
+                        "<embedded-stdlib>:stdlib/macros.tl"))
                     (= (array-length catalog) 2)
                     (string.eq (array-ref catalog 0) "a.macros/fold")
                     (string.eq (array-ref catalog 1) "z.macros/wrap")

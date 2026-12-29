@@ -2450,10 +2450,9 @@
           (unless
             (or
               (= (string.string-length (& path)) 0)
-              (source_text.starts-with? (& path) "<tli-stdlib>:")
-              (load.compiler-load-embedded-path? (& path))
-              (load.compiler-load-stdlib-import? (& path))
-              (source_text.starts-with? (& mod-name) "stdlib.")
+              (load.compiler-load-file-row-is-stdlib?
+                (ast.ast-decl-path-list-provenance-id paths index -1)
+                (& path))
               (and
                 (> (string.string-length (& mod-name)) 0)
                 (load.compiler-load-session-state-tli-has-module?

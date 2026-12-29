@@ -126723,9 +126723,7 @@
   (if (>= prov-id 0)
     (let
       [prov : String (ci.intern-str prov-id)]
-      (if (or
-        (cload.compiler-load-embedded-path? (& prov))
-        (tli_hydrate.tli-hydrate-string-starts-with? (& prov) "<tli-stdlib>:"))
+      (if (cload.compiler-load-bundled? (& prov))
         prov
         path))
     path))
@@ -167361,18 +167359,22 @@
   "direct")
 
 (define (tc-prefix-cache-stdlib-path?
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]
   [path : (& str)]
   [stdlib-roots : (& svec.Vec)]) : bool
-  (if (cload.compiler-load-stdlib-import? path)
-    true
-    (let
-      [normalized : String (cload.compiler-load-normalize-path path)]
-      (if (cload.compiler-load-stdlib-import? normalized)
-        true
-        (cload.compiler-load-path-under-roots-from?
-          normalized
-          stdlib-roots
-          (svec.len stdlib-roots))))))
+  (let
+    [st (& cload.compiler-load-active-session-state)]
+    [pid (ast.ast-decl-path-list-provenance-id paths index -1)]
+    (cload.compiler-load-session-state-note-configured-stdlib-roots!
+      st
+      stdlib-roots)
+    (cload.compiler-load-file-in-stdlib-root?
+      st
+      (&
+        (if (and (> pid 1) (ci.intern-renderable-id? pid))
+          (ci.intern-str pid)
+          (string.copy path))))))
 
 (define (tc-prefix-cache-module-marker? [decl : (& ast.AstDecl)]) : bool
   (match decl
@@ -167429,6 +167431,8 @@
               (if active-path-entry?
                 false
                 (tc-prefix-cache-stdlib-path?
+                  paths
+                  index
                   (& active-path)
                   (& effective-roots))))
             (set!

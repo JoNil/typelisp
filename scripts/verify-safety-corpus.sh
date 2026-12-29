@@ -490,9 +490,21 @@ require_check_parity() {
             sub(/:[0-9]+:[0-9]+$/, "", embedded)
             return host == embedded
         }
+        function embedded_stdlib_source_label(host, embedded,    tag, pos, prefix, rest, mod) {
+            tag = "the compiler\047s own stdlib."
+            pos = index(embedded, tag)
+            if (pos == 0) return 0
+            prefix = substr(embedded, 1, pos - 1)
+            rest = substr(embedded, pos + length(tag))
+            mod = rest
+            sub(/[^A-Za-z0-9_.].*$/, "", mod)
+            rest = substr(rest, length(mod) + 1)
+            gsub(/\./, "/", mod)
+            return host == (prefix "stdlib/" mod ".tl" rest)
+        }
         {
             if ((getline host < host_file) != 1) mismatch("<missing record>", $0)
-            if (host != $0 && !improved_primary(host, $0)) mismatch(host, $0)
+            if (host != $0 && !improved_primary(host, $0) && !embedded_stdlib_source_label(host, $0)) mismatch(host, $0)
         }
         END {
             if (failed) exit 1

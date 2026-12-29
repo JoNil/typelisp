@@ -753,13 +753,13 @@ if [ "${TYPELISP_SYSROOT:-}" != none ]; then
     fi
 fi
 
-# Classify both manifests in one pass using the original module-declaration
-# pattern. A file that cannot be read must fail fixture planning.
+# Classify both manifests in one pass. Files that declare a `stdlib.*` module
+# or host stdlib inline `(test ...)` blocks stay at their source-root path.
 PROVIDER_PATHS="$WORKDIR/source-provider-paths.txt"
 awk '
     {
         while ((rc = (getline line < $0)) > 0) {
-            if (line ~ /^\(module stdlib\./) {
+            if (line ~ /^\(module stdlib\./ || line ~ /^[ \t]*\(test([ \t]|$)/) {
                 print $0
                 break
             }

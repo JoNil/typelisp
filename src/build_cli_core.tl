@@ -47,7 +47,9 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.hashmap)
 (import stdlib.vector)
-(import compiler_builtin_ids as cbi)
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_builtin_ids as cbi))
 (import (hashmap.hashmap String i64) as build_string_i64_map)
 (import (vector.vector String) as cli_svec)
 (import cli_option_core as cli_option)
@@ -5898,27 +5900,6 @@
                 (package_dep_core.package-dep-activation-default)))))))
     deps))
 
-(define (build-package-tlci-owner-stdlib-path?
-  [owner : (& str)]
-  [path : (& path str)])
-  (:cold) : bool
-  (if (= (string.string-length owner) 0)
-    false
-    (let
-      [prefix : String (str_cat.str-cat-scoped owner "/stdlib/")]
-      [prefix-len : i64 (string.string-length prefix)]
-      (and
-        (>= (string.string-length path) prefix-len)
-        (string.eq (string.substring path 0 prefix-len) prefix)))))
-
-(define (build-package-tlci-stdlib-path?
-  [owner : (& str)]
-  [path : (& path str)])
-  (:cold) : bool
-  (or
-    (load.compiler-load-stdlib-import? path)
-    (build-package-tlci-owner-stdlib-path? owner path)))
-
 (define (build-package-tlci-metadata
   [manifest : (& manifest load.CompilerPkgManifest)]
   [callables : tlci.TlciSpmdCallables])
@@ -6346,7 +6327,7 @@
   (match (build_string_i64_map.get
     owned-sources
     (load.compiler-load-canonical-path path))
-    [(LookupFound _) (not (load.compiler-load-stdlib-import? path))]
+    [(LookupFound _) (not (load.compiler-load-bundled? path))]
     [(LookupMissing) false]))
 
 ;; Module bodies inherit their enclosing declaration's path index. At the
@@ -7426,7 +7407,7 @@
   [base : (& str)]
   [ledger : (& source_overlay.CompilerSourceLedger)]
   [load-state : (& load.CompilerLoadSessionState)]
-  [cwd : (& str)]
+  [_cwd : (& str)]
   [stdlib-roots : (& cli_svec.Vec)]
   [std-ids : (&mut cli_svec.Vec)]) : String
   (if (source_overlay.compiler-source-ledger-failed? ledger)
@@ -7440,24 +7421,21 @@
         (let
           [entry : source_overlay.CompilerSourceLedgerEntry
             (source_overlay.compiler-source-ledger-get ledger i)]
-          [owned : String
+          [rel : String
             (match entry.class
-              [(Disk)
-                (let
-                  [sid : i64
-                    (load.compiler-load-session-state-stdlib-suffix-id
-                      load-state
-                      (& entry.path))]
-                  (cond
-                    [(>= sid 0) (str_cat.str-cat "stdlib/" (ci.intern-str sid))]
-                    [else
-                      (load.compiler-load-stdlib-owned-path-at
-                        load-state
-                        cwd
-                        (string.copy (& entry.path))
-                        stdlib-roots)]))]
-              [_ (string.copy (& entry.logical-path))])]
-          [norm : String (load.compiler-load-normalize-path (& owned))]
+              [(Embedded)
+                (load.compiler-load-file-str
+                  load-state
+                  (&
+                    (load.compiler-load-embedded-stdlib-provenance-path
+                      (& entry.logical-path)))
+                  2
+                  0)]
+              [_
+                (load.compiler-load-session-state-note-configured-stdlib-roots!
+                  load-state
+                  stdlib-roots)
+                (load.compiler-load-file-str load-state (& entry.path) 2 0)])]
           (set!
             buf
             (text_buf.append
@@ -7475,17 +7453,15 @@
                   "resolved-source-sha256:"
                   (string.copy (& entry.content.sha256))))))
           (when
-            (load.compiler-load-stdlib-import? (& norm))
-            (let
-              [rel : String (load.compiler-load-stdlib-suffix (& norm))]
-              (unless
-                (cli_svec.contains? (& seen-std) (& rel))
-                (cli_svec.push-ref! (&mut seen-std) (string.copy (& rel)))
-                (cli_svec.push-ref!
-                  std-ids
-                  (build_run_core.source-tool-identity-entry
-                    (& rel)
-                    (& entry.content.sha256))))))))
+            (> (string.string-length (& rel)) 0)
+            (unless
+              (cli_svec.contains? (& seen-std) (& rel))
+              (cli_svec.push-ref! (&mut seen-std) (string.copy (& rel)))
+              (cli_svec.push-ref!
+                std-ids
+                (build_run_core.source-tool-identity-entry
+                  (& rel)
+                  (& entry.content.sha256)))))))
       (text_buf.render buf))))
 
 ;; Whether the record was built from these inputs and its generation and
@@ -8577,10 +8553,12 @@
         (let
           [raw-p : String (ast.ast-decl-path-list-get raw-paths index "")]
           [owned-p : String (ast.ast-decl-path-list-get owned-paths index "")]
+          [prov-id : i64
+            (ast.ast-decl-path-list-provenance-id owned-paths index -1)]
           (when
             (and
               (build-package-tlci-source-owned? (& owned-sources) (& raw-p))
-              (not (load.compiler-load-stdlib-import? (& owned-p)))
+              (not (load.compiler-load-file-row-is-stdlib? prov-id (& owned-p)))
               (> (string.string-length (& owned-p)) 0))
             (let
               [slot : i64
@@ -8786,8 +8764,10 @@
       (for [index (iterator.range 0 (ast.ast-decl-path-list-len owned-paths))]
         (let
           [owned : String (ast.ast-decl-path-list-get owned-paths index "")]
+          [prov-id : i64
+            (ast.ast-decl-path-list-provenance-id owned-paths index -1)]
           (unless
-            (load.compiler-load-stdlib-import? (& owned))
+            (load.compiler-load-file-row-is-stdlib? prov-id (& owned))
             (build_string_i64_map.insert-ref! (&mut out) owned index))))
       out)))
 
@@ -8873,7 +8853,10 @@
                 (ast.ast-decl-list-len decls)))]
             (let
               [path : String (ast.ast-decl-path-list-get (& paths) index "")]
-              [stdlib? : bool (load.compiler-load-stdlib-import? (& path))]
+              [stdlib? : bool
+                (load.compiler-load-file-row-is-stdlib?
+                  (ast.ast-decl-path-list-provenance-id (& paths) index -1)
+                  (& path))]
               (match (ast.ast-decl-unwrapped-ref
                 (ast.ast-decl-list-ref-borrowed decls index))
                 [(Module id)
@@ -8926,7 +8909,10 @@
           (when
             (and
               (< consumer 0)
-              (not (load.compiler-load-stdlib-import? (& path))))
+              (not
+                (load.compiler-load-file-row-is-stdlib?
+                  (ast.ast-decl-path-list-provenance-id (& paths) index -1)
+                  (& path))))
             (when
               (>= (tli_extract.tli-extract-source-for-path sources (& path)) 0)
               (set! consumer index)))))
@@ -9949,40 +9935,8 @@
                               tlci-text
                               false)]))]))))])))))
 
-(define (build-package-doctest-paths
-  [owner : (& str)]
-  [paths : ast.AstDeclPathList])
-  (:cold) : ast.AstDeclPathList
-  (let
-    [out : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
-    [index : i64 (ast.ast-decl-path-list-len (& paths))]
-    (while (> index 0)
-      (-= index 1)
-      (let
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
-        [owner-id : i64
-          (ast.ast-decl-path-list-owner-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty)]
-        [provenance-id : i64
-          (ast.ast-decl-path-list-provenance-id
-            (& paths)
-            index
-            cbi.compiler-builtin-id-fix-empty)]
-        (unless
-          (build-package-tlci-stdlib-path? owner path)
-          (set!
-            out
-            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-              path
-              owner-id
-              provenance-id
-              out)))))
-    out))
-
 (define (build-package-closure-doctest-status
-  [owner : String]
+  [_owner : String]
   [entry-path : String]
   [target : be_state.CompilerBackendTarget]
   [profile : pkg_profile.PackageProfile]
@@ -10018,7 +9972,7 @@
     [(Ok paths)
       (doc_test.doc-test-report-status
         (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
-          (build-package-doctest-paths (& owner) paths)
+          paths
           stdlib-roots
           manifest-dir
           deps

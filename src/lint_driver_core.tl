@@ -1046,7 +1046,7 @@
         (if selfhost-lint-file-surface-parse
           (let
             [maybe-source : io.ResultIoString
-              (if (compiler_load.compiler-load-embedded-path? (& normalized))
+              (if (compiler_load.compiler-load-bundled? (& normalized))
                 (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
                   (& normalized))
                   [(CompilerEmbeddedStdlibSomeSource text) (OkIoString text)]
@@ -3860,12 +3860,12 @@
   [sources : (& sources lint_svec.Vec)]
   [path : (& path str)]) : bool
   (let
-    [want (compiler_load.compiler-load-normalize-path path)]
+    [want (compiler_load.compiler-load-file-display-path path)]
     (for [i (iterator.range 0 (lint_svec.len sources))]
       (when
         (string.eq
-          (compiler_load.compiler-load-normalize-path
-            (lint_svec.get sources i ""))
+          (compiler_load.compiler-load-file-display-path
+            (& (lint_svec.get sources i "")))
           (& want))
         (return true)))
     false))
@@ -3873,15 +3873,7 @@
 (define (selfhost-lint-package-stdlib-source?
   [path : (& path str)]
   [stdlib-roots : (& lint_svec.Vec)]) : bool
-  (let
-    [normalized : String (compiler_load.compiler-load-normalize-path path)]
-    [stdlib-path : String
-      (if (compiler_load.compiler-load-stdlib-import? normalized)
-        normalized
-        (compiler_load.compiler-load-stdlib-owned-path-from-roots
-          normalized
-          stdlib-roots))]
-    (compiler_load.compiler-load-stdlib-import? stdlib-path)))
+  (compiler_load.compiler-load-file-stdlib-with-roots? path stdlib-roots))
 
 (define (selfhost-lint-package-dead-source-path?
   [path : (& path str)]

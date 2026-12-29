@@ -86,6 +86,9 @@ for route in "" --no-prebuilt-stdlib; do
       for text in 'error[E0221]: typecheck: ' "module \`$module\` is reserved for the stdlib" '--stdlib-root'; do
         case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
       done ;;
+    hint)
+      [ "$status" -ne 0 ] || { echo "exit $status, want error with root hint: $* $route" >&2; echo "$out" >&2; exit 1; }
+      case $out in *'is not the stdlib'\''s file; to use a stdlib directory of your own, name it with --stdlib-root'*) ;; *) echo "no root hint: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac ;;
     *:*)
       module=${want%%:*} files=${want#*:} advice='rename one module, or give the file its own `(module ...)` line'
       [ "$module" != root ] || { module=$files; files=".tl:the compiler's own $module"; advice='--stdlib-root'; }
@@ -224,10 +227,11 @@ cwd {{dir}}/q
 step src
 exec sh "{{dir}}/with-root.sh" {{each}} src "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" run src/ab.tl
 exec sh "{{dir}}/with-root.sh" {{each}} src "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" check src/ba.tl
-# The root supplies `stdlib.stdlib.clone`, not the edited `stdlib.clone`.
+# The root supplies `stdlib.stdlib.clone`, not the edited `stdlib.clone`, so
+# checking `stdlib/clone.tl` checks it as an ordinary file with the root hint.
 cwd {{dir}}/r
 step edited
-exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" root:stdlib.clone "{{compiler}}" check stdlib/clone.tl
+exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" hint "{{compiler}}" check stdlib/clone.tl
 
 # The same through a manifest's root.
 case module-one-identity-below-manifest-root
@@ -432,24 +436,21 @@ cwd {{dir}}
 exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run only.tl
 exec sh "{{work}}/want.sh" reserved:stdlib.mything "{{compiler}}" check fresh.tl
 
-# An edited file of the prelude checked by its name, without its root, is a
-# second file for a module that the compiler already loaded (#12859); an edited
-# `stdlib/runtime.tl` is rejected as a reserved stdlib name (#12654). `test`
-# loads an edited prelude file only when its root is named with `--stdlib-root`,
-# and rejects an unrooted edit without running its tests (#12654).
+# An edited file of the prelude checked without its root is checked as an
+# ordinary file under every spelling and gets the `--stdlib-root` hint (#12859).
+# `test` loads an edited prelude file only when its root is named with
+# `--stdlib-root`, and rejects an unrooted edit without running its tests (#12654).
 case module-one-identity-stdlib-file
 each clone core_macros comptime runtime
 sh mkdir -p "{{dir}}/stdlib" "{{dir}}/tested/stdlib"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/stdlib/{{each}}.tl"
 sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(test edited-oops (panic "edited test runs"))\n'; } > "{{dir}}/tested/stdlib/{{each}}.tl"
-sh case "{{each}}" in runtime) CCV_want=reserved:stdlib.runtime; CCV_compile_want=root:stdlib.runtime ;; *) CCV_want=root:stdlib.{{each}}; CCV_compile_want=root:stdlib.{{each}} ;; esac
 cwd {{dir}}
 step edited
-exec sh "{{work}}/want.sh" "{{want}}" "{{compiler}}" check stdlib/{{each}}.tl
-exec sh "{{work}}/want.sh" "{{want}}" "{{compiler}}" check ./stdlib/{{each}}.tl
-exec sh "{{work}}/want.sh" "{{compile-want}}" "{{compiler}}" compile stdlib/{{each}}.tl --no-entry -o "{{native-dir}}/out.s"
-# By its full path it is an ordinary file, which the compiler checks.
-exec sh "{{work}}/want.sh" 1 "{{compiler}}" check "{{native-dir}}/stdlib/{{each}}.tl"
+exec sh "{{work}}/want.sh" hint "{{compiler}}" check stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" hint "{{compiler}}" check ./stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" hint "{{compiler}}" compile stdlib/{{each}}.tl --no-entry -o "{{native-dir}}/out.s"
+exec sh "{{work}}/want.sh" hint "{{compiler}}" check "{{native-dir}}/stdlib/{{each}}.tl"
 step named
 run check stdlib/{{each}}.tl --stdlib-root stdlib
 exit 1
@@ -460,7 +461,8 @@ cwd {{dir}}/tested
 step test
 run test stdlib/{{each}}.tl
 exit nonzero
-stderr not-contains edited-oops
+stdout empty
+stderr contains --stdlib-root
 run test stdlib/{{each}}.tl --stdlib-root stdlib
 exit nonzero
 stderr contains edited-oops
@@ -502,7 +504,7 @@ file stdlib/user_b64_rev.tl
 end-file
 cwd {{dir}}
 step runtime
-exec sh "{{work}}/want.sh" reserved:stdlib.user_rt "{{compiler}}" check stdlib/user_rt.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.runtime "{{compiler}}" check stdlib/user_rt.tl
 exec sh "{{work}}/want.sh" stdlib.runtime:stdlib/runtime.tl:stdlib "{{compiler}}" run stdlib/user_rt.tl
 step comptime-prebuilt
 run check stdlib/user_ct.tl

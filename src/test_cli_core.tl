@@ -2277,12 +2277,11 @@
   (match decl
     [(Extern _ _ _ meta-box _)
       (or
-        (source_text.starts-with? decl-path "<tli-stdlib>:")
+        (compiler_load.compiler-load-tli-stdlib-provider-path? decl-path)
         (and
           (>= decl-prov-id 0)
-          (source_text.starts-with?
-            (& (ci.intern-str decl-prov-id))
-            "<tli-stdlib>:"))
+          (compiler_load.compiler-load-tli-stdlib-provider-path?
+            (& (ci.intern-str decl-prov-id))))
         (and
           (>= decl-owner-id 0)
           (compiler_load.compiler-load-tli-has-module?
@@ -2650,15 +2649,7 @@
 (define (tltest-inline-stdlib-source?
   [source : (& source str)]
   [roots : (& roots cli_svec.Vec)]) : bool
-  (let
-    [normalized : String (compiler_load.compiler-load-normalize-path source)]
-    [stdlib-path : String
-      (if (compiler_load.compiler-load-stdlib-import? normalized)
-        normalized
-        (compiler_load.compiler-load-stdlib-owned-path-from-roots
-          normalized
-          roots))]
-    (compiler_load.compiler-load-stdlib-import? stdlib-path)))
+  (compiler_load.compiler-load-file-stdlib-with-roots? source roots))
 
 (define (tltest-inline-clear-load-only-caches!) : unit
   (compiler_load.compiler-load-program-cache-clear!)
@@ -2891,29 +2882,29 @@
   (:cold) : sym_i64_env.SymI64Env
   (cfg_core.compiler-cfg-remove-id cfgs (ci.intern "test")))
 
-;; Auto-disable prebuilt stdlib when testing files inside `stdlib/`, so stdlib
+;; Auto-disable prebuilt stdlib when testing files supplied by stdlib, so stdlib
 ;; `(cfg test ...)` items and inline tests always compile from source.
-(define (tltest-stdlib-source-path? [path : (& path str)])
+(define (tltest-stdlib-source-path?
+  [path : (& path str)]
+  [roots : (& cli_svec.Vec)])
   (:cold) : bool
-  (let
-    [norm : String (compiler_load.compiler-load-normalize-path path)]
-    (or
-      (compiler_load.compiler-load-stdlib-import? (& norm))
-      (string.contains (& norm) "/stdlib/")
-      (string.contains (& norm) "\\stdlib\\"))))
+  (or
+    (compiler_load.compiler-load-file-stdlib-with-roots? path roots)
+    (compiler_load.compiler-load-implicit-prelude-module-path? path)
+    (>
+      (string.string-length
+        (&
+          (compiler_load.compiler-load-bundled-copy
+            (& compiler_load.compiler-load-active-session-state)
+            path)))
+      0)))
 
-(define (tltest-any-stdlib-source-path? [paths : (& cli_svec.Vec)])
+(define (tltest-any-stdlib-source-path?
+  [paths : (& cli_svec.Vec)]
+  [roots : (& cli_svec.Vec)])
   (:cold) : bool
-  (let
-    [count : i64 (cli_svec.len paths)]
-    [found : bool false]
-    [i : i64 0]
-    (while (and (not found) (< i count))
-      (let
-        [path : String (cli_svec.get paths i "")]
-        (when (tltest-stdlib-source-path? (& path)) (set! found true)))
-      (+= i 1))
-    found))
+  (any? [i (iterator.range 0 (cli_svec.len paths))]
+    (tltest-stdlib-source-path? (& (cli_svec.get paths i "")) roots)))
 
 ;; Test code is loaded with `--cfg test`, so an `--extra-tli` module whose
 ;; source is readable loads from that source instead of its bundle.
@@ -2929,7 +2920,9 @@
   (let
     [load-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
-    (if (and allow-prebuilt (not (tltest-stdlib-source-path? entry-path)))
+    (if (and
+      allow-prebuilt
+      (not (tltest-stdlib-source-path? entry-path stdlib-roots)))
       (match (driver.compiler-driver-open-tli-catalog-for-session!
         (& load-state)
         false
@@ -7928,32 +7921,6 @@
     (__tl_dyn-array InlineTest)
     (__tl_dyn-array i64)))
 
-(define (tltest-combined-path-absolute? [path : (& path str)])
-  (:cold) : bool
-  (let
-    [n : i64 (string.string-length path)]
-    (if (= n 0)
-      false
-      (let
-        [c0 : char (string.string-ref path 0)]
-        (or
-          (= c0 '/')
-          (= c0 '\\')
-          (and (>= n 2) (= (string.string-ref path 1) ':')))))))
-
-(define (tltest-combined-absolute-normalized
-  [cwd : (& cwd str)]
-  [path : (& path str)])
-  (:cold) : String
-  (let
-    [norm : String (compiler_load.compiler-load-normalize-path path)]
-    (if (or
-      (tltest-combined-path-absolute? (& norm))
-      (= (string.string-length cwd) 0))
-      norm
-      (compiler_load.compiler-load-normalize-path
-        (& (compiler_load.compiler-load-join-root-path (string.copy cwd) norm))))))
-
 (define (tltest-combined-path-basename-stem [norm : (& norm str)])
   (:cold) : String
   (let
@@ -7973,23 +7940,6 @@
         (string.substring (& base) 0 (- (string.string-length (& base)) 3))
         base))))
 
-;; ABS-NORM below the absolute root RNORM, or "" when it is not below it.
-(define (tltest-combined-root-relative [abs-norm : (& str)] [rnorm : (& str)])
-  (:cold) : String
-  (let
-    [prefix : String
-      (compiler_load.compiler-load-join-root-path (string.copy rnorm) "")]
-    [plen : i64 (string.string-length (& prefix))]
-    (if (and (> plen 0) (source_text.starts-with? abs-norm (& prefix)))
-      (string.substring abs-norm plen (- (string.string-length abs-norm) plen))
-      "")))
-
-;; A root named NAME, such as `stdlib` or `/repo/src`.
-(define (tltest-combined-root-named? [rnorm : (& str)] [name : (& str)]) : bool
-  (or
-    (string.eq rnorm name)
-    (source_text.ends-with? rnorm (& (str_cat.str-cat "/" (string.copy name))))))
-
 (define (tltest-combined-synthetic-module-name [index : i64])
   (:cold) : String
   (str_cat.str-cat "__tl_combined_file_mod_" (string.int->string index)))
@@ -8003,10 +7953,23 @@
   (:cold) : String
   (let
     [norm : String (compiler_load.compiler-load-normalize-path path)]
+    [std-name : String
+      (begin
+        (compiler_load.compiler-load-session-state-note-configured-stdlib-roots!
+          (& compiler_load.compiler-load-active-session-state)
+          roots)
+        (compiler_load.compiler-load-file-str
+          (& compiler_load.compiler-load-active-session-state)
+          path
+          2
+          0))]
     [candidate : String
       (cond
-        [(compiler_load.compiler-load-stdlib-import? (& norm))
-          (compiler_load.compiler-load-canonical-module-id-from-path (& norm))]
+        [(> (string.string-length (& std-name)) 0)
+          (str_cat.str-cat
+            "stdlib."
+            (compiler_load.compiler-load-canonical-module-id-from-path
+              (& std-name)))]
         [(source_text.starts-with? (& norm) "src/tests/")
           (tltest-combined-path-basename-stem (& norm))]
         [(source_text.starts-with? (& norm) "src/")
@@ -8020,42 +7983,31 @@
               (& suffix)))]
         [else
           (let
+            [state (& compiler_load.compiler-load-active-session-state)]
             [abs-norm : String
-              (tltest-combined-absolute-normalized cwd (& norm))]
-            [root-count : i64 (cli_svec.len roots)]
-            [ridx : i64 0]
+              (compiler_load.compiler-load-canonical-path-at cwd (& norm))]
             [matched : String ""]
-            (while (and
-              (= (string.string-length (& matched)) 0)
-              (< ridx root-count))
+            (for [ridx (iterator.range 0 (cli_svec.len roots))]
               (let
                 [root : String (cli_svec.get roots ridx "")]
                 [rnorm : String
-                  (tltest-combined-absolute-normalized cwd (& root))]
+                  (compiler_load.compiler-load-canonical-path-at cwd (& root))]
                 [rel : String
-                  (tltest-combined-root-relative (& abs-norm) (& rnorm))]
+                  (compiler_load.compiler-load-name-below-root
+                    state
+                    (& rnorm)
+                    (& abs-norm))]
                 (when
                   (> (string.string-length (& rel)) 0)
-                  (cond
-                    [(tltest-combined-root-named? (& rnorm) "stdlib")
-                      (set!
-                        matched
-                        (str_cat.str-cat
-                          "stdlib."
-                          (compiler_load.compiler-load-canonical-module-id-from-path
-                            (& rel))))]
-                    [(and
-                        (tltest-combined-root-named? (& rnorm) "src")
-                        (source_text.starts-with? (& rel) "tests/"))
-                      (set!
-                        matched
-                        (tltest-combined-path-basename-stem (& rel)))]
-                    [else
-                      (set!
-                        matched
-                        (compiler_load.compiler-load-canonical-module-id-from-path
-                          (& rel)))])))
-              (+= ridx 1))
+                  (set!
+                    matched
+                    (if (and
+                      (string.eq (& (fs.basename (& rnorm))) "src")
+                      (source_text.starts-with? (& rel) "tests/"))
+                      (tltest-combined-path-basename-stem (& rel))
+                      (compiler_load.compiler-load-canonical-module-id-from-path
+                        (& rel))))
+                  (break))))
             matched)])]
     (if (= (string.string-length (& candidate)) 0)
       (tltest-combined-synthetic-module-name index)
@@ -8098,100 +8050,32 @@
 
 (define (tltest-combined-target-map
   [paths : (& cli_svec.Vec)]
-  [cwd : (& cwd str)]
-  [roots : (& cli_svec.Vec)])
+  [_cwd : (& cwd str)]
+  [_roots : (& cli_svec.Vec)])
   (:cold) : tltest_name_map.Map
   (let
     [count : i64 (cli_svec.len paths)]
-    [root-count : i64 (cli_svec.len roots)]
     [map : tltest_name_map.Map
-      (tltest_name_map.with-capacity (+ (* count 4) 16))]
+      (tltest_name_map.with-capacity (+ (* count 2) 16))]
     (for [i (iterator.range 0 count)]
       (let
         [source : String (cli_svec.get paths i "")]
-        [norm : String (compiler_load.compiler-load-normalize-path (& source))]
-        [abs-norm : String (tltest-combined-absolute-normalized cwd (& norm))]
-        (tltest-combined-register-path-alias! (&mut map) (& norm) i)
-        (tltest-combined-register-path-alias! (&mut map) (& abs-norm) i)
-        (when
-          (or
-            (compiler_load.compiler-load-stdlib-import? (& norm))
-            (source_text.starts-with? (& norm) "src/"))
-          (let
-            [suffix : String
-              (if (compiler_load.compiler-load-stdlib-import? (& norm))
-                (compiler_load.compiler-load-stdlib-suffix (& norm))
-                (string.substring
-                  (& norm)
-                  4
-                  (- (string.string-length (& norm)) 4)))]
-            (match (compiler_load.compiler-load-resolve-stdlib-root
-              (& suffix)
-              roots)
-              [(RootFound resolved)
-                (let
-                  [res-norm : String
-                    (compiler_load.compiler-load-normalize-path (& resolved))]
-                  [res-abs : String
-                    (tltest-combined-absolute-normalized cwd (& res-norm))]
-                  (tltest-combined-register-path-alias!
-                    (&mut map)
-                    (& res-norm)
-                    i)
-                  (tltest-combined-register-path-alias!
-                    (&mut map)
-                    (& res-abs)
-                    i))]
-              [_ unit])))
-        (for [ridx (iterator.range 0 root-count)]
-          (let
-            [root : String (cli_svec.get roots ridx "")]
-            [root-norm : String
-              (compiler_load.compiler-load-normalize-path (& root))]
-            [rnorm : String
-              (tltest-combined-absolute-normalized cwd (& root-norm))]
-            [rel : String
-              (tltest-combined-root-relative (& abs-norm) (& rnorm))]
-            (when
-              (> (string.string-length (& rel)) 0)
-              (let
-                [root-rel : String
-                  (compiler_load.compiler-load-normalize-path
-                    (&
-                      (compiler_load.compiler-load-join-root-path
-                        (string.copy (& root-norm))
-                        (string.copy (& rel)))))]
-                (tltest-combined-register-path-alias! (&mut map) (& root-rel) i)
-                (cond
-                  [(tltest-combined-root-named? (& rnorm) "stdlib")
-                    (tltest-combined-register-path-alias!
-                      (&mut map)
-                      (& (str_cat.str-cat "stdlib/" (string.copy (& rel))))
-                      i)]
-                  [(tltest-combined-root-named? (& rnorm) "src")
-                    (tltest-combined-register-path-alias!
-                      (&mut map)
-                      (& (str_cat.str-cat "src/" (string.copy (& rel))))
-                      i)]
-                  [else unit])))))))
+        [canonical : String
+          (compiler_load.compiler-load-file-display-path (& source))]
+        (tltest-combined-register-path-alias! (&mut map) (& canonical) i)))
     map))
 
 (define (tltest-combined-path-file-index
   [map : (& tltest_name_map.Map)]
-  [cwd : (& cwd str)]
+  [_cwd : (& cwd str)]
   [decl-path : (& decl-path str)])
   (:cold) : i64
   (let
-    [norm : String (compiler_load.compiler-load-normalize-path decl-path)]
+    [canonical : String
+      (compiler_load.compiler-load-file-display-path decl-path)]
     [key : i64
-      (csym.compiler-symbol-name-id-key (ci.intern (string.copy (& norm))))]
-    [found : i64 (tltest_name_map.get-value-or map key -1)]
-    (if (>= found 0)
-      found
-      (let
-        [abs-norm : String (tltest-combined-absolute-normalized cwd (& norm))]
-        [abs-key : i64 (csym.compiler-symbol-name-id-key (ci.intern abs-norm))]
-        (tltest_name_map.get-value-or map abs-key -1)))))
+      (csym.compiler-symbol-name-id-key (ci.intern (string.copy (& canonical))))]
+    (tltest_name_map.get-value-or map key -1)))
 
 (define (tltest-combined-has-duplicate-paths?
   [paths : (& cli_svec.Vec)]
@@ -8206,7 +8090,8 @@
     (while (and (not dup) (< i count))
       (let
         [source : String (cli_svec.get paths i "")]
-        [abs-norm : String (tltest-combined-absolute-normalized cwd (& source))]
+        [abs-norm : String
+          (compiler_load.compiler-load-canonical-path-at cwd (& source))]
         [key : i64 (csym.compiler-symbol-name-id-key (ci.intern abs-norm))]
         (if (tltest_name_map.contains? (& seen-paths) key)
           (set! dup true)
@@ -8371,8 +8256,9 @@
                   (= file-index 0)
                   (not (sym_i64_env.sym-i64-contains-id seen mod-id))
                   (not
-                    (compiler_load.compiler-load-stdlib-import?
-                      (compiler_load.compiler-load-normalize-path (& source)))))]
+                    (compiler_load.compiler-load-file-stdlib-with-roots?
+                      (& source)
+                      effective-roots)))]
               [fallback : String
                 (if root-module?
                   ""
@@ -8701,7 +8587,8 @@
       (tltest-combined-effective-roots paths roots)]
     [cfgs : sym_i64_env.SymI64Env (tltest-cfgs backend-target invocation)]
     [first-source : String (cli_svec.get paths 0 "")]
-    [allow-prebuilt : bool (not (tltest-any-stdlib-source-path? paths))]
+    [allow-prebuilt : bool
+      (not (tltest-any-stdlib-source-path? paths (& effective-roots)))]
     [target-map : tltest_name_map.Map
       (tltest-combined-target-map paths (& cwd) (& effective-roots))]
     (match (tltest-open-stdlib-tli-for-session!
