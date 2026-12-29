@@ -113622,6 +113622,60 @@ return %3"]
     1
     "with no store between them the second load goes"))
 
+;; Two addresses of one word of a global, after more addresses of it than the
+;; walk remembers, and `between` the two loads.
+(define (opt-global-base-loads-left [between : String]) : i64
+  (let
+    [text : String "entry:\n"]
+    (for [word (iterator.range 8 48)]
+      (let
+        [name : String (string.int->string word)]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "%"
+            (& name)
+            " = gep &@lp_agg, "
+            (& name)
+            " : i64\n"))))
+    (set!
+      text
+      (str_cat.str-cat
+        text
+        "%3 = gep &@lp_agg, 1 : i64
+         %4 = load %3 : i64
+         "
+        between
+        "
+         %5 = gep &@lp_agg, 1 : i64
+         %6 = load %5 : i64
+         %7 = add %4, %6 : i64
+         return %7"))
+    (let
+      [out : ir.CompilerIrBlockList
+        (opt-dom-cse-of (& (opt-cell-load-params)) text 64)]
+      (opt-count-load-blocks (ir.compiler-ir-block-list-view (& out))))))
+
+(test
+  opt-dom-cse-many-global-bases
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "%50 = add %1, 1 : i64")
+    1
+    "the newest addresses are known")
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "store_ptr %3, %1 : i64")
+    2
+    "a store in the word forces the second load")
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "store_ptr %1, 5 : i64")
+    2
+    "an unknown store may write the word")
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "%50 = call lp_callee() : i64")
+    2
+    "so may an unknown callee"))
+
 ;; A var with a second definition holds a copied value only between the two.
 (define (opt-named-uses [other-def : String]) : i64
   (let

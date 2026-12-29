@@ -1,0 +1,4 @@
+# A store through an `if` or `match` receiver whose value assigns the array (#12830).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+array_store_branch_place|all|0,1,2|tests/integration/array_store_branch_place.tl|42|-|-|stdlib/io.tl stdlib/iterator.tl stdlib/test.tl|-
+array_store_branch_place_shorter|all|0,1,2|tests/integration/array_store_branch_place.tl|134|-|1|stdlib/io.tl stdlib/iterator.tl stdlib/test.tl|expected-stderr:tl: $SRC:237:9: array index out of bounds: index=1 length=1\n

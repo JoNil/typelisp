@@ -14,6 +14,56 @@
 (cfg test (import tlci_pages as pages))
 (import tlci_loader)
 
+(define (tlci-loader-u8-array-addr [items : (& items (__tl_dyn-array u8))]) : i64
+  (cast
+    (unsafe
+      (ptr->int (__tl_array-data (deref items))))
+    : i64))
+
+(define (tlci-loader-empty-host-table) : tlci.TlciHostCallbackTable
+  (tlci.TlciHostCallbackTable
+    tlci.tlci-host-callback-table-magic
+    tlci.tlci-host-abi-version
+    tlci.tlci-host-callback-table-size
+    0
+    0
+    0
+    0
+    1
+    (__tl_make-array String 0)
+    (__tl_make-array i64 0)
+    0))
+
+(define (tlci-loader-load-from-bytes [bytes : (& (__tl_dyn-array u8))]) : tlci_loader.ResultTlciLoadedImage
+  (let
+    [image (try (tlci.tlci-parse-image bytes true))]
+    [host-table : tlci.TlciHostCallbackTable (tlci-loader-empty-host-table)]
+    (tlci_loader.tlci-loader-load-parsed
+      (arena.tl_arena_current)
+      bytes
+      (& image)
+      (& host-table))))
+
+(define (tlci-loader-validate-macro-entries
+  [loaded : (& tlci_loader.TlciLoadedImage)]) : tlci_loader.ResultTlciLoaderUnit
+  (match (tlci_loader.tlci-loader-macro-index-precheck loaded)
+    [(Err message) (Err message)]
+    [(Ok)
+      (if (= loaded.macro-entry-count 0)
+        (Ok)
+        (let
+          [index-arena : i64 (arena.tl_arena_make_small)]
+          (match (in-arena
+            (unsafe
+              (arena.from-raw-handle index-arena))
+            (tlci_loader.tlci-loader-build-macro-index loaded index-arena))
+            [(Err message)
+              (tlci_loader.tlci-loader-destroy-index-arena index-arena)
+              (Err message)]
+            [(Ok _index)
+              (tlci_loader.tlci-loader-destroy-index-arena index-arena)
+              (Ok)])))]))
+
 (define (tlci-loader-test-put-string!
   [bytes : (&mut bytes (__tl_dyn-array u8))]
   [offset : i64]
@@ -31,7 +81,7 @@
   [table : i64]
   [count : i64]) : tlci_loader.TlciLoadedImage
   (let
-    [base : i64 (tlci_loader.tlci-loader-u8-array-addr storage)]
+    [base : i64 (tlci-loader-u8-array-addr storage)]
     (tlci_loader.TlciLoadedImage
       base
       (array-length storage)
@@ -70,7 +120,7 @@
   [function-offset : i64]
   [reserved0 : i64]) : unit
   (let
-    [base : i64 (tlci_loader.tlci-loader-u8-array-addr storage)]
+    [base : i64 (tlci-loader-u8-array-addr storage)]
     [record : i64 (+ base offset)]
     (tlci_loader.tlci-loader-write-mapped-i64!
       (+ record tlci.tlci-macro-entry-name-ptr-offset)
@@ -95,7 +145,7 @@
 (define (tlci-loader-test-macro-entry-validation-ok?) : bool
   (let
     [storage : (__tl_dyn-array u8) (__tl_make-array u8 128)]
-    [base : i64 (tlci_loader.tlci-loader-u8-array-addr storage)]
+    [base : i64 (tlci-loader-u8-array-addr storage)]
     (tlci-loader-test-put-string! (&mut storage) 64 "dup")
     (tlci-loader-test-put-string! (&mut storage) 72 "dup")
     (tlci-loader-test-write-macro-entry! (&mut storage) 0 64 3 96 0)
@@ -105,14 +155,14 @@
         (tlci-loader-test-macro-loaded (& storage) base 2)]
       [duplicate : bool
         (tlci-loader-test-validation-error?
-          (tlci_loader.tlci-loader-validate-macro-entries (& duplicate-loaded))
+          (tlci-loader-validate-macro-entries (& duplicate-loaded))
           "tlci loader: duplicate macro entry name")]
       [_distinct-name : unit
         (tlci-loader-test-put-string! (&mut storage) 72 "two")]
       [valid-loaded : tlci_loader.TlciLoadedImage
         (tlci-loader-test-macro-loaded (& storage) base 2)]
       [valid : bool
-        (match (tlci_loader.tlci-loader-validate-macro-entries (& valid-loaded))
+        (match (tlci-loader-validate-macro-entries (& valid-loaded))
           [(Ok) true]
           [(Err _) false])]
       [_reserved : unit
@@ -123,7 +173,7 @@
         (tlci-loader-test-macro-loaded (& storage) base 1)]
       [reserved : bool
         (tlci-loader-test-validation-error?
-          (tlci_loader.tlci-loader-validate-macro-entries (& reserved-loaded))
+          (tlci-loader-validate-macro-entries (& reserved-loaded))
           "tlci loader: macro entry reserved field must be zero")]
       [_bad-name : unit
         (tlci-loader-test-write-macro-entry! (&mut storage) 0 127 2 96 0)]
@@ -131,7 +181,7 @@
         (tlci-loader-test-macro-loaded (& storage) base 1)]
       [bad-name : bool
         (tlci-loader-test-validation-error?
-          (tlci_loader.tlci-loader-validate-macro-entries (& bad-name-loaded))
+          (tlci-loader-validate-macro-entries (& bad-name-loaded))
           "tlci loader: macro entry name outside mapped image")]
       [_bad-function : unit
         (tlci-loader-test-write-macro-entry! (&mut storage) 0 64 3 128 0)]
@@ -139,20 +189,19 @@
         (tlci-loader-test-macro-loaded (& storage) base 1)]
       [bad-function : bool
         (tlci-loader-test-validation-error?
-          (tlci_loader.tlci-loader-validate-macro-entries
-            (& bad-function-loaded))
+          (tlci-loader-validate-macro-entries (& bad-function-loaded))
           "tlci loader: macro entry function outside code section")]
       [unaligned-loaded : tlci_loader.TlciLoadedImage
         (tlci-loader-test-macro-loaded (& storage) (+ base 1) 1)]
       [unaligned : bool
         (tlci-loader-test-validation-error?
-          (tlci_loader.tlci-loader-validate-macro-entries (& unaligned-loaded))
+          (tlci-loader-validate-macro-entries (& unaligned-loaded))
           "tlci loader: macro entry table must be 8-byte aligned")]
       [outside-loaded : tlci_loader.TlciLoadedImage
         (tlci-loader-test-macro-loaded (& storage) (+ base 112) 1)]
       [outside : bool
         (tlci-loader-test-validation-error?
-          (tlci_loader.tlci-loader-validate-macro-entries (& outside-loaded))
+          (tlci-loader-validate-macro-entries (& outside-loaded))
           "tlci loader: macro entry table outside mapped image")]
       (and duplicate valid reserved bad-name bad-function unaligned outside))))
 
@@ -187,7 +236,7 @@
 (define (tlci-loader-test-macro-entry-index-state-ok?) : bool
   (let
     [storage : (__tl_dyn-array u8) (__tl_make-array u8 128)]
-    [base : i64 (tlci_loader.tlci-loader-u8-array-addr storage)]
+    [base : i64 (tlci-loader-u8-array-addr storage)]
     [indexed : tlci_loader.TlciLoadedImage
       (tlci-loader-test-macro-loaded (& storage) base 2)]
     (tlci-loader-test-put-string! (&mut storage) 64 "one")
@@ -657,11 +706,10 @@
           (tlci.tlci-content-hash bad-fixup))
         (and
           (tlci-loader-test-rejects?
-            (tlci_loader.tlci-loader-load-from-bytes
-              (& (tlci.tlci-slice-bytes bytes 0 20)))
+            (tlci-loader-load-from-bytes (& (tlci.tlci-slice-bytes bytes 0 20)))
             "tlci: truncated header")
           (tlci-loader-test-rejects?
-            (tlci_loader.tlci-loader-load-from-bytes (& bad-fixup))
+            (tlci-loader-load-from-bytes (& bad-fixup))
             "tlci loader: fixup offset outside loadable sections: 8")
           (tlci-loader-test-rejects?
             (tlci_loader.tlci-loader-load-from-bytes-with-host
@@ -707,17 +755,17 @@
               [(Ok metadata-bytes)
                 (and
                   (tlci-loader-test-rejects?
-                    (tlci_loader.tlci-loader-load-from-bytes (& mismatch-bytes))
+                    (tlci-loader-load-from-bytes (& mismatch-bytes))
                     (str_cat.str-cat
                       "tlci: package `demo` code-bearing image host platform mismatch: image="
                       (tlci.tlci-host-platform-name other-platform)
                       ", host="
                       (tlci.tlci-host-platform-name host-platform)))
                   (tlci-loader-test-rejects?
-                    (tlci_loader.tlci-loader-load-from-bytes (& legacy-bytes))
+                    (tlci-loader-load-from-bytes (& legacy-bytes))
                     "tlci: package `demo` code-bearing image uses legacy/ambiguous host platform")
                   (tlci-loader-test-rejects?
-                    (tlci_loader.tlci-loader-load-from-bytes (& metadata-bytes))
+                    (tlci-loader-load-from-bytes (& metadata-bytes))
                     "tlci loader: image has no code section"))])])])))
 
 ;; R3-P2d regression. The retained host callback table and registration block
@@ -977,7 +1025,7 @@
   (define (tlci-loader-test-index-arena-rollback?) : bool
     (let
       [storage : (__tl_dyn-array u8) (__tl_make-array u8 128)]
-      [base : i64 (tlci_loader.tlci-loader-u8-array-addr storage)]
+      [base : i64 (tlci-loader-u8-array-addr storage)]
       [_entry : unit
         (begin
           (tlci-loader-test-put-string! (&mut storage) 64 "one")
@@ -1026,7 +1074,7 @@
   (define (tlci-loader-test-index-arena-release?) : bool
     (let
       [storage : (__tl_dyn-array u8) (__tl_make-array u8 128)]
-      [base : i64 (tlci_loader.tlci-loader-u8-array-addr storage)]
+      [base : i64 (tlci-loader-u8-array-addr storage)]
       [_entry : unit
         (begin
           (tlci-loader-test-put-string! (&mut storage) 64 "one")
@@ -1133,7 +1181,7 @@
         (cfg test (pages.tlci-pages-test-inject! true false false false) unit)
         (let
           [result : tlci_loader.ResultTlciLoadedImage
-            (tlci_loader.tlci-loader-load-from-bytes (& bytes))]
+            (tlci-loader-load-from-bytes (& bytes))]
           [attempts : i64 (cfg test pages.tlci-pages-test-release-attempts 0)]
           [_reset : unit
             (cfg
