@@ -6738,6 +6738,9 @@
   [container : i64]) : NormalizeBool
   (Ok
     (and
+      (>= container 0)
+      (< container w.store.type-count)
+      (= (array-ref w.store.types container).view (typed.typed-view-none))
       (= (try (normalize-box-type! w.store w.lease container)) 1)
       (= (try (normalize-box-view! w container)) 0))))
 
