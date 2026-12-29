@@ -938,7 +938,7 @@
 (define (masked-if [p : (Ptr i64)]) : unit
   (foreach ([i : i64 0 4]) (if (> i 1) (m.mactive p) unit)))
 (define (unused-in-if [bb : (Box i64)]) : unit
-  (foreach ([i : i64 0 4]) (if (> i 1) (let [_ (unsafe (deref bb))] unit) unit)))
+  (foreach ([i : i64 0 4]) (if (> i 1) (foreach-active [lane : i64] (let [_ (unsafe (deref bb))] unit)) unit)))
 (define (required-in-if [p : (Ptr i64)]) : unit
   (foreach ([i : i64 0 4]) (if (> i 1) (foreach-active [lane : i64] (let [_ (unsafe (ptr-read p))] unit)) unit)))
 (define (main) : i64 0)"
@@ -952,7 +952,7 @@
 (define (masked-while [p : (Ptr i64)]) : unit
   (foreach ([i : i64 0 4]) (while (> i 1) (m.mactive p))))
 (define (unused-in-while [bb : (Box i64)]) : unit
-  (foreach ([i : i64 0 4]) (while (> i 1) (let [_ (unsafe (deref bb))] unit))))
+  (foreach ([i : i64 0 4]) (while (> i 1) (foreach-active [lane : i64] (let [_ (unsafe (deref bb))] unit)))))
 (define (required-in-while [p : (Ptr i64)]) : unit
   (foreach ([i : i64 0 4]) (while (> i 1) (foreach-active [lane : i64] (let [_ (unsafe (ptr-read p))] unit)))))
 (define (main) : i64 0)"
