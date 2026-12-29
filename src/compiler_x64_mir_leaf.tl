@@ -100,7 +100,8 @@
 (defstruct EarlierCheck
   (key i64)
   (offset i64)
-  (site i64))
+  (site i64)
+  (debug-loc i64))
 
 (import (vector.vector PhiTramp core) as phi_tramps)
 (import (vector.vector EarlierCheck core) as earlier_checks)
@@ -12612,6 +12613,7 @@
 ;; Append the record of the bounds check `label` to `earlier`.
 (define (note-earlier-checks!
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [fname : i64]
   [label : i64]
   [key : i64]
@@ -12627,7 +12629,10 @@
           (EarlierCheck
             key
             (cast entry.offset : i64)
-            (abort-location-val entry.path-id (& entry.span))))
+            (abort-location-val entry.path-id (& entry.span))
+            (if ispans.debug?
+              (dbg-span-loc span-index entry.path-id (& entry.span))
+              0)))
         (when
           entry.unsigned-index?
           (lmap.insert-ref! sites (* -2 earlier.len) 1))))))
@@ -12730,6 +12735,7 @@
                     (if ispans-ready?
                       (note-earlier-checks!
                         ispans
+                        span-index
                         fname
                         label
                         key
@@ -12737,6 +12743,7 @@
                         earlier)
                       (note-earlier-checks!
                         (& lazy-ispans)
+                        span-index
                         fname
                         label
                         key
@@ -13109,16 +13116,18 @@
   [b : (&mut mo.MirFnBuilder)]
   [seen : (&mut lmap.Map)]
   [blk : i64]
-  [row : i64]) : i64
+  [row : i64]
+  [loc : i64]) : i64
   (let
     [at : i64 (array-ref b.block-starts.slots blk)]
     [n : i64 (- b.instrs.len at)]
     [h : i64
       (shrink.mix
         (shrink.token-hash (& b.syms) (array-ref b.instrs.slots at))
-        (if (< row b.rows.len)
-          (array-ref b.rows.slots row).loc
-          0))]
+        (cond
+          [(!= loc 0) loc]
+          [(< row b.rows.len) (array-ref b.rows.slots row).loc]
+          [else 0]))]
     [v : i64 (lmap.lookup-value-or (lmap.get-borrowed seen h) -1)]
     (when
       (and (>= b.locs.len 2) (>= (array-ref b.locs.slots (- b.locs.len 2)) at))
@@ -13132,6 +13141,7 @@
       (unless
         (and
           (= (array-ref b.block-starts.slots (+ j 1)) (+ y n))
+          (= loc (dbg-stub-loc-at b y))
           (all? [k (it.range 0 n)]
             (shrink.same-token?
               (& b.syms)
@@ -23030,8 +23040,7 @@
     ;; What reaches a caller: `mir-clobbers`, less general registers of aborts.
     [written : i64 0]
     [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
-    ;; -O0 --debug: code after the body keeps lines of its own too.
-    [lines? : bool (and dbg? (bs.compiler-backend-state-unoptimized? st))]
+    [o0-lines? : bool (and dbg? (bs.compiler-backend-state-unoptimized? st))]
     [merge-ud2? : bool
       (and
         (not dbg?)
@@ -23262,19 +23271,8 @@
             ;; A stub has the line of its failed check, as in the message; an
             ;; edge must not take the line of the stub before it.
             (when
-              lines?
-              (mo.mir-fn-builder-note-loc!
-                b
-                (if tr.abort?
-                  (let
-                    [checks (blk-instrs seq tr.from-lbl)]
-                    (dbg-instr-loc
-                      span-index
-                      ispans
-                      ctx.fname
-                      floc
-                      (& (array-ref checks.slots tr.dst-bi))))
-                  floc)))
+              (and dbg? (not tr.abort?))
+              (mo.mir-fn-builder-note-loc! b floc))
             (unless
               (if tr.abort?
                 (emit-abort-stub! b (& ctx) fa pi seq (&mut tramps) tr)
@@ -23333,13 +23331,31 @@
               (&mut tails))
             (if tr.abort?
               (let
+                [loc : i64
+                  (cond
+                    [(not dbg?) 0]
+                    [(> tr.earlier 0)
+                      (let
+                        [earlier : i64
+                          (array-ref ctx.earlier.slots (- tr.earlier 1)).debug-loc]
+                        (pick (= earlier 0) floc earlier))]
+                    [else
+                      (let
+                        [checks (blk-instrs seq tr.from-lbl)]
+                        (dbg-instr-loc
+                          span-index
+                          ispans
+                          ctx.fname
+                          floc
+                          (& (array-ref checks.slots tr.dst-bi))))])]
                 [shared : i64
-                  (if lines?
+                  (if o0-lines?
                     tr.mir-blk
-                    (share-abort-stub! b (&mut seen) tr.mir-blk r0))]
+                    (share-abort-stub! b (&mut seen) tr.mir-blk r0 loc))]
                 (set! (array-ref tramps.slots ti).mir-blk shared)
                 (if (= shared tr.mir-blk)
                   (begin
+                    (when dbg? (dbg-note-stub! b tstart loc))
                     (when
                       (and
                         merge-ud2?
@@ -23403,7 +23419,7 @@
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
     ;; At -O0 each copy of a tail keeps its own lines.
-    (unless lines? (merge-tails! b (& tails)))
+    (unless o0-lines? (merge-tails! b (& tails)))
     (drop-idle-saves! b (& ctx))
     (reuse-bases!
       b
@@ -24789,22 +24805,26 @@
 (define (fp? [ctx : (& LeafCtx)]) : bool
   (and (> ctx.saved-cnt 0) (= (array-ref ctx.saved-regs 0) r-rbp)))
 
+(define (dbg-span-loc
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [path-id : i64]
+  [span : (& ast.AstSourceSpan)]) : i64
+  (let
+    [file : i64 (bs.compiler-backend-debug-file-number span-index path-id)]
+    [line : i64 (ast.ast-source-span-start-line (deref span))]
+    [col : i64 (ast.ast-source-span-start-col (deref span))]
+    (if (or (<= file 0) (> file 0x7fffff) (<= line 0) (> line 0xffffff))
+      0
+      (bit-or
+        (shl file 40)
+        (bit-or (shl line 16) (pick (or (< col 0) (> col 0xffff)) 0 col))))))
+
 (define (dbg-loc
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [location : (& ir.CompilerMaybeSourceLocation)]) : i64
   (match location
     [(No) 0]
-    [(Some loc)
-      (let
-        [file : i64
-          (bs.compiler-backend-debug-file-number span-index loc.path-id)]
-        [line : i64 (ast.ast-source-span-start-line loc.span)]
-        [col : i64 (ast.ast-source-span-start-col loc.span)]
-        (if (or (<= file 0) (> file 0x7fffff) (<= line 0) (> line 0xffffff))
-          0
-          (bit-or
-            (shl file 40)
-            (bit-or (shl line 16) (pick (or (< col 0) (> col 0xffff)) 0 col)))))]))
+    [(Some loc) (dbg-span-loc span-index loc.path-id (& loc.span))]))
 
 ;; An instruction without its own location takes its function's.
 (define (dbg-instr-loc
@@ -24823,6 +24843,42 @@
             (ir.compiler-ir-symbol-typed-id fname)
             ins)))]
     (pick (= loc 0) floc loc)))
+
+;; Active --debug location at instruction `at` (0 if none), skipping parameter
+;; home markers (`mir-debug-loc-home`). O(1) for the latest row, O(log n)
+;; upper-bound binary search otherwise.
+(define (dbg-stub-loc-at [b : (& mo.MirFnBuilder)] [at : i64]) : i64
+  (let
+    [n : i64 b.locs.len]
+    (when (< n 2) (return 0))
+    (let
+      [k : i64
+        (if (<= (array-ref b.locs.slots (- n 2)) at)
+          (- n 2)
+          (let
+            [lo : i64 0]
+            [hi : i64 (- (shr n 1) 1)]
+            (while (< lo hi)
+              (let
+                [mid : i64 (+ lo (shr (- hi lo) 1))]
+                (if (<= (array-ref b.locs.slots (shl mid 1)) at)
+                  (set! lo (+ mid 1))
+                  (set! hi mid))))
+            (- (shl lo 1) 2)))]
+      (while (and
+        (>= k 0)
+        (= (array-ref b.locs.slots (+ k 1)) mir_dbg.mir-debug-loc-home))
+        (-= k 2))
+      (if (< k 0)
+        0
+        (array-ref b.locs.slots (+ k 1))))))
+
+(define (dbg-note-stub! [b : (&mut mo.MirFnBuilder)] [at : i64] [loc : i64]) : unit
+  (let
+    [prev : i64 (dbg-stub-loc-at b at)]
+    (when
+      (and (!= loc 0) (!= loc prev))
+      (mo.mir-fn-builder-relocate! b at prev loc))))
 
 ;; The function's debug record.
 (define (dbg-record
