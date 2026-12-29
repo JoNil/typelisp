@@ -8206,6 +8206,7 @@
         (& normalized))]
     (cond
       [(not (compiler-load-stdlib-import? (& normalized))) true]
+      [(and (not embedded?) (compiler-load-source-absent? (& normalized))) true]
       [(if embedded?
           disk-listed?
           embedded-listed?)
