@@ -702,7 +702,390 @@
       unit)
     status))
 
+(define (lint-driver-smoke-unused-unsafe-macro-self-test) : i64
+  (load.compiler-load-test-mkdir "target/lint_unsafe_operands")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_operands/unsafe_templates.tl"
+    "(defmacro (skip [_v : i64]) : i64 `(cast 1 : i64))
+(defmacro (keep [v : i64]) : i64 v)
+(defmacro (with-own [p : Expr]) : Expr
+  `(unsafe (skip (deref ,p).x)))
+(defmacro (emit [p : Expr]) : Expr
+  `(unsafe (deref ,p).x))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (skip ,v)))
+(defmacro (forward [v : Expr]) : Expr `(surround ,v))")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_operands/places.tl"
+    "(defmacro (skip [_v : i64]) : i64 `(cast 0 : i64))
+(defmacro (at [a : Expr] [p : Expr]) : Expr
+  `(array-ref ,a (unsafe (skip (deref ,p).x))))
+(defmacro (idx [a : Expr] [p : Expr]) : Expr
+  `(array-ref ,a (unsafe (deref ,p).x)))
+(defmacro (make-fn [p : Expr]) : Expr
+  `(lambda () : i64
+                 (unsafe (deref ,p).x)))
+(defmacro (make-cap [r : Expr] [p : Expr]) : Expr
+  `(lambda () : i64
+    (begin (unsafe (deref ,p).x) (deref ,r))))
+(defmacro (make-task [a : Expr]) : Expr
+  `(lambda () : (Box i64)
+    (begin (unsafe (let [p (ptr-null : (Ptr i64))] (if (= ,a 0) 0 (ptr-read p)))) (box 1))))
+(defmacro (mut-box [r : Expr] [p : Expr]) : Expr
+  `(&mut (deref (deref
+    (begin (unsafe (deref ,p).x) ,r)))))
+(defmacro (deref-ref [r : Expr] [p : Expr]) : Expr
+  `(deref
+    (begin (unsafe (deref ,p).x) ,r)))")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_operands/spmd_active.tl"
+    "(defmacro (mactive [p : Expr]) : Expr
+  `(foreach-active [lane : i64] (let [_ (unsafe (ptr-read ,p))] unit)))")
+  (let
+    [imported
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/caller.tl"
+        "(import unsafe_templates as ops)
+(defstruct Pair (x i64))
+(define (safe [boxedptrs : (Box Pair)]) : i64
+   (unsafe (deref boxedptrs).x))
+(define (boxed [bb : (Box Pair)]) : i64
+   (unsafe (deref bb).x))
+(define (dropped [p : (Ptr Pair)]) : i64
+  (ops.skip (ops.with-own p)))
+(define (kept [p : (Ptr Pair)]) : i64
+  (ops.keep (ops.with-own p)))
+(define (own [p : (Ptr Pair)]) : i64
+  (unsafe (ops.emit p)))
+(define (nested [p : (Ptr Pair)]) : i64
+  (unsafe (ops.forward (deref p).x)))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [roots (lint_svec.new)]
+    [_stdlib : unit (lint_svec.push-ref! (&mut roots) "stdlib")]
+    [operands
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "lint_driver_unsafe_operands.tl"
+        "(import stdlib.comptime)
+(defmacro (skip [_v : i64]) : i64 `(cast 1 : i64))
+(defmacro (many [_vs : bool ...]) : i64 `(cast 1 : i64))
+(defmacro (discard [x : Expr] [_v : Expr]) : i64
+  (let [_ty (comptime.expr-type x)] `(cast 1 : i64)))
+(defstruct Pair (x i64))
+(define (raw [p : (Ptr Pair)]) : i64
+  (unsafe (skip (deref p).x)))
+(define (safe [p : (Box Pair)]) : i64
+  (unsafe (skip (deref p).x)))
+(define (scalar [x : i64]) : i64
+  (unsafe (skip x)))
+(define (nested [p : (Ptr Pair)]) : i64
+  (unsafe
+    (unsafe (skip (deref p).x))))
+(define (inner [p : (Ptr Pair)]) : i64
+  (unsafe (skip (unsafe (deref p).x))))
+(define (probe [p : (Ptr Pair)]) : i64
+  (unsafe (discard 1 (+ (unsafe (ann 1 : i64)) (deref p).x))))
+(define (probe-direct [p : (Ptr Pair)]) : i64
+  (unsafe (discard 1 (deref p).x)))
+(define (variadic-raw [p : (Ptr Pair)]) : i64
+  (unsafe (many true (= (deref p).x 1) false)))
+(define (variadic-box [p : (Box Pair)]) : i64
+  (unsafe (many true (= (deref p).x 1) false)))
+(defmacro (forward [v : Expr]) : Expr `(skip ,v))
+(define (forwarded [p : (Ptr Pair)]) : i64
+  (unsafe (forward (deref p).x)))
+(defmacro (surround [v : Expr]) : Expr `(unsafe (skip ,v)))
+(define (wrapped [p : (Ptr Pair)]) : i64
+  (unsafe (surround (deref p).x)))
+(defmacro (own [p : Expr]) : Expr `(unsafe (skip (deref ,p).x)))
+(define (retained [p : (Ptr Pair)]) : i64
+  (unsafe (own p)))
+(define (main) : i64 0)"
+        roots
+        false)]
+    [borrow-col
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/borrowcollision.tl"
+        "(import places)
+(defstruct Pair (x i64))
+
+(define (safe [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (read [a : (Array i64 3)] [p : (Ptr Pair)]) : i64
+  (places.skip (deref (& (places.idx a p)))))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [borrow-moved
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/borrowmoved.tl"
+        "(import places)
+(defstruct Pair (x i64))
+
+(define (safe [bb : (Box Pair)]) : i64
+                  (unsafe (deref bb).x))
+(define (read [a : (Array i64 3)] [p : (Ptr Pair)]) : i64
+  (places.skip (deref (& (places.idx a p)))))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [borrow-direct
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/borrowdirect.tl"
+        "(import places)
+(defstruct Pair (x i64))
+
+(define (safe [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (read [a : (Array i64 3)] [p : (Ptr Pair)]) : i64
+  (deref (& (places.idx a p))))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [ptr-col
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/ptrcollision.tl"
+        "(import places)
+(defstruct Pair (x i64))
+
+(define (safe [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (read [a : (Array i64 3)] [p : (Ptr Pair)]) : i64
+  (unsafe (places.skip (ptr-read (ptr-addr-of (places.idx a p))))))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [ptr-moved
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/ptrmoved.tl"
+        "(import places)
+(defstruct Pair (x i64))
+
+(define (safe [bb : (Box Pair)]) : i64
+                  (unsafe (deref bb).x))
+(define (read [a : (Array i64 3)] [p : (Ptr Pair)]) : i64
+  (unsafe (places.skip (ptr-read (ptr-addr-of (places.idx a p))))))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [use-places
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/useplaces.tl"
+        "(import places)
+(defstruct Pair (x i64))
+(define (r1 [a : (Array i64 3)] [p : (Ptr Pair)]) : i64
+  (deref (& (places.at a p))))
+(define (r2 [a : (Array i64 3)] [p : (Ptr Pair)]) : i64
+  (unsafe (ptr-read (ptr-addr-of (places.at a p)))))
+(define (safe [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (r3 [p : (Ptr Pair)]) : i64
+  (let [f (places.make-fn p)] (f)))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [roots2 (lint_svec.new)]
+    [_stdlib2 : unit (lint_svec.push-ref! (&mut roots2) "stdlib")]
+    [direct-lambdas
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/directlambdas.tl"
+        "(import places)
+(import stdlib.thread)
+(defstruct Pair (x i64))
+(define (call-fn [p : (Ptr Pair)]) : i64 ((places.make-fn p)))
+(define (let-cap [r : (& i64)] [p : (Ptr Pair)]) : i64 (let [f (places.make-cap r p)] (f)))
+(define (let-plain [r : (& i64)] [p : (Ptr Pair)]) : i64 (let [f (places.make-cap r p)] (places.skip (f))))
+(define (s1 [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (spawn-task [a : i64]) : i64 (let [_ (thread.spawn-box-i64 (places.make-task a))] 0))
+(define (s2 [bb : (Box Pair)]) : i64
+           (unsafe (deref bb).x))
+(define (main) : i64 0)
+(define (s3 [bb : (Box Pair)]) : i64
+           (unsafe                                                  (deref bb).x))"
+        roots2
+        false)]
+    [place-borrows
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/placeborrows.tl"
+        "(import places)
+(defstruct Pair (x i64))
+(define (id-mut [x : (&mut a i64)]) : (&mut a i64) x)
+(define (s1 [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (r-rep [a : (&mut (Array Pair 3))] [p : (Ptr Pair)]) : i64
+  (replace! (places.idx a p).x 2))
+(define (r-push [a : (&mut (Array (__tl_dyn-array i64) 3))] [p : (Ptr Pair)]) : unit
+  (__tl_array-push! (places.idx a p) 1))
+(define (r-mut [r : (&mut (Box i64))] [p : (Ptr Pair)]) : i64
+  (deref (id-mut (places.mut-box r p))))
+(define (r-ref [r : (& Pair)] [p : (Ptr Pair)]) : i64
+  (deref (& (places.deref-ref r p).x)))
+(define (r-root [r : (&mut Pair)] [p : (Ptr Pair)]) : i64
+  (replace! (places.deref-ref r p).x 2))
+(define (s2 [bb : (Box Pair)]) : i64
+           (unsafe (deref bb).x))
+(define (main) : i64 0)
+(define (s3 [bb : (Box Pair)]) : i64
+           (unsafe (deref bb).x))"
+        (lint_svec.new)
+        false)]
+    [spmd-masked-if
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/spmdmaskedif.tl"
+        "(import spmd_active as m)
+(define (safe [bb : (Box i64)]) : i64   (unsafe (deref bb   )))
+(define (masked-if [p : (Ptr i64)]) : unit
+  (foreach ([i : i64 0 4]) (if (> i 1) (m.mactive p) unit)))
+(define (unused-in-if [bb : (Box i64)]) : unit
+  (foreach ([i : i64 0 4]) (if (> i 1) (let [_ (unsafe (deref bb))] unit) unit)))
+(define (required-in-if [p : (Ptr i64)]) : unit
+  (foreach ([i : i64 0 4]) (if (> i 1) (foreach-active [lane : i64] (let [_ (unsafe (ptr-read p))] unit)) unit)))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [spmd-masked-while
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/spmdmaskedwhile.tl"
+        "(import spmd_active as m)
+(define (safe [bb : (Box i64)]) : i64   (unsafe (deref bb   )))
+(define (masked-while [p : (Ptr i64)]) : unit
+  (foreach ([i : i64 0 4]) (while (> i 1) (m.mactive p))))
+(define (unused-in-while [bb : (Box i64)]) : unit
+  (foreach ([i : i64 0 4]) (while (> i 1) (let [_ (unsafe (deref bb))] unit))))
+(define (required-in-while [p : (Ptr i64)]) : unit
+  (foreach ([i : i64 0 4]) (while (> i 1) (foreach-active [lane : i64] (let [_ (unsafe (ptr-read p))] unit)))))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    (let
+      [lines : (Array i64 3) (array 4 6 12)]
+      (unless (= imported.len (array-length lines)) (return 184))
+      (for [i (iterator.range 0 imported.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            imported
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref lines i))
+          (return 185))))
+    (let
+      [lines : (Array i64 9) (array 10 12 14 17 19 21 25 29 34)]
+      (unless (= operands.len (array-length lines)) (return 182))
+      (for [i (iterator.range 0 operands.len)]
+        (unless
+          (lint-driver-smoke-finding-rule-line-ok?
+            operands
+            i
+            (lint_core.lint-rule-unused-unsafe-id)
+            (array-ref lines i))
+          (return 183))))
+    (cond
+      [(or
+          (!= borrow-col.len 1)
+          (not
+            (lint-driver-smoke-finding-rule-line-ok?
+              borrow-col
+              0
+              (lint_core.lint-rule-unused-unsafe-id)
+              5)))
+        186]
+      [(or
+          (!= borrow-moved.len 1)
+          (not
+            (lint-driver-smoke-finding-rule-line-ok?
+              borrow-moved
+              0
+              (lint_core.lint-rule-unused-unsafe-id)
+              5)))
+        187]
+      [(or
+          (!= borrow-direct.len 1)
+          (not
+            (lint-driver-smoke-finding-rule-line-ok?
+              borrow-direct
+              0
+              (lint_core.lint-rule-unused-unsafe-id)
+              5)))
+        188]
+      [(or
+          (!= ptr-col.len 1)
+          (not
+            (lint-driver-smoke-finding-rule-line-ok?
+              ptr-col
+              0
+              (lint_core.lint-rule-unused-unsafe-id)
+              5)))
+        189]
+      [(or
+          (!= ptr-moved.len 1)
+          (not
+            (lint-driver-smoke-finding-rule-line-ok?
+              ptr-moved
+              0
+              (lint_core.lint-rule-unused-unsafe-id)
+              5)))
+        190]
+      [(or
+          (!= use-places.len 1)
+          (not
+            (lint-driver-smoke-finding-rule-line-ok?
+              use-places
+              0
+              (lint_core.lint-rule-unused-unsafe-id)
+              8)))
+        191]
+      [else
+        (let
+          [dlines : (Array i64 3) (array 8 11 14)]
+          (unless (= direct-lambdas.len 3) (return 192))
+          (for [i (iterator.range 0 3)]
+            (unless
+              (lint-driver-smoke-finding-rule-line-ok?
+                direct-lambdas
+                i
+                (lint_core.lint-rule-unused-unsafe-id)
+                (array-ref dlines i))
+              (return 193))))
+        (let
+          [plines : (Array i64 3) (array 5 17 20)]
+          (unless (= place-borrows.len 3) (return 194))
+          (for [i (iterator.range 0 3)]
+            (unless
+              (lint-driver-smoke-finding-rule-line-ok?
+                place-borrows
+                i
+                (lint_core.lint-rule-unused-unsafe-id)
+                (array-ref plines i))
+              (return 195))))
+        (let
+          [slines : (Array i64 2) (array 2 6)]
+          (unless (= spmd-masked-if.len 2) (return 196))
+          (for [i (iterator.range 0 2)]
+            (unless
+              (lint-driver-smoke-finding-rule-line-ok?
+                spmd-masked-if
+                i
+                (lint_core.lint-rule-unused-unsafe-id)
+                (array-ref slines i))
+              (return 197))))
+        (let
+          [wlines : (Array i64 2) (array 2 6)]
+          (unless (= spmd-masked-while.len 2) (return 198))
+          (for [i (iterator.range 0 2)]
+            (unless
+              (lint-driver-smoke-finding-rule-line-ok?
+                spmd-masked-while
+                i
+                (lint_core.lint-rule-unused-unsafe-id)
+                (array-ref wlines i))
+              (return 199))))
+        0])))
+
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
+  (let
+    [macro-status : i64 (lint-driver-smoke-unused-unsafe-macro-self-test)]
+    (when (!= macro-status 0) (return macro-status)))
   (let
     [reported : lint_core.LintFindings
       (driver_tests.selfhost-lint-source-with-roots-and-options
