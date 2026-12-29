@@ -118301,17 +118301,21 @@
                           c
                           index
                           callee
-                          (!= params 0)))])))))]))
+                          (!= params 0)
+                          true))])))))]))
     (set! c.selected selected)))
 
 ;; Record what an unfollowed declared function `decl` (>= 0) may keep of what
-;; it allocates in the selected arena, into `target` role 0.
+;; it allocates in the selected arena, into `target` role 0. When `check-open?`
+;; is true (cleanups and dispatch scans), also propagate `tli-call-flow-values`
+;; for open externs when an arena beyond `tc-flow-own` is selected.
 (define (tc-flow-unfollowed-decl!
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [target : i64]
   [decl : i64]
-  [through? : bool]) : unit
+  [through? : bool]
+  [check-open? : bool]) : unit
   (when
     (!= (bit-and c.selected tc-flow-seen) 0)
     (let
@@ -118322,17 +118326,21 @@
         [(tc-arena-store-stores? state c.graph.indirect decl through?)
           (tc-flow-add! c target 0 (tc-flow-allocated c))]
         [(= c.subject -2)
-          (tc-global-call-effects-collect! ctx state decl false)
           (when
-            (>
-              (effect_words.len
-                (&
-                  (tc-global-effect-witness!
-                    state
-                    decl
-                    tc-plain-effect-open-key)))
-              0)
-            (tc-flow-add! c target 0 tli.tli-call-flow-values))]
+            (and
+              check-open?
+              (!= (bit-and (tc-flow-allocated c) (- -1 tc-flow-own)) 0))
+            (tc-global-call-effects-collect! ctx state decl false)
+            (when
+              (>
+                (effect_words.len
+                  (&
+                    (tc-global-effect-witness!
+                      state
+                      decl
+                      tc-plain-effect-open-key)))
+                0)
+              (tc-flow-add! c target 0 tli.tli-call-flow-values)))]
         [else (tc-arena-store-assume! state decl)]))))
 
 ;; Whether node `node` may store an allocation into a global, or `through?`
@@ -118562,7 +118570,7 @@
         (tc-flow-opaque! c c.function)
         (begin
           (tc-flow-add! c c.function 0 value)
-          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0))))
+          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0) true)))
       (begin
         (for [role (iterator.range 0 2)]
           (let
@@ -118984,7 +118992,7 @@
                 true)]
             [(>= function 0)
               (tc-flow-unfollowed! c at held true)
-              (tc-flow-unfollowed-decl! ctx c at function false)]
+              (tc-flow-unfollowed-decl! ctx c at function false false)]
             [builtin?
               (tc-flow-unfollowed!
                 c

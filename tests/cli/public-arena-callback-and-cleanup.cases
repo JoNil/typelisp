@@ -410,6 +410,44 @@ file app_c_cb_reject/src/main.tl
     (arena.destroy-safe! a))
   42)
 end-file
+file dep_variadic_ignored/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_variadic_ignored/src/lib.tl
+(module dep.src.lib)
+
+(import stdlib.arena)
+
+(extern (each [n : i64] ...) : unit)
+
+(define (invoke [a : (& arena.Arena)]) : unit
+  (each 1))
+end-file
+file app_variadic_ignored_ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_variadic_ignored")))
+end-file
+file app_variadic_ignored_ok/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define saved : String
+  "")
+
+(define (store) : unit
+  (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define callback : (-> unit)
+  store)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (lib.invoke (& a))
+    (arena.destroy-safe! a))
+  (string.string-length (& saved)))
+end-file
 step stored-cb-reject
 run build --manifest-path "{{dir}}/app_cb_reject/typelisp.pkg" --target {{host-target}}
 exit 1
@@ -476,3 +514,9 @@ step c-cb-reject-src
 run build --manifest-path "{{dir}}/app_c_cb_reject/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains typecheck: `keep` may store an allocation where it would outlive an arena
+step variadic-ignored-ok
+run check --manifest-path "{{dir}}/app_variadic_ignored_ok/typelisp.pkg" --target {{host-target}}
+exit 0
+step variadic-ignored-ok-src
+run check --manifest-path "{{dir}}/app_variadic_ignored_ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
