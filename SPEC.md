@@ -6771,10 +6771,16 @@ guards.
   including through imports. Function-valued storage remains assignable.
 - The place is evaluated first, left-to-right through its receiver and
   projections, retaining each receiver and index value before evaluating
-  `expr` once. Rebinding a receiver or changing an index does not retarget the
-  store: a reference, slice, or Box receiver keeps the storage it selected. A
-  by-value array, dynamic-array, struct or tuple receiver is its variable's own
-  storage, so assigning that variable in `expr` writes the same storage the
+  `expr` once. Changing an index variable does not retarget the store. While an
+  index or `expr` runs, every `Box`, reference, or `Slice` reference that the
+  store goes through (and any value containing it) is borrowed shallowly: an
+  index or `expr` that moves, swaps, assigns, or mutably borrows one is
+  rejected (`E0207`), and `let` can bind the index or `expr` before the `set!`.
+  The contents behind a `Box` or reference are not borrowed by this hold, so
+  `expr` may read, reborrow, mutate, or grow them (for example growing an array
+  inside a `Box` or taking and replacing a stored field). A by-value array,
+  dynamic-array, struct, or tuple receiver is its variable's own storage, so
+  assigning or growing that variable in `expr` writes the same storage the
   store then updates, and the two variables never share storage afterwards.
   An array-element place denotes that logical index in the selected
   array: after `expr`, the store checks the current length and uses the current

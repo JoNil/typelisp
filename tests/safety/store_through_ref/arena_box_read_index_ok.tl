@@ -1,0 +1,13 @@
+(import stdlib.arena)
+
+(define (go [o : (& (arena.Arena p))]) : i64
+  (let
+    [b (in-arena o (box (array (cast 5 : i64) (cast 6 : i64))))]
+    (begin
+      (set! (array-ref (deref b) (- (array-ref (deref b) 0) 4)) 42)
+      (array-ref (deref b) 1))))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    (go (& o))))

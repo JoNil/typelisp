@@ -15,7 +15,8 @@
     (if (< parent 0)
       -1
       parent)
-    exclusive?))
+    exclusive?
+    false))
 
 (define (loan-test-op [kind : i64] [loan : i64] [place : i64]) : own.OwnershipInstruction
   (match kind
