@@ -73735,40 +73735,47 @@
         -1))
     (cload.compiler-load-provider-stdlib)))
 
+(define (tc-mod-in? [m : (& str)] [p : (& str)]) : bool
+  (or (string.eq m p) (tc-string-prefix? m (str_cat.str-cat p "."))))
+
+(define (tc-stdlib-macro-prov [ctx : TcContext] [g : (& str)]) : i64
+  (let
+    [sl (tc-qualified-name-last-slash g)]
+    [p
+      (if (and (tc-string-prefix? g "stdlib.") (> sl 0))
+        (macro-def-prov-id
+          ctx
+          -1
+          (ci.intern (string.substring g 0 sl))
+          (ci.intern
+            (string.substring g (+ sl 1) (- (- (string.string-length g) sl) 1))))
+        -1)]
+    (if (=
+      (tc-provider-id-for-provenance ctx p)
+      (cload.compiler-load-provider-stdlib))
+      p
+      -1)))
+
 (define (tc-stdlib-macro-ok? [ctx : TcContext] [g : (& str)] [t : (& str)]) : bool
   (let
     [s (tc-sealed-module-generator t)]
     [u? (string.eq (& s) "")]
-    [sl (tc-qualified-name-last-slash g)]
     (or
-      (not (or (string.eq t "stdlib") (tc-string-prefix? t "stdlib.")))
+      (not (tc-mod-in? t "stdlib"))
       (and
         u?
         (= (tc-context-provider-id ctx) (cload.compiler-load-provider-stdlib)))
       (and
-        (tc-string-prefix? g "stdlib.")
-        (> sl 0)
-        (let
-          [m (string.substring g 0 sl)]
-          [nm
-            (string.substring g (+ sl 1) (- (string.string-length g) (+ sl 1)))]
-          (and
-            (=
-              (macro-hygiene-definition-provider-id
-                ctx
-                -1
-                (ci.intern-borrowed (& m))
-                (ci.intern nm))
-              (cload.compiler-load-provider-stdlib))
-            (if u?
-              (or
-                (string.eq t (& m))
-                (tc-string-prefix? t (str_cat.str-cat m ".")))
-              (or
-                (string.eq g (& s))
-                (and
-                  (string.eq g "stdlib.sort/vec")
-                  (string.eq (& s) "stdlib.vector/vector"))))))))))
+        (>= (tc-stdlib-macro-prov ctx g) 0)
+        (if u?
+          (tc-mod-in?
+            t
+            (& (string.substring g 0 (tc-qualified-name-last-slash g))))
+          (or
+            (string.eq g (& s))
+            (and
+              (string.eq g "stdlib.sort/vec")
+              (string.eq (& s) "stdlib.vector/vector"))))))))
 
 (define (tc-stdlib-reserved-msg [m : (& str)])
   (:cold) : String
@@ -73790,46 +73797,39 @@
 
 (define (tc-stdlib-decl-ok
   [ctx : TcContext]
-  [decls : (& ast.AstDeclList)]
-  [cur : i64]
-  [paths : (& ast.AstDeclPathList)]
+  [ds : (& ast.AstDeclList)]
+  [i : i64]
+  [ps : (& ast.AstDeclPathList)]
   [pi : i64]
   [fb : (& str)]) : ResultTcSourcePolicyDiagnostic
   (let
-    [d (ast.ast-decl-list-ref-borrowed decls cur)]
+    [d (ast.ast-decl-list-ref-borrowed ds i)]
     [id
       (match d
         [(or (Module x) (ModuleBody x _)) x]
         [_ 0])]
     [m (tc-env-key-name-text id)]
-    (unless
-      (or (string.eq (& m) "stdlib") (tc-string-prefix? (& m) "stdlib."))
-      (return Ok))
-    (let
-      [p
-        (ast.ast-decl-path-list-provenance-id
-          paths
-          pi
-          (tc-context-provider-provenance-id ctx))]
-      [h (tc-tli-hydrated-module-provenance-id ctx id)]
-      (when
-        (or
-          (and (>= h 0) (= p h))
-          (=
-            (tc-provider-id-for-provenance ctx p)
-            (cload.compiler-load-provider-stdlib))
-          (tc-macro-module-generated-target? (tc-context-macro-state ctx) id)
-          (= p (ci.intern-borrowed "<stdlib-generated>"))
-          (cload.compiler-load-stdlib-file-ok? p (& m)))
-        (return Ok))
+    [p
+      (ast.ast-decl-path-list-provenance-id
+        ps
+        pi
+        (tc-context-provider-provenance-id ctx))]
+    (if (or
+      (not (tc-mod-in? (& m) "stdlib"))
+      (tc-tli-hydrated-row? ctx id p)
+      (=
+        (tc-provider-id-for-provenance ctx p)
+        (cload.compiler-load-provider-stdlib))
+      (cload.compiler-load-stdlib-file-ok? p (& m)))
+      Ok
       (Err
         (box
           (tc-typecheck-diag-with-path
             (tc-context-pools-ref (& ctx))
-            decls
-            (+ decls.offset cur)
+            ds
+            (+ ds.offset i)
             d
-            (ast.ast-decl-path-list-get paths pi (string.copy fb))
+            (ast.ast-decl-path-list-get ps pi (string.copy fb))
             (tc-stdlib-reserved-msg (& m))))))))
 
 (define (macro-admit-target!
@@ -73841,18 +73841,18 @@
   (let
     [st (tc-context-macro-state ctx)]
     [t (tc-env-key-name-text tid)]
-    [hw? (and note? (tc-macro-module-handwritten? st tid))]
-    (if (or hw? (not (tc-stdlib-macro-ok? ctx g (& t))))
-      (Err
-        (macro-diag-box
-          (MacroOutput)
-          call
-          (if hw?
-            (macro-handwritten-module-target-message (& t))
-            (tc-stdlib-reserved-msg (& t)))))
-      (begin
+    (cond
+      [(and note? (tc-macro-module-handwritten? st tid))
+        (Err
+          (macro-diag-box
+            (MacroOutput)
+            call
+            (macro-handwritten-module-target-message (& t))))]
+      [(not (tc-stdlib-macro-ok? ctx g (& t)))
+        (Err (macro-diag-box (MacroOutput) call (tc-stdlib-reserved-msg (& t))))]
+      [else
         (when note? (tc-macro-note-generated-target-module! st tid))
-        Ok))))
+        Ok])))
 
 (define (tc-sealed-module-generator [module : (& str)]) : String
   (cond
@@ -127454,32 +127454,35 @@
     [out : ast.AstDeclPathList
       (ast.ast-decl-path-list-with-capacity (ast.ast-decl-list-len decls))]
     [count : i64 (ast.ast-decl-list-len decls)]
-    [owner-id : i64
-      (if (>= (tc-macro-walk-field state macro-active-decl-owner-id) 0)
-        (tc-macro-walk-field state macro-active-decl-owner-id)
-        cbi.compiler-builtin-id-fix-empty)]
-    [base-prov : i64
-      (if (>= (tc-macro-walk-field state macro-active-decl-provenance-id) 0)
-        (tc-macro-walk-field state macro-active-decl-provenance-id)
-        cbi.compiler-builtin-id-fix-empty)]
     (for [index (iterator.range 0 count)]
       (ast.ast-decl-path-list-push-with-owner-and-provenance-id
         (&mut out)
         (ci.intern-str path-id)
-        owner-id
-        (match (ast.ast-decl-list-ref-borrowed decls index)
-          [(Module mid)
-            (if (and
-              (tc-macro-module-generated-target? state mid)
-              (let
-                [nm (tc-env-key-name-text mid)]
-                (or
-                  (string.eq (& nm) "stdlib")
-                  (tc-string-prefix? (& nm) "stdlib."))))
-              (ci.intern-borrowed "<stdlib-generated>")
-              base-prov)]
-          [_ base-prov])))
+        (if (>= (tc-macro-walk-field state macro-active-decl-owner-id) 0)
+          (tc-macro-walk-field state macro-active-decl-owner-id)
+          cbi.compiler-builtin-id-fix-empty)
+        (if (>= (tc-macro-walk-field state macro-active-decl-provenance-id) 0)
+          (tc-macro-walk-field state macro-active-decl-provenance-id)
+          cbi.compiler-builtin-id-fix-empty)))
     out))
+
+(define (macro-stamp-stdlib!
+  [ctx : TcContext]
+  [g : (& str)]
+  [d : (& ast.AstDeclList)]
+  [ps : (& ast.AstDeclPathList)]) : unit
+  (let
+    [p (tc-stdlib-macro-prov ctx g)]
+    (when
+      (>= p 0)
+      (for [i (iterator.range 0 (ast.ast-decl-list-len d))]
+        (when
+          (tc-mod-in?
+            (& (tc-env-key-name-text (ast.ast-decl-list-module-id-at d i 0)))
+            "stdlib")
+          (set!
+            (array-ref ps.owner-ids (+ (array-length ps.slots) ps.offset i))
+            p))))))
 
 (define (macro-decls-final-module-id
   [decls : (& ast.AstDeclList)]
@@ -128959,7 +128962,6 @@
   [wrapped : ast.AstDeclList]
   [call-id : i64]) : ResultMacroDeclExpansion
   (let
-    [pools (tc-context-pools-ref (& ctx))]
     [job : TcJobState (tc-context-job-state ctx)]
     [state : TcMacroState (tc-job-state-macro-state job)]
     [count : i64 (ast.ast-decl-list-len (& wrapped))]
@@ -128983,7 +128985,7 @@
                   macro-name
                   (&
                     (ast.ast-expr-segment-bases-get
-                      (ast.ast-node-pool-context-expr-segment-bases pools)
+                      (tc-context-expr-bases ctx)
                       call-id))
                   next
                   true)))
@@ -129011,7 +129013,7 @@
       (let
         [group (& (array-ref groups i))]
         (match (macro-decls-splice-admit
-          pools
+          (tc-context-pools-ref (& ctx))
           job
           state
           group.owner
@@ -129057,6 +129059,7 @@
             (& out)
             (tc-macro-call-site-state-active-path-id
               (tc-job-state-macro-call-sites job)))]
+        (macro-stamp-stdlib! ctx macro-name (& out) (& paths))
         (Ok out paths)))))
 
 (define (macro-decls-splice-with-memo
@@ -132036,37 +132039,32 @@
               (- (- count physical) 1))]
           summary.source-path-id)))))
 
+(define (macro-def-prov-id [ctx : TcContext] [d : i64] [m : i64] [n : i64]) : i64
+  (let
+    [s (tc-context-symbols ctx)]
+    [r
+      (if (>= d 0)
+        d
+        (let
+          [h
+            (csym.compiler-symbols-lookup-macro-in-module-id-or
+              s
+              m
+              n
+              (csym.compiler-symbols-missing-handle))]
+          (if (csym.compiler-symbols-handle-found? h)
+            (csym.compiler-symbol-handle-index h)
+            -1)))]
+    (if (>= r 0)
+      (csym.compiler-symbols-provenance-id-at-index-or s r -1)
+      (macro-surface-call-decl-source-path-id (tc-context-macro-state ctx) m n))))
+
 (define (macro-hygiene-definition-provider-id
   [ctx : TcContext]
-  [declaration-id : i64]
-  [definition-module-id : i64]
-  [macro-name-id : i64]) : i64
-  (let
-    [prov-id : i64
-      (if (>= declaration-id 0)
-        (csym.compiler-symbols-provenance-id-at-index-or
-          (tc-context-symbols ctx)
-          declaration-id
-          -1)
-        (let
-          [handle : i64
-            (csym.compiler-symbols-lookup-macro-in-module-id-or
-              (tc-context-symbols ctx)
-              definition-module-id
-              macro-name-id
-              (csym.compiler-symbols-missing-handle))]
-          (if (csym.compiler-symbols-handle-found? handle)
-            (csym.compiler-symbols-provenance-id-at-index-or
-              (tc-context-symbols ctx)
-              (csym.compiler-symbol-handle-index handle)
-              -1)
-            (macro-surface-call-decl-source-path-id
-              (tc-context-macro-state ctx)
-              definition-module-id
-              macro-name-id))))]
-    (if (>= prov-id 0)
-      (tc-provider-id-for-provenance ctx prov-id)
-      (cload.compiler-load-provider-unknown))))
+  [d : i64]
+  [m : i64]
+  [n : i64]) : i64
+  (tc-provider-id-for-provenance ctx (macro-def-prov-id ctx d m n)))
 
 (define (macro-surface-call-decl-fill-in-module
   [expr-bases : i64]
@@ -149581,6 +149579,9 @@
               (ast.ast-decl-list-prepend-builder
                 (ast.ast-decl-module-id module-id)
                 (macro-module-import-marker-decls target-module-id alias span))))])]
+    (match (& result)
+      [(Ok d ps) (macro-stamp-stdlib! ctx macro-name d ps)]
+      [_ unit])
     (macro-materialized-record-result
       (tc-context-macro-state ctx)
       identity
@@ -149891,6 +149892,11 @@
                                         (tc-macro-call-site-state-active-path-id
                                           (tc-job-state-macro-call-sites
                                             (tc-context-job-state call-ctx))))]
+                                    (macro-stamp-stdlib!
+                                      call-ctx
+                                      (& macro-display)
+                                      (& expanded)
+                                      (& expanded-paths))
                                     (return (Ok expanded expanded-paths))))))
                             (macro-decl-expansion-with-frame
                               call-ctx

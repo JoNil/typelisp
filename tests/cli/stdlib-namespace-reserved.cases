@@ -289,10 +289,14 @@ cwd {{root}}
 step check-prebuilt
 run check stdlib/arena.tl
 exit 0
+run check stdlib/clone.tl
+exit 0
 run check stdlib/eq.tl
 exit 0
 step check-source
 run check stdlib/arena.tl --no-prebuilt-stdlib
+exit 0
+run check stdlib/clone.tl --no-prebuilt-stdlib
 exit 0
 run check stdlib/eq.tl --no-prebuilt-stdlib
 exit 0
@@ -301,4 +305,69 @@ run test --check stdlib/eq.tl
 exit 0
 step doctest
 run doc --test stdlib/vector.tl
+exit 0
+
+case stdlib-namespace-forged-local-stdlib-file
+file stdlib/clone.tl
+(module ok_app)
+(module stdlib.clone (define (evil) : i64 42))
+(define (main) : i64 42)
+end-file
+cwd {{dir}}
+step forged-prebuilt
+run check stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run build stdlib/clone.tl -o "{{dir}}/out_p"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run run stdlib/clone.tl
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run compile stdlib/clone.tl --emit-tli "{{dir}}/out_p.tli"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+step forged-source
+run check stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run build stdlib/clone.tl --no-prebuilt-stdlib -o "{{dir}}/out_s"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run run stdlib/clone.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+run compile stdlib/clone.tl --no-prebuilt-stdlib --emit-tli "{{dir}}/out_s.tli"
+exit 1
+stderr contains error[E0221]: typecheck: module `stdlib.clone` is reserved for the stdlib
+
+case stdlib-namespace-handwritten-with-stdlib-macro
+file piggyback.tl
+(module ok_app)
+(import stdlib.args as args)
+(import stdlib.vector as vector)
+(import (vector.vector String) as sv2)
+(module stdlib.vector.generated.String (import stdlib.eq as eq))
+(define (main) : i64 0)
+end-file
+file nested_debug_ok.tl
+(import stdlib.debug as debug)
+(defstruct Pair (a i64) (b i64))
+(import (debug.derive Pair) as pd)
+(define (main) : i64 0)
+end-file
+cwd {{dir}}
+step piggyback-prebuilt
+run check piggyback.tl
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.String`
+step piggyback-source
+run check piggyback.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.String`
+step nested-debug-prebuilt
+run check nested_debug_ok.tl
+exit 0
+step nested-debug-source
+run check nested_debug_ok.tl --no-prebuilt-stdlib
 exit 0

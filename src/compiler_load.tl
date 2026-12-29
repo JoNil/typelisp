@@ -19308,42 +19308,39 @@
       (compiler-load-source-settled? state source-id module-path)
       (and
         (< (compiler-load-session-state-stdlib-claimant state module-path) 0)
-        (match (compiler-load-session-state-peek-source-text state (& path))
-          [(OkIoString text)
-            (match (compiler-load-verified-embedded-projection-for-disk
-              state
-              (& (compiler-load-stdlib-suffix module-path))
-              (& text))
-              [(CompilerEmbeddedStdlibSomeSource _) true]
-              [_ false])]
-          [_ false])))))
+        (=
+          (compiler-load-session-state-stdlib-equivalence-outcome
+            state
+            (& (compiler-load-stdlib-suffix module-path))
+            (& path))
+          1)))))
 
 (define (compiler-load-stdlib-file-ok? [sid : i64] [mod : (& str)]) : bool
-  (and
-    (> sid 1)
-    (ci.intern-renderable-id? sid)
-    (let
-      [p (ci.intern-str sid)]
-      [mp (compiler-load-dotted-module-path-uncached mod)]
-      (and
-        (not (compiler-load-synthetic-provenance-path? (& p)))
-        (compiler-load-stdlib-import? (& mp))
-        (compiler-load-path-suffix?
-          (& (compiler-load-normalize-path (& p)))
-          (& mp))
-        (or
-          (and
-            (string.eq (& p) (& mp))
-            (compiler-load-embedded-stdlib-provider-path? (& p)))
-          (compiler-load-source-from-stdlib?
-            (& compiler-load-active-session-state)
-            sid
-            (& mp))
-          (match (compiler-load-resolve-stdlib-root
-            (& (compiler-load-stdlib-suffix (& mp)))
-            (& (compiler-load-session-stdlib-roots-snapshot)))
-            [(RootFound f) (= (compiler-load-same-disk-file (& p) (& f)) 1)]
-            [_ false]))))))
+  (unless (and (> sid 1) (ci.intern-renderable-id? sid)) (return false))
+  (let
+    [st (& compiler-load-active-session-state)]
+    [p (ci.intern-str sid)]
+    [mp (compiler-load-dotted-module-path-uncached mod)]
+    [suf (compiler-load-stdlib-suffix (& mp))]
+    (and
+      (not (compiler-load-synthetic-provenance-path? (& p)))
+      (compiler-load-stdlib-import? (& mp))
+      (compiler-load-path-suffix?
+        (& (compiler-load-normalize-path (& p)))
+        (& mp))
+      (or
+        (compiler-load-source-settled? st sid (& mp))
+        (match (compiler-load-resolve-stdlib-root
+          (& suf)
+          (& (compiler-load-session-stdlib-roots-snapshot)))
+          [(RootFound f) (= (compiler-load-same-disk-file (& p) (& f)) 1)]
+          [_
+            (=
+              (compiler-load-session-state-stdlib-equivalence-outcome
+                st
+                (& suf)
+                (& p))
+              1)])))))
 
 (define (compiler-load-source-label [source-id : i64] [module-id : i64])
   (:cold) : String
