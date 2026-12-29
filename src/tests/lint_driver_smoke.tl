@@ -740,6 +740,22 @@
     "target/lint_unsafe_operands/spmd_active.tl"
     "(defmacro (mactive [p : Expr]) : Expr
   `(foreach-active [lane : i64] (let [_ (unsafe (ptr-read ,p))] unit)))")
+  (lint-driver-smoke-write-text
+    "target/lint_unsafe_operands/select_macros.tl"
+    "(defstruct OpaqueVal (:opaque) (v i64))
+(define (make-opaque) : OpaqueVal (OpaqueVal 1))
+(defmacro (tup-of-refs [r : Expr] [p : Expr]) : Expr
+  `(tuple (begin (unsafe (deref ,p).x) ,r) ,r))
+(defmacro (arr-of-refs [r : Expr] [p : Expr]) : Expr
+  `(array (begin (unsafe (deref ,p).x) ,r) ,r))
+(defmacro (tup-caller [r : Expr] [e : Expr]) : Expr
+  `(tuple (begin ,e ,r) ,r))
+(defmacro (arr-caller [r : Expr] [e : Expr]) : Expr
+  `(array (begin ,e ,r) ,r))
+(defmacro (mut-box-caller [r : Expr] [e : Expr]) : Expr
+  `(&mut (deref (deref (begin ,e ,r)))))
+(defmacro (deref-caller [r : Expr] [e : Expr]) : Expr
+  `(deref (begin ,e ,r)))")
   (let
     [imported
       (driver_tests.selfhost-lint-source-with-roots-and-options
@@ -958,6 +974,46 @@
 (define (main) : i64 0)"
         (lint_svec.new)
         false)]
+    [select-and-splices
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/selectcaller.tl"
+        "(import select_macros as m)
+(defstruct Pair (x i64))
+(define (s-tup [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (s-arr [bb : (Box Pair)]) : i64
+                 (unsafe (deref bb).x))
+(define (id-mut [x : (&mut a i64)]) : (&mut a i64) x)
+(define (t-col [b : (Box i64)] [p : (Ptr Pair)]) : i64
+  (let [r (& (deref b))] [v (tuple-ref (m.tup-of-refs r p) 0)] (deref v)))
+(define (a-col [b : (Box i64)] [p : (Ptr Pair)]) : i64
+  (let [r (& (deref b))] [v (array-ref (m.arr-of-refs r p) 0)] (deref v)))
+(define (t-splice [b : (Box i64)] [p : (Ptr Pair)]) : i64
+  (unsafe (let [r (& (deref b))] [v (tuple-ref (m.tup-caller r (deref p).x) 0)] (deref v))))
+(define (a-splice [b : (Box i64)] [p : (Ptr Pair)]) : i64
+  (unsafe (let [r (& (deref b))] [v (array-ref (m.arr-caller r (deref p).x) 0)] (deref v))))
+(define (m-splice [r : (&mut (Box i64))] [p : (Ptr Pair)]) : i64
+  (unsafe (deref (id-mut (m.mut-box-caller r (deref p).x)))))
+(define (ref-chain-splice [r : (& (& Pair))] [p : (Ptr Pair)]) : i64
+  (unsafe (deref (& (deref (m.deref-caller r (deref p).x)).x))))
+(define (rep-splice [r : (&mut Pair)] [p : (Ptr Pair)]) : i64
+  (unsafe (replace! (m.deref-caller r (deref p).x).x 2)))
+(define (match-splice [r : (& Pair)] [p : (Ptr Pair)]) : i64
+  (unsafe (match (m.deref-caller r (deref p).x) [(Pair v) v])))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
+    [opaque-scrut
+      (driver_tests.selfhost-lint-source-with-roots-and-options
+        "target/lint_unsafe_operands/opaquescrut.tl"
+        "(import select_macros as m)
+(defstruct Pair (x i64))
+(define (unused [bb : (Box Pair)]) : i64 (unsafe (deref bb).x))
+(define (bad [r : (& m.OpaqueVal)] [p : (Ptr Pair)]) : i64
+  (unsafe (match (m.deref-caller r (deref p).x) [_ 0])))
+(define (main) : i64 0)"
+        (lint_svec.new)
+        false)]
     (let
       [lines : (Array i64 3) (array 4 6 12)]
       (unless (= imported.len (array-length lines)) (return 184))
@@ -1080,6 +1136,18 @@
                 (lint_core.lint-rule-unused-unsafe-id)
                 (array-ref wlines i))
               (return 199))))
+        (let
+          [clines : (Array i64 2) (array 4 6)]
+          (unless (= select-and-splices.len 2) (return 200))
+          (for [i (iterator.range 0 2)]
+            (unless
+              (lint-driver-smoke-finding-rule-line-ok?
+                select-and-splices
+                i
+                (lint_core.lint-rule-unused-unsafe-id)
+                (array-ref clines i))
+              (return 201))))
+        (unless (= opaque-scrut.len 0) (return 202))
         0])))
 
 (define (lint-driver-smoke-unused-unsafe-self-test) : i64
