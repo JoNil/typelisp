@@ -133800,18 +133800,25 @@
             macro-name))))
     out))
 
-;; If plain NAME matches an enclosing template type parameter in STATE, its own
-;; name; otherwise NAME.
-(define (macro-template-type-param-own-name [state : TcMacroState] [name : i64]) : i64
+;; If NAME matches an enclosing template type parameter in STATE, its own name;
+;; otherwise NAME. With PLAIN-ONLY?, only plain source text matches (hygiene).
+(define (macro-template-type-param-own-name
+  [state : TcMacroState]
+  [name : i64]
+  [plain-only? : bool]) : i64
   (let
     [params : (__tl_dyn-array i64)
       (tc-macro-walk-field state macro-template-type-params)]
+    [len : i64 (array-length params)]
     (when
-      (and (> (array-length params) 0) (ci.intern-renderable-id? name))
+      (and (> len 0) (or (not plain-only?) (ci.intern-renderable-id? name)))
       (let
-        [own : i64 (spec.spec-type-param-own-name name 0)]
-        (for [param (& params)]
-          (when (= (deref param) own) (return own))))))
+        [at : i64 0]
+        (while (< (+ at 1) len)
+          (when
+            (= (array-ref params at) name)
+            (return (array-ref params (+ at 1))))
+          (+= at 2)))))
   name)
 
 ;; A type name in the output of MACRO-NAME. A plain one spelled like a type
@@ -133821,7 +133828,7 @@
   [macro-name : MacroHygieneContext]
   [name : i64]) : i64
   (let
-    [own : i64 (macro-template-type-param-own-name env.state name)]
+    [own : i64 (macro-template-type-param-own-name env.state name true)]
     (if (!= own name)
       own
       (macro-hygiene-rename-var-id env macro-name -1 name))))
@@ -137098,7 +137105,7 @@
     (& (macro-type-arg-map ctx qualify? (ast.ty-node-get id)))))
 
 ;; Rewrite bare type names in TY: module-qualify when QUALIFY?, otherwise map
-;; plain enclosing template type parameters to their own names (#12853).
+;; enclosing template type parameters (plain or hygienic) to their own names.
 (define (macro-type-arg-map
   [ctx : TcContext]
   [qualify? : bool]
@@ -137108,12 +137115,18 @@
       (Var
         (if qualify?
           (macro-type-arg-module-qualify-id ctx id)
-          (macro-template-type-param-own-name (tc-context-macro-state ctx) id)))]
+          (macro-template-type-param-own-name
+            (tc-context-macro-state ctx)
+            id
+            false)))]
     [(VarArgs id lifetimes)
       (VarArgs
         (if qualify?
           (macro-type-arg-module-qualify-id ctx id)
-          (macro-template-type-param-own-name (tc-context-macro-state ctx) id))
+          (macro-template-type-param-own-name
+            (tc-context-macro-state ctx)
+            id
+            false))
         lifetimes)]
     [_
       (ast.ast-type-map-children
@@ -137176,7 +137189,7 @@
 (define (macro-type-arg
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
-  [arg : (& ast.AstExpr)]) : ResultMacroTypeArg
+  [arg : (& arg ast.AstExpr)]) : ResultMacroTypeArg
   (tc-context-capture-active-pools! ctx)
   (match (ctfe_support.ctfe-expr-to-type
     arg
@@ -137185,13 +137198,21 @@
     (tc-context-comptime-fuel ctx))
     [(Ok raw-ty _)
       (let
+        [uview
+          (ast.ast-expr-unspan-view-with-segment-bases
+            (tc-context-expr-bases ctx)
+            arg)]
         [ty : ast.AstType
-          (if (>
-            (array-length
-              (tc-macro-walk-field
-                (tc-context-macro-state ctx)
-                macro-template-type-params))
-            0)
+          (if (and
+            (>
+              (array-length
+                (tc-macro-walk-field
+                  (tc-context-macro-state ctx)
+                  macro-template-type-params))
+              0)
+            (match (ast.ast-expr-unspan-view-ref (& uview))
+              [(TypeLiteral _) false]
+              [_ true]))
             (macro-type-arg-map ctx false raw-ty)
             raw-ty)]
         (match (macro-type-arg-source-policy-ok ctx (& ty))
@@ -146920,19 +146941,29 @@
             (& call-expr)
             "typecheck: module-scope macro placeholder must be a call"))])))
 
+;; Flat (raw-param-id, own-id) pairs for PARAMS, or (-1, -1) for other params.
 (define (macro-type-param-names [params : (& ast.AstParamList)]) : (__tl_dyn-array
     i64)
   (let
     [count : i64 (ast.ast-param-list-len params)]
-    [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [names : (__tl_dyn-array i64) (__tl_make-array i64 (* count 2))]
     (for [index (iterator.range 0 count)]
-      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-        [(Param name ty comptime?)
-          (set!
-            (array-ref names index)
-            (if (and comptime? (tc-macro-type-param-kind? (& ty)))
-              (spec.spec-type-param-own-name name index)
-              -1))]))
+      (let
+        [slot : i64 (* index 2)]
+        (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+          [(Param name ty comptime?)
+            (let
+              [type? : bool (and comptime? (tc-macro-type-param-kind? (& ty)))]
+              (set!
+                (array-ref names slot)
+                (if type?
+                  name
+                  -1))
+              (set!
+                (array-ref names (+ slot 1))
+                (if type?
+                  (spec.spec-type-param-own-name name index)
+                  -1)))])))
     names))
 
 (define (macro-expand-decl

@@ -225,6 +225,53 @@ echo '(import stdlib.comptime)
 echo '(import g) (import (g.make) as l) (define (main) : i64 (l.via 3))' > main.tl
 "$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
 [ $? = 5 ] || { echo loaded >&2; cat out.txt >&2; failed=1; }
+# :Module and :Decls templates whose defining module declares `T`: bare and
+# nested macro `[t : type]` operands at index 0 and >0 must not read that `T`,
+# while another macro's quoted `T` still resolves to its own `T`.
+for params_call in \
+    '[comptime T : type] [x : T]|(type i64) 3' \
+    '[comptime U : type] [comptime T : type] [x : U] [y : T]|(type i64) (type i64) 1 3'; do
+    params=${params_call%%|*}
+    call=${params_call#*|}
+    for tyarg in 'T' '(Ptr T)'; do
+        cat > g_mod.tl <<END
+(import stdlib.comptime)
+(defstruct T (a i64) (b i64) (c i64) (d i64))
+(defmacro (make) : Module
+  \`(begin (module gen) (import k)
+    (define (f $params) : i64 (k.type-size $tyarg))))
+END
+        echo "(import g_mod) (import (g_mod.make) as l) (define (main) : i64 (l.f $call))" > main.tl
+        "$TYPELISP_UNDER_TEST" check main.tl $1 < /dev/null 2>&1 | tr -d '\r' | head -1 > out.txt
+        case "$(cat out.txt)" in
+        'error[E0201]: typecheck: unknown type T;'*) ;;
+        *) echo "mod $params $tyarg: $(cat out.txt)" >&2; failed=1 ;;
+        esac
+        cat > g_decls.tl <<END
+(import stdlib.comptime)
+(import k)
+(defstruct T (a i64) (b i64) (c i64) (d i64))
+(defmacro (mk) : Decls
+  \`(define (f $params) : i64 (k.type-size $tyarg)))
+END
+        echo "(import g_decls) $t (g_decls.mk) (define (main) : i64 (f $call))" > main.tl
+        "$TYPELISP_UNDER_TEST" check main.tl $1 < /dev/null 2>&1 | tr -d '\r' | head -1 > out.txt
+        case "$(cat out.txt)" in
+        'error[E0201]: typecheck: unknown type T;'*) ;;
+        *) echo "decls $params $tyarg: $(cat out.txt)" >&2; failed=1 ;;
+        esac
+    done
+done
+cat > g_own.tl <<END
+(import stdlib.comptime)
+(defstruct T (a i64) (b i64) (c i64) (d i64))
+(defmacro (make) : Module
+  \`(begin (module gen) (import k)
+    (define (f [comptime T : type] [x : T]) : i64 (k.own-type-size))))
+END
+echo '(import g_own) (import (g_own.make) as l) (define (main) : i64 (l.f (type i64) 3))' > main.tl
+"$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
+[ $? = 8 ] || { echo mod-own-k >&2; cat out.txt >&2; failed=1; }
 exit $failed
 end-file
 file names.tl
@@ -304,5 +351,7 @@ step rejected
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rejected
 step decls
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh decls
+step decls-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh decls --no-prebuilt-stdlib
 step names
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh names
