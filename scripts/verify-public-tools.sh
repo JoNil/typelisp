@@ -112,6 +112,7 @@ cli_transcripts_files() {
                 tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-for-owned-item-span.cases \
                 tests/cli/public-generated-decl-context.cases \
+                tests/cli/public-check-build-agree.cases \
                 tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \

@@ -20789,9 +20789,6 @@
   (cond
     [(= key -2) -2]
     [(< key 0) (csym.compiler-symbols-missing-handle)]
-    ;; An entry-module binding a named module cannot see resolves to KEY alone.
-    [(and (!= key name) (tc-entry-hidden-contains? name))
-      (tc-callee-symbol-handle ctx key)]
     [else (tc-declared-symbol-handle ctx name key)]))
 
 ;; The symbol index of the function definition or extern the declared-name key
@@ -51315,7 +51312,26 @@
 ;; wildcard or declaration-macro import always may, and so may any import
 ;; when the module is not indexed.
 (define (tc-context-imports-stdlib-string? [ctx : TcContext]) : bool
-  (tc-context-module-import-matches? ctx (tc-context-module-id ctx) -1))
+  (let
+    [module-id : i64 (tc-context-module-id ctx)]
+    [target : i64 cbi.compiler-builtin-id-fix-stdlib_dot_string]
+    (or
+      (tc-context-module-import-matches? ctx module-id -1)
+      ;; During expansion the context's program lacks the appended rows.
+      (and
+        (macro-segmented-program-active? (tc-context-job-state ctx))
+        (tc_i64_i64_map.contains?
+          (&
+            (tc-macro-walk-field
+              (tc-context-macro-state ctx)
+              macro-live-import-targets))
+          (csym.compiler-composite-pair-key-id module-id target))
+        (=
+          (tc-stdlib-module-state
+            ctx
+            target
+            cbi.compiler-builtin-id-string-length)
+          1)))))
 
 ;; `tc-decl-list-module-import-matches?` over the whole program.
 (define (tc-context-module-import-matches?
@@ -121807,7 +121823,8 @@
   (macro-live-prescan-needs-expansion bool)
   (macro-live-prescan-summary-import bool)
   (macro-live-prescan-visible-names TcNameIdList)
-  ;; The modules that a wildcard or selected import names.
+  ;; The modules that a wildcard or selected import names, and a pair key of
+  ;; each module that imports `stdlib.string` in any form with that module.
   (macro-live-import-targets tc_i64_i64_map.Map)
   (macro-expand-scratch-enabled bool)
   (macro-expand-scratch-arena i64)
@@ -122981,6 +122998,12 @@
     ;; non-inert splice fallback (macro-live-symbols-fallback).
     (ctfe_support.ctfe-module-macro-export-reset-for-state!
       (tc-macro-ctfe-state state))
+    ;; A safeguard: no target of a reused job's last program can count here.
+    (let
+      [targets : tc_i64_i64_map.Map
+        (tc-macro-walk-field state macro-live-import-targets)]
+      (tc-cache-map-clear! (&mut targets))
+      (tc-macro-walk-set! state macro-live-import-targets targets))
     (tc-macro-walk-set!
       state
       macro-live-prescan-visible-names
@@ -130413,13 +130436,19 @@
           (match kind
             [(ModuleItem _) true]
             [_ false])]
-        (when
-          (or item? (= alias cbi.compiler-builtin-id-fix-empty))
-          (let
-            [targets : tc_i64_i64_map.Map
-              (tc-macro-walk-field state macro-live-import-targets)]
-            (macro-name-set-insert! state (&mut targets) target)
-            (tc-macro-walk-set! state macro-live-import-targets targets)))
+        (let
+          [targets : tc_i64_i64_map.Map
+            (tc-macro-walk-field state macro-live-import-targets)]
+          (when
+            (or item? (= alias cbi.compiler-builtin-id-fix-empty))
+            (macro-name-set-insert! state (&mut targets) target))
+          (when
+            (= target cbi.compiler-builtin-id-fix-stdlib_dot_string)
+            (macro-name-set-insert!
+              state
+              (&mut targets)
+              (csym.compiler-composite-pair-key-id module-id target)))
+          (tc-macro-walk-set! state macro-live-import-targets targets))
         ;; Selected imports can rename a macro. Include the local spelling in
         ;; the prescan so the call reaches normal symbol-table resolution; a
         ;; selected value/type is harmless here and resolves as a non-macro.
@@ -163988,12 +164017,16 @@
   (tc-macro-walk-set! macro-state ctfe-needs-metadata true))
 
 (define (compiler-typecheck-clear-macro-expanded-source-caches-for-job!
-  [job-state : TcJobState]) : unit
+  [job-state : TcJobState]
+  [source-names : ci.InternSourceNameSessionHandle]) : unit
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
     ;; Surface summaries are about to be destroyed, but lazy macro bodies may
     ;; still need their definition-site import aliases. Distill those aliases
-    ;; into the id-only stub table while the summary strings are alive.
+    ;; into the id-only stub table while the summary strings are alive. A reused
+    ;; job is still bound to its last program's names; stubs stamped with those
+    ;; would be dropped once expansion binds SOURCE-NAMES.
+    (tc-macro-state-bind-source-names! macro-state source-names)
     (tc-lazy-import-surface-stubs-record-for-job! job-state)
     (tc-unbound-suggestion-snapshot-reset!)
     (tc-reset-shared-macro-and-job-caches! job-state macro-state)
