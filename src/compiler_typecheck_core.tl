@@ -153909,8 +153909,17 @@
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [intern-state : (&mut ci.InternCompatState)]) : ResultMacroExpand
+  ;; Expansion types operands and probes expressions speculatively (`expr-type`,
+  ;; typed and variadic parameters). The checked walk of the expanded program is
+  ;; the one that records each source binding's inlay hint; hints recorded while
+  ;; expanding macros repeat that binding once per probing macro layer.
   (let
+    [inlay-state : TcInlayHintState (tc-job-state-inlay-hints job-state)]
+    [inlay-enabled? : bool (tc-inlay-hint-enabled? inlay-state)]
     [binding : TcTypeWalkBinding (tc-type-walk-unbind!)]
+    [_inlay-off : unit
+      (unsafe
+        (set! (deref (tc-inlay-hint-state-ptr inlay-state)).enabled false))]
     [result : ResultMacroExpand
       (macro-expand-program-bound
         load-state
@@ -153923,6 +153932,11 @@
         source-root
         cfgs
         intern-state)]
+    [_inlay-restore : unit
+      (unsafe
+        (set!
+          (deref (tc-inlay-hint-state-ptr inlay-state)).enabled
+          inlay-enabled?))]
     (tc-type-walk-restore! binding)
     result))
 
