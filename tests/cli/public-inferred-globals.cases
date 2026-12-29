@@ -174,3 +174,40 @@ run build --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 1
 stderr contains error[E0202]: typecheck: call arity mismatch: t expected 0 arguments, got 1 argument
 stderr contains side.tl:4:17
+
+case inferred-globals-deep-and-root-splice
+sh cp "{{root}}/tests/integration/inferred_globals/deep_borrow/dep.tl" "{{root}}/tests/integration/inferred_globals/deep_borrow/main.tl" "{{dir}}/"
+sh mkdir -p "{{dir}}/splice" && cp "{{root}}/tests/integration/inferred_globals/root_splice_star/other.tl" "{{root}}/tests/integration/inferred_globals/root_splice_star/main.tl" "{{dir}}/splice/"
+sh cp "{{root}}/tests/safety/inferred_globals/cycle_deep_reject.tl" "{{dir}}/"
+step deep-run-o0
+run run "{{native-dir}}/main.tl" --opt-level 0
+exit 42
+step deep-run-o2
+run run "{{native-dir}}/main.tl" --opt-level 2
+exit 42
+step deep-run-source-stdlib-o0
+run run "{{native-dir}}/main.tl" --opt-level 0 --no-prebuilt-stdlib
+exit 42
+step deep-run-source-stdlib-o2
+run run "{{native-dir}}/main.tl" --opt-level 2 --no-prebuilt-stdlib
+exit 42
+step splice-run-o0
+run run "{{native-dir}}/splice/main.tl" --opt-level 0
+exit 42
+step splice-run-o2
+run run "{{native-dir}}/splice/main.tl" --opt-level 2
+exit 42
+step splice-run-source-stdlib-o0
+run run "{{native-dir}}/splice/main.tl" --opt-level 0 --no-prebuilt-stdlib
+exit 42
+step splice-run-source-stdlib-o2
+run run "{{native-dir}}/splice/main.tl" --opt-level 2 --no-prebuilt-stdlib
+exit 42
+step deep-cycle-reject
+run check "{{native-dir}}/cycle_deep_reject.tl"
+exit 1
+stderr contains error[E0206]: typecheck: cyclic inferred global `c0` requires a type annotation
+step deep-cycle-reject-source-stdlib
+run check "{{native-dir}}/cycle_deep_reject.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: cyclic inferred global `c0` requires a type annotation

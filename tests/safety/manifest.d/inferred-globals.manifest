@@ -3,6 +3,7 @@
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 inferred_global_cycle_reject|check-fail|tests/safety/inferred_globals/cycle_reject.tl|tests/safety/inferred_globals/cycle_reject.tl:5:3|error[E0206]: typecheck: cyclic inferred global `first` requires a type annotation
+inferred_global_cycle_deep_reject|check-fail|tests/safety/inferred_globals/cycle_deep_reject.tl|tests/safety/inferred_globals/cycle_deep_reject.tl:201:3|error[E0206]: typecheck: cyclic inferred global `c0` requires a type annotation
 inferred_global_cycle_field_reject|check-fail|tests/safety/inferred_globals/cycle_field_reject.tl|tests/safety/inferred_globals/cycle_field_reject.tl:13:3|error[E0206]: typecheck: cyclic inferred global `m` requires a type annotation
 inferred_global_cycle_cross_module|check-fail|tests/safety/inferred_globals/cycle_cross_module/main.tl|tests/safety/inferred_globals/cycle_cross_module/dep.tl:4:3|error[E0206]: typecheck: cyclic inferred global `a` requires a type annotation
 inferred_global_move_reject|check-fail|tests/safety/inferred_globals/move_reject.tl|tests/safety/inferred_globals/move_reject.tl:6:3|error[E0208]: typecheck: cannot move out of global `name`

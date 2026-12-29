@@ -9,3 +9,5 @@ inferred_globals_cross_right|all|0,2|tests/integration/inferred_globals/cycle_ri
 inferred_globals_dotted_paths|all|0,2|tests/integration/inferred_globals/dotted_paths/main.tl|42|-|-|sub/dep.tl|-
 inferred_globals_alias_over_global|all|0,2|tests/integration/inferred_globals/alias_over_global/main.tl|42|-|-|dep.tl|-
 inferred_globals_macro_made|all|0,2|tests/integration/inferred_globals/macro_made/main.tl|42|-|-|dep.tl makers.tl other.tl|-
+inferred_globals_deep_borrow_chain|all|0,2|tests/integration/inferred_globals/deep_borrow/main.tl|42|-|-|dep.tl|-
+inferred_globals_root_splice_star|all|0,2|tests/integration/inferred_globals/root_splice_star/main.tl|42|-|-|other.tl|-
