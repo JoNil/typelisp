@@ -153838,6 +153838,10 @@
                 [(Ok imported-decls imported-paths _ next-seen)
                   (unless
                     provided?
+                    (tc-job-state-set-tli-facts-ptr!
+                      job-state
+                      (cload.compiler-load-session-state-tli-facts-ptr
+                        load-state))
                     (let
                       [conflict : i64
                         (macro-seed-handwritten-decls!

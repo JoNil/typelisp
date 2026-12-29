@@ -353,3 +353,71 @@ step neighbors-source
 run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 42
 stderr empty
+
+case macro-handwritten-lazy-tli-generated-extend
+opt 0 2
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(defmacro (make-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (base) : i64 20)))
+(import (make-gen) as gm)
+(define (get-base) : i64 (gm.base))
+end-file
+file app_load_first/typelisp.pkg
+(package (name "app_load_first") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app_load_first/src/h.tl
+(defmacro (load-dep) : Decls
+  `(import dep.src.lib as dep_lib))
+(defmacro (ext-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (extra) : i64 22)))
+end-file
+file app_load_first/src/main.tl
+(import src.h as h)
+(h.load-dep)
+(import (h.ext-gen) as g)
+(define (main) : i64 (+ (dep_lib.get-base) (g.extra)))
+end-file
+file app_ext_first/typelisp.pkg
+(package (name "app_ext_first") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app_ext_first/src/h.tl
+(defmacro (load-dep) : Decls
+  `(import dep.src.lib as dep_lib))
+(defmacro (ext-gen) : Module
+  `(begin
+    (module dep.gen_mod)
+    (define (extra) : i64 22)))
+end-file
+file app_ext_first/src/main.tl
+(import src.h as h)
+(import (h.ext-gen) as g)
+(h.load-dep)
+(define (main) : i64 (+ (dep_lib.get-base) (g.extra)))
+end-file
+step load-first-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_load_first/target"
+run run --manifest-path "{{dir}}/app_load_first/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step load-first-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_load_first/target"
+run run --manifest-path "{{dir}}/app_load_first/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step ext-first-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_ext_first/target"
+run run --manifest-path "{{dir}}/app_ext_first/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step ext-first-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app_ext_first/target"
+run run --manifest-path "{{dir}}/app_ext_first/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
