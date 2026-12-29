@@ -8240,7 +8240,9 @@
                       [(TcSelectedResult.Err message after)
                         (TcSelectedResult.Err message after)]
                       [(TcSelectedResult.Ok value-ty value-child after)
-                        (match (tc-expect
+                        (match (tc-expect-noting-shadow
+                          ctx
+                          env
                           (& value-ty)
                           (& (tc-resolve-type ctx elem))
                           "typecheck: ptr-write! value type mismatch")
@@ -62056,7 +62058,7 @@
                 (+ index 1)
                 (Some ty))]
             [(Some want)
-              (if (tc-type-eq ty want)
+              (if (tc-coercion-invariant-equal? ctx (& want) (& ty))
                 (tc-dispatch-variant-signatures-from
                   ctx
                   dispatch-name
@@ -82733,19 +82735,33 @@
       (= end-kind (tc-arena-safe-call-kind-none))
       (let
         [resource-ty : ast.AstType (tc-type-without-regions-ref (& init-ty))]
-        (try
-          (tc-expect
-            (&
-              (tc-cleanup-param-for
-                ctx
-                env
-                (= (tc-selected-cleanup-callee-id ctx env cleanup-box) -2)
-                (& cleanup-param)
-                (& resource-ty)))
-            (& resource-ty)
-            (tc-kind-message
-              (ResourceOwnership)
-              "typecheck: with cleanup function type mismatch")))))
+        [expected-param : ast.AstType
+          (tc-cleanup-param-for
+            ctx
+            env
+            (= (tc-selected-cleanup-callee-id ctx env cleanup-box) -2)
+            (& cleanup-param)
+            (& resource-ty))]
+        (unless
+          (or
+            (tc-never-type-ref? (& init-ty))
+            (tc-coercion-equal? ctx (& expected-param) (& init-ty)))
+          (return
+            (ResultTcEnv.Err
+              (str_cat.str-cat
+                (tc-type-mismatch-message-ref
+                  (& expected-param)
+                  (& resource-ty)
+                  (&
+                    (tc-kind-message
+                      (ResourceOwnership)
+                      "typecheck: with cleanup function type mismatch")))
+                (if (tc-type-eq-ref (& expected-param) (& init-ty))
+                  "; a callback returning a loan or borrowing an argument cannot stand in for one that owns it"
+                  (tc-type-lifetime-shadow-note
+                    env
+                    (& resource-ty)
+                    (& expected-param)))))))))
     (tc-with-resource-arena-store-note!
       ctx
       env
@@ -91457,9 +91473,10 @@
               [(Some ty)
                 (match arg.expected
                   [(Some want)
-                    (if (tc-type-eq
-                      (tc-resolve-type-ref mctx (& want))
-                      (tc-resolve-type-ref mctx (& ty)))
+                    (if (tc-coercion-invariant-equal?
+                      mctx
+                      (& (tc-resolve-type-ref mctx (& want)))
+                      (& (tc-resolve-type-ref mctx (& ty))))
                       ""
                       (str_cat.str-cat
                         arg.what
@@ -91890,9 +91907,12 @@
                               (tc-result-info-err-type operand-info)]
                             [return-residual : ast.AstType
                               (tc-result-info-err-type return-info)]
-                            (if (tc-type-compatible-ref?
-                              (& return-residual)
-                              (& operand-residual))
+                            (if (or
+                              (tc-never-type-ref? (& operand-residual))
+                              (tc-coercion-equal?
+                                ctx
+                                (& return-residual)
+                                (& operand-residual)))
                               TcTryCompatible
                               (TcTryIncompatible
                                 (TcTryResidualTypeMismatch
@@ -94665,6 +94685,7 @@
 ;; binds exactly the first alternative's names at the first alternative's
 ;; types.
 (define (tc-or-alternative-bindings-ok
+  [ctx : TcContext]
   [alt-env : TcTypeEnv]
   [first-names : TcNameIdList]
   [first-types : (& (__tl_dyn-array ast.AstType))]
@@ -94692,7 +94713,7 @@
         (match (tc-lookup-id alt-env name)
           [(ResultTcType.Ok alt-ty)
             (unless
-              (tc-type-eq-ref (& first-ty) (& alt-ty))
+              (tc-coercion-invariant-equal? ctx (& first-ty) (& alt-ty))
               (return
                 (ResultTcUnit.Err
                   (tc-kind-message
@@ -94791,6 +94812,7 @@
           (match (tc-bind-or-alternative ctx env site (& ty) (& alternative))
             [(ResultTcEnv.Ok alt-env)
               (match (tc-or-alternative-bindings-ok
+                ctx
                 alt-env
                 first-names
                 first-types
@@ -99827,7 +99849,9 @@
         [ty : ast.AstType
           (match expected
             [(ast.AstMaybeType.Some want)
-              (if (tc-type-compatible? (deref (& want)) (deref (& projected)))
+              (if (or
+                (tc-never-type-ref? (& projected))
+                (tc-coercion-equal? ctx (& want) (& projected)))
                 (tc-contextual-result-type-inline want projected)
                 projected)]
             [_ projected])]
@@ -104263,7 +104287,11 @@
       (tc-type-eq-ref (& produced) (& (Expr)))
       (ctfe_support.ctfe-untyped-expr-type? produced)
       (ctfe_support.ctfe-captured-expr-type? (& produced))
-      (tc-type-compatible? expected (tc-resolve-type ctx produced)))))
+      (let
+        [resolved-produced : ast.AstType (tc-resolve-type ctx produced)]
+        (or
+          (tc-never-type-ref? (& resolved-produced))
+          (tc-coercion-equal? ctx (& expected) (& resolved-produced)))))))
 
 (define (tc-comptime-purity-error
   [pools : (& pools ast.AstNodePoolContext)]
@@ -139108,7 +139136,9 @@
                 arg
                 resolved-expected)
                 [(Ok actual)
-                  (if (tc-type-compatible-ref? (& resolved-expected) (& actual))
+                  (if (or
+                    (tc-never-type-ref? (& actual))
+                    (tc-coercion-equal? ctx (& resolved-expected) (& actual)))
                     Ok
                     (Err
                       (box
@@ -157043,9 +157073,11 @@
           [_ (deref (& cleanup-ty))]))]
     [_
       (try
-        (tc-expect
+        (tc-expect-noting-shadow
+          ctx
+          env
           (& instantiated-ty)
-          (& (tc-fn1 resource-ty (Unit)))
+          (& (tc-fn1 member-ty (Unit)))
           (tc-cleanup-member-message
             enum?
             owner-name
