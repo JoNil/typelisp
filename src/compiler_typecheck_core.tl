@@ -80582,6 +80582,29 @@
           (match (tc-place-value-type-with-access ctx env true false (& place))
             [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
             [(ResultTcType.Ok place-ty)
+              ;; A tracked arena owner's identity is its binding (#13263), and
+              ;; `replace!` returns the old handle while leaving the place live;
+              ;; an active phase token's generation is similarly bound to its
+              ;; local (#10947).
+              (let
+                [place-var : i64
+                  (tc-expr-var-name-id-ref
+                    (tc-context-expr-segment-bases ctx)
+                    (& place))]
+                (when
+                  (and
+                    (>= place-var 0)
+                    (tc-move-arena-owner-local? env place-var))
+                  (return
+                    (TcSelectedResult.Err
+                      (tc-kind-message
+                        (cdiag.CompilerTypecheckKind.ArenaOwnership)
+                        "typecheck: replace! cannot replace a tracked arena owner local")
+                      sink)))
+                (match (tc-arena-phase-token-store-ok env place-var "replace")
+                  [(ResultTcUnit.Err message)
+                    (return (TcSelectedResult.Err message sink))]
+                  [(ResultTcUnit.Ok) unit]))
               (if (and
                 (tc-cleanup-owning-aggregate-type? ctx place-ty)
                 (not (tc-replace-owned-field-place? ctx env (& place))))

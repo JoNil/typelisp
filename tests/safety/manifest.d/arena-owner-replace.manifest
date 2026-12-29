@@ -1,0 +1,9 @@
+# Safety corpus cases: replace! rejects tracked arena owner locals and active arena phase tokens with E0212, while accepting non-owner Arena locals/fields.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_owner_replace_destroy_reject|check-fail|tests/safety/arena_owner_replace_destroy_reject.tl|-|error[E0212]: typecheck: replace! cannot replace a tracked arena owner local
+arena_owner_replace_escape_reject|check-fail|tests/safety/arena_owner_replace_escape_reject.tl|-|error[E0212]: typecheck: replace! cannot replace a tracked arena owner local
+arena_owner_replace_make_reject|check-fail|tests/safety/arena_owner_replace_make_reject.tl|-|error[E0212]: typecheck: replace! cannot replace a tracked arena owner local
+arena_owner_replace_atomic_reject|check-fail|tests/safety/arena_owner_replace_atomic_reject.tl|-|error[E0212]: typecheck: replace! cannot replace a tracked arena owner local
+arena_phase_replace_reject|check-fail|tests/safety/arena_phase_replace_reject.tl|-|error[E0212]: typecheck: cannot replace an active arena phase token
+arena_non_owner_replace_ok|run-exit|tests/safety/arena_non_owner_replace_ok.tl|42|-
