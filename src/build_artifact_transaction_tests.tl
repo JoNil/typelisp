@@ -3946,6 +3946,9 @@
         "existing directory preserved"))
     ;; G. Stage directory swapped for a foreign directory before cutover fails
     ;;    pre-cutover at directory-at and does NOT delete the foreign directory.
+    ;;    On Windows, NTFS refuses renaming a directory while a live verified
+    ;;    Reader handle is open inside it (ERROR_ACCESS_DENIED / EACCES), so
+    ;;    verify that NTFS blocks the swap and clean abort leaves prior intact.
     (let
       [v
         (make-verified-primary
@@ -3959,34 +3962,48 @@
       [sname : String (string.copy (txn.verified-stage-name (& v)))]
       [orig-stage (join-path (& out) (& sname))]
       [moved-stage (join-path (& root) "moved-stage")]
-      [foreign-marker (join-path (& orig-stage) "foreign.txt")]
-      (test.assert-i64-eq
-        (fs.rename-status (& orig-stage) (& moved-stage))
-        0
-        "move stage aside")
-      (make-dir-checked (& orig-stage))
-      (write-raw-file (& foreign-marker) "do-not-delete")
-      (let
-        [req (txn.default-commit-request "primary" "auth.bin" (txn.FileData))]
-        [rep
-          (txn.commit-single-primary!
-            v
-            (& req)
-            txn.accept-all-verifier
-            rooted.never-cancelled)]
-        (test.assert-true
-          (and
-            (not rep.committed)
-            (match rep.status
-              [(CommitPreFailure) true]
-              [_ false])
-            (match rep.primary
-              [(RootedError (UnsafeResolution)) true]
-              [_ false]))
-          "swapped stage detected pre-cutover"))
-      (test.assert-true
-        (string.eq (& (read-raw-string (& foreign-marker))) "do-not-delete")
-        "foreign dir at stage-name preserved"))
+      (cfg
+        (not windows)
+        (let
+          [foreign-marker (join-path (& orig-stage) "foreign.txt")]
+          (test.assert-i64-eq
+            (fs.rename-status (& orig-stage) (& moved-stage))
+            0
+            "move stage aside")
+          (make-dir-checked (& orig-stage))
+          (write-raw-file (& foreign-marker) "do-not-delete")
+          (let
+            [req
+              (txn.default-commit-request "primary" "auth.bin" (txn.FileData))]
+            [rep
+              (txn.commit-single-primary!
+                v
+                (& req)
+                txn.accept-all-verifier
+                rooted.never-cancelled)]
+            (test.assert-true
+              (and
+                (not rep.committed)
+                (match rep.status
+                  [(CommitPreFailure) true]
+                  [_ false])
+                (match rep.primary
+                  [(RootedError (UnsafeResolution)) true]
+                  [_ false]))
+              "swapped stage detected pre-cutover"))
+          (test.assert-true
+            (string.eq (& (read-raw-string (& foreign-marker))) "do-not-delete")
+            "foreign dir at stage-name preserved"))
+        (begin
+          (test.assert-true
+            (!= (fs.rename-status (& orig-stage) (& moved-stage)) 0)
+            "windows blocks renaming stage while verified reader is live")
+          (test.assert-true
+            (not (entry-exists? (& moved-stage)))
+            "windows stage not moved while verified handle live")
+          (test.assert-true
+            (txn.cleanup-ok? (& (txn.abort-verified! v)))
+            "windows verified stage aborts cleanly"))))
     (test.assert-true
       (string.eq (& (read-raw-string (& final-path))) "prior-authoritative")
       "prior destination remained intact across all pre-cutover rejections")
