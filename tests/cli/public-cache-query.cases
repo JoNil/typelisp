@@ -348,7 +348,7 @@ tracked build output
 end-file
 sh printf '%s\t%s\n' "a/b" "$(cc_native_path "{{native-dir}}/dep")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 # The configured namespace adds 64 characters. Keep the cache fixture short
@@ -563,7 +563,7 @@ file dep/src/lib.tl
 end-file
 sh printf '%s\t%s\n' "a/b" "$(cc_native_path "{{native-dir}}/dep")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file outside
