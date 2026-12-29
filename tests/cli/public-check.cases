@@ -1334,6 +1334,8 @@ stderr empty
 stdout match Wrote[ ]
 
 
+# #11710: a qualified module import binds no bare name in a macro template;
+# bare template names use a wildcard import or the qualified alias.
 case check-imports-before-forms-lazy-import
 file root/before_lib.tl
 (define v : i64 41)
@@ -1345,7 +1347,7 @@ end-file
 file macro-before.tl
 (defmacro (m) : i64
   `(+ v 1))
-(import before_lib as o)
+(import before_lib.*)
 (defstruct Pair
   (value i64))
 (define (main) : i64 (let [v : i64 7] (m)))
@@ -1353,7 +1355,7 @@ end-file
 file macro-before-no-local.tl
 (defmacro (m) : i64
   `(+ v 1))
-(import before_lib as o)
+(import before_lib.*)
 (defstruct Pair
   (value i64))
 (define (main) : i64 (m))
@@ -1369,13 +1371,13 @@ end-file
 file macro-before-no-struct.tl
 (defmacro (m) : i64
   `(+ v 1))
-(import before_lib as o)
+(import before_lib.*)
 (define (main) : i64 (let [v : i64 7] (m)))
 end-file
 file macro-after.tl
 (import before_lib as o)
 (defmacro (m) : i64
-  `(+ v 1))
+  `(+ o.v 1))
 (defstruct Pair
   (value i64))
 (define (main) : i64 (let [v : i64 7] (m)))
@@ -1436,9 +1438,10 @@ exit 41
 step run-function-before-no-struct
 run run "{{dir}}/function-before-no-struct.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
 exit 41
-step run-macro-outside-nested-import
-run run "{{dir}}/macro-outside-nested-import.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
-exit 42
+step check-macro-outside-nested-import-is-unbound
+run check "{{dir}}/macro-outside-nested-import.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name v
 step check-macro-loads-broken
 run check "{{dir}}/macro-loads-broken.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
 exit 1
