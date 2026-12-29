@@ -24202,7 +24202,9 @@
       (match expected
         [(ast.AstMaybeType.No) (ResultTcNameId.Ok name)]
         [(ast.AstMaybeType.Some want)
-          (if (tc-bare-variant-name-gate? ctx name)
+          (if (or
+            (tc-bare-variant-name-gate? ctx name)
+            (>= name (ci.intern-structural-key-base)))
             (tc-expected-bare-variant-retarget! ctx env id name want)
             (ResultTcNameId.Ok name))])]))
 
@@ -67213,7 +67215,9 @@
                   (tc-context-expr-get ctx expr-id))
                 (match (& expr)
                   [(Var _)
-                    (if (tc-bare-variant-name-gate? ctx name)
+                    (if (or
+                      (tc-bare-variant-name-gate? ctx name)
+                      (>= name (ci.intern-structural-key-base)))
                       (let
                         [resolved
                           (try
@@ -93489,8 +93493,11 @@
               [(Var name)
                 (when
                   (and
-                    (tc-bare-variant-name-gate? ctx name)
-                    (tc-bare-variant-name-id? name)
+                    (or
+                      (and
+                        (tc-bare-variant-name-gate? ctx name)
+                        (tc-bare-variant-name-id? name))
+                      (>= name (ci.intern-structural-key-base)))
                     (not (tc-name-lexically-bound-id? env name)))
                   (let
                     [expected : i64
@@ -96489,6 +96496,90 @@
 ;; macro template produces), so lowering, specialization and the semantic
 ;; index resolve the same variant without the expected type. Typed
 ;; macro-operand checks journal the rewrite and restore the written name.
+;; The plain spelling for expected-enum bare-variant resolution: a direct
+;; source name, an unbound free template name kept out of caller capture, or
+;; a pure definition-module bare-variant `MacroGlobal` (with no non-variant
+;; value or struct conflict there), unwrapping unsettled `ExpressionName`s.
+(define (tc-expected-bare-variant-source-id
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [probe-id : i64]) : i64
+  (cond
+    [(tc-bare-variant-name-id? name-id) name-id]
+    [(or
+        (tc-name-lexically-bound-id? env name-id)
+        (tc-name-lexically-bound-id? env probe-id))
+      -1]
+    [(tc-bare-variant-name-id? probe-id) probe-id]
+    [(>= probe-id (ci.intern-structural-key-base))
+      (let
+        [session : cis.InternStructuralSessionHandle
+          (tc-context-structural-session ctx)]
+        (match (cis.intern-structural-session-macro-local-record-for-raw
+          session
+          probe-id)
+          [(Some record)
+            (if (and
+              (macro-hygiene-free-local-scope? record.scope-id)
+              (tc-bare-variant-name-id? record.source-name-id))
+              record.source-name-id
+              -1)]
+          [(No)
+            (match (cis.intern-structural-session-macro-global-record-for-raw
+              session
+              probe-id)
+              [(Some record)
+                (let
+                  [src : i64 record.source-name-id]
+                  [def-mod : i64
+                    (macro-source-module-id record.definition-module-id)]
+                  [symbols : (& ctx csym.CompilerSymbols)
+                    (tc-context-symbols ctx)]
+                  [val-sym : i64
+                    (csym.compiler-symbols-lookup-value-in-module-id-or
+                      symbols
+                      def-mod
+                      src
+                      (csym.compiler-symbols-missing-handle))]
+                  [ty-sym : i64
+                    (csym.compiler-symbols-lookup-type-in-module-id-or
+                      symbols
+                      def-mod
+                      src
+                      (csym.compiler-symbols-missing-handle))]
+                  (if (and
+                    (match record.role
+                      [(Context) true]
+                      [_ false])
+                    (tc-bare-variant-name-id? src)
+                    (tc-bare-variant-declared-name? ctx src)
+                    (>= (tc-bare-variant-module-entry def-mod src) 0)
+                    (or
+                      (not (csym.compiler-symbols-handle-found? val-sym))
+                      (=
+                        (csym.compiler-symbol-handle-kind val-sym)
+                        (csym.compiler-symbol-kind-enum-variant))
+                      (not
+                        (csym.compiler-symbols-handle-declared-in?
+                          symbols
+                          val-sym
+                          def-mod)))
+                    (not
+                      (and
+                        (csym.compiler-symbols-handle-found? ty-sym)
+                        (=
+                          (csym.compiler-symbol-handle-kind ty-sym)
+                          (csym.compiler-symbol-kind-defstruct))
+                        (csym.compiler-symbols-handle-declared-in?
+                          symbols
+                          ty-sym
+                          def-mod))))
+                    src
+                    -1))]
+              [(No) -1])]))]
+    [else -1]))
+
 (define (tc-expected-bare-variant-retarget!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -96496,11 +96587,18 @@
   [name-id : i64]
   [expected : ast.AstType]) : ResultTcNameId
   (let
+    [probe-id : i64
+      (if (tc-bare-variant-name-id? name-id)
+        name-id
+        (macro-expression-probe-name-id ctx env name-id))]
+    [source-id : i64
+      (tc-expected-bare-variant-source-id ctx env name-id probe-id)]
+    [hygienic-variant? : bool (and (>= source-id 0) (!= source-id probe-id))]
     [enum-id : i64
       (if (and
-        (tc-bare-variant-declared-name? ctx name-id)
-        (tc-enum-shaped-type? (& expected))
-        (tc-bare-variant-name-id? name-id))
+        (>= source-id 0)
+        (tc-bare-variant-declared-name? ctx source-id)
+        (tc-enum-shaped-type? (& expected)))
         (tc-expected-enum-name-id ctx expected)
         -1)]
     [handle : i64
@@ -96509,26 +96607,28 @@
         (tc-source-variant-handle-for-enum-id-or
           ctx
           enum-id
-          name-id
+          source-id
           (csym.compiler-symbols-missing-handle)))]
     (cond
       [(not (csym.compiler-symbols-handle-found? handle)) (Ok name-id)]
-      [(or
-          (let
-            [symbol : i64 (tc-visible-value-symbol-handle ctx name-id)]
-            (and
-              (csym.compiler-symbols-handle-found? symbol)
-              (!=
-                (csym.compiler-symbol-handle-kind symbol)
-                (csym.compiler-symbol-kind-enum-variant))))
-          (tc-bare-variant-struct-conflict?
-            ctx
-            (csym.compiler-symbols-lookup-type-in-module-id-or
-              (tc-context-symbols ctx)
-              (tc-context-module-id ctx)
-              name-id
-              (csym.compiler-symbols-missing-handle))
-            name-id))
+      [(and
+          (not hygienic-variant?)
+          (or
+            (let
+              [symbol : i64 (tc-visible-value-symbol-handle ctx source-id)]
+              (and
+                (csym.compiler-symbols-handle-found? symbol)
+                (!=
+                  (csym.compiler-symbol-handle-kind symbol)
+                  (csym.compiler-symbol-kind-enum-variant))))
+            (tc-bare-variant-struct-conflict?
+              ctx
+              (csym.compiler-symbols-lookup-type-in-module-id-or
+                (tc-context-symbols ctx)
+                (tc-context-module-id ctx)
+                source-id
+                (csym.compiler-symbols-missing-handle))
+              source-id)))
         (if (tc-name-lexically-bound-id? env name-id)
           (Ok name-id)
           (Err
@@ -96536,13 +96636,16 @@
               (UnboundName)
               (str_cat.str-cat
                 "typecheck: ambiguous `"
-                (ci.intern-str name-id)
+                (ci.intern-str source-id)
                 "`: both the variant "
                 (tc-env-key-name-text (tc-bare-variant-enum-name-id ctx handle))
                 "."
-                (ci.intern-str name-id)
+                (ci.intern-str source-id)
                 " and a module-level declaration of that name are visible; qualify the variant"))))]
-      [(= (tc-bare-variant-visible-handle ctx name-id) handle) (Ok name-id)]
+      [(and
+          (= source-id name-id)
+          (= (tc-bare-variant-visible-handle ctx source-id) handle))
+        (Ok name-id)]
       [(tc-name-lexically-bound-id? env name-id) (Ok name-id)]
       [else
         (let
@@ -96558,7 +96661,7 @@
                   (tc-env-key-name-text
                     (tc-bare-variant-enum-name-id ctx handle))
                   "."
-                  (ci.intern-str name-id)))
+                  (ci.intern-str source-id)))
               false)]
           (tc-dotted-macro-journal-record!
             (tc-context-macro-state ctx)
@@ -126063,20 +126166,6 @@
           (set! cursor node.parent-expansion)))
       false)))
 
-(define (macro-segmented-program-prepend-current
-  [state : TcJobState]
-  [rest : ast.AstDeclList]) : ast.AstDeclList
-  (let
-    [data : MacroSegmentedProgramViewData
-      (macro-segmented-program-normalize-head! state)]
-    [node : MacroProgramSegmentNodeData
-      (macro-program-segment-node-data data.head)]
-    (macro-decl-list-prepend-from-source
-      (ast.ast-decl-list-ref node.decls data.cursor)
-      node.decls
-      data.cursor
-      rest)))
-
 (define (macro-segmented-program-register-current-origin!
   [state : TcJobState]
   [expanded : (& expanded ast.AstDeclList)]) : unit
@@ -133273,6 +133362,45 @@
                                           env.state
                                           macro-name
                                           leading-id)]
+                                      [operand-protected? : bool
+                                        (and
+                                          (>
+                                            (tc-macro-walk-field
+                                              env.state
+                                              macro-expression-operand-depth)
+                                            0)
+                                          (not
+                                            (and
+                                              (or
+                                                tc-macro-hygiene-call-head?
+                                                env.operand?)
+                                              (macro-call-callee-maybe-macro-ref?
+                                                (tc-context-expr-bases ctx)
+                                                env.state
+                                                (& (ast.AstExpr.Var source-id)))
+                                              (match (tc-context-program ctx)
+                                                [(Program decls-box)
+                                                  (match (macro-call-decl
+                                                    (macro-hygiene-definition-context
+                                                      ctx
+                                                      macro-name.definition-module-id)
+                                                    (&
+                                                      (ast.AstExpr.Var
+                                                        source-id))
+                                                    (& (deref decls-box))
+                                                    (&
+                                                      (ast.AstExpr.Var
+                                                        source-id)))
+                                                    [(Ok
+                                                        (MacroMaybeDecl.Some
+                                                          _
+                                                          _
+                                                          _
+                                                          _
+                                                          _
+                                                          _))
+                                                      true]
+                                                    [_ false])]))))]
                                       (cond
                                         ;; A call through a qualifier only the use site supplies is looked up
                                         ;; in the definition context: the ordinary unknown qualified name.
@@ -133287,7 +133415,10 @@
                                             macro-name.definition-module-id
                                             source-id
                                             false)]
-                                        [(or lexical? use-site-alias?)
+                                        [(or
+                                            lexical?
+                                            use-site-alias?
+                                            operand-protected?)
                                           (tc-dotted-name-with-source-id
                                             (tc-macro-state-structural-session
                                               env.state)
@@ -133800,37 +133931,40 @@
                                 (macro-hygiene-prelude-macro-module?
                                   definition-module))]
                             [_ false])]))))))]
+          ;; A macro call in another macro's eagerly expanded operand can meet
+          ;; a binder that enclosing transformer will introduce from caller
+          ;; syntax, after the operand's lexical test has run. Protect the free
+          ;; template name the same way as one a visible local already shadows.
+          [protected? : bool
+            (or
+              captured?
+              (>
+                (tc-macro-walk-field env.state macro-expression-operand-depth)
+                0))]
           (cond
             [(and
-                (or captured? (macro-hygiene-cross-module? ctx macro-name))
-                (let
-                  [registries : (& ctx csym.CompilerRegistries)
-                    (tc-context-registries ctx)]
-                  (match (csym.compiler-registries-lookup-variant-key-id
-                    registries
-                    (csym.compiler-symbol-name-id-key
-                      (if (csym.compiler-symbol-root-module-id?
-                        macro-name.definition-module-id)
-                        source-id
-                        (csym.compiler-composite-pair-key-id
-                          macro-name.definition-module-id
-                          source-id))))
-                    [(Some _) true]
-                    [(None) false])))
+                (or protected? (macro-hygiene-cross-module? ctx macro-name))
+                (tc-bare-variant-declared-name? ctx source-id)
+                (>=
+                  (tc-bare-variant-module-entry
+                    (macro-source-module-id macro-name.definition-module-id)
+                    source-id)
+                  0))
               (macro-hygiene-global-id
                 session
                 macro-name.definition-module-id
                 source-id
                 false)]
             [(or
-                captured?
+                protected?
                 (and
                   tc-macro-hygiene-call-head?
                   (= source-id cbi.compiler-builtin-id-string-length)))
               (cond
-                ;; Only a call head can mean a builtin or prelude macro. In operand
-                ;; position the name may be a binder a nested macro introduces.
-                [(not tc-macro-hygiene-call-head?)
+                ;; Only a call head, or a nested macro operand that may splice
+                ;; the name into call position, can mean a builtin or prelude
+                ;; macro. In ordinary value position the name is a free local.
+                [(not (or tc-macro-hygiene-call-head? env.operand?))
                   (macro-hygiene-free-local-id env macro-name depth source-id)]
                 [else
                   (let
@@ -152732,25 +152866,46 @@
   (Ok TcContext TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (macro-expand-decls-share-current!
-  [walk-state : TcJobState]
-  [decl-path : String]
-  [decl-owner-id : i64]
-  [decl-provenance-id : i64]) : unit
-  (cfg compile-profile (compiler-tc-walk-decl-sample-note! 1))
+(define (macro-expand-decls-share-run! [walk-state : TcJobState] [count : i64]) : unit
   (let
-    [prefix : MacroSegmentedProgramFlatView
-      (macro-segmented-program-prefix-take! walk-state)]
-    [next-out : ast.AstDeclList
-      (macro-segmented-program-prepend-current walk-state prefix.decls)]
-    [next-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-        decl-path
-        decl-owner-id
-        decl-provenance-id
-        prefix.paths)]
-    (macro-segmented-program-advance! walk-state)
-    (macro-segmented-program-prefix-set! walk-state next-out next-paths)))
+    [data : MacroSegmentedProgramViewData
+      (macro-segmented-program-normalize-head! walk-state)]
+    [node : MacroProgramSegmentNodeData
+      (macro-program-segment-node-data data.head)]
+    [out : ast.AstDeclList (replace! data.prefix-rev (ast.ast-decl-list-new))]
+    [paths : ast.AstDeclPathList
+      (replace! data.prefix-paths-rev (ast.ast-decl-path-list-new))]
+    (for [index (iterator.range data.cursor (+ data.cursor count))]
+      (cfg compile-profile (compiler-tc-walk-decl-sample-note! 1))
+      (set!
+        out
+        (macro-decl-list-prepend-from-source
+          (ast.ast-decl-list-ref (& node.decls) index)
+          (& node.decls)
+          index
+          out))
+      (set!
+        paths
+        (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
+          (ast.ast-decl-path-list-get (& node.paths) index "")
+          (ast.ast-decl-path-list-owner-id
+            (& node.paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)
+          (ast.ast-decl-path-list-provenance-id
+            (& node.paths)
+            index
+            cbi.compiler-builtin-id-fix-empty)
+          paths)))
+    (set! data.prefix-rev out)
+    (set! data.prefix-paths-rev paths)
+    (+= data.cursor count)
+    (-= data.queue-len count)
+    (macro-segmented-program-view-data-set!
+      (tc-job-state-macro-program-view-address walk-state)
+      data)
+    (macro-segmented-program-normalize-head! walk-state)
+    unit))
 
 ;; The length of the run after the current `.tli`-hydrated module marker that
 ;; `macro-hydrated-inert-run-length` accepts. The run stays inside the marker's
@@ -153206,19 +153361,7 @@
                         (tc-context-expr-bases cur-ctx)
                         next-module
                         hydrated-provenance-id)]
-                    (macro-expand-decls-share-current!
-                      walk-state
-                      decl-path
-                      decl-owner-id
-                      decl-provenance-id)
-                    ;; A hydrated module's inert run shares row by row here,
-                    ;; past the per-declaration walk.
-                    (for [_ (iterator.range 0 run)]
-                      (macro-expand-decls-share-current!
-                        walk-state
-                        (macro-segmented-program-current-path walk-state)
-                        next-module
-                        hydrated-provenance-id))
+                    (macro-expand-decls-share-run! walk-state (+ run 1))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module))]
                 [_
@@ -153620,11 +153763,7 @@
                       ;; Declarations hydrated from a prebuilt `.tli` whose
                       ;; kind the expander passes through unchanged share the
                       ;; same way (see `macro-hydrated-decl-inert-kind?`).
-                      (macro-expand-decls-share-current!
-                        walk-state
-                        decl-path
-                        decl-owner-id
-                        decl-provenance-id)]
+                      (macro-expand-decls-share-run! walk-state 1)]
                     [else
                       (begin
                         (cfg
@@ -154375,6 +154514,7 @@
     [count : i64 (ast.ast-decl-list-len decls)]
     [path-count : i64 (ast.ast-decl-path-list-len paths)]
     [cur-module-id : i64 module-id]
+    [bound-owner : i64 cbi.compiler-builtin-id-fix-empty]
     [out : sym_i64_env.SymI64Env seen]
     (for [index (iterator.range 0 count)]
       (let
@@ -154389,16 +154529,18 @@
               index
               cbi.compiler-builtin-id-fix-empty)
             cbi.compiler-builtin-id-fix-empty)]
-        (if (and
-          (> (string.string-length decl-path) 0)
-          (not (= decl-owner-id cbi.compiler-builtin-id-fix-empty)))
+        (when
+          (and
+            (!= decl-owner-id bound-owner)
+            (> (string.string-length decl-path) 0)
+            (!= decl-owner-id cbi.compiler-builtin-id-fix-empty))
+          (set! bound-owner decl-owner-id)
           (set!
             out
             (sym_i64_env.sym-i64-bind-id
               out
               (cload.compiler-load-seen-path-key-id decl-owner-id cur-module-id)
-              1))
-          unit)
+              1)))
         (match (ast.ast-decl-list-ref-borrowed decls index)
           [(Module _)
             (match (array-ref decls.slots (+ decls.offset index))
@@ -154406,6 +154548,7 @@
                 (if (= name cbi.compiler-builtin-id-fix-empty)
                   unit
                   (set! out (sym_i64_env.sym-i64-bind-id out name 1)))
+                (set! bound-owner cbi.compiler-builtin-id-fix-empty)
                 (set! cur-module-id name)]
               [_ unit])]
           [_ unit])))

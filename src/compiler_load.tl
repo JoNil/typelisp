@@ -12208,7 +12208,10 @@
           (for [index (iterator.range before holder.facts.macros.len)]
             (let
               [entry (& (array-ref holder.facts.macros.slots index))]
-              [text : String (ci.intern-str entry.module-id)]
+              [source
+                (&
+                  (array-ref holder.facts.macro-sources.slots entry.source-slot))]
+              [text : String (ci.intern-str source.module-id)]
               (unless
                 (or
                   (string.eq (& text) "stdlib.core_macros")
