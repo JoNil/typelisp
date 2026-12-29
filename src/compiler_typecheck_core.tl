@@ -22676,12 +22676,16 @@
         0))))
 
 (define (tc-selected-call-abi [ctx : TcContext] [key : i64]) : TcMaybeExternAbi
-  (if (< key 0)
-    TcMaybeExternAbi.No
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) key)
-      [(Ok (Extern _ _ (Function) metadata _))
-        (TcMaybeExternAbi.Some (ast.ast-extern-metadata-abi (deref metadata)))]
-      [_ TcMaybeExternAbi.No])))
+  (let
+    [syms : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    (if (csym.compiler-symbols-decl-valid-index? syms key)
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index syms key)
+        [(Extern _ _ (Function) metadata _)
+          (match metadata
+            [(ast.AstExternMetadata.Metadata abi _ _ _ _)
+              (TcMaybeExternAbi.Some (tc-clone-ast-extern-abi abi))])]
+        [_ TcMaybeExternAbi.No])
+      TcMaybeExternAbi.No)))
 
 ;; An extern signature the call slice records: value or reference parameters
 ;; (a reference argument is lent for the call) and a value result.
@@ -115731,6 +115735,30 @@
         (tc-arena-store-record! cx u k a.cl a.idx true)]
       [_ unit])))
 
+(define (tc-arena-store-extern-callee?
+  [ctx : TcContext]
+  [direct : i64]
+  [indirect : i64]) : bool
+  (and
+    (>= direct 0)
+    (< direct indirect)
+    (let
+      [syms : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index syms direct)
+        [(Extern _ _ _ _ _)
+          (let
+            [mod-id : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                syms
+                direct
+                cbi.compiler-builtin-id-fix-empty)]
+            (if (tc-tli-hydrated-symbol? ctx mod-id direct)
+              (tc-tli-hydrated-fn-is-extern?
+                ctx
+                (tc-tli-hydrated-decl-canonical-id ctx direct))
+              true))]
+        [_ false]))))
+
 ;; A callee allocates in the arena active at its call (SPEC 3.9). Under a
 ;; scoped arena `region`, the call is rejected when the callee may store an
 ;; allocation into a global (kind 0) or, through argument `at` of type `arg`,
@@ -115742,8 +115770,9 @@
 ;; types `params`; a `foreign?` one is a C function pointer, which captures
 ;; nothing but may reach what foreign code reaches. The
 ;; summary answers once every body is checked; `arg` is No for the check made
-;; once per call. Calls in `unsafe` are exempt, and an exemption that matters
-;; uses the block.
+;; once per call. Calls in `unsafe` are exempt unless the callee is a named
+;; extern function or a C function pointer (`foreign?`), and an exemption that
+;; matters uses the block.
 (define (tc-call-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -115797,7 +115826,13 @@
             true)])]
     (when (< callee 0) (return unit))
     (let
-      [exempt : i64 (tc-arena-store-exempt ctx env)]
+      [exempt : i64
+        (if (or
+          (not (tc-in-unsafe? env))
+          foreign?
+          (tc-arena-store-extern-callee? ctx direct indirect))
+          -2
+          (tc-arena-store-exempt ctx env))]
       ;; An exemption only marks its block used, for unused-unsafe tracking.
       (when (= exempt -1) (return unit))
       (let

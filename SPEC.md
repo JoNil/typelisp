@@ -8509,8 +8509,11 @@ interface (#12790), and a dependency's closure called under the application's
 own arena (#12044).
 
 The compiler reports the result once it has checked the whole program. The
-exemption for a call inside `unsafe` covers that call only. A function parameter
-passed in `(unsafe (scoped g))` is still followed, as in
+exemption for a call inside `unsafe` covers that call only, and does not apply
+when the call's resolved callee is a named `extern` function or a C function
+pointer (`CFunc`, including extern data of `CFunc` type): calling an ordinary
+TypeLisp helper inside `unsafe` remains the way to exempt the store. A function
+parameter passed in `(unsafe (scoped g))` is still followed, as in
 `(unsafe (with-arena z (g)))`. Part of a parameter, as in
 `(unsafe (scoped h.f))`, is not checked at the callers: whoever writes the
 `unsafe` answers for it. Function values forged via `unsafe` `ptr-read` and calls
