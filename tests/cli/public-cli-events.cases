@@ -129,8 +129,19 @@ exit 2
 step failed-link
 exec "{{compiler}}" build "{{dir}}/main.tl" --message-format json --link-lib typelisp-missing-event-fixture -o "{{dir}}/absent{{exe}}" > "{{dir}}/failed"
 exit 1
+if-host windows
+# Windows rejects unresolved libraries before launching an external linker (#7424).
+sh jq -e -s '.[-1].exit_code == 1 and any(.[]; .kind == "link-plan" and .target == "windows-x86_64" and any(.inputs[]; .kind == "library" and .value == "typelisp-missing-event-fixture" and .declared_by == "--link-lib")) and any(.[]; .kind == "command-error" and (.message | contains("typelisp-missing-event-fixture"))) and all(.[]; .kind != "artifact" and .kind != "native-tool")' "{{dir}}/failed" >/dev/null
+else
 sh jq -e -s '.[-1].exit_code == 1 and any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code > 0) and all(.[]; .kind != "artifact")' "{{dir}}/failed" >/dev/null
+end-if
 test ! -e "{{dir}}/absent{{exe}}"
+step failed-linker-execution
+sh mkdir -p "{{dir}}/bad-libs" && printf 'not a valid archive\n' > "{{dir}}/bad-libs/bad.lib" && cp "{{dir}}/bad-libs/bad.lib" "{{dir}}/bad-libs/libbad.a"
+exec "{{compiler}}" build "{{dir}}/main.tl" --message-format json --link-search "{{dir}}/bad-libs" --link-lib bad -o "{{dir}}/absent-bad{{exe}}" > "{{dir}}/failed-linker"
+exit 1
+sh jq -e -s '.[-1].exit_code == 1 and any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code > 0) and all(.[]; .kind != "artifact")' "{{dir}}/failed-linker" >/dev/null
+test ! -e "{{dir}}/absent-bad{{exe}}"
 
 case package-build-events
 file prefs/typelisp/config.json

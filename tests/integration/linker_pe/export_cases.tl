@@ -111,7 +111,6 @@
     dll?
     table).result
     [(Linked image) (Image (buf.to-string image.bytes))]
-    [(NeedsHost why) (Failure why)]
     [(Failed failure) (Failure (string.copy (& failure.message)))]))
 
 (define (link-object

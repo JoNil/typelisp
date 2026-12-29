@@ -106,6 +106,7 @@ Summary:
     --link-arg <arg>\t               Pass a raw native linker argument
     --link-explain <file>\t          Write why the internal linker kept or dropped each input
     --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
+    --link-mode <auto|internal|external>\tSelect native link route (default: auto)
     --cfg <name>\t                   Enable a repeatable compile-time cfg predicate name
     --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --comptime-fuel <n>\t            Compile-time evaluation step budget per expansion or fold (1 to 1000000000; default 10000000)
@@ -241,6 +242,7 @@ Summary:
     --link-search <dir>\t            Add a source linker search path
     --link-arg <arg>\t               Pass a raw source linker argument
     --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
+    --link-mode <auto|internal|external>\tSelect native link route (default: auto)
 "
     ""))
 
@@ -656,6 +658,7 @@ Summary:
     --link-search <dir>\t            Add a native linker library search directory for source runs
     --link-arg <arg>\t               Pass a raw native linker argument for source runs
     --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
+    --link-mode <auto|internal|external>\tSelect native link route (default: auto)
     --sysroot <dir>\t                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib\t           Skip prebuilt stdlib discovery
 "
@@ -694,6 +697,7 @@ Summary:
     --message-format <human|json>\t  Write versioned NDJSON test events to stdout in json mode
     --junit <path>\t                 Also write a JUnit XML report atomically to path
     --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
+    --link-mode <auto|internal|external>\tSelect native link route (default: auto)
     --prefix-cache-stats\t           Print typecheck prefix-cache stats for a batch
     --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release\t          Package profile (default dev)

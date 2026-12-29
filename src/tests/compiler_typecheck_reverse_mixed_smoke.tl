@@ -3,6 +3,7 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_symbols as csym)
+(import compiler_symbols_tests as symbols_tests)
 (import compiler_ast_types as ast)
 (import compiler_parse_core as parser)
 (import compiler_builtin_ids as cbi)
@@ -89,9 +90,9 @@
 (defenum ReverseMixedItem (Value i64))
 (defenum ReverseMixedOther (Value i64))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (symbols_tests.build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (symbols_tests.build-compiler-registries program)
             [(Ok registries)
               (let
                 [flat-id : i64 (ci.intern "ReverseMixedItem")]

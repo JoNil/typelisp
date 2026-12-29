@@ -1542,7 +1542,8 @@
                          (n.SectionGcControl (n.KeepAllSections))
                          (n.DebugControl _)
                          (n.InterpreterControl (n.NoInterpreter))
-                         (n.WindowsImageControl _) (n.HardeningControl _))
+                         (n.WindowsImageControl _) (n.WindowsManifestControl _)
+                         (n.HardeningControl _))
                       (plan.ExternalFine)]
                     [_
                       (plan.reject
@@ -2250,6 +2251,7 @@
                         image
                         freestanding
                         ordinal)]
+                    [(n.WindowsManifestControl _) (plan.ExternalFine)]
                     [(n.DebugControl debug)
                       (emit-debug!
                         (&mut step)

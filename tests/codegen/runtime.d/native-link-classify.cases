@@ -1,0 +1,106 @@
+# One-shot native-link classification and ambient-fallback retirement (#7424).
+do none
+target -
+opt -
+
+case native-link-classify-modes-and-rejection
+file main.tl
+(define (main) : i64 42)
+end-file
+file pkg/typelisp.pkg
+(package
+  (name "classify_app")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (a "../dep_a") (b "../dep_b")))
+end-file
+file pkg/src/main.tl
+(import a.src.lib as a)
+(import b.src.lib as b)
+(define (main) : i64 (+ (a.val) (b.val)))
+end-file
+file dep_a/typelisp.pkg
+(package (name "dep_a") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file dep_a/src/lib.tl
+(define (val) : i64 20)
+end-file
+file dep_b/typelisp.pkg
+(package (name "dep_b") (version "0.1.0") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file dep_b/src/lib.tl
+(define (val) : i64 22)
+end-file
+
+sh CCV_empty=$(cc_native_path "{{dir}}/empty-config")
+sh CCV_poison="XDG_CONFIG_HOME={{empty}} APPDATA={{empty}} CC={{dir}}/no-cc TYPELISP_LINUX_CC={{dir}}/no-cc TYPELISP_WINDOWS_LINK={{dir}}/no-link LIB={{dir}}/no-lib LIBRARY_PATH={{dir}}/no-lib"
+
+# 1. Freestanding single-file and multi-archive package link internally with
+# zero toolchain profile and poisoned ambient variables.
+step internal-freestanding-source
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}" --link-mode internal --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+step internal-multi-archive-package
+exec env {{poison}} "{{compiler}}" build --manifest-path "{{dir}}/pkg/typelisp.pkg" --link-mode internal --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+exec "{{dir}}/pkg/target/dev/classify_app{{exe}}"
+exit 42
+
+# 2. --link-mode external without a selected profile fails before creating or
+# truncating the requested output.
+step external-unsealed-rejects-before-output
+sh printf 'keep-me\n' > "{{dir}}/existing{{exe}}"
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/existing{{exe}}" --link-mode external --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains toolchain profile
+sh printf 'keep-me\n' | cmp - "{{dir}}/existing{{exe}}"
+
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/never-created{{exe}}" --link-mode external --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains toolchain profile
+test ! -e "{{dir}}/never-created{{exe}}"
+
+# 3. Linux C-runtime link without a selected profile rejects before output.
+step linux-unsealed-crt-rejected
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/no-crt" --target linux-x86_64 --link-lib c --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains selected Linux toolchain profile
+test ! -e "{{dir}}/no-crt"
+
+# 4. Windows unresolved library without a selected profile rejects before
+# output (no msvc.find-tool or ambient TYPELISP_WINDOWS_LINK fallback).
+step windows-unsealed-lib-rejected
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/no-win.exe" --target windows-x86_64 --link-lib user32 --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains selected toolchain profile
+test ! -e "{{dir}}/no-win.exe"
+
+# 5. Windows raw --link-arg is rejected fail-closed in internal mode and
+# rejected as unsealed without a selected profile before output creation.
+step windows-raw-arg-rejected
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/no-raw.exe" --target windows-x86_64 --link-mode internal --link-arg -NOLOGO --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains unsafe-argument
+test ! -e "{{dir}}/no-raw.exe"
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/no-raw-auto.exe" --target windows-x86_64 --link-arg -NOLOGO --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains selected toolchain profile
+test ! -e "{{dir}}/no-raw-auto.exe"
+
+# 6. CLI validation for --link-mode and config show integration.
+step link-mode-cli-validation
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/bad{{exe}}" --link-mode bogus
+exit 1
+stderr contains invalid --link-mode
+exec env {{poison}} "{{compiler}}" build "{{dir}}/main.tl" -o "{{dir}}/dup{{exe}}" --link-mode internal --link-mode auto
+exit 1
+stderr contains --link-mode was provided more than once
+exec env {{poison}} "{{compiler}}" config show "{{dir}}/main.tl" --link-mode internal --format json --stdlib-root "{{root}}/stdlib" > "{{dir}}/cfg.json"
+exit 0
+sh jq -e 'any(.settings[]; .key == "link-mode" and .value == "internal" and .origin == "cli")' "{{dir}}/cfg.json" >/dev/null

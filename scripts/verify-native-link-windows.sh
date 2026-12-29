@@ -48,6 +48,41 @@ resolve_lld_link_command() {
     return 1
 }
 
+resolve_llvm_archiver() {
+    if command -v llvm-lib >/dev/null 2>&1; then
+        command -v llvm-lib
+        return 0
+    fi
+    if command -v llvm-lib.exe >/dev/null 2>&1; then
+        command -v llvm-lib.exe
+        return 0
+    fi
+
+    for candidate_dir in \
+        "/c/Program Files/LLVM/bin" \
+        "/c/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/Llvm/x64/bin" \
+        "/c/Program Files/Microsoft Visual Studio/2022/Professional/VC/Tools/Llvm/x64/bin" \
+        "/c/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin" \
+        "/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/Llvm/x64/bin"; do
+        if [ -x "$candidate_dir/llvm-lib.exe" ]; then
+            printf '%s\n' "$candidate_dir/llvm-lib.exe"
+            return 0
+        fi
+    done
+
+    if command -v powershell.exe >/dev/null 2>&1; then
+        ps_llvm_lib=$(powershell.exe -NoProfile -Command '$cmd = Get-Command llvm-lib.exe -ErrorAction SilentlyContinue; if ($cmd) { $cmd.Source }' |
+            tr -d '\r' |
+            sed -n '1p')
+        if [ -n "$ps_llvm_lib" ]; then
+            to_unix_path "$ps_llvm_lib"
+            return 0
+        fi
+    fi
+
+    resolve_llvm_ar
+}
+
 assert_empty() {
     file=$1
     [ ! -s "$file" ] || {
@@ -69,16 +104,11 @@ assert_contains() {
 
 run_windows_link_smoke() {
     SMOKE_NAME=$1
-    FORCED_LINK=$2
+    PROFILE_ID=$2
 
-    if [ -n "$FORCED_LINK" ]; then
-        TYPELISP_WINDOWS_LINK=$FORCED_LINK
-        export TYPELISP_WINDOWS_LINK
-        echo "[windows-native-link:$SMOKE_NAME] linker override=$TYPELISP_WINDOWS_LINK"
-    else
-        unset TYPELISP_WINDOWS_LINK LIB INCLUDE WindowsSdkDir WindowsSDKVersion VCToolsInstallDir VCToolsVersion
-        echo "[windows-native-link:$SMOKE_NAME] linker=compiler auto-discovery"
-    fi
+    unset TYPELISP_WINDOWS_LINK LIB INCLUDE WindowsSdkDir WindowsSDKVersion VCToolsInstallDir VCToolsVersion
+    export APPDATA="$WIN_PROFILE_APPDATA"
+    echo "[windows-native-link:$SMOKE_NAME] sealed profile=$PROFILE_ID"
 
     WORKDIR="$ROOT/target/native-link-windows-$SMOKE_NAME"
     rm -rf "$WORKDIR"
@@ -391,13 +421,12 @@ cp "$LINK_LIB_DIR/ffi_add7.lib" "$WORKDIR/foreign-first.lib"
 LINK_SEARCH=$(to_windows_path "$LINK_LIB_DIR")
 LINK_SEARCH_METADATA=$(printf '%s' "$LINK_SEARCH" | sed 's/\\/\\\\/g; s/"/\\"/g')
 
-# The internal PE linker takes a COFF native library found in a search path;
-# a raw linker argument keeps these links on the selected host linker. The
-# dash form passes through Git Bash unconverted.
+# Explicit --link-mode external with the selected sealed Windows profile
+# exercises the sealed Windows external link plan (#7423, #7424).
 echo "[windows-native-link] build --direct --link-lib"
 if ! "$COMPILER" build \
     --direct "$LINK_SRC" --target windows-x86_64 -o "$LINK_BIN" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/build-link.stdout" 2> "$WORKDIR/build-link.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-link.stdout" >&2 || true
@@ -424,7 +453,7 @@ echo "[windows-native-link] run --direct --link-lib"
 set +e
 "$COMPILER" run \
     --direct "$LINK_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/run-link.stdout" 2> "$WORKDIR/run-link.stderr"
 run_link_status=$?
@@ -452,7 +481,7 @@ fi
 echo "[windows-native-link] build --direct extern function pointer"
 if ! "$COMPILER" build \
     --direct "$LINK_FNPTR_SRC" --target windows-x86_64 -o "$LINK_FNPTR_BIN" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/build-link-fnptr.stdout" 2> "$WORKDIR/build-link-fnptr.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-link-fnptr.stdout" >&2 || true
@@ -479,7 +508,7 @@ echo "[windows-native-link] run --direct extern function pointer"
 set +e
 "$COMPILER" run \
     --direct "$LINK_FNPTR_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/run-link-fnptr.stdout" 2> "$WORKDIR/run-link-fnptr.stderr"
 run_link_fnptr_status=$?
@@ -523,7 +552,7 @@ fi
 echo "[windows-native-link] build --direct extern link metadata ($LINK_METADATA_FORM)"
 if ! "$COMPILER" build \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 -o "$LINK_METADATA_BIN" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     --stdlib-root "$ROOT/stdlib" \
     > "$WORKDIR/build-link-metadata.stdout" 2> "$WORKDIR/build-link-metadata.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-link-metadata.stdout" >&2 || true
@@ -550,7 +579,7 @@ echo "[windows-native-link] run --direct extern link metadata ($LINK_METADATA_FO
 set +e
 "$COMPILER" run \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     > "$WORKDIR/run-link-metadata.stdout" 2> "$WORKDIR/run-link-metadata.stderr"
 run_link_metadata_status=$?
 set -e
@@ -571,7 +600,7 @@ fi
 
 echo "[windows-native-link] public build --link-lib"
 if ! "$COMPILER" build "$LINK_SRC" --target windows-x86_64 -o "$PUBLIC_LINK_BIN" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/public-build-link.stdout" 2> "$WORKDIR/public-build-link.stderr"; then
     sed 's/^/  /' "$WORKDIR/public-build-link.stdout" >&2 || true
@@ -596,7 +625,7 @@ assert_empty "$WORKDIR/public-built-link.stderr"
 echo "[windows-native-link] public run --link-lib"
 set +e
 "$COMPILER" run "$LINK_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/public-run-link.stdout" 2> "$WORKDIR/public-run-link.stderr"
 public_run_link_status=$?
@@ -617,7 +646,7 @@ fi
 
 echo "[windows-native-link] public build extern link metadata"
 if ! "$COMPILER" build "$LINK_METADATA_SRC" --target windows-x86_64 \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     -o "$PUBLIC_LINK_METADATA_BIN" --stdlib-root "$ROOT/stdlib" \
     > "$WORKDIR/public-build-link-metadata.stdout" 2> "$WORKDIR/public-build-link-metadata.stderr"; then
     sed 's/^/  /' "$WORKDIR/public-build-link-metadata.stdout" >&2 || true
@@ -642,7 +671,7 @@ assert_empty "$WORKDIR/public-built-link-metadata.stderr"
 echo "[windows-native-link] public run extern link metadata"
 set +e
 "$COMPILER" run "$LINK_METADATA_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
-    --link-arg -NOLOGO \
+    --link-mode external --toolchain-profile "$PROFILE_ID" \
     > "$WORKDIR/public-run-link-metadata.stdout" 2> "$WORKDIR/public-run-link-metadata.stderr"
 public_run_link_metadata_status=$?
 set -e
@@ -693,7 +722,7 @@ inspect_msvc_archive() (
 run_windows_archive_smoke() (
     ARCHIVE_SMOKE_NAME=$1
     ARCHIVER_OVERRIDE=$2
-    FORCED_LINK=$3
+    PROFILE_ID=$3
     EXPECTED_LINKER=$4
     ARCHIVE_WORKDIR="$ROOT/target/native-archive-windows-$ARCHIVE_SMOKE_NAME"
     ARCHIVE_LIB_PKG="$ARCHIVE_WORKDIR/archive-lib"
@@ -704,11 +733,7 @@ run_windows_archive_smoke() (
     ARCHIVE_APP="$ARCHIVE_APP_PKG/target/dev/archive_app.exe"
     FOREIGN_LIB="$ARCHIVE_LIB_PKG/vendor/ffi_add7.lib"
 
-    if [ -n "$FORCED_LINK" ]; then
-        export TYPELISP_WINDOWS_LINK=$FORCED_LINK
-    else
-        unset TYPELISP_WINDOWS_LINK
-    fi
+    unset TYPELISP_WINDOWS_LINK
 
     rm -rf "$ARCHIVE_WORKDIR"
     mkdir -p "$ARCHIVE_LIB_PKG/src" "$ARCHIVE_LIB_PKG/vendor" "$ARCHIVE_APP_PKG/src"
@@ -784,15 +809,16 @@ EOF
         inspect_msvc_archive
     fi
 
-    # check_archive_consumer ROUTE REASON LINKER STATE: a clean consumer build
-    # links its own archive of the package, reported as STATE, and the declared
-    # native library with LINKER, whose link plan states REASON ("" for the
-    # internal linker), and the image runs.
+    # check_archive_consumer ROUTE REASON LINKER STATE [EXTRA_ARGS...]:
     check_archive_consumer() {
         route=$1
+        reason=$2
+        linker=$3
+        state=$4
+        shift 4
         rm -rf "$ARCHIVE_APP_PKG/target"
         if ! "$COMPILER" build --manifest-path "$ARCHIVE_APP_PKG/typelisp.pkg" \
-            --target windows-x86_64 --opt-level 0 --message-format json \
+            --target windows-x86_64 --opt-level 0 --message-format json "$@" \
             > "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" \
             2> "$ARCHIVE_WORKDIR/build-consumer-$route.stderr"; then
             sed 's/^/  /' "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" >&2 || true
@@ -800,14 +826,14 @@ EOF
             fail "archive package consumer build failed ($ARCHIVE_SMOKE_NAME, $route)"
         fi
         # JSON mode keeps artifact progress on stderr.
-        printf '%s %s\nBuilt %s\n' "$4" "$(cygpath -m "$ARCHIVE_LIB_PKG/target/dev/deps/archive_lib.lib")" \
+        printf '%s %s\nBuilt %s\n' "$state" "$(cygpath -m "$ARCHIVE_LIB_PKG/target/dev/deps/archive_lib.lib")" \
             "$(cygpath -m "$ARCHIVE_APP")" \
             > "$ARCHIVE_WORKDIR/build-consumer-$route.expected.stderr"
         diff -u --strip-trailing-cr "$ARCHIVE_WORKDIR/build-consumer-$route.expected.stderr" \
             "$ARCHIVE_WORKDIR/build-consumer-$route.stderr"
         # The wrapper's native requirement must reach the consumer link and
         # select the intended linker.
-        jq -e --arg reason "$2" --arg linker "$3" -s '
+        jq -e --arg reason "$reason" --arg linker "$linker" -s '
             any(.[]; .kind == "link-plan" and
                 (.external_reason // "") == $reason and
                 any(.inputs[]; .kind == "archive" and (.value | endswith("archive_lib.lib"))) and
@@ -820,7 +846,7 @@ EOF
                         rtrimstr(".exe")) == $linker))
         ' "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" >/dev/null || {
             cat "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" >&2
-            fail "archive consumer did not use $3 ($ARCHIVE_SMOKE_NAME, $route)"
+            fail "archive consumer did not use $linker ($ARCHIVE_SMOKE_NAME, $route)"
         }
         [ -x "$ARCHIVE_APP" ] || fail "archive package consumer did not write $ARCHIVE_APP ($route)"
 
@@ -847,16 +873,12 @@ EOF
         check_archive_consumer internal '' typelisp-static-pe-v1 Built
     )
 
-    # A raw linker argument selects the host linker. Auto-discovery may
-    # legitimately fall back to LLD, so exercise the installed MSVC toolchain
-    # explicitly for the consumer that requires link.exe.
-    if [ "$EXPECTED_LINKER" = link ]; then
-        printf '%s\n' "$MSVC_ARCHIVE_ENV" > "$ARCHIVE_WORKDIR/msvc.env"
-        export TYPELISP_WINDOWS_LINK="$MSVC_ARCHIVE_LINK" LIB="$MSVC_ARCHIVE_LIB"
-    fi
-    write_archive_app_manifest '
-  (link (windows-args "/NOLOGO"))'
-    check_archive_consumer host 'native linker argument: /NOLOGO' "$EXPECTED_LINKER" Fresh
+    # Explicit --link-mode external with a sealed profile exercises the
+    # selected Windows external linker (`link.exe` or `lld-link`).
+    export APPDATA="$WIN_PROFILE_APPDATA"
+    unset TYPELISP_WINDOWS_LINK LIB
+    check_archive_consumer host 'external link mode selected' "$EXPECTED_LINKER" Fresh \
+        --link-mode external --toolchain-profile "$PROFILE_ID"
     cmp "$LINK_LIB_DIR/ffi_add7.lib" "$FOREIGN_LIB"
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
 )
@@ -876,9 +898,9 @@ EOF
 EOF
     probe="$work/probe.exe"
     fixture="$ROOT/tests/fixtures/archive_cancel_windows.tl"
-    # Link the fixture's console API imports with LLD and the x64 SDK libraries.
-    TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" LIB="$MSVC_ARCHIVE_LIB" \
-        "$COMPILER" build --direct "$fixture" -o "$probe" --target windows-x86_64 \
+    # Link the fixture's console API imports with the sealed LLD Windows profile.
+    APPDATA="$WIN_PROFILE_APPDATA" "$COMPILER" build --direct "$fixture" -o "$probe" \
+        --target windows-x86_64 --toolchain-profile ci-lld.md.console \
         --cfg windows --cfg target-windows --cfg os-windows --stdlib-root "$ROOT/stdlib" \
         --stdlib-root "$ROOT/src" --no-prebuilt-stdlib
     compiler_win=$(to_windows_path "$COMPILER")
@@ -953,9 +975,13 @@ run_windows_link_termination() {
         '  (link (libraries "kernel32")))' > "$work/typelisp.pkg"
     printf '%s\n' '(define (main) : i64 7)' > "$work/src/main.tl"
     # Run the real linker, record that it finished, then hold until killed.
-    cat > "$work/hold.tl" <<'TL'
+    # Sealed Windows external links run with an exact environment (TMP/TEMP),
+    # so the real linker and marker paths are baked into the stand-in.
+    real_link=$(to_windows_path "$(command -v "$LLD_LINK_COMMAND")")
+    real_link_esc=$(printf '%s' "$real_link" | sed 's/\\/\\\\/g')
+    marker_esc=$(to_windows_path "$work/linked" | sed 's/\\/\\\\/g')
+    cat > "$work/hold.tl" <<TL
 (import stdlib.byte_buf)
-(import stdlib.env)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
@@ -963,10 +989,7 @@ run_windows_link_termination() {
 (define (main) : i64
   (let
     [args : process.ProcessStringList (process.args-empty)]
-    [real : String
-      (match (env.get "TL_REAL_LINK")
-        [(EnvSomeString value) value]
-        [(EnvNoString) (io.panic "TL_REAL_LINK is unset")])]
+    [real : String "$real_link_esc"]
     (for [index (iterator.range 1 (io.arg-count))]
       (set! args (process.args-cons (io.arg (- (io.arg-count) index)) args)))
     (match (process.inherit (process.command real args))
@@ -975,29 +998,30 @@ run_windows_link_termination() {
           (!= (process.output-status (& output)) 0)
           (return (process.output-status (& output))))]
       [(ErrProcessOutput error) (io.panic (process.error-message error))])
-    (match (env.get "TL_LINK_MARKER")
-      [(EnvSomeString marker)
-        (io.write-file (& marker) (byte_buf.str-as-bytes "linked"))]
-      [(EnvNoString) unit])
+    (io.write-file "$marker_esc" (byte_buf.str-as-bytes "linked"))
     (match (time.sleep-ms 120000)
       [(OkTimeUnit) 0]
       [(ErrTimeUnit _) 1])))
 TL
-    "$COMPILER" build "$work/hold.tl" -o "$work/tl-link-hold.exe"
-    real_link=$(to_windows_path "$(command -v "$LLD_LINK_COMMAND")")
+    "$COMPILER" build "$work/hold.tl" -o "$work/lld-link.exe"
+    hold_cfg=$(to_windows_path "$work/hold-config")
+    mkdir -p "$work/hold-config"
+    APPDATA="$hold_cfg" "$COMPILER" toolchain import-windows \
+        --vc-lib "$WIN_MSVC_VC" --ucrt-lib "$WIN_MSVC_UCRT" --um-lib "$WIN_MSVC_UM" \
+        --linker "$(to_windows_path "$work/lld-link.exe")" --archiver "$WIN_LLVM_LIB" \
+        --family llvm --toolset-version "$WIN_MSVC_TOOLSET" --sdk-version "$WIN_MSVC_SDKVER" \
+        --crt-modes md --profile-id hold-lld --store --select md.console >/dev/null
     out="$work/target/dev"
     link_build() {
-        LIB="$MSVC_ARCHIVE_LIB" TYPELISP_WINDOWS_LINK="$1" TL_REAL_LINK="$real_link" \
-            TL_LINK_MARKER=$(to_windows_path "$work/linked") \
-            "$COMPILER" build --manifest-path "$(to_windows_path "$work/typelisp.pkg")"
+        APPDATA="$WIN_PROFILE_APPDATA" "$COMPILER" build \
+            --toolchain-profile ci-lld.md.console \
+            --manifest-path "$(to_windows_path "$work/typelisp.pkg")"
     }
-    link_build "$LLD_LINK_COMMAND" > "$work/reference.log"
+    link_build > "$work/reference.log"
     cp "$out/link_cancel.exe" "$work/reference.exe"
     rm -rf "$work/target" "$work/linked"
     # `exec` makes `$!` the native build's own stub, which names its winpid.
-    (LIB="$MSVC_ARCHIVE_LIB" TL_REAL_LINK="$real_link" \
-        TYPELISP_WINDOWS_LINK="$(to_windows_path "$work/tl-link-hold.exe")" \
-        TL_LINK_MARKER="$(to_windows_path "$work/linked")" \
+    (APPDATA="$hold_cfg" \
         exec "$COMPILER" build --manifest-path "$(to_windows_path "$work/typelisp.pkg")") \
         > "$work/killed.log" 2>&1 &
     build=$!
@@ -1011,33 +1035,60 @@ TL
     wait "$build" || true
     # Job teardown and process release complete asynchronously.
     attempt=0
-    while tasklist //FI "IMAGENAME eq tl-link-hold.exe" //NH | grep -q tl-link-hold; do
+    while tasklist //FI "IMAGENAME eq lld-link.exe" //NH | grep -q lld-link; do
         [ "$attempt" -lt 100 ] || fail "host linker survived the terminated build ($work)"
         sleep 0.1
         attempt=$((attempt + 1))
     done
     [ ! -e "$out/link_cancel.exe" ] || fail "terminated build published an image ($work)"
-    link_build "$LLD_LINK_COMMAND" > "$work/retry.log"
+    link_build > "$work/retry.log"
     cmp "$work/reference.exe" "$out/link_cancel.exe" || fail "retry linked a different image ($work)"
     [ -z "$(find "$out" -name '*.stage-*')" ] ||
         fail "retry left a stage ($work)"
 }
 
-run_windows_link_smoke msvc-auto ""
-
 LLD_LINK_COMMAND=$(resolve_lld_link_command || true)
 if [ -z "$LLD_LINK_COMMAND" ]; then
     fail "missing linker fallback: lld-link"
 fi
-run_windows_link_smoke lld-link "$LLD_LINK_COMMAND"
-
 MSVC_ARCHIVE_ENV=$("$ROOT/scripts/ci-msvc-x64-link-env.sh")
 MSVC_ARCHIVE_LINK=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^TYPELISP_WINDOWS_LINK=//p' | tr -d '\r')
 MSVC_ARCHIVE_LIB=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^LIB=//p' | tr -d '\r')
 [ -n "$MSVC_ARCHIVE_LINK" ] && [ -n "$MSVC_ARCHIVE_LIB" ] || fail "incomplete MSVC linker environment"
 
-# Check the package PDB lifecycle with LLD explicitly.
-TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" LIB="$MSVC_ARCHIVE_LIB" sh scripts/verify-package-debug-pdb.sh \
+WIN_MSVC_UCRT=$(printf '%s\n' "$MSVC_ARCHIVE_LIB" | tr ';' '\n' | tr '\\' '/' | sed 's:/*$::' | grep -i '/ucrt/x64$' | head -n 1)
+WIN_MSVC_UM=$(printf '%s' "$WIN_MSVC_UCRT" | sed 's:/[Uu][Cc][Rr][Tt]/x64$:/um/x64:')
+WIN_MSVC_SDKVER=$(basename "$(dirname "$(dirname "$WIN_MSVC_UCRT")")")
+WIN_MSVC_TOOLDIR=$(dirname "$MSVC_ARCHIVE_LINK")
+WIN_MSVC_TOOLSET=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "$MSVC_ARCHIVE_LINK")")")")")
+WIN_MSVC_VC="$(dirname "$(dirname "$(dirname "$(dirname "$MSVC_ARCHIVE_LINK")")")")/lib/x64"
+WIN_LLD_LINK=$(to_windows_path "$(command -v "$LLD_LINK_COMMAND")")
+WIN_LLVM_LIB=$(resolve_llvm_archiver || true)
+if [ -z "$WIN_LLVM_LIB" ]; then
+    fail "missing LLVM archiver: llvm-lib or llvm-ar"
+fi
+WIN_LLVM_LIB=$(to_windows_path "$WIN_LLVM_LIB")
+
+WIN_PROFILE_DIR="$ROOT/target/native-link-windows-profiles"
+rm -rf "$WIN_PROFILE_DIR"
+mkdir -p "$WIN_PROFILE_DIR"
+WIN_PROFILE_APPDATA=$(to_windows_path "$WIN_PROFILE_DIR")
+APPDATA="$WIN_PROFILE_APPDATA" "$COMPILER" toolchain import-windows \
+    --vc-lib "$WIN_MSVC_VC" --ucrt-lib "$WIN_MSVC_UCRT" --um-lib "$WIN_MSVC_UM" \
+    --linker "$MSVC_ARCHIVE_LINK" --archiver "$WIN_MSVC_TOOLDIR/lib.exe" \
+    --family msvc --toolset-version "$WIN_MSVC_TOOLSET" --sdk-version "$WIN_MSVC_SDKVER" \
+    --crt-modes md --profile-id ci-msvc --store >/dev/null
+APPDATA="$WIN_PROFILE_APPDATA" "$COMPILER" toolchain import-windows \
+    --vc-lib "$WIN_MSVC_VC" --ucrt-lib "$WIN_MSVC_UCRT" --um-lib "$WIN_MSVC_UM" \
+    --linker "$WIN_LLD_LINK" --archiver "$WIN_LLVM_LIB" \
+    --family llvm --toolset-version "$WIN_MSVC_TOOLSET" --sdk-version "$WIN_MSVC_SDKVER" \
+    --crt-modes md --profile-id ci-lld --store --select md.console >/dev/null
+
+run_windows_link_smoke msvc-sealed ci-msvc.md.console
+run_windows_link_smoke lld-link ci-lld.md.console
+
+# Check the package PDB lifecycle with sealed LLD explicitly.
+APPDATA="$WIN_PROFILE_APPDATA" sh scripts/verify-package-debug-pdb.sh \
     "$COMPILER" "$ROOT/target/native-link-windows-lld-link" lld-link
 # Without a declared library the same lifecycle runs through the built-in
 # linker. A denied host linker proves no fallback.
@@ -1056,7 +1107,8 @@ run_windows_msvc_debug_smoke() (
 
     rm -rf "$DEBUG_WORKDIR"
     mkdir -p "$DEBUG_PKG/src"
-    # The declared native library selects link.exe; --debug alone links internally.
+    # The declared native library selects the sealed MSVC profile's link.exe;
+    # --debug alone links internally.
     cat > "$DEBUG_PKG/typelisp.pkg" <<'EOF'
 (package
   (name "debug_app")
@@ -1069,9 +1121,11 @@ EOF
 (define (main) : i64 42)
 EOF
 
-    export TYPELISP_WINDOWS_LINK="$MSVC_ARCHIVE_LINK" LIB="$MSVC_ARCHIVE_LIB"
+    unset TYPELISP_WINDOWS_LINK LIB
+    export APPDATA="$WIN_PROFILE_APPDATA"
     if ! "$COMPILER" build --manifest-path "$DEBUG_PKG/typelisp.pkg" \
-        --target windows-x86_64 --opt-level 0 --no-prebuilt-stdlib \
+        --target windows-x86_64 --toolchain-profile ci-msvc.md.console \
+        --opt-level 0 --no-prebuilt-stdlib \
         --message-format json -g \
         > "$DEBUG_WORKDIR/build.stdout" \
         2> "$DEBUG_WORKDIR/build.stderr"; then
@@ -1115,7 +1169,7 @@ EOF
     export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
     . "$ROOT/scripts/lib-pe-resources.sh"
     pe_manifest_res "$DEBUG_WORKDIR" || fail "cannot write the default manifest"
-    if ! "$msvc_tools/link.exe" /NOLOGO /Brepro /OPT:REF /DEBUG \
+    if ! LIB="$MSVC_ARCHIVE_LIB" "$msvc_tools/link.exe" /NOLOGO /Brepro /OPT:REF /DEBUG \
         "$(to_windows_path "$DEBUG_OBJ")" \
         "$(to_windows_path "$DEBUG_WORKDIR/manifest.res")" \
         "/OUT:$(to_windows_path "$NATIVE_EXE")" \
@@ -1163,10 +1217,10 @@ EOF
     echo "[windows-native-debug:msvc] -g opt0 --no-prebuilt-stdlib package link, run, and PDB check passed"
 )
 
-run_windows_archive_smoke msvc "" "" link
+run_windows_archive_smoke msvc "" ci-msvc.md.console link
 LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
-run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" "$LLD_LINK_COMMAND" lld-link
-run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")" "$LLD_LINK_COMMAND" lld-link
+run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" ci-lld.md.console lld-link
+run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")" ci-lld.md.console lld-link
 run_windows_msvc_debug_smoke
 run_windows_archive_cancellation
 run_windows_link_termination

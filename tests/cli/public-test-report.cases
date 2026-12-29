@@ -29,7 +29,8 @@ sh cp "{{root}}/tests/fixtures/test-report/report.tl" "{{dir}}/report.tl"
 run test report.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --fail-fast --junit ff.xml --jobs 1
 exit 1
 stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 4 not-run
-sh sed -E 's/time="[0-9]+\.[0-9]{3}"/time="0.000"/g' "{{dir}}/ff.xml" | cmp "{{root}}/tests/fixtures/test-report/report-fail-fast.junit.xml" -
+sh sed -E 's/time="[0-9]+\.[0-9]{3}"/time="0.000"/g' "{{dir}}/ff.xml" > "{{dir}}/ff.norm.xml"
+sh cmp "{{root}}/tests/fixtures/test-report/report-fail-fast.junit.xml" "{{dir}}/ff.norm.xml"
 
 case report-publication-failures
 cwd .

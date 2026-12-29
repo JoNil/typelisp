@@ -1,4 +1,5 @@
 ;; Adversarial CTFE differential (#7063, #7863): string-length counts UTF-8 bytes.
+(import stdlib.string)
 (import stdlib.comptime)
 
 (defmacro (comptime-value) : Expr

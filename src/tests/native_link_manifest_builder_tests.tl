@@ -262,6 +262,7 @@
     (set!
       (array-ref origins 1)
       (n.SourceOrigin
+        "app"
         "src.main"
         "foreign"
         (n.SourceSpan

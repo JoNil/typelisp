@@ -1,0 +1,603 @@
+# Operands of `: Module` macros and module-opening `: Decls` macros keep the
+# caller's lexical and module scope (SPEC 3.7.2, #12892).
+do none
+target -
+opt -
+
+# Bare function, value, type, enum variant, and builtin operands shadowed in
+# the generated module still resolve to the caller's meanings.
+case module-operand-shadowed-items
+file g.tl
+(defmacro (mk-fn [v : Expr]) : Module
+  `(begin (module made_fn) (define (helper) : i64 1) (define (get) : i64 ,v)))
+(defmacro (mk-bare-fn [v : Expr]) : Module
+  `(begin (module made_bare_fn) (define (helper) : i64 1) (define (get) : i64 (,v))))
+(defmacro (mk-val [v : Expr]) : Module
+  `(begin (module made_val) (define k : i64 1) (define (get) : i64 ,v)))
+(defmacro (mk-type [t : Expr]) : Module
+  `(begin (module made_type) (defstruct P (x i64)) (define (get [p : ,t]) : i64 p.y)))
+(defmacro (mk-variant [v : Expr]) : Module
+  `(begin (module made_var) (defenum E (B i64) (A i64)) (define (get) : i64 ,v)))
+(defmacro (mk-builtin [v : Expr]) : Module
+  `(begin
+    (module made_builtin)
+    (define (string-length [s : (& str)]) : i64 1)
+    (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define (helper) : i64 2)
+(define k : i64 3)
+(defstruct P (x i64) (y i64))
+(defenum E (A i64) (B i64))
+(import (g.mk-fn (helper)) as mf)
+(import (g.mk-bare-fn helper) as mbf)
+(import (g.mk-val k) as mv)
+(import (g.mk-type P) as mt)
+(import (g.mk-variant (match (A 4) [(E.A n) n] [(E.B n) (+ n 10)])) as me)
+(import (g.mk-builtin (string-length "hello")) as mb)
+(define (main) : i64
+  (+ (mf.get) (+ (mbf.get) (+ (mv.get) (+ (mt.get (P 1 6)) (+ (me.get) (mb.get)))))))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 22
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 22
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 22
+step source-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 22
+
+# Nested `: Module` macro forwarding a caller operand and `(size-of (type P))`.
+case module-operand-nested-and-sizeof
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (define (helper) : i64 1) (define (get) : i64 ,v)))
+(defmacro (mk-size [v : Expr]) : Module
+  `(begin (module made_sz) (defstruct P (a i8)) (define (get) : i64 ,v)))
+end-file
+file outer.tl
+(define (helper) : i64 3)
+(defmacro (wrap [w : Expr]) : Module
+  `(begin
+    (module outer_mod)
+    (import g)
+    (define (helper) : i64 5)
+    (import (g.mk ,w) as m)
+    (define (go) : i64 (m.get))))
+end-file
+file main.tl
+(import g)
+(import outer)
+(define (helper) : i64 2)
+(defstruct P (a i64) (b i64))
+(import (outer.wrap (helper)) as o)
+(import (g.mk-size (comptime (size-of (type P)))) as sz)
+(define (main) : i64 (+ (* 10 (o.go)) (sz.get)))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 36
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 36
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 36
+
+# Caller names introduced later in the file by a `: Decls` macro or flat
+# generated module import keep caller scope instead of being captured by `made`.
+case module-operand-later-decls-and-flatgen
+file g.tl
+(defmacro (lib) : Module
+  `(begin (module flat_lib) (define (from-flat) : i64 7)))
+(defmacro (mk-a [v : Expr]) : Module
+  `(begin (module made_a) (define (helper) : i64 1) (define (get) : i64 ,v)))
+(defmacro (mk-b [v : Expr]) : Module
+  `(begin (module made_b) (define (from-flat) : i64 1) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk-a (helper)) as ma)
+(import (g.mk-b (from-flat)) as mb)
+(define (main) : i64 (+ (* 10 (ma.get)) (mb.get)))
+(defmacro (decl-fn [n : Expr]) : Decls `(define (,n) : i64 2))
+(decl-fn helper)
+(import (g.lib))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 27
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 27
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 27
+
+# A `: Decls` macro whose output opens a new module preserves caller scope.
+case decls-output-opening-module-operand-scope
+file g.tl
+(defmacro (d [v : Expr]) : Decls
+  `(begin
+    (define (go) : i64 (made.get))
+    (import made)
+    (module made)
+    (define (helper) : i64 1)
+    (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(define (helper) : i64 2)
+(define (main) : i64 (go))
+(g.d (helper))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 2
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 2
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 2
+
+# Cross-package `.tli` sharing and mismatch: share when caller operands refer
+# to the same declaration (even through different aliases), reject E0503 when
+# caller operands mean different declarations across `dep` and `app`.
+case module-operand-package-tli-sharing
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/one.tl
+(define (helper) : i64 7)
+end-file
+file dep/src/g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin (module made) (define (helper) : i64 1) (define (get) : i64 ,v)))
+end-file
+file dep/src/lib.tl
+(import src.g as g)
+(import src.one as one)
+(import (g.mk (one.helper)) as m)
+(define (go) : i64 (m.get))
+end-file
+file app-same/typelisp.pkg
+(package (name "app-same") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file app-same/src/main.tl
+(import dep.src.lib as a)
+(import dep.src.g as g)
+(import dep.src.one as d)
+(import (g.mk (d.helper)) as m)
+(define (main) : i64 (+ (* 10 (a.go)) (m.get)))
+end-file
+file app-diff/typelisp.pkg
+(package (name "app-diff") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file app-diff/src/main.tl
+(import dep.src.lib as a)
+(import dep.src.g as g)
+(define (h) : i64 2)
+(import (g.mk (h)) as m)
+(define (main) : i64 (+ (* 10 (a.go)) (m.get)))
+end-file
+step same-prebuilt-o0
+run run --manifest-path "{{dir}}/app-same/typelisp.pkg" --opt-level 0
+exit 77
+step same-prebuilt-o2
+run run --manifest-path "{{dir}}/app-same/typelisp.pkg" --opt-level 2
+exit 77
+step same-source-o0
+run run --manifest-path "{{dir}}/app-same/typelisp.pkg" --opt-level 0 --no-prebuilt-stdlib
+exit 77
+step diff-prebuilt
+run check --manifest-path "{{dir}}/app-diff/typelisp.pkg"
+exit 1
+stderr contains error[E0503]: typecheck: Module macro output for generated identity
+stderr contains has incompatible payload
+step diff-source
+run check --manifest-path "{{dir}}/app-diff/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0503]: typecheck: Module macro output for generated identity
+stderr contains has incompatible payload
+
+# Dotted and pattern names referencing caller's later `: Decls` enum or import
+# alias keep caller scope instead of being captured by `made`.
+case module-operand-later-dotted-and-pattern
+file one.tl
+(define (helper) : i64 22)
+end-file
+file two.tl
+(define (helper) : i64 99)
+end-file
+file g.tl
+(defmacro (mk-enum [v : Expr]) : Module
+  `(begin (module made_enum) (defenum E (B i64) (A i64)) (define (get) : i64 ,v)))
+(defmacro (mk-alias [v : Expr]) : Module
+  `(begin (module made_alias) (import two as la) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk-enum (match (A 4) [(E.A n) n] [(E.B n) (+ n 10)])) as me)
+(import (g.mk-alias (la.helper)) as ma)
+(define (main) : i64 (+ (me.get) (ma.get)))
+(defmacro (decl-e) : Decls `(defenum E (A i64) (B i64)))
+(defmacro (decl-imp) : Decls `(import one as la))
+(decl-e)
+(decl-imp)
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 26
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 26
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 26
+
+# Bare operands referring to caller's later `: Decls` function/type or a
+# shadowed builtin keep caller scope.
+case module-operand-bare-later-and-builtin
+file g.tl
+(defmacro (mk-bare-fn [v : Expr]) : Module
+  `(begin (module made_bfn) (define (helper) : i64 1) (define (get) : i64 (,v))))
+(defmacro (mk-bare-type [t : Expr]) : Module
+  `(begin (module made_bty) (defstruct P (x i64)) (define (get [p : ,t]) : i64 p.y)))
+(defmacro (mk-bare-builtin [v : Expr]) : Module
+  `(begin
+    (module made_bb)
+    (define (string-length [s : (& str)]) : i64 1)
+    (define (get) : i64 (,v "hello"))))
+end-file
+file main.tl
+(import g)
+(import (g.mk-bare-fn helper) as mf)
+(import (g.mk-bare-type P) as mt)
+(import (g.mk-bare-builtin string-length) as mb)
+(define (main) : i64 (+ (mf.get) (+ (mt.get (P 1 6)) (mb.get))))
+(defmacro (decl-fn [n : Expr]) : Decls `(define (,n) : i64 2))
+(defmacro (decl-p) : Decls `(defstruct P (x i64) (y i64)))
+(decl-fn helper)
+(decl-p)
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 13
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 13
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 13
+
+# Root caller's later `: Expr` macro is not eclipsed by a same-named value in
+# the generated module.
+case module-operand-root-later-expr-macro
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made_mac)
+    (define (later-mac [x : i64]) : i64 99)
+    (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk (later-mac 5)) as m)
+(define (main) : i64 (m.get))
+(defmacro (decl-mac) : Decls `(defmacro (later-mac [x : Expr]) : Expr `15))
+(decl-mac)
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 15
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 15
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 15
+
+# Caller operand passed to a stdlib-provided `: Module` macro preserves caller
+# provider rights and cannot invoke stdlib-private intrinsics (#12932).
+case module-operand-private-intrinsic-denied
+file std/privgen.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made_priv)
+    (define (get [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)]) : i64
+      ,v)))
+end-file
+file main.tl
+(import stdlib.comptime)
+(import stdlib.privgen as pg)
+(defmacro (sneak) : Expr
+  (let [fn : Expr (comptime.expr-var "__tl_array-take!")]
+    `(tuple-ref (,fn items live 0) 1)))
+(import (pg.mk (sneak)) as m)
+(define (main) : i64 0)
+end-file
+step prebuilt
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/std"
+exit 1
+stderr contains __tl_array-take!
+step source
+run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}/std" --no-prebuilt-stdlib
+exit 1
+stderr contains __tl_array-take!
+
+# Later plain imports (module, aliased, selective) whose target defines items
+# via `: Decls` macros are not captured by same-named bindings in `made`.
+case module-operand-later-plain-import-decls
+file one.tl
+(defmacro (decl-h) : Decls `(define (helper) : i64 22))
+(decl-h)
+end-file
+file two.tl
+(define (helper) : i64 99)
+end-file
+file g.tl
+(defmacro (mk-mod [v : Expr]) : Module
+  `(begin (module made_lmod) (import two as one) (define (get) : i64 ,v)))
+(defmacro (mk-alias [v : Expr]) : Module
+  `(begin (module made_lalias) (import two as la) (define (get) : i64 ,v)))
+(defmacro (mk-item [v : Expr]) : Module
+  `(begin (module made_litem) (define (helper) : i64 99) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk-mod (one.helper)) as m1)
+(import (g.mk-alias (la.helper)) as m2)
+(import (g.mk-item (helper)) as m3)
+(import one)
+(import one as la)
+(import one.helper)
+(define (main) : i64 (+ (m1.get) (+ (m2.get) (m3.get))))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 66
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 66
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 66
+
+# Root caller's selectively or flatly imported `: Expr` macro is not eclipsed
+# by a tentative bare value alias from `made`.
+case module-operand-root-imported-macro-not-eclipsed
+file maclib.tl
+(defmacro (later-mac [x : Expr]) : Expr `15)
+end-file
+file macgen.tl
+(defmacro (mk) : Module
+  `(begin (module macgen_made) (defmacro (flat-mac [x : Expr]) : Expr `17)))
+end-file
+file g.tl
+(defmacro (mk-sel [v : Expr]) : Module
+  `(begin
+    (module made_selmac)
+    (define (later-mac [x : i64]) : i64 99)
+    (define (get) : i64 ,v)))
+(defmacro (mk-flat [v : Expr]) : Module
+  `(begin
+    (module made_flatmac)
+    (define (flat-mac [x : i64]) : i64 99)
+    (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import macgen)
+(import (g.mk-sel (later-mac 5)) as m1)
+(import (g.mk-flat (flat-mac 5)) as m2)
+(define (main) : i64 (+ (m1.get) (m2.get)))
+(defmacro (decl-imp) : Decls `(import maclib.later-mac))
+(decl-imp)
+(import (macgen.mk))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 32
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 32
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 32
+
+# `(test a b)` as an expression operand preserves hygiene on `a` and `test`,
+# while `(wrap (test my_suite unit))` beside a qualified-only `(import other)`
+# defining `test` does not panic when parsing the test name.
+case module-operand-test-call-and-decl-safety
+file g.tl
+(defmacro (mk [v : Expr]) : Module
+  `(begin
+    (module made_tcall)
+    (define a : i64 99)
+    (define (test [x : i64] [y : i64]) : i64 (+ x y))
+    (define (get) : i64 ,v)))
+end-file
+file expr_main.tl
+(import g)
+(import (g.mk (test a b)) as m)
+(defmacro (decl-test) : Decls
+  `(define (test [x : i64] [y : i64]) : i64 (* x y)))
+(decl-test)
+(define a : i64 5)
+(define b : i64 6)
+(define (main) : i64 (m.get))
+end-file
+file pkg/typelisp.pkg
+(package (name "test_guard_pkg") (version "1") (kind bin))
+end-file
+file pkg/src/other.tl
+(define (test [x : i64]) : i64 x)
+end-file
+file pkg/src/main.tl
+(import src.other)
+(defmacro (wrap [d : Expr]) : Decls d)
+(wrap (test my_suite unit))
+(define (main) : i64 0)
+end-file
+file pkg_own/typelisp.pkg
+(package (name "test_own_fn_pkg") (version "1") (kind bin))
+end-file
+file pkg_own/src/main.tl
+(define (test [x : i64]) : i64 x)
+(defmacro (wrap [d : Expr]) : Decls d)
+(wrap (test my_own_suite unit))
+(define (main) : i64 (test 0))
+end-file
+step expr-prebuilt-o0
+run run "{{dir}}/expr_main.tl" --target {{host-target}} --opt-level 0
+exit 30
+step expr-source-o0
+run run "{{dir}}/expr_main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 30
+step decl-test-run
+run test --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok my_suite
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step decl-test-own-fn-run
+run test --manifest-path "{{dir}}/pkg_own/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok my_own_suite
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+# Later dotted `(import pkg.one)` where `pkg.one` flat-imports a `: Module`
+# macro keeps canonical paths (`pkg.one.helper`) and field projections
+# (`pkg.one.pt.x`) in caller scope.
+case module-operand-later-dotted-module-and-projection
+file subgen.tl
+(defmacro (mk) : Module
+  `(begin
+    (module subgen_made)
+    (defstruct Pt (x i64))
+    (define pt : Pt (Pt 13))
+    (define (helper) : i64 29)))
+end-file
+file pkg/one.tl
+(import subgen)
+(import (subgen.mk))
+end-file
+file pkg/two.tl
+(defstruct Pt (x i64))
+(define pt : Pt (Pt 99))
+(define (helper) : i64 99)
+end-file
+file g.tl
+(defmacro (mk-fn [v : Expr]) : Module
+  `(begin (module made_dfn) (import pkg.two as pkg) (define (get) : i64 ,v)))
+(defmacro (mk-proj [v : Expr]) : Module
+  `(begin (module made_dproj) (import pkg.two as pkg) (define (get) : i64 ,v)))
+end-file
+file main.tl
+(import g)
+(import (g.mk-fn (pkg.one.helper)) as m1)
+(import (g.mk-proj pkg.one.pt.x) as m2)
+(import pkg.one)
+(define (main) : i64 (+ (m1.get) (m2.get)))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 42
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 42
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 42
+
+# `AstDecl.Test` emitted by a `: Module` macro settles deferred caller operands
+# referencing later `: Decls` declarations.
+case module-operand-generated-test-later-decls
+file typelisp.pkg
+(package (name "gen_test_pkg") (version "1") (kind bin))
+end-file
+file src/g.tl
+(import stdlib.io)
+(defmacro (mk-test [v : Expr]) : Module
+  `(begin
+    (module made_gentest)
+    (import stdlib.io)
+    (define (helper) : i64 99)
+    (test t1 (when (!= ,v 2) (io.panic "bad")))))
+end-file
+file src/main.tl
+(import src.g as g)
+(import (g.mk-test (helper)) as m)
+(defmacro (decl-h) : Decls `(define (helper) : i64 2))
+(decl-h)
+(define (main) : i64 0)
+end-file
+step prebuilt
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok t1
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step source
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 0
+stderr contains ok t1
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+# CTFE reflection, module-value?, and size-of builtins passed in caller
+# operands keep builtin meaning even when `made` shadows their bare names
+# (both inside `(comptime ...)` and inside generated macro transformers).
+case module-operand-ctfe-builtins-shadowed-in-made
+file dep.tl
+(define val : i64 7)
+end-file
+file g.tl
+(import stdlib.comptime)
+(defmacro (mk-ctfe [v1 : Expr] [v2 : Expr] [v3 : Expr]) : Module
+  `(begin
+    (module made_ctfe)
+    (define (struct-field-count [t : i64]) : i64 99)
+    (define (module-value? [m : i64] [n : i64]) : i64 99)
+    (define (size-of [t : i64]) : i64 99)
+    (define (get-fields) : i64 ,v1)
+    (define (get-has) : i64 (if ,v2 10 1))
+    (define (get-size) : i64 ,v3)))
+(defmacro (mk-macro [q1 : Expr] [q2 : Expr] [q3 : Expr]) : Module
+  `(begin
+    (module made_ctfe_mac)
+    (define (struct-field-count [t : i64]) : i64 99)
+    (define (module-value? [m : (& str)] [n : (& str)]) : bool false)
+    (define (size-of [t : i64]) : i64 99)
+    (defmacro (ans) : Expr
+      (comptime.expr-int
+        (+ ,q1 (+ (if ,q2 10 0) ,q3))))
+    (define (get) : i64 (ans))))
+end-file
+file main.tl
+(import dep)
+(import g)
+(defstruct Pair (a i64) (b i64))
+(import (g.mk-ctfe
+  (comptime (struct-field-count (type Pair)))
+  (comptime (module-value? "dep" "val"))
+  (comptime (size-of (type Pair)))) as m1)
+(import (g.mk-macro
+  (struct-field-count (type Pair))
+  (module-value? "dep" "val")
+  (size-of (type Pair))) as m2)
+(define (main) : i64
+  (+ (+ (m1.get-fields) (+ (m1.get-has) (m1.get-size))) (m2.get)))
+end-file
+step prebuilt-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0
+exit 47
+step prebuilt-o2
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 2
+exit 47
+step source-o0
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 47

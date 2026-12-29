@@ -1,0 +1,21 @@
+# Safety corpus cases: or-patterns, try residuals, contextual deref,
+# ptr-write!, with/member cleanups, defdispatch, and typed macros enforce
+# callback loan contracts (invariantly under `&mut`/`MutPtr`).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+callback_loan_or_pattern_mutref_reject|check-fail|tests/safety/callback_loan_or_pattern_mutref_reject.tl|tests/safety/callback_loan_or_pattern_mutref_reject.tl:26:6|error[E0206]:
+callback_loan_or_pattern_direct_reject|check-fail|tests/safety/callback_loan_or_pattern_direct_reject.tl|tests/safety/callback_loan_or_pattern_direct_reject.tl:15:6|error[E0206]:
+callback_loan_or_pattern_direct_reverse_reject|check-fail|tests/safety/callback_loan_or_pattern_direct_reverse_reject.tl|tests/safety/callback_loan_or_pattern_direct_reverse_reject.tl:17:8|error[E0206]:
+callback_loan_try_residual_mutref_eat_to_peek_reject|check-fail|tests/safety/callback_loan_try_residual_mutref_eat_to_peek_reject.tl|tests/safety/callback_loan_try_residual_mutref_eat_to_peek_reject.tl:30:3|error[E0206]:
+callback_loan_try_residual_mutref_peek_to_eat_reject|check-fail|tests/safety/callback_loan_try_residual_mutref_peek_to_eat_reject.tl|tests/safety/callback_loan_try_residual_mutref_peek_to_eat_reject.tl:21:3|error[E0206]:
+callback_loan_try_residual_direct_eat_to_peek_reject|check-fail|tests/safety/callback_loan_try_residual_direct_eat_to_peek_reject.tl|tests/safety/callback_loan_try_residual_direct_eat_to_peek_reject.tl:18:3|error[E0206]:
+callback_loan_deref_context_mutref_reject|check-fail|tests/safety/callback_loan_deref_context_mutref_reject.tl|tests/safety/callback_loan_deref_context_mutref_reject.tl:22:3|error[E0206]:
+callback_loan_deref_context_direct_reject|check-fail|tests/safety/callback_loan_deref_context_direct_reject.tl|tests/safety/callback_loan_deref_context_direct_reject.tl:12:3|error[E0206]:
+callback_loan_ptr_write_eat_to_peek_reject|check-fail|tests/safety/callback_loan_ptr_write_eat_to_peek_reject.tl|tests/safety/callback_loan_ptr_write_eat_to_peek_reject.tl:16:3|error[E0206]:
+callback_loan_ptr_write_mutref_peek_to_eat_reject|check-fail|tests/safety/callback_loan_ptr_write_mutref_peek_to_eat_reject.tl|tests/safety/callback_loan_ptr_write_mutref_peek_to_eat_reject.tl:15:3|error[E0206]:
+callback_loan_with_cleanup_eat_to_peek_reject|check-fail|tests/safety/callback_loan_with_cleanup_eat_to_peek_reject.tl|tests/safety/callback_loan_with_cleanup_eat_to_peek_reject.tl:29:3|error[E0211]:
+callback_loan_with_cleanup_mutref_peek_to_eat_reject|check-fail|tests/safety/callback_loan_with_cleanup_mutref_peek_to_eat_reject.tl|tests/safety/callback_loan_with_cleanup_mutref_peek_to_eat_reject.tl:13:3|error[E0211]:
+callback_loan_struct_cleanup_eat_to_peek_reject|check-fail|tests/safety/callback_loan_struct_cleanup_eat_to_peek_reject.tl|tests/safety/callback_loan_struct_cleanup_eat_to_peek_reject.tl:15:1|error[E0211]:
+callback_loan_macro_operand_reject|check-fail|tests/safety/callback_loan_macro_operand_reject.tl|tests/safety/callback_loan_macro_operand_reject.tl:19:16|error[E0206]:
+callback_loan_macro_return_reject|check-fail|tests/safety/callback_loan_macro_return_reject.tl|tests/safety/callback_loan_macro_return_reject.tl:1:1|error[E0503]:
+callback_loan_equality_ok|run-exit|tests/safety/callback_loan_equality_ok.tl|50|-

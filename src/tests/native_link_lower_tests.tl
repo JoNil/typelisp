@@ -1,5 +1,6 @@
 ;; The link schedule, origins and byte identity of lowered native link facts.
 ;; Nothing here reads a file or runs a tool.
+(import package_archive as pa)
 (import cli_event_core as events)
 (import external_link_plan_test_support as plans)
 (import native_link_facts as nlf)
@@ -43,7 +44,7 @@
 (define (origin-text [origin : (& n.NativeLinkProvenance)]) : String
   (match origin
     [(n.CommandLineOrigin index) (str_cat.str-cat "cli " (number index))]
-    [(n.SourceOrigin module declaration span)
+    [(n.SourceOrigin _ module declaration span)
       (str_cat.str-cat
         "extern "
         (string.copy module)
@@ -240,17 +241,18 @@
       facts
       (nlf.NativeLinkKind.RawArg)
       "-first"
-      (nlf.NativeLinkOrigin.Extern "f" (string.copy (& main)) "" (span 3)))
+      (nlf.NativeLinkOrigin.Extern "" "f" (string.copy (& main)) "" (span 3)))
     (add!
       facts
       (nlf.NativeLinkKind.Library)
       "x"
-      (nlf.NativeLinkOrigin.Extern "f" (string.copy (& main)) "" (span 6)))
+      (nlf.NativeLinkOrigin.Extern "" "f" (string.copy (& main)) "" (span 6)))
     (add!
       facts
       (nlf.NativeLinkKind.SearchPath)
       (str_cat.str-cat (string.copy root) "/app/src/net/native/lib")
       (nlf.NativeLinkOrigin.Extern
+        ""
         "g"
         (string.copy (& util))
         "src.net"
@@ -259,7 +261,7 @@
       facts
       (nlf.NativeLinkKind.Library)
       "x"
-      (nlf.NativeLinkOrigin.Extern "g" util "src.net" (span 12)))))
+      (nlf.NativeLinkOrigin.Extern "" "g" util "src.net" (span 12)))))
 
 (define (runtime-archive! [facts : (&mut nlf.NativeLinkFacts)]) : unit
   (add!
@@ -339,12 +341,12 @@
       (&mut facts)
       (nlf.NativeLinkKind.Library)
       "same"
-      (nlf.NativeLinkOrigin.Extern "f" "app/main.tl" "" (span 0)))
+      (nlf.NativeLinkOrigin.Extern "" "f" "app/main.tl" "" (span 0)))
     (add!
       (&mut facts)
       (nlf.NativeLinkKind.Library)
       "same"
-      (nlf.NativeLinkOrigin.Extern "f" "/lib/other/dep.tl" "" (span 0)))
+      (nlf.NativeLinkOrigin.Extern "" "f" "/lib/other/dep.tl" "" (span 0)))
     (expect-text
       (schedule-text (& (linked (& facts) "main.o")))
       "profile crt/crt1.o | crt 0
@@ -457,6 +459,7 @@ profile crt/crtn.o | crt 4
             (set!
               (array-ref changed.rows.slots 7).origin
               (nlf.NativeLinkOrigin.Extern
+                ""
                 "g"
                 "/home/a/app/src/main.tl"
                 ""
@@ -465,6 +468,7 @@ profile crt/crtn.o | crt 4
             (set!
               (array-ref changed.rows.slots 7).origin
               (nlf.NativeLinkOrigin.Extern
+                ""
                 "f"
                 "/home/a/app/src/other.tl"
                 ""
@@ -718,7 +722,7 @@ profile crt/crtn.o | crt 4
       (&mut facts)
       (nlf.NativeLinkKind.Library)
       "x"
-      (nlf.NativeLinkOrigin.Extern "f" (string.copy path) "" (span 0)))
+      (nlf.NativeLinkOrigin.Extern "" "f" (string.copy path) "" (span 0)))
     facts))
 
 ;; A library and a directory of `module`, in the file `path` of a build of
@@ -741,6 +745,7 @@ profile crt/crtn.o | crt 4
           "x"
           (string.copy dir))
         (nlf.NativeLinkOrigin.Extern
+          ""
           "f"
           (string.copy path)
           (string.copy module)
@@ -895,7 +900,7 @@ profile crt/crtn.o | crt 4
           (&mut row)
           (nlf.NativeLinkKind.Library)
           "sub/X"
-          (nlf.NativeLinkOrigin.Extern "f" "app/main.tl" "" (span line)))
+          (nlf.NativeLinkOrigin.Extern "" "f" "app/main.tl" "" (span line)))
         (test.assert-true
           (string.contains
             (& (lower.link-fault (& row) false))
@@ -949,12 +954,16 @@ profile crt/crtn.o | crt 4
       1
       "a repeated archive links once")
     (add-cli! (&mut facts) (nlf.NativeLinkKind.Library) "--link-lib" "m" 0)
-    (test.assert-true
-      (string.is-string-prefix-at
-        (& (lower.link-problem (& facts) false))
-        "Error: cannot link: native link manifest: event.input"
-        0)
-      (lower.link-problem (& facts) false))))
+    (let
+      [problem : String (lower.link-problem (& facts) false)]
+      (test.assert-true
+        (and
+          (string.is-string-prefix-at
+            (& problem)
+            "Error: cannot link: native link manifest: [e2] invalid-path event.input"
+            0)
+          (string.contains (& problem) "[e3] invalid-path event.input"))
+        problem))))
 
 (test
   native-link-fault-bounds-rows-and-bytes
@@ -1024,7 +1033,7 @@ profile crt/crtn.o | crt 4
       [(Err why)
         (expect-text
           why
-          "a native link takes at most 2048 inputs"
+          "[manifest] resource-limit manifest.rows: a native link takes at most 2048 inputs"
           "one row more")])))
 
 (test
@@ -1156,6 +1165,7 @@ profile crt/crtn.o | crt 4
         (nlf.NativeLinkKind.Library)
         "x"
         (nlf.NativeLinkOrigin.Extern
+          ""
           "f"
           "main.tl"
           ""
@@ -1259,10 +1269,11 @@ profile crt/crtn.o | crt 4
       (& too-many))
       [(Ok _) (test.assert-true false "one member too many must fail")]
       [(Err why)
-        (expect-text
-          why
-          "more than 65535 archive members"
-          "over-cap archive fails with updated message")])))
+        (test.assert-true
+          (and
+            (string.contains (& why) "[manifest]")
+            (string.contains (& why) "more than 65535 archive members"))
+          "over-cap archive fails with event id and message")])))
 
 (test
   native-link-fault-counts-the-paths-that-declare-a-row
@@ -1279,11 +1290,13 @@ profile crt/crtn.o | crt 4
             [0
               (nlf.NativeLinkOrigin.Extern
                 ""
+                ""
                 (string.copy (& half))
                 ""
                 (span 0))]
             [1
               (nlf.NativeLinkOrigin.Extern
+                ""
                 (string.copy (& half))
                 ""
                 ""
@@ -1314,3 +1327,130 @@ profile crt/crtn.o | crt 4
     (test.assert-true
       (< (- (events.peak-rss-kib 0) before) 131072)
       "less than 128 MiB")))
+
+(test
+  native-link-lower-archive-content-windows-manifest-extern-pkg-and-all-diags
+  ;; 1. Archive content identity changes canonical bytes at the same path.
+  (let
+    [a : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [b : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [d1 : String
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+    [d2 : String
+      "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"]
+    (add!
+      (&mut a)
+      (nlf.NativeLinkKind.Archive)
+      "/co/dep/libdep.a"
+      (nlf.NativeLinkOrigin.DependencyArchive "dep" "/co/dep/typelisp.pkg"))
+    (add!
+      (&mut b)
+      (nlf.NativeLinkKind.Archive)
+      "/co/dep/libdep.a"
+      (nlf.NativeLinkOrigin.DependencyArchive "dep" "/co/dep/typelisp.pkg"))
+    (pa.add! (&mut a.archives) (pa.content-only "/co/dep/libdep.a" 64 d1))
+    (pa.add! (&mut b.archives) (pa.content-only "/co/dep/libdep.a" 64 d2))
+    (test.assert-false
+      (same-link? a b)
+      "different archive content identities at one path differ"))
+  ;; 2. windows-manifest policy changes canonical manifest bytes.
+  (let
+    [w-def : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [w-none : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [w-struct : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [w-file-a : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [w-file-b : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (set! w-def.windows-manifest (nlf.DefaultManifest))
+    (set! w-none.windows-manifest (nlf.NoManifest))
+    (set!
+      w-struct.windows-manifest
+      (nlf.StructuredManifest (n.ManifestRequireAdministrator) true))
+    (set!
+      w-file-a.windows-manifest
+      (nlf.FileManifest
+        "/co/app/app.manifest"
+        (n.ExactContent (plans.identity 1))))
+    (set!
+      w-file-b.windows-manifest
+      (nlf.FileManifest
+        "/co/app/app.manifest"
+        (n.ExactContent (plans.identity 2))))
+    (let
+      [ldef
+        (lowered
+          (& w-def)
+          (profiles.freestanding-profile (n.WindowsX86_64))
+          (n.FreestandingStaticExecutable)
+          "main.obj")]
+      [lnone
+        (lowered
+          (& w-none)
+          (profiles.freestanding-profile (n.WindowsX86_64))
+          (n.FreestandingStaticExecutable)
+          "main.obj")]
+      [lstruct
+        (lowered
+          (& w-struct)
+          (profiles.freestanding-profile (n.WindowsX86_64))
+          (n.FreestandingStaticExecutable)
+          "main.obj")]
+      [lfa
+        (lowered
+          (& w-file-a)
+          (profiles.freestanding-profile (n.WindowsX86_64))
+          (n.FreestandingStaticExecutable)
+          "main.obj")]
+      [lfb
+        (lowered
+          (& w-file-b)
+          (profiles.freestanding-profile (n.WindowsX86_64))
+          (n.FreestandingStaticExecutable)
+          "main.obj")]
+      (test.assert-false (same-bytes? (& ldef) (& lnone)) "default vs none")
+      (test.assert-false
+        (same-bytes? (& ldef) (& lstruct))
+        "default vs structured")
+      (test.assert-false (same-bytes? (& lfa) (& lfb)) "file content change")))
+  ;; 3. Package of an extern row changes canonical manifest bytes.
+  (let
+    [p1 : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [p2 : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (set! p1.root-path "/co/app/typelisp.pkg")
+    (set! p2.root-path "/co/app/typelisp.pkg")
+    (add!
+      (&mut p1)
+      (nlf.NativeLinkKind.Library)
+      "x"
+      (nlf.NativeLinkOrigin.Extern
+        "pkg-a"
+        "f"
+        "/co/app/src/main.tl"
+        ""
+        (span 1)))
+    (add!
+      (&mut p2)
+      (nlf.NativeLinkKind.Library)
+      "x"
+      (nlf.NativeLinkOrigin.Extern
+        "pkg-b"
+        "f"
+        "/co/app/src/main.tl"
+        ""
+        (span 1)))
+    (test.assert-false
+      (same-link? p1 p2)
+      "extern package changes canonical bytes"))
+  ;; 4. link-faults collects all bad rows with deterministic event ids.
+  (let
+    [bad : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (add-cli! (&mut bad) (nlf.NativeLinkKind.Library) "--link-lib" "a/b" 1)
+    (add-cli! (&mut bad) (nlf.NativeLinkKind.Library) "--link-lib" "c/d" 2)
+    (let
+      [faults : (__tl_dyn-array lower.LowerDiagnostic)
+        (lower.link-faults (& bad) false)]
+      (test.assert-i64-eq (array-length (& faults)) 2 "collects both bad rows")
+      (test.assert-true
+        (and
+          (string.eq (& (array-ref faults 0).event-id) "row-0")
+          (string.eq (& (array-ref faults 1).event-id) "row-1"))
+        "faults include row event ids"))))

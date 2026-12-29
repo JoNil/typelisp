@@ -101,7 +101,8 @@
             (core.OwnershipLoan
               (cell-index (array-ref loans index).cell)
               -1
-              (array-ref loans index).exclusive))
+              (array-ref loans index).exclusive
+              false))
           (set! (array-ref record-sources index) (source (+ 2 index)))
           (+= index 1)))
       (core.OwnershipBody

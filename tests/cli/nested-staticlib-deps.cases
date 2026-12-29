@@ -295,7 +295,7 @@ sh printf '%s\t%s\n' "f/esc" "$(cc_native_path "{{dir}}/esc_repo")" >> "{{dir}}/
 sh printf '%s\t%s\n' "f/link" "$(cc_native_path "{{dir}}/link_repo")" >> "{{dir}}/routes"
 sh printf '%s\t%s\n' "f/std" "$(cc_native_path "{{dir}}/stdlib_repo")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/config/typelisp"
-sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh cp "{{git-refs-server}}" "{{dir}}/refs{{exe}}"
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file -x ok_app/typelisp.pkg

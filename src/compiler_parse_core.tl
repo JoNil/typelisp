@@ -1819,14 +1819,6 @@
     (compiler-parse-decl-list-storage-key decls)
     (+ decls.offset slot)))
 
-(define (compiler-parse-semantic-origin-run
-  [decls : (& decls ast.AstDeclList)]
-  [slot : i64]) : CompilerParseMaybeSemanticOriginRun
-  (compiler-parse-semantic-origin-run-in-state
-    (compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty))
-    decls
-    slot))
-
 (define (compiler-parse-semantic-origin-run-len
   [run : (& run CompilerParseSemanticOriginRun)]) : i64
   (if (compiler-parse-semantic-origin-run-valid? run)
@@ -9270,18 +9262,6 @@
             (parse-kind-message (MalformedForm) "parse: malformed expression"))])]
     (parse-ast-error-span-note-expr dispatch s result)))
 
-(define (parse-ast-expr
-  [dispatch : sym_i64_env.SymI64Env]
-  [s : reader.SpannedSexpr]) : ResultAstExpr
-  (let
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [result : ResultAstExpr (parse-ast-expr-with-pools dispatch pools s)]
-    (unsafe
-      (ast.ast-node-pool-context-install! pools))
-    (match result
-      [(Ok expr) (Ok expr)]
-      [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
-
 (define (parse-ast-define-value
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -11522,11 +11502,17 @@
                     "parse: test needs at least one expression"))]
               [_
                 (let
+                  [raw-name : i64 (ci.intern-syntax-id-value name)]
+                  [test-name : i64
+                    (ci.intern-active-syntax-source-name-id-or
+                      raw-name
+                      true
+                      raw-name)]
                   [exprs
                     (try (parse-ast-expr-list dispatch pools parsed-body-forms))]
                   (Ok
                     (ast.ast-decl-test-metadata-id
-                      (ci.intern-syntax-id-value name)
+                      test-name
                       (parse-ast-test-body pools exprs)
                       metadata
                       form-span)))])]))]
@@ -11691,7 +11677,26 @@
                     (parse-ast-removed-declaration-message)))]
               [(= tag (compiler-parse-tag-expr-unsafe))
                 (parse-ast-unsafe-decl dispatch pools rest)]
-              [(= tag (compiler-parse-tag-decl-test))
+              [(or
+                  (= tag (compiler-parse-tag-decl-test))
+                  (and
+                    (= tag (compiler-parse-tag-unknown))
+                    (let
+                      [kind : i64
+                        (ci.intern-active-structural-record-kind-or
+                          (ci.intern-syntax-id-value head)
+                          -1)]
+                      (or
+                        (= kind (ci.intern-structural-kind-macro-local))
+                        (= kind (ci.intern-structural-kind-macro-global))))
+                    (=
+                      (compiler-parse-dispatch-tag
+                        dispatch
+                        (ci.intern-active-syntax-source-name-id-or
+                          (ci.intern-syntax-id-value head)
+                          true
+                          -1))
+                      (compiler-parse-tag-decl-test))))
                 (parse-ast-test
                   dispatch
                   pools
@@ -11744,21 +11749,6 @@
           (Err
             (parse-kind-message (MalformedForm) "parse: malformed declaration"))])]
     (parse-ast-error-span-note-maybe-decl dispatch s result)))
-
-(define (parse-ast-decl-maybe
-  [dispatch : sym_i64_env.SymI64Env]
-  [s : reader.SpannedSexpr]) : ResultAstMaybeDecl
-  (let
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [result : ResultAstMaybeDecl
-      (parse-ast-decl-maybe-with-pools dispatch pools s)]
-    (unsafe
-      (ast.ast-node-pool-context-install! pools))
-    (match result
-      [(NoDecl) NoDecl]
-      [(SomeDecl decl) (SomeDecl decl)]
-      [(Decls decls) (Decls decls)]
-      [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
 
 (define (parse-ast-decl-vec-fallback) : ast.AstDecl
   (Module cbi.compiler-builtin-id-fix-lt_parse_ast_decl_vec_fallback_gt))
@@ -12562,13 +12552,6 @@
 ;; Semantic queries use complete recovery until they have their own budget.
 (define parse-recovery-unlimited : i64
   -1)
-
-(define (parse-ast-source-recovery-diagnostic-with-cfg
-  [path : String]
-  [src : (& str)]
-  [cfgs : sym_i64_env.SymI64Env])
-  (:cold) : ResultAstProgramRecovery
-  (parse-ast-source-recovery-diagnostic path src cfgs parse-recovery-unlimited))
 
 (define (parse-ast-program-forms-diagnostic-into-vec
   [path : String]

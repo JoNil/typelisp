@@ -15,6 +15,7 @@
   (import compiler_intern_state as intern_state))
 (import compiler_tli_extract as extract)
 (import compiler_ast_types as ast)
+(import compiler_ast_types_tests as ast_tests)
 (import compiler_cfg_core as cfg_core)
 (import compiler_load as load)
 (import compiler_typecheck_api as api)
@@ -392,9 +393,9 @@
         (tli.TliImport "dep" 2 "alias" "item" (make-array u8 32))))
     (when
       valid-pin
-      (test.assert-true
-        (extract.tli-extract-pin-imports! (&mut bundle))
-        "fixture import pins"))
+      (match (extract.tli-extract-pin-imports! (&mut bundle))
+        [(Ok) unit]
+        [(Err message) (test.assert-true false message)]))
     (codec.tli-encode-bundle (& bundle))))
 
 (define (tli-hydrate-open [wire : (& wire (__tl_dyn-array u8))]) : hydrate.TliCatalog
@@ -670,7 +671,7 @@
       [(Invalidate life inner)
         (test.assert-i64-eq life (intern.intern "r") "invalidate lifetime")
         (test.assert-true
-          (ast.ty-node-shallow-eq? inner (& (ast.AstType.I64)))
+          (ast_tests.ty-node-shallow-eq? inner (& (ast.AstType.I64)))
           "invalidate inner type")]
       [_ (io.panic "expected a hydrated Invalidate")])))
 
@@ -759,7 +760,7 @@
                   1
                   "varargs tail tuple length after the job ends")
                 (test.assert-true
-                  (ast.ty-node-shallow-eq?
+                  (ast_tests.ty-node-shallow-eq?
                     (ast.ast-type-list-get
                       (& (ast.ty-node-type-list items))
                       0
@@ -2886,7 +2887,7 @@
           mods
           (__tl_make-array tli.TliCompactGlobal 0)
           bodies)]
-      [_pin : bool (extract.tli-extract-pin-imports! (&mut bundle))]
+      [_pin (extract.tli-extract-pin-imports! (&mut bundle))]
       [wire : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
       (tli-test-run-startup-init-case (& wire) (& cfg-digest) dispatch?))))
 

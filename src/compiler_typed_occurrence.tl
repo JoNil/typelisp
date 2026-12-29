@@ -18,11 +18,6 @@
   (None)
   (Symbols (symbols.CompilerResolutionLease context)))
 
-(define (typed-resolution-unavailable
-  [_state : (& context ci.InternCompatState)]) : (TypedResolutionAuthority
-    context)
-  TypedResolutionAuthority.None)
-
 ;; A lease is a value fixed at construction. A different body, pool, interner
 ;; or resolver is a different lease, built by `typed-body-lease` with a fresh
 ;; serial; a store validates a lease in full before it first accepts that
@@ -618,7 +613,7 @@
   (place-count i64)
   (call-count i64)
   ;; The record capacity charged so far, shared by the seven record tables
-  ;; (`typed-reserve-records!`), and the opening capacity each table starts at.
+  ;; and the opening capacity each table starts at.
   (record-capacity i64)
   (initial-record-capacity i64)
   ;; Committed arena lender publications (ArenaOwner calls, ArenaScope
@@ -745,11 +740,6 @@
         (* limits.children (comptime (size-of (type TypedOccurrenceId))))
         (* limits.attempts (comptime (size-of (type TypedCheckpoint))))))))
 
-(define (typed-store-new
-  [lease : (& lease (TypedBodyLease intern))]
-  [limits : TypedLimits]) : TypedStoreResult
-  (typed-store-new-reserved lease limits limits))
-
 ;; Production inference does not know the selected occurrence count in advance.
 ;; Start small and charge later growth as it occurs, without traversing the AST
 ;; or replaying inference to predict storage. The configured maxima remain hard.
@@ -834,7 +824,7 @@
           false
           0
           ;; Each record table is allocated when it is first needed
-          ;; (`typed-reserve-records!`), within the charged capacity.
+          ;; within the charged capacity.
           (__tl_make-array TypedOccurrence 0)
           (__tl_make-array TypedBinder 0)
           (__tl_make-array TypedProjection 0)
@@ -1062,21 +1052,6 @@
     [(TypedTable.Calls) (array-length store.calls)]
     [(TypedTable.Origins) (array-length store.origins)]
     [(TypedTable.Types) (array-length store.types)]))
-
-(define (typed-reserve-records!
-  [store : (&mut store TypedStore)]
-  [lease : (& lease (TypedBodyLease intern))]
-  [needed : i64]
-  [table : TypedTable]) : TypedResult
-  (typed-charge-fast! store lease 1)
-  (cond
-    [(or (< needed 0) (> needed store.limits.records))
-      (typed-resource-fail! store TypedError.Budget)]
-    [(> needed store.record-capacity)
-      (typed-grow-records! store lease needed table)]
-    [(> needed (typed-table-length (& store) (& table)))
-      (typed-grow-table! store (& table) needed)]
-    [else (TypedResult.Ok unit)]))
 
 (defmacro (typed-mint-reserve!
   [store : Expr]
