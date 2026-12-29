@@ -35,12 +35,45 @@ file exit_template.tl
 (define (main) : i64
   (leave))
 end-file
+file exit_template_shadow.tl
+(defmacro (leave) : Expr
+  `(begin
+    (os-exit 3)
+    0))
+
+(define (main) : i64
+  (let [os-exit : i64 1]
+    (leave)))
+end-file
+file exit_macro_mod.tl
+(defmacro (leave) : Expr
+  `(begin
+    (os-exit 3)
+    0))
+end-file
+file exit_cross_shadow.tl
+(import exit_macro_mod)
+
+(define (os-exit [_code : i64]) : unit
+  unit)
+
+(define (main) : i64
+  (exit_macro_mod.leave))
+end-file
 file int_template.tl
 (defmacro (digits) : Expr
   `(length (int-to-string 12)))
 
 (define (main) : i64
   (digits))
+end-file
+file int_template_shadow.tl
+(defmacro (digits) : Expr
+  `(length (int-to-string 12)))
+
+(define (main) : i64
+  (let [int-to-string : i64 1]
+    (digits)))
 end-file
 file private.tl
 (define (main) : i64
@@ -94,6 +127,30 @@ exit 1
 stderr contains error[E0201]: typecheck: unbound name os-exit
 stderr contains exit_template.tl:3:6
 stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_template_shadow-check-prebuilt
+run check "{{dir}}/exit_template_shadow.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_template_shadow.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_template_shadow-build-prebuilt
+run build "{{dir}}/exit_template_shadow.tl" -o "{{dir}}/exit_template_shadow{{exe}}" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_template_shadow.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_cross_shadow-check-prebuilt
+run check "{{dir}}/exit_cross_shadow.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_macro_mod.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_cross_shadow-build-prebuilt
+run build "{{dir}}/exit_cross_shadow.tl" -o "{{dir}}/exit_cross_shadow{{exe}}" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_macro_mod.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
 step int_template-check-prebuilt
 run check "{{dir}}/int_template.tl" --stdlib-root "{{root}}/stdlib"
 exit 1
@@ -105,6 +162,18 @@ run build "{{dir}}/int_template.tl" -o "{{dir}}/int_template{{exe}}" --stdlib-ro
 exit 1
 stderr contains error[E0201]: typecheck: unbound name int-to-string
 stderr contains int_template.tl:2:13
+stderr not-contains (import
+step int_template_shadow-check-prebuilt
+run check "{{dir}}/int_template_shadow.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name int-to-string
+stderr contains int_template_shadow.tl:2:13
+stderr not-contains (import
+step int_template_shadow-build-prebuilt
+run build "{{dir}}/int_template_shadow.tl" -o "{{dir}}/int_template_shadow{{exe}}" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name int-to-string
+stderr contains int_template_shadow.tl:2:13
 stderr not-contains (import
 step private-check-prebuilt
 run check "{{dir}}/private.tl" --stdlib-root "{{root}}/stdlib"
@@ -119,7 +188,7 @@ stderr contains error[E0201]: typecheck: unbound name __tl_string_length
 stderr contains private.tl:2:4
 stderr not-contains (import
 step same-text-prebuilt
-sh for program in direct module exit exit_template int_template private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
+sh for program in direct module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
 step direct-check-source
 run check "{{dir}}/direct.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
@@ -168,6 +237,30 @@ exit 1
 stderr contains error[E0201]: typecheck: unbound name os-exit
 stderr contains exit_template.tl:3:6
 stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_template_shadow-check-source
+run check "{{dir}}/exit_template_shadow.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_template_shadow.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_template_shadow-build-source
+run build "{{dir}}/exit_template_shadow.tl" -o "{{dir}}/exit_template_shadow{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_template_shadow.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_cross_shadow-check-source
+run check "{{dir}}/exit_cross_shadow.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_macro_mod.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
+step exit_cross_shadow-build-source
+run build "{{dir}}/exit_cross_shadow.tl" -o "{{dir}}/exit_cross_shadow{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name os-exit
+stderr contains exit_macro_mod.tl:3:6
+stderr contains help: os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)
 step int_template-check-source
 run check "{{dir}}/int_template.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
@@ -179,6 +272,18 @@ run build "{{dir}}/int_template.tl" -o "{{dir}}/int_template{{exe}}" --stdlib-ro
 exit 1
 stderr contains error[E0201]: typecheck: unbound name int-to-string
 stderr contains int_template.tl:2:13
+stderr not-contains (import
+step int_template_shadow-check-source
+run check "{{dir}}/int_template_shadow.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name int-to-string
+stderr contains int_template_shadow.tl:2:13
+stderr not-contains (import
+step int_template_shadow-build-source
+run build "{{dir}}/int_template_shadow.tl" -o "{{dir}}/int_template_shadow{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name int-to-string
+stderr contains int_template_shadow.tl:2:13
 stderr not-contains (import
 step private-check-source
 run check "{{dir}}/private.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
@@ -193,7 +298,7 @@ stderr contains error[E0201]: typecheck: unbound name __tl_string_length
 stderr contains private.tl:2:4
 stderr not-contains (import
 step same-text-source
-sh for program in direct module exit exit_template int_template private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
+sh for program in direct module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
 
 # What names the function still does: an import, an own definition, and the
 # builtin `length`. A macro template's `string-length` is the builtin as well.
@@ -223,6 +328,35 @@ file selected.tl
 
 (define (main) : i64
   (leave))
+end-file
+file selected_shadow.tl
+(import stdlib.runtime.os-exit)
+
+(defmacro (leave) : Expr
+  `(begin
+    (os-exit 3)
+    0))
+
+(define (main) : i64
+  (let [os-exit : i64 1]
+    (leave)))
+end-file
+file selected_macro_mod.tl
+(import stdlib.runtime.os-exit)
+
+(defmacro (leave) : Expr
+  `(begin
+    (os-exit 3)
+    0))
+end-file
+file selected_cross_shadow.tl
+(import selected_macro_mod)
+
+(define (os-exit [_code : i64]) : unit
+  unit)
+
+(define (main) : i64
+  (selected_macro_mod.leave))
 end-file
 file own.tl
 (define (string-length [_text : (& str)]) : i64
@@ -261,6 +395,20 @@ run check "{{dir}}/selected.tl" --stdlib-root "{{root}}/stdlib"
 exit 0
 step selected-run-prebuilt
 run run "{{dir}}/selected.tl" --stdlib-root "{{root}}/stdlib"
+exit 3
+stderr empty
+step selected_shadow-check-prebuilt
+run check "{{dir}}/selected_shadow.tl" --stdlib-root "{{root}}/stdlib"
+exit 0
+step selected_shadow-run-prebuilt
+run run "{{dir}}/selected_shadow.tl" --stdlib-root "{{root}}/stdlib"
+exit 3
+stderr empty
+step selected_cross_shadow-check-prebuilt
+run check "{{dir}}/selected_cross_shadow.tl" --stdlib-root "{{root}}/stdlib"
+exit 0
+step selected_cross_shadow-run-prebuilt
+run run "{{dir}}/selected_cross_shadow.tl" --stdlib-root "{{root}}/stdlib"
 exit 3
 stderr empty
 step own-check-prebuilt
@@ -303,6 +451,20 @@ run check "{{dir}}/selected.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-st
 exit 0
 step selected-run-source
 run run "{{dir}}/selected.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 3
+stderr empty
+step selected_shadow-check-source
+run check "{{dir}}/selected_shadow.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 0
+step selected_shadow-run-source
+run run "{{dir}}/selected_shadow.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 3
+stderr empty
+step selected_cross_shadow-check-source
+run check "{{dir}}/selected_cross_shadow.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 0
+step selected_cross_shadow-run-source
+run run "{{dir}}/selected_cross_shadow.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 3
 stderr empty
 step own-check-source

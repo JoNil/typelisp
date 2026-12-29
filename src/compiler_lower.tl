@@ -42349,9 +42349,14 @@
                             args
                             result-ty
                             origin)]
+                        ;; `string-length` is handled by `tc-string-length-helper-call-id?`
+                        ;; above or falls through to `lower-call-ordinary` so a
+                        ;; hygiene-qualified `string.string-length` keeps its
+                        ;; resolved target instead of emitting bare `string-length`.
                         [(and
                             builtin-available
                             (cbi.compiler-builtin-lower-length-call-id? name-id)
+                            (!= name-id cbi.compiler-builtin-id-string-length)
                             (not
                               (lower-call-args-borrow-temporary? scope (& args))))
                           (lower-array-length
