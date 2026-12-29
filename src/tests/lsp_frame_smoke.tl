@@ -1095,7 +1095,7 @@
 (define (lsp-document-symbol-smoke-ok?) : bool
   (let
     [source : String
-      "(define (fun) : i64 1)\n(define value : i64 2)\n(defstruct Pair (x i64))\n(defenum Choice (Yes))\n(defmacro make [] unit)\n(defdispatch choose [] fun)\n(unsafe (extern (puts [s : ptr]) : i64))\n(unsafe (extern errno : i64))\n;; (define hidden : i64 0)\n(define text : String \"(defstruct Hidden)\")"]
+      "(define (fun) : i64 1)\n(define value : i64 2)\n(defstruct Pair (x i64))\n(defenum Choice (Yes))\n(defmacro make [] unit)\n(defdispatch choose [] fun)\n(unsafe (extern (puts [s : ptr]) : i64))\n(unsafe (extern errno : i64))\n;; (define hidden : i64 0)\n(define text : String \"(defstruct Hidden)\")\n(unsafe\n  ; define fake\n  (extern (commented) : i64))\n(unsafe)define phantom"]
     [rendered : String
       (json.stringify (lsp_tests.lsp-document-symbols-for-text source))]
     [capabilities : String (json.stringify (lsp.lsp-initialize-result))]
@@ -1110,8 +1110,11 @@
     [function-extern : String "{\"name\":\"puts\",\"kind\":12"]
     [data-extern : String "{\"name\":\"errno\",\"kind\":13"]
     [text-value : String "{\"name\":\"text\",\"kind\":13"]
+    [commented-extern : String "{\"name\":\"commented\",\"kind\":12"]
     [hidden : String "\"name\":\"hidden\""]
     [hidden-in-string : String "\"name\":\"Hidden\""]
+    [fake : String "\"name\":\"fake\""]
+    [phantom : String "\"name\":\"phantom\""]
     [capability : String "\"documentSymbolProvider\":true"]
     (and
       (string.contains (& capabilities) (& capability))
@@ -1124,8 +1127,11 @@
       (string.contains (& rendered) (& function-extern))
       (string.contains (& rendered) (& data-extern))
       (string.contains (& rendered) (& text-value))
+      (string.contains (& rendered) (& commented-extern))
       (not (string.contains (& rendered) (& hidden)))
-      (not (string.contains (& rendered) (& hidden-in-string))))))
+      (not (string.contains (& rendered) (& hidden-in-string)))
+      (not (string.contains (& rendered) (& fake)))
+      (not (string.contains (& rendered) (& phantom))))))
 
 (define (lsp-document-highlight-smoke-ok?) : bool
   (let

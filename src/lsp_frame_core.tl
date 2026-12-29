@@ -7961,7 +7961,17 @@
     [head : i64 (source_text.source-text-skip-space text (+ i 1) n)]
     [head-end : i64 (lsp-scan-ident text head n)]
     (if (string.eq (string.substring text head (- head-end head)) "unsafe")
-      (source_text.source-text-skip-space text head-end n)
+      (let
+        [inner : i64 head-end]
+        [done : bool false]
+        (while (not done)
+          (set! inner (source_text.source-text-skip-space text inner n))
+          (if (and (< inner n) (= (string.string-ref text inner) ';'))
+            (set! inner (source_text.source-text-skip-line text inner n))
+            (set! done true)))
+        (if (and (< inner n) (= (string.string-ref text inner) '('))
+          inner
+          i))
       i)))
 
 (define (lsp-decl-kind-at [text : (& text str)] [i : i64] [n : i64])
