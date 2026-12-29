@@ -17155,7 +17155,7 @@
                                       cbi.compiler-builtin-id-fix-empty)
                                     module-name-id)
                                   (if (>= entry-name 0)
-                                    entry-name
+                                    (- -2 entry-name)
                                     source-path-id))
                                 stdlib-roots
                                 import-root
@@ -19293,16 +19293,20 @@
 
 ;; An import of an entry file without a `(module ...)` line finds it loaded and
 ;; names its module (#12907), whatever the import spells, except as a stdlib one.
-;; SEEN holds its name under the empty entry key and its path under that name's.
+;; SEEN holds `-2 - name` (<= -2 so `holder > 1` walks skip it) under empty key.
 (define (compiler-load-import-nameless-entry!
   [state : (& CompilerLoadSessionState)]
   [seen : sym_i64_env.SymI64Env]
   [import : (&mut CompilerLoadResolvedImport)]) : sym_i64_env.SymI64Env
   (let
-    [name : i64
+    [raw : i64
       (sym_i64_env.sym-i64-lookup-id-or
         (& seen)
         (compiler-load-entry-key-id cbi.compiler-builtin-id-fix-empty)
+        -1)]
+    [name : i64
+      (if (< raw -1)
+        (- -2 raw)
         -1)]
     [entry : i64
       (if (or
@@ -20707,7 +20711,7 @@
                                       cbi.compiler-builtin-id-fix-empty)
                                     module-name-id)
                                   (if (>= entry-name 0)
-                                    entry-name
+                                    (- -2 entry-name)
                                     source-path-id))
                                 stdlib-roots
                                 (string.copy manifest-dir)
