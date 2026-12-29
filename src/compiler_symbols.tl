@@ -1402,7 +1402,7 @@
     [next
       (try
         (compiler-symbols-add-value-id symbols key-id module-id name-id handle))]
-    (if (compiler-symbols-comptime-module-id? module-id)
+    (if (compiler-symbols-qualified-only-module-id? module-id)
       (Ok next)
       (Ok
         (compiler-symbols-add-value-alias-key-id
@@ -1415,6 +1415,13 @@
   (and
     (>= module-id 0)
     (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)))
+
+;; Whether MODULE-ID's values get no bare alias. Comptime helpers are not runtime
+;; values, and `build` loads the runtime prelude into programs that never import it.
+(define (compiler-symbols-qualified-only-module-id? [module-id : i64]) : bool
+  (or
+    (compiler-symbols-comptime-module-id? module-id)
+    (= module-id cbi.compiler-builtin-id-runtime-module)))
 
 (define (compiler-symbols-add-type-in-module-id
   [symbols : CompilerSymbols]
@@ -1525,7 +1532,7 @@
             module-id
             name-id
             handle))]
-      (if (compiler-symbols-comptime-module-id? module-id)
+      (if (compiler-symbols-qualified-only-module-id? module-id)
         (Ok with-flat)
         (Ok
           (compiler-symbols-add-value-alias-key-id

@@ -26212,8 +26212,7 @@
         [(Err _) direct]))))
 
 ;; The declaration a call head denotes. No module binds an implicit string helper
-;; such as a bare `string-length`: its declaration is `stdlib.string`'s, or the
-;; runtime prelude's when that module is not loaded.
+;; such as a bare `string-length`: its declaration is `stdlib.string`'s.
 (define (tc-callee-symbol-handle [ctx : TcContext] [key : i64]) : i64
   (let
     [handle : i64 (tc-selected-value-symbol-handle ctx key)]
@@ -26225,11 +26224,7 @@
         ctx
         cbi.compiler-builtin-id-fix-stdlib_dot_string
         key
-        (tc-stdlib-value-handle
-          ctx
-          cbi.compiler-builtin-id-runtime-module
-          key
-          handle)))))
+        handle))))
 
 (define (tc-selected-global-index
   [ctx : TcContext]
@@ -51628,8 +51623,7 @@
     source-match
     (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? source-id))
     (let
-      ;; An entry-module binding of the base hides it from a named module,
-      ;; which still sees the runtime prelude's helper.
+      ;; An entry-module binding of the base hides it from a named module.
       [key : i64 (tc-entry-hidden-source-key-id ctx env base-id)]
       (or
         (tc-context-is-stdlib-string? ctx)
@@ -51637,20 +51631,16 @@
         (match (tc-lookup-id env key)
           [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
           [(Err _) false])
-        (let
-          [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-          [handle : i64
-            (if (= key base-id)
-              (csym.compiler-symbols-lookup-value-id-or
-                symbols
-                base-id
-                (csym.compiler-symbols-missing-handle))
-              (csym.compiler-symbols-lookup-value-in-module-id-or
-                symbols
-                cbi.compiler-builtin-id-runtime-module
-                base-id
-                (csym.compiler-symbols-missing-handle)))]
-          (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle base))
+        (and
+          (= key base-id)
+          (tc-stdlib-string-helper-declaration-wrapper?
+            ctx
+            (tc-context-symbols ctx)
+            (csym.compiler-symbols-lookup-value-id-or
+              (tc-context-symbols ctx)
+              base-id
+              (csym.compiler-symbols-missing-handle))
+            base))
         (tc-stdlib-string-qualified-helper-id? ctx lookup-id base-id)))
     (tc-stdlib-string-qualified-helper-id? ctx lookup-id base-id)))
 
@@ -63279,7 +63269,8 @@
                   ;; An entry definition always wins over a non-root alias.
                   (unless
                     (or
-                      (csym.compiler-symbols-comptime-module-id? entry.owner)
+                      (csym.compiler-symbols-qualified-only-module-id?
+                        entry.owner)
                       (csym.compiler-symbol-map-put-if-absent!
                         (&mut values)
                         bare
@@ -68798,6 +68789,8 @@
           "string->int was removed — add (import stdlib.string) and use string.>int"]
         [(string.eq name "int->string")
           "int->string is provided by stdlib.string — add (import stdlib.string.int->string)"]
+        [(string.eq name "os-exit")
+          "os-exit is provided by stdlib.runtime — add (import stdlib.runtime.os-exit)"]
         [(and
             (cbi.compiler-builtin-private-intrinsic-id? name-id)
             (tc-string-prefix? (tc-env-key-name-text module-id) "stdlib."))
@@ -111234,6 +111227,7 @@
             (and
               (cbi.compiler-builtin-typecheck-length-call-id? builtin)
               (not (cbi.compiler-builtin-private-intrinsic-id? builtin)))
+            (cbi.compiler-builtin-typecheck-public-string-length-id? builtin)
             (cbi.compiler-builtin-typecheck-public-string-ref-id? builtin)
             (and
               (cbi.compiler-builtin-private-intrinsic-id? builtin)
@@ -134283,48 +134277,44 @@
   [definition-ctx : TcContext]
   [definition-provider : i64]
   [source-id : i64]) : i64
-  (let
-    [symbols : (& definition-ctx csym.CompilerSymbols)
-      (tc-context-symbols definition-ctx)]
-    [runtime : i64
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        symbols
-        cbi.compiler-builtin-id-runtime-module
-        source-id
-        (csym.compiler-symbols-missing-handle))]
-    ;; Standalone checking has no implicit runtime declaration. The standard
-    ;; runtime's string-length wrapper has the same intrinsic meaning there.
-    (if (and
-      (= source-id cbi.compiler-builtin-id-string-length)
+  ;; Standalone checking has no implicit runtime declaration. The standard
+  ;; runtime's string-length wrapper has the same intrinsic meaning there.
+  (if (and
+    (= source-id cbi.compiler-builtin-id-string-length)
+    (let
+      [symbols : (& definition-ctx csym.CompilerSymbols)
+        (tc-context-symbols definition-ctx)]
+      [runtime : i64
+        (csym.compiler-symbols-lookup-value-in-module-id-or
+          symbols
+          cbi.compiler-builtin-id-runtime-module
+          source-id
+          (csym.compiler-symbols-missing-handle))]
       (or
         (not (csym.compiler-symbols-handle-found? runtime))
         (tc-stdlib-string-helper-declaration-wrapper?
           definition-ctx
           symbols
           runtime
-          "string-length")))
-      cbi.compiler-builtin-id-tl-private-string-length
-      (let
-        [prev-provider : i64 (tc-context-provider-id definition-ctx)]
-        [prev-prov-id : i64 (tc-context-provider-provenance-id definition-ctx)]
-        [_set-provider : unit
-          (tc-context-restore-provider! definition-ctx definition-provider -1)]
-        [info : TcCallBuiltinName
-          (tc-call-builtin-name definition-ctx (tc-default-env) source-id -1)]
-        [_restore-provider : unit
-          (tc-context-restore-provider!
-            definition-ctx
-            prev-provider
-            prev-prov-id)]
-        (cond
-          [(= info.arm 2) cbi.compiler-builtin-id-tl-private-string-length]
-          [(or
-              (!= info.arm 0)
-              (csym.compiler-symbols-handle-found? runtime)
-              (>= (tc-cpu-query-spelling-kind source-id) 0)
-              (>= (tc-process-syscall-spelling-kind source-id) 0))
-            source-id]
-          [else -1])))))
+          "string-length"))))
+    cbi.compiler-builtin-id-tl-private-string-length
+    (let
+      [prev-provider : i64 (tc-context-provider-id definition-ctx)]
+      [prev-prov-id : i64 (tc-context-provider-provenance-id definition-ctx)]
+      [_set-provider : unit
+        (tc-context-restore-provider! definition-ctx definition-provider -1)]
+      [info : TcCallBuiltinName
+        (tc-call-builtin-name definition-ctx (tc-default-env) source-id -1)]
+      [_restore-provider : unit
+        (tc-context-restore-provider! definition-ctx prev-provider prev-prov-id)]
+      (cond
+        [(= info.arm 2) cbi.compiler-builtin-id-tl-private-string-length]
+        [(or
+            (!= info.arm 0)
+            (>= (tc-cpu-query-spelling-kind source-id) 0)
+            (>= (tc-process-syscall-spelling-kind source-id) 0))
+          source-id]
+        [else -1]))))
 
 ;; Resolve the fallback independently of any binder a receiving macro may
 ;; introduce. A name in that scope can still select the binder by its origin.

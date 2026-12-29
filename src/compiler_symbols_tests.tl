@@ -2409,6 +2409,16 @@
         (csym.compiler-symbols-comptime-module-id?
           (csym.compiler-symbol-root-module-id)))
       (not (csym.compiler-symbols-comptime-module-id? generated-comptime-id))
+      (csym.compiler-symbols-qualified-only-module-id?
+        cbi.compiler-builtin-id-runtime-module)
+      (csym.compiler-symbols-qualified-only-module-id?
+        cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+      (not
+        (csym.compiler-symbols-qualified-only-module-id?
+          (csym.compiler-symbol-root-module-id)))
+      (not
+        (csym.compiler-symbols-qualified-only-module-id?
+          cbi.compiler-builtin-id-fix-stdlib_dot_string))
       (=
         (csym.compiler-struct-field-key-id-in-module-by-id
           cbi.compiler-builtin-id-fix-empty
