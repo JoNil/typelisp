@@ -151,10 +151,35 @@
                   (return true)))))))))
   false)
 
+(define (compiler-object-layout-hex-digit [hex : (& hex str)] [index : i64]) : i64
+  (let
+    [c : char (layout.compiler-object-layout-string-ref hex index)]
+    (cond
+      [(and (>= c '0') (<= c '9')) (- (cast c : i64) (cast '0' : i64))]
+      [(and (>= c 'a') (<= c 'f')) (+ 10 (- (cast c : i64) (cast 'a' : i64)))]
+      [(and (>= c 'A') (<= c 'F')) (+ 10 (- (cast c : i64) (cast 'A' : i64)))]
+      [else 0])))
+
+;; Push the bytes HEX spells, two hex digits per byte.
+(define (compiler-object-layout-push-hex!
+  [out : (&mut out buf.ByteBufBuilder)]
+  [hex : (& hex str)]) : unit
+  (let
+    [i : i64 0]
+    [n : i64 (layout.compiler-object-layout-string-length hex)]
+    (while (< (+ i 1) n)
+      (layout.compiler-object-layout-push-u8!
+        out
+        (+
+          (* 16 (compiler-object-layout-hex-digit hex i))
+          (compiler-object-layout-hex-digit hex (+ i 1))))
+      (+= i 2))
+    unit))
+
 (define (bytes-from-hex [hex : (& str)]) : String
   (let
     [out (buf.byte-buf-builder-new)]
-    (layout.compiler-object-layout-push-hex! (&mut out) hex)
+    (compiler-object-layout-push-hex! (&mut out) hex)
     (buf.byte-buf-builder-finish-string (& out))))
 
 (define (assembled-text [text : (& str)] [target : state.CompilerBackendTarget]) : String

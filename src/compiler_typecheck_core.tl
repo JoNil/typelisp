@@ -16,6 +16,7 @@
 (import compiler_symbols as csym)
 (import compiler_load as cload)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -3557,19 +3558,13 @@
               : (MutPtr i64))]
           (ptr-write! generation (+ (ptr-read generation) 1)))))))
 
-;; The file state an import-index change invalidates. Unused-unsafe tracking
-;; is the caller's for one whole check, so an invalidation inside that check
-;; keeps it armed.
-(define (tc-job-state-reset-derived-file-state! [state : TcJobState]) : unit
+(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
   (tc-job-state-reset-advisories! state)
   (tc-job-state-reset-derived-caches! state)
   (tc-job-state-set-opaque-program! state 0)
   (tc-module-decl-index-reset! (tc-job-state-macro-state state))
   (tc-inlay-hints-reset-for-state! (tc-job-state-inlay-hints state))
-  (tc-spmd-inline-helper-stack-reset-for-job! state))
-
-(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
-  (tc-job-state-reset-derived-file-state! state)
+  (tc-spmd-inline-helper-stack-reset-for-job! state)
   (tc-unused-unsafe-tracking-clear! (tc-job-state-unused-unsafe state)))
 
 ;; Terminal job boundary. Every checked result and macro snapshot has already
@@ -65088,7 +65083,7 @@
         (ast.AstExpr.ArraySet 0 0 0)
         (ast.AstExpr.ArrayPush 0 0)
         (ast.AstExpr.PtrWrite 0 0)
-        (ast.AstExpr.BinaryData "")
+        (ast.ast-expr-stored-bytes "")
         (ast.AstExpr.StringData 0)
         (ast.AstExpr.SpmdProgramIndex)
         (ast.AstExpr.SpmdProgramCount)
@@ -123134,12 +123129,12 @@
 ;; soundness argument rather than a tuning knob.
 ;;
 ;; Every splice arm resets the whole per-splice cache family before it hands the
-;; walk on -- `macro-alias-derived-cache-reset!` (module/enum index, alias,
-;; unqualified-import, flat-import targets, surface call-decl, the three source
-;; key caches, imported-module identity), plus the job-owned nominal/type-name
-;; cache reset and `tc-job-state-reset-derived-caches!`. So anything splice
-;; N's expansion left in one of those caches is unreachable
-;; from splice N+1 onwards BY CONSTRUCTION. Retiring one splice behind puts the
+;; walk on -- `macro-alias-derived-cache-reset-for-state!` or one of its parts
+;; (module/enum index, alias, unqualified-import, flat-import targets, surface
+;; call-decl, imported-module identity), plus the job-owned nominal/type-name
+;; cache reset and `tc-job-state-reset-derived-caches!` (the three source key
+;; caches among them). So anything splice N's expansion left in one of those
+;; caches is unreachable from splice N+1 onwards BY CONSTRUCTION. Retiring one splice behind puts the
 ;; destroy at splice N+2 -- a full reset past the last instant any of it can be
 ;; read.
 ;;
@@ -129699,7 +129694,8 @@
           (cbi.compiler-builtin-ctfe "__typelisp internal binary data")
           (Str
             (ci.intern-id-from-renderable
-              (ci.intern-generated-canonical-name bytes))
+              (ci.intern-generated-canonical-name
+                (binary_data.binary-data-bytes (& (deref bytes)))))
             span)
           span))]
     [(WithRegion region body)
@@ -133962,6 +133958,26 @@
           depth
           out)])))
 
+;; A pattern's constructor. In a Decls output a name that the macro's module
+;; does not bind waits for the output's own imports, as a free name of an
+;; expression does.
+(define (macro-hygiene-rename-constructor-id
+  [env : MacroHygieneEnv]
+  [macro-name : MacroHygieneContext]
+  [name-id : i64]) : i64
+  (let
+    [renamed : i64 (macro-hygiene-rename-var-id env macro-name -1 name-id)]
+    (if (and
+      env.output?
+      (=
+        renamed
+        (tc-hygiene-template-source-id-or
+          (macro-hygiene-env-structural-session env)
+          name-id
+          -1)))
+      (macro-hygiene-free-local-id env macro-name 0 renamed)
+      renamed)))
+
 (define (macro-hygiene-pattern
   [pattern : ast.AstPattern]
   [env : MacroHygieneEnv]
@@ -134008,7 +134024,7 @@
           0)
           (Pattern
             (ast.ast-pat-binding-id
-              (macro-hygiene-rename-var-id env macro-name -1 name))
+              (macro-hygiene-rename-constructor-id env macro-name name))
             env)
           (match (macro-hygiene-env-lookup-kind
             env
@@ -134033,7 +134049,7 @@
             (< source-name-id (ci.intern-capacity))
             (> (ci.intern-qualified-last-slash source-name-id) 0))
             source-name-id
-            (macro-hygiene-rename-var-id env macro-name -1 name))]
+            (macro-hygiene-rename-constructor-id env macro-name name))]
         [args : ast.AstPatternList (deref args-box)]
         (match (macro-hygiene-pattern-list args env macro-name depth)
           [(PatternList nargs next-env)
@@ -135650,14 +135666,13 @@
 
 (define (macro-import-derived-cache-reset-except-alias! [state : TcMacroState]) : unit
   (macro-surface-call-decl-cache-reset! state)
-  ;; Drops the serial job's source key caches with its derived file state.
-  (tc-job-state-reset-derived-file-state! (tc-serial-job-state))
   (set! tc-imported-module-identity-cache-ready false))
 
 ;; Standalone callers and focused smoke tests use the serial compatibility job.
 (define (macro-alias-derived-cache-reset!) : unit
   (macro-alias-derived-cache-reset-for-state!
-    (tc-job-state-macro-state (tc-serial-job-state))))
+    (tc-job-state-macro-state (tc-serial-job-state)))
+  (tc-job-state-reset-derived-caches! (tc-serial-job-state)))
 
 (define (macro-alias-cache-reset!) : unit
   (macro-alias-derived-cache-reset!))
@@ -151175,6 +151190,7 @@
               (if (>= leading 0)
                 leading
                 source)]
+            [flat : i64 -1]
             ;; The canonical path of the scope's own module names it.
             (when
               (and
@@ -151190,27 +151206,32 @@
                 [bound : i64 (effect_words.get imports (+ (* index 3) 1) -1)]
                 [target : i64 (effect_words.get imports (+ (* index 3) 2) -1)]
                 (cond
-                  [(>= leading 0)
-                    (when
+                  [(and
+                      (>= leading 0)
                       (or
-                        (and (= kind 0) (= bound leading))
+                        (= bound leading)
                         (tc-module-identity-id-eq?
                           session
                           target
-                          (ci.intern-dotted-prefix-id source)))
-                      (return source))]
+                          (ci.intern-dotted-prefix-id source))))
+                    (return source)]
                   [(= kind 1)
                     (when
                       (>=
                         (macro-hygiene-module-declaration-index
                           symbols
                           target
-                          source)
+                          name)
                         0)
-                      (return
-                        (macro-hygiene-global-id session target source false)))]
+                      (let
+                        [named : i64
+                          (macro-hygiene-global-id session target source false)]
+                        (when (< leading 0) (return named))
+                        ;; An alias or a module path of any import comes first.
+                        (when (< flat 0) (set! flat named))))]
                   [(and (= kind 2) (= bound source)) (return source)]
                   [else unit])))
+            (when (>= flat 0) (return flat))
             (let
               [index : i64
                 (macro-hygiene-module-declaration-index symbols module-id name)]
@@ -151295,6 +151316,23 @@
       settled)
     id))
 
+;; A constructor name that the scope does not bind stays the plain name.
+(define (macro-decl-output-settle-constructor
+  [ctx : TcContext]
+  [s : (& s (MacroDeclOutputScope k))]
+  [changed : (&mut bool)]
+  [id : i64]) : i64
+  (let
+    [settled : i64 (macro-decl-output-settle-name ctx s changed id)]
+    (if (macro-decl-output-free-name? ctx settled)
+      (begin
+        (set! (deref changed) true)
+        (macro-hygiene-source-name-id-or
+          (tc-context-structural-session ctx)
+          settled
+          settled))
+      settled)))
+
 (define (macro-decl-output-settle-type
   [ctx : TcContext]
   [s : (& s (MacroDeclOutputScope k))]
@@ -151365,7 +151403,7 @@
   (match pattern
     [(Var name maybe-ty)
       (Var
-        (macro-decl-output-settle-name ctx s changed name)
+        (macro-decl-output-settle-constructor ctx s changed name)
         (ast.ast-maybe-type-map
           maybe-ty
           macro-decl-output-settle-type
@@ -151373,10 +151411,10 @@
           s
           changed))]
     [(Binding name)
-      (Binding (macro-decl-output-settle-name ctx s changed name))]
+      (Binding (macro-decl-output-settle-constructor ctx s changed name))]
     [(Variant name items)
       (Variant
-        (macro-decl-output-settle-name ctx s changed name)
+        (macro-decl-output-settle-constructor ctx s changed name)
         (box (macro-decl-output-settle-patterns ctx s changed (deref items))))]
     [(Tuple items)
       (Tuple
@@ -153938,8 +153976,17 @@
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [intern-state : (&mut ci.InternCompatState)]) : ResultMacroExpand
+  ;; Expansion types operands and probes expressions speculatively (`expr-type`,
+  ;; typed and variadic parameters). The checked walk of the expanded program is
+  ;; the one that records each source binding's inlay hint; hints recorded while
+  ;; expanding macros repeat that binding once per probing macro layer.
   (let
+    [inlay-state : TcInlayHintState (tc-job-state-inlay-hints job-state)]
+    [inlay-enabled? : bool (tc-inlay-hint-enabled? inlay-state)]
     [binding : TcTypeWalkBinding (tc-type-walk-unbind!)]
+    [_inlay-off : unit
+      (unsafe
+        (set! (deref (tc-inlay-hint-state-ptr inlay-state)).enabled false))]
     [result : ResultMacroExpand
       (macro-expand-program-bound
         load-state
@@ -153952,6 +153999,11 @@
         source-root
         cfgs
         intern-state)]
+    [_inlay-restore : unit
+      (unsafe
+        (set!
+          (deref (tc-inlay-hint-state-ptr inlay-state)).enabled
+          inlay-enabled?))]
     (tc-type-walk-restore! binding)
     result))
 
@@ -163486,13 +163538,6 @@
       (tc-checked-let-binding-facts-finish!
         (tc-job-state-checked-let-binding-facts job-state))
       (surface_facts.surface-typecheck-facts-clear!)
-      (cfg
-        (any
-          compiler-surface-producer
-          compiler-build-identity
-          embedded-stdlib-tlci)
-        (surface_facts.surface-typecheck-facts-recording-abort!)
-        unit)
       (tc-unbound-suggestion-snapshot-reset!)
       (tc-type-walk-table-release! job-state)
       (tc-job-state-release-scratch-arenas! job-state)
@@ -163523,7 +163568,8 @@
     true))
 
 (define (compiler-typecheck-reset-file-state!) : unit
-  (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state)))
+  (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state))
+  (tc-job-state-reset-derived-caches! (tc-serial-job-state)))
 
 (define (compiler-typecheck-reset-intern-owned-state!) : unit
   (tc-source-dotted-alias-key-cache-reset!)

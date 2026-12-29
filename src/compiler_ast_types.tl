@@ -995,6 +995,13 @@
 (defenum AstMatch
   (Match i64 AstMatchArmList))
 
+;; The bytes of a loader-generated payload. An `include-str-lzss` payload stays
+;; its source text and preset window until something emits it, so a program that
+;; is only checked compresses nothing. `compiler_binary_data` reads either.
+(defenum AstBinaryData
+  (Stored String)
+  (LzssSource String String))
+
 (defenum AstExpr
   (Spanned i64 AstSourceSpan)
   (Literal AstLiteral)
@@ -1115,7 +1122,7 @@
   ;; Loader-generated payload for `(include-bin name "path")`. This is not a
   ;; source expression; it typechecks as `(__tl_dyn-array u8)` and lowers to
   ;; static data.
-  (BinaryData String)
+  (BinaryData (Box AstBinaryData))
   (ProgramArgc)
   (ProgramArgv)
   (ProgramEnvp)
@@ -9202,6 +9209,30 @@
     children
     cur))
 
+;; A payload whose bytes are `bytes` as they stand.
+(define (ast-expr-stored-bytes [bytes : String]) : AstExpr
+  (AstExpr.BinaryData (box (AstBinaryData.Stored bytes))))
+
+(define (ast-binary-data-eq? [a : (& AstBinaryData)] [b : (& AstBinaryData)]) : bool
+  (match a
+    [(Stored left)
+      (match b
+        [(Stored right) (string.eq left right)]
+        [_ false])]
+    [(LzssSource left left-window)
+      (match b
+        [(LzssSource right right-window)
+          (and (string.eq left right) (string.eq left-window right-window))]
+        [_ false])]))
+
+(define (ast-binary-data-copy [data : (& data AstBinaryData)]) : (Box
+    AstBinaryData)
+  (box
+    (match data
+      [(Stored bytes) (AstBinaryData.Stored (string.copy bytes))]
+      [(LzssSource text window)
+        (AstBinaryData.LzssSource (string.copy text) (string.copy window))])))
+
 ;; A copy of one node that owns its payloads: fresh child lists and boxes, and
 ;; clones of every type, pattern, literal and byte string, over the same child
 ;; ids. A `Spanned` node's span is the one payload the walk does not visit, so
@@ -9213,7 +9244,7 @@
   `(clone-ast-literal (& ,literal)))
 
 (defmacro (ast-child-clone-bytes [bytes : Expr]) : Expr
-  `(string.copy (& ,bytes)))
+  `(ast-binary-data-copy (& (deref ,bytes))))
 
 (define (ast-expr-clone-node [expr : (& AstExpr)]) : AstExpr
   (match expr
@@ -9866,7 +9897,8 @@
           [_ false])]
       [(AstExpr.BinaryData a0)
         (match ,r
-          [(AstExpr.BinaryData b0) (string.eq a0 b0)]
+          [(AstExpr.BinaryData b0)
+            (ast-binary-data-eq? (& (deref a0)) (& (deref b0)))]
           [_ false])]
       [(AstExpr.ProgramArgc)
         (match ,r
@@ -12563,7 +12595,7 @@
   `(ast-compaction-remap-literal ,lit))
 
 (defmacro (ast-compaction-remap-bytes-hook [_remap : Expr] [bytes : Expr]) : Expr
-  `(ast-compaction-copy-string ,bytes))
+  `(ast-binary-data-copy (& (deref ,bytes))))
 
 (define (ast-compaction-remap-pattern
   [remap : (& remap AstProgramCompactionRemap)]

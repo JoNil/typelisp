@@ -117,7 +117,8 @@
     [(CloseFailure) "close failed"]
     [(Closed) "closed"]
     [(SharingViolation) "sharing violation"]
-    [(ReadOnly) "read only"]))
+    [(ReadOnly) "read only"]
+    [(CrossDevice) "cross-device"]))
 
 ;; An empty diagnostic denotes success. Report any close independently of
 ;; the operation that triggered it.
@@ -229,7 +230,7 @@
     (match (rooted.directory-status (& dir)).operation
       [(AlreadyExists)
         (rooted.drop-directory dir)
-        (rooted.reopen-directory root name)]
+        (rooted.reopen-directory root name rooted.never-cancelled)]
       [_ dir])))
 
 (define (stage-path [stage : (& stage Stage)]) : (& stage str)
@@ -571,7 +572,7 @@
       Admission)]) : cache.PackageCacheEntryState
   (with
     ([observed
-        (rooted.reopen-directory destination component)
+        (rooted.reopen-directory destination component rooted.never-cancelled)
         rooted.drop-directory])
     (let
       [status : rooted.Status (rooted.directory-status (& observed))]

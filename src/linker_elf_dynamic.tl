@@ -437,19 +437,6 @@
       (+= i 1)))
   unit)
 
-(define (decode-dynsym
-  [data : (& b (__tl_dyn-array u8))]
-  [offset : i64]
-  [count : i64]
-  [check : (&mut c DynamicCheck)]) : (__tl_dyn-array DynamicSymbol)
-  (check-dynsym! data offset count check)
-  (unless check.ok (return (__tl_make-array DynamicSymbol 0)))
-  (let
-    [out : (__tl_dyn-array DynamicSymbol) (__tl_make-array DynamicSymbol count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref out i) (symbol-at data (+ offset (* i 24)))))
-    out))
-
 (define (encode-dynsym
   [symbols : (& s (__tl_dyn-array DynamicSymbol))]
   [check : (&mut c DynamicCheck)]) : (__tl_dyn-array u8)
@@ -882,48 +869,6 @@
         "dynstr-index"
         i)))
   unit)
-
-;; SysV .hash over every dynsym row but the null one. Each name is pushed on
-;; the front of its bucket in row order, as lld does; GNU ld inserts in its
-;; symbol-table walk order, which dynsym does not record.
-(define (encode-sysv-hash
-  [strings : (& s (__tl_dyn-array u8))]
-  [names : (& n (__tl_dyn-array elf.ElfSpan))]
-  [buckets : i64]
-  [check : (&mut c DynamicCheck)]) : (__tl_dyn-array u8)
-  (let
-    [count : i64 (array-length names)]
-    (check-names! strings names check)
-    (fail!
-      check
-      (and (> buckets 0) (<= buckets check.limits.max-symbols))
-      (BadHeader)
-      "DT_HASH"
-      0)
-    (charge! check (* (+ 2 buckets count) 4) 0)
-    (unless check.ok (return (__tl_make-array u8 0)))
-    (let
-      [out : (__tl_dyn-array u8) (__tl_make-array u8 (* (+ 2 buckets count) 4))]
-      [chain-at : i64 (* (+ 2 buckets) 4)]
-      (le.set-u32! (&mut out) 0 buckets)
-      (le.set-u32! (&mut out) 4 count)
-      (for [i (iterator.range 1 count)]
-        (let
-          [bucket-at : i64
-            (+
-              8
-              (*
-                (% (name-hash strings (& (array-ref names i)) false) buckets)
-                4))]
-          (le.set-u32!
-            (&mut out)
-            (+ chain-at (* i 4))
-            (le.read-u32 (& out) bucket-at))
-          (le.set-u32! (&mut out) bucket-at i)))
-      (validate-encoded! (& out) strings names false check)
-      (if check.ok
-        out
-        (__tl_make-array u8 0)))))
 
 (defstruct GnuHashParams
   (buckets i64)

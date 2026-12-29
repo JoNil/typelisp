@@ -664,7 +664,8 @@
         ([git
             (rooted.reopen-directory
               (& cache-root)
-              (& cache.package-cache-git-component))
+              (& cache.package-cache-git-component)
+              rooted.never-cancelled)
             rooted.drop-directory])
         (let
           [opened : String (open-status (& git))]
