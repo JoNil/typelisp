@@ -1244,6 +1244,9 @@
     [plan (make-single-plan "app" "app.bin" rooted.RegularFile (txn.Visible) 0)]
     [cfg (txn.default-stage-config)]
     ;; Part A: parent directory renamed after begin-stage; decoy created at old path.
+    ;; On Windows, NTFS refuses renaming a parent directory while a live child stage
+    ;; handle is open (ERROR_ACCESS_DENIED / EACCES), so verify that rename is
+    ;; refused while active and succeeds once abort-verified! closes all handles.
     (let
       [parent-orig (join-path (& root) "parent-orig")]
       [parent-moved (join-path (& root) "parent-moved")]
@@ -1256,12 +1259,23 @@
         rooted.never-cancelled)
         [(BeginStageErr _) (test.assert-true false "ancestor begin ok")]
         [(BeginStageOk begun)
-          (test.assert-i64-eq
-            (fs.rename-status (& parent-orig) (& parent-moved))
-            0
-            "rename parent")
-          (make-dir-checked (& parent-orig))
-          (write-raw-file (& decoy-sentinel) "decoy-untouched")
+          (cfg
+            (not windows)
+            (begin
+              (test.assert-i64-eq
+                (fs.rename-status (& parent-orig) (& parent-moved))
+                0
+                "rename parent")
+              (make-dir-checked (& parent-orig))
+              (write-raw-file (& decoy-sentinel) "decoy-untouched"))
+            (begin
+              (test.assert-true
+                (!= (fs.rename-status (& parent-orig) (& parent-moved)) 0)
+                "windows blocks renaming parent with live stage")
+              (test.assert-true
+                (not (entry-exists? (& parent-moved)))
+                "windows parent not moved while stage live")
+              (write-raw-file (& decoy-sentinel) "decoy-untouched")))
           (match (txn.begin-populating begun rooted.never-cancelled)
             [(PopulatingErr _) (test.assert-true false "ancestor pop ok")]
             [(PopulatingOk pop0)
@@ -1301,15 +1315,32 @@
                         (test.assert-true
                           (txn.cleanup-ok? (& (txn.abort-verified! verified)))
                           "ancestor cleanup ok")])]))])
-          (test.assert-i64-eq
-            (dir-entry-count (& parent-moved))
-            0
-            "moved parent empty after cleanup")
-          (test.assert-true
-            (string.eq
-              (& (read-raw-string (& decoy-sentinel)))
-              "decoy-untouched")
-            "decoy at old parent path untouched")]))
+          (cfg
+            (not windows)
+            (begin
+              (test.assert-i64-eq
+                (dir-entry-count (& parent-moved))
+                0
+                "moved parent empty after cleanup")
+              (test.assert-true
+                (string.eq
+                  (& (read-raw-string (& decoy-sentinel)))
+                  "decoy-untouched")
+                "decoy at old parent path untouched"))
+            (begin
+              (test.assert-i64-eq
+                (dir-entry-count (& parent-orig))
+                1
+                "windows parent holds only decoy after cleanup")
+              (test.assert-true
+                (string.eq
+                  (& (read-raw-string (& decoy-sentinel)))
+                  "decoy-untouched")
+                "windows decoy untouched")
+              (test.assert-i64-eq
+                (fs.rename-status (& parent-orig) (& parent-moved))
+                0
+                "windows parent rename succeeds after cleanup")))]))
     ;; Part B: stage-name substituted with foreign directory before seal-stage
     ;; AND before abort-verified! -> foreign directory + sentinel preserved!
     (let
