@@ -90465,7 +90465,8 @@
         alias.module-id)]
     (match (tc-resolve-type owner-ctx (Var alias.name))
       [(or (Var name) (VarArgs name _))
-        (< (tc-output-free-name-source owner-ctx name) 0)]
+        ;; Only its declaration can resolve a free name of a macro's output.
+        (not (macro-decl-output-free-name? owner-ctx name))]
       [_ false])))
 
 ;; A comptime layout entry, and the `alias.Name` it waits for when unknown
@@ -151518,6 +151519,18 @@
     (macro-decl-output-scope-word scopes scope 5)
     (macro-decl-output-scope-word scopes scope 0)))
 
+(define (macro-decl-output-scope-at
+  [scopes : (& scopes effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
+  [decls : (& decls ast.AstDeclList)]
+  [reversed? : bool]
+  [scope : i64]) : (MacroDeclOutputScope keys)
+  (macro-decl-output-scope-new
+    scopes
+    keys
+    (macro-decl-output-scope-imports decls reversed? scopes scope)
+    scope))
+
 ;; A declaration kind whose names the settlement walk covers.
 (define (macro-decl-output-settled-kind? [decl : (& ast.AstDecl)]) : bool
   (match (ast.ast-decl-unwrapped-ref decl)
@@ -151935,11 +151948,7 @@
         (not (macro-decl-output-key-pending? keys key-id)))
       (let
         [output-scope : (MacroDeclOutputScope keys)
-          (macro-decl-output-scope-new
-            scopes
-            keys
-            (macro-decl-output-scope-imports emitted true scopes scope)
-            scope)]
+          (macro-decl-output-scope-at scopes keys emitted true scope)]
         (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
           (when
             (macro-decl-output-settled-kind?
@@ -151980,11 +151989,7 @@
           [_ false])
         (let
           [output-scope : (MacroDeclOutputScope keys)
-            (macro-decl-output-scope-new
-              scopes
-              keys
-              (macro-decl-output-scope-imports emitted true scopes scope)
-              scope)]
+            (macro-decl-output-scope-at scopes keys emitted true scope)]
           [_settled : unit
             (match (ast.ast-decl-unwrapped-ref decl)
               [(DefMacro _ _ _ _ body)
@@ -152000,6 +152005,88 @@
           (effect_words.push-ref! deferred module-id)
           (effect_words.push-ref! deferred scope))
         true])))
+
+;; Settle the types of each complete output so comptime layouts and later
+;; macro operands read them before the walk ends; returns ENV extended with
+;; their constructors. `deferred` holds declarations from entry NEXT on.
+(define (macro-decl-output-publish-types!
+  [ctx : TcContext]
+  [scopes : (& scopes effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
+  [deferred : (& deferred effect_words.Vec)]
+  [emitted : ast.AstDeclList]
+  [next : (&mut i64)]
+  [env : TcTypeEnv]) : ResultTcEnv
+  (match (tc-context-symbols-view ctx)
+    [(CompilerSymbols _ _ _ decls _ _)
+      (while true
+        (let
+          [scope : i64 (effect_words.get deferred (+ (* (deref next) 3) 2) -1)]
+          [slot : i64
+            (-
+              (+ emitted.offset (- emitted.len 1))
+              (effect_words.get deferred (* (deref next) 3) -1))]
+          (when
+            (or (< scope 0) (< (macro-decl-output-scope-word scopes scope 3) 0))
+            (return (Ok env)))
+          (match (ast.ast-decl-unwrapped-ref (& (array-ref emitted.slots slot)))
+            [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
+                 (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+              (let
+                [module-id : i64 (macro-decl-output-scope-word scopes scope 0)]
+                [handle : i64
+                  (csym.compiler-symbols-lookup-type-in-module-id-or
+                    (tc-context-symbols ctx)
+                    module-id
+                    name
+                    -1)]
+                (in-arena
+                  (unsafe
+                    (arena.from-raw-handle
+                      (ast.ast-node-pool-context-payload-arena
+                        (tc-context-pools ctx))))
+                  (let
+                    [settled : ast.AstDecl
+                      (macro-decl-output-settle-decl
+                        ctx
+                        (&
+                          (macro-decl-output-scope-at
+                            scopes
+                            keys
+                            (& emitted)
+                            true
+                            scope))
+                        (ast.clone-ast-decl (& (array-ref emitted.slots slot))))]
+                    (set! (array-ref emitted.slots slot) settled)
+                    (match (tc-context-symbols-view ctx)
+                      [(CompilerSymbols _ _ _ decls _ _)
+                        (when
+                          (>= handle 0)
+                          (let
+                            [index : i64
+                              (csym.compiler-symbol-handle-index handle)]
+                            (when
+                              (and (>= index 0) (< index (array-length decls)))
+                              (set!
+                                (array-ref decls index)
+                                (ast.clone-ast-decl
+                                  (& (array-ref emitted.slots slot)))))))])))
+                (set!
+                  env
+                  (try
+                    (tc-extend-top-env-for-splice
+                      ctx
+                      env
+                      (&
+                        (ast.ast-decl-list-singleton
+                          (ast.clone-ast-decl
+                            (& (array-ref emitted.slots slot)))))
+                      (tc-env-key-name-text module-id)
+                      module-id))))
+              (tc-ctfe-env-retry-layouts! ctx)]
+            [_ unit])
+          (set! (deref next) (+ (deref next) 1))))
+      (Ok env)]))
 
 ;; Expand one value declaration of `module` in its own generation.
 (define (macro-expand-value-decl
@@ -152056,11 +152143,7 @@
           (!= scope output-scope.scope)
           (set!
             output-scope
-            (macro-decl-output-scope-new
-              scopes
-              keys
-              (macro-decl-output-scope-imports (& decls) false scopes scope)
-              scope)))
+            (macro-decl-output-scope-at scopes keys (& decls) false scope)))
         (tc-macro-walk-set!
           state
           macro-active-decl-owner-id
@@ -152452,6 +152535,7 @@
         (effect_words.push-ref! (&mut active) 0)
         active)]
     [output-deferred : effect_words.Vec (effect_words.new)]
+    [output-published : i64 0]
     [result : ResultMacroDeclsWithPaths
       (Err (box (tc-diag-at-start "macro: internal decl expansion walk")))]
     [done : bool false]
@@ -152513,6 +152597,23 @@
                   (&mut output-active)
                   (macro-segmented-program-queue-len walk-state)
                   (macro-segmented-program-prefix-len walk-state))]
+              [_publish-types : unit
+                (when
+                  (< (* output-published 3) (effect_words.len output-deferred))
+                  (match (macro-decl-output-publish-types!
+                    cur-ctx
+                    (& output-scopes)
+                    (& output-keys)
+                    (& output-deferred)
+                    (macro-segmented-program-view-data
+                      (tc-job-state-macro-program-view-address walk-state)).prefix-rev
+                    (&mut output-published)
+                    cur-top-env)
+                    [(Ok env)
+                      (set! cur-top-env env)
+                      (tc-hygiene-reset-active-top-env! macro-state env)]
+                    ;; The check of the whole program reports it.
+                    [(Err _) unit]))]
               [decls-placeholder? : bool
                 (macro-decl-decls-placeholder? (& decl))]
               [decl-key : i64 (macro-decl-generated-key-id (& decl))]
