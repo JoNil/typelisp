@@ -10,6 +10,14 @@
 (import stdlib.io)
 (cfg test (import stdlib.test))
 
+(define (compiler-check-source [path : String] [source : String])
+  (:cold) : check_core.ResultCompilerCheck
+  (check_core.compiler-check-source-with-roots-and-cfg
+    path
+    source
+    (canon_svec.new)
+    (check_core.compiler-check-language-cfgs)))
+
 (define (canon-eq-expect [label : String] [want : bool] [a : i64] [b : i64]) : unit
   (unless
     (= (tc.tc-type-eq (ast.ty-node-get a) (ast.ty-node-get b)) want)
@@ -179,7 +187,7 @@
 ;; Macro expansion runs unbound and restores the caller's binding, on
 ;; success and on failure.
 (define (canon-eq-expansion-binding-test [job : tc.TcJobState]) : unit
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/canon_eq_macro_ok.tl"
     "(defmacro (twice [x : Expr]) : Expr `(tuple ,x ,x))
 (define (main) : i64 (let [p (twice 1)] 0))")
@@ -189,7 +197,7 @@
     (!= tc.tc-type-walk-job job.address)
     (io.panic "binding not restored after a macro expansion"))
   (canon-eq-expect-no-table "a macro check")
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/canon_eq_macro_bad.tl"
     "(defmacro (twice [x : Expr]) : Expr `(tuple ,x ,x))
 (define (main) : i64 (let [p (twice (+ 1 \"x\"))] 0))")
@@ -261,7 +269,7 @@
 
 ;; A failing check runs its own job binding and restores the caller's.
 (define (canon-eq-failing-check-test [job : tc.TcJobState]) : unit
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/canon_eq_failing.tl"
     "(define (main) : i64 (+ 1 \"x\"))")
     [(Ok _ _) (io.panic "failing source checked")]

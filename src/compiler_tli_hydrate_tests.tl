@@ -39,6 +39,16 @@
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
 
+(define (tli-sysroot-file-overrides-expected?
+  [full : (& str)]
+  [expected : (& str)]) : bool
+  (match (io.try-read-file full)
+    [(OkIoBytes actual)
+      (sysroot.tli-sysroot-text-overrides-expected?
+        (& (byte_buf.to-string actual))
+        expected)]
+    [(ErrIoBytes _) true]))
+
 (define (tli-test-bytes-eq?
   [left : (& left (__tl_dyn-array u8))]
   [right : (& right (__tl_dyn-array u8))]) : bool
@@ -963,12 +973,12 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n")
           (io.panic "exact-matching file reported stdlib override"))
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 2)\n")
           (io.panic "modified top-level file missed stdlib override"))
@@ -978,7 +988,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n\n")
           (io.panic "blanked inline-test file reported stdlib override"))
@@ -989,7 +999,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& nested-file)
             "(define y : i64 0)\n")
           (io.panic "modified nested file missed stdlib override"))

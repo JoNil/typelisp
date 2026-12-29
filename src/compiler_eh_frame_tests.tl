@@ -8,6 +8,11 @@
 (import stdlib.string)
 (cfg test (import stdlib.test))
 
+(define (eh-frame-fde-initial-location
+  [fde : (& fde eh.CompilerEhFrameFde)]
+  [section-address : i64]) : i64
+  (+ (+ section-address fde.location-offset) fde.location-raw))
+
 (define (eh-frame-test-hex-digit [c : i64]) : i64
   (if (<= c 57)
     (- c 48)
@@ -206,15 +211,11 @@
       [rows : (__tl_dyn-array eh.CompilerEhFrameRow)
         (__tl_make-array eh.CompilerEhFrameRow 2)]
       (test.assert-i64-eq
-        (eh.compiler-eh-frame-fde-initial-location
-          (& (array-ref image.fdes 0))
-          0x402020)
+        (eh-frame-fde-initial-location (& (array-ref image.fdes 0)) 0x402020)
         0x401000
         "first linked location")
       (test.assert-i64-eq
-        (eh.compiler-eh-frame-fde-initial-location
-          (& (array-ref image.fdes 1))
-          0x402020)
+        (eh-frame-fde-initial-location (& (array-ref image.fdes 1)) 0x402020)
         0x401004
         "second linked location")
       ;; GNU ld's search header for the same two FDEs, byte for byte.
@@ -274,13 +275,13 @@
         (test.assert-true decoded.terminated? "canonical output is terminated")
         (test.assert-i64-eq (array-length decoded.fdes) 2 "two FDEs")
         (test.assert-i64-eq
-          (eh.compiler-eh-frame-fde-initial-location
+          (eh-frame-fde-initial-location
             (& (array-ref decoded.fdes 0))
             0x402020)
           0x401000
           "first relocated location")
         (test.assert-i64-eq
-          (eh.compiler-eh-frame-fde-initial-location
+          (eh-frame-fde-initial-location
             (& (array-ref decoded.fdes 1))
             0x402020)
           0x401004

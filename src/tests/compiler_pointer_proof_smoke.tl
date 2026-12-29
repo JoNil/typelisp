@@ -8,6 +8,8 @@
 (import compiler_intern_state as cis)
 (import compiler_diagnostic as diagnostic)
 (import compiler_driver_core as driver)
+(import compiler_load as load)
+(import compiler_allocation_profile as allocation_profile)
 (import compiler_profile_state as profile_state)
 (import compiler_typecheck_core as tc_core)
 (import stdlib.string)
@@ -613,7 +615,9 @@
     [input : proof.PointerProofInput (proof.pointer-proof-input-new)]
     [request : lower.CompilerLowerRequest (proof-smoke-request input mode)]
     [state : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+      (driver.compiler-driver-state-new-for-compile-with-load-session
+        (load.compiler-load-session-state-new)
+        (allocation_profile.compiler-allocation-profile-none))]
     [path : String "target/exp/compiler-pointer-proof/driver-input.tl"]
     [source : String
       "(define (main [p : (Ptr i64)]) : (Ptr i64) (unsafe (int->ptr (ptr->int p) : (Ptr i64))))"]

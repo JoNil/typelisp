@@ -545,13 +545,6 @@
       (compiler-semantic-facts-slot facts)]
     (array-ref slot 0).facts.expression-count))
 
-(define (compiler-semantic-facts-function-count
-  [facts : (& facts CompilerSemanticFacts)]) : i64
-  (let
-    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
-      (compiler-semantic-facts-slot facts)]
-    (array-ref slot 0).facts.function-count))
-
 (define (compiler-semantic-facts-binding-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
   (let
@@ -571,17 +564,6 @@
         (clone-compiler-semantic-expression-fact
           (& (array-ref storage.expressions index))))
       CompilerSemanticFactLookup.Missing)))
-
-(define (compiler-semantic-facts-lookup
-  [facts : (& facts CompilerSemanticFacts)]
-  [expression : i64]) : CompilerSemanticFactLookup
-  (let
-    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
-      (compiler-semantic-facts-slot facts)]
-    [storage (& (array-ref slot 0).facts)]
-    (compiler-semantic-facts-expression-at
-      facts
-      (compiler-semantic-facts-find-index storage expression))))
 
 (define (compiler-semantic-facts-function-at
   [facts : (& facts CompilerSemanticFacts)]

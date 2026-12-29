@@ -9761,6 +9761,7 @@
               tc-interns
               (tc_core.tc-job-state-semantic-observer
                 scope.state.typecheck-state)
+              true
               true)
             true
             (&mut templates)))

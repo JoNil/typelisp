@@ -26,6 +26,38 @@
 (cfg compile-profile (import stdlib.profile))
 (cfg compile-profile (import compiler_profile_peak as profile_peak))
 
+(define (compiler-typecheck-summary-score
+  [summary : tc_core.CompilerTypecheckSummary])
+  (:cold) : i64
+  (match summary
+    [(CompilerTypecheckSummary values functions externs)
+      (+ values (+ (* functions 10) (* externs 100)))]))
+
+(define (typecheck-compiler-borrowed-request
+  [request : (tc_api.TypecheckBorrowedRequest load prefix)])
+  (:cold) : tc_core.ResultCompilerTypecheck
+  (tc_core.tc-typecheck-checked-result-summary
+    (tc_api.typecheck-compiler-borrowed-request-checked-with-post-expand
+      request
+      tc_api.typecheck-post-expand-keep)))
+
+(define (typecheck-compiler-program-with-paths-checked
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList])
+  (:cold) : tc_core.ResultCompilerTypecheckChecked
+  (let
+    [request : tc_api.TypecheckRequest
+      (tc_api.typecheck-request-serial
+        program
+        paths
+        (svec.new)
+        ""
+        (tc_api.typecheck-compiler-source-language-cfgs)
+        (tc_core.tc-prefix-default-cache-scope))]
+    ;; Direct in-memory callers may seed surface summaries before this entry.
+    (set! request.clear-source-caches false)
+    (tc_api.typecheck-compiler-request-checked request)))
+
 (define (compiler-typecheck-smoke-write-text
   [path : (& path str)]
   [contents : String]) : unit
@@ -2116,7 +2148,7 @@
                     (= count 11)
                     (string.eq module "state-b")
                     (= module-id 73)
-                    (= (tc_api.compiler-typecheck-summary-score summary) 654))]
+                    (= (compiler-typecheck-summary-score summary) 654))]
                 [_ false]))]
           (tc_core.tc-prefix-snapshot-cache-invalidate-for-state! state-b)
           isolated)))))
@@ -3059,7 +3091,7 @@
       (unsafe
         (ast.ast-node-pool-context-install! peer))]
     [result : tc_core.ResultCompilerTypecheck
-      (tc_api.typecheck-compiler-borrowed-request request)]
+      (typecheck-compiler-borrowed-request request)]
     [restored : bool
       (and
         (ast.ast-node-pool-context-expr-installed? peer)
@@ -3147,6 +3179,7 @@
               pools
               (ci.intern-compat-state-capture-active)
               (tc_core.TcSemanticObserver 0)
+              false
               false))]
         [(Err diag) (Err (diagnostic.compiler-diagnostic-list-box-single diag))])]
     [_reset-before-controlled-failure : unit
@@ -3172,6 +3205,7 @@
               pools
               (ci.intern-compat-state-capture-active)
               (tc_core.TcSemanticObserver 0)
+              false
               false))]
         [(Err diag) (Err (diagnostic.compiler-diagnostic-list-box-single diag))])]
     [ok : bool
@@ -3324,7 +3358,7 @@
         cfgs
         pools)
         [(Ok decls paths modules _)
-          (tc_api.typecheck-compiler-borrowed-request
+          (typecheck-compiler-borrowed-request
             (tc_api.TypecheckBorrowedRequest
               (&mut load-state)
               (& prefix-cache)
@@ -3338,7 +3372,8 @@
               pools
               (ci.intern-compat-state-capture-active)
               (tc_core.TcSemanticObserver 0)
-              false))]
+              false
+              true))]
         [(Err diag) (Err (diagnostic.compiler-diagnostic-list-box-single diag))])]
     [ok : bool
       (match result
@@ -3630,7 +3665,7 @@
       provider-source)
       (match (parser.parse-ast-source-diagnostic "" (& entry-source))
         [(Ok entry-program)
-          (match (tc_api.typecheck-compiler-program-with-paths-checked
+          (match (typecheck-compiler-program-with-paths-checked
             entry-program
             (ast.ast-decl-path-list-new))
             [(Ok _ _ _ _)
@@ -3998,7 +4033,7 @@
 (import helper.module)
 (define (full-score) : i64 helper.module.value)")
         [(Ok program)
-          (match (tc_api.typecheck-compiler-program-with-paths-checked
+          (match (typecheck-compiler-program-with-paths-checked
             program
             (ast.ast-decl-path-list-new))
             [(Ok _ ctx env _)
@@ -4357,7 +4392,7 @@
         [(helper.Choice.Empty) 0]))))
 (define (main) : i64 (score (helper.Item 1)))")
         [(Ok program)
-          (match (tc_api.typecheck-compiler-program-with-paths-checked
+          (match (typecheck-compiler-program-with-paths-checked
             program
             (ast.ast-decl-path-list-new))
             [(Ok _ ctx env _)
@@ -4467,7 +4502,7 @@
 (import stdlib.vector as vec)
 (define (main) : i64 0)")
         [(Ok decls paths _ _)
-          (match (tc_api.typecheck-compiler-program-with-paths-checked
+          (match (typecheck-compiler-program-with-paths-checked
             (ast.ast-program decls)
             paths)
             [(Ok _ _ env _)
@@ -4507,7 +4542,7 @@
                 (compiler-typecheck-smoke-paths-contain?
                   (& paths)
                   "stdlib/result.tl")]
-              (match (tc_api.typecheck-compiler-program-with-paths-checked
+              (match (typecheck-compiler-program-with-paths-checked
                 (ast.ast-program decls)
                 paths)
                 [(Ok _ _ _ _) (and (= skip-count 0) result-materialized)]
@@ -4545,7 +4580,7 @@
           "target/tc_unused_result_local_type/main.tl"
           (sym_i64_env.sym-i64-empty))
           [(Ok decls paths _ _)
-            (match (tc_api.typecheck-compiler-program-with-paths-checked
+            (match (typecheck-compiler-program-with-paths-checked
               (ast.ast-program decls)
               paths)
               [(Ok _ _ _ _) true]
@@ -4586,7 +4621,7 @@
           "target/tc_result_enum_then_helper/main.tl"
           (sym_i64_env.sym-i64-empty))
           [(Ok decls paths _ _)
-            (match (tc_api.typecheck-compiler-program-with-paths-checked
+            (match (typecheck-compiler-program-with-paths-checked
               (ast.ast-program decls)
               paths)
               [(Ok _ _ _ _) true]
@@ -4613,7 +4648,7 @@
 (define (main) : String
   (str_cat.str-cat \"a\" \"b\" \"c\" \"d\" \"e\"))")
         [(Ok decls paths _ _)
-          (match (tc_api.typecheck-compiler-program-with-paths-checked
+          (match (typecheck-compiler-program-with-paths-checked
             (ast.ast-program decls)
             paths)
             [(Ok _ _ _ _) true]
@@ -4653,7 +4688,7 @@
 
 (define (main) : i64 0)")
         [(Ok decls paths _ _)
-          (match (tc_api.typecheck-compiler-program-with-paths-checked
+          (match (typecheck-compiler-program-with-paths-checked
             (ast.ast-program decls)
             paths)
             [(Ok _ _ _ _) true]

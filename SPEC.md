@@ -8486,8 +8486,11 @@ lambda, directly or through other such locals, stays that function until it is
 assigned or mutably borrowed. The cleanup function of a `with` binding counts as
 not known when a local names it. A function parameter that the enclosing function
 passes on is checked at each call of that function instead. A function inside
-a struct, tuple, enum or array passed to a callee that is not known is checked
-only when the program calls a function of its type inside an arena scope.
+a struct, tuple, enum or array passed to a callee that is not known is deferred
+(checked only when the program calls a function of its type inside an arena
+scope) only when every function that callee may reach has a body checked in this
+program; otherwise (including when compiling a library, or when a library
+function through `.tli` is a candidate) it is checked at the call.
 
 ```lisp test=ignore name=unknown-callee-callback reason="rejected with E0205; pinned by tests/cli/public-c410-strict-callbacks.cases"
 (define (keep) : unit (set! saved (string.append "a" "b")))
@@ -8497,27 +8500,20 @@ only when the program calls a function of its type inside an arena scope.
   [(Twice) (twice keep)])
 ```
 
-Through a dependency's interface, the check can miss a function inside a struct,
-tuple, enum or array:
-
-- when the application or the dependency passes it to a callee that is not known
-  (#12790)
-- when it is passed to a library function used as a value: one that a local,
-  global, parameter, field, element or `with` cleanup names, as in
-  `(let [r dep.run] (r (Hook keep) dep.scoped))`, also when an application
-  function passes on part of its own parameter that way (#12915)
-
-It can also miss a function value that a dependency holds but another one
-declares (#12790), and a dependency's closure called under the application's own
-arena (#12044).
+Through a dependency's interface, the check can still miss a function value that
+a dependency declares and another dependency or a container passes through an
+interface (#12790), and a dependency's closure called under the application's
+own arena (#12044).
 
 The compiler reports the result once it has checked the whole program. The
 exemption for a call inside `unsafe` covers that call only. A function parameter
 passed in `(unsafe (scoped g))` is still followed, as in
 `(unsafe (with-arena z (g)))`. Part of a parameter, as in
 `(unsafe (scoped h.f))`, is not checked at the callers: whoever writes the
-`unsafe` answers for it. Other calls outside every scoped arena are unaffected,
-so a helper that grows a caller's vector stays valid there.
+`unsafe` answers for it. Function values forged via `unsafe` `ptr-read` and calls
+inside `unsafe` bodies are likewise outside the safe candidate and body check:
+whoever writes the `unsafe` answers for them. Other calls outside every scoped
+arena are unaffected, so a helper that grows a caller's vector stays valid there.
 
 **Bare handles under a scoped arena (#12612, #12852):** a bare handle may be of
 any arena, also of the one active at the call. What the body of an `in-arena`
@@ -8532,7 +8528,12 @@ known to be another's. That is so if
 
 Any other handle may be the caller's, such as one in a parameter, in a field of
 a local, in a capture, from a call or from an `if`. What the body allocates then
-counts as the caller's.
+counts as the caller's. Conversely, a `with-escape` over a handle other than a
+direct local non-escaping `arena.make` or `(arena.from-raw-handle ...)` may
+rewind an arena a global names, so calls inside it whose bodies store or call
+under a global's handle (or call an unknown function value across a library
+boundary) are rejected (E0205), and `arena.rewind-safe!` or `with-escape`
+rejects a local `arena.make` whose handle escaped past the body (#12870, #12967).
 
 Under a known handle, a stored value counts too unless it is known to be new in
 the form. New are:
