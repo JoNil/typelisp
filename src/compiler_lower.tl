@@ -15027,7 +15027,9 @@
 ;; stay the local's storage until the store resolves its address (SPEC 5.10): an
 ;; index or the value may assign the whole local. The capture pins the binding
 ;; (`lower-capture-store-place`) and the store that began it releases every pin
-;; taken since its mark. Assigning a pinned local copies into its home.
+;; taken since its mark. Assigning a pinned local copies into its home. A
+;; `ptr-read`/`ptr-write!` `ptr-addr-of` pointer also pins its root's home until
+;; its access expression has lowered (`lower-pointer-expr-home-pin!`).
 (define (lower-state-home-pin-mark [s : LowerState]) : i64
   (__tl-project-field (__tl-box-place (lower-state-box s)) pinned-home-count))
 
@@ -24249,8 +24251,9 @@
 
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
 ;; aggregate parameter or result, a narrow integer parameter, which the C call
-;; must extend, or a link to a volatile pointer helper, whose calls are emitted
-;; inline (#11809). The closure adapter serves any other extern.
+;; must extend, a link to a volatile pointer helper, whose calls are emitted
+;; inline (#11809), or a `stdlib.atomic` operation, whose calls lower to the
+;; runtime `_ptr` helpers (#13157). The closure adapter serves any other extern.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
@@ -24264,8 +24267,13 @@
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
           (when
-            (cabi.compiler-abi-volatile-helper-symbol?
-              (ci.intern-str (lower-extern-link-symbol-id ctx name-id)))
+            (or
+              (cabi.compiler-abi-volatile-helper-symbol?
+                (ci.intern-str (lower-extern-link-symbol-id ctx name-id)))
+              (>
+                (string.string-length
+                  (tc_core.tc-atomic-call-symbol ctx name-id))
+                0))
             (return true))
           (for [index (iterator.range 0 (+ count 1))]
             (let
@@ -31944,6 +31952,63 @@
               (tc_core.tc-resolve-type scope.ctx index-ty)))
           (Err "lower: index result type is not an integer"))))))
 
+;; Pin the local binding whose storage `place` projects, if it is one. Raw
+;; pointer operands and a `ptr-write!` value may assign the whole binding after
+;; an address into it was taken: while pinned, the assignment copies into the
+;; binding's existing storage instead of rebinding it to fresh storage the
+;; pointer does not reach (SPEC 5.10).
+(define (lower-pointer-place-root-pin!
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [place-id : i64]) : unit
+  (when (< place-id 0) (return unit))
+  (let
+    [semantic : i64 (lower-context-semantic-id (& scope.ctx) place-id)]
+    (match (tc_core.tc-context-expr-get scope.ctx semantic)
+      [(ast.AstExpr.Ann inner _)
+        (lower-pointer-place-root-pin! scope state inner)]
+      [(or (ast.AstExpr.StructGet inner _) (ast.AstExpr.TupleRef inner _)
+           (ast.AstExpr.ArrayRef inner _))
+        (lower-pointer-place-root-pin! scope state inner)]
+      [(ast.AstExpr.Var name)
+        (if (tc_core.tc-dotted-local-field-name-id?
+          scope.ctx
+          scope.type-env
+          name)
+          (match (tc_core.tc-dotted-local-field-expr-id
+            scope.ctx
+            scope.type-env
+            name)
+            [(Ok virtual-id)
+              (lower-pointer-place-root-pin! scope state virtual-id)]
+            [(Err _) unit])
+          (lower-state-home-pin!
+            state
+            (sym_i64_env.sym-i64-lookup-id-or
+              scope.env
+              name
+              (csym.compiler-symbols-missing-handle))))]
+      [_ unit])))
+
+;; Pin the home of every `ptr-addr-of` root in the pointer chain
+;; `lower-body-proof-pointer-address!` treats as non-escaping. Such a pointer is
+;; only proven non-escaping for its own access expression, so its root must keep
+;; its home until that whole access (pointer operand and value) has lowered.
+(define (lower-pointer-expr-home-pin!
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [pointer-id : i64]) : unit
+  (when (< pointer-id 0) (return unit))
+  (let
+    [semantic : i64 (lower-context-semantic-id (& scope.ctx) pointer-id)]
+    (match (tc_core.tc-context-expr-get scope.ctx semantic)
+      [(or (ast.AstExpr.Ann inner _) (ast.AstExpr.PtrCast inner _)
+           (ast.AstExpr.PtrOffset inner _))
+        (lower-pointer-expr-home-pin! scope state inner)]
+      [(ast.AstExpr.PtrAddrOf place-box)
+        (lower-pointer-place-root-pin! scope state place-box)]
+      [_ unit])))
+
 (define (lower-ptr-addr-of-local-address
   [scope : LowerExprScope]
   [state : LowerState]
@@ -34335,123 +34400,140 @@
               (match (ast.ast-expr-unspan-owned place)
                 [(Var name)
                   (lower-ptr-addr-of-local-address scope state name origin)]
-                [_ (lower-mutable-place-address scope state place-box origin)]))
+                [_
+                  (lower-releasing-home-pins
+                    state
+                    (lower-mutable-place-address scope state place-box origin))]))
               [(Expr addr-state addr-value _)
                 (Ok (Expr addr-state addr-value expr-ty))])]
           [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
     [(ast.AstExpr.PtrRead ptr-box)
       (let
-        [ptr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx ptr-box)]
-        [item-id : i64
-          (lower-word-view-item scope.ctx scope.type-env (& ptr) expr-ty)]
-        (if (>= item-id 0)
-          (match (try (lower-expr-id scope state item-id))
-            [(LowerExpr.Expr item-state item-value item-ty)
-              (ResultLowerExpr.Ok
-                (lower-emit-cast item-state item-value (& item-ty) expr-ty))])
-          (match (try (lower-expr-id scope state ptr-box))
-            [(LowerExpr.Expr ptr-state ptr-value _)
-              (if (lower-inline-aggregate-abi-copy-needed? scope.ctx expr-ty)
-                ;; A memory-class read is a view of the designated storage: a
-                ;; distinct var that keeps the storage's root and is marked as
-                ;; a raw view (see `lower-state-storage-raw-view-note!`).
-                (match (lower-state-alloc-var ptr-state)
-                  [(LowerAlloc.Alloc allocated view-var)
-                    (lower-state-storage-derive!
-                      allocated
-                      view-var
-                      (& ptr-value))
-                    (lower-state-storage-raw-view-note-kind!
-                      allocated
-                      view-var
-                      (if (or
-                        (>= (lower-ref-view-elem (& scope.ctx) ptr-box) 0)
-                        (lower-dyn-array-elem-ptr? (& scope.ctx) ptr-box))
-                        1
-                        2))
-                    (ResultLowerExpr.Ok
-                      (LowerExpr.Expr
-                        (lower-state-emit
+        [pin-mark : i64 (lower-state-home-pin-mark state)]
+        [_pinned : unit (lower-pointer-expr-home-pin! scope state ptr-box)]
+        [lowered : ResultLowerExpr
+          (let
+            [ptr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx ptr-box)]
+            [item-id : i64
+              (lower-word-view-item scope.ctx scope.type-env (& ptr) expr-ty)]
+            (if (>= item-id 0)
+              (match (try (lower-expr-id scope state item-id))
+                [(LowerExpr.Expr item-state item-value item-ty)
+                  (ResultLowerExpr.Ok
+                    (lower-emit-cast item-state item-value (& item-ty) expr-ty))])
+              (match (try (lower-expr-id scope state ptr-box))
+                [(LowerExpr.Expr ptr-state ptr-value _)
+                  (if (lower-inline-aggregate-abi-copy-needed?
+                    scope.ctx
+                    expr-ty)
+                    ;; A memory-class read is a view of the designated storage: a
+                    ;; distinct var that keeps the storage's root and is marked as
+                    ;; a raw view (see `lower-state-storage-raw-view-note!`).
+                    (match (lower-state-alloc-var ptr-state)
+                      [(LowerAlloc.Alloc allocated view-var)
+                        (lower-state-storage-derive!
                           allocated
-                          (ir.CompilerIrInstr.Mov
-                            view-var
-                            ptr-value
-                            (lower-one-word-register-storage-type
-                              scope.ctx
-                              expr-ty)))
-                        (ir.CompilerIrValue.Var view-var)
-                        expr-ty))])
-                (lower-array-elem-ref-result
-                  scope.ctx
-                  ptr-state
-                  (& ptr-value)
-                  expr-ty))])))]
+                          view-var
+                          (& ptr-value))
+                        (lower-state-storage-raw-view-note-kind!
+                          allocated
+                          view-var
+                          (if (or
+                            (>= (lower-ref-view-elem (& scope.ctx) ptr-box) 0)
+                            (lower-dyn-array-elem-ptr? (& scope.ctx) ptr-box))
+                            1
+                            2))
+                        (ResultLowerExpr.Ok
+                          (LowerExpr.Expr
+                            (lower-state-emit
+                              allocated
+                              (ir.CompilerIrInstr.Mov
+                                view-var
+                                ptr-value
+                                (lower-one-word-register-storage-type
+                                  scope.ctx
+                                  expr-ty)))
+                            (ir.CompilerIrValue.Var view-var)
+                            expr-ty))])
+                    (lower-array-elem-ref-result
+                      scope.ctx
+                      ptr-state
+                      (& ptr-value)
+                      expr-ty))])))]
+        (lower-state-home-pin-release! state pin-mark)
+        lowered)]
     [(PtrWrite ptr-box value-box)
-      (match (try (lower-expr-id scope state ptr-box))
-        [(Expr ptr-state ptr-value ptr-ty)
-          ;; Preserve left-to-right evaluation: the value expression may
-          ;; lower to calls or other effects, so keep the pointer in its own
-          ;; raw pointer temp before lowering the value.
-          (match (lower-state-alloc-var ptr-state)
-            [(Alloc ptr-allocated ptr-var)
-              (let
-                [ptr-home-state : LowerState
-                  (lower-state-emit
-                    ptr-allocated
-                    (Mov
-                      ptr-var
-                      ptr-value
-                      (lower-raw-pointer-ir-type (& ptr-ty))))]
-                [rhs-mark : i64 (lower-state-next-var ptr-home-state)]
-                (match (tc_core.tc-mut-pointer-elem
-                  (tc_core.tc-resolve-type scope.ctx ptr-ty)
-                  "lower: ptr-write! requires MutPtr pointer operand")
-                  [(Ok elem-ty)
-                    (match (try
-                      (lower-expr-expected-id
-                        scope
-                        ptr-home-state
-                        value-box
-                        (& (tc_core.tc-type-without-regions elem-ty))
-                        value-box))
-                      [(Expr value-state value-ir value-ty)
-                        (Ok
-                          (Expr
-                            ;; Copy the pointee's bytes, not its address.
-                            (if (lower-inline-aggregate-abi-copy-needed?
-                              scope.ctx
-                              value-ty)
-                              (lower-store-aggregate-bytes
-                                scope.ctx
-                                value-state
-                                (& (Var ptr-var))
-                                value-ir
-                                (& value-ty)
-                                rhs-mark
-                                true)
-                              (if (lower-type-register-group?
-                                scope.ctx
-                                value-ty)
-                                (lower-store-group-at-ptr
+      (let
+        [pin-mark : i64 (lower-state-home-pin-mark state)]
+        [_pinned : unit (lower-pointer-expr-home-pin! scope state ptr-box)]
+        [lowered : ResultLowerExpr
+          (match (try (lower-expr-id scope state ptr-box))
+            [(Expr ptr-state ptr-value ptr-ty)
+              ;; Preserve left-to-right evaluation: the value expression may
+              ;; lower to calls or other effects, so keep the pointer in its own
+              ;; raw pointer temp before lowering the value.
+              (match (lower-state-alloc-var ptr-state)
+                [(Alloc ptr-allocated ptr-var)
+                  (let
+                    [ptr-home-state : LowerState
+                      (lower-state-emit
+                        ptr-allocated
+                        (Mov
+                          ptr-var
+                          ptr-value
+                          (lower-raw-pointer-ir-type (& ptr-ty))))]
+                    [rhs-mark : i64 (lower-state-next-var ptr-home-state)]
+                    (match (tc_core.tc-mut-pointer-elem
+                      (tc_core.tc-resolve-type scope.ctx ptr-ty)
+                      "lower: ptr-write! requires MutPtr pointer operand")
+                      [(Ok elem-ty)
+                        (match (try
+                          (lower-expr-expected-id
+                            scope
+                            ptr-home-state
+                            value-box
+                            (& (tc_core.tc-type-without-regions elem-ty))
+                            value-box))
+                          [(Expr value-state value-ir value-ty)
+                            (Ok
+                              (Expr
+                                ;; Copy the pointee's bytes, not its address.
+                                (if (lower-inline-aggregate-abi-copy-needed?
                                   scope.ctx
-                                  value-state
-                                  (& (Var ptr-var))
-                                  value-ir
                                   value-ty)
-                                (lower-state-emit-at-id
-                                  scope.ctx
-                                  value-state
-                                  (StorePtr
-                                    (Var ptr-var)
+                                  (lower-store-aggregate-bytes
+                                    scope.ctx
+                                    value-state
+                                    (& (Var ptr-var))
                                     value-ir
-                                    (lower-one-word-register-storage-type
+                                    (& value-ty)
+                                    rhs-mark
+                                    true)
+                                  (if (lower-type-register-group?
+                                    scope.ctx
+                                    value-ty)
+                                    (lower-store-group-at-ptr
                                       scope.ctx
-                                      (& value-ty)))
-                                  origin)))
-                            Unit
-                            expr-ty))])]
-                  [(Err message)
-                    (Err (lower-err-at-id scope.ctx origin message))]))])])]
+                                      value-state
+                                      (& (Var ptr-var))
+                                      value-ir
+                                      value-ty)
+                                    (lower-state-emit-at-id
+                                      scope.ctx
+                                      value-state
+                                      (StorePtr
+                                        (Var ptr-var)
+                                        value-ir
+                                        (lower-one-word-register-storage-type
+                                          scope.ctx
+                                          (& value-ty)))
+                                      origin)))
+                                Unit
+                                expr-ty))])]
+                      [(Err message)
+                        (Err (lower-err-at-id scope.ctx origin message))]))])])]
+        (lower-state-home-pin-release! state pin-mark)
+        lowered)]
     [(PtrOffset ptr-box offset-box)
       (let
         [first-var : i64 (lower-state-next-var state)]

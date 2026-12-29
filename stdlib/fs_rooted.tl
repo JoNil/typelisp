@@ -39,7 +39,8 @@
   (CloseFailure)
   (Closed)
   (SharingViolation)
-  (ReadOnly))
+  (ReadOnly)
+  (CrossDevice))
 
 ;: Operation and close results. Closed in the close slot means no close was attempted.
 (defstruct Status
@@ -118,6 +119,7 @@
       [(LinuxRootedFlushFailure) FlushFailure]
       [(LinuxRootedCloseFailure) CloseFailure]
       [(LinuxRootedClosed) Closed]
+      [(LinuxRootedCrossDevice) CrossDevice]
       [_ IoFailure])))
 
 ;: Translate Windows creation outcomes into the portable taxonomy.
@@ -146,7 +148,7 @@
       [(ReadOnly) ReadOnly]
       ;; These outcomes belong to the native staging and publication API.
       [(NotAttempted) IoFailure]
-      [(CrossVolume) IoFailure]
+      [(CrossVolume) CrossDevice]
       [(NotEmpty) IoFailure]
       [(DispositionMarked) IoFailure]
       ;; These belong to the native source-rewrite guard and snapshot API.
@@ -413,8 +415,9 @@
 (define (continue-read [_step : fs.RootedReadStep]) : bool
   false)
 
-;: Open an existing physical directory relative to the retained parent.
-(define (reopen-directory [parent : (& Directory)] [name : (& str)]) : Directory
+;: Open an existing physical directory relative to the retained parent for a
+;: standalone read-only inventory step, without requiring a cancellation source.
+(define (inspect-directory [parent : (& Directory)] [name : (& str)]) : Directory
   (cfg
     windows
     (Directory (native.inspect-directory (& parent.owner) name 255))
@@ -423,6 +426,27 @@
       (Directory
         (if (ok? validation)
           (native.linux-rooted-inspect-directory (& parent.owner) name)
+          (native.linux-rooted-failed-directory
+            native.LinuxRootedInvalidComponent))
+        validation))))
+
+;: Open an existing physical directory relative to the retained parent without
+;: following links or crossing mounts, returning the same move-only authority
+;: as create-directory. Reuses component validation and preserves independent
+;: operation and close outcomes. On Linux, literal backslash is a single byte
+;: in one component name (no traversal); Windows rejects backslash and colon.
+(define (reopen-directory
+  [parent : (& Directory)]
+  [name : (& str)]
+  [cancel : (-> bool)]) : Directory
+  (cfg
+    windows
+    (Directory (native.reopen-directory (& parent.owner) name 255 cancel))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      (Directory
+        (if (ok? validation)
+          (native.linux-rooted-reopen-directory (& parent.owner) name cancel)
           (native.linux-rooted-failed-directory
             native.LinuxRootedInvalidComponent))
         validation))))
@@ -749,7 +773,7 @@
         name
         (+ fs.owned-tree-max-depth 1)))
     (with
-      ([dir (reopen-directory parent name) drop-directory])
+      ([dir (reopen-directory parent name never-cancelled) drop-directory])
       (let
         [opened : Status (directory-status (& dir))]
         (if (ok? opened.operation)

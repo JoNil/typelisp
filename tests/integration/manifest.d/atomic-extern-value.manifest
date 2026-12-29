@@ -1,0 +1,4 @@
+# All 8 public `stdlib.atomic` operations work as first-class function values (#13157).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+atomic_extern_value|all|0,1,2|tests/integration/atomic_extern_value/main.tl|42|-|-|star_user.tl alias_user.tl|stage-stdlib

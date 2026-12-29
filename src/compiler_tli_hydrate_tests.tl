@@ -994,7 +994,7 @@
 (define (tli-test-extract-io) : tli.TliBundle
   (api.compiler-typecheck-reset-load-session!)
   (let
-    [files : (Array String 13)
+    [files : (Array String 14)
       (array
         "io.tl"
         "atomic.tl"
@@ -1002,6 +1002,7 @@
         "checked_size.tl"
         "clone.tl"
         "comptime.tl"
+        "debug_unordered.tl"
         "format.tl"
         "format_writer_core.tl"
         "io_core.tl"
@@ -1125,8 +1126,8 @@
       [(Ok root)
         (test.assert-i64-eq
           (hydrate.tli-catalog-ready-count (& catalog))
-          11
-          "stdlib.io has ten transitive dependencies")
+          12
+          "stdlib.io has eleven transitive dependencies")
         (match (hydrate.tli-catalog-record (& catalog) root)
           [(Some row) (tli-test-io-facts row)]
           [(None) (io.panic "stdlib.io did not hydrate")])]

@@ -10,6 +10,7 @@
 (import linker_archive_output as output)
 (import stdlib.byte_buf as buf)
 (import stdlib.hashmap)
+(import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.sort)
 (import stdlib.string)
@@ -1326,9 +1327,13 @@
     library.session.work-left
     library.retained-left))
 
-(define (ordered-coff-index?
-  [library : (& lib (ar.ArArchive input))]
-  [prefix : i64]) : bool
+(defenum CoffOrder
+  (Ordered (__tl_dyn-array i32))
+  (Unordered))
+
+(clone.gen-clone CoffOrder)
+
+(define (coff-order [library : (& lib (ar.ArArchive input))] [prefix : i64]) : CoffOrder
   (let
     [directory (& library.directory)]
     [bytes : (& input str) directory.bytes]
@@ -1347,14 +1352,17 @@
         (<= (string.string-length bytes) max-archive-bytes)
         (<= (* 128 table-bytes) library.session.work-left)
         (<= (+ (* count order-bytes) (* ordinary 9)) library.retained-left))
-      (return false))
+      (return (Unordered)))
     (let
       [check (coff-index-check library)]
       [indices (coff-index-rows! (&mut check) bytes start end ordinary count)]
       [name (+ indices (* 2 count))]
-      (unless check.ok (return false))
+      (unless
+        (ar.charge! (&mut check) (* 2 count) indices)
+        (return (Unordered)))
       (let
         [next (__tl_make-array i64 ordinary)]
+        [order (__tl_make-array i32 count)]
         [group : i64 -1]
         [previous : i64 -1]
         [previous-name : i64 0]
@@ -1364,7 +1372,7 @@
             (=
               (ar.word! (&mut check) bytes (+ start 4 (* i 4)) end 4 true)
               (array-ref directory.members (+ prefix i)).id.header-offset)
-            (return false)))
+            (return (Unordered))))
         (for [i (iterator.range 0 count)]
           (let
             [hint (& (array-ref first i))]
@@ -1376,7 +1384,7 @@
                 (< slot 0)
                 (< slot group)
                 (>= slot ordinary))
-              (return false))
+              (return (Unordered)))
             (when
               (!= slot group)
               (set! (array-ref next slot) i)
@@ -1384,11 +1392,17 @@
         (for [k (iterator.range 0 count)]
           (let
             [slot
-              (- (ar.word! (&mut check) bytes (+ indices (* k 2)) end 2 true) 1)]
-            (when (or (< slot 0) (>= slot ordinary)) (return false))
+              (let
+                [at (+ indices (* k 2))]
+                (-
+                  (bit-or
+                    (cast (string.string-ref bytes at) : i64)
+                    (shl (cast (string.string-ref bytes (+ at 1)) : i64) 8))
+                  1))]
+            (when (or (< slot 0) (>= slot ordinary)) (return (Unordered)))
             (let
               [i (array-ref next slot)]
-              (when (>= i count) (return false))
+              (when (>= i count) (return (Unordered)))
               (let
                 [hint (& (array-ref first i))]
                 [size hint.name-size]
@@ -1401,7 +1415,7 @@
                       bytes
                       (string.substring-view bytes hint.name-offset width)
                       name))
-                  (return false))
+                  (return (Unordered)))
                 (when
                   (> k 0)
                   (let
@@ -1415,14 +1429,17 @@
                         size)]
                     (when
                       (or (> cmp 0) (and (= cmp 0) (<= slot previous)))
-                      (return false))))
+                      (return (Unordered)))))
+                (set! (array-ref order k) (cast i : i32))
                 (set! (array-ref next slot) (+ i 1))
                 (set! previous slot)
                 (set! previous-name name)
                 (set! previous-size size)
                 (+= name width)))))
         (ar.check-tail! (&mut check) bytes start name end 2)
-        check.ok))))
+        (if check.ok
+          (Ordered order)
+          (Unordered))))))
 
 (define (strict-index!
   [check : (&mut ar.ArCheck)]

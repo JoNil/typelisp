@@ -448,7 +448,9 @@
         (let
           [check (archive.coff-index-check (& library))]
           (test.assert-bool-eq
-            (archive.ordered-coff-index? (& library) 2)
+            (match (archive.coff-order (& library) 2)
+              [(Ordered _) true]
+              [(Unordered) false])
             ordered?
             "ordered COFF directory eligibility")
           (archive.strict-index!
@@ -463,6 +465,16 @@
           (match (coff.attempt "a.lib" data id limits)
             [(Read result)
               (test.assert-true check.ok "reader accepted invalid index")
+              (test.assert-i64-eq
+                (array-length result.coff-order)
+                (if ordered?
+                  (array-length library.hints)
+                  0)
+                "only publish fully verified order")
+              (test.assert-i64-eq
+                result.retained-left
+                (- library.retained-left (* (array-length result.coff-order) 4))
+                "charge retained order once")
               (test.assert-i64-eq
                 result.session.work-left
                 library.session.work-left
@@ -535,6 +547,16 @@
               (- row.payload-offset 12)
               (& (string.int->string (+ row.payload-size 1))))]
           (check-coff-index (& permuted) limits false true)
+          (check-coff-index
+            (& (patch-u16-le (& data) (+ indices 8) 0))
+            limits
+            false
+            false)
+          (check-coff-index
+            (& (patch-u16-le (& data) (+ indices 8) 65535))
+            limits
+            false
+            false)
           (check-coff-index (& sdk) limits false true)
           (check-coff-index (& ties) limits false false)
           (check-coff-index (& duplicate) limits false false)
@@ -589,6 +611,65 @@
             limits
             false
             false))])))
+
+(define (assert-hint
+  [libs : (& pe.Libraries)]
+  [name : (& str)]
+  [member : i64]
+  [entry : i64]
+  [offset : i64]) : unit
+  (let
+    [hint (pe.find-hint libs name)]
+    (test.assert-i64-eq hint.member member "first matching archive and member")
+    (test.assert-i64-eq (cast hint.entry : i64) entry "first directory row")
+    (test.assert-i64-eq (cast hint.offset : i64) offset "first directory byte")))
+
+(test
+  coff-ordered-first-hint-and-hash-fallback
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [data
+      (encode
+        (__tl_make-array
+          (make-member format "a.obj" "" "prefixxx" "prefixxxa")
+          (make-member format "b.obj" "" "prefixxx" "z")
+          (make-member format "c.obj" "" "!" "prefixxxa"))
+        format)]
+    [later
+      (encode
+        (__tl_make-array
+          (make-member format "d.obj" "" "z" "prefixxx")
+          (make-member format "e.obj" "" "zz" ""))
+        format)]
+    [libs (pe.new)]
+    (match (pe.add-archive! (&mut libs) "first.lib" data)
+      [(Err reason) (test.assert-true false reason)]
+      [(Ok) unit])
+    (test.assert-i64-eq
+      (array-length libs.first-order)
+      6
+      "verified permutation")
+    (test.assert-i64-eq libs.index.entries.len 0 "ordered hints need no hash")
+    (match (pe.add-archive! (&mut libs) "second.lib" later)
+      [(Err reason) (test.assert-true false reason)]
+      [(Ok) unit])
+    (assert-hint (& libs) "!" 4 4 126)
+    (assert-hint (& libs) "prefixxx" 2 0 96)
+    (assert-hint (& libs) "prefixxxa" 2 1 105)
+    (assert-hint (& libs) "z" 3 3 124)
+    (assert-hint (& libs) "zz" 8 2 95)
+    (assert-hint (& libs) "" -1 0 0)
+    (assert-hint (& libs) "prefixxxb" -1 0 0)
+    (assert-hint (& libs) "zzz" -1 0 0)
+    (match (pe.missing-definition
+      "first.lib"
+      (pe.find-hint (& libs) "prefixxxa"))
+      [(Err message)
+        (test.assert-string-eq
+          (& message)
+          "first.lib member 0 index entry 1 at byte 105: COFF archive index names missing definition"
+          "ordered duplicate diagnostic")]
+      [(Ok) (test.assert-true false "missing definition accepted")])))
 
 (test
   coff-ordered-directory-budget-boundaries
