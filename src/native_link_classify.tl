@@ -9,10 +9,8 @@
 (import compiler_backend_state as be_state)
 (import native_link_facts as nlf)
 (import native_link_lower as lower)
-(import native_link_manifest_codec as codec)
 (import native_link_manifest_core as core)
 (import native_link_manifest_profiles as profiles)
-(import native_link_manifest_records as records)
 (import native_link_manifest_types as n)
 (import native_tool_config_core as native_tools)
 (import stdlib.clone as clone_gen)
@@ -131,16 +129,6 @@
         [(nlf.NativeLinkOrigin.DependencyArchive _ _) true]
         [_ false]))))
 
-(define (encode-lowered-bytes [lowered : (& lower.Lowered)]) : (__tl_dyn-array
-    u8)
-  (let
-    [limits : core.NativeLinkLimits (lower.lower-limits)]
-    (match (records.encode-manifest-record
-      (& lowered.input.manifest)
-      (& limits.wire))
-      [(codec.NativeBytes data) data]
-      [_ (__tl_make-array u8 0)])))
-
 (define (diagnostics-from-validation
   [input : (& n.NativeLinkSemanticInput)]
   [v : (& v core.NativeLinkValidation)]) : (__tl_dyn-array
@@ -195,7 +183,8 @@
   [facts : (& nlf.NativeLinkFacts)]
   [debug? : bool]
   [windows-libs-local? : bool]
-  [windows-reason : (& str)]) : ClassifiedLinkJob
+  [windows-reason : (& str)]
+  [canonical-bytes? : bool]) : ClassifiedLinkJob
   (let
     [windows? : bool
       (match target
@@ -238,7 +227,9 @@
                 facts
                 (profiles.native-inputs-profile false)
                 (n.FreestandingStaticExecutable)
-                (& objects))
+                (& objects)
+                canonical-bytes?
+                true)
                 [(lower.OkDetailed value) value]
                 [(lower.ErrDetailed fail)
                   (return
@@ -247,7 +238,7 @@
                       (ValidationFailed)
                       (str_cat.str-cat "Error: cannot link: " fail.message)
                       fail.diagnostics))])]
-            [bytes : (__tl_dyn-array u8) (encode-lowered-bytes (& lowered))]
+            [bytes : (__tl_dyn-array u8) lowered.manifest-bytes]
             (match (& tools.selection)
               [(native_tools.ProfileSealed sealed)
                 (cond
@@ -297,7 +288,9 @@
                 facts
                 profile
                 (n.FreestandingStaticExecutable)
-                (& objects))
+                (& objects)
+                canonical-bytes?
+                false)
                 [(lower.OkDetailed value) value]
                 [(lower.ErrDetailed fail)
                   (return
@@ -329,7 +322,7 @@
                       (lower.format-diagnostics (& diags)))
                     diags))))
             (let
-              [bytes : (__tl_dyn-array u8) (encode-lowered-bytes (& lowered))]
+              [bytes : (__tl_dyn-array u8) lowered.manifest-bytes]
               ;; Multi-CU DWARF merging across dependency archives is not
               ;; supported by the internal static ELF linker; classify once
               ;; onto the sealed external linker in auto/external mode, or
@@ -433,7 +426,9 @@
               facts
               profile
               (n.FreestandingStaticExecutable)
-              (& objects))
+              (& objects)
+              canonical-bytes?
+              false)
               [(lower.OkDetailed value) value]
               [(lower.ErrDetailed fail)
                 (return
@@ -442,7 +437,6 @@
                     (ValidationFailed)
                     (str_cat.str-cat "Error: cannot link: " fail.message)
                     fail.diagnostics))])]
-          [bytes : (__tl_dyn-array u8) (encode-lowered-bytes (& lowered))]
           [has-raw-arg? : bool
             (nlf.native-link-has? facts (nlf.NativeLinkKind.RawArg))]
           [win-choice : core.NativeBackendChoice
@@ -500,63 +494,29 @@
                     "Error: native link rejected: "
                     (lower.format-diagnostics (& diags)))
                   diags))))
-          (match (& mode)
-            [(native_tools.LinkModeInternal)
-              (if windows-libs-local?
-                (ClassifiedLinkJob
-                  (InternalStaticPe)
-                  mode
-                  bytes
-                  (NoRejection)
-                  ""
-                  (__tl_make-array lower.LowerDiagnostic 0)
-                  1)
-                (rejected-job
-                  mode
-                  (UnsupportedSemanticField)
-                  "manifest"
-                  "link.mode"
-                  (str_cat.str-cat
-                    "Error: --link-mode internal cannot satisfy "
-                    (string.copy windows-reason)
-                    "; supply the archive via --link-search or select a sealed Windows toolchain profile")))]
-            [(native_tools.LinkModeExternal)
-              (match (& tools.selection)
-                [(native_tools.ProfileSealed sealed)
-                  (if sealed.has-linker
-                    (ClassifiedLinkJob
-                      (ExternalWindowsSealed)
-                      mode
-                      bytes
-                      (NoRejection)
-                      ""
-                      (__tl_make-array lower.LowerDiagnostic 0)
-                      1)
-                    (rejected-job
-                      mode
-                      (UnsealedInput)
-                      "manifest"
-                      "toolchain.profile"
-                      (str_cat.str-cat
-                        "Error: external link requires a linker tool in toolchain profile "
-                        (string.copy (& sealed.source.id)))))]
-                [_
+          (let
+            [bytes : (__tl_dyn-array u8) lowered.manifest-bytes]
+            (match (& mode)
+              [(native_tools.LinkModeInternal)
+                (if windows-libs-local?
+                  (ClassifiedLinkJob
+                    (InternalStaticPe)
+                    mode
+                    bytes
+                    (NoRejection)
+                    ""
+                    (__tl_make-array lower.LowerDiagnostic 0)
+                    1)
                   (rejected-job
                     mode
-                    (UnsealedInput)
+                    (UnsupportedSemanticField)
                     "manifest"
-                    "toolchain.profile"
-                    "Error: --link-mode external requires a selected Windows toolchain profile (run `typelisp toolchain discover-windows --store` or `typelisp toolchain import-windows --store`)")])]
-            [(native_tools.LinkModeAuto)
-              (if windows-libs-local?
-                (ClassifiedLinkJob
-                  (InternalStaticPe)
-                  mode
-                  bytes
-                  (NoRejection)
-                  ""
-                  (__tl_make-array lower.LowerDiagnostic 0)
-                  1)
+                    "link.mode"
+                    (str_cat.str-cat
+                      "Error: --link-mode internal cannot satisfy "
+                      (string.copy windows-reason)
+                      "; supply the archive via --link-search or select a sealed Windows toolchain profile")))]
+              [(native_tools.LinkModeExternal)
                 (match (& tools.selection)
                   [(native_tools.ProfileSealed sealed)
                     (if sealed.has-linker
@@ -582,7 +542,43 @@
                       (UnsealedInput)
                       "manifest"
                       "toolchain.profile"
-                      (str_cat.str-cat
-                        "Error: Windows external link for "
-                        (string.copy windows-reason)
-                        " requires a selected toolchain profile (run `typelisp toolchain discover-windows --store` or `typelisp toolchain import-windows --store`, then `--toolchain-profile <id>` or `typelisp toolchain select <id>`)"))]))]))))))
+                      "Error: --link-mode external requires a selected Windows toolchain profile (run `typelisp toolchain discover-windows --store` or `typelisp toolchain import-windows --store`)")])]
+              [(native_tools.LinkModeAuto)
+                (if windows-libs-local?
+                  (ClassifiedLinkJob
+                    (InternalStaticPe)
+                    mode
+                    bytes
+                    (NoRejection)
+                    ""
+                    (__tl_make-array lower.LowerDiagnostic 0)
+                    1)
+                  (match (& tools.selection)
+                    [(native_tools.ProfileSealed sealed)
+                      (if sealed.has-linker
+                        (ClassifiedLinkJob
+                          (ExternalWindowsSealed)
+                          mode
+                          bytes
+                          (NoRejection)
+                          ""
+                          (__tl_make-array lower.LowerDiagnostic 0)
+                          1)
+                        (rejected-job
+                          mode
+                          (UnsealedInput)
+                          "manifest"
+                          "toolchain.profile"
+                          (str_cat.str-cat
+                            "Error: external link requires a linker tool in toolchain profile "
+                            (string.copy (& sealed.source.id)))))]
+                    [_
+                      (rejected-job
+                        mode
+                        (UnsealedInput)
+                        "manifest"
+                        "toolchain.profile"
+                        (str_cat.str-cat
+                          "Error: Windows external link for "
+                          (string.copy windows-reason)
+                          " requires a selected toolchain profile (run `typelisp toolchain discover-windows --store` or `typelisp toolchain import-windows --store`, then `--toolchain-profile <id>` or `typelisp toolchain select <id>`)"))]))])))))))
