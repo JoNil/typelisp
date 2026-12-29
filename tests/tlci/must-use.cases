@@ -173,10 +173,6 @@ file handled.tl
   (let [_symbols (symbols.build-compiler-symbols-diagnostic-with-paths program paths)]
     unit))
 
-(define (discard-span-observation [observe : (-> ast.AstExprSpanOracleResult)])
-  (observe)
-  unit)
-
 (define (check-elf-object [render : (-> elf.ResultCompilerObjectElf)]) : i64
   (match (render)
     [(Ok _) 1]

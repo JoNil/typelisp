@@ -15,7 +15,6 @@
 (import compiler_load_tests as load_tests)
 (import compiler_ctfe as ctfe)
 (import compiler_parse_core as parser)
-(import compiler_parse_core_tests as parse_tests)
 (import read as reader)
 (import compiler_symbols)
 (import compiler_builtin_ids as cbi)
@@ -5079,7 +5078,9 @@
           (when
             (string.eq (ci.intern-str name) "Generated")
             (return
-              (match (parse_tests.compiler-parse-semantic-origin-run
+              (match (parser.compiler-parse-semantic-origin-run-in-state
+                (parser.compiler-parse-control-from-cfg
+                  (sym_i64_env.sym-i64-empty))
                 (& decls)
                 index)
                 [(Some _) false]

@@ -5,7 +5,6 @@
 (import stdlib.arena)
 (import stdlib.hashmap)
 (import compiler_symbols as csym)
-(import compiler_symbols_tests as symbols_tests)
 (cfg test (import compiler_global_effects as global_effects))
 (cfg test (import compiler_check_core as check))
 (cfg test (import compiler_lower as lower))
@@ -19,7 +18,6 @@
 (import compiler_intern_state as cis)
 (import compiler_diagnostic as cdiag)
 (import compiler_ctfe as ctfe_support)
-(cfg test (import compiler_ctfe_tests as ctfe_tests))
 (import compiler_specialize as spec)
 (import (hashmap.hashmap i64 i64) as tc_i64_i64_map)
 (import stdlib.string)
@@ -35,13 +33,38 @@
 (import sym_i64_env)
 (import compiler_typecheck_core as tc_core)
 (import compiler_parse_core as parser)
-(import compiler_parse_core_tests as parse_tests)
 (import read as reader)
 (import lex as lexer)
 (import compiler_typed_occurrence as typed)
-(import compiler_typed_occurrence_tests as typed_tests)
 (import compiler_ownership_core as ownership)
 (import compiler_ownership_normalize as ownership_normalize)
+
+(define (tc-build-compiler-symbols [program : (& program ast.AstProgram)]) : csym.ResultCompilerSymbols
+  (match program
+    [(Program decls)
+      (let
+        [symbols
+          (try
+            (csym.build-compiler-symbol-list-in-module
+              decls
+              (& (ast.ast-decl-path-list-new))
+              (csym.compiler-symbols-empty-with-decls
+                (csym.compiler-decl-list-index-count decls))
+              0
+              (csym.compiler-symbol-root-module-id)
+              cbi.compiler-builtin-id-fix-empty))]
+        [aliased : csym.CompilerSymbols
+          (csym.build-compiler-symbol-aliases-list
+            decls
+            decls
+            symbols
+            (csym.compiler-symbol-root-module-id))]
+        (Ok aliased))]))
+
+(define (tc-build-compiler-registries [program : (& program ast.AstProgram)]) : csym.ResultCompilerRegistries
+  (let
+    [symbols (try (tc-build-compiler-symbols program))]
+    (csym.build-compiler-registries-with-symbols program (& symbols))))
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
@@ -1289,7 +1312,7 @@
   (let
     [program (ast.ast-program (tc-module-carry-test-decls pools source))]
     [symbols
-      (match (symbols_tests.build-compiler-symbols (& program))
+      (match (tc-build-compiler-symbols (& program))
         [(Ok value) value]
         [(Err message) (io.panic message)])]
     [registries
@@ -2693,12 +2716,19 @@
         (ast.ast-expr-clone-node (& call-expr))
         (& (ast.ast-expr-clone-node (& call-expr))))
         [(Ok form)
-          (match (parse_tests.parse-ast-decl-maybe dispatch form)
-            [(SomeDecl decl)
-              (match decl
-                [(Def _ name _ _) name]
-                [_ -1])]
-            [_ -1])]
+          (let
+            [prev-pools : ast.AstNodePoolContext
+              (ast.ast-node-pool-context-capture-active)]
+            [parsed : parser.ResultAstMaybeDecl
+              (parser.parse-ast-decl-maybe-with-pools dispatch prev-pools form)]
+            (unsafe
+              (ast.ast-node-pool-context-install! prev-pools))
+            (match parsed
+              [(SomeDecl decl)
+                (match decl
+                  [(Def _ name _ _) name]
+                  [_ -1])]
+              [_ -1]))]
         [(Err _) -1])]
     [_decoy-for-parse : unit
       (unsafe
@@ -14489,8 +14519,12 @@
       (ctfe_support.ctfe-result-hygiene-free-note-for-state!
         (tc_core.tc-macro-ctfe-state state-a)
         17)
-      (ctfe_tests.ctfe-result-hygiene-free-reset-for-state!
-        (tc_core.tc-macro-ctfe-state state-b))
+      (unsafe
+        (set!
+          (deref
+            (ctfe_support.compiler-ctfe-macro-state-ptr
+              (tc_core.tc-macro-ctfe-state state-b))).result-hygiene-free-node
+          -1))
       (let
         [failed-env : ctfe_support.CtfeEnv
           (ctfe_support.ctfe-env-empty-with-pools-and-source-names-and-macro-state
@@ -15646,6 +15680,11 @@
     cbi.compiler-builtin-id-fix-empty
     pools))
 
+(define (tc-typed-resolution-unavailable
+  [_state : (& context ci.InternCompatState)]) : (typed.TypedResolutionAuthority
+    context)
+  typed.TypedResolutionAuthority.None)
+
 (define (tc-selected-test-lease
   [ctx : tc_core.TcContext]
   [intern-state : (& intern-state ci.InternCompatState)]) : (typed.TypedBodyLease
@@ -15666,7 +15705,7 @@
       intern-state
       body
       0
-      (typed_tests.typed-resolution-unavailable intern-state))))
+      (tc-typed-resolution-unavailable intern-state))))
 
 (define (tc-selected-test-store
   [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
@@ -19098,7 +19137,7 @@
             fields-b)))]
     [program : ast.AstProgram (ast.ast-program decls)]
     [symbols : csym.CompilerSymbols
-      (match (symbols_tests.build-compiler-symbols (& program))
+      (match (tc-build-compiler-symbols (& program))
         [(csym.ResultCompilerSymbols.Ok value) value]
         [(csym.ResultCompilerSymbols.Err message) (io.panic message)])]
     [registries : csym.CompilerRegistries
@@ -20356,11 +20395,12 @@
             (& parse-state)
             (check.compiler-check-language-cfgs))]
         [decls : ast.AstDeclList
-          (match (parse_tests.parse-ast-source-recovery-diagnostic-with-cfg
+          (match (parser.parse-ast-source-recovery-diagnostic
             (string.copy (& path))
             "(define (immediate) : i64
                ((lambda ([lambda-arg : i64]) : i64 (+ lambda-arg 1)) 41))"
-            cfgs)
+            cfgs
+            parser.parse-recovery-unlimited)
             [(Parsed (Program decls) _) (deref decls)]
             [_ (io.panic "immediate lambda fixture must parse")])]
         [recorder : facts.CompilerSemanticFactRecorder
@@ -20918,7 +20958,7 @@
               fields))]
         [program : ast.AstProgram (ast.ast-program decls)]
         [symbols : csym.CompilerSymbols
-          (match (symbols_tests.build-compiler-symbols (& program))
+          (match (tc-build-compiler-symbols (& program))
             [(Ok value) value]
             [(Err message) (io.panic message)])]
         [registries : csym.CompilerRegistries
@@ -22289,11 +22329,11 @@
       (match (parser.parse-ast-source (& src))
         [(Err _) (test.assert-true false "c361 cross-bit fixture must parse")]
         [(Ok program)
-          (match (symbols_tests.build-compiler-symbols (& program))
+          (match (tc-build-compiler-symbols (& program))
             [(Err _)
               (test.assert-true false "c361 cross-bit symbols must build")]
             [(Ok symbols)
-              (match (symbols_tests.build-compiler-registries (& program))
+              (match (tc-build-compiler-registries (& program))
                 [(Err _)
                   (test.assert-true
                     false
