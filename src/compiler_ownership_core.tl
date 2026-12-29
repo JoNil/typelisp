@@ -237,10 +237,12 @@
   (copy? bool))
 
 ;; Compact stored local (16 bytes). Cold provenance (`OwnershipSource`, 40 B)
-;; lives in the parallel `OwnershipBody.local-sources` array.
+;; lives in the parallel `OwnershipBody.local-sources` array. `contents?`: it is
+;; the contents of the arena box a name holds, whichever box that is.
 (defstruct OwnershipLocal
   (type i64)
-  (parameter? bool))
+  (parameter? bool)
+  (contents? bool))
 
 (defenum OwnershipProjection
   (Root)
@@ -730,7 +732,8 @@
   [parameter? : bool]) : OwnershipLocal
   (OwnershipLocal
     (ownership-validated-index body-id (& type.body) type.index)
-    parameter?))
+    parameter?
+    false))
 
 (define (ownership-place-encode
   [body-id : (& body-id OwnershipBodyId)]
@@ -4072,7 +4075,8 @@
 ;; to that prefix charge, which is applied once when the answer is known.
 ;; A killed loan (`KillLoans`) is examined by an access through a loan it
 ;; descends from (GRANT >= 0) and by a plain place access (GRANT -1), never
-;; by a direct loan's issue (GRANT -2), which reaches the new referent.
+;; by a direct loan's issue (GRANT -2), which reaches the new referent, nor by
+;; any direct access of an arena box's contents.
 (define (ownership-loan-conflict
   [body : (& body OwnershipBody)]
   [live : (& live OwnershipLoanLiveness)]
@@ -4109,7 +4113,13 @@
               (unsafe
                 (ptr-read (ptr-offset sptr (+ (* 3 words) w))))
               (bit-not in-scope)))]
-        [active : i64 (bit-or in-scope killed)]
+        [active : i64
+          (if (and
+            (!= killed 0)
+            (= grant -1)
+            (array-ref body.locals local).contents?)
+            in-scope
+            (bit-or in-scope killed))]
         [rest : i64
           (bit-and
             (if write?
@@ -7598,7 +7608,7 @@
             (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref locals i)
-            (OwnershipLocal local.type local.parameter?))
+            (OwnershipLocal local.type local.parameter? local.contents?))
           (set!
             (array-ref local-sources i)
             (ownership-source-copy local-source))
@@ -7650,7 +7660,7 @@
             (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref locals (+ local-count i))
-            (OwnershipLocal type-count false))
+            (OwnershipLocal type-count false false))
           (set!
             (array-ref local-sources (+ local-count i))
             (ownership-source-copy (& owner.source)))

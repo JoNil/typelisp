@@ -5985,6 +5985,11 @@ that would erase a required non-Copy fact rejects.
 
 Region wrappers `(in r T)` preserve the underlying copy/move class; the region
 tag only constrains where the value may escape.
+An access of a `Box` in an arena, or of a place holding it, is an access of its
+contents, and the other way round: it cannot be moved, lent mutably or written
+while its contents, or what a `&mut` in them refers to, are borrowed. Only the
+end of the name's scope, or storing a new box in the name, leaves a borrow of
+the old contents valid.
 TypeLisp has no explicit source type-alias declarations (section 3.6), but
 any internal or name-resolution aliasing is resolved before classification and
 therefore preserves the resolved underlying class. The classifier's recursive

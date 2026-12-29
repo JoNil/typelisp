@@ -866,7 +866,9 @@
   (field_name i64)
   (typed i32)
   (deref i32)
-  (region_root i32))
+  (region_root i32)
+  ;; A root's last arena box: the index in `arena-box-places`, or -1.
+  (last_box i32))
 
 (defstruct NormalizeBools
   (items (__tl_dyn-array bool))
@@ -1063,7 +1065,9 @@
       (normalize-place-grow! state))
     (set! (array-ref state.body.places idx) place)
     (set! (array-ref state.body.place-sources idx) source)
-    (set! (array-ref state.place-meta idx) (NormalizePlaceMeta name -1 -1 -1))
+    (set!
+      (array-ref state.place-meta idx)
+      (NormalizePlaceMeta name -1 -1 -1 -1))
     (set! state.place-count (+ idx 1))))
 
 ;; Record a call for region instantiation: its callee signature's typed type
@@ -1851,10 +1855,9 @@
   ;; initialized place borrowed once at entry, so reborrows through the
   ;; parameter are checked like any other loan.
   (parameter-loans (__tl_dyn-array i64))
-  ;; The binder name of each parameter referent, for diagnostics, and the
-  ;; reference binder's place (a `Deref` of it is the referent).
+  ;; Each parameter referent, and the reference binder's place (a `Deref` of
+  ;; it is the referent).
   (referent-places (__tl_dyn-array i64))
-  (referent-names (__tl_dyn-array i64))
   (referent-binders (__tl_dyn-array i64))
   ;; A local reference binder initialized directly from one borrow, and that
   ;; loan: a `Deref` of the binder is the loan's place, reached through the
@@ -2166,8 +2169,9 @@
   (view-alias-places (__tl_dyn-array i64))
   ;; Separate non-retired arena referent place for each arena-tagged `Box`
   ;; binder dereferenced directly (`normalize-arena-box-referent!`).
-  (arena-box-binders (__tl_dyn-array i64))
+  ;; `arena-box-before`: the box before it in the same root, or -1.
   (arena-box-places (__tl_dyn-array i64))
+  (arena-box-before (__tl_dyn-array i64))
   ;; Lender authority loans, each plus 1 (`normalize-authority!`): a scoped
   ;; arena's and an owner creation's at twice its committed occurrence, an
   ;; `:invalidate` parameter's at twice its binder plus 1.
@@ -2461,7 +2465,7 @@
         own.OwnershipSource))
     (set!
       (array-ref state.body.locals local)
-      (own.OwnershipLocal type parameter?))
+      (own.OwnershipLocal type parameter? false))
     (set!
       (array-ref state.body.local-sources local)
       (own.ownership-source-copy source))
@@ -2478,7 +2482,9 @@
     (set!
       (array-ref state.body.place-sources index)
       (own.ownership-source-copy source))
-    (set! (array-ref state.place-meta index) (NormalizePlaceMeta -1 -1 -1 -1))
+    (set!
+      (array-ref state.place-meta index)
+      (NormalizePlaceMeta -1 -1 -1 -1 -1))
     (set! state.place-count (+ index 1))
     (Ok index)))
 
@@ -3080,9 +3086,6 @@
                 (normalize-push! w.state.referent-places referent)
                 (normalize-push! w.state.referent-binders place)
                 (normalize-note-deref! w.state referent place)
-                (normalize-push!
-                  w.state.referent-names
-                  (normalize-binder-name (& w.state) place))
                 (try (normalize-note-origin! w.state place loan))))))
         (set! index (+ index 1))))
     (Ok unit)))
@@ -3263,7 +3266,7 @@
 ;; known loan (`normalize-deref-route`) is accessed through that loan. An
 ;; opaque one is borrowed exclusively (shared for a read) for that instant, as
 ;; an access through its reference borrows it: here that is only recorded, as a
-;; use (`normalize-access-loans!`). The references a referent holds are reached
+;; use (`normalize-accesses`). The references a referent holds are reached
 ;; with it.
 (define (normalize-access-referents!
   [state : (&mut state NormalizeState)]
@@ -3272,6 +3275,7 @@
   [write? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (when (= (normalize-reference-kind state place) 0) (return (Ok unit)))
+  (try (normalize-charge! state 0 (array-length state.opaque-binders) 0))
   (let
     [referent : NormalizePlaceRoute
       (if (= (normalize-reference-kind state place) 2)
@@ -3303,50 +3307,58 @@
     (normalize-access-referents! state block referent.place write? source)))
 
 ;; A use `normalize-access-use - place` reads the opaque referents behind
-;; `place`, one from twice that writes them (`normalize-access-referents!`).
+;; `place`, one from twice that writes them (`normalize-access-referents!`),
+;; one from 3 times that is a box stored in it (`normalize-accesses`).
 (define normalize-access-use : i64
   -4294967296)
 
-;; Makes the instant loans of access `use`. After the walk every referent is
-;; known, also one formed later in the text that a loop brings round (#12806).
-(define (normalize-access-loans!
-  [state : (&mut state NormalizeState)]
-  [use : i64]
-  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+;; Accesses reached from `place`: arena box contents (#12805) and opaque
+;; referents (from `from` on), including ones a loop brings round (#12806).
+(define (normalize-reached-places
+  [s : (& s NormalizeState)]
+  [place : i64]
+  [from : i64]) : (__tl_dyn-array i64)
   (let
-    [write? : bool (<= use (* 2 normalize-access-use))]
-    [moved : (__tl_dyn-array i64) (normalize-no-i64s)]
-    [cursor : i64 0]
-    (normalize-push-i64! (&mut moved) (% (- 0 use) (- 0 normalize-access-use)))
-    (while (< cursor (array-length moved))
+    [r (normalize-no-i64s)]
+    [k : i64 0]
+    (normalize-push-i64! (&mut r) place)
+    (while (< k (array-length r))
       (let
-        [index : i64 0]
-        (try (normalize-charge! state 0 (array-length state.opaque-binders) 0))
-        (while (< index (array-length state.opaque-binders))
+        [h : i64 (array-ref r k)]
+        [box : i64
+          (cast
+            (array-ref s.place-meta (normalize-place-root s h)).last_box
+            : i64)]
+        (while (>= box 0)
           (let
-            [opaque : i64 (array-ref state.opaque-places index)]
+            [c : i64 (array-ref s.arena-box-places box)]
             (when
-              (and
-                (or
-                  (= (array-ref state.opaque-kinds index) 2)
-                  (normalize-writable-view-binder?
-                    state
-                    (array-ref state.opaque-binders index)))
-                (own.ownership-descendant?
-                  (& state.body)
-                  (array-ref state.opaque-binders index)
-                  (array-ref moved cursor))
-                (not (normalize-i64-member? (& moved) opaque)))
-              (try (normalize-charge! state 2 2 0))
-              (normalize-push! state.referent-access-loans state.loan-count)
-              (normalize-loan-append!
-                state
-                (own.OwnershipLoan opaque -1 write? false false)
-                (own.ownership-source-copy source))
-              (normalize-push-i64! (&mut moved) opaque)))
-          (set! index (+ index 1))))
-      (set! cursor (+ cursor 1)))
-    (Ok unit)))
+              (own.ownership-descendant?
+                (& s.body)
+                (normalize-arena-box-binder s c)
+                h)
+              (normalize-push-i64! (&mut r) c)))
+          (set! box (array-ref s.arena-box-before box)))
+        (when
+          (and (>= k from) (!= (normalize-reference-kind s h) 0))
+          (for [i (iterator.range 0 (array-length s.opaque-binders))]
+            (let
+              [b : i64 (array-ref s.opaque-binders i)]
+              (when
+                (and
+                  (or
+                    (= (array-ref s.opaque-kinds i) 2)
+                    (normalize-writable-view-binder? s b)
+                    (and
+                      (> k 0)
+                      (not
+                        (normalize-copy-type?
+                          s
+                          (array-ref s.body.places b).type))))
+                  (own.ownership-descendant? (& s.body) b h))
+                (normalize-push-i64! (&mut r) (array-ref s.opaque-places i)))))))
+      (set! k (+ k 1)))
+    r))
 
 ;; Moving part `place` of owned box contents kept whole (reached as the whole
 ;; box, #9292) out consumes box `box`. The move
@@ -3391,6 +3403,12 @@
             (box (try (normalize-global-move-out state source-place source))))))
       (try (normalize-access-referents! state block source-place true source))
       (normalize-carry-route! state source-place dest)
+      (try
+        (normalize-record-use!
+          state
+          block
+          (array-ref state.instruction-counts block)
+          (- (* 3 normalize-access-use) dest)))
       (normalize-emit!
         state
         block
@@ -6323,6 +6341,13 @@
           (& node.source)))
       ;; The activated reborrow keeps the reference's own loans live too.
       (when (>= via 0) (try (normalize-note-outlives! state via result)))
+      (try
+        (normalize-hold-box!
+          state
+          borrowed.block
+          borrowed.place
+          reserve-parent
+          (& node.source)))
       (normalize-reserve-push!
         state
         loan
@@ -6332,6 +6357,44 @@
         -1
         reserve-parent))
     (Ok (NormalizeValue node.type result borrowed.block))))
+
+;; Hold enclosing arena boxes and references shallowly until activation.
+(define (normalize-hold-box!
+  [s : (&mut s NormalizeState)]
+  [blk : i64]
+  [p : i64]
+  [par : i64]
+  [src : (& src own.OwnershipSource)]) : NormalizeUnit
+  (when (>= par 0) (return (Ok unit)))
+  (let
+    [h : i64 p]
+    (while (>= h 0)
+      (let
+        [r : i64 (normalize-place-root s h)]
+        [n : i64 (cast (array-ref s.place-meta r).deref : i64)]
+        [pre
+          (normalize-i64-assoc (& s.opaque-places) (& s.opaque-prefix-loans) r)]
+        (if (and
+          (>= n 0)
+          (or
+            (< pre 0)
+            (let
+              [ln (& (array-ref s.body.loans pre))]
+              (and
+                (< ln.parent 0)
+                (normalize-i64-member? (& s.opaque-places) ln.place)))))
+          (let
+            [l : i64 s.loan-count]
+            [c1 (own.ownership-source-copy src)]
+            [c2 (own.ownership-source-copy src)]
+            [ln (own.OwnershipLoan n -1 false true false)]
+            (try (normalize-charge! s 1 1 0))
+            (normalize-loan-append! s ln c1)
+            (try (normalize-borrow-emit! s blk l -1 -1 src))
+            (normalize-reserve-push! s l n -1 c2 -1 -1)
+            (set! h n))
+          (set! h -1)))))
+  (Ok unit))
 
 ;; Record a pending activation for the enclosing call.
 (define (normalize-reserve-push!
@@ -6405,9 +6468,27 @@
   [mark : i64]
   [store-first : i64]
   [store-end : i64]) : NormalizeUnit
+  (for [h (iterator.range mark state.reserved-count)]
+    (let
+      [l : i64 (array-ref state.reserved-loans h)]
+      (when
+        (and (< (array-ref state.reserved-results h) 0) (>= l 0))
+        (let
+          [s
+            (own.ownership-source-copy (& (array-ref state.reserved-sources h)))]
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipInstruction.UseLoan l)
+              (& s)))))))
   (let
     [index : i64 mark]
     (while (< index state.reserved-count)
+      (when
+        (< (array-ref state.reserved-results index) 0)
+        (set! index (+ index 1))
+        (continue))
       (let
         [reservation : i64 (array-ref state.reserved-loans index)]
         [receiver? : bool
@@ -7333,13 +7414,16 @@
   (if (< type 0)
     (Ok (NormalizePlaceRoute -1 -1 -1 false false))
     (let
-      [index : i64 0]
+      [root : i64 (normalize-place-root state route.place)]
+      [box : i64 (cast (array-ref state.place-meta root).last_box : i64)]
       [found : i64 -1]
-      (while (< index (array-length state.arena-box-binders))
-        (when
-          (= (array-ref state.arena-box-binders index) route.place)
-          (set! found (array-ref state.arena-box-places index)))
-        (set! index (+ index 1)))
+      (while (and (< found 0) (>= box 0))
+        (let
+          [p : i64 (array-ref state.arena-box-places box)]
+          (when
+            (= (normalize-arena-box-binder state p) route.place)
+            (set! found p)))
+        (set! box (array-ref state.arena-box-before box)))
       (let
         [referent : i64
           (if (>= found 0)
@@ -7349,7 +7433,15 @@
                 (try (normalize-source-copy-at! state 0 route.place))]
               [fresh : i64
                 (try (normalize-local! state type true (& place-source)))]
-              (normalize-push! state.arena-box-binders route.place)
+              (set!
+                (array-ref state.body.locals (- state.local-count 1)).contents?
+                true)
+              (normalize-push!
+                state.arena-box-before
+                (cast (array-ref state.place-meta root).last_box : i64))
+              (set!
+                (array-ref state.place-meta root).last_box
+                (cast (array-length state.arena-box-places) : i32))
               (normalize-push! state.arena-box-places fresh)
               (normalize-note-deref! state fresh route.place)
               fresh))]
@@ -7372,19 +7464,10 @@
               route.place)))
         (Ok (NormalizePlaceRoute referent -1 -1 false false))))))
 
-(define (normalize-arena-box-binder
-  [state : (& state NormalizeState)]
-  [place : i64]) : i64
-  (let
-    [root : i64 (normalize-place-root state place)]
-    [index : i64 0]
-    [found : i64 -1]
-    (while (and (< found 0) (< index (array-length state.arena-box-places)))
-      (when
-        (= (array-ref state.arena-box-places index) root)
-        (set! found (array-ref state.arena-box-binders index)))
-      (set! index (+ index 1)))
-    found))
+(define (normalize-arena-box-binder [s : (& s NormalizeState)] [p : i64]) : i64
+  (if (array-ref s.body.locals (array-ref s.body.places p).local).contents?
+    (cast (array-ref s.place-meta (normalize-place-root s p)).deref : i64)
+    -1))
 
 (define (normalize-fixed-array-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
@@ -8213,12 +8296,13 @@
                     NormalizeMaybeType.No
                     w.state.move-context
                     false))))
-            (normalize-emit-op!
-              Consume
-              w.state
-              formed.block
-              arena-box-binder
-              (& node.source)))]
+            (let
+              [h : i64 arena-box-binder]
+              [src (& node.source)]
+              (while (>= h 0)
+                (normalize-emit-op! Invalidate w.state formed.block h src)
+                (try (normalize-whole-parts! w.state formed.block h src))
+                (set! h (normalize-arena-box-binder w.state h)))))]
         [dest : i64
           (try (normalize-local! w.state node.type false (& node.source)))]
         (try
@@ -8544,6 +8628,7 @@
       (try (normalize-source-copy! w.state (& node.source)))]
     [activation-source : own.OwnershipSource
       (try (normalize-source-copy! w.state (& node.source)))]
+    [mark : i64 w.state.reserved-count]
     [_reserved : unit
       (begin
         (try (normalize-charge! w.state 1 1 0))
@@ -8559,15 +8644,27 @@
             reservation
             reserve-parent
             binder
+            (& node.source)))
+        (try
+          (normalize-hold-box!
+            w.state
+            formed.block
+            formed.place
+            reserve-parent
             (& node.source))))]
     [value : NormalizeValue
       (try (normalize-walk-child! w node 1 formed.block depth))]
     (try (normalize-hold-use! w.state hf he 3 value.block (& node.source)))
-    (when (= value.type 13) (return (normalize-value-ok (& value))))
+    (when
+      (= value.type 13)
+      (set! w.state.reserved-count mark)
+      (return (normalize-value-ok (& value))))
     (unless
       (and (= value.type formed.type) (= node.type formed.type))
+      (set! w.state.reserved-count mark)
       (try (normalize-owned-child! w node 1 value.place))
       (return (normalize-value-type-error)))
+    (try (normalize-activate-reservations! w.state value.block mark -1 -1))
     ;; The reservation is used at the commit: it is live through the
     ;; replacement. The commit activates an exclusive borrow of the place,
     ;; which any other live loan conflicts with.
@@ -10375,7 +10472,18 @@
                       node
                       (& selection)
                       value.block))
-                  (set! def-hold-end (array-length w.state.hold-loans))]
+                  (set! def-hold-end (array-length w.state.hold-loans))
+                  (for [h (iterator.range mark w.state.reserved-count)]
+                    (when
+                      (and
+                        (< (array-ref w.state.reserved-results h) 0)
+                        (any? [j (iterator.range def-hold-first def-hold-end)]
+                          (=
+                            (array-ref
+                              w.state.body.loans
+                              (array-ref w.state.hold-loans j)).place
+                            (array-ref w.state.reserved-places h))))
+                      (set! (array-ref w.state.reserved-loans h) -1)))]
                 [(NormalizeMaybeDeferred.Some _) unit]))
             (when
               (and store? (> index 0))
@@ -18096,6 +18204,111 @@
   (normalize-i64s-push! (&mut state.retired-indices) filled)
   (Ok (+ filled 1)))
 
+;; Pushes accesses of the places reached from `place` at instruction `base`.
+(define (normalize-push-reached!
+  [s : (& s NormalizeState)]
+  [base : i64]
+  [place : i64]
+  [from : i64]
+  [access : i64]
+  [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (when
+    (>= place 0)
+    (let
+      [r (normalize-reached-places s place from)]
+      (for [i (iterator.range 1 (array-length r))]
+        (let
+          [f : i64 (array-ref r i)]
+          [code : i64 (+ base (* 8 f))]
+          (when
+            (and (= access 2) (>= (normalize-arena-box-binder s f) 0))
+            (normalize-push-i64! out (+ code 3)))
+          (normalize-push-i64! out (+ code access)))))))
+
+(define (normalize-taken-place
+  [s : (& s NormalizeState)]
+  [op : (& op own.OwnershipInstruction)]) : i64
+  (match op
+    [(or (own.OwnershipInstruction.Move p _)
+         (own.OwnershipInstruction.Consume p))
+      (if (normalize-copy-type? s (array-ref s.body.places p).type)
+        -1
+        p)]
+    [(or (own.OwnershipInstruction.Borrow l)
+         (own.OwnershipInstruction.Reborrow l))
+      (let
+        [ln (& (array-ref s.body.loans l))]
+        (if (and ln.shallow? (not ln.exclusive?))
+          -1
+          ln.place))]
+    [_ -1]))
+
+;; Preceding accesses of a block, last first: 2^32*at + 8*place + k (#12805).
+(define (normalize-accesses
+  [s : (& s NormalizeState)]
+  [ins : (& ins (__tl_dyn-array own.OwnershipInstruction))]
+  [count : i64]
+  [order : (& order (__tl_dyn-array i32))]
+  [first : i64]
+  [last : i64]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [at : i64 count]
+    [cursor : i64 last]
+    (while (> at 0)
+      (set! at (- at 1))
+      (let
+        [base : i64 (* 4294967296 at)]
+        (when
+          (> (array-length s.arena-box-places) 0)
+          (let
+            [op (& (array-ref ins at))]
+            [loan : i64 (own.ownership-loan-definition op)]
+            [access : i64
+              (if (or (< loan 0) (array-ref s.body.loans loan).exclusive?)
+                1
+                0)]
+            [taken : i64 (normalize-taken-place s op)]
+            [h : i64
+              (if (and
+                (= access 1)
+                (>= loan 0)
+                (< (array-ref s.body.loans loan).parent 0))
+                taken
+                (normalize-stored-place op))]
+            [from : i64
+              (if (normalize-i64-member? (& s.store-loans) loan)
+                s.place-count
+                1)]
+            (normalize-push-reached! s base taken from access (&mut out))
+            (while (>= h 0)
+              (set! h (normalize-arena-box-binder s h))
+              (when
+                (>= h 0)
+                (let
+                  [c : i64 (+ base (* 8 h))]
+                  (normalize-push-i64! (&mut out) (+ c 4))
+                  (normalize-push-i64! (&mut out) c))))))
+        (while (and
+          (> cursor first)
+          (>=
+            (array-ref
+              s.use-indices
+              (cast (array-ref order (- cursor 1)) : i64))
+            at))
+          (set! cursor (- cursor 1))
+          (let
+            [u : i64
+              (array-ref s.use-places (cast (array-ref order cursor) : i64))]
+            (when
+              (<= u normalize-access-use)
+              (let
+                [p : i64 (- 0 (% u normalize-access-use))]
+                [f : i64 (/ u (* 3 normalize-access-use))]
+                [a : i64 (- (/ u normalize-access-use) 1)]
+                (normalize-push-reached! s base p f a (&mut out))))))))
+    out))
+
 ;; Rebuild each block once, inserting a use's MayUseLoan operations before the
 ;; instruction it was recorded at (or before the terminator), and in its turn
 ;; the retirement of a borrowed binder's storage (`normalize-retire!`). Uses of
@@ -18168,7 +18381,7 @@
         [first : i64 (cast (array-ref counts block) : i64)]
         [last : i64 (cast (array-ref counts (+ block 1)) : i64)]
         (when
-          (< first last)
+          (or (< first last) (> (array-length state.arena-box-places) 0))
           (let
             [old : (__tl_dyn-array own.OwnershipInstruction)
               (replace!
@@ -18180,6 +18393,8 @@
                 (normalize-no-sources))]
             ;; The live instructions (`old` keeps spare capacity).
             [held : i64 (array-ref state.instruction-counts block)]
+            [accesses : (__tl_dyn-array i64) (normalize-no-i64s)]
+            [access : i64 (array-length state.arena-box-places)]
             [cursor : i64 first]
             [position : i64 0]
             [filled : i64 0]
@@ -18198,10 +18413,9 @@
                   (or (< uindex prev-pos) (> uindex held))
                   (set! ordered? false))
                 (set! prev-pos uindex)
-                ;; At most: the trim below cuts the block to its live length.
                 (when
                   (<= used normalize-access-use)
-                  (set! total (+ total (array-length state.opaque-binders)))
+                  (set! access (+ access (- 3 (/ used normalize-access-use))))
                   (set! cursor (+ cursor 1))
                   (continue))
                 (if (< used 0)
@@ -18258,6 +18472,13 @@
                             (set! v (bit-and v (- v 1)))))
                         (set! w (+ w 1)))))))
               (set! cursor (+ cursor 1)))
+            (when
+              (> access 0)
+              (set!
+                accesses
+                (normalize-accesses state (& old) held (& order) first last))
+              (set! access (array-length accesses))
+              (set! total (+ total access)))
             (if (and (= total held) ordered?)
               (begin
                 (set! (array-ref state.instruction-counts block) held)
@@ -18318,25 +18539,7 @@
                         [use : i64 (cast (array-ref order cursor) : i64)]
                         [used : i64 (array-ref state.use-places use)]
                         (cond
-                          [(<= used normalize-access-use)
-                            ;; An instruction of its own follows an access.
-                            (let
-                              [loan : i64 state.loan-count]
-                              (try
-                                (normalize-access-loans!
-                                  state
-                                  used
-                                  (& (array-ref old-sources position))))
-                              (while (< loan state.loan-count)
-                                (set!
-                                  (array-ref rebuilt filled)
-                                  (own.OwnershipInstruction.Borrow loan))
-                                (set!
-                                  (array-ref rebuilt-sources filled)
-                                  (own.ownership-source-copy
-                                    (& (array-ref old-sources position))))
-                                (set! filled (+ filled 1))
-                                (set! loan (+ loan 1))))]
+                          [(<= used normalize-access-use) unit]
                           ;; The binder's storage ends (Rust's `StorageDead`): a
                           ;; loan of it still live here conflicts.
                           [(< used 0)
@@ -18454,6 +18657,40 @@
                                     words
                                     (+ loan 1)))))])
                         (set! cursor (+ cursor 1))))
+                    (while (and
+                      (> access 0)
+                      (=
+                        (/ (array-ref accesses (- access 1)) 4294967296)
+                        position))
+                      (set! access (- access 1))
+                      (try (normalize-charge! state 2 2 0))
+                      (let
+                        [code : i64 (% (array-ref accesses access) 4294967296)]
+                        [p : i64 (/ code 8)]
+                        [src (& (array-ref old-sources position))]
+                        (set!
+                          (array-ref rebuilt filled)
+                          (match (% code 8)
+                            [2 (own.OwnershipInstruction.KillLoans p)]
+                            [3 (own.OwnershipInstruction.Assign p)]
+                            [k
+                              (let
+                                [l : i64 state.loan-count]
+                                (normalize-push! state.referent-access-loans l)
+                                (normalize-loan-append!
+                                  state
+                                  (own.OwnershipLoan
+                                    p
+                                    -1
+                                    (!= k 0)
+                                    (= k 4)
+                                    false)
+                                  (own.ownership-source-copy src))
+                                (own.OwnershipInstruction.Borrow l))]))
+                        (set!
+                          (array-ref rebuilt-sources filled)
+                          (own.ownership-source-copy src)))
+                      (set! filled (+ filled 1)))
                     ;; The old instruction moves to its new position, bitwise
                     ;; (`old` is never read again).
                     (when
@@ -18541,37 +18778,18 @@
         (= (array-ref state.binders index).place place)
         (set! name (array-ref state.binders index).name))
       (set! index (+ index 1)))
-    (set! index 0)
-    (while (< index (array-length state.referent-places))
-      (when
-        (= (array-ref state.referent-places index) place)
-        (set! name (array-ref state.referent-names index)))
-      (set! index (+ index 1)))
-    ;; A local reference's opaque referent is named by the reference, one held
-    ;; in a part (a field, an element) by the binder holding that part.
-    (set! index 0)
-    (while (and (< name 0) (< index (array-length state.opaque-places)))
-      (when
-        (= (array-ref state.opaque-places index) place)
-        (set!
-          name
-          (normalize-binder-name
-            state
-            (normalize-place-root state (array-ref state.opaque-binders index)))))
-      (set! index (+ index 1)))
-    (set! index 0)
-    (while (and (< name 0) (< index (array-length state.arena-box-places)))
-      (when
-        (= (array-ref state.arena-box-places index) place)
-        (set!
-          name
-          (normalize-binder-name
-            state
-            (normalize-place-root
-              state
-              (array-ref state.arena-box-binders index)))))
-      (set! index (+ index 1)))
-    name))
+    ;; A synthetic place (a referent, an arena box's contents) is named by the
+    ;; binder holding the reference or box it stands behind.
+    (if (and
+      (< name 0)
+      (>= place 0)
+      (>= (array-ref state.place-meta place).deref (cast 0 : i32)))
+      (normalize-binder-name
+        state
+        (normalize-place-root
+          state
+          (cast (array-ref state.place-meta place).deref : i64)))
+      name)))
 
 ;; --- Move diagnostics ------------------------------------------------------
 ;;
@@ -18705,14 +18923,13 @@
          (own.OwnershipInstruction.Initialize _)
          (own.OwnershipInstruction.Invalidate _))
       0]
-    [(own.OwnershipInstruction.Move _ dest)
-      (if (= dest place)
+    [(or (own.OwnershipInstruction.Move s d)
+         (own.OwnershipInstruction.Copy s d))
+      (if (or (= d place) (and (!= s place) (normalize-behind? state d place)))
         0
-        1)]
-    [(own.OwnershipInstruction.Copy _ dest)
-      (if (= dest place)
-        0
-        4)]
+        (match op
+          [(own.OwnershipInstruction.Move _ _) 1]
+          [_ 4]))]
     [(own.OwnershipInstruction.Consume _) 1]
     [(own.OwnershipInstruction.Borrow loan)
       (cond
@@ -18931,7 +19148,45 @@
         (set! steps (+ steps 1))))
     false))
 
-;; The place a `Move` or `Consume` takes the value of, or -1.
+;; Report a reached-place access as the access it precedes.
+(define (normalize-name-reached!
+  [s : (& s NormalizeState)]
+  [f : (&mut f own.OwnershipFailure)])
+  (:cold) : unit
+  (when
+    (normalize-failure-at-instruction? (& s.body) f false)
+    (let
+      [ins (& (array-ref s.body.blocks f.block).instructions)]
+      [i : i64 f.instruction]
+      (while (and
+        (< i (array-length ins))
+        (match (& (array-ref ins i))
+          [(or (own.OwnershipInstruction.Assign _)
+               (own.OwnershipInstruction.KillLoans _)
+               (own.OwnershipInstruction.Invalidate _))
+            true]
+          [(own.OwnershipInstruction.Borrow l)
+            (normalize-i64-member? (& s.referent-access-loans) l)]
+          [_ false]))
+        (set! i (+ i 1)))
+      (when
+        (< i (array-length ins))
+        (let
+          [op (& (array-ref ins i))]
+          [t : i64 (normalize-taken-place s op)]
+          [st : i64 (normalize-stored-place op)]
+          (cond
+            [(and (>= t 0) (normalize-behind? s f.place t))
+              (set! f.instruction i)
+              (set!
+                f.place
+                (if (>= (normalize-arena-box-binder s f.place) 0)
+                  t
+                  (normalize-place-root s t)))]
+            [(and (>= st 0) (normalize-behind? s st f.place))
+              (set! f.instruction i)]
+            [else unit]))))))
+
 ;; The diagnostic, and the source of the access it names (the failure is
 ;; reported there).
 (defenum NormalizeBorrowDiagnosticResult
@@ -19874,8 +20129,10 @@
                   (set! second to)]
                 [(or (own.OwnershipInstruction.Borrow id)
                      (own.OwnershipInstruction.Reborrow id))
-                  (set! kind 5)
-                  (set! first id)]
+                  (unless
+                    (array-ref state.body.loans id).shallow?
+                    (set! kind 5)
+                    (set! first id))]
                 ;; No transport (listed so a new kind must be decided here).
                 [(or (own.OwnershipInstruction.Initialize _)
                      (own.OwnershipInstruction.RequireEmpty _)
@@ -22569,6 +22826,7 @@
             [(NormalizeMoveDiagnosticResult.Some diagnostic)
               (OwnershipNormalizeFailure.Moved failure diagnostic)]
             [(NormalizeMoveDiagnosticResult.No)
+              (normalize-name-reached! state (&mut failure))
               (match (normalize-borrow-diagnostic state (& failure))
                 [(NormalizeBorrowDiagnosticResult.Some diagnostic source)
                   (let
@@ -22644,7 +22902,7 @@
           (seq classes (normalize-no-i64s))
           (__tl_make-array i64 normalize-first-value-type)
           (__tl_make-array bool normalize-first-value-type)
-          (rep 18 (normalize-no-i64s))
+          (rep 17 (normalize-no-i64s))
           (seq products variances writes)
           (rep 3 (normalize-no-i64s))
           (normalize-no-sources)

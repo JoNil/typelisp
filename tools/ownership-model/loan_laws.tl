@@ -371,7 +371,7 @@
     (begin
       (while (< slot 3)
         (begin
-          (set! (array-ref locals slot) (core.OwnershipLocal 0 true))
+          (set! (array-ref locals slot) (core.OwnershipLocal 0 true false))
           (set! (array-ref places slot) (core.OwnershipPlace slot 0 -1 -1))
           (set!
             (array-ref loans slot)
