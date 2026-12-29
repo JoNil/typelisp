@@ -16,3 +16,4 @@ addr_taken_frame_join|all|0,1|tests/integration/addr_taken_frame_join.tl|42|-|-|
 unsafe_scaled_index_views|all|0,1,2|tests/integration/unsafe_scaled_index_views.tl|42|-|-|-|-
 addr_taken_local_forwarding|all|0,1,2|tests/integration/addr_taken_local_forwarding.tl|42|-|-|-|stage-stdlib
 ptr_null_check_word|all|0,1,2|tests/integration/ptr_null_check_word.tl|42|-|-|-|-
+ptr_write_addr_of_assign|all|0,1,2|tests/integration/ptr_write_addr_of_assign.tl|42|-|-|stdlib/test.tl|-

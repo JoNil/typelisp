@@ -1302,6 +1302,18 @@ ret
               (make-lib "b1.obj" (& bulk1)))))
         "ok"
         "bulk1 indexed")
+      (test.assert-string-eq
+        (&
+          (status-text
+            (resolve.add-archive!
+              (&mut libs)
+              "b2.lib"
+              (make-lib "b2.obj" (& bulk0)))))
+        "ok"
+        "rehash duplicate hints after the ordered archive")
+      (test.assert-true
+        (>= (array-length libs.index.heads) 32)
+        "colliding hints have grown the hash table")
       (test.assert-true
         (<= (* libs.index.entries.len 2) (array-length libs.index.heads))
         "load factor <= 0.5 after rehash")

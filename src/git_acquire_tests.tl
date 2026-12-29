@@ -12,12 +12,218 @@
 (import git_protocol_core as proto)
 (import git_protocol_tests as wire_fixture)
 (import stdlib.byte_buf as bytes)
+(import stdlib.byte_buf_core as buffer)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.str_cat)
 (import stdlib.string)
+
+(define (scripted-read!
+  [session : (&mut proto.GitSession)]
+  [wire : (& acquire.Wire)]
+  [limits : (& acquire.Limits)]
+  [received : (&mut i64)]
+  [terminal : bool]) : acquire.Status
+  (match (wire.read limits.max-chunk-bytes)
+    [(ReadFailed) (Err (Transport (Io)))]
+    [(End)
+      (proto.git-session-end-of-input! session)
+      (Ok)]
+    [(Chunk chunk)
+      (let
+        [size (string.string-length (& chunk))]
+        (when terminal (return (Err (Protocol (TrailingBytes)))))
+        (when
+          (or
+            (<= size 0)
+            (> size limits.max-chunk-bytes)
+            (> size (- limits.max-wire-bytes (deref received))))
+          (return (Err (WireLimit))))
+        (set! (deref received) (+ (deref received) size))
+        (proto.git-session-feed! session (& chunk))
+        (Ok))]))
+
+(define (scripted-send
+  [wire : (& acquire.Wire)]
+  [request : (& str)]
+  [limits : (& acquire.Limits)]) : acquire.Status
+  (cond
+    [(> (string.string-length request) limits.max-request-bytes)
+      (Err (RequestLimit))]
+    [(wire.write request) (Ok)]
+    [else (Err (Transport (Io)))]))
+
+(define (scripted-receive-pack
+  [session : (&mut proto.GitSession)]
+  [fetch : acquire.Fetch]
+  [wire : (& acquire.Wire)]
+  [limits : (& acquire.Limits)]
+  [received : (&mut i64)]
+  [report : (&mut acquire.Report)]
+  [observe : (-> acquire.Event unit)]) : acquire.ResultVerified
+  (let
+    [open : acquire.Fetch fetch]
+    (while (wire.keep-going)
+      (match (proto.git-session-step! session)
+        [(NeedInput) (try (scripted-read! session wire limits received false))]
+        [(Send request)
+          ;; The only request after the wants is the planned fetch: check what
+          ;; it negotiated before any byte of it reaches the server.
+          (try
+            (acquire.planned!
+              (&mut open)
+              (& (proto.git-session-facts session))
+              report
+              observe))
+          (try (scripted-send wire (& request) limits))]
+        [(PackBytes chunk)
+          (try (acquire.pack! (&mut open) (& chunk) wire.keep-going report))]
+        [(Complete _)
+          (unless
+            session.eof
+            (try (scripted-read! session wire limits received true)))
+          (return
+            (acquire.complete
+              open
+              (& (proto.git-session-facts session))
+              limits
+              wire.keep-going
+              report
+              observe))]
+        [(Progress _) unit]
+        [(Shallow id) (try (acquire.shallow! (&mut open) id))]
+        [(Failed error) (return (Err (Protocol error)))]
+        [(RemoteFailed _) (return (Err (Remote)))]
+        [_ (return (Err (Protocol (UnexpectedPacket))))]))
+    (Err (Cancelled))))
+
+;; One fresh upload-pack exchange over a single pkt-line byte stream.
+(define (scripted-acquire
+  [request : acquire.Request]
+  [wire : (& acquire.Wire)]
+  [report : (&mut acquire.Report)]
+  [observe : (-> acquire.Event unit)]) : acquire.ResultVerified
+  (let
+    [received : i64 0]
+    [session (try (acquire.new-session (& request)))]
+    (while (wire.keep-going)
+      (match (proto.git-session-step! (&mut session))
+        [(NeedInput)
+          (try
+            (scripted-read!
+              (&mut session)
+              wire
+              (& request.limits)
+              (&mut received)
+              false))]
+        [(Send bytes) (try (scripted-send wire (& bytes) (& request.limits)))]
+        [(Refs refs)
+          (let
+            [fetch
+              (try
+                (acquire.open
+                  (& request)
+                  request.limits.pack
+                  (& session.advert)
+                  (& refs)
+                  report
+                  observe))]
+            (proto.git-session-want!
+              (&mut session)
+              (acquire.fetch-wants (& fetch)))
+            (return
+              (scripted-receive-pack
+                (&mut session)
+                fetch
+                wire
+                (& request.limits)
+                (&mut received)
+                report
+                observe)))]
+        [(Failed error) (return (Err (Protocol error)))]
+        [(RemoteFailed _) (return (Err (Remote)))]
+        [_ (return (Err (Protocol (UnexpectedPacket))))]))
+    (Err (Cancelled))))
+
+(defenum ResultGitInventoryBytes
+  (:must-use)
+  (Ok String)
+  (Err String))
+
+(define git-inventory-test-max-i64 : i64
+  9223372036854775807)
+
+(define (git-inventory-test-entry-size
+  [entry : (& entry inv.GitInventoryEntry)]
+  [width : i64])
+  (:cold) : i64
+  (let
+    [tag : i64 (inv.git-inventory-kind-tag (& entry.kind))]
+    (if (and
+      (= (string.string-length (& entry.object-id)) width)
+      (inv.git-inventory-path-valid? (& entry.path))
+      (>= entry.blob-length 0)
+      (or (!= tag 1) (= entry.blob-length 0)))
+      (inv.git-inventory-record-size
+        width
+        (string.string-length (& entry.path))
+        (= tag 1))
+      -1)))
+
+(define (git-inventory-test-encode
+  [inventory : (& inventory inv.GitCheckoutInventory)])
+  (:cold) : ResultGitInventoryBytes
+  (let
+    [width : i64
+      (if (= (inv.git-inventory-format-tag (& inventory.format)) 1)
+        20
+        32)]
+    [count : i64 (array-length inventory.entries)]
+    [size : i64 (inv.git-inventory-header-size width)]
+    [aggregate : i64 0]
+    (when
+      (or
+        (!= (string.string-length (& inventory.commit)) width)
+        (!= (string.string-length (& inventory.tree)) width))
+      (return (Err "inventory: invalid header ID width")))
+    (for [i (iterator.range 0 count)]
+      (let
+        [entry : (& inventory inv.GitInventoryEntry)
+          (& (array-ref inventory.entries i))]
+        [record-size : i64 (git-inventory-test-entry-size entry width)]
+        (when
+          (or
+            (< record-size 0)
+            (> record-size (- git-inventory-test-max-i64 size))
+            (> entry.blob-length (- git-inventory-test-max-i64 aggregate)))
+          (return (Err "inventory: invalid record or overflowing inventory")))
+        (+= size record-size)
+        (+= aggregate entry.blob-length)))
+    (unless
+      (inv.git-inventory-preorder? inventory)
+      (return (Err "inventory: records are not in Git tree preorder")))
+    (let
+      [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-with-capacity size)]
+      (inv.git-inventory-write-header!
+        (&mut out)
+        (& inventory.format)
+        (& inventory.commit)
+        (& inventory.tree)
+        count
+        aggregate)
+      (for [i (iterator.range 0 count)]
+        (let
+          [row : (& inventory inv.GitInventoryEntry)
+            (& (array-ref inventory.entries i))]
+          (inv.git-inventory-write-record!
+            (&mut out)
+            (& row.kind)
+            (& row.path)
+            (& row.object-id)
+            row.blob-length)))
+      (Ok (buffer.byte-buf-builder-finish-string (& out))))))
 
 ;; Git-generated packs contain two independent commits and two nested tags.
 ;; Only the selected commit's tree contains typelisp.pkg.
@@ -305,7 +511,7 @@
   (clear-events)
   (let
     [report (acquire.new-report)]
-    (acquire.acquire
+    (scripted-acquire
       (acquire.Request (copy-pin pin) expect limits)
       (& script)
       (&mut report)
@@ -328,12 +534,6 @@
     [(Err (InvalidLimits)) (io.panic "script limits rejected")]
     [(Err (Pack _)) (io.panic "script pack rejected")]
     [(Err _) (io.panic "scripted acquisition failed")]))
-
-(define (commit-is? [source : (& source acquire.Verified)] [hex : (& str)]) : bool
-  (let
-    [id : (& source git.GitObjectId)
-      (git.git-verified-commit-id (acquire.verified-commit source))]
-    (string.eq (& id.hex) hex)))
 
 (define (require-failure [result : acquire.ResultVerified] [message : String]) : acquire.Error
   (match result
@@ -381,8 +581,41 @@
     (fs.try-remove-file (& (fixture.child path "typelisp.pkg"))))
   (fixture.require-io (fs.try-remove-dir path)))
 
-;; The encoded inventory of a staged checkout.
-(define (verify-checkout [source : acquire.Verified]) : String
+(define (remove-staged
+  [path : (& str)]
+  [acquired : (& acquired acquire.Acquired)]) : unit
+  (let
+    [i (- (array-length acquired.inventory.entries) 1)]
+    (while (>= i 0)
+      (let
+        [entry : (& acquired inv.GitInventoryEntry)
+          (& (array-ref acquired.inventory.entries i))]
+        [entry-path (fixture.child path (& entry.path))]
+        (if (= (inv.git-inventory-kind-tag (& entry.kind)) 1)
+          (fixture.require-io (fs.try-remove-dir (& entry-path)))
+          (fixture.require-io (fs.try-remove-file (& entry-path)))))
+      (-= i 1)))
+  (fixture.require-io (fs.try-remove-dir path)))
+
+(define (encoded-inventory [acquired : (& acquired acquire.Acquired)]) : String
+  (match (git-inventory-test-encode (& acquired.inventory))
+    [(Ok bytes) bytes]
+    [(Err _) (io.panic "staged inventory does not encode")]))
+
+(define (commit-is? [source : acquire.Verified] [hex : (& str)]) : bool
+  (let
+    [path (fixture.temp "." "git-acquire")]
+    [tree (fixture.child (& path) "stage")]
+    [acquired
+      (match (stage-checkout source (& path))
+        [(Ok acquired) acquired]
+        [(Err _) (io.panic "verified checkout failed")])]
+    [commit (string.copy (& acquired.commit.hex))]
+    (remove-staged (& tree) (& acquired))
+    (fixture.require-io (fs.try-remove-dir (& path)))
+    (string.eq (& commit) hex)))
+
+(define (verify-checkout [source : acquire.Verified]) : acquire.Acquired
   (let
     [path (fixture.temp "." "git-acquire")]
     [tree (fixture.child (& path) "stage")]
@@ -409,9 +642,8 @@
     (fixture.check-absent (& (fixture.child (& tree) "unselected")))
     (remove-tree (& tree))
     (fixture.require-io (fs.try-remove-dir (& path)))
-    (match (inv.git-inventory-encode (& acquired.inventory))
-      [(Ok bytes) bytes]
-      [(Err _) (io.panic "staged inventory does not encode")])))
+    (encoded-inventory (& acquired))
+    acquired))
 
 (define (canonical [wide : bool]) : unit
   (let
@@ -433,54 +665,60 @@
       (& body))
     (let
       [source (obtain (git.Branch (string.copy (& branch))))]
-      [negotiated (acquire.verified-negotiated (& source))]
       (fixture.require negotiated-deepen "depth-one fetch event")
-      (fixture.require negotiated.deepen "depth-one fetch negotiated")
-      (fixture.require
-        (=
-          (git.git-object-id-bytes (fixture.format-for wide))
-          (git.git-object-id-bytes
-            (proto.git-protocol-format-copy (& negotiated.format))))
-        "negotiated object format")
-      (fixture.require (commit-is? (& source) (& id)) "branch canonical ID")
       (let
-        [inventory (verify-checkout source)]
+        [checked (verify-checkout source)]
+        (fixture.require checked.negotiated.deepen "depth-one fetch negotiated")
+        (fixture.require
+          (=
+            (git.git-object-id-bytes (fixture.format-for wide))
+            (git.git-object-id-bytes
+              (proto.git-protocol-format-copy (& checked.negotiated.format))))
+          "negotiated object format")
+        (fixture.require
+          (string.eq (& checked.commit.hex) (& id))
+          "branch canonical ID")
+        (let
+          [inventory (encoded-inventory (& checked))]
+          (v2
+            wide
+            ""
+            (& outer)
+            (wire_fixture.gp-line
+              (str_cat.str-cat
+                (string.copy (& tag))
+                " "
+                (string.copy (& outer))
+                " peeled:"
+                (string.copy (& id))))
+            (& tag)
+            (& body))
+          (let
+            [nested (obtain (git.GitRevSelector.Tag outer))]
+            (fixture.require (not negotiated-deepen) "full fetch event")
+            (let
+              [nested-checked (verify-checkout nested)]
+              [nested-inventory (encoded-inventory (& nested-checked))]
+              (fixture.require
+                (string.eq (& nested-checked.commit.hex) (& id))
+                "nested tag commit")
+              (fixture.require
+                (string.eq (& inventory) (& nested-inventory))
+                "nested tag inventory differs"))))
         (v2
           wide
           ""
-          (& outer)
-          (wire_fixture.gp-line
-            (str_cat.str-cat
-              (string.copy (& tag))
-              " "
-              (string.copy (& outer))
-              " peeled:"
-              (string.copy (& id))))
-          (& tag)
+          (& light)
+          (ref-line (string.copy (& id)) (string.copy (& light)))
+          (& id)
           (& body))
-        (let
-          [nested (obtain (git.GitRevSelector.Tag outer))]
-          (fixture.require (not negotiated-deepen) "full fetch event")
-          (fixture.require (commit-is? (& nested) (& id)) "nested tag commit")
-          (let
-            [nested-inventory (verify-checkout nested)]
-            (fixture.require
-              (string.eq (& inventory) (& nested-inventory))
-              "nested tag inventory differs"))))
-      (v2
-        wide
-        ""
-        (& light)
-        (ref-line (string.copy (& id)) (string.copy (& light)))
-        (& id)
-        (& body))
-      (fixture.require
-        (commit-is? (& (obtain (git.GitRevSelector.Tag light))) (& id))
-        "lightweight tag commit")
-      (v2 wide "" "" (ref-line (string.copy (& id)) "HEAD") (& id) (& body))
-      (fixture.require
-        (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
-        "advertised exact commit"))))
+        (fixture.require
+          (commit-is? (obtain (git.GitRevSelector.Tag light)) (& id))
+          "lightweight tag commit")
+        (v2 wide "" "" (ref-line (string.copy (& id)) "HEAD") (& id) (& body))
+        (fixture.require
+          (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
+          "advertised exact commit")))))
 
 (define (capabilities [wide : bool]) : unit
   (let
@@ -669,7 +907,7 @@
     [pin (git.ExactId (string.copy (& id)))]
     (legacy (& (other-id false)) (& id) " allow-reachable-sha1-in-want")
     (fixture.require
-      (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
+      (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
       "allowed legacy exact commit")
     (legacy (& (other-id false)) (& id) " allow-any-sha1-in-want")
     (match (run-acquire (& pin) (acquire.default-limits))
@@ -691,7 +929,7 @@
     [tip (ref-line (string.copy (& other)) "refs/heads/main")]
     (v2 wide "" "" (string.copy (& tip)) (& id) (& (full-pack wide)))
     (fixture.require
-      (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
+      (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
       "unadvertised V2 exact commit")
     (v2 wide "" "" (string.copy (& tip)) (& id) (& (full-pack wide)))
     (set!
@@ -717,7 +955,7 @@
         (& id)
         (& (array-ref bodies i)))
       (fixture.require
-        (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
+        (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
         "internal delta pack commit"))))
 
 (define (checkout-rejections) : unit

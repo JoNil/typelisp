@@ -211,10 +211,14 @@ mkdir -p "$OUT_DIR/lib"
 WORKDIR=$(mktemp -d "$OUT_DIR/lib/.stage.XXXXXX")
 PUBLISH_LOCK_HELD=0
 ROLLBACK=0
+BOUNDED_POOL_PIDS=
 cleanup() {
     status=$?
     keep_backups=0
     trap '' HUP INT TERM
+    if [ -n "$BOUNDED_POOL_PIDS" ]; then
+        bounded_pool_stop "$ASM_POOL"
+    fi
     if [ "$ROLLBACK" -eq 1 ]; then
         for file in $SYSROOT_FILES; do
             # A completed rename consumes its staged file. Check the source
@@ -260,7 +264,7 @@ echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET,
 
 # The -Os manifest lists crypto modules without assembly for them: both
 # archives carry the same object.
-bounded_pool_run_job() {
+assemble_member() {
     if [ "$VARIANT" = -s ] && [ ! -e "$ASM_DIR$VARIANT/$1" ]; then
         cp -- "$PARTS/$1" "$PARTS$VARIANT/$1"
     elif [ "$VARIANT" = -d ]; then
@@ -270,14 +274,41 @@ bounded_pool_run_job() {
     fi
 }
 
+bounded_pool_run_job() {
+    asm_group=0
+    for asm_member in $ASM_MEMBERS; do
+        asm_group=$((asm_group % ASM_WORKERS + 1))
+        [ "$asm_group" -eq "$1" ] || continue
+        [ ! -e "$ASM_POOL/abort" ] || return 1
+        assemble_member "$asm_member" </dev/null || {
+            asm_status=$?
+            echo "[sysroot-asm] $asm_member failed with status $asm_status" >&2
+            return "$asm_status"
+        }
+    done
+}
+
 for VARIANT in "" -s -d; do
     echo "[build-stdlib-sysroot] assembling libstdlib$VARIANT.a modules (jobs=$JOBS)"
     ASM_QUEUE="$WORKDIR/asm-pool$VARIANT.queue"
     ASM_POOL="$WORKDIR/asm-pool$VARIANT"
-    awk '{print $0 "|1"}' "$MANIFEST$VARIANT" > "$ASM_QUEUE"
     BOUNDED_POOL_LABEL=sysroot-asm
-    bounded_pool_init "$ASM_POOL" "$JOBS" "$ASM_QUEUE"
-    bounded_pool_start "$ASM_POOL" "$JOBS"
+    awk '{print $0 "|1"}' "$MANIFEST$VARIANT" > "$ASM_QUEUE"
+    bounded_pool_require_queue "$JOBS" "$ASM_QUEUE"
+    ASM_MEMBERS=$(cut -d'|' -f1 "$ASM_QUEUE")
+    printf '%s\n' "$ASM_MEMBERS" | cmp -s - "$MANIFEST$VARIANT" ||
+        fail "build-stdlib-sysroot: invalid module manifest"
+
+    ASM_WORKERS=0
+    for asm_member in $ASM_MEMBERS; do
+        ASM_WORKERS=$((ASM_WORKERS + 1))
+        printf '%s|1\n' "$ASM_WORKERS"
+        [ "$ASM_WORKERS" != "$JOBS" ] || break
+    done > "$ASM_QUEUE.groups"
+    bounded_pool_init "$ASM_POOL" "$ASM_WORKERS" "$ASM_QUEUE.groups"
+    trap ': > "$ASM_POOL/abort"' HUP INT TERM
+    bounded_pool_start "$ASM_POOL" "$ASM_WORKERS"
+    trap 'exit 1' HUP INT TERM
     bounded_pool_join "$ASM_POOL"
 
     LIB_TMP="$STAGED/libstdlib$VARIANT.a"

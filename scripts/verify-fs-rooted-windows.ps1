@@ -134,6 +134,17 @@ if ($Scenario -eq 'race') {
     Write-Output "Verified rooted creation across three junction and two file symbolic link boundaries in $Executable"
     return
 }
+if ($Scenario -eq 'directory') {
+    $reopenOutside = (New-Item -ItemType Directory -Path (Join-Path $root 'reopen-outside')).FullName
+    $reopenSentinel = Join-Path $reopenOutside 'sentinel'
+    [IO.File]::WriteAllText($reopenSentinel, 'outside-sentinel')
+    $reopenStamp = [IO.File]::GetLastWriteTimeUtc($reopenSentinel)
+    try {
+        $null = New-Item -ItemType Junction -Path (Join-Path $root 'reopen-symlink') -Target $reopenOutside
+    } catch {
+        throw "Cannot create the unprivileged directory junction in $root. Use an NTFS temporary directory. $_"
+    }
+}
 if ($Scenario -eq 'leaf') {
     $target = (New-Item -ItemType Directory -Path (Join-Path $root 'target')).FullName
     [IO.File]::WriteAllText((Join-Path $root 'plain'), 'original')
@@ -199,6 +210,15 @@ if ($Scenario -eq 'directory') {
         if ((Get-Item -LiteralPath (Join-Path $moved $entry)).Length -ne 0) { throw "Portable $entry should be empty" }
     }
     if (Test-Path -LiteralPath (Join-Path $moved 'leaf')) { throw 'Invalid component was created' }
+    $reopenEntries = @(Get-ChildItem -LiteralPath $reopenOutside -Force | ForEach-Object Name)
+    if (($reopenEntries -join '|') -cne 'sentinel' -or
+        [IO.File]::ReadAllText($reopenSentinel) -cne 'outside-sentinel' -or
+        [IO.File]::GetLastWriteTimeUtc($reopenSentinel) -ne $reopenStamp) {
+        throw 'Portable reopen-directory reached the outside sentinel directory'
+    }
+    if (-not ([IO.File]::GetAttributes((Join-Path $root 'reopen-symlink')) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Portable directory scenario replaced reopen-symlink'
+    }
     Write-Output "Verified retained-directory publication and peer cleanup with exits $(($codes | Sort-Object) -join ',') in $Executable"
     return
 }

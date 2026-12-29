@@ -3999,6 +3999,22 @@
           (+ (ptr-read pair-field)
             (cast (ptr-read nested-field) : i64)))))))")
 
+(define (compiler-lower-ptr-write-home-pin-source) : String
+  "(defstruct HomeWide (a i64) (b i64) (c i64) (d i64) (e i64))
+(define (mk-home [n : i64]) : HomeWide (HomeWide n n n n n))
+(define (assign-inside) : i64
+  (let
+    [h : HomeWide (mk-home 1)]
+    (unsafe
+      (ptr-write! (ptr-addr-of h.b) (begin (set! h (mk-home 2)) 7)))
+    (+ h.b (* 10 h.a))))
+(define (assign-after) : i64
+  (let
+    [h : HomeWide (mk-home 1)]
+    (unsafe (ptr-write! (ptr-addr-of h.b) 7))
+    (set! h (mk-home 2))
+    (+ h.b (* 10 h.a))))")
+
 (define (compiler-lower-raw-pointer-direct-call-source) : String
   "(extern (raw-make) : (MutPtr i64))
 (define (main) : unit
@@ -13877,6 +13893,17 @@
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
         (= (lower-test-count functions "main" (AddrOf)) 1)
         (>= (lower-test-count functions "main" (StorePtr)) 2))]
+    [_ false]))
+
+(define (compiler-lower-ptr-write-home-pin-shape-ok?) : bool
+  (match (lower-test-functions
+    (lower.lower-compiler-source (compiler-lower-ptr-write-home-pin-source)))
+    [(Some functions)
+      (and
+        ;; The pinned `set!` in the value copies into the existing home.
+        (= (lower-test-count functions "assign-inside" (CopyBytes)) 1)
+        ;; Once the store ends, the pin is gone and `set!` rebinds again.
+        (= (lower-test-count functions "assign-after" (CopyBytes)) 0))]
     [_ false]))
 
 (define (compiler-lower-register-addr-of-shape-ok?) : bool
@@ -24537,6 +24564,12 @@
   (test.assert-true
     (compiler-lower-raw-pointer-aggregate-copy-shape-ok?)
     "raw-pointer aggregate copy proof rejects nested closure/ref punning and keeps ref-free idioms"))
+
+(test
+  compiler-lower-ptr-write-home-pin-shape
+  (test.assert-true
+    (compiler-lower-ptr-write-home-pin-shape-ok?)
+    "ptr-write! keeps a ptr-addr-of root's home only until its store ends"))
 
 (test
   compiler-lower-raw-store-and-ptr-write-fail-closed

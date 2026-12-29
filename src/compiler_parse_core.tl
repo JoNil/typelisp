@@ -4283,7 +4283,8 @@
       (Ok
         (ast.ast-node-pool-context-expr-push
           pools
-          (BinaryData (compiler-parse-dispatch-copy-id-str dispatch bytes))))]
+          (ast.ast-expr-stored-bytes
+            (compiler-parse-dispatch-copy-id-str dispatch bytes))))]
     [_
       (Err
         (parse-kind-message
