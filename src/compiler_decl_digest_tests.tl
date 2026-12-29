@@ -55,7 +55,7 @@
             (ast.ast-node-pool-context-capture-active)
             bindings
             (ast.ast-node-push (Var result)))))
-      (digest.Names -1 -1 (Unknown)))))
+      (digest.Names -1 -1))))
 
 (test
   a-digest-numbers-fresh-locals-by-first-use
@@ -77,12 +77,9 @@
         content)
       "a plain name is no fresh local")))
 
-;; A writer that knows no program. `_tie` stands for what it would borrow.
-(define (plain-writer [_tie : (& a i64)]) : (digest.Out a)
-  (digest.writer (digest.Names -1 -1 (Unknown))))
-
-(define tie : i64
-  0)
+;; A writer that knows no program.
+(define (plain-writer) : digest.Out
+  (digest.writer (digest.Names -1 -1)))
 
 ;; One name of every kind, written in a session that knows BEFORE other names,
 ;; pairs and locals, so that every id differs.
@@ -100,7 +97,7 @@
       [session : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-capture-active-handle))]
-      [w (plain-writer (& tie))]
+      [w (plain-writer)]
       (for [i (iterator.range 0 before)]
         (cis.intern-structural-session-composite-pair-key session i module))
       (let
@@ -189,10 +186,7 @@
 (define (seen-new) : Seen
   (Seen (texts.new) (seen_text.new) (seen_digest.new)))
 
-(define (seen-add!
-  [seen : (&mut Seen)]
-  [name : String]
-  [w : (&mut (digest.Out a))]) : unit
+(define (seen-add! [seen : (&mut Seen)] [name : String] [w : (&mut digest.Out)]) : unit
   (let
     [bytes : String (buf.byte-buf-builder-to-string (& w.out))]
     [number : i64 (digest.finish w)]
@@ -226,7 +220,7 @@
     (for [a (iterator.range -1 256)]
       (for [b (iterator.range -1 256)]
         (let
-          [w (plain-writer (& tie))]
+          [w (plain-writer)]
           (digest.num! (&mut w) a)
           (digest.num! (&mut w) b)
           (seen-add!
@@ -325,7 +319,7 @@
         (match parsed
           [(Ok (Program decls))
             (let
-              [w (plain-writer (& tie))]
+              [w (plain-writer)]
               (test.assert-i64-eq
                 (ast.ast-decl-list-len (& (__tl-box-place decls)))
                 1

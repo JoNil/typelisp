@@ -2633,7 +2633,7 @@
 ;; The one comparison of generated declarations: also a `.tli`'s, by its digests.
 (define (gen-decl-eq? [a : (& ast.AstDecl)] [b : (& ast.AstDecl)]) : bool
   (let
-    [names (digest.Names -1 -1 (Unknown))]
+    [names (digest.Names -1 -1)]
     (= (digest.decl-digest a names) (digest.decl-digest b names))))
 
 (define (gen-key-exprs-with-owner

@@ -664,3 +664,38 @@ step source
 sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
 exit 42
+
+# Entry-file nominal types produced by CTFE reflection (`struct-field-type`) or
+# `comptime.expr-type` (in both type position and nested macro-import arguments)
+# must still carry their entry-file identity and fail with E0503 on both routes.
+case generated-digest-ctfe-entry-types
+file table
+field-type|(defmacro (mk [t : type]) : Module (let [ft : Expr (struct-field-type t 0)] `(begin (module made) (defstruct W (a ,ft)) (define (get) : i64 1))))|(defstruct Inner (a i64)) (defstruct Outer (f Inner))|(defstruct Inner (a i64) (b i64)) (defstruct Outer (f Inner))|(g.mk Outer)
+field-type-import|(import stdlib.vector) (defmacro (mk [t : type]) : Module (let [ft : Expr (struct-field-type t 0)] `(begin (module made) (import (vector.vector ,ft core) as v) (define (get) : i64 1))))|(defstruct Inner (a i64)) (defstruct Outer (f Inner))|(defstruct Inner (a i64) (b i64)) (defstruct Outer (f Inner))|(g.mk Outer)
+expr-type|(import stdlib.comptime) (defmacro (mk [e : Expr]) : Module (let [ft : Expr (comptime.expr-type e)] `(begin (module made) (defstruct W (a ,ft)) (define (get) : i64 1))))|(defstruct P (a i64))|(defstruct P (a i64))|(g.mk (P 1))
+end-file
+file table.sh
+compiler=$1; dir=$2; bad=0
+while IFS='|' read -r row gen library application call; do
+    p=$dir/$row; mkdir -p "$p/dep/src" "$p/app/src"
+    echo '(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))' > "$p/dep/typelisp.pkg"
+    echo '(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))' > "$p/app/typelisp.pkg"
+    echo "$gen" > "$p/dep/src/gen.tl"
+    printf '%s\n' '(import src.gen as g)' "$library" "(import $call as m)" '(define (go) : i64 (m.get))' > "$p/dep/src/lib.tl"
+    for route in prebuilt source; do
+        extra=""
+        [ "$route" = "source" ] && extra="--no-prebuilt-stdlib"
+        for turn in library application; do
+            rm -rf "$p/dep/target" "$p/app/target"
+            one='(import dep.src.lib as d)'; two="$application (import $call as m)"
+            [ "$turn" = "application" ] && { two=$one; one="$application (import $call as m)"; }
+            printf '%s\n' '(import dep.src.gen as g)' "$one" "$two" '(define (main) : i64 (+ (* 10 (d.go)) (m.get)))' > "$p/app/src/main.tl"
+            "$compiler" run --manifest-path "$p/app/typelisp.pkg" $extra > "$p/out" 2>&1; got=$?
+            grep -q 'error\[E0503\].*has incompatible payload' "$p/out" && got=E0503
+            [ "$got" = "E0503" ] || { echo "$row ($route, $turn first): $got, want E0503: $(grep -m1 error "$p/out")"; bad=1; }
+        done
+    done
+done < "$dir/table"
+exit $bad
+end-file
+sh sh "{{dir}}/table.sh" "{{compiler}}" "{{dir}}"

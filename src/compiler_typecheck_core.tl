@@ -127971,8 +127971,7 @@
   (let
     [name-id : i64 (tc-macro-identity-intern-for-state state identity)]
     [scope : i64 (macro-decls-segment-scope state module-id segment)]
-    [digest : i64
-      (digest.decls-digest wrapped (digest.Names module-id -1 (Unknown)))]
+    [digest : i64 (digest.decls-digest wrapped (digest.Names module-id -1))]
     [slot : i64 (macro-generated-row-slot state scope name-id)]
     (cond
       [(< slot 0)
@@ -147978,7 +147977,7 @@
   ;; Row by row: `output` as the macro wrote it, `generated-body` with imports
   ;; of modules that exist already resolved, which depends on the load order.
   [output : (& ast.AstDeclList)]
-  [names : (digest.Names a)]
+  [names : digest.Names]
   [generated-body : (& ast.AstDeclList)]
   [existing-body : (& ast.AstDeclList)]
   [hydrated? : bool]) : ResultMacroDeclExpansion
@@ -148116,31 +148115,6 @@
             (ast.ast-decl-module-id owner-module-id)
             marker-decls))))))
 
-(define (macro-mod-has-type?
-  [s : (& csym.CompilerSymbols)]
-  [m : i64]
-  [id : i64]) : bool
-  (>= (csym.compiler-symbols-lookup-type-in-module-id-or s m id -1) 0))
-
-(define (macro-collect-bare-type-id!
-  [out : (&mut (__tl_dyn-array i64))]
-  [id : i64]) : unit
-  (macro-collect-bare-type! out (ast.ty-node-get id)))
-
-(define (macro-collect-bare-type!
-  [out : (&mut (__tl_dyn-array i64))]
-  [ty : ast.AstType]) : unit
-  (match (& ty)
-    [(or (Enum id) (Struct id) (Var id) (EnumArgs id _) (StructArgs id _)
-         (VarArgs id _))
-      (when (ci.intern-renderable-id? id) (__tl_array-push! out id))]
-    [_ unit])
-  (ast.ast-type-for-each-child
-    ty
-    ast.ty-node-pool-segment-bases
-    macro-collect-bare-type-id!
-    out))
-
 (define (macro-expand-module-materialized
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -148155,8 +148129,6 @@
   [origin-path-id : i64]
   [identity : (& str)]
   [memoize? : bool]
-  [params : (& ast.AstMacroParamList)]
-  [macro-env : (& ctfe_support.CtfeEnv)]
   [body-rest : ast.AstDeclList]
   [call-expr : ast.AstExpr]
   [replaying : bool]) : ResultMacroDeclExpansion
@@ -148208,31 +148180,10 @@
       (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (tc-tli-hydrated-module-provenance-id ctx target-module-id)
         -1)]
-    [entry-args : (__tl_dyn-array i64)
-      (let
-        [raw : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-        [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-        [s : csym.CompilerSymbols (tc-context-symbols-view ctx)]
-        (for [i (iterator.range 0 params.len)]
-          (match (& (array-ref params.slots i))
-            [(Param pid _ _ _)
-              (match (ctfe_support.ctfe-env-lookup-id macro-env pid)
-                [(Some (Type ty)) (macro-collect-bare-type! (&mut raw) ty)]
-                [_ unit])]))
-        (for [i (iterator.range 0 (array-length raw))]
-          (let
-            [id : i64 (array-ref raw i)]
-            (when
-              (and
-                (macro-mod-has-type? (& s) cbi.compiler-builtin-id-fix-empty id)
-                (not (macro-mod-has-type? (& s) target-module-id id)))
-              (__tl_array-push! out id))))
-        out)]
     [names
       (digest.Names
         target-module-id
-        (tc-macro-walk-field (tc-context-macro-state ctx) macro-entry-module-id)
-        (Known (& entry-args) (& generated-body-raw)))]
+        (tc-macro-walk-field (tc-context-macro-state ctx) macro-entry-module-id))]
     [result : ResultMacroDeclExpansion
       (match (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (macro-segmented-module-body-scan
@@ -148294,7 +148245,6 @@
   [origin-path-id : i64]
   [identity : (& str)]
   [definition-module-id : i64]
-  [params : (& ast.AstMacroParamList)]
   [macro-env : ctfe_support.CtfeEnv]
   [rewrite-imports? : bool]
   [memoize? : bool]
@@ -148415,8 +148365,6 @@
               origin-path-id
               identity
               memoize?
-              params
-              (& macro-env)
               final-body
               call-expr
               replaying)))])))
@@ -148734,7 +148682,6 @@
                                           def-path-id
                                           identity
                                           definition-module
-                                          (& params)
                                           macro-env
                                           needs-ctx
                                           (not
