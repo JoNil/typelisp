@@ -18,7 +18,8 @@
 (import stdlib.checked_size)
 
 ;: Runtime bounds-check trap shared with array/string indexing.
-(extern (tl_oob_abort) : never)
+(unsafe
+  (extern (tl_oob_abort) : never (:safe)))
 
 ;: Runtime helper that builds a borrowed string view record without copying
 ;: bytes. The public wrappers below perform bounds checks before calling it.
@@ -28,7 +29,8 @@
     str)))
 
 ;: Runtime active-arena allocator used by integer rendering.
-(extern (string-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc"))
+(unsafe
+  (extern (string-runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc")))
 
 ;; Caller contract: `n >= 0`; `src` points at at least `n` initialized readable
 ;; bytes; `dst` points at at least `n` writable bytes; and both ranges remain
@@ -141,7 +143,9 @@
       (if negative
         (+ digits 1)
         digits)]
-    [buf : (MutPtr u8) (string-runtime-alloc len)]
+    [buf : (MutPtr u8)
+      (unsafe
+        (string-runtime-alloc len))]
     (if negative
       (unsafe
         (int->string-write-byte! buf 0 45))
@@ -264,7 +268,9 @@
       [src : (Ptr u8)
         (unsafe
           (string-data text))]
-      [dst : (MutPtr u8) (string-runtime-alloc len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string-runtime-alloc len))]
       (unsafe
         (str-copy-bytes-into (ptr-offset src start) dst 0 len))
       (unsafe
@@ -284,7 +290,9 @@
     [right-src : (Ptr u8)
       (unsafe
         (string-data right))]
-    [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (string-runtime-alloc total-len))]
     (unsafe
       (str-copy-bytes-into left-src dst 0 left-len))
     (unsafe
@@ -298,7 +306,9 @@
     [len : i64 (__tl_string_length text)]
     (when (< len 0) (tl_oob_abort))
     (let
-      [dst : (MutPtr u8) (string-runtime-alloc len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string-runtime-alloc len))]
       (unsafe
         (str-copy-bytes-into (string-data text) dst 0 len)
         (string-from-bytes (ptr-cast dst : (Ptr u8)) len)))))
@@ -326,7 +336,9 @@
       (checked_size.overflow)
       unit)
     (let
-      [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string-runtime-alloc total-len))]
       [copy-index : i64 0]
       [off : i64 0]
       (while (< copy-index count)
@@ -356,7 +368,9 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
           (str-copy-borrowed-bytes-into a dst 0 a-len))
         (unsafe
@@ -388,7 +402,9 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
           (str-copy-borrowed-bytes-into a dst 0 a-len))
         (unsafe
@@ -425,7 +441,9 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
           (str-copy-borrowed-bytes-into a dst 0 a-len))
         (unsafe
@@ -459,7 +477,9 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
           (str-copy-owned-bytes-into a dst 0 a-len))
         (unsafe
@@ -487,7 +507,9 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
           (str-copy-owned-bytes-into a dst 0 a-len))
         (unsafe
@@ -524,7 +546,9 @@
         (checked_size.overflow)
         "")
       (let
-        [dst : (MutPtr u8) (string-runtime-alloc total-len)]
+        [dst : (MutPtr u8)
+          (unsafe
+            (string-runtime-alloc total-len))]
         (unsafe
           (str-copy-owned-bytes-into a dst 0 a-len))
         (unsafe

@@ -7852,10 +7852,13 @@
 
 (cfg
   windows
-  (extern (build-package-console-code-page) : u32 (:symbol "GetConsoleCP")))
+  (unsafe
+    (extern (build-package-console-code-page) : u32 (:symbol "GetConsoleCP") (:safe))))
+
 (cfg
   windows
-  (extern build-package-console-cancel-entry (:symbol "tl_build_package_console_cancel") : u8))
+  (unsafe
+    (extern build-package-console-cancel-entry (:symbol "tl_build_package_console_cancel") : u8)))
 
 ;; Windows calls this on a system thread. Bit 1 marks an active publication
 ;; and bit 0 records cancellation. The upper bits identify the publication

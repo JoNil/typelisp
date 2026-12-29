@@ -1095,7 +1095,7 @@
 (define (lsp-document-symbol-smoke-ok?) : bool
   (let
     [source : String
-      "(define (fun) : i64 1)\n(define value : i64 2)\n(defstruct Pair (x i64))\n(defenum Choice (Yes))\n(defmacro make [] unit)\n(defdispatch choose [] fun)\n(extern (puts [s : ptr]) : i64)\n(extern errno : i64)\n;; (define hidden : i64 0)\n(define text : String \"(defstruct Hidden)\")"]
+      "(define (fun) : i64 1)\n(define value : i64 2)\n(defstruct Pair (x i64))\n(defenum Choice (Yes))\n(defmacro make [] unit)\n(defdispatch choose [] fun)\n(unsafe (extern (puts [s : ptr]) : i64))\n(unsafe (extern errno : i64))\n;; (define hidden : i64 0)\n(define text : String \"(defstruct Hidden)\")"]
     [rendered : String
       (json.stringify (lsp_tests.lsp-document-symbols-for-text source))]
     [capabilities : String (json.stringify (lsp.lsp-initialize-result))]
@@ -1372,7 +1372,7 @@
     [uri : String "file:///semantic-token-semantic.tl"]
     [path : String "src/tests/semantic_token_semantic.tl"]
     [source : String
-      "(module semantic.tokens)\n; semantic token comment\n(defstruct Pair (field i64))\n(defenum Choice (Empty) (Some i64))\n(defmacro (identity [value : Expr]) : Expr value)\n(define (consume [parameter : i64]) : i64\n  (let [local : i64 parameter] (+ local 1)))\n(define text : String \"hello\")\n(define top : i64 (identity (consume 2)))\n(extern (foreign [x : i64]) : i64)"]
+      "(module semantic.tokens)\n; semantic token comment\n(defstruct Pair (field i64))\n(defenum Choice (Empty) (Some i64))\n(defmacro (identity [value : Expr]) : Expr value)\n(define (consume [parameter : i64]) : i64\n  (let [local : i64 parameter] (+ local 1)))\n(define text : String \"hello\")\n(define top : i64 (identity (consume 2)))\n(unsafe (extern (foreign [x : i64]) : i64))"]
     [capabilities : String (json.stringify (lsp.lsp-initialize-result))]
     [legend : String
       "\"tokenTypes\":[\"namespace\",\"type\",\"enumMember\",\"function\",\"macro\",\"parameter\",\"variable\",\"property\",\"keyword\",\"comment\",\"string\",\"number\",\"operator\"]"]

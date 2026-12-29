@@ -268,7 +268,8 @@
 (cfg embedded-stdlib-tlci (import compiler_surface_hydrate))
 (cfg embedded-stdlib-tlci (import tlci_core as tlci))
 
-(extern (compiler-driver-smoke-runtime-alloc [bytes : i64]) : i64 (:symbol "tl_alloc"))
+(unsafe
+  (extern (compiler-driver-smoke-runtime-alloc [bytes : i64]) : i64 (:symbol "tl_alloc")))
 
 (define (compiler-driver-restore-arena-owner-current-ok?) : bool
   (let
@@ -278,8 +279,10 @@
       (arena.tl_arena_set owner))
     ;; Fill the 64 MiB root without touching its payload pages, then force
     ;; one overflow segment. Public current remains the stable `owner` root.
-    (compiler-driver-smoke-runtime-alloc 67108800)
-    (compiler-driver-smoke-runtime-alloc 8)
+    (unsafe
+      (compiler-driver-smoke-runtime-alloc 67108800))
+    (unsafe
+      (compiler-driver-smoke-runtime-alloc 8))
     (let
       [stable? : bool (= (arena.tl_arena_current) owner)]
       (driver.compiler-driver-restore-arena-owner-current! owner)
@@ -304,8 +307,10 @@
     ;; Advance this owner beyond its root before constructing the store. Arena
     ;; handles are stable roots (#6285): growth keeps the public handle valid,
     ;; and add-segment! allocates through in-arena on that root.
-    (compiler-driver-smoke-runtime-alloc 67108800)
-    (compiler-driver-smoke-runtime-alloc 8)
+    (unsafe
+      (compiler-driver-smoke-runtime-alloc 67108800))
+    (unsafe
+      (compiler-driver-smoke-runtime-alloc 8))
     (let
       [store : (Box lower.LowerNameStore) (box (lower.lower-name-store-new))]
       [store-owner : i64 (__tl-project-field (__tl-box-place store) arena)]
@@ -360,10 +365,10 @@
       (and
         ok
         (lower-symbol-smoke-parsed-extern-match?
-          "(extern same-name (:symbol \"same-name\") : i64)"
+          "(unsafe (extern same-name (:symbol \"same-name\") : i64))"
           true)
         (lower-symbol-smoke-parsed-extern-match?
-          "(extern source-name (:symbol \"link-name\") : i64)"
+          "(unsafe (extern source-name (:symbol \"link-name\") : i64))"
           false)))
     (ci.intern-compat-state-capture-from-globals! (&mut home))
     (ci.intern-compat-state-install! state-a)
@@ -728,9 +733,9 @@
     [path : String "target/compiler_driver_pic_extern_fixture.tl"]
     [fallback-path : String "compiler_driver_pic_extern_fixture.tl"]
     [contents : String
-      "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
+      "(unsafe (extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\")))
 (define (main) : i64
-  (foreign-call 1))"]
+  (unsafe (foreign-call 1)))"]
     (if (compiler-driver-pic-smoke-write-fixture-at? (& path) (& contents))
       path
       (begin
@@ -1999,7 +2004,8 @@
         (in-arena
           (unsafe
             (arena.from-raw-handle b-scratch))
-          (compiler-driver-smoke-runtime-alloc 8))]
+          (unsafe
+            (compiler-driver-smoke-runtime-alloc 8)))]
       (unsafe
         (ptr-write! (int->ptr b-word : (MutPtr i64)) 313))
       (driver.compiler-driver-release-typecheck-caches-after-lower-for-job!
@@ -2141,14 +2147,18 @@
       (in-arena
         (unsafe
           (arena.from-raw-handle a-scratch))
-        (compiler-driver-smoke-runtime-alloc 67108800)
-        (compiler-driver-smoke-runtime-alloc 8))]
+        (unsafe
+          (compiler-driver-smoke-runtime-alloc 67108800))
+        (unsafe
+          (compiler-driver-smoke-runtime-alloc 8)))]
     [b-word : i64
       (in-arena
         (unsafe
           (arena.from-raw-handle b-ir))
-        (compiler-driver-smoke-runtime-alloc 67108800)
-        (compiler-driver-smoke-runtime-alloc 8))]
+        (unsafe
+          (compiler-driver-smoke-runtime-alloc 67108800))
+        (unsafe
+          (compiler-driver-smoke-runtime-alloc 8)))]
     (unsafe
       (ptr-write! (int->ptr a-word : (MutPtr i64)) 71)
       (ptr-write! (int->ptr b-word : (MutPtr i64)) 93))
@@ -2236,8 +2246,10 @@
             (unsafe
               (arena.from-raw-handle
                 (lower.compiler-lower-arena-state-ensure-ir! lower-a)))
-            (compiler-driver-smoke-runtime-alloc 67108800)
-            (compiler-driver-smoke-runtime-alloc 8))
+            (unsafe
+              (compiler-driver-smoke-runtime-alloc 67108800))
+            (unsafe
+              (compiler-driver-smoke-runtime-alloc 8)))
           (in-arena
             (unsafe
               (arena.from-raw-handle b-scratch))
@@ -2281,7 +2293,8 @@
         (in-arena
           (unsafe
             (arena.from-raw-handle reused))
-          (compiler-driver-smoke-runtime-alloc 8))]
+          (unsafe
+            (compiler-driver-smoke-runtime-alloc 8)))]
       (unsafe
         (ptr-write! (int->ptr reused-word : (MutPtr i64)) 121))
       (driver.compiler-driver-release-lowered-ir!

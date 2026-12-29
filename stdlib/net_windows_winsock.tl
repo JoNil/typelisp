@@ -121,149 +121,178 @@
   (WinsockDuplicateErr WinsockError))
 
 ;: Kernel32 is the only static loader import. The DLL's functions stay dynamic.
-(extern (winsock-load-library-ex-w
-  [name : (Ptr u16)]
-  [file : u64]
-  [flags : u32]) : u64 (:symbol "LoadLibraryExW"))
+(unsafe
+  (extern (winsock-load-library-ex-w
+    [name : (Ptr u16)]
+    [file : u64]
+    [flags : u32]) : u64 (:symbol "LoadLibraryExW")))
 
 ;: Query the path of the exact HMODULE returned by the secure load.
-(extern (winsock-get-module-file-name-w
-  [module : u64]
-  [buffer : (MutPtr u16)]
-  [capacity : u32]) : u32 (:symbol "GetModuleFileNameW"))
+(unsafe
+  (extern (winsock-get-module-file-name-w
+    [module : u64]
+    [buffer : (MutPtr u16)]
+    [capacity : u32]) : u32 (:symbol "GetModuleFileNameW")))
 
 ;: Supply the trusted System32 directory for exact module identity checking.
-(extern (winsock-get-system-directory-w
-  [buffer : (MutPtr u16)]
-  [capacity : u32]) : u32 (:symbol "GetSystemDirectoryW"))
+(unsafe
+  (extern (winsock-get-system-directory-w
+    [buffer : (MutPtr u16)]
+    [capacity : u32]) : u32 (:symbol "GetSystemDirectoryW")))
 
 ;: Compare the full UTF-16 paths without locale-dependent casing.
-(extern (winsock-compare-string-ordinal
-  [left : (Ptr u16)]
-  [left-length : i32]
-  [right : (Ptr u16)]
-  [right-length : i32]
-  [ignore-case : i32]) : i32 (:symbol "CompareStringOrdinal"))
+(unsafe
+  (extern (winsock-compare-string-ordinal
+    [left : (Ptr u16)]
+    [left-length : i32]
+    [right : (Ptr u16)]
+    [right-length : i32]
+    [ignore-case : i32]) : i32 (:symbol "CompareStringOrdinal")))
 
 ;: Release only an unpublished candidate module reference.
-(extern (winsock-free-library [module : u64]) : i32 (:symbol "FreeLibrary"))
+(unsafe
+  (extern (winsock-free-library [module : u64]) : i32 (:symbol "FreeLibrary")))
 
 ;: Capture the loader's native failure code before another call changes it.
-(extern (winsock-get-last-error) : u32 (:symbol "GetLastError"))
+(unsafe
+  (extern (winsock-get-last-error) : u32 (:symbol "GetLastError") (:safe)))
+
 (cfg
   test
-  (extern (winsock-current-process-id) : u32 (:symbol "GetCurrentProcessId")))
+  (unsafe
+    (extern (winsock-current-process-id) : u32 (:symbol "GetCurrentProcessId") (:safe))))
 
 ;: Typed GetProcAddress declarations preserve all 21 C ABI signatures.
-(extern (winsock-lookup-startup [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u16 (MutPtr WinsockWsaData) i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-startup [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u16 (MutPtr WinsockWsaData) i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve WSACleanup with its no-argument integer return signature.
-(extern (winsock-lookup-cleanup [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-cleanup [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve WSAGetLastError with its no-argument integer return signature.
-(extern (winsock-lookup-last-error [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-last-error [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve WSASocketW with pointer-width SOCKET and typed protocol storage.
-(extern (winsock-lookup-socket [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> i32 i32 i32 (MutPtr WinsockProtocolInfoW) u32 u32 u64)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-socket [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> i32 i32 i32 (MutPtr WinsockProtocolInfoW) u32 u32 u64)) (:symbol "GetProcAddress")))
 
 ;: Resolve closesocket for an unsigned pointer-width SOCKET.
-(extern (winsock-lookup-close [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-close [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve ioctlsocket with its mutable ULONG argument.
-(extern (winsock-lookup-ioctl [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 i32 (MutPtr u32) i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-ioctl [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 i32 (MutPtr u32) i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve bind with a typed base sockaddr pointer and integer length.
-(extern (winsock-lookup-bind [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (Ptr WinsockSockAddr) i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-bind [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (Ptr WinsockSockAddr) i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve listen with its integer backlog.
-(extern (winsock-lookup-listen [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-listen [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve accept with mutable address and length outputs.
-(extern (winsock-lookup-accept [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (MutPtr WinsockSockAddr) (MutPtr i32) u64)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-accept [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (MutPtr WinsockSockAddr) (MutPtr i32) u64)) (:symbol "GetProcAddress")))
 
 ;: Resolve connect with a typed base sockaddr pointer.
-(extern (winsock-lookup-connect [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (Ptr WinsockSockAddr) i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-connect [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (Ptr WinsockSockAddr) i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve getsockname with mutable address and length outputs.
-(extern (winsock-lookup-local-name [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (MutPtr WinsockSockAddr) (MutPtr i32) i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-local-name [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (MutPtr WinsockSockAddr) (MutPtr i32) i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve getpeername with mutable address and length outputs.
-(extern (winsock-lookup-peer-name [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (MutPtr WinsockSockAddr) (MutPtr i32) i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-peer-name [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (MutPtr WinsockSockAddr) (MutPtr i32) i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve recv with a mutable byte buffer and integer flags.
-(extern (winsock-lookup-receive [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (MutPtr u8) i32 i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-receive [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (MutPtr u8) i32 i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve send with a borrowed byte buffer and integer flags.
-(extern (winsock-lookup-send [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (Ptr u8) i32 i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-send [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (Ptr u8) i32 i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve recvfrom with mutable bytes, address, and address length.
-(extern (winsock-lookup-receive-from [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (MutPtr u8) i32 i32 (MutPtr WinsockSockAddr) (MutPtr i32) i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-receive-from [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (MutPtr u8) i32 i32 (MutPtr WinsockSockAddr) (MutPtr i32) i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve sendto with borrowed bytes and a typed destination address.
-(extern (winsock-lookup-send-to [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 (Ptr u8) i32 i32 (Ptr WinsockSockAddr) i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-send-to [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 (Ptr u8) i32 i32 (Ptr WinsockSockAddr) i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve shutdown with its integer direction selector.
-(extern (winsock-lookup-shutdown [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-shutdown [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve getsockopt with a mutable option buffer and length.
-(extern (winsock-lookup-get-option [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 i32 i32 (MutPtr u8) (MutPtr i32) i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-get-option [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 i32 i32 (MutPtr u8) (MutPtr i32) i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve setsockopt with a borrowed option buffer and integer length.
-(extern (winsock-lookup-set-option [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 i32 i32 (Ptr u8) i32 i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-set-option [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 i32 i32 (Ptr u8) i32 i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve select with Windows fd_set and timeval pointer layouts.
-(extern (winsock-lookup-select [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (->
-    i32
-    (MutPtr WinsockFdSet)
-    (MutPtr WinsockFdSet)
-    (MutPtr WinsockFdSet)
-    (Ptr WinsockTimeval)
-    i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-select [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (->
+      i32
+      (MutPtr WinsockFdSet)
+      (MutPtr WinsockFdSet)
+      (MutPtr WinsockFdSet)
+      (Ptr WinsockTimeval)
+      i32)) (:symbol "GetProcAddress")))
 
 ;: Resolve WSADuplicateSocketW with typed protocol-info output.
-(extern (winsock-lookup-duplicate-socket [module : u64] [name : (Ptr u8)]) : (CFunc
-  unsafe-nullable
-  (-> u64 u32 (MutPtr WinsockProtocolInfoW) i32)) (:symbol "GetProcAddress"))
+(unsafe
+  (extern (winsock-lookup-duplicate-socket [module : u64] [name : (Ptr u8)]) : (CFunc
+    unsafe-nullable
+    (-> u64 u32 (MutPtr WinsockProtocolInfoW) i32)) (:symbol "GetProcAddress")))
 
 ;: LOAD_LIBRARY_SEARCH_SYSTEM32 is the only admitted search mode.
 (define winsock-system32-search : u32
@@ -396,7 +425,10 @@
         (unsafe
           (atomic-add! (ptr-addr-of winsock-test-load-count) 1))
         unit)
-      (winsock-load-library-ex-w name (cast 0 : u64) winsock-system32-search))))
+      (let
+        [file : u64 (cast 0 : u64)]
+        (unsafe
+          (winsock-load-library-ex-w name file winsock-system32-search))))))
 
 ;: Balance exactly the reference acquired for a rejected candidate.
 (define (winsock-release-candidate [module : u64]) : unit
@@ -406,7 +438,8 @@
       (unsafe
         (atomic-add! (ptr-addr-of winsock-test-release-count) 1))
       unit)
-    (winsock-free-library module)
+    (unsafe
+      (winsock-free-library module))
     unit))
 
 (unsafe
@@ -497,14 +530,23 @@
           (set! index (+ index 1))))
       (let
         [comparison : i32
-          (winsock-compare-string-ordinal
+          (let
+            [left : (Ptr u16)
+              (unsafe
+                (ptr-cast (__tl_array-data module-path) : (Ptr u16)))]
+            [left-length : i32 (cast module-length : i32)]
+            [right : (Ptr u16)
+              (unsafe
+                (ptr-cast (__tl_array-data system-path) : (Ptr u16)))]
+            [right-length : i32 (cast expected-length : i32)]
+            [ignore-case : i32 (cast 1 : i32)]
             (unsafe
-              (ptr-cast (__tl_array-data module-path) : (Ptr u16)))
-            (cast module-length : i32)
-            (unsafe
-              (ptr-cast (__tl_array-data system-path) : (Ptr u16)))
-            (cast expected-length : i32)
-            (cast 1 : i32))]
+              (winsock-compare-string-ordinal
+                left
+                left-length
+                right
+                right-length
+                ignore-case)))]
         (cond
           [(= comparison (cast 2 : i32)) (WinsockIdentityOk)]
           [(= comparison (cast 0 : i32)) (WinsockIdentityQueryFailed)]
@@ -521,18 +563,23 @@
     [system-path : (Array u16 1024) (make-array u16 1024)]
     [module-length : i64
       (cast
-        (winsock-get-module-file-name-w
-          module
+        (let
+          [buffer : (MutPtr u16)
+            (unsafe
+              (__tl_array-data module-path))]
+          [capacity-arg : u32 (cast capacity : u32)]
           (unsafe
-            (__tl_array-data module-path))
-          (cast capacity : u32))
+            (winsock-get-module-file-name-w module buffer capacity-arg)))
         : i64)]
     [system-length : i64
       (cast
-        (winsock-get-system-directory-w
+        (let
+          [buffer : (MutPtr u16)
+            (unsafe
+              (__tl_array-data system-path))]
+          [capacity-arg : u32 (cast capacity : u32)]
           (unsafe
-            (__tl_array-data system-path))
-          (cast capacity : u32))
+            (winsock-get-system-directory-w buffer capacity-arg)))
         : i64)]
     (winsock-identity-from-paths
       module-path
@@ -658,14 +705,24 @@
           system-after-call
           real-length
           (cast (array-ref real-path real-length) : i64)
-          (winsock-compare-string-ordinal
+          (let
+            [left : (Ptr u16)
+              (unsafe
+                (ptr-cast (__tl_array-data real-path) : (Ptr u16)))]
+            [left-length : i32 (cast real-length : i32)]
+            [right : (Ptr u16)
+              (unsafe
+                (ptr-cast (__tl_array-data expected-path) : (Ptr u16)))]
+            [right-length : i32
+              (cast (string.string-length (& expected)) : i32)]
+            [ignore-case : i32 (cast 1 : i32)]
             (unsafe
-              (ptr-cast (__tl_array-data real-path) : (Ptr u16)))
-            (cast real-length : i32)
-            (unsafe
-              (ptr-cast (__tl_array-data expected-path) : (Ptr u16)))
-            (cast (string.string-length (& expected)) : i32)
-            (cast 1 : i32))))
+              (winsock-compare-string-ordinal
+                left
+                left-length
+                right
+                right-length
+                ignore-case)))))
       ok)))
 
 ;: Resolve the fixed schema in order. A failed slot stops before the next lookup.
@@ -677,7 +734,10 @@
         (if (not (winsock-resolve-slot? 0 missing-at))
           (ptr-null
             : (CFunc unsafe-nullable (-> u16 (MutPtr WinsockWsaData) i32)))
-          (winsock-lookup-startup module (ffi.cstr "WSAStartup")))]
+          (let
+            [name : (Ptr u8) (ffi.cstr "WSAStartup")]
+            (unsafe
+              (winsock-lookup-startup module name))))]
       (when
         (ptr-null? startup)
         (return (WinsockTableErr (WinsockMissingExport "WSAStartup"))))
@@ -685,7 +745,10 @@
         [cleanup : (CFunc unsafe-nullable (-> i32))
           (if (not (winsock-resolve-slot? 1 missing-at))
             (ptr-null : (CFunc unsafe-nullable (-> i32)))
-            (winsock-lookup-cleanup module (ffi.cstr "WSACleanup")))]
+            (let
+              [name : (Ptr u8) (ffi.cstr "WSACleanup")]
+              (unsafe
+                (winsock-lookup-cleanup module name))))]
         (when
           (ptr-null? cleanup)
           (return (WinsockTableErr (WinsockMissingExport "WSACleanup"))))
@@ -693,7 +756,10 @@
           [last-error : (CFunc unsafe-nullable (-> i32))
             (if (not (winsock-resolve-slot? 2 missing-at))
               (ptr-null : (CFunc unsafe-nullable (-> i32)))
-              (winsock-lookup-last-error module (ffi.cstr "WSAGetLastError")))]
+              (let
+                [name : (Ptr u8) (ffi.cstr "WSAGetLastError")]
+                (unsafe
+                  (winsock-lookup-last-error module name))))]
           (when
             (ptr-null? last-error)
             (return (WinsockTableErr (WinsockMissingExport "WSAGetLastError"))))
@@ -706,7 +772,10 @@
                   : (CFunc
                     unsafe-nullable
                     (-> i32 i32 i32 (MutPtr WinsockProtocolInfoW) u32 u32 u64)))
-                (winsock-lookup-socket module (ffi.cstr "WSASocketW")))]
+                (let
+                  [name : (Ptr u8) (ffi.cstr "WSASocketW")]
+                  (unsafe
+                    (winsock-lookup-socket module name))))]
             (when
               (ptr-null? socket)
               (return (WinsockTableErr (WinsockMissingExport "WSASocketW"))))
@@ -714,7 +783,10 @@
               [close : (CFunc unsafe-nullable (-> u64 i32))
                 (if (not (winsock-resolve-slot? 4 missing-at))
                   (ptr-null : (CFunc unsafe-nullable (-> u64 i32)))
-                  (winsock-lookup-close module (ffi.cstr "closesocket")))]
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "closesocket")]
+                    (unsafe
+                      (winsock-lookup-close module name))))]
               (when
                 (ptr-null? close)
                 (return (WinsockTableErr (WinsockMissingExport "closesocket"))))
@@ -723,7 +795,10 @@
                   (if (not (winsock-resolve-slot? 5 missing-at))
                     (ptr-null
                       : (CFunc unsafe-nullable (-> u64 i32 (MutPtr u32) i32)))
-                    (winsock-lookup-ioctl module (ffi.cstr "ioctlsocket")))]
+                    (let
+                      [name : (Ptr u8) (ffi.cstr "ioctlsocket")]
+                      (unsafe
+                        (winsock-lookup-ioctl module name))))]
                 (when
                   (ptr-null? ioctl)
                   (return
@@ -737,7 +812,10 @@
                         : (CFunc
                           unsafe-nullable
                           (-> u64 (Ptr WinsockSockAddr) i32 i32)))
-                      (winsock-lookup-bind module (ffi.cstr "bind")))]
+                      (let
+                        [name : (Ptr u8) (ffi.cstr "bind")]
+                        (unsafe
+                          (winsock-lookup-bind module name))))]
                   (when
                     (ptr-null? bind)
                     (return (WinsockTableErr (WinsockMissingExport "bind"))))
@@ -745,7 +823,10 @@
                     [listen : (CFunc unsafe-nullable (-> u64 i32 i32))
                       (if (not (winsock-resolve-slot? 7 missing-at))
                         (ptr-null : (CFunc unsafe-nullable (-> u64 i32 i32)))
-                        (winsock-lookup-listen module (ffi.cstr "listen")))]
+                        (let
+                          [name : (Ptr u8) (ffi.cstr "listen")]
+                          (unsafe
+                            (winsock-lookup-listen module name))))]
                     (when
                       (ptr-null? listen)
                       (return (WinsockTableErr (WinsockMissingExport "listen"))))
@@ -758,7 +839,10 @@
                             : (CFunc
                               unsafe-nullable
                               (-> u64 (MutPtr WinsockSockAddr) (MutPtr i32) u64)))
-                          (winsock-lookup-accept module (ffi.cstr "accept")))]
+                          (let
+                            [name : (Ptr u8) (ffi.cstr "accept")]
+                            (unsafe
+                              (winsock-lookup-accept module name))))]
                       (when
                         (ptr-null? accept)
                         (return
@@ -772,7 +856,10 @@
                               : (CFunc
                                 unsafe-nullable
                                 (-> u64 (Ptr WinsockSockAddr) i32 i32)))
-                            (winsock-lookup-connect module (ffi.cstr "connect")))]
+                            (let
+                              [name : (Ptr u8) (ffi.cstr "connect")]
+                              (unsafe
+                                (winsock-lookup-connect module name))))]
                         (when
                           (ptr-null? connect)
                           (return
@@ -790,9 +877,10 @@
                                     (MutPtr WinsockSockAddr)
                                     (MutPtr i32)
                                     i32)))
-                              (winsock-lookup-local-name
-                                module
-                                (ffi.cstr "getsockname")))]
+                              (let
+                                [name : (Ptr u8) (ffi.cstr "getsockname")]
+                                (unsafe
+                                  (winsock-lookup-local-name module name))))]
                           (when
                             (ptr-null? local-name)
                             (return
@@ -811,9 +899,10 @@
                                       (MutPtr WinsockSockAddr)
                                       (MutPtr i32)
                                       i32)))
-                                (winsock-lookup-peer-name
-                                  module
-                                  (ffi.cstr "getpeername")))]
+                                (let
+                                  [name : (Ptr u8) (ffi.cstr "getpeername")]
+                                  (unsafe
+                                    (winsock-lookup-peer-name module name))))]
                             (when
                               (ptr-null? peer-name)
                               (return
@@ -828,9 +917,10 @@
                                     : (CFunc
                                       unsafe-nullable
                                       (-> u64 (MutPtr u8) i32 i32 i32)))
-                                  (winsock-lookup-receive
-                                    module
-                                    (ffi.cstr "recv")))]
+                                  (let
+                                    [name : (Ptr u8) (ffi.cstr "recv")]
+                                    (unsafe
+                                      (winsock-lookup-receive module name))))]
                               (when
                                 (ptr-null? receive)
                                 (return
@@ -846,9 +936,10 @@
                                       : (CFunc
                                         unsafe-nullable
                                         (-> u64 (Ptr u8) i32 i32 i32)))
-                                    (winsock-lookup-send
-                                      module
-                                      (ffi.cstr "send")))]
+                                    (let
+                                      [name : (Ptr u8) (ffi.cstr "send")]
+                                      (unsafe
+                                        (winsock-lookup-send module name))))]
                                 (when
                                   (ptr-null? send)
                                   (return
@@ -878,9 +969,12 @@
                                             (MutPtr WinsockSockAddr)
                                             (MutPtr i32)
                                             i32)))
-                                      (winsock-lookup-receive-from
-                                        module
-                                        (ffi.cstr "recvfrom")))]
+                                      (let
+                                        [name : (Ptr u8) (ffi.cstr "recvfrom")]
+                                        (unsafe
+                                          (winsock-lookup-receive-from
+                                            module
+                                            name))))]
                                   (when
                                     (ptr-null? receive-from)
                                     (return
@@ -910,9 +1004,10 @@
                                               (Ptr WinsockSockAddr)
                                               i32
                                               i32)))
-                                        (winsock-lookup-send-to
-                                          module
-                                          (ffi.cstr "sendto")))]
+                                        (let
+                                          [name : (Ptr u8) (ffi.cstr "sendto")]
+                                          (unsafe
+                                            (winsock-lookup-send-to module name))))]
                                     (when
                                       (ptr-null? send-to)
                                       (return
@@ -928,9 +1023,13 @@
                                             : (CFunc
                                               unsafe-nullable
                                               (-> u64 i32 i32)))
-                                          (winsock-lookup-shutdown
-                                            module
-                                            (ffi.cstr "shutdown")))]
+                                          (let
+                                            [name : (Ptr u8)
+                                              (ffi.cstr "shutdown")]
+                                            (unsafe
+                                              (winsock-lookup-shutdown
+                                                module
+                                                name))))]
                                       (when
                                         (ptr-null? shutdown)
                                         (return
@@ -960,9 +1059,13 @@
                                                   (MutPtr u8)
                                                   (MutPtr i32)
                                                   i32)))
-                                            (winsock-lookup-get-option
-                                              module
-                                              (ffi.cstr "getsockopt")))]
+                                            (let
+                                              [name : (Ptr u8)
+                                                (ffi.cstr "getsockopt")]
+                                              (unsafe
+                                                (winsock-lookup-get-option
+                                                  module
+                                                  name))))]
                                         (when
                                           (ptr-null? get-option)
                                           (return
@@ -987,9 +1090,13 @@
                                                     (Ptr u8)
                                                     i32
                                                     i32)))
-                                              (winsock-lookup-set-option
-                                                module
-                                                (ffi.cstr "setsockopt")))]
+                                              (let
+                                                [name : (Ptr u8)
+                                                  (ffi.cstr "setsockopt")]
+                                                (unsafe
+                                                  (winsock-lookup-set-option
+                                                    module
+                                                    name))))]
                                           (when
                                             (ptr-null? set-option)
                                             (return
@@ -1020,9 +1127,13 @@
                                                       (MutPtr WinsockFdSet)
                                                       (Ptr WinsockTimeval)
                                                       i32)))
-                                                (winsock-lookup-select
-                                                  module
-                                                  (ffi.cstr "select")))]
+                                                (let
+                                                  [name : (Ptr u8)
+                                                    (ffi.cstr "select")]
+                                                  (unsafe
+                                                    (winsock-lookup-select
+                                                      module
+                                                      name))))]
                                             (when
                                               (ptr-null? select)
                                               (return
@@ -1050,10 +1161,14 @@
                                                         (MutPtr
                                                           WinsockProtocolInfoW)
                                                         i32)))
-                                                  (winsock-lookup-duplicate-socket
-                                                    module
-                                                    (ffi.cstr
-                                                      "WSADuplicateSocketW")))]
+                                                  (let
+                                                    [name : (Ptr u8)
+                                                      (ffi.cstr
+                                                        "WSADuplicateSocketW")]
+                                                    (unsafe
+                                                      (winsock-lookup-duplicate-socket
+                                                        module
+                                                        name))))]
                                               (when
                                                 (ptr-null? duplicate-socket)
                                                 (return

@@ -28,11 +28,14 @@
     (let
       [path : (Array u16 13) (shadow-path)]
       [preloaded : u64
-        (winsock.winsock-load-library-ex-w
+        (let
+          [name : (Ptr u16)
+            (unsafe
+              (ptr-cast (__tl_array-data path) : (Ptr u16)))]
+          [file : u64 (cast 0 : u64)]
+          [flags : u32 (cast 0 : u32)]
           (unsafe
-            (ptr-cast (__tl_array-data path) : (Ptr u16)))
-          (cast 0 : u64)
-          (cast 0 : u32))]
+            (winsock.winsock-load-library-ex-w name file flags)))]
       (when (= preloaded (cast 0 : u64)) (return 1))
       (let
         [preloaded-identity : winsock.WinsockIdentityResult
@@ -54,7 +57,8 @@
                     (match (winsock.winsock-check-module-identity table.module)
                       [(WinsockIdentityOk) 43]
                       [_ 5])]))])]
-        (winsock.winsock-free-library preloaded)
+        (unsafe
+          (winsock.winsock-free-library preloaded))
         result))))
 
 (define (main) : i64

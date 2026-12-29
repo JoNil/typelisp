@@ -354,9 +354,10 @@
 ;: preserving the unsafe-call effect through aliases and stored values (#7742).
 (cfg
   windows
-  (extern thread-windows-entry (:symbol "tl_thread_entry_ptr") : (CFunc
-    unsafe-non-null
-    (-> i64 i64))))
+  (unsafe
+    (extern thread-windows-entry (:symbol "tl_thread_entry_ptr") : (CFunc
+      unsafe-non-null
+      (-> i64 i64)))))
 
 ;: The runtime's private word in the calling thread's block. The current-arena
 ;: slot is the word before it.
@@ -412,12 +413,14 @@
 ;: Windows kernel32 `SwitchToThread`.
 (cfg
   windows
-  (extern (thread-windows-switch-to-thread) : i32 (:symbol "SwitchToThread")))
+  (unsafe
+    (extern (thread-windows-switch-to-thread) : i32 (:symbol "SwitchToThread") (:safe))))
 
 ;: Windows kernel32 `GetActiveProcessorCount`.
 (cfg
   windows
-  (extern (thread-windows-active-processor-count [group : u16]) : u32 (:symbol "GetActiveProcessorCount")))
+  (unsafe
+    (extern (thread-windows-active-processor-count [group : u16]) : u32 (:symbol "GetActiveProcessorCount") (:safe))))
 
 ;: Windows kernel32 `CreateSemaphoreA`.
 (cfg

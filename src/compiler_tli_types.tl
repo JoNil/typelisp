@@ -728,7 +728,11 @@
   (let
     [digits : String "0123456789abcdef"]
     [len : i64 (string.string-length logical)]
-    [output : (MutPtr u8) (string.string-runtime-alloc (* 3 len))]
+    [output : (MutPtr u8)
+      (let
+        [arg0 : i64 (* 3 len)]
+        (unsafe
+          (string.string-runtime-alloc arg0)))]
     [offset : i64 0]
     (for [index (iterator.range 0 len)]
       (let
@@ -771,7 +775,11 @@
   (let
     [len : i64 (string.string-length (& name))]
     [index : i64 (string.string-length (& tli-package-symbol-prefix))]
-    [output : (MutPtr u8) (string.string-runtime-alloc (- len index))]
+    [output : (MutPtr u8)
+      (let
+        [arg0 : i64 (- len index)]
+        (unsafe
+          (string.string-runtime-alloc arg0)))]
     [offset : i64 0]
     (while (< index len)
       (let

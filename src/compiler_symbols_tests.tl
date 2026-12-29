@@ -487,7 +487,7 @@
       "Foo")
     (compiler-symbols-duplicate-value-error-ok?
       "(defenum A (Foo))
-(extern (Foo [arg0 : i64]) : i64)"
+(unsafe (extern (Foo [arg0 : i64]) : i64))"
       "Foo")
     (compiler-symbols-duplicate-value-error-ok?
       "(defenum A (Foo))
@@ -663,8 +663,8 @@
 (define x : i64 2)
 (define (main) : i64 x)")
     (compiler-symbols-duplicate-decl-span-ok?
-      "(extern (getpid) : i32)
-(extern (getpid) : i32)
+      "(unsafe (extern (getpid) : i32))
+(unsafe (extern (getpid) : i32))
 (define (main) : i64 0)")
     (compiler-symbols-duplicate-decl-span-ok?
       "(defmacro (m) : Expr `1)
@@ -687,7 +687,7 @@
       "Point")
     (compiler-symbols-duplicate-value-error-ok?
       "(defstruct Point (x i64))
-(extern (Point [arg0 : i64]) : i64)"
+(unsafe (extern (Point [arg0 : i64]) : i64))"
       "Point")))
 
 (define (compiler-registries-duplicate-variant-ok?) : bool
@@ -2889,7 +2889,7 @@
     "(import stdlib.test)
 (defstruct Point (x i64) (y i64))
 (defenum Maybe (None) (Some i64))
-(extern (io.emit-string [arg0 : String]) : unit)
+(unsafe (extern (io.emit-string [arg0 : String]) : unit))
 (define answer : i64 42)
 (define (main [argc : i64] [name : String]) : i64
   (let

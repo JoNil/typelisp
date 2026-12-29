@@ -617,7 +617,7 @@
   [arg-c : String])
   (:cold) : String
   (str_cat.str-cat
-    "(comptime-host-"
+    "(unsafe (comptime-host-"
     op
     " host session "
     arg-a
@@ -625,7 +625,7 @@
     arg-b
     " "
     arg-c
-    ")"))
+    "))"))
 
 ;; Render a neutral callback call as one link in the legacy nested data-probe
 ;; chain. The data-value paths still close one let/if pair per operation.
@@ -2511,7 +2511,7 @@
     ops
     ops-count
     opened
-    "  (comptime-host-commit-result host session 0 0 0)\n"))
+    "  (unsafe (comptime-host-commit-result host session 0 0 0))\n"))
 
 (define (native-var-param-index
   [context : (& context TlciNativeSourceContext)]
@@ -3356,13 +3356,13 @@
   (str_cat.str-cat
     "  (let ["
     (string.copy name)
-    " : i64 (comptime-host-"
+    " : i64 (unsafe (comptime-host-"
     op
     " host session "
     arg
     " "
     arg-b
-    " 0)]\n"
+    " 0))]\n"
     "  (if (< "
     (string.copy name)
     " 0)\n  "
@@ -3480,7 +3480,7 @@
 (define (embedded-native-batch-op [line : (& line str)])
   (:cold) : EmbeddedNativeBatchOp
   (let
-    [call-prefix : String "(comptime-host-"]
+    [call-prefix : String "(unsafe (comptime-host-"]
     [session-infix : String " host session "]
     [length : i64 (string.string-length line)]
     [cursor : i64 (string.string-length call-prefix)]
@@ -3569,8 +3569,8 @@
             (set! ok false))]
         [(not
             (and
-              (= cursor (- length 1))
-              (= (string.string-ref line cursor) ')')))
+              (= cursor (- length 2))
+              (string.is-string-prefix-at line "))" cursor)))
           (set! ok false)]
         [else unit]))
     (if (and ok (> (string.string-length name) 0))
@@ -3957,7 +3957,7 @@
   (str_cat.str-cat
     "  (let ["
     (string.copy (& name))
-    " : i64 (comptime-host-fuel-check host session 0 0 0)] (if (not (= "
+    " : i64 (unsafe (comptime-host-fuel-check host session 0 0 0))] (if (not (= "
     (string.copy (& name))
     " 0)) "
     name
@@ -4917,14 +4917,14 @@
               "0")
             (+ type-opened 1)))))))
 
-;; The `(comptime-host-local-set host session N 0 0)` local-set final text
+;; The `(unsafe (comptime-host-local-set host session N 0 0))` local-set final text
 ;; for one binding slot.
 (define (native-local-set-final [slot : i64])
   (:cold) : String
   (str_cat.str-cat
-    "  (comptime-host-local-set host session "
+    "  (unsafe (comptime-host-local-set host session "
     (string.int->string slot)
-    " 0 0)\n"))
+    " 0 0))\n"))
 
 ;; Compile one computed expression to a balanced code string evaluating to a
 ;; host status, ending with the `final` operation over the produced session
@@ -5107,9 +5107,9 @@
                     (string.concat4-borrowed
                       data.open
                       (string.concat3-borrowed
-                        "  (let [q0 : i64 (comptime-host-expr-int-from-data host session "
+                        "  (let [q0 : i64 (unsafe (comptime-host-expr-int-from-data host session "
                         data.text
-                        " 0 0)] (if (not (= q0 0)) q0\n")
+                        " 0 0))] (if (not (= q0 0)) q0\n")
                       final
                       (str_cat.str-cat
                         "))\n"
@@ -5142,7 +5142,7 @@
                       ops
                       (array-ref ops-count 0)
                       opened
-                      "  (comptime-host-diagnostic-from-value host session 0 0 0)\n")))]
+                      "  (unsafe (comptime-host-diagnostic-from-value host session 0 0 0))\n")))]
               [else
                 (native-computed-expr-code-linear context params node final)]))]
         [_ (native-computed-expr-code-linear context params node final)])]
@@ -5530,9 +5530,9 @@
           (match (native-length-probe context params cond-node)
             [(LengthProbe param ordinal literal)
               (str_cat.str-cat
-                "  (let [t0 : i64 (comptime-host-expr-list-length host session "
+                "  (let [t0 : i64 (unsafe (comptime-host-expr-list-length host session "
                 (string.int->string param)
-                " 0 0)]\n"
+                " 0 0))]\n"
                 "  (if (< t0 0)\n  "
                 (string.int->string
                   tlci_core.tlci-host-callback-status-bad-request)
@@ -5579,7 +5579,7 @@
                                   (array-ref ops-count 0)
                                   opened
                                   (str_cat.str-cat
-                                    "  (let [t0 : i64 (comptime-host-array-dynamic? host session 0 0 0)] (if (< t0 0)\n  "
+                                    "  (let [t0 : i64 (unsafe (comptime-host-array-dynamic? host session 0 0 0))] (if (< t0 0)\n  "
                                     (string.int->string
                                       tlci_core.tlci-host-callback-status-bad-request)
                                     "\n  (if (= t0 1)\n"
@@ -5651,9 +5651,9 @@
           (str_cat.str-cat
             "  (let ["
             (string.copy (& probe))
-            " : i64 (comptime-host-operand-expr-var? host session "
+            " : i64 (unsafe (comptime-host-operand-expr-var? host session "
             (string.int->string param)
-            " 0 0)]\n"
+            " 0 0))]\n"
             "  (if (< "
             (string.copy (& probe))
             " 0)\n  "
@@ -5842,11 +5842,11 @@
                               (string.int->string scrut-slot)
                               "\n  (let ["
                               (string.copy (& probe))
-                              " : i64 (comptime-host-"
+                              " : i64 (unsafe (comptime-host-"
                               probe-op
                               " host session "
                               (string.int->string scrut-slot)
-                              " 0 0)]\n  (if (< "
+                              " 0 0))]\n  (if (< "
                               (string.copy (& probe))
                               " 0)\n  "
                               (string.int->string
@@ -5970,9 +5970,9 @@
                         (string.int->string scrut-slot)
                         "\n  (let ["
                         (string.copy (& probe))
-                        " : i64 (comptime-host-local-expr-int? host session "
+                        " : i64 (unsafe (comptime-host-local-expr-int? host session "
                         (string.int->string scrut-slot)
-                        " 0 0)]\n  (if (< "
+                        " 0 0))]\n  (if (< "
                         (string.copy (& probe))
                         " 0)\n  "
                         (string.int->string
@@ -5981,9 +5981,9 @@
                         probe
                         " 1)\n  (let ["
                         value
-                        " : i64 (comptime-host-local-expr-int-value host session "
+                        " : i64 (unsafe (comptime-host-local-expr-int-value host session "
                         (string.int->string scrut-slot)
-                        " 0 0)]\n"
+                        " 0 0))]\n"
                         then-code
                         ")\n"
                         else-code
@@ -6227,25 +6227,25 @@
                   (str_cat.str-cat
                     "  (let [t"
                     (string.int->string index)
-                    " : i64 (comptime-host-local-get host session "
+                    " : i64 (unsafe (comptime-host-local-get host session "
                     (string.int->string slot)
-                    " 0 0)] (if (not (= t"
+                    " 0 0))] (if (not (= t"
                     (string.int->string index)
                     " 0)) t"
                     (string.int->string index)
                     "\n  (let [u"
                     (string.int->string index)
-                    " : i64 (comptime-host-string-value host session "
+                    " : i64 (unsafe (comptime-host-string-value host session "
                     (native-name-arg (embedded-native-escape-string (& lit)))
                     " "
                     (string.int->string (string.string-length lit))
-                    " 0)] (if (not (= u"
+                    " 0))] (if (not (= u"
                     (string.int->string index)
                     " 0)) u"
                     (string.int->string index)
                     "\n  (let [c"
                     (string.int->string index)
-                    " : i64 (comptime-host-string-eq host session 0 0 0)] (if (< c"
+                    " : i64 (unsafe (comptime-host-string-eq host session 0 0 0))] (if (< c"
                     (string.int->string index)
                     " 0)\n  "
                     (string.int->string
@@ -6551,7 +6551,7 @@
                 (str_cat.str-cat
                   "  (let [t"
                   (string.int->string index)
-                  " : i64 (comptime-host-"
+                  " : i64 (unsafe (comptime-host-"
                   (string.copy probe-op)
                   " host session "
                   (string.int->string type-index)
@@ -6559,7 +6559,7 @@
                   (native-name-arg (embedded-native-escape-string (& kind)))
                   " "
                   (string.int->string (string.string-length kind))
-                  ")]\n"
+                  "))]\n"
                   "  (if (< t"
                   (string.int->string index)
                   " 0)\n"
@@ -6781,9 +6781,9 @@
                   (str_cat.str-cat
                     "  (let ["
                     (string.copy (& name))
-                    " : i64 (comptime-host-expr-list-length host session "
+                    " : i64 (unsafe (comptime-host-expr-list-length host session "
                     (string.int->string param)
-                    " 0 0)]\n"
+                    " 0 0))]\n"
                     "  (if (< "
                     name
                     " 0)\n  "
@@ -6866,9 +6866,9 @@
       (str_cat.str-cat
         "  (let ["
         (string.copy (& probe))
-        " : i64 (comptime-host-operand-expr-int? host session "
+        " : i64 (unsafe (comptime-host-operand-expr-int? host session "
         (string.int->string param)
-        " 0 0)]\n"
+        " 0 0))]\n"
         "  (if (< "
         (string.copy (& probe))
         " 0)\n  "
@@ -6878,9 +6878,9 @@
         " 1)\n"
         "  (let ["
         value
-        " : i64 (comptime-host-operand-expr-int-value host session "
+        " : i64 (unsafe (comptime-host-operand-expr-int-value host session "
         (string.int->string param)
-        " 0 0)]\n"
+        " 0 0))]\n"
         arm-code
         ")\n"
         rest
@@ -6918,9 +6918,9 @@
       (str_cat.str-cat
         "  (let ["
         (string.copy (& probe))
-        " : i64 (comptime-host-operand-expr-var? host session "
+        " : i64 (unsafe (comptime-host-operand-expr-var? host session "
         (string.int->string param)
-        " 0 0)]
+        " 0 0))]
 "
         "  (if (< "
         (string.copy (& probe))
@@ -7061,9 +7061,9 @@
         (str_cat.str-cat
           "  (let ["
           (string.copy (& name))
-          " : i64 (comptime-host-operand-expr-call? host session "
+          " : i64 (unsafe (comptime-host-operand-expr-call? host session "
           (string.int->string param)
-          " 0 0)]
+          " 0 0))]
 "
           "  (if (< "
           (string.copy (& name))
@@ -7294,7 +7294,7 @@
     context
     params
     body-node
-    "  (comptime-host-commit-result host session 0 0 0)\n"))
+    "  (unsafe (comptime-host-commit-result host session 0 0 0))\n"))
 
 (define (native-capabilities-render!
   [out : (&mut source_buf.ByteBufBuilder)]
@@ -7399,12 +7399,12 @@
               (comptime.string-append
                 text
                 (comptime.string-append
-                  (comptime.string-append "(extern comptime-host-" name)
+                  (comptime.string-append "(unsafe (extern comptime-host-" name)
                   (comptime.string-append
                     (comptime.string-append
                       " (:symbol \"_tl_comptime_host_"
                       name)
-                    "\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64)))\n")))))]
+                    "\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64))))\n")))))]
         [_ (comptime-error "native-host-extern-text: rows must be bare names")])
       (set! index (+ index 1)))
     (comptime.expr-string text)))

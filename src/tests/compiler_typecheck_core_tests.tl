@@ -23951,7 +23951,7 @@
           [buf : String
             (str_cat.str-cat
               "(defstruct TileBox (val String) (n i64))\n"
-              "(extern (tile-ext-id [x : i64]) : i64 (:symbol \"tl_tile_ext_id\"))\n"
+              "(unsafe (extern (tile-ext-id [x : i64]) : i64 (:symbol \"tl_tile_ext_id\")))\n"
               "(define (take-box [b : TileBox]) : i64 b.n)\n")]
           [i : i64 0]
           (while (< i 35)
@@ -23983,7 +23983,7 @@
             (set! i (+ i 1)))
           (str_cat.str-cat
             buf
-            "(define (main) : i64 (+ (tile-iscalar-0 (tile-ifn-0 (TileBox \"ok\" 1))) (tile-ext-id 0)))\n"))]
+            "(define (main) : i64 (+ (tile-iscalar-0 (tile-ifn-0 (TileBox \"ok\" 1))) (unsafe (tile-ext-id 0))))\n"))]
       (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
         "tile_interleave_base.tl"
         "(define (main) : i64 0)\n"

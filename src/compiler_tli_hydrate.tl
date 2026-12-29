@@ -951,7 +951,9 @@
       [body-len : i64
         (tli-hydrate-archive-symbol-body! name scratch-ptr one-pass?)]
       [len : i64 (+ body-len 4)]
-      [dst : (MutPtr u8) (string.string-runtime-alloc len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string.string-runtime-alloc len))]
       (unsafe
         (ptr-write! dst (cast 95 : u8)))
       (unsafe
