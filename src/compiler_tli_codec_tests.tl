@@ -2320,7 +2320,7 @@
     (le.set-u32! (&mut wire) 81 13)
     (le.set-u32! (&mut wire) 85 10)
     (le.set-u32! (&mut wire) 89 19)
-    (for [size (array 189 193)]
+    (for [size (array (cast 189 : i64) 193)]
       (when
         (= size 193)
         (le.set-u32! (&mut wire) 53 tli.tli-fn-has-indirect-effects))
