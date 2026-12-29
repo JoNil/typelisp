@@ -340,11 +340,31 @@
 
 (define (windows-cmd-path) : String
   (match (env.get "ComSpec")
-    [(SomeString path)
+    [(EnvSomeString path)
       (if (> (string.string-length (& path)) 0)
         path
         (string.copy "C:\\Windows\\System32\\cmd.exe"))]
-    [(NoneString) (string.copy "C:\\Windows\\System32\\cmd.exe")]))
+    [(EnvNoString) (string.copy "C:\\Windows\\System32\\cmd.exe")]))
+
+(cfg
+  windows
+  (define (windows-backslashes [path : (& str)]) : String
+    (let
+      [n : i64 (string.string-length path)]
+      [out : byte_buf.ByteBuf (byte_buf.with-capacity n)]
+      (for [i (iterator.range 0 n)]
+        (let
+          [ch : char (string.char-at path i)]
+          (set!
+            out
+            (byte_buf.push
+              out
+              (cast
+                (if (= ch '/')
+                  '\\'
+                  ch)
+                : u8)))))
+      (byte_buf.to-string out))))
 
 (define (make-test-executable-bytes [_body-linux : (& str)]) : byte_buf.ByteBuf
   (cfg
@@ -368,20 +388,19 @@
         [cmd : process.ProcessCommand
           (process.command-with-arg
             (process.command (windows-cmd-path) (process.args-empty))
-            "/c")]
+            "/C")]
         [script : String ""]
         (for [i (iterator.range 0 n)]
           (let
             [part : String
               (cat.str-cat
-                "type \""
-                (string.copy (& (array-ref (deref paths) i)))
-                "\"")]
+                "type "
+                (windows-backslashes (& (array-ref (deref paths) i))))]
             (set!
               script
               (if (= i 0)
                 part
-                (cat.str-cat script " && " part)))))
+                (cat.str-cat script "&& " part)))))
         (process.command-with-arg cmd script))
       (let
         [cmd : process.ProcessCommand
@@ -1392,43 +1411,50 @@
                       [_ (snap.abort-snapshot-session! s)]
                       false)])
                 "entropy failure reported"))
-            ;; Post-create cancel: 1st cancel poll before open-root=false,
-            ;; 2nd inside open-root=false, 3rd pre-create=false, 4th post-create=true!
-            ;; Owned scratch dir must be immediately removed on post-poll cancel!
+            ;; Cancel at every poll boundary (pre-open, inside open-root,
+            ;; pre-create, and post-create): owned dir must never leak!
             (let
-              [pc-names : (__tl_dyn-array String) (__tl_make-array String 1)]
-              (set! (array-ref pc-names 0) "post-cancel-dir")
-              (let
-                [pc-cfg
-                  (snap.SnapshotConfig
-                    "pc"
-                    2
-                    0
-                    false
-                    (snap.ScriptedScratchNames pc-names)
-                    (snap.SnapshotFaultNone))]
-                (set! test-cancel-countdown 3)
-                (test.assert-true
-                  (match (snap.begin-snapshot-session
-                    (& scratch-root)
-                    (& pc-cfg)
-                    cancel-after-countdown)
-                    [(SnapshotSessionErr rep)
-                      (and
-                        (match rep.primary
-                          [(Cancelled) true]
-                          [_ false])
-                        (snap.cleanup-ok? (& rep.cleanup)))]
-                    [(SnapshotSessionOk s)
-                      (let
-                        [_ (snap.abort-snapshot-session! s)]
-                        false)])
-                  "post-create cancel cleans up owned dir")
-                (test.assert-true
-                  (not
-                    (entry-exists?
-                      (& (join-path (& scratch-root) "post-cancel-dir"))))
-                  "no orphan dir left after post-create cancel")))))))
+              [saw-cancelled : bool false]
+              (for [k (iterator.range 0 6)]
+                (let
+                  [pc-names : (__tl_dyn-array String)
+                    (__tl_make-array String 1)]
+                  (set! (array-ref pc-names 0) "post-cancel-dir")
+                  (let
+                    [pc-cfg
+                      (snap.SnapshotConfig
+                        "pc"
+                        2
+                        0
+                        false
+                        (snap.ScriptedScratchNames pc-names)
+                        (snap.SnapshotFaultNone))]
+                    (set! test-cancel-countdown k)
+                    (match (snap.begin-snapshot-session
+                      (& scratch-root)
+                      (& pc-cfg)
+                      cancel-after-countdown)
+                      [(SnapshotSessionErr rep)
+                        (set! saw-cancelled true)
+                        (test.assert-true
+                          (and
+                            (match rep.primary
+                              [(Cancelled) true]
+                              [_ false])
+                            (snap.cleanup-ok? (& rep.cleanup)))
+                          "cancel boundary cleans up owned dir")]
+                      [(SnapshotSessionOk s)
+                        (let
+                          [c (snap.abort-snapshot-session! s)]
+                          (test.assert-true
+                            (snap.cleanup-ok? (& c))
+                            "abort after countdown ok"))])
+                    (test.assert-true
+                      (not
+                        (entry-exists?
+                          (& (join-path (& scratch-root) "post-cancel-dir"))))
+                      "no orphan dir left after cancel boundary"))))
+              (test.assert-true saw-cancelled "exercised cancel boundaries"))))))
     (cleanup-test-tree (& root))))
 
 ;; ============================================================================
@@ -1763,7 +1789,7 @@
             [_ false])
           "VerifyCloseFailure distinct")
         ;; Mid-stream cancellation cleans up partial scratch file & dir.
-        (set! test-cancel-countdown 6)
+        (set! test-cancel-countdown 10)
         (test.assert-true
           (match (expect-materialize-failure
             (& scratch-root)
@@ -1930,8 +1956,8 @@
                   (cfg
                     windows
                     (process.args-cons
-                      "/c"
-                      (process.args-single "echo boom 1>&2 && exit 17"))
+                      "/C"
+                      (process.args-single "1>&2 echo boom&& exit /b 17"))
                     (process.args-empty))]
                 [rep
                   (snap.run-executable-snapshot!
@@ -2089,8 +2115,9 @@
                   (cfg
                     windows
                     (process.args-cons
-                      "/c"
-                      (process.args-single "ping -n 20 127.0.0.1 >nul"))
+                      "/C"
+                      (process.args-single
+                        "for /L %i in (1,1,99999999) do @rem"))
                     (process.args-empty))]
                 [rep
                   (snap.run-executable-snapshot!
