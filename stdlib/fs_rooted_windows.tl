@@ -854,6 +854,40 @@
           (set! (deref file.state).status (Status result Closed))
           result)))))
 
+;: Write one chunk without flushing or closing. Any failure sticks on the file
+;: state while leaving the handle open for explicit seal or close.
+(cfg
+  windows
+  (define (write-chunk!
+    [file : (&mut File)]
+    [data : (& bytes)]
+    [promised : i64]
+    [cancel : (-> bool)]) : Outcome
+    (write-file! file data promised false cancel)))
+
+;: Optionally flush a live writer when no prior chunk write failed, then close
+;: once and report operation and close outcomes independently.
+(cfg
+  windows
+  (define (seal! [file : (&mut File)] [flush : bool] [cancel : (-> bool)]) : Status
+    (unsafe
+      (let
+        [handle : i64 (deref file.state).handle]
+        (when (= handle -1) (return (Status Closed Closed)))
+        (let
+          [operation : Outcome (deref file.state).status.operation]
+          (when
+            (ok-outcome? operation)
+            (set!
+              operation
+              (cond
+                [(cancel) Cancelled]
+                [flush (flush-handle handle)]
+                [else Ok]))
+            (set! (deref file.state).status (Status operation Closed)))
+          (close-state! file.state)
+          (file-status file))))))
+
 ;: Write the promised bytes, optionally flush, then report the operation and close independently.
 (cfg
   windows
@@ -864,16 +898,9 @@
     [executable : bool]
     [flush : bool]
     [cancel : (-> bool)]) : Finished
-    (unsafe
-      (let
-        [handle : i64 (deref file.state).handle]
-        (when
-          (= handle -1)
-          (return (Finished (Status Closed Closed) executable)))
-        (let
-          [operation : Outcome (write-file! file data promised flush cancel)]
-          (close-state! file.state)
-          (Finished (Status operation (file-status file).close) executable))))))
+    (let
+      [_written : Outcome (write-chunk! file data promised cancel)]
+      (Finished (seal! file flush cancel) executable))))
 
 ;: Acquire an independent read cursor relative to a retained directory.
 (cfg

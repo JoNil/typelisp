@@ -11,44 +11,80 @@ opt -
 file table.sh
 # usage: table.sh COMPILER DIR: each row of DIR/table is a name, the verdict as
 # one package, the verdict as packages and, for a valid program, its exit code.
-compiler=$1; dir=$2; bad=0
+set -eu
+compiler=$1; dir=$2; bad=0; home=$PWD
 bin='(kind "bin") (entry "src/main.tl")'; lib='(kind "lib") (entry "src/lib.tl")'
+source_files() {
+    [ -s "$1" ] || exit 1
+    for input do
+        [ -f "$input" ] && [ -r "$input" ] || exit 1
+        while IFS= read -r text; do printf '%s\n' "$text"; done < "$input"
+        if [ -n "$text" ]; then printf '%s' "$text"; fi
+    done
+}
 # verdict PACKAGE-DIR [OPTION]...
 verdict() {
     at=$1; shift
-    if (cd "$at" && "$compiler" build "$@") > "$dir/out" 2>&1; then echo ok
-    else sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p' "$dir/out" | head -n 1; fi
+    cd "$at"
+    got=ok
+    { "$compiler" build "$@" || got=; } > "$dir/out" 2>&1
+    cd "$home"
+    if [ -z "$got" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in
+                'error[E'*']'*)
+                    digits=${line#'error[E'}; digits=${digits%%']'*}
+                    case $digits in *[!0123456789]*) continue ;; esac
+                    got=E$digits
+                    break
+                    ;;
+            esac
+        done < "$dir/out"
+    fi
 }
 expect() {
-    row=$1; want=$2; shift 2; got=$(verdict "$@")
+    row=$1; want=$2; shift 2; verdict "$@"
     [ "$got" = "$want" ] || { echo "$row: $*: got '$got', want '$want'"; cat "$dir/out"; bad=1; }
 }
-result() { (cd "$1" && "$compiler" run --opt-level "$2") > /dev/null 2>&1; echo $?; }
+result() {
+    cd "$1"
+    got=0
+    "$compiler" run --opt-level "$2" > /dev/null 2>&1 || got=$?
+    cd "$home"
+}
+[ -f "$dir/table" ] && [ -s "$dir/table" ] || exit 1
+rows=$(cat "$dir/table")
 while read -r row one packages code; do
+    case $row in ''|.|..|*[!a-zA-Z0-9._-]*) exit 1 ;; esac
+    case "$one $packages" in
+        'ok ok') case $code in ''|*[!0123456789]*) exit 1 ;; esac ;;
+        E[0-9][0-9][0-9][0-9]' 'E[0-9][0-9][0-9][0-9]) [ -z "$code" ] || exit 1 ;;
+        *) exit 1 ;;
+    esac
     in=$dir/$row; o=$dir/w/$row/one; p=$dir/w/$row/app; d=$dir/w/$row/dep; s=$dir/w/$row/sib
     mkdir -p "$o/src" "$p/src" "$d/src" "$s/src"
     deps='(dep "../dep")'; imports='(import dep.src.lib as dep)'; local='(import src.dep as dep)'; mid=
     [ -f "$in/dep.tl" ] || : > "$in/dep.tl"
     base=$dir/dep.tl
     [ ! -f "$in/base.tl" ] || base=$in/base.tl
-    { echo '(module src.dep)'; cat "$base" "$in/dep.tl"; } > "$o/src/dep.tl"
-    { echo '(module dep.src.lib)'; cat "$base" "$in/dep.tl"; } > "$d/src/lib.tl"
+    { echo '(module src.dep)'; source_files "$base" "$in/dep.tl"; } > "$o/src/dep.tl"
+    { echo '(module dep.src.lib)'; source_files "$base" "$in/dep.tl"; } > "$d/src/lib.tl"
     if [ -f "$in/mid.tl" ]; then
         mid='(import src.mid as mid)'
-        { echo "(module src.mid)"; echo "$local"; cat "$in/mid.tl"; } > "$o/src/mid.tl"
-        { echo "(module src.mid)"; echo "$imports"; cat "$in/mid.tl"; } > "$p/src/mid.tl"
-        { echo "$mid"; echo "$local"; cat "$in/main.tl"; } > "$o/src/main.tl"
+        { echo "(module src.mid)"; echo "$local"; source_files "$in/mid.tl"; } > "$o/src/mid.tl"
+        { echo "(module src.mid)"; echo "$imports"; source_files "$in/mid.tl"; } > "$p/src/mid.tl"
+        { echo "$mid"; echo "$local"; source_files "$in/main.tl"; } > "$o/src/main.tl"
     elif [ -f "$in/sib.tl" ]; then
         deps="$deps (sib \"../sib\")"
-        { echo "(module src.sib)"; cat "$in/sib.tl"; } > "$o/src/sib.tl"
-        { echo "(module sib.src.lib)"; cat "$in/sib.tl"; } > "$s/src/lib.tl"
+        { echo "(module src.sib)"; source_files "$in/sib.tl"; } > "$o/src/sib.tl"
+        { echo "(module sib.src.lib)"; source_files "$in/sib.tl"; } > "$s/src/lib.tl"
         echo "(package (name \"sib\") (version \"0.1.0\") $lib)" > "$s/typelisp.pkg"
-        { echo "$local"; echo '(import src.sib as mid)'; cat "$in/main.tl"; } > "$o/src/main.tl"
+        { echo "$local"; echo '(import src.sib as mid)'; source_files "$in/main.tl"; } > "$o/src/main.tl"
         mid='(import sib.src.lib as mid)'
     else
-        { echo "$local"; cat "$in/main.tl"; } > "$o/src/main.tl"
+        { echo "$local"; source_files "$in/main.tl"; } > "$o/src/main.tl"
     fi
-    { echo "$imports"; echo "$mid"; cat "$in/main.tl"; } > "$p/src/main.tl"
+    { echo "$imports"; echo "$mid"; source_files "$in/main.tl"; } > "$p/src/main.tl"
     echo "(package (name \"one\") (version \"0.1.0\") $bin)" > "$o/typelisp.pkg"
     echo "(package (name \"dep\") (version \"0.1.0\") $lib)" > "$d/typelisp.pkg"
     echo "(package (name \"app\") (version \"0.1.0\") $bin (dependencies $deps))" > "$p/typelisp.pkg"
@@ -59,18 +95,24 @@ while read -r row one packages code; do
     expect "$row" "$packages" "$p" --debug
     # The app's modules checked in the other order.
     if [ -n "$mid" ]; then
-        { echo "$mid"; echo "$imports"; cat "$in/main.tl"; } > "$p/src/main.tl"
+        { echo "$mid"; echo "$imports"; source_files "$in/main.tl"; } > "$p/src/main.tl"
         expect "$row" "$packages" "$p"
     fi
     if [ -n "$code" ]; then
         for run in "$o 0" "$o 2" "$p 0" "$p 2"; do
-            got=$(result "${run% *}" "${run##* }")
+            result "${run% *}" "${run##* }"
             [ "$got" = "$code" ] || { echo "$row: $run: exit $got, want $code"; bad=1; }
         done
     fi
-done < "$dir/table"
+done <<END
+$rows
+END
 exit $bad
 end-file
+file table-fixture
+[ -f ../table.sh ] && [ -s ../table.sh ] && cp ../table.sh table.sh
+end-file
+prepare table-fixture
 case lent-globals-table
 # What every `dep` module starts with.
 file dep.tl
@@ -717,7 +759,7 @@ ok3 ok ok 16
 ok4 E0222 E0222
 ok5 ok ok 22
 end-file
-sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+sh sh "{{fixture}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # Five ways to hold the global (`hold`) by eight callbacks (`callback`), which
 # may write it directly, through other functions or through the package `sib`
@@ -993,7 +1035,7 @@ extern.look E0222 E0222
 extern.lend E0222 E0222
 end-file
 sh cd "{{dir}}" && for h in match let helper mut ended; do for c in none read write rw second third nested other; do mkdir "$h.$c" && cp "hold/$h.tl" "$h.$c/dep.tl" && cp sib.tl "$h.$c/" && cat "callback/$c.tl" main.tl > "$h.$c/main.tl" || exit 1; done; done
-sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+sh sh "{{fixture}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # The error is at the lambda, or at the function in its own module.
 case lent-globals-error-place
@@ -1324,7 +1366,7 @@ END
 done < forms
 end-file
 sh sh "{{dir}}/forms.sh" "{{dir}}"
-sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+sh sh "{{fixture}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # A library lambda reads (`.r`) or writes (`.w`) the global, or touches only
 # another one (`.ok`, with its exit code) (#12708). Rows of `lambdas`: name, exit
@@ -1439,7 +1481,7 @@ END
 done < own
 end-file
 sh sh "{{dir}}/lambdas.sh" "{{dir}}"
-sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+sh sh "{{fixture}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # A temporary's cleanup is known once the function that holds it is typed. The
 # borrow is checked before that when `(define apart ...)` separates the two
@@ -1577,7 +1619,7 @@ done < table
 exit $bad
 end-file
 sh sh "{{dir}}/cleanups.sh" "{{dir}}"
-sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+sh sh "{{fixture}}/table.sh" "{{compiler}}" "{{dir}}"
 sh sh "{{dir}}/single.sh" "{{compiler}}" "{{dir}}"
 
 # A library function that calls a function value may run the program's functions
@@ -1633,7 +1675,7 @@ while IFS='|' read -r name want lib app sib; do
 done < rows
 end-file
 sh sh "{{dir}}/rows.sh" "{{dir}}"
-sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+sh sh "{{fixture}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # A prebuilt stdlib function that passes callbacks of its own on.
 case lent-globals-prebuilt-callbacks

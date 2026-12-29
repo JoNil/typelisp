@@ -323,20 +323,6 @@ tl_arena_debug_retire_protected:
     "_SFX"
     suffix))
 
-(define (compiler-backend-runtime-profile-data [profile : bool]) : String
-  (if profile
-    "    .section .bss
-    .balign 8
-tl_profile_alloc_total_bytes:
-    .zero 8
-tl_profile_alloc_live_bytes:
-    .zero 8
-tl_profile_alloc_peak_bytes:
-    .zero 8
-
-"
-    ""))
-
 (define (compiler-backend-runtime-startup-profile-data [startup-profile : bool]) : String
   (if startup-profile
     "    .section .bss
@@ -417,7 +403,6 @@ __tl_envp:
     arena-data
     (compiler-backend-runtime-global-data features member?)
     (compiler-backend-runtime-startup-profile-data features.startup-profile)
-    (compiler-backend-runtime-profile-data features.profile)
     (if features.region-reset
       (compiler-backend-runtime-region-reset-data)
       "")
@@ -470,42 +455,51 @@ tl_startup_profile_process_entry_tick:
 "
     ""))
 
+(define (compiler-backend-runtime-win-profile-load
+  [ptr : (& str)]
+  [done : (& str)]) : String
+  (let
+    [ptr32 : String
+      (cond
+        [(string.eq ptr "%rcx") "%ecx"]
+        [(string.eq ptr "%r8") "%r8d"]
+        [(string.eq ptr "%r10") "%r10d"]
+        [else "%r11d"])]
+    (compiler-backend-runtime-sub3
+      "    movl tl_profile_tls_offset(%rip), P32
+    testl P32, P32
+    jz DONE
+    movq %gs:(PTR), PTR
+    testq PTR, PTR
+    jz DONE
+"
+      "P32"
+      (& ptr32)
+      "PTR"
+      ptr
+      "DONE"
+      done)))
+
+(define (compiler-backend-runtime-profile-slot
+  [win-ptr : (& str)]
+  [linux-sym : (& str)]
+  [offset : (& str)]) : String
+  (if (> (string.string-length win-ptr) 0)
+    (str_cat.str-cat offset "(" win-ptr ")")
+    (str_cat.str-cat "%fs:" linux-sym "@tpoff")))
+
 (define (compiler-backend-runtime-profile-alloc-account
   [size-reg : (& size-reg str)]
   [done-label : String]
-  [profile : bool]) : String
-  (compiler-backend-runtime-profile-alloc-account-with-scratch
-    size-reg
+  [profile : bool]
+  [win-ptr : (& str)]) : String
+  (compiler-backend-runtime-profile-aligned-alloc-account
+    (string.copy size-reg)
+    (string.copy size-reg)
     done-label
     profile
-    "%r10"))
-
-(define (compiler-backend-runtime-profile-alloc-account-with-scratch
-  [size-reg : (& size-reg str)]
-  [done-label : String]
-  [profile : bool]
-  [scratch-reg : String]) : String
-  (if profile
-    (str_cat.str-cat
-      (str_cat.str-cat
-        "    addq "
-        size-reg
-        ", tl_profile_alloc_total_bytes(%rip)\n    addq "
-        size-reg
-        ", tl_profile_alloc_live_bytes(%rip)\n")
-      (str_cat.str-cat
-        "    movq tl_profile_alloc_live_bytes(%rip), "
-        scratch-reg
-        "\n    cmpq tl_profile_alloc_peak_bytes(%rip), "
-        scratch-reg
-        "\n    jbe "
-        done-label
-        "\n    movq "
-        scratch-reg
-        ", tl_profile_alloc_peak_bytes(%rip)\n"
-        done-label
-        ":\n"))
-    ""))
+    "%r10"
+    win-ptr))
 
 ;; Explicitly aligned allocation separates the logical payload charge from the
 ;; physical arena claim.  `total` counts the rounded payload once; `live` and
@@ -516,68 +510,112 @@ tl_startup_profile_process_entry_tick:
   [claim-reg : String]
   [done-label : String]
   [profile : bool]
-  [scratch-reg : String]) : String
+  [scratch-reg : String]
+  [win-ptr : (& str)]) : String
   (if profile
-    (str_cat.str-cat
+    (let
+      [total
+        (compiler-backend-runtime-profile-slot
+          win-ptr
+          "tl_profile_alloc_total_bytes"
+          "0")]
+      [live
+        (compiler-backend-runtime-profile-slot
+          win-ptr
+          "tl_profile_alloc_live_bytes"
+          "8")]
+      [peak
+        (compiler-backend-runtime-profile-slot
+          win-ptr
+          "tl_profile_alloc_peak_bytes"
+          "16")]
       (str_cat.str-cat
-        "    addq "
-        payload-reg
-        ", tl_profile_alloc_total_bytes(%rip)\n    addq ")
+        (if (> (string.string-length win-ptr) 0)
+          (compiler-backend-runtime-win-profile-load win-ptr (& done-label))
+          "")
+        (compiler-backend-runtime-sub3
+          (compiler-backend-runtime-sub3
+            (compiler-backend-runtime-replace-ref
+              "    addq PAY, TOT\n    addq CLM, LIV\n    movq LIV, SCR\n    cmpq PK, SCR\n    jbe DONE\n    movq SCR, PK\nDONE:\n"
+              "DONE"
+              (& done-label))
+            "PAY"
+            (& payload-reg)
+            "CLM"
+            (& claim-reg)
+            "SCR"
+            (& scratch-reg))
+          "TOT"
+          (& total)
+          "LIV"
+          (& live)
+          "PK"
+          (& peak))))
+    ""))
+
+(define (compiler-backend-runtime-profile-live-delta
+  [arena-reg : String]
+  [sub-op : String]
+  [used-reg : String]
+  [profile : bool]
+  [win-ptr : (& str)]
+  [done-label : (& str)]) : String
+  (if profile
+    (let
+      [win? : bool (> (string.string-length win-ptr) 0)]
+      [live
+        (compiler-backend-runtime-profile-slot
+          win-ptr
+          "tl_profile_alloc_live_bytes"
+          "8")]
       (str_cat.str-cat
-        claim-reg
-        ", tl_profile_alloc_live_bytes(%rip)\n    movq tl_profile_alloc_live_bytes(%rip), "
-        scratch-reg
-        "\n")
-      (str_cat.str-cat
-        "    cmpq tl_profile_alloc_peak_bytes(%rip), "
-        scratch-reg
-        "\n    jbe "
-        done-label)
-      (str_cat.str-cat
-        "\n    movq "
-        scratch-reg
-        ", tl_profile_alloc_peak_bytes(%rip)\n"
-        (str_cat.str-cat done-label ":\n" "" "")))
+        (if win?
+          (compiler-backend-runtime-win-profile-load win-ptr done-label)
+          "")
+        (compiler-backend-runtime-sub3
+          (compiler-backend-runtime-replace-ref
+            "    movq 16(AR), US\n    subq SB, US\n    subq US, LIV\n"
+            "LIV"
+            (& live))
+          "AR"
+          (& arena-reg)
+          "SB"
+          (& sub-op)
+          "US"
+          (& used-reg))
+        (if win?
+          (str_cat.str-cat done-label ":\n")
+          "")))
     ""))
 
 (define (compiler-backend-runtime-profile-live-sub
   [arena-reg : String]
   [used-reg : String]
-  [profile : bool]) : String
-  (if profile
-    (str_cat.str-cat
-      "    movq 16("
-      arena-reg
-      "), "
-      used-reg
-      "\n    subq 8("
-      arena-reg
-      "), "
-      used-reg
-      "\n    subq "
-      used-reg
-      ", tl_profile_alloc_live_bytes(%rip)\n")
-    ""))
+  [profile : bool]
+  [win-ptr : (& str)]
+  [done-label : (& str)]) : String
+  (compiler-backend-runtime-profile-live-delta
+    (string.copy (& arena-reg))
+    (str_cat.str-cat "8(" arena-reg ")")
+    used-reg
+    profile
+    win-ptr
+    done-label))
 
 (define (compiler-backend-runtime-profile-live-rewind
   [arena-reg : String]
   [mark-reg : String]
   [used-reg : String]
-  [profile : bool]) : String
-  (if profile
-    (str_cat.str-cat
-      "    movq 16("
-      arena-reg
-      "), "
-      used-reg
-      "\n    subq "
-      mark-reg
-      ", "
-      used-reg
-      "\n    subq "
-      used-reg
-      ", tl_profile_alloc_live_bytes(%rip)\n")
-    ""))
+  [profile : bool]
+  [win-ptr : (& str)]
+  [done-label : (& str)]) : String
+  (compiler-backend-runtime-profile-live-delta
+    arena-reg
+    mark-reg
+    used-reg
+    profile
+    win-ptr
+    done-label))
 
 ;; The current-arena slot never holds 0 once a thread's TLS is in place: "no
 ;; arena yet" is `.L_tl_null_arena`, an arena header no allocation ever writes.
@@ -609,7 +647,8 @@ __tl_null_arena:
   [size : i64]
   [size-reg : (& size-reg str)]
   [next-reg : (& next-reg str)]
-  [profile : bool]) : String
+  [profile : bool]
+  [win? : bool]) : String
   (let
     [size-text : String (string.int->string size)]
     [size-imm : String (str_cat.str-cat "$" size-text)]
@@ -654,7 +693,10 @@ __tl_null_arena:
       (compiler-backend-runtime-profile-alloc-account
         size-imm
         profile-label
-        profile)]
+        profile
+        (if win?
+          "%r11"
+          ""))]
     ;; Only the null-arena sentinel has a zero current segment; it arrives here
     ;; through its shared bit and leaves for `tl_alloc`.
     [atomic-body-a : String
@@ -701,7 +743,10 @@ __tl_null_arena:
       (compiler-backend-runtime-profile-alloc-account
         size-imm
         atomic-profile-label
-        profile)]
+        profile
+        (if win?
+          "%r11"
+          ""))]
     [slow-body : String
       (str_cat.str-cat
         "    ret
@@ -726,7 +771,8 @@ __tl_null_arena:
   [usable-end-offset : (& str)]
   [size-reg : (& str)]
   [next-reg : (& str)]
-  [profile : bool]) : String
+  [profile : bool]
+  [win? : bool]) : String
   (let
     [out : String ""]
     [size : i64 8]
@@ -741,7 +787,8 @@ __tl_null_arena:
             size
             size-reg
             next-reg
-            profile)
+            profile
+            win?)
           ""
           ""))
       (+= size 8))
@@ -768,6 +815,7 @@ __tl_null_arena:
   [size-reg : (& size-reg str)]
   [zero-size-takes-slot : bool]
   [profile : bool]
+  [win? : bool]
   [abort-label : (& abort-label str)]
   [atomic-label : (& atomic-label str)]
   [new-label : (& new-label str)]
@@ -807,7 +855,10 @@ __tl_null_arena:
       (compiler-backend-runtime-profile-alloc-account
         size-reg
         ".L_tl_alloc_zeroed_profile_done"
-        profile)]
+        profile
+        (if win?
+          "%r11"
+          ""))]
     [fill : String
       ".L_tl_alloc_zeroed_check:
     testq $5, 48(%r9)
@@ -943,7 +994,10 @@ __tl_null_arena:
         (compiler-backend-runtime-profile-alloc-account
           delta-reg
           ".L_tl_alloc_tail_profile_done"
-          profile)
+          profile
+          (if elf?
+            ""
+            "%r11"))
         "    movq "
         end-reg
         ", %rax\n    ret\n.L_tl_alloc_tail_atomic:\n    testb $16, 48(%r8)\n    jnz .L_tl_alloc_tail_fail\n    movq ")
@@ -956,7 +1010,10 @@ __tl_null_arena:
         (compiler-backend-runtime-profile-alloc-account
           delta-reg
           ".L_tl_alloc_tail_profile_atomic_done"
-          profile)
+          profile
+          (if elf?
+            ""
+            "%r11"))
         "    ret\n.L_tl_alloc_tail_fail:\n    xorl %eax, %eax\n    ret\n"
         grow-body
         (compiler-backend-runtime-elf-size elf? "tl_alloc_tail")))))
@@ -981,30 +1038,66 @@ tl_region_mark:
 
 "))
 
-(define (compiler-backend-runtime-profile-functions) : String
-  "    .globl tl_profile_alloc_total
-tl_profile_alloc_total:
-    movq tl_profile_alloc_total_bytes(%rip), %rax
-    ret
+(define (compiler-backend-runtime-win-profile-getter
+  [name : (& str)]
+  [offset : (& str)]) : String
+  (let
+    [done (str_cat.str-cat ".L_" name "_done")]
+    (str_cat.str-cat
+      (compiler-backend-runtime-replace-ref
+        "    .globl NM\nNM:\n    xorl %eax, %eax\n"
+        "NM"
+        name)
+      (compiler-backend-runtime-win-profile-load "%rcx" (& done))
+      (compiler-backend-runtime-sub2
+        "    movq OFF(%rcx), %rax\nDN:\n    ret\n\n"
+        "OFF"
+        offset
+        "DN"
+        (& done)))))
 
-    .globl tl_profile_alloc_live
-tl_profile_alloc_live:
-    movq tl_profile_alloc_live_bytes(%rip), %rax
-    ret
-
-    .globl tl_profile_alloc_peak
-tl_profile_alloc_peak:
-    movq tl_profile_alloc_peak_bytes(%rip), %rax
-    ret
-
-    .globl tl_profile_alloc_reset_peak
+(define (compiler-backend-runtime-profile-functions [win? : bool]) : String
+  (if win?
+    (str_cat.str-cat
+      (compiler-backend-runtime-win-profile-getter "tl_profile_alloc_total" "0")
+      (compiler-backend-runtime-win-profile-getter "tl_profile_alloc_live" "8")
+      (compiler-backend-runtime-win-profile-getter "tl_profile_alloc_peak" "16")
+      "    .globl tl_profile_alloc_reset_peak
 tl_profile_alloc_reset_peak:
-    movq tl_profile_alloc_live_bytes(%rip), %rax
-    movq %rax, tl_profile_alloc_peak_bytes(%rip)
+"
+      (compiler-backend-runtime-win-profile-load
+        "%rcx"
+        ".L_tl_profile_alloc_reset_peak_done")
+      "    movq 8(%rcx), %rax
+    movq %rax, 16(%rcx)
+.L_tl_profile_alloc_reset_peak_done:
     xorq %rax, %rax
     ret
 
 ")
+    "    .globl tl_profile_alloc_total
+tl_profile_alloc_total:
+    movq %fs:tl_profile_alloc_total_bytes@tpoff, %rax
+    ret
+
+    .globl tl_profile_alloc_live
+tl_profile_alloc_live:
+    movq %fs:tl_profile_alloc_live_bytes@tpoff, %rax
+    ret
+
+    .globl tl_profile_alloc_peak
+tl_profile_alloc_peak:
+    movq %fs:tl_profile_alloc_peak_bytes@tpoff, %rax
+    ret
+
+    .globl tl_profile_alloc_reset_peak
+tl_profile_alloc_reset_peak:
+    movq %fs:tl_profile_alloc_live_bytes@tpoff, %rax
+    movq %rax, %fs:tl_profile_alloc_peak_bytes@tpoff
+    xorq %rax, %rax
+    ret
+
+"))
 
 (define (compiler-backend-runtime-elf-type [elf? : bool] [sym : (& str)]) : String
   (if elf?

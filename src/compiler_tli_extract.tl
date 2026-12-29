@@ -119,7 +119,8 @@
   ;; The (arena-store union node, return type id) pairs that already have a
   ;; lambda callback row, flattened; the id is -1 for an undeclared return.
   (lambda-rows indices.Vec)
-  (borrowed-calls indices.Vec))
+  (borrowed-calls indices.Vec)
+  (from-source bool))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -706,6 +707,7 @@
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
   (chosen-arena (__tl_dyn-array i64))
+  (hidden-arena (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
   (arena-graph effects.Graph)
   (fnflow tc.TcFnflow)
@@ -987,6 +989,7 @@
                 (&mut arena-graph)
                 (tc.tc-arena-store-argument-key count))
               (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
+              (effects.summary! (&mut arena-graph) tc.tc-arena-store-hidden-key)
               (effects.summary! (&mut graph) impure-key)
               arena-graph
               (tc.tc-fnflow-export ctx count)
@@ -1557,7 +1560,7 @@
               (< r n)
               (or (>= r cnt) (!= (bit-and (array-ref facts.fnflow.ext r) 3) 0)))
             (set! (array-ref vis r) true))))
-      (tc.tc-arena-store-reach! (& qg) (&mut vis))
+      (tc.tc-arena-store-reach! (& qg) (&mut vis) (& (__tl_make-array bool 0)))
       (for [u (iterator.range cnt n)]
         (when
           (and (array-ref vis u) (not (array-ref lam u)))
@@ -1680,6 +1683,9 @@
           (!= (array-ref facts.chosen-arena index) 0)
           tli.tli-fn-stores-chosen-arena)
         (tli-extract-flag
+          (!= (array-ref facts.hidden-arena index) 0)
+          tli.tli-fn-hides-arena-store)
+        (tli-extract-flag
           (!= (array-ref facts.arena-any index) 0)
           tli.tli-fn-arena-calls-any)
         (tli-extract-flag
@@ -1797,6 +1803,9 @@
         (tli-extract-flag
           (tli-extract-node-fact? facts.chosen-arena node)
           tli.tli-fn-stores-chosen-arena)
+        (tli-extract-flag
+          (tli-extract-node-fact? facts.hidden-arena node)
+          tli.tli-fn-hides-arena-store)
         (tli-extract-flag
           (tli-extract-node-fact? facts.param-arena node)
           tli.tli-fn-stores-ambient-arena-arg)
@@ -3652,7 +3661,8 @@
         wsets
         _
         _
-        borrowed)
+        borrowed
+        _)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -3682,7 +3692,7 @@
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
           (tli.tli-template-payload-empty)))]))
 
-(define (tli-extract-empty-module [path : (& str)])
+(define (tli-extract-empty-module [path : (& str)] [from-source : bool])
   (:cold) : TliExtractModule
   (TliExtractModule
     (tli-extract-flag
@@ -3704,7 +3714,8 @@
     (write_sets.new)
     (i64_map.with-capacity 0)
     (indices.new)
-    (indices.new)))
+    (indices.new)
+    from-source))
 
 (define (tli-extract-open-modules-for-program
   [program : (& ast.AstProgram)]
@@ -3719,7 +3730,7 @@
     (for [slot (iterator.range 0 count)]
       (let
         [path (& (array-ref sources slot).path)]
-        (set! (array-ref records slot) (tli-extract-empty-module path))))
+        (set! (array-ref records slot) (tli-extract-empty-module path true))))
     (match program
       [(Program decls)
         (tli-extract-imports!
@@ -4074,7 +4085,7 @@
     (for [index (iterator.range count (array-length sources))]
       (set!
         (array-ref records index)
-        (tli-extract-empty-module (& (array-ref sources index).path))))
+        (tli-extract-empty-module (& (array-ref sources index).path) false)))
     records))
 
 (define (tli-extract-checked-with-companion
@@ -4115,6 +4126,7 @@
         (& companion.template-modules))]
     [count : i64 (array-length sources)]
     [unsafe-decls : (__tl_dyn-array bool) (__tl_make-array bool decl-count)]
+    [has-handwritten-decl : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [live : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [paths-out : (__tl_dyn-array String) (__tl_make-array String count)]
     [modules : (__tl_dyn-array tli.TliModuleRecord)
@@ -4203,6 +4215,9 @@
             (tc.tc-context-symbols (& ctx))
             index)
             [(Ok decl)
+              (match (ast.ast-decl-generated-meta-ref (& decl))
+                [(No) (set! (array-ref has-handwritten-decl slot) true)]
+                [(Some _ _ _ _) unit])
               (let
                 [roots
                   (TliExtractRoots
@@ -4239,6 +4254,21 @@
           (& root-origins))]
       (tli-extract-borrowed! (&mut records) ctx (& roots) (& facts))
       (for [slot (iterator.range 0 count)]
+        (when
+          (and
+            (not (array-ref records slot).from-source)
+            (not (array-ref has-handwritten-decl slot))
+            (>
+              (string.string-length (& (array-ref sources slot).module-name))
+              0)
+            (not
+              (tc.tc-macro-module-handwritten?
+                (tc.tc-context-macro-state ctx)
+                (intern.intern-borrowed
+                  (& (array-ref sources slot).module-name)))))
+          (set!
+            (array-ref records slot).flags
+            (bit-or (array-ref records slot).flags tli.tli-module-is-generated)))
         (set!
           (array-ref modules slot)
           (tli-extract-finish-module
@@ -5164,7 +5194,8 @@
           pools
           request-intern-state
           _semantic-observer
-          retain-global-call-effects)
+          retain-global-call-effects
+          _clear-source-caches)
         (let
           [intern-state : intern.InternCompatState request-intern-state]
           (tc.tc-spmd-inline-helper-stack-reset-for-job! job-state)
@@ -5283,7 +5314,8 @@
           pools
           intern-state
           semantic-observer
-          retain-global-call-effects)
+          retain-global-call-effects
+          clear-source-caches)
         (tli-typecheck-for-extract-and-lower-with-templates
           (api.TypecheckBorrowedRequest
             (&mut load-state)
@@ -5298,7 +5330,8 @@
             pools
             intern-state
             semantic-observer
-            retain-global-call-effects)
+            retain-global-call-effects
+            clear-source-caches)
           false
           (&mut templates))])))
 

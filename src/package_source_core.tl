@@ -21,7 +21,6 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_load)
 (import compiler_diagnostic as cdiag)
-(import tlci_core as tlci)
 (import package_lock_core)
 
 (defstruct PackageSourceSet
@@ -98,17 +97,6 @@
   (:cold) : String
   (match failure
     [(or (InvalidSourceSet message) (SourceReadFailure _ message)) message]))
-
-(defenum PackageSourceBindingVerification
-  (:must-use)
-  (Match i64)
-  ;; Stable ordering: expected/current-source digest first, actual/image
-  ;; digest second.
-  (Mismatch i64 i64)
-  (Unreadable String)
-  (MissingOrLegacy)
-  (UnsupportedSchema i64)
-  (Malformed String))
 
 (define (package-source-char-code-at [text : (& text str)] [idx : i64])
   (:cold) : i64
@@ -1173,19 +1161,6 @@
       (package-source-binding-hash-u64 with-path (array-length bytes))]
     (package-source-binding-hash-bytes with-file-len (& bytes))))
 
-(define (package-source-set-digest [source-set : PackageSourceSet])
-  (:cold) : ResultPackageSourceDigest
-  (match (package-source-set-digest-diagnostic source-set)
-    [(Ok digest) (Ok digest)]
-    [(Err failure) (Err (package-source-render-digest-failure failure))]))
-
-(define (package-source-set-digest-diagnostic [source-set : PackageSourceSet])
-  (:cold) : ResultPackageSourceDigestDiagnostic
-  (package-source-files-digest
-    (& source-set.manifest-path)
-    (& source-set.manifest-dir)
-    (& source-set.sources)))
-
 (define (package-source-files-digest
   [manifest-path : (& str)]
   [manifest-dir : (& str)]
@@ -1287,23 +1262,3 @@
                         (set! previous-relative relative))]))])])
         (+= index 1)))
     (Ok hash)))
-
-(define (package-source-binding-verification-from-admission
-  [admission : tlci.TlciPackageSourceBindingAdmission])
-  (:cold) : PackageSourceBindingVerification
-  (match admission
-    [(Match digest) (Match digest)]
-    [(Mismatch expected actual) (Mismatch expected actual)]
-    [(MissingOrLegacy) (MissingOrLegacy)]
-    [(UnsupportedSchema schema) (UnsupportedSchema schema)]
-    [(Malformed message) (Malformed message)]))
-
-(define (package-source-verify-binding
-  [source-set : PackageSourceSet]
-  [rodata : (__tl_dyn-array u8)])
-  (:cold) : PackageSourceBindingVerification
-  (match (package-source-set-digest source-set)
-    [(Err message) (Unreadable message)]
-    [(Ok expected)
-      (package-source-binding-verification-from-admission
-        (tlci.tlci-package-source-binding-admit rodata expected))]))

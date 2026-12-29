@@ -1,0 +1,26 @@
+# Masked accesses that no loop guard covers, or that a wrong one would.
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+# `b` has N elements, and lane N - 1 reads `b[N]`.
+file offset.tl
+(define (run [a : (&mut (__tl_dyn-array i64))] [b : (& (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> i 2) (set! (array-ref a i) (array-ref b (+ i 1))) (set! (array-ref a i) 1))))
+(define (main) : i64
+  (let [n : i64 (cfg tail 10 16)] [a : (__tl_dyn-array i64) (__tl_make-array i64 32)] [b : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (run (&mut a) (& b) n)
+    7))
+end-file
+
+# --- a guard compares the element at the offset, not at the index ---
+
+case guard-offset-{{each}}
+source {{work}}/offset.tl
+each full tail
+do link-run
+args --cfg {{each}}
+exit 134
+in stderr
+contains array index out of bounds

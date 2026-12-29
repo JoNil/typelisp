@@ -16413,50 +16413,78 @@
             nodes
             (array-ref edges.phases.items (+ (* phase 3) 2)))]
         [bit : i64 (shl 1 (bit-and lender 63))]
+        [escape? : bool (= taken -2)]
         [ended : i64 -1]
-        (for [end (iterator.range 0 (shr edges.ends.len 1))]
-          (let
-            [holders : (__tl_dyn-array i64)
-              (normalize-outer-nodes
-                state
-                shapes
-                nodes
-                (array-ref edges.ends.items (* end 2)))]
-            (for [at (iterator.range 0 (array-length holders))]
-              (when
-                (!=
-                  (bit-and
-                    (array-ref
-                      bits
-                      (+ (* (array-ref holders at) words) (shr lender 6)))
-                    bit)
-                  0)
-                (set! ended (array-ref edges.ends.items (+ (* end 2) 1)))))))
-        (for [at (iterator.range 0 edges.times.len)]
-          (when
-            (and
-              (> (array-ref edges.times.items at) taken)
-              (< (array-ref edges.times.items at) ended))
+        (unless
+          escape?
+          (for [end (iterator.range 0 (shr edges.ends.len 1))]
             (let
-              [from : i64 (array-ref edges.from.items (+ edges.timed at))]
-              [to : i64
-                (+
-                  (* (array-ref edges.to.items (+ edges.timed at)) words)
-                  (shr lender 6))]
-              (when
-                (= (bit-and (array-ref bits to) bit) 0)
-                (for [arena (iterator.range 0 (array-length arenas))]
-                  (when
-                    (>=
-                      (normalize-rows-meet
+              [holders : (__tl_dyn-array i64)
+                (normalize-outer-nodes
+                  state
+                  shapes
+                  nodes
+                  (array-ref edges.ends.items (* end 2)))]
+              (for [at (iterator.range 0 (array-length holders))]
+                (when
+                  (!=
+                    (bit-and
+                      (array-ref
                         bits
-                        (* from words)
-                        bits
-                        (* (array-ref arenas arena) words)
-                        words)
-                      0)
-                    (set! (array-ref bits to) (bit-or (array-ref bits to) bit))
-                    (set! grew? true)))))))))
+                        (+ (* (array-ref holders at) words) (shr lender 6)))
+                      bit)
+                    0)
+                  (set! ended (array-ref edges.ends.items (+ (* end 2) 1))))))))
+        ;; If a handle of the rewound arena escaped past this body (into a
+        ;; global or out-param), any later call may allocate in it through that
+        ;; handle before `rewind-safe!` or `with-escape` rewinds it (#12967).
+        (when
+          (and (or escape? (>= ended 0)) (>= nodes.program 0))
+          (let
+            [to : i64 (+ (* nodes.program words) (shr lender 6))]
+            (when
+              (= (bit-and (array-ref bits to) bit) 0)
+              (for [arena (iterator.range 0 (array-length arenas))]
+                (when
+                  (>=
+                    (normalize-rows-meet
+                      bits
+                      (* nodes.program words)
+                      bits
+                      (* (array-ref arenas arena) words)
+                      words)
+                    0)
+                  (set! (array-ref bits to) (bit-or (array-ref bits to) bit))
+                  (set! grew? true))))))
+        (unless
+          escape?
+          (for [at (iterator.range 0 edges.times.len)]
+            (when
+              (and
+                (> (array-ref edges.times.items at) taken)
+                (< (array-ref edges.times.items at) ended))
+              (let
+                [from : i64 (array-ref edges.from.items (+ edges.timed at))]
+                [to : i64
+                  (+
+                    (* (array-ref edges.to.items (+ edges.timed at)) words)
+                    (shr lender 6))]
+                (when
+                  (= (bit-and (array-ref bits to) bit) 0)
+                  (for [arena (iterator.range 0 (array-length arenas))]
+                    (when
+                      (>=
+                        (normalize-rows-meet
+                          bits
+                          (* from words)
+                          bits
+                          (* (array-ref arenas arena) words)
+                          words)
+                        0)
+                      (set!
+                        (array-ref bits to)
+                        (bit-or (array-ref bits to) bit))
+                      (set! grew? true))))))))))
     grew?))
 
 ;; The lowest set bit of `word` at or above bit `from` (0..63), or 64.
@@ -19076,6 +19104,35 @@
           lenders
           seeds
           loans)
+        ;; `with-escape` (form 128, or diverging Sequence under ArenaScope)
+        ;; rewinds its operand arena `first`: record it with sentinel -2 so
+        ;; `normalize-close-phases!` checks that `first` never escaped to a
+        ;; global or out-param (#12967).
+        (let
+          [parent : i64 (array-ref parents index)]
+          [scope : i64
+            (if (>= parent 0)
+              (array-ref scopes parent)
+              -1)]
+          (when
+            (and
+              (>= scope 0)
+              (>= first 0)
+              (or
+                (normalize-builtin-code?
+                  (& (array-ref w.state.nodes index))
+                  128)
+                (and
+                  (= children 2)
+                  (match (& (array-ref w.state.nodes index).operation)
+                    [(NormalizeOperation.Sequence) true]
+                    [_ false])
+                  (!=
+                    (bit-and (normalize-lender-flag (& w.state) input first) 4)
+                    0))))
+            (normalize-i64s-push! phases scope)
+            (normalize-i64s-push! phases -2)
+            (normalize-i64s-push! phases first)))
         (normalize-lender-call! w input index result moves)
         (normalize-lender-selected! w input (& parents) index result moves)
         (match (& (array-ref w.state.nodes index).operation)

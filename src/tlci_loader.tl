@@ -416,12 +416,6 @@
       (ptr->int (ptr-cast (__tl_array-data (deref items)) : (Ptr u8))))
     : i64))
 
-(define (tlci-loader-u8-array-addr [items : (& items (__tl_dyn-array u8))]) : i64
-  (cast
-    (unsafe
-      (ptr->int (__tl_array-data (deref items))))
-    : i64))
-
 ;; OWNERSHIP RULE FOR RETAINED IMAGE STORAGE.
 ;;
 ;; The two i64 arrays a loaded image keeps -- the host callback table and the
@@ -986,30 +980,6 @@
             code-offset
             host-table)))]))
 
-(define (tlci-loader-empty-host-table) : tlci.TlciHostCallbackTable
-  (tlci.TlciHostCallbackTable
-    tlci.tlci-host-callback-table-magic
-    tlci.tlci-host-abi-version
-    tlci.tlci-host-callback-table-size
-    0
-    0
-    0
-    0
-    1
-    (__tl_make-array String 0)
-    (__tl_make-array i64 0)
-    0))
-
-(define (tlci-loader-load-from-bytes [bytes : (& (__tl_dyn-array u8))]) : ResultTlciLoadedImage
-  (let
-    [image (try (tlci.tlci-parse-image bytes true))]
-    [host-table : tlci.TlciHostCallbackTable (tlci-loader-empty-host-table)]
-    (tlci-loader-load-parsed
-      (arena.tl_arena_current)
-      bytes
-      (& image)
-      (& host-table))))
-
 ;: `owner-arena` owns the storage the returned image RETAINS, and must outlive
 ;: every dispatch on it -- see the ownership rule above
 ;: `tlci-loader-host-table-storage`. It is deliberately explicit: an image that
@@ -1422,25 +1392,6 @@
                 index.function-addrs
                 index.entry-states
                 index.index-arena)
-              (Ok)])))]))
-
-(define (tlci-loader-validate-macro-entries [loaded : (& TlciLoadedImage)]) : ResultTlciLoaderUnit
-  (match (tlci-loader-macro-index-precheck loaded)
-    [(Err message) (Err message)]
-    [(Ok)
-      (if (= loaded.macro-entry-count 0)
-        (Ok)
-        (let
-          [index-arena : i64 (arena.tl_arena_make_small)]
-          (match (in-arena
-            (unsafe
-              (arena.from-raw-handle index-arena))
-            (tlci-loader-build-macro-index loaded index-arena))
-            [(Err message)
-              (tlci-loader-destroy-index-arena index-arena)
-              (Err message)]
-            [(Ok _index)
-              (tlci-loader-destroy-index-arena index-arena)
               (Ok)])))]))
 
 (define (tlci-loader-resolve-macro-entry

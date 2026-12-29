@@ -192,10 +192,8 @@ file any-of-the-type/main.tl
 (define (go [h : L.Hook]) : unit (slot h.f))
 (define (main) : i64 (go (L.Hook count 1)) (L.call keep) (intact))
 end-file
-# Known open cases (#12915): unsafe, but accepted through the dependency's
-# interface, because the library function is used as a value and the callback is in
-# a struct. Their fix makes each an E0205 like its `-one` step, the same in one
-# file. They read freed memory, so they are only checked, never run.
+# Library functions used as values with a callback inside a struct (#12915):
+# rejected through the dependency's interface as well as in one file.
 file open-12915/main.tl
 (define (main) : i64 (let [r L.hook-give] (r (L.Hook keep 1) L.scoped)) (intact))
 end-file
@@ -765,7 +763,8 @@ exit 3
 step open-12915
 sh sh "{{dir}}/mk.sh" "{{dir}}" open-12915
 run check --manifest-path "{{dir}}/open-12915/app/typelisp.pkg" --target {{host-target}}
-exit 0
+exit 1
+stderr contains cannot pass a function that may be or run `keep` here: the function called is not known and may run it inside an arena scope
 
 step open-12915-one
 run check "{{dir}}/open-12915/one.tl" --target {{host-target}}
@@ -775,7 +774,8 @@ stderr contains cannot pass a function that may be or run `keep` here: the funct
 step open-12915-argument
 sh sh "{{dir}}/mk.sh" "{{dir}}" open-12915-argument
 run check --manifest-path "{{dir}}/open-12915-argument/app/typelisp.pkg" --target {{host-target}}
-exit 0
+exit 1
+stderr contains cannot pass a function that may be or run `keep` here: the function called is not known and may run it inside an arena scope
 
 step open-12915-argument-one
 run check "{{dir}}/open-12915-argument/one.tl" --target {{host-target}}

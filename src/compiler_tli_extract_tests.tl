@@ -7,7 +7,6 @@
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as diag)
-(import compiler_incremental_binary as binary)
 (import compiler_intern as ci)
 (import compiler_ir_text as irt)
 (import compiler_symbols as csym)
@@ -20,6 +19,19 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector String) as strings)
+
+(define (tli-test-bytes-eq?
+  [left : (& left (__tl_dyn-array u8))]
+  [right : (& right (__tl_dyn-array u8))]) : bool
+  (let
+    [equal? : bool (= (array-length left) (array-length right))]
+    [index : i64 0]
+    (while (and equal? (< index (array-length left)))
+      (if (= (array-ref left index) (array-ref right index))
+        unit
+        (set! equal? false))
+      (+= index 1))
+    equal?))
 
 (define (extract-fixture) : String
   "(module fixture)
@@ -107,7 +119,7 @@
     (match (codec.tli-decode-bundle (& encoded))
       [(Ok decoded)
         (test.assert-true
-          (binary.compiler-incremental-binary-bytes-eq?
+          (tli-test-bytes-eq?
             (& encoded)
             (& (codec.tli-encode-bundle (& decoded))))
           "extract, decode and re-encode agree byte-for-byte")
