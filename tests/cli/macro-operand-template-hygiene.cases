@@ -405,6 +405,21 @@ file variant_retarget_other_enum.tl
           [(oe.Blue) unit])))
     total))
 end-file
+file variant_expr_var_ambiguous.tl
+(import stdlib.comptime)
+(import other_enum as oe)
+(define Red : i64 42)
+(defmacro (make-red) : Expr
+  (comptime.expr-var "Red"))
+(define (main) : i64
+  (let [total : i64 0]
+    (when true
+      (let [o : oe.Other (make-red)]
+        (match o
+          [(oe.Red) (+= total 1)]
+          [(oe.Blue) unit])))
+    total))
+end-file
 step same-prebuilt
 run run variant_same.tl --opt-level {{opt}}
 exit 3
@@ -441,6 +456,14 @@ exit 9
 step retarget-other-source
 run run variant_retarget_other_enum.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 exit 9
+step expr-var-ambiguous-prebuilt
+run check variant_expr_var_ambiguous.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: ambiguous `Red`
+step expr-var-ambiguous-source
+run check variant_expr_var_ambiguous.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: ambiguous `Red`
 step builtins-prebuilt
 run run builtins_in_operand.tl --opt-level {{opt}}
 exit 42
@@ -452,6 +475,7 @@ case macro-operand-dotted-capture
 cwd {{dir}}
 file foo/p.tl
 (defmacro (ten) : i64 `10)
+(define (val) : i64 21)
 end-file
 file dotted_capture.tl
 (import stdlib.comptime)
@@ -497,6 +521,38 @@ file imported_mod_dotted.tl
   `(+ foo.p.x 1))
 (define (main) : i64
   (with-foo foo (read-foo-p-x)))
+end-file
+file imported_mod_id_capture.tl
+(import stdlib.comptime)
+(import foo.p)
+(defstruct Outer (p i64))
+(defmacro (id [e : Expr]) : Expr e)
+(defmacro (with-foo [name : Expr] [body : Expr]) : i64
+  (match name
+    [(comptime.Expr.Var binder)
+      (comptime.expr-let-scope binder `(Outer 41) body)]
+    [_ (comptime.comptime-error "expected var")]))
+(defmacro (read-foo-p) : i64
+  `(+ (id foo.p) 1))
+(define (main) : i64
+  (with-foo foo (read-foo-p)))
+end-file
+file module_strategy_in_operand.tl
+(import stdlib.comptime)
+(import stdlib.iterator)
+(import foo.p)
+(defmacro (each [name : Expr] [limit : Expr] [body : Expr]) : unit
+  `(for [,name (iterator.range 0 ,limit)] ,body))
+(defmacro (call-val [m : Module]) : i64
+  (let [callee : Expr (comptime.module-value-expr (comptime.module-name m) "val")]
+    `(,callee)))
+(defmacro (via-mod) : i64
+  `(call-val foo.p))
+(define (main) : i64
+  (let [total : i64 0]
+    (each foo 2
+      (+= total (via-mod)))
+    total))
 end-file
 file qualified_macro_in_operand.tl
 (import stdlib.iterator)
@@ -547,6 +603,22 @@ exit 33
 step qualified-macro-source
 run run qualified_macro_in_operand.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 exit 33
+step imported-mod-id-capture-prebuilt
+run check imported_mod_id_capture.tl --opt-level {{opt}}
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_id_capture.tl:11:11
+step imported-mod-id-capture-source
+run check imported_mod_id_capture.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name foo
+stderr contains --> imported_mod_id_capture.tl:11:11
+step module-strategy-prebuilt
+run run module_strategy_in_operand.tl --opt-level {{opt}}
+exit 42
+step module-strategy-source
+run run module_strategy_in_operand.tl --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 42
 
 case macro-operand-existing-hygiene
 opt 0
