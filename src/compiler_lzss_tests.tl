@@ -706,52 +706,6 @@
         (cast (% (shr state 16) letters) : u8)))
     (byte_buf_core.byte-buf-builder-to-string (& out))))
 
-(define (compiler-lzss-test-cached-case?
-  [cache : (& (__tl_dyn-array lzss.CompilerLzssDictCache))]
-  [history : (& str)]
-  [source : (& str)]) : bool
-  (let
-    [want : String (lzss.compiler-lzss-encode history source)]
-    [got : String (lzss.compiler-lzss-encode-cached cache history source)]
-    (string.eq (& want) (& got))))
-
-(define (compiler-lzss-test-cached-encoding?) : bool
-  (let
-    [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
-      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
-    [noise : String (compiler-lzss-test-noise 90210 5200)]
-    [dict : String (str_cat.str-cat (string.copy (& noise)) "0123456789")]
-    [cross : String "34567893456789345678934567893456789"]
-    [dict2 : String (compiler-lzss-test-match-source)]
-    [match : String (compiler-lzss-test-match-source)]
-    [large : String (compiler-lzss-test-noise 77777 18000)]
-    (and
-      (compiler-lzss-test-cached-case? (& cache) "" "")
-      (compiler-lzss-test-cached-case? (& cache) "" "abcde")
-      (compiler-lzss-test-cached-case? (& cache) "" (& noise))
-      (compiler-lzss-test-cached-case? (& cache) "a" "abcde")
-      (compiler-lzss-test-cached-case? (& cache) "1234567" "1234567890abcdef")
-      (compiler-lzss-test-cached-case? (& cache) "12345678" "1234567890abcdef")
-      (compiler-lzss-test-cached-case? (& cache) "12345678" "zzzzzzzzzzzzzzzz")
-      (compiler-lzss-test-cached-case? (& cache) (& dict) "")
-      (compiler-lzss-test-cached-case? (& cache) (& dict) "x")
-      (compiler-lzss-test-cached-case? (& cache) (& dict) "abcde")
-      (compiler-lzss-test-cached-case?
-        (& cache)
-        (& dict)
-        "defghijklmnopqrstuvwxyz")
-      (compiler-lzss-test-cached-case? (& cache) (& dict) (& cross))
-      (compiler-lzss-test-cached-case? (& cache) (& dict) "z")
-      (compiler-lzss-test-cached-case? (& cache) (& dict) (& noise))
-      (compiler-lzss-test-cached-case? (& cache) (& dict) (& large))
-      (compiler-lzss-test-cached-case? (& cache) (& dict) (& match))
-      (compiler-lzss-test-cached-case? (& cache) (& dict2) "abc")
-      (compiler-lzss-test-cached-case? (& cache) (& dict2) (& match))
-      (compiler-lzss-test-cached-case? (& cache) (& dict2) "let x")
-      (compiler-lzss-test-cached-case? (& cache) (& dict) "q")
-      (compiler-lzss-test-cached-case? (& cache) (& dict) (& noise))
-      (compiler-lzss-test-cached-case? (& cache) "" (& noise)))))
-
 (define (compiler-lzss-codec-status) : i64
   (let
     [noise : String (compiler-lzss-test-noise 4242 6000)]
@@ -811,158 +765,7 @@
   compiler-lzss-exhaustive-round-trips
   (unless (compiler-lzss-test-exhaustive?) (string.tl_oob_abort)))
 
-(define (compiler-lzss-test-snapshot-u32
-  [arr : (& (__tl_dyn-array u32))]
-  [count : i64]) : (__tl_dyn-array u32)
-  (let
-    [copy : (__tl_dyn-array u32) (__tl_make-array u32 count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref copy i) (array-ref arr i)))
-    copy))
-
-(define (compiler-lzss-test-cache-matches?
-  [cache : (& (__tl_dyn-array lzss.CompilerLzssDictCache))]
-  [want-heads : (& (__tl_dyn-array u32))]
-  [want-prev : (& (__tl_dyn-array u32))]
-  [pre : i64]) : bool
-  (match (& (array-ref cache 0))
-    [(lzss.CompilerLzssDictCache.Empty) false]
-    [(lzss.CompilerLzssDictCache.Ready _ heads prev)
-      (when (!= (array-length heads) 196608) (return false))
-      (for [i (iterator.range 0 196608)]
-        (when (!= (array-ref heads i) (array-ref want-heads i)) (return false)))
-      (for [i (iterator.range 131072 196608)]
-        (when (!= (array-ref heads i) (cast 0 : u32)) (return false)))
-      (for [i (iterator.range 1 (+ pre 1))]
-        (when (!= (array-ref prev i) (array-ref want-prev i)) (return false)))
-      true]))
-
-(define (compiler-lzss-test-large-span-cache-preserved?) : bool
-  (let
-    [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
-      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
-    [dict : String
-      (str_cat.str-cat
-        (compiler-lzss-test-match-source)
-        (compiler-lzss-test-noise 42421 4000))]
-    [pre : i64 (- (string.string-length (& dict)) 7)]
-    [exact-cap : String (compiler-lzss-test-noise 16384 16384)]
-    [just-over : String (compiler-lzss-test-noise 16385 16385)]
-    [large-match : String
-      (str_cat.str-cat
-        (compiler-lzss-test-match-source)
-        (compiler-lzss-test-noise 54321 18000)
-        (compiler-lzss-test-match-source))]
-    (unless
-      (compiler-lzss-test-cached-case? (& cache) (& dict) "seed cache")
-      (return false))
-    (match (& (array-ref cache 0))
-      [(lzss.CompilerLzssDictCache.Empty) false]
-      [(lzss.CompilerLzssDictCache.Ready _ heads prev)
-        (let
-          [snap-heads : (__tl_dyn-array u32)
-            (compiler-lzss-test-snapshot-u32 heads 196608)]
-          [snap-prev : (__tl_dyn-array u32)
-            (compiler-lzss-test-snapshot-u32 prev (+ pre 1))]
-          (and
-            (compiler-lzss-test-cache-matches?
-              (& cache)
-              (& snap-heads)
-              (& snap-prev)
-              pre)
-            (compiler-lzss-test-cached-case? (& cache) (& dict) (& exact-cap))
-            (compiler-lzss-test-cache-matches?
-              (& cache)
-              (& snap-heads)
-              (& snap-prev)
-              pre)
-            (compiler-lzss-test-cached-case? (& cache) (& dict) (& just-over))
-            (compiler-lzss-test-cache-matches?
-              (& cache)
-              (& snap-heads)
-              (& snap-prev)
-              pre)
-            (compiler-lzss-test-cached-case? (& cache) (& dict) (& large-match))
-            (compiler-lzss-test-cache-matches?
-              (& cache)
-              (& snap-heads)
-              (& snap-prev)
-              pre)
-            (compiler-lzss-test-cached-case? (& cache) (& dict) "after large")
-            (compiler-lzss-test-cache-matches?
-              (& cache)
-              (& snap-heads)
-              (& snap-prev)
-              pre)
-            (compiler-lzss-test-cached-case? (& cache) "abc" (& large-match))
-            (compiler-lzss-test-cached-case? (& cache) "abc" "abcabcabc")))])))
-
-(test
-  compiler-lzss-cached-dictionary-parity
-  (unless (compiler-lzss-test-cached-encoding?) (string.tl_oob_abort)))
-
-(test
-  compiler-lzss-large-span-cache-preserved
-  (unless
-    (compiler-lzss-test-large-span-cache-preserved?)
-    (string.tl_oob_abort)))
-
 ;; --- dirty-arena coverage ----------------------------------------------------
-(define (compiler-lzss-test-require-cache-in-span
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [cache : (& cache (__tl_dyn-array lzss.CompilerLzssDictCache))]) : unit
-  (dirty_support.test-dirty-require
-    (match (& (array-ref cache 0))
-      [(lzss.CompilerLzssDictCache.Empty) false]
-      [(lzss.CompilerLzssDictCache.Ready _ heads previous)
-        (and
-          (dirty_support.test-dirty-arena-array-contained? span u32 heads)
-          (dirty_support.test-dirty-arena-array-contained? span u32 previous))])
-    "the cache tables are outside the dirty span"))
-
-;; One cache serves sources of every size on dirty storage. The encoder
-;; tokenizes under `with-scratch`, a separate arena, so of its buffers only the
-;; cache tables and the encoded string lie in the span;
-;; `compiler-lzss-test-dirty-tokenize!` covers the tokenizer's own.
-(define (compiler-lzss-test-dirty-cached! [pattern : u8]) : unit
-  (let
-    [history : String "dictionary-prefix-abcdefghijklmnopqrstuvwxyz-0123456789"]
-    [window : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& history))]
-    [sources : (__tl_dyn-array String)
-      (__tl_make-array
-        ""
-        "abcabcabcabcabcabcabcabcabc"
-        (compiler-lzss-test-letters 17 64 7)
-        (compiler-lzss-test-letters 18 800 11)
-        (compiler-lzss-test-match-source)
-        (compiler-lzss-test-noise 1919 17000))]
-    [references : (__tl_dyn-array String) (__tl_make-array String 0)]
-    [_references : unit
-      (for [source (& sources)]
-        (__tl_array-push!
-          references
-          (lzss.compiler-lzss-encode (& history) source)))]
-    [span : dirty_support.TestDirtyArenaSpan
-      (dirty_support.test-dirty-arena-span 2000000 pattern)]
-    [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
-      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
-    (for [index (iterator.range 0 (array-length sources))]
-      (let
-        [source : (& sources str) (& (array-ref sources index))]
-        [got : String
-          (lzss.compiler-lzss-encode-cached (& cache) (& history) source)]
-        [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& got))]
-        (dirty_support.test-dirty-require
-          (string.eq (& got) (& (array-ref references index)))
-          "cached encoding differs")
-        (dirty_support.test-dirty-require
-          (match (lzss.compiler-lzss-decode (& packed) (& window) 268435456)
-            [(Ok bytes) (compiler-lzss-test-same? (& bytes) source)]
-            [(Err _) false])
-          "cached encoding does not round-trip")
-        (compiler-lzss-test-require-cache-in-span (& span) (& cache))))
-    (dirty_support.test-dirty-arena-finish! (& span))))
-
 ;; The price rows leave the columns below the minimum match unwritten.
 (define (compiler-lzss-test-require-prices-eq
   [actual : (& actual (__tl_dyn-array u8))]
@@ -999,8 +802,7 @@
           (= left.distance right.distance))
         "token differs"))))
 
-;; Tokenize `history` + `source` straight in the span, first with an empty
-;; cache, then twice with the cache an encode filled.
+;; Tokenize `history` + `source` straight in the span.
 (define (compiler-lzss-test-dirty-tokenize-case!
   [pattern : u8]
   [bytes : i64]
@@ -1020,29 +822,14 @@
       (lzss.compiler-lzss-tokenize (& joined) base (& model))]
     [span : dirty_support.TestDirtyArenaSpan
       (dirty_support.test-dirty-arena-span bytes pattern)]
-    [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
-      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
     (compiler-lzss-test-require-prices-eq
       (& (lzss.compiler-lzss-match-prices (& model) distance))
       (& prices))
-    (for [round (iterator.range 0 3)]
-      (when
-        (and (= round 1) (> base 0))
-        (let
-          [_seed : String
-            (lzss.compiler-lzss-encode-cached (& cache) history source)]
-          (compiler-lzss-test-require-cache-in-span (& span) (& cache))))
-      (compiler-lzss-test-require-tokens-eq
-        (&
-          (lzss.compiler-lzss-tokenize-into
-            (& joined)
-            base
-            (& model)
-            (& (array-ref cache 0))))
-        (& tokens)))
+    (compiler-lzss-test-require-tokens-eq
+      (& (lzss.compiler-lzss-tokenize-into (& joined) base (& model)))
+      (& tokens))
     (dirty_support.test-dirty-arena-finish! (& span))))
 
-;; Above 16384 bytes the tokenizer copies the cached head table.
 (define (compiler-lzss-test-dirty-tokenize! [pattern : u8]) : unit
   (let
     [history : String "history-window: the quick brown fox"]
@@ -1060,7 +847,5 @@
 
 (test
   compiler-lzss-dirty-reuse
-  (dirty_support.test-dirty-arena-each-pattern!
-    compiler-lzss-test-dirty-cached!)
   (dirty_support.test-dirty-arena-each-pattern!
     compiler-lzss-test-dirty-tokenize!))
