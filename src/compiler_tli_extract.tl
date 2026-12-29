@@ -5165,7 +5165,8 @@
           pools
           request-intern-state
           _semantic-observer
-          retain-global-call-effects)
+          retain-global-call-effects
+          _clear-source-caches)
         (let
           [intern-state : intern.InternCompatState request-intern-state]
           (tc.tc-spmd-inline-helper-stack-reset-for-job! job-state)
@@ -5284,7 +5285,8 @@
           pools
           intern-state
           semantic-observer
-          retain-global-call-effects)
+          retain-global-call-effects
+          clear-source-caches)
         (tli-typecheck-for-extract-and-lower-with-templates
           (api.TypecheckBorrowedRequest
             (&mut load-state)
@@ -5299,7 +5301,8 @@
             pools
             intern-state
             semantic-observer
-            retain-global-call-effects)
+            retain-global-call-effects
+            clear-source-caches)
           false
           (&mut templates))])))
 

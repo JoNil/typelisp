@@ -84439,7 +84439,8 @@
             (ast.ast-node-pool-context-capture-active)
             (ci.intern-compat-state-capture-active)
             (tc_core.TcSemanticObserver 0)
-            false)))
+            false
+            true)))
       (lower-compiler-program-with-path-mode-and-state
         lower-state
         path
