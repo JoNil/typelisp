@@ -4224,6 +4224,21 @@
   [path : String]) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-with-fallback-path diag path))
 
+;; `diag` from the body of the declaration at `index`: in the file of the
+;; declaration, and at the body if it has no position of its own.
+(define (lower-err-in-decl
+  [ctx : (& ctx tc_core.TcContext)]
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]
+  [decl-path : (& str)]
+  [body-id : i64]
+  [diag : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (lower-diagnostic-with-fallback-path
+      (deref (lower-err-in-expr ctx body-id diag))
+      (lower-decl-location-path true paths index decl-path))))
+
 (define (lower-resetting-entry-in-live-session?) : bool
   (load.compiler-load-active-session-live?))
 
@@ -81338,7 +81353,15 @@
                                               (set! cur-spans init-spans)
                                               init-value)]
                                           [(Err init-message)
-                                            (return (Err init-message))]))]
+                                            (return
+                                              (Err
+                                                (lower-err-in-decl
+                                                  (& decl-ctx)
+                                                  (& paths)
+                                                  cursor.index
+                                                  (& decl-path)
+                                                  expr-box
+                                                  init-message)))]))]
                                     [(Ok init) init])]
                                 (ir.compiler-ir-global-builder-push!
                                   (&mut cur-globals)
@@ -81518,7 +81541,15 @@
                                           lower-state
                                           "function"
                                           logical-name))
-                                      (return (Err message)))]
+                                      (return
+                                        (Err
+                                          (lower-err-in-decl
+                                            (& decl-ctx)
+                                            (& paths)
+                                            cursor.index
+                                            (& decl-path)
+                                            body-box
+                                            message))))]
                                   [(Ok callable-functions next-spans)
                                     (let
                                       [wrapper-fns : ir.CompilerIrFunctionSeq
@@ -81566,7 +81597,15 @@
                                                             lower-state
                                                             "function"
                                                             logical-name))
-                                                        (return (Err message)))]
+                                                        (return
+                                                          (Err
+                                                            (lower-err-in-decl
+                                                              (& decl-ctx)
+                                                              (& paths)
+                                                              cursor.index
+                                                              (& decl-path)
+                                                              body-box
+                                                              message))))]
                                                     [(Ok built-fns wrapper-sig)
                                                       (set!
                                                         wrapper-fns
@@ -81687,7 +81726,15 @@
                                       lower-state
                                       "function"
                                       logical-name))
-                                  (return (Err message)))])))]
+                                  (return
+                                    (Err
+                                      (lower-err-in-decl
+                                        (& decl-ctx)
+                                        (& paths)
+                                        cursor.index
+                                        (& decl-path)
+                                        body-box
+                                        message))))])))]
                       [(DefDispatch decl-meta name variants)
                         (match (lower-dispatch-decl
                           (LowerDeclPassContext

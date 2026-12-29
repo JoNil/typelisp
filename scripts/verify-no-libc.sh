@@ -85,11 +85,10 @@ inspect_linux_resolver() (
     # This work remains in the linked image when O2 inlines the public entry,
     # and live-operation + direct syscall/address helpers remain when O2
     # absorbs sole-call sret helpers (net_linux_dispatch, net_linux_sys_transfer)
-    # into their sole callers. O2 absorbs open-system and query-tcp-io too: only
-    # open-system reaches system_source here, and only query-tcp-io read_exact.
-    for symbol in net_resolver_config_linux_system_source \
+    # into their sole callers.
+    for symbol in net_resolver_linux_open_system net_resolver_config_linux_system_source \
         net_resolver_resolve_plan_bang net_linux_now_ms net_linux_sys_resolver_random_step \
-        net_resolver_query_udp_io net_tcp_stream_read_exact_bang \
+        net_resolver_query_udp_io net_resolver_query_tcp_io \
         net_linux_live_operation net_linux_sys_native_address net_linux_sys_decode \
         net_linux_core_host net_linux_core_host_raw; do
         if ! grep -Eq "^_tl_.*_stdlib_$symbol [tT] " "$bin.symbols"; then

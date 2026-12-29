@@ -18198,7 +18198,7 @@
 (define color-object-words : i64
   0x1000000)
 
-(define (color-objects? [blks : (& ir.CompilerIrBlockList)]) : bool
+(define (object-words-of [blks : (& ir.CompilerIrBlockList)]) : i64
   (let
     [words : i64 0]
     (match blks
@@ -18208,7 +18208,7 @@
             [(Block _ ins)
               (for [i (it.range 0 ins.len)]
                 (+= words (ir.compiler-ir-object-words ins i)))]))])
-    (<= words color-object-words)))
+    words))
 
 ;; The slots legacy stack coloring gives the planned blocks: values live in
 ;; disjoint ranges, and the copies of one spilled Phi web, share them. A
@@ -18222,7 +18222,9 @@
   [blks : (& ir.CompilerIrBlockList)]
   [origins : (& regalloc.CompilerRegColorOrigins)]
   [vars : i64]) : (__tl_dyn-array i64)
-  (unless (color-objects? blks) (return (__tl_make-array i64 0)))
+  (when
+    (> (object-words-of blks) color-object-words)
+    (return (__tl_make-array i64 0)))
   (let
     [groups : live.CompilerLiveI64Set
       (regalloc.compiler-reg-group-vars-fixpoint
@@ -24620,9 +24622,11 @@
                 (and
                   (not cold?)
                   (not (bs.compiler-backend-state-debug-info? st))
+                  ;; For size, only a small frame does without its pointer: a
+                  ;; slot is a byte cheaper through it.
                   (or
-                    (< orig-vars 32)
-                    (not (bs.compiler-backend-state-optimize-for-size? st))))]
+                    (not (bs.compiler-backend-state-optimize-for-size? st))
+                    (< (+ orig-vars (object-words-of orig-blocks)) 32)))]
               [no-disp : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               [o2p : O2Plan
                 (plan-o2 vw bases tp.abi st pi pf (& no-disp) rbp? crypto?)]

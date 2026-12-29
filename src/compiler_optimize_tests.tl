@@ -101301,6 +101301,106 @@ i0.cont:
           [(No)
             (test.assert-true false "main missing in -Os cyclic tail-site test")]))]))
 
+;; The calls left in @main at -O2. Its own object and those of its two sole-call
+;; callees have the given sizes in words.
+(define (opt-inline-object-calls-left
+  [own : String]
+  [first : String]
+  [second : String]) : i64
+  (match (irt.program
+    (str_cat.str-cat
+      "function @main(x=%0:i64) -> i64 vars 7 {
+       entry:
+         %1 = alloc (Array i64 "
+      (& own)
+      ")
+         %2 = addr_of %1 storage "
+      (& own)
+      "
+         store_ptr %2, %0 : i64
+         %3 = call first(%0) : i64
+         %4 = call second(%3) : i64
+         %5 = load %2 : i64
+         %6 = add %4, %5 : i64
+         return %6
+       }
+       function @first(x=%0:i64) -> i64 vars 5 {
+       entry:
+         %1 = alloc (Array i64 "
+      (& first)
+      ")
+         %2 = addr_of %1 storage "
+      (& first)
+      "
+         store_ptr %2, %0 : i64
+         %3 = gt %0, 5 : bool
+         branch %3, more, done
+       more:
+         store_ptr %2, 6 : i64
+         jump done
+       done:
+         %4 = load %2 : i64
+         return %4
+       }
+       function @second(x=%0:i64) -> i64 vars 5 {
+       entry:
+         %1 = alloc (Array i64 "
+      (& second)
+      ")
+         %2 = addr_of %1 storage "
+      (& second)
+      "
+         store_ptr %2, %0 : i64
+         %3 = gt %0, 7 : bool
+         branch %3, more, done
+       more:
+         store_ptr %2, 8 : i64
+         jump done
+       done:
+         %4 = load %2 : i64
+         return %4
+       }"))
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks (opt.opt-function-blocks main)]
+              (+
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "first")
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "second")))]
+          [(No) -1]))]))
+
+(test
+  inline-merged-frame-counts-object-words
+  (ci.intern-reset!)
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "400" "400")
+    0
+    "three small objects fit one frame")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "2000" "400")
+    1
+    "a callee's own object is too large")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "1000" "1000")
+    1
+    "the second object no longer fits beside the first")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "1000" "2")
+    0
+    "a callee's object of 1000 words fits beside a small one")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "800" "1000" "2")
+    1
+    "it doesn't fit beside the caller's object of 800 words"))
+
 (test
   inline-icache-scale-hot-loop-leaf-loop-free-gate
   (match (irt.program

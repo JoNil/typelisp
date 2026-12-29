@@ -50,6 +50,69 @@ file ten_million_i64.tl
 (define (main) : i64 (last 9999999))
 end-file
 
+# Neither object is bound by a `let`: one is an argument, the other the result of
+# a function in another file.
+file argument.tl
+(define (second [xs : (Array i64 300000000)] [n : i64]) : i64
+  n)
+
+(define (main) : i64
+  (second (make-array i64 300000000) 3))
+end-file
+
+file large_result.tl
+(define (small) : i64 1)
+
+(define (fill [n : i64]) : (Array i64 300000000)
+  (make-array i64 300000000))
+end-file
+
+file imported.tl
+(import large_result)
+
+(define (main) : i64
+  (large_result.fill 3)
+  0)
+end-file
+
+file share_below.tl
+(define (one-then-other [n : i64])
+  (:cold) : i64
+  (let
+    [a : i64
+      (let
+        [xs : (Array i64 8000000) (make-array i64 8000000)]
+        (set! (array-ref xs n) n)
+        (array-ref xs (- n 1)))]
+    [b : i64
+      (let
+        [ys : (Array i64 8000000) (make-array i64 8000000)]
+        (set! (array-ref ys (+ a 1)) n)
+        (array-ref ys (- n 2)))]
+    (+ a b)))
+
+(define (main) : i64 (one-then-other 9))
+end-file
+
+file share_above.tl
+(define (one-then-other [n : i64])
+  (:cold) : i64
+  (let
+    [a : i64
+      (let
+        [xs : (Array i64 9000000) (make-array i64 9000000)]
+        (set! (array-ref xs n) n)
+        (array-ref xs (- n 1)))]
+    [b : i64
+      (let
+        [ys : (Array i64 9000000) (make-array i64 9000000)]
+        (set! (array-ref ys (+ a 1)) n)
+        (array-ref ys (- n 2)))]
+    (+ a b)))
+
+(define (main) : i64 (one-then-other 9))
+end-file
+
 target linux-x86_64 windows-x86_64
 opt 0 2
 
@@ -84,3 +147,40 @@ in stderr
 contains need more than 2146435072 bytes of stack frame
 contains two_above.tl:6:3
 not-contains compiler error
+
+case frame-limit-argument
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/argument.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+exit 1
+in stderr
+contains need more than 2146435072 bytes of stack frame
+contains argument.tl:5:3
+not-contains compiler error
+
+case frame-limit-imported-result
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/imported.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+exit 1
+in stderr
+contains need more than 2146435072 bytes of stack frame
+contains large_result.tl:4:3
+not-contains compiler error
+
+# Two objects that are never live together share their bytes, up to 128 MiB of
+# objects in one frame.
+
+case frame-sharing-below-128-mib
+target linux-x86_64
+opt 2
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/share_below.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+in file {{dir}}/large.s
+contains -64000000(%rsp)
+
+case frame-sharing-above-128-mib
+target linux-x86_64
+opt 2
+do none
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/memory.txt" -- "{{compiler}}" compile "{{work}}/share_above.tl" --stdlib-root "{{root}}/stdlib" --target {{target}} --opt-level {{opt}} -o "{{dir}}/large.s"
+in file {{dir}}/large.s
+contains -143998976(%rsp)
