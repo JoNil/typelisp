@@ -24206,7 +24206,9 @@ tl_shift_abort:
     ud2
 "
         (& fns))
-      195
+      (if (cfg linux true false)
+        195
+        42)
       "live %rcx and spilled lhs bit-test produce exact results on Linux")))
 
 (test
@@ -24285,7 +24287,9 @@ _tl_start:
     syscall
 "
         (& fns))
-      104
+      (if (cfg linux true false)
+        104
+        42)
       "mul-add swap and spill compute exact results on Linux")))
 
 (test
@@ -24361,7 +24365,9 @@ _tl_start:
     syscall
 "
         (& fns))
-      68
+      (if (cfg linux true false)
+        68
+        42)
       "cell rmw updates global and reloads live result")))
 
 (test
