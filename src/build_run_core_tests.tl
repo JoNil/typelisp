@@ -2116,43 +2116,103 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
         "oversized archive leaks no staged archive")
       (cfg
         (not windows)
-        (let
-          [link-lib : String (fs.path-join (& deep-dir) "s.lib")]
-          [link-inputs : build_run.SourceToolNativeLink
-            (build_run.clone-source-tool-link-inputs (& inputs))]
-          [link-paths : cli_svec.Vec (cli_svec.new)]
-          [target-c (io.c-string (& deep-lib))]
-          [link-c (io.c-string (& link-lib))]
-          [sym-status : i64
-            (unsafe
-              (syscall
-                88
-                (cast (ptr->int (io.array-const-ptr target-c)) : i64)
-                (cast (ptr->int (io.array-const-ptr link-c)) : i64)))]
-          (test.assert-true (= sym-status 0) "creates archive symlink")
-          (set!
-            (array-ref link-inputs.facts.archives.items.slots 0).file
-            (string.copy (& link-lib)))
-          (match (build_run.source-tool-windows-stage-long-archives!
-            (& tools)
-            (& obj)
-            (&mut link-inputs)
-            (&mut link-paths)
-            (string.string-length (& link-lib)))
-            [(Ok)
-              (test.assert-true false "symlink archive must reject staging")]
-            [(Err why)
+        (begin
+          (let
+            [link-lib : String (fs.path-join (& deep-dir) "s.lib")]
+            [link-inputs : build_run.SourceToolNativeLink
+              (build_run.clone-source-tool-link-inputs (& inputs))]
+            [link-paths : cli_svec.Vec (cli_svec.new)]
+            [target-c (io.c-string (& deep-lib))]
+            [link-c (io.c-string (& link-lib))]
+            [sym-status : i64
+              (unsafe
+                (syscall
+                  88
+                  (cast (ptr->int (io.array-const-ptr target-c)) : i64)
+                  (cast (ptr->int (io.array-const-ptr link-c)) : i64)))]
+            (test.assert-true (= sym-status 0) "creates archive symlink")
+            (set!
+              (array-ref link-inputs.facts.archives.items.slots 0).file
+              (string.copy (& link-lib)))
+            (match (build_run.source-tool-windows-stage-long-archives!
+              (& tools)
+              (& obj)
+              (&mut link-inputs)
+              (&mut link-paths)
+              (string.string-length (& link-lib)))
+              [(Ok)
+                (test.assert-true false "symlink archive must reject staging")]
+              [(Err why)
+                (test.assert-true
+                  (string.contains (& why) "non-regular or linked archive")
+                  why)])
+            (test.assert-true
+              (= (cli_svec.len (& link-paths)) 0)
+              "symlink archive records no staged path")
+            (test.assert-true
+              (not (io.file-exists? (string.copy (& expected-staged))))
+              "symlink archive leaks no staged archive")
+            (match (fs.try-remove-file-if-exists (& link-lib))
+              [_ unit]))
+          (let
+            [deep-c (io.c-string (& deep-lib))]
+            [chmod-ro : i64
+              (unsafe
+                (syscall
+                  90
+                  (cast (ptr->int (io.array-const-ptr deep-c)) : i64)
+                  292))]
+            [ro-inputs : build_run.SourceToolNativeLink
+              (build_run.clone-source-tool-link-inputs (& inputs))]
+            [ro-paths : cli_svec.Vec (cli_svec.new)]
+            (test.assert-true
+              (= chmod-ro 0)
+              "chmod 0444 marks archive read-only")
+            (match (build_run.source-tool-windows-stage-long-archives!
+              (& tools)
+              (& obj)
+              (&mut ro-inputs)
+              (&mut ro-paths)
+              (string.string-length (& deep-lib)))
+              [(Err why) (test.assert-true false why)]
+              [(Ok)
+                (test.assert-true
+                  (= (cli_svec.len (& ro-paths)) 1)
+                  "read-only archive stages cleanly")])
+            (build_run.source-tool-remove-link-files (& ro-paths))
+            (let
+              [chmod-sticky : i64
+                (unsafe
+                  (syscall
+                    90
+                    (cast (ptr->int (io.array-const-ptr deep-c)) : i64)
+                    804))]
+              [sticky-inputs : build_run.SourceToolNativeLink
+                (build_run.clone-source-tool-link-inputs (& inputs))]
+              [sticky-paths : cli_svec.Vec (cli_svec.new)]
               (test.assert-true
-                (string.contains (& why) "non-regular or linked archive")
-                why)])
-          (test.assert-true
-            (= (cli_svec.len (& link-paths)) 0)
-            "symlink archive records no staged path")
-          (test.assert-true
-            (not (io.file-exists? (string.copy (& expected-staged))))
-            "symlink archive leaks no staged archive")
-          (match (fs.try-remove-file-if-exists (& link-lib))
-            [_ unit])))
+                (= chmod-sticky 0)
+                "chmod 01444 sets read-only + sticky bit")
+              (match (build_run.source-tool-windows-stage-long-archives!
+                (& tools)
+                (& obj)
+                (&mut sticky-inputs)
+                (&mut sticky-paths)
+                (string.string-length (& deep-lib)))
+                [(Err why) (test.assert-true false why)]
+                [(Ok)
+                  (test.assert-true
+                    (= (cli_svec.len (& sticky-paths)) 1)
+                    "read-only sticky archive stages via snapshot-identified?")])
+              (build_run.source-tool-remove-link-files (& sticky-paths)))
+            (let
+              [chmod-rw : i64
+                (unsafe
+                  (syscall
+                    90
+                    (cast (ptr->int (io.array-const-ptr deep-c)) : i64)
+                    420))]
+              (test.assert-true (= chmod-rw 0) "restores archive mode")))))
       (match (build_run.source-tool-windows-stage-long-archives!
         (& tools)
         (& obj)
@@ -2207,3 +2267,76 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       [_ unit])
     (match (fs.try-remove-dir-if-exists (& tmp))
       [_ unit])))
+
+(define (assert-windows-archive-parent-leaf
+  [input : (& str)]
+  [want-parent : (& str)]
+  [want-leaf : (& str)]
+  [label : (& str)]) : unit
+  (let
+    [got : (Tuple String String)
+      (build_run.source-tool-windows-archive-parent-leaf input)]
+    (test.assert-true
+      (string.eq (& (tuple-ref got 0)) want-parent)
+      (str_cat.str-cat (string.copy label) ": parent"))
+    (test.assert-true
+      (string.eq (& (tuple-ref got 1)) want-leaf)
+      (str_cat.str-cat (string.copy label) ": leaf"))))
+
+(test
+  source-tool-windows-archive-parent-leaf
+  (assert-windows-archive-parent-leaf
+    "C:/very_long_archive_name.lib"
+    "C:/"
+    "very_long_archive_name.lib"
+    "drive root forward slash")
+  (assert-windows-archive-parent-leaf
+    "C:\\very_long_archive_name.lib"
+    "C:\\"
+    "very_long_archive_name.lib"
+    "drive root backslash")
+  (assert-windows-archive-parent-leaf
+    "\\\\?\\C:\\very_long_archive_name.lib"
+    "\\\\?\\C:\\"
+    "very_long_archive_name.lib"
+    "extended drive root")
+  (assert-windows-archive-parent-leaf
+    "c:///very_long_archive_name.lib"
+    "c:/"
+    "very_long_archive_name.lib"
+    "drive root repeated separators")
+  (assert-windows-archive-parent-leaf
+    "C:\\dir\\sub\\libfoo.lib"
+    "C:\\dir\\sub"
+    "libfoo.lib"
+    "nested windows backslash path")
+  (assert-windows-archive-parent-leaf
+    "C:/dir/sub/libfoo.lib"
+    "C:/dir/sub"
+    "libfoo.lib"
+    "nested windows forward slash path")
+  (assert-windows-archive-parent-leaf
+    "\\\\?\\C:\\dir\\sub\\libfoo.lib"
+    "\\\\?\\C:\\dir\\sub"
+    "libfoo.lib"
+    "nested extended path")
+  (assert-windows-archive-parent-leaf
+    "/very_long_archive_name.lib"
+    "/"
+    "very_long_archive_name.lib"
+    "posix root")
+  (assert-windows-archive-parent-leaf
+    "///very_long_archive_name.lib"
+    "/"
+    "very_long_archive_name.lib"
+    "posix root repeated separators")
+  (assert-windows-archive-parent-leaf
+    "/tmp/nested/libfoo.lib"
+    "/tmp/nested"
+    "libfoo.lib"
+    "nested posix path")
+  (assert-windows-archive-parent-leaf
+    "libfoo.lib"
+    "."
+    "libfoo.lib"
+    "bare filename"))

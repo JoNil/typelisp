@@ -1762,6 +1762,61 @@
     (source-tool-remove-link-file (cli_svec.get paths i "")))
   unit)
 
+(define (source-tool-windows-archive-ascii-letter? [c : char]) : bool
+  (let
+    [code : i64 (cast c : i64)]
+    (or (and (>= code 65) (<= code 90)) (and (>= code 97) (<= code 122)))))
+
+(define (source-tool-windows-drive-root-prefix? [path : (& str)] [end : i64]) : bool
+  (or
+    (and
+      (= end 2)
+      (source-tool-windows-archive-ascii-letter? (string.string-ref path 0))
+      (string.char-eq (string.string-ref path 1) ':'))
+    (and
+      (= end 6)
+      (string.char-eq (string.string-ref path 0) '\\')
+      (string.char-eq (string.string-ref path 1) '\\')
+      (or
+        (string.char-eq (string.string-ref path 2) '?')
+        (string.char-eq (string.string-ref path 2) '.'))
+      (string.char-eq (string.string-ref path 3) '\\')
+      (source-tool-windows-archive-ascii-letter? (string.string-ref path 4))
+      (string.char-eq (string.string-ref path 5) ':'))))
+
+;; Split an archive path into `(parent, leaf)` for `rooted.open-root` +
+;; `rooted.open-reader`. Unlike `fs.dirname`, this preserves the trailing root
+;; separator on `X:` and `\\?\X:` drive roots (so `GetFullPathNameW` opens the
+;; drive root rather than drive-relative cwd or the raw volume device) and `/`
+;; on POSIX roots.
+(define (source-tool-windows-archive-parent-leaf [path : (& str)]) : (Tuple
+    String
+    String)
+  (let
+    [n : i64 (string.string-length path)]
+    [last : i64 -1]
+    [i : i64 0]
+    (while (< i n)
+      (when (fs.path-separator? (string.string-ref path i)) (set! last i))
+      (+= i 1))
+    (if (< last 0)
+      (tuple "." (string.copy path))
+      (let
+        [leaf : String (string.substring path (+ last 1) (- n (+ last 1)))]
+        [end : i64 last]
+        (while (and
+          (> end 0)
+          (fs.path-separator? (string.string-ref path (- end 1))))
+          (-= end 1))
+        (let
+          [parent : String
+            (cond
+              [(= end 0) (string.substring path 0 1)]
+              [(source-tool-windows-drive-root-prefix? path end)
+                (string.substring path 0 (+ end 1))]
+              [else (string.substring path 0 end)])]
+          (tuple parent leaf))))))
+
 (define (source-tool-windows-stage-archive
   [src : (& str)]
   [dst : (& str)]
@@ -1781,11 +1836,11 @@
             "build: missing or changed selected archive "
             (string.copy src)))))
     (let
-      [dir-path : String (fs.dirname src)]
-      [leaf : String (fs.basename src)]
+      [split : (Tuple String String)
+        (source-tool-windows-archive-parent-leaf src)]
       (with
         ([dir
-            (rooted.open-root (& dir-path) rooted.never-cancelled)
+            (rooted.open-root (& (tuple-ref split 0)) rooted.never-cancelled)
             rooted.drop-directory])
         (unless
           (rooted.ok? (rooted.directory-status (& dir)).operation)
@@ -1797,7 +1852,10 @@
                 "' for Windows link staging"))))
         (with
           ([reader
-              (rooted.open-reader (& dir) (& leaf) rooted.continue-read)
+              (rooted.open-reader
+                (& dir)
+                (& (tuple-ref split 1))
+                rooted.continue-read)
               rooted.drop-reader])
           (match (rooted.reader-status (& reader)).operation
             [(rooted.Ok) unit]
@@ -1819,7 +1877,7 @@
             [snap : rooted.ReaderSnapshot
               (rooted.reader-snapshot (& reader) rooted.continue-read)]
             (unless
-              (rooted.ok? snap.result)
+              (rooted.snapshot-identified? (& snap))
               (return
                 (Err
                   (str_cat.str-cat

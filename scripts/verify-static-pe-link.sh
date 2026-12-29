@@ -1280,6 +1280,7 @@ while IFS='|' read -r job rest; do
         echo "[static-pe] $job failed" >&2
 done < "$PE_QUEUE"
 [ "$pool_status" = 0 ] || exit "$pool_status"
+
 # The second generation must retain a working public build command.
 if [ "$windows" = 1 ]; then
     TL="$ROOT/$RUN/gen2.exe"
