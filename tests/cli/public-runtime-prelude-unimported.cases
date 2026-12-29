@@ -10,6 +10,26 @@ file direct.tl
 (define (main) : i64
   (string-length "abc"))
 end-file
+file direct_array.tl
+(define (main) : i64
+  (let [a : (Array i64 3) (array 1 2 3)]
+    (string-length a)))
+end-file
+file direct_slice.tl
+(define (len [s : (& (Slice i64))]) : i64
+  (string-length s))
+
+(define (main) : i64
+  (let [a : (Array i64 3) (array 1 2 3)]
+    (len (slice-view (& a) 0 3))))
+end-file
+file direct_temp.tl
+(define (mk) : String
+  "abc")
+
+(define (main) : i64
+  (string-length (& (mk))))
+end-file
 file dep.tl
 (define (f) : i64
   (string-length "abc"))
@@ -91,6 +111,44 @@ exit 1
 stderr contains error[E0201]: typecheck: unbound name string-length
 stderr contains direct.tl:2:4
 stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_array-check-prebuilt
+run check "{{dir}}/direct_array.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_array.tl:3:6
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_array-build-prebuilt
+run build "{{dir}}/direct_array.tl" -o "{{dir}}/direct_array{{exe}}" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_array.tl:3:6
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_slice-check-prebuilt
+run check "{{dir}}/direct_slice.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_slice.tl:2:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_slice-build-prebuilt
+run build "{{dir}}/direct_slice.tl" -o "{{dir}}/direct_slice{{exe}}" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_slice.tl:2:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_temp-check-prebuilt
+run check "{{dir}}/direct_temp.tl" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_temp.tl:5:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+stderr not-contains E0207
+step direct_temp-build-prebuilt
+run build "{{dir}}/direct_temp.tl" -o "{{dir}}/direct_temp{{exe}}" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_temp.tl:5:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+stderr not-contains E0207
 step module-check-prebuilt
 run check "{{dir}}/module.tl" --stdlib-root "{{root}}/stdlib"
 exit 1
@@ -188,7 +246,7 @@ stderr contains error[E0201]: typecheck: unbound name __tl_string_length
 stderr contains private.tl:2:4
 stderr not-contains (import
 step same-text-prebuilt
-sh for program in direct module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
+sh for program in direct direct_array direct_slice direct_temp module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
 step direct-check-source
 run check "{{dir}}/direct.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
@@ -201,6 +259,44 @@ exit 1
 stderr contains error[E0201]: typecheck: unbound name string-length
 stderr contains direct.tl:2:4
 stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_array-check-source
+run check "{{dir}}/direct_array.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_array.tl:3:6
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_array-build-source
+run build "{{dir}}/direct_array.tl" -o "{{dir}}/direct_array{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_array.tl:3:6
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_slice-check-source
+run check "{{dir}}/direct_slice.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_slice.tl:2:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_slice-build-source
+run build "{{dir}}/direct_slice.tl" -o "{{dir}}/direct_slice{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_slice.tl:2:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+step direct_temp-check-source
+run check "{{dir}}/direct_temp.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_temp.tl:5:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+stderr not-contains E0207
+step direct_temp-build-source
+run build "{{dir}}/direct_temp.tl" -o "{{dir}}/direct_temp{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name string-length
+stderr contains direct_temp.tl:5:4
+stderr contains help: string-length is provided by stdlib.string — add (import stdlib.string)
+stderr not-contains E0207
 step module-check-source
 run check "{{dir}}/module.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
@@ -298,7 +394,7 @@ stderr contains error[E0201]: typecheck: unbound name __tl_string_length
 stderr contains private.tl:2:4
 stderr not-contains (import
 step same-text-source
-sh for program in direct module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
+sh for program in direct direct_array direct_slice direct_temp module exit exit_template exit_template_shadow exit_cross_shadow int_template int_template_shadow private; do ! "{{compiler}}" check "{{dir}}/$program.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/check.err" && ! "{{compiler}}" build "{{dir}}/$program.tl" -o "{{dir}}/$program{{exe}}" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib 2> "{{dir}}/build.err" && cmp "{{dir}}/check.err" "{{dir}}/build.err" || exit 1; done
 
 # What names the function still does: an import, an own definition, and the
 # builtin `length`. A macro template's `string-length` is the builtin as well.

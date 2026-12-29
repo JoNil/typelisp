@@ -110943,6 +110943,7 @@
             (and
               (cbi.compiler-builtin-typecheck-length-call-id? builtin)
               (not (cbi.compiler-builtin-private-intrinsic-id? builtin)))
+            (cbi.compiler-builtin-typecheck-public-string-length-id? builtin)
             (cbi.compiler-builtin-typecheck-public-string-ref-id? builtin)
             (and
               (cbi.compiler-builtin-private-intrinsic-id? builtin)
