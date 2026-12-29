@@ -1,0 +1,11 @@
+# Native integration cases: inferred global initializers see their module's
+# declarations and imports, dotted module paths, SPEC 4.4.3 qualified-over-global
+# resolution, and macro-made globals (#12280).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+inferred_globals_imports|all|0,1,2|tests/integration/inferred_globals/main.tl|42|-|-|defs.tl selected.tl star.tl|-
+inferred_globals_cross_left|all|0,2|tests/integration/inferred_globals/cycle_left_first.tl|42|-|-|cycle_left.tl cycle_right.tl|-
+inferred_globals_cross_right|all|0,2|tests/integration/inferred_globals/cycle_right_first.tl|42|-|-|cycle_left.tl cycle_right.tl|-
+inferred_globals_dotted_paths|all|0,2|tests/integration/inferred_globals/dotted_paths/main.tl|42|-|-|sub/dep.tl|-
+inferred_globals_alias_over_global|all|0,2|tests/integration/inferred_globals/alias_over_global/main.tl|42|-|-|dep.tl|-
+inferred_globals_macro_made|all|0,2|tests/integration/inferred_globals/macro_made/main.tl|42|-|-|dep.tl makers.tl other.tl|-
