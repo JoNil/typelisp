@@ -8112,3 +8112,989 @@
                                   crep
                                   rooted.Closed
                                   rclean))])]))])]))]))))
+
+;; ============================================================================
+;; #7664 Handoff: Opaque Move-Only Resolved Consumer Support Generation
+;; ============================================================================
+;: Internal state for a resolved, independently verified `#7616` immutable
+;: support generation holding retained rewound `rooted.Reader`s, physical
+;: `ReaderSnapshot`s, and canonical `ComponentBinding`s.
+(defstruct VerifiedSupportGenerationState
+  (closed bool (:opaque))
+  (is-directory bool (:opaque))
+  (support-dir-name String (:opaque))
+  (cross-verifier-tag i64 (:opaque))
+  (bindings (__tl_dyn-array ComponentBinding) (:opaque))
+  (final-names (__tl_dyn-array String) (:opaque))
+  (snapshots (__tl_dyn-array rooted.ReaderSnapshot) (:opaque))
+  (readers VerifiedReaderTable (:opaque))
+  (report SupportVerifyReport (:opaque)))
+
+(define (close-verified-generation-state!
+  [state : (&mut VerifiedSupportGenerationState)]) : rooted.Outcome
+  (when state.closed (return rooted.Closed))
+  (set! state.closed true)
+  (close-reader-table! (&mut state.readers)))
+
+(define (cleanup-verified-generation-state
+  [state : VerifiedSupportGenerationState]) : unit
+  (let
+    [mut-state : VerifiedSupportGenerationState state]
+    [_ : rooted.Outcome (close-verified-generation-state! (&mut mut-state))]
+    unit))
+
+(defstruct VerifiedSupportGenerationInner
+  (:cleanup drop-verified-generation-inner)
+  (state
+    VerifiedSupportGenerationState
+    (:opaque)
+    (:cleanup cleanup-verified-generation-state)))
+
+;: Move-only, cleanup-owning resolved consumer view of one `#7616` verified
+;: immutable support generation. Retains rewound verified `rooted.Reader`s,
+;: verified physical `ReaderSnapshot`s, and canonical `ComponentBinding`s so
+;: handle/byte-aware consumers can read directly without copying and
+;: `build_consumer_snapshot` can materialize pathname-only scratch snapshots
+;: strictly from retained rooted handles.
+(defstruct VerifiedSupportGeneration
+  (:cleanup drop-verified-generation)
+  (inner VerifiedSupportGenerationInner (:opaque) (:owned)))
+
+;: Result of resolving a published `#7616` support generation into a retained
+;: move-only `VerifiedSupportGeneration`.
+(defenum ResolveSupportResult
+  (:must-use)
+  (:cleanup drop-resolve-support-result)
+  (ResolveSupportOk VerifiedSupportGeneration (:owned))
+  (ResolveSupportErr SupportVerifyReport))
+
+;: Result of querying a live `ReaderSnapshot` from a retained generation reader.
+(defenum GenerationSnapshotResult
+  (GenerationSnapshotOk rooted.ReaderSnapshot)
+  (GenerationSnapshotErr rooted.Outcome))
+
+(define (validate-canonical-bindings
+  [bindings : (& (__tl_dyn-array ComponentBinding))]) : (Tuple
+    StageFailureKind
+    i64)
+  (let
+    [n : i64 (array-length (deref bindings))]
+    (when (<= n 0) (return (tuple (EmptyPlan) -1)))
+    (when (> n max-plan-components) (return (tuple (TooManyComponents) -1)))
+    (for [i (iterator.range 0 n)]
+      (let
+        [b (& (array-ref (deref bindings) i))]
+        [rcheck : StageFailureKind (validate-role (& b.role))]
+        (unless (failure-ok? rcheck) (return (tuple rcheck i)))
+        (let
+          [ncheck : StageFailureKind (validate-component-name (& b.name))]
+          (unless (failure-ok? ncheck) (return (tuple ncheck i))))
+        (when
+          (or (< b.length 0) (> b.length default-max-component-bytes))
+          (return (tuple (LengthMismatch) i)))
+        (when
+          (> i 0)
+          (let
+            [prev-role : String
+              (string.copy (& (array-ref (deref bindings) (- i 1)).role))]
+            (when
+              (string.eq (& prev-role) (& b.role))
+              (return (tuple (DuplicateRole) i)))
+            (unless
+              (str-byte-less? (& prev-role) (& b.role))
+              (return (tuple (RecordUnsortedBindings) i)))
+            unit))
+        unit))
+    (for [i (iterator.range 0 n)]
+      (let
+        [left (& (array-ref (deref bindings) i))]
+        (for [j (iterator.range (+ i 1) n)]
+          (let
+            [right (& (array-ref (deref bindings) j))]
+            (when
+              (string.eq (& left.name) (& right.name))
+              (return (tuple (DuplicateComponentName) j)))
+            (when
+              (names-case-insensitive-eq? (& left.name) (& right.name))
+              (return (tuple (CaseInsensitiveNameCollision) j)))))))
+    (tuple (Ok) -1)))
+
+(defenum OpenGenFileResult
+  (:must-use)
+  (:cleanup drop-open-gen-file-result)
+  (OpenGenFileOk rooted.Reader (:owned) rooted.ReaderSnapshot)
+  (OpenGenFileErr FileVerifyOutcome))
+
+(define (open-and-verify-generation-file!
+  [dir : (& rooted.Directory)]
+  [file-name : (& str)]
+  [binding : (& ComponentBinding)]
+  [buffer : (&mut byte_buf.ByteBuf)]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cancel : (-> bool)]) : OpenGenFileResult
+  (when
+    (cancel)
+    (return
+      (OpenGenFileErr (FileVerifyOutcome false (Cancelled) 0 rooted.Closed))))
+  (let
+    [read-cancel
+      (lambda ([_step : fs.RootedReadStep]) : bool
+        (cancel))]
+    [reader : rooted.Reader (rooted.open-reader dir file-name read-cancel)]
+    [rstatus : rooted.Status (rooted.reader-status (& reader))]
+    (unless
+      (rooted.ok? rstatus.operation)
+      (let
+        [rclose : rooted.Outcome
+          (match rstatus.close
+            [(Closed) (rooted.close-reader! (&mut reader))]
+            [_ rstatus.close])]
+        [why : StageFailureKind
+          (match rstatus.operation
+            [(Cancelled) (Cancelled)]
+            [(WrongKind) (SupportChildKindMismatch)]
+            [_ (RootedError rstatus.operation)])]
+        (rooted.drop-reader reader)
+        (return (OpenGenFileErr (FileVerifyOutcome false why 0 rclose)))))
+    (let
+      [snap1 : rooted.ReaderSnapshot
+        (rooted.reader-snapshot (& reader) read-cancel)]
+      [snap1-err : StageFailureKind
+        (snapshot-matches-spec?
+          (& snap1)
+          binding.length
+          (copy-mode (& binding.mode)))]
+      (unless
+        (failure-ok? snap1-err)
+        (let
+          [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+          (rooted.drop-reader reader)
+          (return (OpenGenFileErr (FileVerifyOutcome false snap1-err 0 rclose)))))
+      (let
+        [rehashed : (Tuple StageFailureKind i64 sha.Sha256Digest)
+          (stream-rehash-reader!
+            (&mut reader)
+            buffer
+            binding.length
+            binding.length
+            cancel
+            false)]
+        [rh-err : StageFailureKind (tuple-ref rehashed 0)]
+        [actual-digest : sha.Sha256Digest (tuple-ref rehashed 2)]
+        (unless
+          (failure-ok? rh-err)
+          (let
+            [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+            (rooted.drop-reader reader)
+            (return (OpenGenFileErr (FileVerifyOutcome false rh-err 0 rclose)))))
+        (unless
+          (sha.digest-eq? (& actual-digest) (& binding.digest))
+          (let
+            [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+            (rooted.drop-reader reader)
+            (return
+              (OpenGenFileErr
+                (FileVerifyOutcome false (DigestMismatch) 0 rclose)))))
+        (let
+          [rw1 : rooted.Outcome
+            (rooted.rewind-reader! (&mut reader) read-cancel)]
+          (unless
+            (rooted.ok? rw1)
+            (let
+              [why : StageFailureKind
+                (match rw1
+                  [(Cancelled) (Cancelled)]
+                  [_ (RootedError rw1)])]
+              [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+              (rooted.drop-reader reader)
+              (return (OpenGenFileErr (FileVerifyOutcome false why 0 rclose))))))
+        (let
+          [vinput : VerifierInput
+            (VerifierInput
+              (string.copy (& binding.role))
+              (string.copy file-name)
+              binding.length
+              (sha.Sha256Digest (sha.digest-bytes (& binding.digest)))
+              (copy-mode (& binding.mode))
+              0)]
+          (match (component-verify (& vinput) (&mut reader))
+            [(VerifierReject code)
+              (let
+                [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+                (rooted.drop-reader reader)
+                (return
+                  (OpenGenFileErr
+                    (FileVerifyOutcome
+                      false
+                      (VerifierRejected code)
+                      code
+                      rclose))))]
+            [(VerifierAccept tag)
+              (unless
+                (= tag binding.verifier-tag)
+                (let
+                  [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
+                  (rooted.drop-reader reader)
+                  (return
+                    (OpenGenFileErr
+                      (FileVerifyOutcome
+                        false
+                        (SupportVerifierTagMismatch)
+                        tag
+                        rclose)))))
+              (let
+                [rw2 : rooted.Outcome
+                  (rooted.rewind-reader! (&mut reader) read-cancel)]
+                (unless
+                  (rooted.ok? rw2)
+                  (let
+                    [why : StageFailureKind
+                      (match rw2
+                        [(Cancelled) (Cancelled)]
+                        [_ (RootedError rw2)])]
+                    [rclose : rooted.Outcome
+                      (rooted.close-reader! (&mut reader))]
+                    (rooted.drop-reader reader)
+                    (return
+                      (OpenGenFileErr (FileVerifyOutcome false why 0 rclose))))))
+              (let
+                [snap2 : rooted.ReaderSnapshot
+                  (rooted.reader-snapshot (& reader) read-cancel)]
+                [snap2-err : StageFailureKind
+                  (snapshot-matches-spec?
+                    (& snap2)
+                    binding.length
+                    (copy-mode (& binding.mode)))]
+                (unless
+                  (and
+                    (failure-ok? snap2-err)
+                    (rooted.same-file-identity? (& snap1) (& snap2)))
+                  (let
+                    [why : StageFailureKind
+                      (if (failure-ok? snap2-err)
+                        (InputChanged)
+                        snap2-err)]
+                    [rclose : rooted.Outcome
+                      (rooted.close-reader! (&mut reader))]
+                    (rooted.drop-reader reader)
+                    (return
+                      (OpenGenFileErr (FileVerifyOutcome false why 0 rclose)))))
+                (OpenGenFileOk reader snap2))]))))))
+
+;: Independently reopen, verify, and retain a `#7616` published immutable
+;: support directory relative to `parent`, returning a move-only
+;: `VerifiedSupportGeneration` with rewound `rooted.Reader`s and snapshots.
+(define (resolve-published-support-directory!
+  [parent : (& rooted.Directory)]
+  [dir-name : (& str)]
+  [expected-bindings : (& (__tl_dyn-array ComponentBinding))]
+  [expected-cross-tag : i64]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cross-verify
+    : (-> (& ci CrossVerifyInput) (& dir rooted.Directory) VerifierDecision)]
+  [cancel : (-> bool)]) : ResolveSupportResult
+  (let
+    [bcheck : (Tuple StageFailureKind i64)
+      (validate-canonical-bindings expected-bindings)]
+    (unless
+      (failure-ok? (tuple-ref bcheck 0))
+      (return
+        (ResolveSupportErr
+          (SupportVerifyReport
+            false
+            (tuple-ref bcheck 0)
+            (tuple-ref bcheck 1)
+            0
+            rooted.Closed
+            0)))))
+  (let
+    [ncheck : StageFailureKind (validate-component-name dir-name)]
+    (unless
+      (failure-ok? ncheck)
+      (return
+        (ResolveSupportErr
+          (SupportVerifyReport false ncheck -1 0 rooted.Closed 0)))))
+  (when
+    (cancel)
+    (return
+      (ResolveSupportErr
+        (SupportVerifyReport false (Cancelled) -1 0 rooted.Closed 0))))
+  (let
+    [n : i64 (array-length (deref expected-bindings))]
+    (with
+      ([reopened
+          (rooted.reopen-directory parent dir-name cancel)
+          rooted.drop-directory])
+      (let
+        [dstatus : rooted.Status (rooted.directory-status (& reopened))]
+        (unless
+          (rooted.ok? dstatus.operation)
+          (let
+            [dclose : rooted.Outcome
+              (match dstatus.close
+                [(Closed) (rooted.close-directory! (&mut reopened))]
+                [_ dstatus.close])]
+            [why : StageFailureKind
+              (match dstatus.operation
+                [(Cancelled) (Cancelled)]
+                [_ (RootedError dstatus.operation)])]
+            (return
+              (ResolveSupportErr (SupportVerifyReport false why -1 0 dclose 0)))))
+        (when
+          (cancel)
+          (let
+            [dclose : rooted.Outcome (rooted.close-directory! (&mut reopened))]
+            (return
+              (ResolveSupportErr
+                (SupportVerifyReport false (Cancelled) -1 0 dclose 0)))))
+        (let
+          [byte-limit : i64 (* (+ n 1) 256)]
+          [listing : rooted.Listing
+            (rooted.list-directory
+              (& reopened)
+              byte-limit
+              n
+              rooted.continue-read)]
+          [agg-close : rooted.Outcome listing.status.close]
+          (when
+            (cancel)
+            (let
+              [dclose : rooted.Outcome
+                (rooted.close-directory! (&mut reopened))]
+              (return
+                (ResolveSupportErr
+                  (SupportVerifyReport
+                    false
+                    (Cancelled)
+                    -1
+                    0
+                    (merge-close-outcome agg-close dclose)
+                    0)))))
+          (unless
+            (rooted.ok? listing.status.operation)
+            (let
+              [why : StageFailureKind
+                (match listing.status.operation
+                  [(Cancelled) (Cancelled)]
+                  [(LengthMismatch) (SupportExtraChild)]
+                  [_ (RootedError listing.status.operation)])]
+              [dclose : rooted.Outcome
+                (rooted.close-directory! (&mut reopened))]
+              (return
+                (ResolveSupportErr
+                  (SupportVerifyReport
+                    false
+                    why
+                    -1
+                    0
+                    (merge-close-outcome agg-close dclose)
+                    0)))))
+          (when
+            (> listing.count n)
+            (let
+              [dclose : rooted.Outcome
+                (rooted.close-directory! (&mut reopened))]
+              (return
+                (ResolveSupportErr
+                  (SupportVerifyReport
+                    false
+                    (SupportExtraChild)
+                    -1
+                    0
+                    (merge-close-outcome agg-close dclose)
+                    0)))))
+          (let
+            [seen : (__tl_dyn-array bool) (__tl_make-array bool n)]
+            [names-len : i64 (string.string-length (& listing.names))]
+            [pos : i64 0]
+            [parsed : i64 0]
+            (for [i (iterator.range 0 n)]
+              (set! (array-ref seen i) false))
+            (while (< pos names-len)
+              (let
+                [end : i64 pos]
+                (while (and
+                  (< end names-len)
+                  (!= (string.char-at (& listing.names) end) (cast 0 : char)))
+                  (+= end 1))
+                (let
+                  [child : String
+                    (string.substring (& listing.names) pos (- end pos))]
+                  [idx : i64 (find-binding-by-name expected-bindings (& child))]
+                  (when
+                    (or (< idx 0) (array-ref seen idx))
+                    (let
+                      [dclose : rooted.Outcome
+                        (rooted.close-directory! (&mut reopened))]
+                      (return
+                        (ResolveSupportErr
+                          (SupportVerifyReport
+                            false
+                            (SupportExtraChild)
+                            idx
+                            0
+                            (merge-close-outcome agg-close dclose)
+                            0)))))
+                  (set! (array-ref seen idx) true)
+                  (+= parsed 1))
+                (set! pos (+ end 1))))
+            (when
+              (!= parsed listing.count)
+              (let
+                [dclose : rooted.Outcome
+                  (rooted.close-directory! (&mut reopened))]
+                (return
+                  (ResolveSupportErr
+                    (SupportVerifyReport
+                      false
+                      (if (< parsed n)
+                        (SupportMissingChild)
+                        (SupportExtraChild))
+                      -1
+                      0
+                      (merge-close-outcome agg-close dclose)
+                      0)))))
+            (for [i (iterator.range 0 n)]
+              (unless
+                (array-ref seen i)
+                (let
+                  [dclose : rooted.Outcome
+                    (rooted.close-directory! (&mut reopened))]
+                  (return
+                    (ResolveSupportErr
+                      (SupportVerifyReport
+                        false
+                        (SupportMissingChild)
+                        i
+                        0
+                        (merge-close-outcome agg-close dclose)
+                        0)))))))
+          (let
+            [buf : byte_buf.ByteBuf
+              (byte_buf.from-array (__tl_make-array u8 stream-buffer-bytes))]
+            [child-names : (__tl_dyn-array String) (__tl_make-array String n)]
+            [gen-inner : VerifiedSupportGenerationInner
+              (VerifiedSupportGenerationInner
+                (VerifiedSupportGenerationState
+                  false
+                  true
+                  (string.copy dir-name)
+                  expected-cross-tag
+                  (copy-bindings expected-bindings)
+                  (__tl_make-array String 0)
+                  (__tl_make-array)
+                  (empty-reader-table)
+                  (SupportVerifyReport true (Ok) -1 0 rooted.Closed 0)))]
+            (for [i (iterator.range 0 n)]
+              (let
+                [b (& (array-ref (deref expected-bindings) i))]
+                (match (open-and-verify-generation-file!
+                  (& reopened)
+                  (& b.name)
+                  b
+                  (&mut buf)
+                  component-verify
+                  cancel)
+                  [(OpenGenFileErr fv)
+                    (set! agg-close (merge-close-outcome agg-close fv.close))
+                    (let
+                      [rc : rooted.Outcome
+                        (close-verified-generation-state!
+                          (&mut gen-inner.state))]
+                      [dc : rooted.Outcome
+                        (rooted.close-directory! (&mut reopened))]
+                      (drop-verified-generation-inner gen-inner)
+                      (return
+                        (ResolveSupportErr
+                          (SupportVerifyReport
+                            false
+                            fv.failure
+                            i
+                            fv.verifier-code
+                            (merge-close-outcome
+                              (merge-close-outcome agg-close rc)
+                              dc)
+                            0))))]
+                  [(OpenGenFileOk reader snap2)
+                    (__tl_array-push! gen-inner.state.readers.slots reader)
+                    (__tl_array-push! gen-inner.state.readers.live true)
+                    (__tl_array-push! gen-inner.state.snapshots snap2)
+                    (set! (array-ref child-names i) (string.copy (& b.name)))])))
+            (let
+              [cinput : CrossVerifyInput
+                (CrossVerifyInput
+                  true
+                  (string.copy dir-name)
+                  (copy-strings (& child-names))
+                  (copy-bindings expected-bindings))]
+              (match (cross-verify (& cinput) (& reopened))
+                [(VerifierReject code)
+                  (let
+                    [rc : rooted.Outcome
+                      (close-verified-generation-state! (&mut gen-inner.state))]
+                    [dc : rooted.Outcome
+                      (rooted.close-directory! (&mut reopened))]
+                    (drop-verified-generation-inner gen-inner)
+                    (return
+                      (ResolveSupportErr
+                        (SupportVerifyReport
+                          false
+                          (CrossVerifierRejected code)
+                          -1
+                          code
+                          (merge-close-outcome
+                            (merge-close-outcome agg-close rc)
+                            dc)
+                          0))))]
+                [(VerifierAccept ctag)
+                  (unless
+                    (= ctag expected-cross-tag)
+                    (let
+                      [rc : rooted.Outcome
+                        (close-verified-generation-state!
+                          (&mut gen-inner.state))]
+                      [dc : rooted.Outcome
+                        (rooted.close-directory! (&mut reopened))]
+                      (drop-verified-generation-inner gen-inner)
+                      (return
+                        (ResolveSupportErr
+                          (SupportVerifyReport
+                            false
+                            (SupportVerifierTagMismatch)
+                            -1
+                            ctag
+                            (merge-close-outcome
+                              (merge-close-outcome agg-close rc)
+                              dc)
+                            0)))))
+                  (let
+                    [id-check : rooted.Status
+                      (rooted.directory-at parent dir-name (& reopened))]
+                    (set!
+                      agg-close
+                      (merge-close-outcome agg-close id-check.close))
+                    (unless
+                      (rooted.ok? id-check.operation)
+                      (let
+                        [rc : rooted.Outcome
+                          (close-verified-generation-state!
+                            (&mut gen-inner.state))]
+                        [dc : rooted.Outcome
+                          (rooted.close-directory! (&mut reopened))]
+                        (drop-verified-generation-inner gen-inner)
+                        (return
+                          (ResolveSupportErr
+                            (SupportVerifyReport
+                              false
+                              (RootedError id-check.operation)
+                              -1
+                              0
+                              (merge-close-outcome
+                                (merge-close-outcome agg-close rc)
+                                dc)
+                              0))))))
+                  (let
+                    [dc : rooted.Outcome
+                      (rooted.close-directory! (&mut reopened))]
+                    (set! agg-close (merge-close-outcome agg-close dc))
+                    (unless
+                      (outcome-ok-or-closed? agg-close)
+                      (let
+                        [rc : rooted.Outcome
+                          (close-verified-generation-state!
+                            (&mut gen-inner.state))]
+                        (drop-verified-generation-inner gen-inner)
+                        (return
+                          (ResolveSupportErr
+                            (SupportVerifyReport
+                              false
+                              (RootedError agg-close)
+                              -1
+                              0
+                              (merge-close-outcome agg-close rc)
+                              0)))))
+                    (set! gen-inner.state.cross-verifier-tag ctag)
+                    (set! gen-inner.state.final-names child-names)
+                    (set!
+                      gen-inner.state.report
+                      (SupportVerifyReport true (Ok) -1 0 agg-close ctag))
+                    (ResolveSupportOk (VerifiedSupportGeneration gen-inner)))]))))))))
+
+;: Independently reopen, verify, and retain `#7616` declared immutable support
+;: files relative to `parent`, returning a move-only `VerifiedSupportGeneration`.
+(define (resolve-published-support-files!
+  [parent : (& rooted.Directory)]
+  [targets : (& (__tl_dyn-array SupportFileTarget))]
+  [expected-bindings : (& (__tl_dyn-array ComponentBinding))]
+  [expected-cross-tag : i64]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cross-verify
+    : (-> (& ci CrossVerifyInput) (& dir rooted.Directory) VerifierDecision)]
+  [cancel : (-> bool)]) : ResolveSupportResult
+  (let
+    [bcheck : (Tuple StageFailureKind i64)
+      (validate-canonical-bindings expected-bindings)]
+    (unless
+      (failure-ok? (tuple-ref bcheck 0))
+      (return
+        (ResolveSupportErr
+          (SupportVerifyReport
+            false
+            (tuple-ref bcheck 0)
+            (tuple-ref bcheck 1)
+            0
+            rooted.Closed
+            0)))))
+  (let
+    [n : i64 (array-length (deref expected-bindings))]
+    (when
+      (!= (array-length (deref targets)) n)
+      (return
+        (ResolveSupportErr
+          (SupportVerifyReport
+            false
+            (SupportTargetRoleMismatch)
+            -1
+            0
+            rooted.Closed
+            0))))
+    (let
+      [ordered-names : (__tl_dyn-array String) (__tl_make-array String n)]
+      [filled : (__tl_dyn-array bool) (__tl_make-array bool n)]
+      (for [i (iterator.range 0 n)]
+        (set! (array-ref filled i) false))
+      (for [i (iterator.range 0 n)]
+        (let
+          [t (& (array-ref (deref targets) i))]
+          [idx : i64 (find-binding-by-role expected-bindings (& t.role))]
+          (when
+            (or (< idx 0) (array-ref filled idx))
+            (return
+              (ResolveSupportErr
+                (SupportVerifyReport
+                  false
+                  (SupportTargetRoleMismatch)
+                  i
+                  0
+                  rooted.Closed
+                  0))))
+          (let
+            [nc : StageFailureKind (validate-component-name (& t.name))]
+            (unless
+              (failure-ok? nc)
+              (return
+                (ResolveSupportErr
+                  (SupportVerifyReport false nc idx 0 rooted.Closed 0)))))
+          (set! (array-ref filled idx) true)
+          (set! (array-ref ordered-names idx) (string.copy (& t.name)))))
+      (for [i (iterator.range 0 n)]
+        (for [j (iterator.range (+ i 1) n)]
+          (when
+            (string.eq
+              (& (array-ref ordered-names i))
+              (& (array-ref ordered-names j)))
+            (return
+              (ResolveSupportErr
+                (SupportVerifyReport
+                  false
+                  (SupportDuplicateTargetName)
+                  j
+                  0
+                  rooted.Closed
+                  0))))
+          (when
+            (names-case-insensitive-eq?
+              (& (array-ref ordered-names i))
+              (& (array-ref ordered-names j)))
+            (return
+              (ResolveSupportErr
+                (SupportVerifyReport
+                  false
+                  (SupportCaseInsensitiveTargetCollision)
+                  j
+                  0
+                  rooted.Closed
+                  0))))))
+      (let
+        [buf : byte_buf.ByteBuf
+          (byte_buf.from-array (__tl_make-array u8 stream-buffer-bytes))]
+        [agg-close : rooted.Outcome rooted.Closed]
+        [gen-inner : VerifiedSupportGenerationInner
+          (VerifiedSupportGenerationInner
+            (VerifiedSupportGenerationState
+              false
+              false
+              ""
+              expected-cross-tag
+              (copy-bindings expected-bindings)
+              (__tl_make-array String 0)
+              (__tl_make-array)
+              (empty-reader-table)
+              (SupportVerifyReport true (Ok) -1 0 rooted.Closed 0)))]
+        (for [i (iterator.range 0 n)]
+          (let
+            [b (& (array-ref (deref expected-bindings) i))]
+            (match (open-and-verify-generation-file!
+              parent
+              (& (array-ref ordered-names i))
+              b
+              (&mut buf)
+              component-verify
+              cancel)
+              [(OpenGenFileErr fv)
+                (set! agg-close (merge-close-outcome agg-close fv.close))
+                (let
+                  [rc : rooted.Outcome
+                    (close-verified-generation-state! (&mut gen-inner.state))]
+                  (drop-verified-generation-inner gen-inner)
+                  (return
+                    (ResolveSupportErr
+                      (SupportVerifyReport
+                        false
+                        fv.failure
+                        i
+                        fv.verifier-code
+                        (merge-close-outcome agg-close rc)
+                        0))))]
+              [(OpenGenFileOk reader snap2)
+                (__tl_array-push! gen-inner.state.readers.slots reader)
+                (__tl_array-push! gen-inner.state.readers.live true)
+                (__tl_array-push! gen-inner.state.snapshots snap2)])))
+        (let
+          [cinput : CrossVerifyInput
+            (CrossVerifyInput
+              false
+              ""
+              (copy-strings (& ordered-names))
+              (copy-bindings expected-bindings))]
+          (match (cross-verify (& cinput) parent)
+            [(VerifierReject code)
+              (let
+                [rc : rooted.Outcome
+                  (close-verified-generation-state! (&mut gen-inner.state))]
+                (drop-verified-generation-inner gen-inner)
+                (ResolveSupportErr
+                  (SupportVerifyReport
+                    false
+                    (CrossVerifierRejected code)
+                    -1
+                    code
+                    (merge-close-outcome agg-close rc)
+                    0)))]
+            [(VerifierAccept ctag)
+              (if (= ctag expected-cross-tag)
+                (begin
+                  (set! gen-inner.state.cross-verifier-tag ctag)
+                  (set! gen-inner.state.final-names ordered-names)
+                  (set!
+                    gen-inner.state.report
+                    (SupportVerifyReport true (Ok) -1 0 agg-close ctag))
+                  (ResolveSupportOk (VerifiedSupportGeneration gen-inner)))
+                (let
+                  [rc : rooted.Outcome
+                    (close-verified-generation-state! (&mut gen-inner.state))]
+                  (drop-verified-generation-inner gen-inner)
+                  (ResolveSupportErr
+                    (SupportVerifyReport
+                      false
+                      (SupportVerifierTagMismatch)
+                      -1
+                      ctag
+                      (merge-close-outcome agg-close rc)
+                      0))))]))))))
+
+;: Resolve a `#7616` canonical `RecordSupportRef` list relative to `parent` into
+;: a move-only `VerifiedSupportGeneration`. Rejects empty, mixed directory/files,
+;: unsorted, or invalid references before opening any file.
+(define (resolve-record-support-refs!
+  [parent : (& rooted.Directory)]
+  [refs : (& (__tl_dyn-array RecordSupportRef))]
+  [expected-cross-tag : i64]
+  [component-verify
+    : (-> (& vi VerifierInput) (&mut rd rooted.Reader) VerifierDecision)]
+  [cross-verify
+    : (-> (& ci CrossVerifyInput) (& dir rooted.Directory) VerifierDecision)]
+  [cancel : (-> bool)]) : ResolveSupportResult
+  (let
+    [n : i64 (array-length (deref refs))]
+    (when
+      (<= n 0)
+      (return
+        (ResolveSupportErr
+          (SupportVerifyReport false (EmptyPlan) -1 0 rooted.Closed 0))))
+    (let
+      [first-dir : String
+        (string.copy (& (array-ref (deref refs) 0).support-dir))]
+      [is-dir : bool (not (string.eq (& first-dir) ""))]
+      [bindings : (__tl_dyn-array ComponentBinding)
+        (__tl_make-array ComponentBinding n)]
+      [targets : (__tl_dyn-array SupportFileTarget)
+        (__tl_make-array SupportFileTarget n)]
+      (for [i (iterator.range 0 n)]
+        (let
+          [r (& (array-ref (deref refs) i))]
+          (unless
+            (string.eq (& r.support-dir) (& first-dir))
+            (return
+              (ResolveSupportErr
+                (SupportVerifyReport
+                  false
+                  (RecordBindingMismatch)
+                  i
+                  0
+                  rooted.Closed
+                  0))))
+          (set!
+            (array-ref bindings i)
+            (ComponentBinding
+              (string.copy (& r.role))
+              (string.copy (& r.name))
+              r.length
+              (sha.Sha256Digest (sha.digest-bytes (& r.digest)))
+              (copy-mode (& r.mode))
+              r.verifier-tag))
+          (set!
+            (array-ref targets i)
+            (SupportFileTarget
+              (string.copy (& r.role))
+              (string.copy (& r.name))))))
+      (if is-dir
+        (resolve-published-support-directory!
+          parent
+          (& first-dir)
+          (& bindings)
+          expected-cross-tag
+          component-verify
+          cross-verify
+          cancel)
+        (resolve-published-support-files!
+          parent
+          (& targets)
+          (& bindings)
+          expected-cross-tag
+          component-verify
+          cross-verify
+          cancel)))))
+
+;: True when `gen` has been closed.
+(define (generation-closed? [gen : (& VerifiedSupportGeneration)]) : bool
+  gen.inner.state.closed)
+
+;: Borrow the verification report retained inside `VerifiedSupportGeneration`.
+(define (generation-report [gen : (& g VerifiedSupportGeneration)]) : (&
+    g
+    SupportVerifyReport)
+  (& gen.inner.state.report))
+
+;: True when `gen` was resolved from a published immutable support directory.
+(define (generation-is-directory? [gen : (& VerifiedSupportGeneration)]) : bool
+  gen.inner.state.is-directory)
+
+;: Borrow the canonical support directory name (empty for declared files mode).
+(define (generation-support-dir-name [gen : (& g VerifiedSupportGeneration)]) : (&
+    g
+    str)
+  (& gen.inner.state.support-dir-name))
+
+;: Cross-artifact verifier tag recorded for `gen`.
+(define (generation-cross-verifier-tag [gen : (& VerifiedSupportGeneration)]) : i64
+  gen.inner.state.cross-verifier-tag)
+
+;: Number of verified components retained in `gen`.
+(define (generation-component-count [gen : (& VerifiedSupportGeneration)]) : i64
+  (array-length gen.inner.state.bindings))
+
+;: Borrow the `index`th canonical verified `ComponentBinding` in `gen`.
+(define (generation-binding-at
+  [gen : (& g VerifiedSupportGeneration)]
+  [index : i64]) : (& g ComponentBinding)
+  (& (array-ref gen.inner.state.bindings index)))
+
+;: Borrow the `index`th published one-component name in `gen`.
+(define (generation-final-name-at
+  [gen : (& g VerifiedSupportGeneration)]
+  [index : i64]) : (& g str)
+  (& (array-ref gen.inner.state.final-names index)))
+
+;: Borrow the `index`th verified physical `ReaderSnapshot` captured at resolution.
+(define (generation-snapshot-at
+  [gen : (& g VerifiedSupportGeneration)]
+  [index : i64]) : (& g rooted.ReaderSnapshot)
+  (& (array-ref gen.inner.state.snapshots index)))
+
+;: Find the canonical index of `role` in `gen`, or -1 when absent or closed.
+(define (generation-find-role
+  [gen : (& VerifiedSupportGeneration)]
+  [role : (& str)]) : i64
+  (when gen.inner.state.closed (return -1))
+  (find-binding-by-role (& gen.inner.state.bindings) role))
+
+;: Query a fresh physical `ReaderSnapshot` from the `index`th retained reader.
+(define (generation-current-snapshot
+  [gen : (& VerifiedSupportGeneration)]
+  [index : i64]
+  [cancel : (-> fs.RootedReadStep bool)]) : GenerationSnapshotResult
+  (when
+    (or
+      gen.inner.state.closed
+      (< index 0)
+      (>= index (array-length gen.inner.state.readers.live))
+      (not (array-ref gen.inner.state.readers.live index)))
+    (return (GenerationSnapshotErr rooted.Closed)))
+  (GenerationSnapshotOk
+    (rooted.reader-snapshot
+      (& (array-ref gen.inner.state.readers.slots index))
+      cancel)))
+
+;: Direct zero-copy read from the `index`th retained verified reader.
+(define (generation-read-into!
+  [gen : (&mut VerifiedSupportGeneration)]
+  [index : i64]
+  [storage : (&mut bytes)]
+  [count : i64]
+  [cancel : (-> fs.RootedReadStep bool)]) : rooted.ReadResult
+  (when
+    (or
+      gen.inner.state.closed
+      (< index 0)
+      (>= index (array-length gen.inner.state.readers.live))
+      (not (array-ref gen.inner.state.readers.live index)))
+    (return (Err rooted.Closed)))
+  (rooted.read-into!
+    (&mut (array-ref gen.inner.state.readers.slots index))
+    storage
+    count
+    cancel))
+
+;: Rewind the `index`th retained verified reader back to byte offset zero.
+(define (generation-rewind-reader!
+  [gen : (&mut VerifiedSupportGeneration)]
+  [index : i64]
+  [cancel : (-> fs.RootedReadStep bool)]) : rooted.Outcome
+  (when
+    (or
+      gen.inner.state.closed
+      (< index 0)
+      (>= index (array-length gen.inner.state.readers.live))
+      (not (array-ref gen.inner.state.readers.live index)))
+    (return rooted.Closed))
+  (rooted.rewind-reader!
+    (&mut (array-ref gen.inner.state.readers.slots index))
+    cancel))
+
+;: Close all retained readers in place, marking `gen` closed so any subsequent
+;: read or snapshot attempt is deterministically rejected.
+(define (close-verified-generation-in-place!
+  [gen : (&mut VerifiedSupportGeneration)]) : rooted.Outcome
+  (close-verified-generation-state! (&mut gen.inner.state)))
+
+;: Explicitly consume `gen` and close all retained verified readers once.
+(define (close-verified-generation! [gen : VerifiedSupportGeneration]) : rooted.Outcome
+  (let
+    [inner : VerifiedSupportGenerationInner gen.inner]
+    [res : rooted.Outcome (close-verified-generation-state! (&mut inner.state))]
+    (drop-verified-generation-inner inner)
+    res))
