@@ -2027,8 +2027,19 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       [bad-paths : cli_svec.Vec (cli_svec.new)]
       [bad-inputs : build_run.SourceToolNativeLink
         (build_run.clone-source-tool-link-inputs (& inputs))]
+      [path-mode : win_plan.WindowsPathMode
+        (cfg
+          windows
+          (win_plan.WindowsHostPaths)
+          (if (win_plan.windows-absolute-path? (& work-dir))
+            (win_plan.WindowsHostPaths)
+            (win_plan.PosixFakeToolHostPaths)))]
       [expected-staged : String
-        (str_cat.str-cat (string.copy (& obj)) ".a0.lib")]
+        (native_tools.compiler-invocation-path
+          (& (str_cat.str-cat (string.copy (& obj)) ".a0.lib"))
+          (& tools.cwd))]
+      [expected-staged-arg : String
+        (win_plan.normalize-host-path (& expected-staged) (& path-mode))]
       (pa.add!
         (&mut inputs.facts.archives)
         (pa.Archive
@@ -2098,7 +2109,9 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
                 [argv : process.ProcessStringList
                   (process.command-argv (& plan.command))]
                 (test.assert-true
-                  (source-tool-string-list-contains? argv (& expected-staged))
+                  (source-tool-string-list-contains?
+                    argv
+                    (& expected-staged-arg))
                   "passes staged archive path to linker")
                 (test.assert-true
                   (not (source-tool-string-list-contains? argv (& deep-lib)))
