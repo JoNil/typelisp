@@ -17,9 +17,7 @@
     [module-name : Expr
       (expr-var
         (comptime.string-append
-          (comptime.string-append
-            "stdlib.result.test_user.generated."
-            (type-key T))
+          (comptime.string-append "result.test_user.generated." (type-key T))
           (comptime.string-append "." (type-key E))))]
     `(begin
       (module ,module-name)

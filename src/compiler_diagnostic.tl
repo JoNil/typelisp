@@ -1338,7 +1338,7 @@
     [(= index 19) "compile-time constraint"]
     [(= index 20) "unsafe callable effect erasure"]
     [(= index 21) "global written outside its module"]
-    [(= index 22) "opaque representation used outside its module family"]
+    [(= index 22) "opaque representation or reserved stdlib namespace"]
     [(= index 23) "call may write a borrowed global"]
     [(= index 24) "unbalanced delimiter"]
     [(= index 25) "malformed token"]

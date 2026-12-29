@@ -5,4 +5,4 @@ buffered_io_undischarged_reject|check-fail|tests/safety/buffered_io_undischarged
 buffered_io_shared_write_reject|check-fail|tests/safety/buffered_io_shared_write_reject.tl|-|call `buffered.flush` argument 1 type mismatch: expected (&mut stdlib.io.buffered/BufWriter)
 buffered_io_thread_move_reject|check-fail|tests/safety/buffered_io_thread_move_reject.tl|-|cleanup-required resources cannot cross thread boundaries
 buffered_io_arena_escape_reject|check-fail|tests/safety/buffered_io_arena_escape_reject.tl|-|region value would escape
-buffered_io_provider_spoof_reject|check-fail|tests/safety/buffered_io_provider_spoof_reject.tl|-|cannot access a private field of stdlib.io/FileHandle with an opaque field outside its module family
+buffered_io_provider_spoof_reject|check-fail|tests/safety/buffered_io_provider_spoof_reject.tl|-|error[E0221]: typecheck: module `stdlib.io.extra` is reserved for the stdlib
