@@ -7758,3 +7758,522 @@
         (<= (- alloc-64m alloc-4k) 1048576)
         "64 MiB total alloc delta vs 4 KiB is bounded (< 1 MiB)"))
     (cleanup-test-tree (& root))))
+
+(cfg
+  (not windows)
+  (define (linux-probe-next-fd [path : (& str)]) : i64
+    (let
+      [cpath (io.c-string path)]
+      [fd : i64
+        (unsafe
+          (syscall
+            2
+            (cast
+              (ptr->int (ptr-cast (__tl_array-data cpath) : (Ptr u8)))
+              : i64)
+            0
+            0))]
+      (when
+        (>= fd 0)
+        (let
+          [_ : i64
+            (unsafe
+              (syscall 3 fd))]
+          unit))
+      fd)))
+
+(cfg
+  (not windows)
+  (define (linux-lower-nofile-limit! [cur : i64]) : i64
+    (let
+      [rl : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [g : i64
+        (unsafe
+          (syscall
+            97
+            7
+            (cast (ptr->int (ptr-cast (__tl_array-data rl) : (Ptr i64))) : i64)))]
+      (when (< g 0) (return g))
+      (let
+        [old-cur : i64 (array-ref rl 0)]
+        (when (< cur old-cur) (set! (array-ref rl 0) cur))
+        (unsafe
+          (syscall
+            160
+            7
+            (cast (ptr->int (ptr-cast (__tl_array-data rl) : (Ptr i64))) : i64)))))))
+
+;; Globals for Linux EMFILE post-rename observation regression test.
+(define test-emfile-dummy-path : String
+  "")
+(define test-emfile-cancel-calls : i64
+  0)
+(define test-emfile-triggered : bool
+  false)
+(define test-emfile-hit-limit : bool
+  false)
+
+;; Safe stdlib-only `(-> bool)` hook (zero raw syscalls): right before
+;; `renameat2` (3rd cancel poll in `FileData` `SupportDirectory` mode), exhaust
+;; the forked child's lowered `RLIMIT_NOFILE` so any post-rename `openat2`
+;; would fail with `EMFILE`.
+(define (exhaust-fds-before-rename-hook) : bool
+  (+= test-emfile-cancel-calls 1)
+  (when
+    (= test-emfile-cancel-calls 3)
+    (set! test-emfile-triggered true)
+    (for [_i (iterator.range 0 64)]
+      (let
+        [tok : i64
+          (unsafe
+            (io.file-open-status (string.copy (& test-emfile-dummy-path)) 0))]
+        (when
+          (< tok 0)
+          (when (= tok -24) (set! test-emfile-hit-limit true))
+          (break)))))
+  false)
+
+;; Globals for relocated-stage defense-in-depth check in `cross-verify`.
+(define test-reloc-src : String
+  "")
+(define test-reloc-dst : String
+  "")
+(define test-reloc-reject? : bool
+  false)
+
+(define (relocate-stage-cross-verifier
+  [_input : (& txn.CrossVerifyInput)]
+  [_dir : (& rooted.Directory)]) : txn.VerifierDecision
+  (when
+    (!= (fs.rename-status (& test-reloc-src) (& test-reloc-dst)) 0)
+    (return (txn.VerifierReject -999)))
+  (if test-reloc-reject?
+    (txn.VerifierReject -77)
+    (txn.VerifierAccept 7616)))
+
+;; 27. Regression for Finding 1: Linux `SupportDirectory` publication uses
+;;     `publish-entry!` as a single non-retracting linearization point (no
+;;     post-rename observation open or move-back), closes `stage-dir` cleanly
+;;     without calling `cleanup-with-stage-dir!`, and gates `SupportDirectory`
+;;     cleanup unlinks on `stage-identity`.
+(test
+  support-dir-linux-no-retraction-and-identity-gated-cleanup
+  (let
+    [root (make-test-root "typelisp-txn-support-noretract")]
+    [out (join-path (& root) "out")]
+    [dummy (join-path (& root) "dummy.txt")]
+    [cfg (txn.default-stage-config)]
+    (make-dir-checked (& out))
+    (write-raw-file (& dummy) "fd-filler")
+    ;; Part A (Linux): Exhaust all free fds right before `renameat2` in an
+    ;; isolated forked child so any post-rename `openat2` would hit `EMFILE`.
+    ;; Publication must still succeed fresh with zero retraction or unlink.
+    (cfg
+      (not windows)
+      (let
+        [out-emfile (join-path (& root) "out-emfile")]
+        (make-dir-checked (& out-emfile))
+        (let
+          [pid : i64 (linux-fork)]
+          (if (= pid 0)
+            (let
+              [v
+                (make-verified-two-support
+                  (& out-emfile)
+                  (txn.FileData)
+                  "ELF!-emfile-tool"
+                  "M{\"emfile\":true}"
+                  (& cfg)
+                  txn.accept-all-verifier)]
+              [next-fd : i64 (linux-probe-next-fd (& dummy))]
+              (when (< next-fd 0) (io.linux-exit 11))
+              (when
+                (< (linux-lower-nofile-limit! (+ next-fd 8)) 0)
+                (io.linux-exit 12))
+              (set! test-emfile-dummy-path (string.copy (& dummy)))
+              (set! test-emfile-cancel-calls 0)
+              (set! test-emfile-triggered false)
+              (set! test-emfile-hit-limit false)
+              (let
+                [req
+                  (txn.default-support-dir-request "gen-emfile" (txn.FileData))]
+                (match (txn.publish-support!
+                  v
+                  (& req)
+                  txn.accept-all-verifier
+                  test-cross-verifier
+                  exhaust-fds-before-rename-hook)
+                  [(PublishSupportErr _) (io.linux-exit 13)]
+                  [(PublishSupportOk pub)
+                    (unless test-emfile-triggered (io.linux-exit 14))
+                    (unless test-emfile-hit-limit (io.linux-exit 15))
+                    (unless
+                      (match (txn.published-support-report (& pub)).status
+                        [(SupportPublishedFresh) true]
+                        [_ false])
+                      (io.linux-exit 16))
+                    (unless
+                      (match (txn.published-support-report (& pub)).ownership
+                        [(OwnershipSharedPublished) true]
+                        [_ false])
+                      (io.linux-exit 17))
+                    (let
+                      [_ (txn.abort-published-support! pub)]
+                      (io.linux-exit 0))])))
+            (let
+              [st : i64 (linux-waitpid-status pid)]
+              [exit-code : i64 (/ (bit-and st 65280) 256)]
+              (test.assert-i64-eq
+                (bit-and st 127)
+                0
+                "emfile child exited normally")
+              (test.assert-i64-eq
+                exit-code
+                0
+                "emfile post-rename observation immunity child succeeded")
+              (test.assert-true
+                (string.eq
+                  (&
+                    (read-raw-string
+                      (&
+                        (join-path
+                          (& (join-path (& out-emfile) "gen-emfile"))
+                          "tool.bin"))))
+                  "ELF!-emfile-tool")
+                "published tool.bin intact after EMFILE right before rename")
+              (test.assert-true
+                (string.eq
+                  (&
+                    (read-raw-string
+                      (&
+                        (join-path
+                          (& (join-path (& out-emfile) "gen-emfile"))
+                          "info.dat"))))
+                  "M{\"emfile\":true}")
+                "published info.dat intact after EMFILE right before rename")))))
+      unit)
+    ;; Part B: Injected post-publish errors (`SupportFaultParentFlushFailure`
+    ;; on Linux Namespace, `SupportFaultCleanupCloseFailure` on all platforms)
+    ;; never retract or unlink published support.
+    (let
+      [v-close
+        (make-verified-two-support
+          (& out)
+          (txn.FileData)
+          "ELF!-post-close"
+          "M{\"c\":1}"
+          (& cfg)
+          txn.accept-all-verifier)]
+      [sname (string.copy (txn.verified-stage-name (& v-close)))]
+      [req-close
+        (txn.SupportPublishRequest
+          (txn.SupportDirectory (string.copy "gen-post-close"))
+          (txn.FileData)
+          (txn.SupportFaultCleanupCloseFailure))]
+      (match (txn.publish-support!
+        v-close
+        (& req-close)
+        txn.accept-all-verifier
+        test-cross-verifier
+        rooted.never-cancelled)
+        [(PublishSupportErr _)
+          (test.assert-true
+            false
+            "stage-close failure after publish still returns PublishedSupport")]
+        [(PublishSupportOk pub)
+          (let
+            [rep (txn.published-support-report (& pub))]
+            (test.assert-true
+              (and
+                (match rep.status
+                  [(SupportPublishedFresh) true]
+                  [_ false])
+                (match rep.ownership
+                  [(OwnershipSharedPublished) true]
+                  [_ false])
+                (match rep.cleanup.stage-close
+                  [(CloseFailure) true]
+                  [_ false])
+                (not (txn.cleanup-ok? (& rep.cleanup))))
+              "post-publish stage-close failure reported independently"))
+          (let
+            [_ (txn.abort-published-support! pub)]
+            unit)])
+      (test.assert-true
+        (not (entry-exists? (& (join-path (& out) (& sname)))))
+        "stage name not retracted after post-publish close error")
+      (test.assert-true
+        (string.eq
+          (&
+            (read-raw-string
+              (&
+                (join-path (& (join-path (& out) "gen-post-close")) "tool.bin"))))
+          "ELF!-post-close")
+        "published tool.bin survives post-publish stage-close failure"))
+    (cfg
+      (not windows)
+      (let
+        [v-flush
+          (make-verified-two-support
+            (& out)
+            (txn.Namespace)
+            "ELF!-post-flush"
+            "M{\"f\":1}"
+            (& cfg)
+            txn.accept-all-verifier)]
+        [sname (string.copy (txn.verified-stage-name (& v-flush)))]
+        [req-flush
+          (txn.SupportPublishRequest
+            (txn.SupportDirectory (string.copy "gen-post-flush"))
+            (txn.Namespace)
+            (txn.SupportFaultParentFlushFailure))]
+        (match (txn.publish-support!
+          v-flush
+          (& req-flush)
+          txn.accept-all-verifier
+          test-cross-verifier
+          rooted.never-cancelled)
+          [(PublishSupportOk pub)
+            (let
+              [_ (txn.abort-published-support! pub)]
+              (test.assert-true false "parent flush failure must fail"))]
+          [(PublishSupportErr rep)
+            (test.assert-true
+              (and
+                (match rep.status
+                  [(SupportDurabilityFailed) true]
+                  [_ false])
+                (match rep.ownership
+                  [(OwnershipSharedPublished) true]
+                  [_ false]))
+              "post-publish parent flush failure reports shared ownership")])
+        (test.assert-true
+          (not (entry-exists? (& (join-path (& out) (& sname)))))
+          "stage name not retracted after post-publish parent flush failure")
+        (test.assert-true
+          (string.eq
+            (&
+              (read-raw-string
+                (&
+                  (join-path
+                    (& (join-path (& out) "gen-post-flush"))
+                    "tool.bin"))))
+            "ELF!-post-flush")
+          "published tool.bin survives post-publish parent flush failure"))
+      unit)
+    ;; Part C (Linux): If stage is moved to another name before publication
+    ;; (both when cross-verify accepts and when cross-verify rejects),
+    ;; `SupportDirectory` cleanup sees `stage-identity` failure and MUST NOT
+    ;; unlink any files out of the moved directory.
+    (cfg
+      (not windows)
+      (for [subcase (iterator.range 0 2)]
+        (let
+          [target-name
+            (if (= subcase 0)
+              (string.copy "gen-reloc-accept")
+              (string.copy "gen-reloc-reject"))]
+          [v
+            (make-verified-two-support
+              (& out)
+              (txn.FileData)
+              "ELF!-reloc-keep"
+              "M{\"keep\":1}"
+              (& cfg)
+              txn.accept-all-verifier)]
+          [sname (string.copy (txn.verified-stage-name (& v)))]
+          [stage-path (join-path (& out) (& sname))]
+          [moved-path (join-path (& out) (& target-name))]
+          [req (txn.default-support-dir-request (& target-name) (txn.FileData))]
+          (set! test-reloc-src (string.copy (& stage-path)))
+          (set! test-reloc-dst (string.copy (& moved-path)))
+          (set! test-reloc-reject? (= subcase 1))
+          (match (txn.publish-support!
+            v
+            (& req)
+            txn.accept-all-verifier
+            relocate-stage-cross-verifier
+            rooted.never-cancelled)
+            [(PublishSupportOk pub)
+              (let
+                [_ (txn.abort-published-support! pub)]
+                (test.assert-true false "relocated stage must fail publish"))]
+            [(PublishSupportErr rep)
+              (test.assert-true
+                (match rep.cleanup.stage-identity
+                  [(NotFound) true]
+                  [_ false])
+                "relocated support-dir cleanup detects missing stage-identity")
+              (test.assert-true
+                (match rep.cleanup.unlink-components
+                  [(Closed) true]
+                  [_ false])
+                "relocated support-dir cleanup skipped component unlinks")
+              (test.assert-true
+                (not (txn.cleanup-ok? (& rep.cleanup)))
+                "relocated support-dir cleanup failure not hidden")])
+          (test.assert-true
+            (string.eq
+              (& (read-raw-string (& (join-path (& moved-path) "tool.bin"))))
+              "ELF!-reloc-keep")
+            "moved directory tool.bin not unlinked when stage-identity failed")
+          (test.assert-true
+            (string.eq
+              (& (read-raw-string (& (join-path (& moved-path) "info.dat"))))
+              "M{\"keep\":1}")
+            "moved directory info.dat not unlinked when stage-identity failed")))
+      unit)
+    (cleanup-test-tree (& root))))
+
+;; 28. Regression for Finding 2: `validate-utf8-record-bytes` rejects trailing
+;;     `/..`, trailing `\..`, standalone `..` token/segment, and single leading
+;;     `\` after token boundaries, while accepting valid canonical records.
+(test
+  record-utf8-path-hygiene-trailing-dotdot-and-leading-backslash
+  (let
+    [root (make-test-root "typelisp-txn-record-hygiene")]
+    [out (join-path (& root) "out")]
+    [cfg (txn.default-stage-config)]
+    (make-dir-checked (& out))
+    (let
+      [bad-payloads : (__tl_dyn-array String) (__tl_make-array String 14)]
+      (set! (array-ref bad-payloads 0) (string.copy "dir=foo/..\n"))
+      (set! (array-ref bad-payloads 1) (string.copy "dir=foo/.."))
+      (set! (array-ref bad-payloads 2) (string.copy "dir=foo/.. next=1\n"))
+      (set! (array-ref bad-payloads 3) (string.copy "dir=\"foo/..\"\n"))
+      (set! (array-ref bad-payloads 4) (string.copy "dir=foo\\..\n"))
+      (set! (array-ref bad-payloads 5) (string.copy "dir=foo\\.."))
+      (set! (array-ref bad-payloads 6) (string.copy "dir=..\n"))
+      (set! (array-ref bad-payloads 7) (string.copy "dir=.."))
+      (set! (array-ref bad-payloads 8) (string.copy ".."))
+      (set! (array-ref bad-payloads 9) (string.copy "dir=\"..\"\n"))
+      (set! (array-ref bad-payloads 10) (string.copy "path=\\Windows\\foo\n"))
+      (set! (array-ref bad-payloads 11) (string.copy "path: \\Windows\\foo\n"))
+      (set! (array-ref bad-payloads 12) (string.copy "\\Windows\\foo\n"))
+      (set!
+        (array-ref bad-payloads 13)
+        (string.copy "path=\"\\Windows\\foo\"\n"))
+      (for [i (iterator.range 0 14)]
+        (let
+          [v
+            (make-verified-two-support
+              (& out)
+              (txn.FileData)
+              "ELF!-hygiene"
+              "M{\"h\":1}"
+              (& cfg)
+              txn.accept-all-verifier)]
+          [sreq (txn.default-support-dir-request "gen-hygiene" (txn.FileData))]
+          (match (txn.publish-support!
+            v
+            (& sreq)
+            txn.accept-all-verifier
+            test-cross-verifier
+            rooted.never-cancelled)
+            [(PublishSupportErr _) (test.assert-true false "hygiene pub ok")]
+            [(PublishSupportOk pub)
+              (let
+                [refs (txn.build-record-support-refs (& pub))]
+                [bad
+                  (txn.CommitRecordPayload
+                    (string.copy "typelisp.test.gen")
+                    1
+                    (txn.RecordUtf8Canonical)
+                    refs
+                    (byte_buf.from-string
+                      (string.copy (& (array-ref bad-payloads i)))))]
+                [rreq
+                  (txn.default-record-commit-request "H.rec" (txn.FileData))]
+                [rep
+                  (txn.commit-support-record!
+                    pub
+                    (& bad)
+                    (& rreq)
+                    txn.accept-all-verifier
+                    rooted.never-cancelled)]
+                (test.assert-true
+                  (and
+                    (match rep.status
+                      [(RecordInvalidInput) true]
+                      [_ false])
+                    (match rep.primary
+                      [(RecordContainsForbiddenPath) true]
+                      [_ false])
+                    (not rep.committed))
+                  "forbidden record-byte path pattern rejected"))]))))
+    ;; Valid control 1: canonical record with safe dot/relative forms accepted.
+    (let
+      [v-ok
+        (make-verified-two-support
+          (& out)
+          (txn.FileData)
+          "ELF!-hygiene"
+          "M{\"h\":1}"
+          (& cfg)
+          txn.accept-all-verifier)]
+      [sreq (txn.default-support-dir-request "gen-hygiene" (txn.FileData))]
+      (match (txn.publish-support!
+        v-ok
+        (& sreq)
+        txn.accept-all-verifier
+        test-cross-verifier
+        rooted.never-cancelled)
+        [(PublishSupportErr _)
+          (test.assert-true false "hygiene control pub ok")]
+        [(PublishSupportOk pub)
+          (let
+            [refs (txn.build-record-support-refs (& pub))]
+            [good-text : String
+              "schema=typelisp.test.gen\nversion=1.2.3\nname=a..b.bin\nrange=1..10\nrel=gen-hygiene/tool.bin\ndotfile=.hidden\nellipsis=...\n"]
+            [good
+              (txn.CommitRecordPayload
+                (string.copy "typelisp.test.gen")
+                1
+                (txn.RecordUtf8Canonical)
+                refs
+                (byte_buf.from-string (string.copy (& good-text))))]
+            [rreq (txn.default-record-commit-request "H.rec" (txn.FileData))]
+            [rep
+              (txn.commit-support-record!
+                pub
+                (& good)
+                (& rreq)
+                test-record-verifier
+                rooted.never-cancelled)]
+            (test.assert-true
+              (txn.record-fully-clean? (& rep))
+              "valid canonical record with safe dot/relative tokens accepted"))]))
+    ;; Valid control 2: standard `build-canonical-utf8-record` still accepted.
+    (let
+      [v-ok2
+        (make-verified-two-support
+          (& out)
+          (txn.FileData)
+          "ELF!-hygiene"
+          "M{\"h\":1}"
+          (& cfg)
+          txn.accept-all-verifier)]
+      [sreq (txn.default-support-dir-request "gen-hygiene" (txn.FileData))]
+      (match (txn.publish-support!
+        v-ok2
+        (& sreq)
+        txn.accept-all-verifier
+        test-cross-verifier
+        rooted.never-cancelled)
+        [(PublishSupportErr _)
+          (test.assert-true false "hygiene control2 pub ok")]
+        [(PublishSupportOk pub)
+          (let
+            [good (build-canonical-utf8-record (& pub))]
+            [rreq (txn.default-record-commit-request "H2.rec" (txn.FileData))]
+            [rep
+              (txn.commit-support-record!
+                pub
+                (& good)
+                (& rreq)
+                test-record-verifier
+                rooted.never-cancelled)]
+            (test.assert-true
+              (txn.record-fully-clean? (& rep))
+              "standard canonical UTF-8 record accepted"))]))
+    (cleanup-test-tree (& root))))

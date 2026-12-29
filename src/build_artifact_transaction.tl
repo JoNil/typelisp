@@ -896,7 +896,8 @@
   [state : (&mut StageState)]
   [has-stage : bool]
   [stage-dir : rooted.Directory]
-  [close-parent? : bool]) : CleanupReport
+  [close-parent? : bool]
+  [require-identity-for-unlink? : bool]) : CleanupReport
   (when
     state.closed
     (let
@@ -930,48 +931,59 @@
         (set! stage-identity-close id-status.close))
       ;; Unlink ONLY known still-private component names created by this stage
       ;; through our retained private `stage-dir` handle (never recursive walk).
+      ;; When `require-identity-for-unlink?` is true (support-directory publish
+      ;; paths), require `directory-at` identity before unlinking so a directory
+      ;; already moved to another name can never lose published files.
       (let
+        [identity-ok : bool
+          (and
+            (rooted.ok? stage-identity)
+            (outcome-ok-or-closed? stage-identity-close))]
+        [allow-unlink : bool
+          (or (not require-identity-for-unlink?) identity-ok)]
         [n : i64 (array-length state.entries)]
         [unlinked-any : bool false]
         [all-unlinks-clean : bool true]
-        (for [i (iterator.range 0 n)]
-          (when
-            (array-ref state.entries i).created
-            (set! unlinked-any true)
-            (let
-              [name : String
-                (string.copy (& (array-ref state.plan.specs i).name))]
-              [u : rooted.Status
-                (rooted.unlink-entry!
-                  (& stage-dir)
-                  (& name)
-                  rooted.never-cancelled)]
-              (if (rooted.ok? u.operation)
-                (let
-                  [prev : StagedEntry (array-ref state.entries i)]
-                  (set!
-                    (array-ref state.entries i)
-                    (StagedEntry
-                      prev.state
-                      false
-                      prev.length
-                      prev.digest
-                      prev.has-digest)))
-                (begin
-                  (when
-                    (outcome-ok-or-closed? unlink-op)
-                    (set! unlink-op u.operation))
-                  (unless
-                    (match u.operation
-                      [(NotFound) true]
-                      [_ false])
-                    (set! all-unlinks-clean false))))
-              (when
-                (and
-                  (not (outcome-ok-or-closed? u.close))
-                  (outcome-ok-or-closed? unlink-close))
-                (set! unlink-close u.close))
-              unit)))
+        (when
+          allow-unlink
+          (for [i (iterator.range 0 n)]
+            (when
+              (array-ref state.entries i).created
+              (set! unlinked-any true)
+              (let
+                [name : String
+                  (string.copy (& (array-ref state.plan.specs i).name))]
+                [u : rooted.Status
+                  (rooted.unlink-entry!
+                    (& stage-dir)
+                    (& name)
+                    rooted.never-cancelled)]
+                (if (rooted.ok? u.operation)
+                  (let
+                    [prev : StagedEntry (array-ref state.entries i)]
+                    (set!
+                      (array-ref state.entries i)
+                      (StagedEntry
+                        prev.state
+                        false
+                        prev.length
+                        prev.digest
+                        prev.has-digest)))
+                  (begin
+                    (when
+                      (outcome-ok-or-closed? unlink-op)
+                      (set! unlink-op u.operation))
+                    (unless
+                      (match u.operation
+                        [(NotFound) true]
+                        [_ false])
+                      (set! all-unlinks-clean false))))
+                (when
+                  (and
+                    (not (outcome-ok-or-closed? u.close))
+                    (outcome-ok-or-closed? unlink-close))
+                  (set! unlink-close u.close))
+                unit))))
         (match state.fault
           [(FaultCleanupUnlinkFailure)
             (when
@@ -990,10 +1002,7 @@
         ;; Remove the empty stage directory ONLY when `directory-at` proved
         ;; `stage-name` still names our private stage and unlinks finished.
         (when
-          (and
-            (rooted.ok? stage-identity)
-            (outcome-ok-or-closed? stage-identity-close)
-            all-unlinks-clean)
+          (and identity-ok all-unlinks-clean)
           (let
             [rm : rooted.Status
               (rooted.remove-empty-directory!
@@ -1040,7 +1049,41 @@
       stage-close
       parent-close)))
 
-(define (cleanup-state-impl! [state : (&mut StageState)] [close-parent? : bool]) : CleanupReport
+;: Close and drop a stage directory handle whose directory has already been
+;: published into the shared namespace. Never checks `stage-name`, never
+;: unlinks entries, and never removes any directory.
+(define (close-published-stage-dir!
+  [state : (&mut StageState)]
+  [stage-dir : rooted.Directory]) : CleanupReport
+  (let
+    [writer-close : rooted.Outcome (close-active-writer! state)]
+    [readers-close : rooted.Outcome (close-reader-table! (&mut state.readers))]
+    [stage-close : rooted.Outcome (rooted.close-directory! (&mut stage-dir))]
+    (rooted.drop-directory stage-dir)
+    (set! state.stage-created false)
+    (match state.fault
+      [(FaultCleanupCloseFailure)
+        (when
+          (outcome-ok-or-closed? stage-close)
+          (set! stage-close rooted.CloseFailure))]
+      [_ unit])
+    (CleanupReport
+      true
+      writer-close
+      readers-close
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      rooted.Closed
+      stage-close
+      rooted.Closed)))
+
+(define (cleanup-state-impl!
+  [state : (&mut StageState)]
+  [close-parent? : bool]
+  [require-identity-for-unlink? : bool]) : CleanupReport
   (when state.closed (return (no-cleanup-report)))
   (let
     [has-slot1 : bool (< 1 (array-length state.dirs.live))]
@@ -1049,30 +1092,48 @@
         [taken : (Tuple bool rooted.Directory)
           (__tl_array-take! state.dirs.slots state.dirs.live 1)]
         (if (tuple-ref taken 0)
-          (cleanup-with-stage-dir! state true (tuple-ref taken 1) close-parent?)
+          (cleanup-with-stage-dir!
+            state
+            true
+            (tuple-ref taken 1)
+            close-parent?
+            require-identity-for-unlink?)
           (let
             [dummy : rooted.Directory
               (rooted.open-root
                 ""
                 (lambda () : bool
                   true))]
-            (cleanup-with-stage-dir! state false dummy close-parent?))))
+            (cleanup-with-stage-dir!
+              state
+              false
+              dummy
+              close-parent?
+              require-identity-for-unlink?))))
       (let
         [dummy : rooted.Directory
           (rooted.open-root
             ""
             (lambda () : bool
               true))]
-        (cleanup-with-stage-dir! state false dummy close-parent?)))))
+        (cleanup-with-stage-dir!
+          state
+          false
+          dummy
+          close-parent?
+          require-identity-for-unlink?)))))
 
 (define (cleanup-state! [state : (&mut StageState)]) : CleanupReport
-  (cleanup-state-impl! state true))
+  (cleanup-state-impl! state true false))
 
 (define (cleanup-stage-keep-parent! [state : (&mut StageState)]) : CleanupReport
-  (cleanup-state-impl! state false))
+  (cleanup-state-impl! state false false))
 
 (define (cleanup-inner! [inner : (&mut StageInner)]) : CleanupReport
   (cleanup-state! (&mut inner.state)))
+
+(define (cleanup-inner-requiring-stage-identity! [inner : (&mut StageInner)]) : CleanupReport
+  (cleanup-state-impl! (&mut inner.state) true true))
 
 (define (begin-stage-with-parent!
   [parent : rooted.Directory]
@@ -5937,7 +5998,10 @@
                 (if (rooted.ok? id-status.operation)
                   (RootedError id-status.close)
                   (RootedError id-status.operation))]
-              [clean : CleanupReport (cleanup-inner! (&mut inner))]
+              [clean : CleanupReport
+                (if is-dir
+                  (cleanup-inner-requiring-stage-identity! (&mut inner))
+                  (cleanup-inner! (&mut inner)))]
               (drop-stage-inner inner)
               (return
                 (PublishSupportErr
@@ -5976,7 +6040,10 @@
                   (if (rooted.ok? parent-vol)
                     stage-vol
                     parent-vol))]
-              [clean : CleanupReport (cleanup-inner! (&mut inner))]
+              [clean : CleanupReport
+                (if is-dir
+                  (cleanup-inner-requiring-stage-identity! (&mut inner))
+                  (cleanup-inner! (&mut inner)))]
               (drop-stage-inner inner)
               (return
                 (PublishSupportErr
@@ -6013,7 +6080,10 @@
           (unless
             (outcome-ok-or-closed? readers-close)
             (let
-              [clean : CleanupReport (cleanup-inner! (&mut inner))]
+              [clean : CleanupReport
+                (if is-dir
+                  (cleanup-inner-requiring-stage-identity! (&mut inner))
+                  (cleanup-inner! (&mut inner)))]
               (drop-stage-inner inner)
               (return
                 (PublishSupportErr
@@ -6053,7 +6123,10 @@
             (match pre-cross-dec
               [(VerifierReject code)
                 (let
-                  [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                  [clean : CleanupReport
+                    (if is-dir
+                      (cleanup-inner-requiring-stage-identity! (&mut inner))
+                      (cleanup-inner! (&mut inner)))]
                   (drop-stage-inner inner)
                   (return
                     (PublishSupportErr
@@ -6101,7 +6174,8 @@
                           [(Cancelled) (Cancelled)]
                           [(Unsupported) (UnsupportedDurability)]
                           [_ (RootedError support-dir-flush)])]
-                      [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                      [clean : CleanupReport
+                        (cleanup-inner-requiring-stage-identity! (&mut inner))]
                       (drop-stage-inner inner)
                       (return
                         (PublishSupportErr
@@ -6125,7 +6199,8 @@
                 (when
                   (cancel)
                   (let
-                    [clean : CleanupReport (cleanup-inner! (&mut inner))]
+                    [clean : CleanupReport
+                      (cleanup-inner-requiring-stage-identity! (&mut inner))]
                     (drop-stage-inner inner)
                     (return
                       (PublishSupportErr
@@ -6147,6 +6222,12 @@
                           disps
                           clean)))))
                 ;; Linearization point: rooted no-replace directory publish.
+                ;; On Linux, revalidate stage identity pre-publish and issue
+                ;; `publish-entry!` (`renameat2(RENAME_NOREPLACE)`) directly so
+                ;; publication is a single non-retracting linearization point
+                ;; with no post-rename observation open or move-back.
+                ;; On Windows, keep handle-based `publish-directory!` (which has
+                ;; no move-back).
                 (let
                   [taken-stage : (Tuple bool rooted.Directory)
                     (__tl_array-take!
@@ -6184,13 +6265,36 @@
                           rooted.Closed
                           rooted.Closed)]
                       [_
-                        (rooted.publish-directory!
-                          (state-parent (& inner.state))
-                          (& stage-name-copy)
-                          (&mut stage-dir)
-                          (state-parent (& inner.state))
-                          (& dir-name)
-                          cancel)])]
+                        (cfg
+                          windows
+                          (rooted.publish-directory!
+                            (state-parent (& inner.state))
+                            (& stage-name-copy)
+                            (&mut stage-dir)
+                            (state-parent (& inner.state))
+                            (& dir-name)
+                            cancel)
+                          (let
+                            [pre-id : rooted.Status
+                              (rooted.directory-at
+                                (state-parent (& inner.state))
+                                (& stage-name-copy)
+                                (& stage-dir))]
+                            (if (and
+                              (rooted.ok? pre-id.operation)
+                              (outcome-ok-or-closed? pre-id.close))
+                              (rooted.publish-entry!
+                                (state-parent (& inner.state))
+                                (& stage-name-copy)
+                                (state-parent (& inner.state))
+                                (& dir-name)
+                                cancel)
+                              (rooted.Mutation
+                                (if (rooted.ok? pre-id.operation)
+                                  pre-id.close
+                                  pre-id.operation)
+                                rooted.Closed
+                                pre-id.close))))])]
                   [pub-close : rooted.Outcome
                     (match request.fault
                       [(SupportFaultPublishCloseFailure)
@@ -6221,14 +6325,13 @@
                         (&mut inner.state)
                         (& request.fault))
                       ;; Release our handle to the now-shared support directory
-                      ;; while keeping `parent` (slot 0) open.
+                      ;; cleanly without ever calling `cleanup-with-stage-dir!`,
+                      ;; keeping `parent` (slot 0) open.
                       (let
                         [clean : CleanupReport
-                          (cleanup-with-stage-dir!
+                          (close-published-stage-dir!
                             (&mut inner.state)
-                            true
-                            stage-dir
-                            false)]
+                            stage-dir)]
                         [parent-flush : rooted.Outcome rooted.Closed]
                         (when
                           (namespace-durability? (& req-durability))
@@ -6384,6 +6487,7 @@
                                 (&mut inner.state)
                                 true
                                 stage-dir
+                                true
                                 true)]
                             (drop-stage-inner inner)
                             (return
@@ -6418,7 +6522,8 @@
                               (&mut inner.state)
                               true
                               stage-dir
-                              false)]
+                              false
+                              true)]
                           [parent-flush : rooted.Outcome rooted.Closed]
                           (when
                             (namespace-durability? (& req-durability))
@@ -6538,6 +6643,7 @@
                             (&mut inner.state)
                             true
                             stage-dir
+                            true
                             true)]
                         (drop-stage-inner inner)
                         (PublishSupportErr
@@ -7151,14 +7257,42 @@
   (or (and (>= b 65) (<= b 90)) (and (>= b 97) (<= b 122))))
 
 (define (token-boundary-byte? [b : i64]) : bool
-  (or (= b 10) (= b 9) (= b 32) (= b 61) (= b 58) (= b 34) (= b 39) (= b 40)))
+  (or
+    (= b 10)
+    (= b 9)
+    (= b 32)
+    (= b 61)
+    (= b 58)
+    (= b 34)
+    (= b 39)
+    (= b 40)
+    (= b 44)
+    (= b 59)
+    (= b 91)
+    (= b 123)))
+
+(define (token-end-boundary-byte? [b : i64]) : bool
+  (or
+    (= b 10)
+    (= b 9)
+    (= b 32)
+    (= b 61)
+    (= b 58)
+    (= b 34)
+    (= b 39)
+    (= b 41)
+    (= b 44)
+    (= b 59)
+    (= b 93)
+    (= b 125)))
 
 (define (validate-utf8-record-bytes [data : (& bytes)]) : StageFailureKind
   (let
     [n : i64 (byte_buf.bytes-length data)]
     ;; Reject NUL, CR, DEL, and control characters other than LF (10) / TAB (9),
-    ;; as well as path traversal (`../`, `..\`), UNC (`\\`), POSIX absolute
-    ;; path tokens, and Windows drive-letter paths.
+    ;; as well as path traversal (`../`, `..\`, trailing `/..`, trailing `\..`,
+    ;; standalone `..` token/segment), UNC (`\\`), single leading `/` or `\`
+    ;; after token boundaries, and Windows drive-letter paths.
     (for [i (iterator.range 0 n)]
       (let
         [b : i64 (cast (byte_buf.bytes-ref data i) : i64)]
@@ -7174,15 +7308,35 @@
         (when
           (and
             (= b 46)
-            (< (+ i 2) n)
-            (= (cast (byte_buf.bytes-ref data (+ i 1)) : i64) 46)
-            (let
-              [c : i64 (cast (byte_buf.bytes-ref data (+ i 2)) : i64)]
-              (or (= c 47) (= c 92))))
-          (return (RecordContainsForbiddenPath)))
+            (< (+ i 1) n)
+            (= (cast (byte_buf.bytes-ref data (+ i 1)) : i64) 46))
+          (let
+            [next-is-sep : bool
+              (and
+                (< (+ i 2) n)
+                (let
+                  [c : i64 (cast (byte_buf.bytes-ref data (+ i 2)) : i64)]
+                  (or (= c 47) (= c 92))))]
+            [prev-is-sep-or-boundary : bool
+              (or
+                (= i 0)
+                (let
+                  [p : i64 (cast (byte_buf.bytes-ref data (- i 1)) : i64)]
+                  (or (= p 47) (= p 92) (token-boundary-byte? p))))]
+            [next-is-sep-or-boundary : bool
+              (or
+                (= (+ i 2) n)
+                (let
+                  [q : i64 (cast (byte_buf.bytes-ref data (+ i 2)) : i64)]
+                  (or (= q 47) (= q 92) (token-end-boundary-byte? q))))]
+            (when
+              (or
+                next-is-sep
+                (and prev-is-sep-or-boundary next-is-sep-or-boundary))
+              (return (RecordContainsForbiddenPath)))))
         (when
           (and
-            (= b 47)
+            (or (= b 47) (= b 92))
             (or
               (= i 0)
               (token-boundary-byte?
