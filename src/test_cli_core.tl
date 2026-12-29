@@ -5332,39 +5332,154 @@
     (>= size 0)
     (<= size (- limits.bytes used))))
 
-;; Remove a staged file or directory, reporting a failure. The stdlib retries
-;; Windows transient locks on files and directories (#11944, #12022).
-(define (tltest-stage-remove [path : (& str)] [dir? : bool]) : bool
-  (match (if dir?
+;; Remove a staged file or directory, reporting one failure. Windows can hold
+;; a just-run executable or a shared handle past the stdlib retry budget
+;; (#11944, #12022, #13206), so retry until a monotonic deadline there.
+(define tltest-stage-remove-budget-ms : i64
+  30000)
+(define tltest-stage-remove-pause-ms : i64
+  100)
+
+(define (tltest-stage-remove-attempt [path : (& str)] [dir? : bool]) : io.ResultIoUnit
+  (if dir?
     (fs.try-remove-dir-if-exists path)
-    (fs.try-remove-file-if-exists path))
+    (fs.try-remove-file-if-exists path)))
+
+(define (tltest-stage-remove-report [path : (& str)] [error : io.IoError]) : unit
+  (io.print-error
+    (str_cat.str-cat
+      "test: cleanup failed: "
+      (string.copy path)
+      ": "
+      (io.error-message error)
+      "\n")))
+
+(cfg
+  windows
+  (define (tltest-stage-remove-transient?
+    [path : (& str)]
+    [error : (& io.IoError)]
+    [dir? : bool]) : bool
+    (match error
+      [(IoPermissionDenied _)
+        (not
+          (and
+            (not dir?)
+            (= (fs.file-kind-status path) fs.fs-file-kind-directory-code)))]
+      [(IoSystemCode code _)
+        (if dir?
+          (or (= code 145) (= code 32) (= code 33))
+          (or (= code 32) (= code 33)))]
+      [_ false])))
+
+(cfg
+  windows
+  (define (tltest-stage-remove-retry
+    [path : (& str)]
+    [dir? : bool]
+    [deadline : i64]
+    [error : io.IoError]) : bool
+    (if (not (tltest-stage-remove-transient? path (& error) dir?))
+      (begin
+        (tltest-stage-remove-report path error)
+        false)
+      (let
+        [now : i64 (time.ms-or (time.monotonic-ms) deadline)]
+        (if (>= now deadline)
+          (begin
+            (tltest-stage-remove-report path error)
+            false)
+          (let
+            [remaining : i64 (- deadline now)]
+            [pause : i64
+              (if (< remaining tltest-stage-remove-pause-ms)
+                remaining
+                tltest-stage-remove-pause-ms)]
+            [_slept : unit
+              (match (time.sleep-ms pause)
+                [_ unit])]
+            (match (tltest-stage-remove-attempt path dir?)
+              [(OkIoUnit) true]
+              [(ErrIoUnit next-error)
+                (tltest-stage-remove-retry path dir? deadline next-error)])))))))
+
+(define (tltest-stage-remove-with-budget
+  [path : (& str)]
+  [dir? : bool]
+  [budget-ms : i64]) : bool
+  (match (tltest-stage-remove-attempt path dir?)
     [(OkIoUnit) true]
     [(ErrIoUnit error)
-      (io.print-error
-        (str_cat.str-cat
-          "test: cleanup failed: "
-          (string.copy path)
-          ": "
-          (io.error-message error)
-          "\n"))
-      false]))
+      (if (<= budget-ms 0)
+        (begin
+          (tltest-stage-remove-report path error)
+          false)
+        (cfg
+          windows
+          (match (time.monotonic-ms)
+            [(OkTimeMs failed-at)
+              (tltest-stage-remove-retry
+                path
+                dir?
+                (+ failed-at budget-ms)
+                error)]
+            [(ErrTimeMs _)
+              (tltest-stage-remove-report path error)
+              false])
+          (begin
+            (tltest-stage-remove-report path error)
+            false)))]))
 
-(define (tltest-stage-clean-files
-  [files : (& build_run_core.SourceToolTempFiles)]) : bool
+(define (tltest-stage-remove [path : (& str)] [dir? : bool]) : bool
+  (tltest-stage-remove-with-budget path dir? tltest-stage-remove-budget-ms))
+
+(define (tltest-stage-clean-files-with-budget
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [budget-ms : i64]) : bool
   (let
-    [clean? : bool (tltest-stage-remove (& files.asm) false)]
-    (unless (tltest-stage-remove (& files.obj) false) (set! clean? false))
-    (unless (tltest-stage-remove (& files.bin) false) (set! clean? false))
+    [clean? : bool true]
+    [asm-name : String (fs.basename (& files.asm))]
+    [obj-name : String (fs.basename (& files.obj))]
+    [bin-name : String (fs.basename (& files.bin))]
+    (unless
+      (tltest-stage-remove-with-budget (& files.asm) false budget-ms)
+      (set! clean? false))
+    (unless
+      (tltest-stage-remove-with-budget (& files.obj) false budget-ms)
+      (set! clean? false))
     ;; Remove linker/debug sidecars (e.g. Windows .pdb/.ilk) inside the owned temp dir.
     (match (fs.try-read-dir (& files.dir))
       [(OkIoStringVector entries)
         (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
           (let
             [name : String (fs.string-vector-get (& entries) index "")]
-            [full : String (fs.path-join (& files.dir) (& name))]
-            (unless (tltest-stage-remove (& full) false) (set! clean? false))))]
+            (unless
+              (or
+                (string.eq (& name) (& asm-name))
+                (string.eq (& name) (& obj-name))
+                (string.eq (& name) (& bin-name)))
+              (let
+                [full : String (fs.path-join (& files.dir) (& name))]
+                (unless
+                  (tltest-stage-remove-with-budget (& full) false budget-ms)
+                  (set! clean? false))))))]
       [(ErrIoStringVector _) unit])
-    (and (tltest-stage-remove (& files.dir) true) clean?)))
+    (unless
+      (tltest-stage-remove-with-budget (& files.bin) false budget-ms)
+      (set! clean? false))
+    (unless
+      (tltest-stage-remove-with-budget
+        (& files.dir)
+        true
+        (if clean?
+          budget-ms
+          0))
+      (set! clean? false))
+    clean?))
+
+(define (tltest-stage-clean-files
+  [files : (& build_run_core.SourceToolTempFiles)]) : bool
+  (tltest-stage-clean-files-with-budget files tltest-stage-remove-budget-ms))
 
 (define (tltest-stage-clean! [stage : (& stage TlTestStaging)]) : bool
   (let
