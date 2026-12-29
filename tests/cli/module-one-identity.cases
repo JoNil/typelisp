@@ -20,6 +20,8 @@ put a '(module util)\n(define (two) : i64 3)\n'
 put b '(module util)\n(define (two) : i64 2)\n'
 put util '(define (two) : i64 2)\n'
 put named "(module ${p}util)\n(define (two) : i64 3)\n"
+put own "(module ${p}own)\n(define (two) : i64 2)\n"
+put alias_own "(module ${p}own)\n(define (two) : i64 3)\n"
 put three '(module util)\n(define (three) : i64 3)\n'
 put c "(module c)\n(import ${p}a as mine)\n(define (get) : i64 (mine.two))\n"
 put e "(module e)\n(import ${p}b as mine)\n(define (get) : i64 (mine.two))\n"
@@ -44,6 +46,8 @@ case $form in
   entry) head='(module util)' two= own='(define (two) : i64 9)' body='(d.two)' ;;
   entry-indirect) head='(module util)' one="(import ${p}e as ee)" two= own='(define (two) : i64 9)' body='(ee.get)' ;;
   ok-idle-alias) two="(import ${p}a as _mine)" body='(+ 21 (d.two))' ;;
+  ok-idle-no-line) one="(import ${p}util as d)" two="(import ${p}named as _mine)" body='(+ 21 (d.two))' ;;
+  ok-idle-own-name) one="(import ${p}own as _d)" two="(import ${p}alias_own as mine)" body='(+ 20 (mine.two))' ;;
   ok-idle-both) one="(import ${p}b as _d)" two="(import ${p}a as _mine)" body=23 ;;
   ok-idle-inside) two="(import ${p}idle as idle)" body='(+ (* 10 (d.two)) (idle.get))' ;;
   ok-idle-entry) head='(module util)' one="(import ${p}b as _d)" two= own='(define (own) : i64 23)' body='(own)' ;;
@@ -62,16 +66,20 @@ write ba "$two" "$one"
 end-file
 
 file want.sh
-# want.sh WANT COMMAND...: WANT is an exit status, or MODULE:TEXT:TEXT for the
-# E0305 that names MODULE and both TEXTs, or root:MODULE for the one that asks
-# for the file's stdlib root, or reserved:MODULE for E0221 reserving stdlib.
-# Runs prebuilt and from source.
+# want.sh WANT COMMAND...: WANT is an exit status, err:CODE for an expected
+# error code, MODULE:TEXT:TEXT for the E0305 that names MODULE and both TEXTs,
+# root:MODULE for the one that asks for the file's stdlib root, or
+# reserved:MODULE for E0221 reserving stdlib. Runs prebuilt and from source.
 set -eu
 want=$1; shift
 for route in "" --no-prebuilt-stdlib; do
   status=0
   out=$("$@" $route 2>&1 < /dev/null) || status=$?
   case $want in
+    err:*)
+      code=${want#err:}
+      [ "$status" -ne 0 ] || { echo "exit $status, want $code: $* $route" >&2; echo "$out" >&2; exit 1; }
+      case $out in *"error[$code]"*) ;; *) echo "no \`error[$code]\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac ;;
     reserved:*)
       module=${want#reserved:}
       [ "$status" -ne 0 ] || { echo "exit $status, want E0221: $* $route" >&2; echo "$out" >&2; exit 1; }
@@ -159,7 +167,7 @@ exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" run file/ba.tl
 
 # An idle alias brings no file, and one file reached twice is one source.
 case module-one-identity-accepted
-each ok-idle-alias ok-idle-both ok-idle-inside ok-idle-entry ok-twice ok-generated
+each ok-idle-alias ok-idle-no-line ok-idle-own-name ok-idle-both ok-idle-inside ok-idle-entry ok-twice ok-generated
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/plain"
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/file"
@@ -507,7 +515,7 @@ stderr contains error[E0301]
 step base64-prebuilt
 run check stdlib/user_b64.tl
 exit 1
-stderr contains error[E0305]
+stderr contains error[E0301]
 step base64-source
 run check stdlib/user_b64.tl --no-prebuilt-stdlib
 exit 1
@@ -515,7 +523,7 @@ stderr contains error[E0301]
 step base64-rev-prebuilt
 run check stdlib/user_b64_rev.tl
 exit 1
-stderr contains error[E0305]
+stderr contains error[E0301]
 step base64-rev-source
 run check stdlib/user_b64_rev.tl --no-prebuilt-stdlib
 exit 1
@@ -800,3 +808,263 @@ step lazy-reflected
 exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" check
 exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" build
 exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" run
+
+# An unused alias of a prebuilt stdlib module brings no file on either stdlib
+# route in either import order, plain or package: a valid program with an unused
+# stdlib alias passes, a local `(module stdlib.base64)` beside an unused alias
+# reaches typecheck and rejects with E0221 (not E0305) on both routes, and a
+# used alias or reflection materializes it and clashes with E0305 on both routes
+# (#12838, #12654).
+case module-one-identity-stdlib-idle
+file plain/base64.tl
+(module stdlib.base64)
+(define (base64-value [_byte : u8]) : i64 23)
+end-file
+file plain/ab.tl
+(import stdlib.base64 as _s)
+(import base64 as mine)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (mine.base64-value 67))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file plain/ba.tl
+(import base64 as mine)
+(import stdlib.base64 as _s)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (mine.base64-value 67))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file plain/used_ab.tl
+(import stdlib.base64 as s)
+(import base64 as mine)
+(define (main) : i64 (+ (mine.base64-value 67) (s.base64-value 67)))
+end-file
+file plain/used_ba.tl
+(import base64 as mine)
+(import stdlib.base64 as s)
+(define (main) : i64 (+ (mine.base64-value 67) (s.base64-value 67)))
+end-file
+file plain/ok_idle.tl
+(import stdlib.base64 as _s)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 23)
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file plain/reflected_clash.tl
+(import base64 as mine)
+(import stdlib.base64 as _s)
+(import stdlib.comptime)
+(defmacro (seen?) : Expr (if (comptime.module-value? "stdlib.base64" "base64-value") `true `false))
+(define (main) : i64 (if (seen?) (mine.base64-value 67) 0))
+end-file
+file plain/reflected_ok.tl
+(import stdlib.base64 as _s)
+(import stdlib.comptime)
+(defmacro (seen?) : Expr (if (comptime.module-value? "stdlib.base64" "base64-value") `true `false))
+(define (main) : i64 (if (seen?) 23 0))
+end-file
+file pkg/src/base64.tl
+(module stdlib.base64)
+(define (base64-value [_byte : u8]) : i64 23)
+end-file
+file pkg/src/ab.tl
+(import stdlib.base64 as _s)
+(import src.base64 as mine)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (mine.base64-value 67))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file pkg/src/ba.tl
+(import src.base64 as mine)
+(import stdlib.base64 as _s)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (mine.base64-value 67))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file pkg_ok/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ok_idle.tl"))
+end-file
+file pkg_ok/src/ok_idle.tl
+(import stdlib.base64 as _s)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 23)
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file ab.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ab.tl"))
+end-file
+file ba.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ba.tl"))
+end-file
+cwd {{dir}}/plain
+step plain-idle-reserved
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check ab.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check ba.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build ab.tl -o "{{native-dir}}/ab{{exe}}"
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build ba.tl -o "{{native-dir}}/ba{{exe}}"
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run ab.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run ba.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test ab.tl
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test ba.tl
+step plain-used-clash
+exec sh "{{work}}/want.sh" stdlib.base64:base64.tl:stdlib "{{compiler}}" check used_ab.tl
+exec sh "{{work}}/want.sh" stdlib.base64:base64.tl:stdlib "{{compiler}}" check used_ba.tl
+step plain-idle-ok
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ok_idle.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build ok_idle.tl -o "{{native-dir}}/ok_idle{{exe}}"
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ok_idle.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test ok_idle.tl
+step plain-reflected
+exec sh "{{work}}/want.sh" stdlib.base64:base64.tl:stdlib "{{compiler}}" check reflected_clash.tl
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run reflected_ok.tl
+cwd {{dir}}/pkg
+sh cp "{{dir}}/ab.pkg" "{{dir}}/pkg/typelisp.pkg"
+step package-ab
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test
+sh cp "{{dir}}/ba.pkg" "{{dir}}/pkg/typelisp.pkg"
+step package-ba
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" check
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" build
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" run
+exec sh "{{work}}/want.sh" reserved:stdlib.base64 "{{compiler}}" test
+cwd {{dir}}/pkg_ok
+step package-ok-idle
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test
+
+# An import placed above a file's `(module ...)` line stays in that module and
+# does not leak into the preceding module or entry on either stdlib route, in
+# plain files and packages, while valid files with that order keep working
+# (#12906).
+case module-one-identity-import-before-module
+file plain/lx.tl
+(import stdlib.iterator)
+(import stdlib.base64 as _b)
+(module lx)
+(define (sum) : i64
+  (let [s : i64 0]
+    (for [i (iterator.range 0 4)] (set! s (+ s i)))
+    (+ s 17)))
+end-file
+file plain/leak_mod.tl
+(import lx)
+(define (k) : i64
+  (let [s : i64 0]
+    (for [i (iterator.range 0 3)] (set! s (+ s i)))
+    (+ s (lx.sum))))
+end-file
+file plain/leak_mod_main.tl
+(import stdlib.iterator)
+(import leak_mod as h)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (h.k))
+(test value (unless (= (main) 26) (runtime.os-exit 1)))
+end-file
+file plain/leak_entry.tl
+(import lx)
+(cfg test (import stdlib.runtime))
+(define (main) : i64
+  (let [s : i64 0]
+    (for [i (iterator.range 0 3)] (set! s (+ s i)))
+    (+ s (lx.sum))))
+(test value (unless (= (main) 26) (runtime.os-exit 1)))
+end-file
+file plain/leak_idle.tl
+(import lx)
+(define (main) : i64 (+ (_b.base64-value 67) (lx.sum)))
+end-file
+file plain/ok_main.tl
+(import lx)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (lx.sum))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file plain/ok_entry_above.tl
+(import stdlib.iterator)
+(module app)
+(cfg test (import stdlib.runtime))
+(define (main) : i64
+  (let [s : i64 0]
+    (for [i (iterator.range 0 4)] (set! s (+ s i)))
+    (+ s 17)))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+file pkg_leak/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/leak_mod_main.tl"))
+end-file
+file pkg_leak/src/lx.tl
+(import stdlib.iterator)
+(import stdlib.base64 as _b)
+(module src.lx)
+(define (sum) : i64
+  (let [s : i64 0]
+    (for [i (iterator.range 0 4)] (set! s (+ s i)))
+    (+ s 17)))
+end-file
+file pkg_leak/src/leak_mod.tl
+(import src.lx as lx)
+(define (k) : i64
+  (let [s : i64 0]
+    (for [i (iterator.range 0 3)] (set! s (+ s i)))
+    (+ s (lx.sum))))
+end-file
+file pkg_leak/src/leak_mod_main.tl
+(import stdlib.iterator)
+(import src.leak_mod as h)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (h.k))
+(test value (unless (= (main) 26) (runtime.os-exit 1)))
+end-file
+file pkg_ok/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ok_main.tl"))
+end-file
+file pkg_ok/src/lx.tl
+(import stdlib.iterator)
+(import stdlib.base64 as _b)
+(module src.lx)
+(define (sum) : i64
+  (let [s : i64 0]
+    (for [i (iterator.range 0 4)] (set! s (+ s i)))
+    (+ s 17)))
+end-file
+file pkg_ok/src/ok_main.tl
+(import src.lx as lx)
+(cfg test (import stdlib.runtime))
+(define (main) : i64 (lx.sum))
+(test value (unless (= (main) 23) (runtime.os-exit 1)))
+end-file
+cwd {{dir}}/plain
+step plain-leak-rejected
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" check leak_mod_main.tl
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" build leak_mod_main.tl -o "{{native-dir}}/leak_mod{{exe}}"
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" run leak_mod_main.tl
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" test leak_mod_main.tl
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" check leak_entry.tl
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" run leak_entry.tl
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" check leak_idle.tl
+step plain-ok
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ok_main.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build ok_main.tl -o "{{native-dir}}/ok_main{{exe}}"
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ok_main.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test ok_main.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ok_entry_above.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build ok_entry_above.tl -o "{{native-dir}}/ok_entry{{exe}}"
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ok_entry_above.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test ok_entry_above.tl
+cwd {{dir}}/pkg_leak
+step package-leak-rejected
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" check
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" build
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" run
+exec sh "{{work}}/want.sh" err:E0200 "{{compiler}}" test
+cwd {{dir}}/pkg_ok
+step package-ok
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" build
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test
