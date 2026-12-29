@@ -8002,6 +8002,8 @@
     [mod-comptime : i64 (load.compiler-load-source-path-id "stdlib.comptime")]
     [mod-other : i64 (load.compiler-load-source-path-id "app.other")]
     [raw-id : i64 (load.compiler-load-source-path-id "stdlib/comptime.tl")]
+    [forged-id : i64
+      (load.compiler-load-source-path-id "forged/stdlib/comptime.tl")]
     [other-id : i64 (load.compiler-load-source-path-id "src/other.tl")]
     [embedded-path : String "<embedded-stdlib>:stdlib/comptime.tl"]
     [embedded-id : i64 (load.compiler-load-source-path-id (& embedded-path))]
@@ -8054,12 +8056,14 @@
               true)
               [(Ok) true]
               [(Err _) false])]
+          [seen-forged : sym_i64_env.SymI64Env
+            (sym_i64_env.sym-i64-bind-id out-seen mod-comptime forged-id)]
           [forged-rejected? : bool
             (match (load.compiler-load-check-imported-closure
               (& (load.compiler-load-serial-test-session-state))
               (& out-decls)
               (& out-paths)
-              seen0
+              seen-forged
               true)
               [(Ok) false]
               [(Err _) true])]
