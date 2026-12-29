@@ -4428,9 +4428,10 @@ edited stdlib file with `--stdlib-root`. An entry file that has no module
 declaration and belongs to no package also holds its file name. An unchanged
 copy of a stdlib module counts as that module. An aliased import of a file with
 a module declaration loads no file and does not count when the importing file
-uses neither the alias nor a name that the module declares. Any other import,
-one of a stdlib module included, may load its file and then counts. A module
-that a `(module ident body...)` form or a macro declares belongs to no file. Its
+uses neither the alias nor a name that the module declares, unless another
+loaded module triggers reflection or macro materialization of lazy imports. Any
+other import, one of a stdlib module included, may load its file and then
+counts. A module that a `(module ident body...)` form or a macro declares belongs to no file. Its
 declarations join those of a file with the same identity, and a name that both
 declare is rejected.
 

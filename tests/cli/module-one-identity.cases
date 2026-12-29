@@ -24,6 +24,7 @@ put three '(module util)\n(define (three) : i64 3)\n'
 put c "(module c)\n(import ${p}a as mine)\n(define (get) : i64 (mine.two))\n"
 put e "(module e)\n(import ${p}b as mine)\n(define (get) : i64 (mine.two))\n"
 put idle "(module idle)\n(import ${p}a as _mine)\n(define (get) : i64 3)\n"
+put reflect "(module reflect)\n(import stdlib.comptime)\n(defmacro (seen?) : bool (comptime.module-value? \"util\" \"two\"))\n"
 put mb "(defmacro (mk [T : type]) : Module\n  \`(begin (module madeb) (import b as d) (define (get) : i64 (d.two))))\n"
 one="(import ${p}b as d)" two="(import ${p}a as mine)" body='(+ (* 10 (d.two)) (mine.two))'
 generated() { echo "(import ${p}$1) (import ($1.mk i64) as g)"; }
@@ -39,6 +40,7 @@ case $form in
   both-indirect) one="(import ${p}e as ee)" two="(import ${p}c as cc)" body='(+ (* 10 (ee.get)) (cc.get))' ;;
   idle-selected) two="(import ${p}a.two)" body='(d.two)' ;;
   idle-wildcard) two="(import ${p}a.*)" body='(d.two)' ;;
+  idle-reflected) two="(import ${p}a as _mine) (import ${p}reflect as r)" body='(if (r.seen?) (+ 21 (d.two)) 0)' ;;
   entry) head='(module util)' two= own='(define (two) : i64 9)' body='(d.two)' ;;
   entry-indirect) head='(module util)' one="(import ${p}e as ee)" two= own='(define (two) : i64 9)' body='(ee.get)' ;;
   ok-idle-alias) two="(import ${p}a as _mine)" body='(+ 21 (d.two))' ;;
@@ -49,9 +51,11 @@ case $form in
   ok-generated) two=$(generated mb) body='(+ 1 (* 10 (d.two)) (g.get))' ;;
   *) echo "unknown form $form" >&2; exit 2 ;;
 esac
+# Use stdlib.runtime in the inline test so ok-idle-* does not pull in
+# stdlib.test's macros/reflection and materialize deferred lazy imports.
 write() {
-  printf '%s\n' "$head" "$2" "$3" '(cfg test (import stdlib.test))' "$own" "(define (main) : i64 $body)" \
-    '(test value (test.assert-i64-eq (main) 23 "value"))' > "$d/$1.tl"
+  printf '%s\n' "$head" "$2" "$3" '(cfg test (import stdlib.runtime))' "$own" "(define (main) : i64 $body)" \
+    '(test value (unless (= (main) 23) (runtime.os-exit 1)))' > "$d/$1.tl"
 }
 write ab "$one" "$two"
 write ba "$two" "$one"
@@ -92,7 +96,7 @@ frame() { printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -
 end-file
 
 case module-one-identity-files
-each alias selected renamed wildcard own-name other-names no-line indirect both-indirect idle-selected idle-wildcard entry entry-indirect
+each alias selected renamed wildcard own-name other-names no-line indirect both-indirect idle-selected idle-wildcard idle-reflected entry entry-indirect
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/plain"
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
 sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/file"
