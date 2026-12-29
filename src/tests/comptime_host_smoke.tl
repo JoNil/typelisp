@@ -17,6 +17,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_ast_types as ast)
 (import compiler_ctfe as ctfe)
+(import compiler_ctfe_tests as ctfe_tests)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import stdlib.io)
@@ -612,7 +613,7 @@
 
 (define (host-smoke-result-is-hygiene-free?) : bool
   (match (host.compiler-comptime-host-result-value)
-    [(Expr node _) (= node (ctfe.ctfe-result-hygiene-free-node-id))]
+    [(Expr node _) (= node (ctfe_tests.ctfe-result-hygiene-free-node-id))]
     [_ false]))
 
 ;; Reflection probes return 1/0 as data rather than callback statuses. A true
@@ -1652,7 +1653,7 @@
       (array-ref operands 0)
       (ctfe.CompilerCtfeValue.ExprList
         (ast.ast-expr-cons condition-node (& (ast.ast-expr-list-new)))))
-    (ctfe.ctfe-result-hygiene-free-reset!)
+    (ctfe_tests.ctfe-result-hygiene-free-reset!)
     (host-smoke-open! pools operands 1 8)
     (host-smoke-close
       (and
@@ -1690,7 +1691,7 @@
     (set!
       (array-ref operands 0)
       (ctfe.CompilerCtfeValue.ExprClauseList clauses))
-    (ctfe.ctfe-result-hygiene-free-reset!)
+    (ctfe_tests.ctfe-result-hygiene-free-reset!)
     (host-smoke-open! pools operands 1 8)
     (host-smoke-close
       (and
@@ -1755,9 +1756,10 @@
     [operands : (__tl_dyn-array ctfe.CompilerCtfeValue)
       (__tl_make-array ctfe.CompilerCtfeValue 1)]
     [macro-name : String "nested-macro"]
-    (ctfe.ctfe-visible-macro-names-reset!)
-    (ctfe.ctfe-visible-macro-name-add! (ci.intern (string.copy (& macro-name))))
-    (ctfe.ctfe-result-macro-provenance-reset!)
+    (ctfe_tests.ctfe-visible-macro-names-reset!)
+    (ctfe_tests.ctfe-visible-macro-name-add!
+      (ci.intern (string.copy (& macro-name))))
+    (ctfe_tests.ctfe-result-macro-provenance-reset!)
     (host-smoke-open! pools operands 0 8)
     (host-smoke-close
       (and
@@ -1770,7 +1772,7 @@
           0
           0)
         (host-smoke-ok? host.compiler-comptime-host-callback-expr-call 0 0)
-        (ctfe.ctfe-result-may-contain-macro?)))))
+        (ctfe_tests.ctfe-result-may-contain-macro?)))))
 
 ;; One invocation owns one public result slot. A buggy native entry must not
 ;; overwrite its first committed handle; the second commit is a bad request,

@@ -868,16 +868,6 @@
   (match symbols
     [(CompilerSymbols _ _ _ _ owner-module-ids _) owner-module-ids]))
 
-(define (compiler-symbols-set-owner-module-id
-  [symbols : CompilerSymbols]
-  [index : i64]
-  [module-id : i64]) : CompilerSymbols
-  (match symbols
-    [(CompilerSymbols values types macros decls owner-module-ids decl-count)
-      (compiler-symbol-map-mutated! (&mut types))
-      (set! (array-ref owner-module-ids index) module-id)
-      (CompilerSymbols values types macros decls owner-module-ids decl-count)]))
-
 (define (compiler-symbols-decl-count [symbols : (& symbols CompilerSymbols)]) : i64
   (match symbols
     [(CompilerSymbols _ _ _ _ _ decl-count) decl-count]))
@@ -1402,7 +1392,7 @@
     [next
       (try
         (compiler-symbols-add-value-id symbols key-id module-id name-id handle))]
-    (if (compiler-symbols-comptime-module-id? module-id)
+    (if (compiler-symbols-qualified-only-module-id? module-id)
       (Ok next)
       (Ok
         (compiler-symbols-add-value-alias-key-id
@@ -1415,6 +1405,13 @@
   (and
     (>= module-id 0)
     (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)))
+
+;; Whether MODULE-ID's values get no bare alias. Comptime helpers are not runtime
+;; values, and `build` loads the runtime prelude into programs that never import it.
+(define (compiler-symbols-qualified-only-module-id? [module-id : i64]) : bool
+  (or
+    (compiler-symbols-comptime-module-id? module-id)
+    (= module-id cbi.compiler-builtin-id-runtime-module)))
 
 (define (compiler-symbols-add-type-in-module-id
   [symbols : CompilerSymbols]
@@ -1525,7 +1522,7 @@
             module-id
             name-id
             handle))]
-      (if (compiler-symbols-comptime-module-id? module-id)
+      (if (compiler-symbols-qualified-only-module-id? module-id)
         (Ok with-flat)
         (Ok
           (compiler-symbols-add-value-alias-key-id
@@ -2815,28 +2812,6 @@
                 (return (Err message))])])))
     (Ok cur-symbols)))
 
-(define (build-compiler-symbols [program : (& program ast.AstProgram)]) : ResultCompilerSymbols
-  (match program
-    [(Program decls)
-      (let
-        [symbols
-          (try
-            (build-compiler-symbol-list-in-module
-              decls
-              (& (ast.ast-decl-path-list-new))
-              (compiler-symbols-empty-with-decls
-                (compiler-decl-list-index-count decls))
-              0
-              (compiler-symbol-root-module-id)
-              cbi.compiler-builtin-id-fix-empty))]
-        [aliased : CompilerSymbols
-          (build-compiler-symbol-aliases-list
-            decls
-            decls
-            symbols
-            (compiler-symbol-root-module-id))]
-        (Ok aliased))]))
-
 (define (build-compiler-symbols-with-paths-and-capacity
   [program : (& program ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
@@ -3623,11 +3598,6 @@
         [(Ok registries) (Ok registries)]
         [(Err message)
           (Err (box (compiler-symbols-last-error-diagnostic message)))])]))
-
-(define (build-compiler-registries [program : (& program ast.AstProgram)]) : ResultCompilerRegistries
-  (let
-    [symbols (try (build-compiler-symbols program))]
-    (build-compiler-registries-with-symbols program (& symbols))))
 
 (define (compiler-symbols-decl-valid-index?
   [symbols : (& symbols CompilerSymbols)]

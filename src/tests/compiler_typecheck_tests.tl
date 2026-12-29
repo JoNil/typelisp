@@ -22,6 +22,7 @@
 (import compiler_intern as ci)
 (import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
+(import compiler_intern_state_tests as cis_tests)
 
 (define (compiler-typecheck-summary-score
   [summary : tc_core.CompilerTypecheckSummary])
@@ -1251,9 +1252,9 @@
   (tc_core.tc-agg-caches-reset!)
   (match (parser.parse-ast-source (& (compiler-typecheck-repr-c-layout-source)))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -1379,9 +1380,9 @@
   (tc_core.tc-agg-caches-reset!)
   (match (parser.parse-ast-source (& (compiler-typecheck-repr-c-f32-source)))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -1426,9 +1427,9 @@
   (tc_core.tc-agg-caches-reset!)
   (match (parser.parse-ast-source (& src))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -1464,9 +1465,9 @@
   (tag Tag)
   (tail u16))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -1577,9 +1578,9 @@
   (match (parser.parse-ast-source
     (& (compiler-typecheck-repr-c-aligned-layout-source)))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -1785,9 +1786,9 @@
   (tc_core.tc-agg-caches-reset!)
   (match (parser.parse-ast-source (& (compiler-typecheck-zii-class-source)))
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -2020,8 +2021,8 @@
   [name : String]) : tc_core.ResultTcUnit
   (let
     [program (try (parser.parse-ast-source src))]
-    [symbols (try (csym.build-compiler-symbols program))]
-    [registries (try (csym.build-compiler-registries program))]
+    [symbols (try (core_tests.tc-build-compiler-symbols program))]
+    [registries (try (core_tests.tc-build-compiler-registries program))]
     [ctx : tc_core.TcContext
       (tc_core.tc-context-new
         (ast.clone-ast-program (& program))
@@ -2046,9 +2047,9 @@
   [want : i64]) : bool
   (match (parser.parse-ast-source src)
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -2357,9 +2358,9 @@
   (Leaf i64)
   (Node (Box Tree) (Box Tree)))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -4627,9 +4628,9 @@
         (ast.ast-struct-cleanup-fn-id
           (ci.intern-syntax-id-from-raw
             (ci.intern-generated-name "cleanup-bad")))
-        (ast.ast-field-def-cons
+        (ast_tests.ast-field-def-cons
           (&
-            (ast.ast-field-def-id
+            (ast_tests.ast-field-def-id
               (ci.intern-syntax-id-from-raw (ci.intern-generated-name "fd"))
               (I64)
               (No)))
@@ -4642,9 +4643,9 @@
         (ci.intern-generated-name "Bad")
         (ast.ast-struct-repr-default)
         (No)
-        (ast.ast-field-def-cons
+        (ast_tests.ast-field-def-cons
           (&
-            (ast.ast-field-def-id
+            (ast_tests.ast-field-def-id
               (ci.intern-syntax-id-from-raw (ci.intern-generated-name "fd"))
               (I64)
               (ast.ast-field-cleanup-fn-id
@@ -5086,9 +5087,9 @@
 (defstruct WidePoison62 (p0 Scalar) (p1 Scalar) (p2 Scalar) (p3 Scalar) (p4 Scalar) (p5 Scalar) (p6 Scalar) (p7 Scalar) (p8 Scalar) (p9 Scalar) (p10 Scalar) (p11 Scalar) (p12 Scalar) (p13 Scalar) (p14 Scalar) (p15 Scalar) (p16 Scalar) (p17 Scalar) (p18 Scalar) (p19 Scalar) (p20 Scalar) (p21 Scalar) (p22 Scalar) (p23 Scalar) (p24 Scalar) (p25 Scalar) (p26 Scalar) (p27 Scalar) (p28 Scalar) (p29 Scalar) (p30 Scalar) (p31 Scalar) (p32 Scalar) (p33 Scalar) (p34 Scalar) (p35 Scalar) (p36 Scalar) (p37 Scalar) (p38 Scalar) (p39 Scalar) (p40 Scalar) (p41 Scalar) (p42 Scalar) (p43 Scalar) (p44 Scalar) (p45 Scalar) (p46 Scalar) (p47 Scalar) (p48 Scalar) (p49 Scalar) (p50 Scalar) (p51 Scalar) (p52 Scalar) (p53 Scalar) (p54 Scalar) (p55 Scalar) (p56 Scalar) (p57 Scalar) (p58 Scalar) (p59 Scalar) (p60 Scalar) (p61 Scalar) (bad TextPacket))
 (defstruct WidePoison63 (p0 Scalar) (p1 Scalar) (p2 Scalar) (p3 Scalar) (p4 Scalar) (p5 Scalar) (p6 Scalar) (p7 Scalar) (p8 Scalar) (p9 Scalar) (p10 Scalar) (p11 Scalar) (p12 Scalar) (p13 Scalar) (p14 Scalar) (p15 Scalar) (p16 Scalar) (p17 Scalar) (p18 Scalar) (p19 Scalar) (p20 Scalar) (p21 Scalar) (p22 Scalar) (p23 Scalar) (p24 Scalar) (p25 Scalar) (p26 Scalar) (p27 Scalar) (p28 Scalar) (p29 Scalar) (p30 Scalar) (p31 Scalar) (p32 Scalar) (p33 Scalar) (p34 Scalar) (p35 Scalar) (p36 Scalar) (p37 Scalar) (p38 Scalar) (p39 Scalar) (p40 Scalar) (p41 Scalar) (p42 Scalar) (p43 Scalar) (p44 Scalar) (p45 Scalar) (p46 Scalar) (p47 Scalar) (p48 Scalar) (p49 Scalar) (p50 Scalar) (p51 Scalar) (p52 Scalar) (p53 Scalar) (p54 Scalar) (p55 Scalar) (p56 Scalar) (p57 Scalar) (p58 Scalar) (p59 Scalar) (p60 Scalar) (p61 Scalar) (p62 Scalar) (bad TextPacket))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -5278,10 +5279,10 @@
       (cis.intern-structural-session-handle-from-source-names
         (ci.intern-source-name-session-capture-active-handle))]
     (+
-      (cis.intern-structural-session-kind-count
+      (cis_tests.intern-structural-session-kind-count
         session
         (ci.intern-structural-kind-pair))
-      (cis.intern-structural-session-kind-count
+      (cis_tests.intern-structural-session-kind-count
         session
         (ci.intern-structural-kind-triple)))))
 
@@ -5291,9 +5292,9 @@
   [depth : i64]
   [applied : bool]
   [fanout : i64]) : bool
-  (match (csym.build-compiler-symbols program)
+  (match (core_tests.tc-build-compiler-symbols program)
     [(Ok symbols)
-      (match (csym.build-compiler-registries program)
+      (match (core_tests.tc-build-compiler-registries program)
         [(Ok registries)
           (let
             [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -5425,9 +5426,9 @@
 (defstruct RefLeaf (:lifetimes a) (value (& a Text)) (leaf Leaf))
 (defstruct RefOuter (:lifetimes a) (inner (RefLeaf a)) (holder Holder))")
     [(Ok program)
-      (match (csym.build-compiler-symbols program)
+      (match (core_tests.tc-build-compiler-symbols program)
         [(Ok symbols)
-          (match (csym.build-compiler-registries program)
+          (match (core_tests.tc-build-compiler-registries program)
             [(Ok registries)
               (let
                 [ctx : tc_core.TcContext
@@ -6502,7 +6503,7 @@
   (let
     [span : ast.AstSourceSpan (ast.ast-source-span 7 5 7 12)]
     [inner : i64 (ast.ast-node-push (Var (ci.intern "missing")))]
-    [spanned-inner : i64 (ast.ast-expr-spanned inner span)]
+    [spanned-inner : i64 (ast_tests.ast-expr-spanned inner span)]
     [wrapped : i64 (ast_tests.ast-expr-ann spanned-inner (I64))]
     [ret-id : i64 (ast.ast-expr-return spanned-inner)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]

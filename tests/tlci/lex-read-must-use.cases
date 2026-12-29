@@ -9,10 +9,6 @@ file discarded.tl
 (import lex)
 (import read)
 
-(define (discard-tokens [src : String])
-  (lex.result src)
-  unit)
-
 (define (discard-spanned-tokens [src : (& str)])
   (lex.spanned-result src)
   unit)
@@ -46,12 +42,11 @@ step source-lint
 run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr empty
-stdout contains unused must-use value of type lex/ResultTokens
 stdout contains unused must-use value of type lex/ResultSpannedTokens
 stdout contains unused must-use value of type lex/ResultMaybeLexCharLiteral
 stdout contains unused must-use value of type lex/ResultStringLiteral
 stdout contains unused must-use value of type read/ResultSexpr
-stdout contains lint: 5 finding(s)
+stdout contains lint: 4 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 

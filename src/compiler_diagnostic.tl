@@ -1386,21 +1386,8 @@
 (define (compiler-diagnostic-primary-span [diag : (& diag CompilerDiagnostic)]) : CompilerDiagnosticSpan
   (compiler-diagnostic-copy-span (& diag.primary)))
 
-(define (compiler-diagnostic-text-edit-span [edit : CompilerDiagnosticTextEdit]) : CompilerDiagnosticSpan
-  edit.span)
-
-(define (compiler-diagnostic-text-edit-replacement
-  [edit : CompilerDiagnosticTextEdit]) : String
-  edit.replacement)
-
-(define (compiler-diagnostic-fix-title [fix : CompilerDiagnosticFix]) : String
-  fix.title)
-
 (define (compiler-diagnostic-fix-applicability [fix : CompilerDiagnosticFix]) : CompilerDiagnosticApplicability
   fix.applicability)
-
-(define (compiler-diagnostic-fix-edits [fix : CompilerDiagnosticFix]) : CompilerDiagnosticTextEditSeq
-  fix.edits)
 
 ;; A kind tag on `message` becomes the code unless `code` is given, and is
 ;; removed from the text.
@@ -3313,22 +3300,6 @@
 
 ;; The `diagnostic` record for `diag` as one NDJSON line, with sources from
 ;; `read-source`. The emitters write this same record.
-(define (compiler-diagnostic-event-text
-  [diag : (& CompilerDiagnostic)]
-  [phase : (& str)]
-  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]) : String
-  (let
-    [sources : CompilerDiagnosticSources (compiler-diagnostic-sources-new)]
-    (events.record-text
-      (diagnostic-json-record
-        diag
-        phase
-        ""
-        (&mut sources)
-        read-source
-        diagnostic-identity-path
-        (& (compiler-diagnostic-source-unavailable))))))
-
 (define (diagnostic-identity-path
   [path : (& path str)]
   [_load-failure? : bool]
@@ -3371,12 +3342,6 @@
           diagnostic-identity-path
           primary)]
       unit)))
-
-(define (compiler-diagnostic-emit-indexed!
-  [diag : (& CompilerDiagnostic)]
-  [phase : (& str)]
-  [source : (& CompilerDiagnosticSource)]) : unit
-  (with-scratch (diagnostic-emit-from-disk! diag phase "" source)))
 
 ;: Emit the lint finding `diag` with its `baseline` classification (`new` or
 ;: `recorded`), or none when "" because no baseline is active.

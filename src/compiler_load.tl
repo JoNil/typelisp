@@ -10873,14 +10873,48 @@
             expected)])]
     [_ expected]))
 
-(define (compiler-load-after-import-alias
-  [_ : (& CompilerLoadSessionState)]
-  [_ : i64]
-  [_ : (& ast.AstImportKind)]
-  [_ : ast.AstMaybeModuleName]
+;; A file may declare another module than the path that imports it spells. The
+;; importer's surface then names the DECLARED one, as the import's own row does.
+(define (compiler-load-surface-import-declared!
+  [state : (& state CompilerLoadSessionState)]
+  [importer-path-id : i64]
+  [importer-module-id : i64]
   [alias : ast.AstMaybeImportAlias]
-  [_ : (& ast.AstDeclList)]) : ast.AstMaybeImportAlias
-  alias)
+  [spelled : ast.AstMaybeModuleName]
+  [declared : ast.AstMaybeModuleName]) : unit
+  (match declared
+    [(Some name)
+      (unless
+        (match spelled
+          [(Some spelled-name) (= spelled-name name)]
+          [_ false])
+        (match (compiler-load-session-state-surface-summary-find-source
+          state
+          importer-path-id)
+          [(CompilerLoadSomeSurfaceSummary summary)
+            (for [index (iterator.range 0 summary.imports.len)]
+              (when
+                (and
+                  (=
+                    (array-ref summary.imports.slots index).module
+                    importer-module-id)
+                  (match (& (array-ref summary.imports.slots index).alias)
+                    [(CompilerLoadSurfaceSomeString text)
+                      (match alias
+                        [(Some id)
+                          (= id (compiler-load-parse-context-name-id text))]
+                        [_ false])]
+                    [_ false]))
+                (in-arena
+                  (unsafe
+                    (arena.from-raw-handle
+                      (compiler-load-session-state-surface-summary-owner-arena-ensure!
+                        state)))
+                  (set!
+                    (array-ref summary.imports.slots index).module-name
+                    (CompilerLoadSurfaceSomeString (ci.intern-str name))))))]
+          [_ unit]))]
+    [_ unit]))
 
 (define (compiler-load-dotted-import-alias-key
   [module-id : i64]
@@ -16364,14 +16398,14 @@
                               (let
                                 [after-import-expected : ast.AstMaybeModuleName
                                   validated-module]
-                                [after-import-alias : ast.AstMaybeImportAlias
-                                  (compiler-load-after-import-alias
+                                [_ : unit
+                                  (compiler-load-surface-import-declared!
                                     load-state
-                                    resolved-id
-                                    kind
-                                    expected-module
+                                    importer-path-id
+                                    importer-module-id
                                     alias
-                                    (& imported-decls))]
+                                    expected-module
+                                    validated-module)]
                                 (if lazy-skip
                                   (begin
                                     (compiler-load-session-state-lazy-import-record-skip!
@@ -16397,7 +16431,7 @@
                                         kind
                                         resolved
                                         after-import-expected
-                                        after-import-alias
+                                        alias
                                         (ast.clone-ast-source-span span)
                                         importer-source-module
                                         importer-source-module-id
@@ -16409,14 +16443,14 @@
                                         importer-path
                                         importer-path-id
                                         importer-decl-owner-id
-                                        after-import-alias
+                                        alias
                                         (& (ast.ast-decl-list-new))
                                         rest-paths)
                                       (let
                                         [bound-7 (ast.ast-decl-list-new)]
                                         (compiler-load-modules-after-import
                                           importer-source-module-id
-                                          after-import-alias
+                                          alias
                                           bound-7
                                           rest-modules))
                                       rest-seen))
@@ -16426,7 +16460,7 @@
                                         kind
                                         resolved
                                         after-import-expected
-                                        after-import-alias
+                                        alias
                                         (ast.clone-ast-source-span span)
                                         importer-source-module
                                         importer-source-module-id
@@ -16439,13 +16473,13 @@
                                         importer-path
                                         importer-path-id
                                         importer-decl-owner-id
-                                        after-import-alias
+                                        alias
                                         (& imported-decls)
                                         rest-paths)]
                                     [after-modules : ast.AstDeclModuleList
                                       (compiler-load-modules-after-import
                                         importer-source-module-id
-                                        after-import-alias
+                                        alias
                                         imported-decls
                                         rest-modules)]
                                     (Ok
@@ -20102,14 +20136,14 @@
                               (let
                                 [after-import-expected : ast.AstMaybeModuleName
                                   validated-module]
-                                [after-import-alias : ast.AstMaybeImportAlias
-                                  (compiler-load-after-import-alias
+                                [_ : unit
+                                  (compiler-load-surface-import-declared!
                                     (& compiler-load-active-session-state)
-                                    resolved-id
-                                    kind
-                                    expected-module
+                                    importer-path-id
+                                    importer-module-id
                                     alias
-                                    (& imported-decls))]
+                                    expected-module
+                                    validated-module)]
                                 (if lazy-skip
                                   (begin
                                     (compiler-load-session-state-lazy-import-record-skip!
@@ -20139,7 +20173,7 @@
                                         kind
                                         resolved
                                         after-import-expected
-                                        after-import-alias
+                                        alias
                                         (ast.clone-ast-source-span span)
                                         importer-source-module
                                         importer-source-module-id
@@ -20151,14 +20185,14 @@
                                         importer-path
                                         importer-path-id
                                         importer-path-id
-                                        after-import-alias
+                                        alias
                                         (& (ast.ast-decl-list-new))
                                         rest-paths)
                                       (let
                                         [bound-8 (ast.ast-decl-list-new)]
                                         (compiler-load-modules-after-import
                                           importer-module-id
-                                          after-import-alias
+                                          alias
                                           bound-8
                                           rest-modules))
                                       rest-seen))
@@ -20168,7 +20202,7 @@
                                         kind
                                         resolved
                                         after-import-expected
-                                        after-import-alias
+                                        alias
                                         (ast.clone-ast-source-span span)
                                         importer-source-module
                                         importer-source-module-id
@@ -20181,13 +20215,13 @@
                                         importer-path
                                         importer-path-id
                                         importer-path-id
-                                        after-import-alias
+                                        alias
                                         (& imported-decls)
                                         rest-paths)]
                                     [after-modules : ast.AstDeclModuleList
                                       (compiler-load-modules-after-import
                                         importer-module-id
-                                        after-import-alias
+                                        alias
                                         imported-decls
                                         rest-modules)]
                                     (Ok

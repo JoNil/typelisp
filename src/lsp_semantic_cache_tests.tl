@@ -335,13 +335,13 @@
       [noise-text : String (lsp.lsp-read-file-text-or (& noise-path) "")]
       [owners-before : i64
         (sem_tests.compiler-semantic-source-index-live-owner-count)]
-      (match (sem.compiler-check-source-index-with-roots-and-cfg
+      (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
         (string.copy (& shared-path))
         (string.copy (& shared-text))
         (lsp_svec.new)
         (lsp_tests.lsp-test-default-cfgs))
         [(Ok _ shared-index)
-          (match (sem.compiler-check-source-index-with-roots-and-cfg
+          (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
             (string.copy (& open-path))
             (string.copy (& open-text))
             (lsp_svec.new)
@@ -533,7 +533,7 @@
       [closed-text : String (lsp.lsp-read-file-text-or (& closed-path) "")]
       [owners-before : i64
         (sem_tests.compiler-semantic-source-index-live-owner-count)]
-      (match (sem.compiler-check-source-index-with-roots-and-cfg
+      (match (sem_tests.compiler-check-source-index-with-roots-and-cfg
         (string.copy (& shared-path))
         (string.copy (& shared-text))
         (lsp_svec.new)

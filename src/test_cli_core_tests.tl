@@ -201,7 +201,10 @@
   [name-id : i64]
   [helper-id : i64]
   [span : ast.AstSourceSpan]) : ast.AstDecl
-  (ast.ast-decl-test-id name-id (tltest.tltest-call-expr-id helper-id) span))
+  (ast_tests.ast-decl-test-id
+    name-id
+    (tltest.tltest-call-expr-id helper-id)
+    span))
 
 ;; A fixture declaration list in array order.
 (define (tltest-decls [items : (& (Slice ast.AstDecl))]) : ast.AstDeclList
@@ -389,7 +392,7 @@
             (ast.ast-decl-def-id seed (No) unit-expr)
             (ast.ast-decl-def-id owner (No) (ast.ast-node-push (Var seed)))
             (ast.ast-decl-def-id dead (No) unit-expr)
-            (ast.ast-decl-test-id
+            (ast_tests.ast-decl-test-id
               (ci.intern "uses-global-field-root")
               (ast.ast-node-push (Var field))
               (ast.ast-source-span 1 1 1 1)))))]
@@ -709,7 +712,7 @@
         (&
           (array
             import-decl
-            (ast.ast-decl-test-id
+            (ast_tests.ast-decl-test-id
               test-id
               (ast.ast-node-push (Literal (Unit)))
               span))))]
@@ -756,7 +759,7 @@
             helper-decl
             eq-dep-decl
             eq-decl
-            (ast.ast-decl-test-id
+            (ast_tests.ast-decl-test-id
               test-id
               (ast.ast-node-push (Literal (Unit)))
               span))))]
@@ -903,7 +906,7 @@
           (array
             dead-decl
             ordinary-decl
-            (ast.ast-decl-test-id
+            (ast_tests.ast-decl-test-id
               test-id
               (ast.ast-node-push (Literal (Unit)))
               span))))]
