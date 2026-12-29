@@ -13875,8 +13875,11 @@
       (load.compiler-load-session-state-note-stdlib-root!
         (& load.compiler-load-active-session-state)
         "modified-root/stdlib")]
+    [active : load.CompilerLoadSessionState
+      load.compiler-load-active-session-state]
     [_claim-runtime : unit
-      (load.compiler-load-note-embedded-equivalent-if-matching!
+      (load.compiler-load-session-state-note-embedded-equivalent-if-matching!
+        (&mut active)
         "runtime.tl"
         "modified-root/stdlib/runtime.tl")]
     [spoof-logical-rejected? : bool

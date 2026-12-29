@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-loader-bundled-stdlib-path	4	all	stage2 quoted lines of bundled stdlib files	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/loader-bundled-stdlib-path.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that an error in a bundled stdlib file quotes that file, never one of the same path below the working directory, and that an error in such a disk file quotes the disk file.

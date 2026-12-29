@@ -263,10 +263,9 @@
       "remove own include directory")))
 
 ;; The ordinary inline harness deliberately uses an empty embedded payload.
-;; Linux's alternate accepted separator forces fallback even inside the repo.
-;; Running this native entry outside the repo exercises fallback on both OSes;
-;; inside it, Windows resolves the real file instead. Each kind is checked
-;; against the source the loader reads, which an `.tl` LZSS include embeds
+;; The dedicated `<embedded-stdlib>:stdlib/option.tl` path exercises embedded
+;; fallback on both OSes, even inside the repo. Each kind is checked against
+;; the embedded source the loader reads, which an `.tl` LZSS include embeds
 ;; with its inline tests blanked (#8713) and prose comments cut (#8659).
 (cfg
   (not test)
@@ -276,14 +275,11 @@
       [kinds : (Array load.CompilerLoadIncludeKind 4) (include-kinds)]
       [pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 1 1)]
-      [resolved : String (cfg linux "stdlib\\option.tl" "stdlib/option.tl")]
+      [resolved : String "<embedded-stdlib>:stdlib/option.tl"]
       (match (embedded.compiler-embedded-stdlib-lookup "option.tl")
         [(CompilerEmbeddedStdlibSomeSource contents)
           (let
-            [source : String
-              (if (io.file-exists? (string.copy resolved))
-                (load.compiler-load-read-file-text (string.copy resolved))
-                contents)]
+            [source : String contents]
             (for [index (iterator.range 0 4)]
               (let
                 [kind : load.CompilerLoadIncludeKind (array-ref kinds index)]
