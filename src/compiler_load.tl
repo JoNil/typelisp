@@ -11626,10 +11626,7 @@
 (define (compiler-load-session-state-surface-summaries-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-clear! state)
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).entry-sources
-    0
-    0))
+  (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0))
 
 (define (compiler-load-clear! [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-surface-summaries-epoch-bump!)
@@ -18439,44 +18436,6 @@
     [path-dedup : bool (compiler-load-no-expected-module? expected-module)]
     [path-key-id : i64
       (compiler-load-seen-path-key-id source-path-id context-module-id)]
-    [_reload : unit
-      (let
-        [entries (& (compiler-load-session-data load-state).entry-sources)]
-        [count : i64 (array-ref entries 0)]
-        (for [index (iterator.range 0 count)]
-          (let
-            [signed-id : i64 (array-ref entries (+ 1 (* 2 index)))]
-            [entry-path-id : i64
-              (if (< signed-id 0)
-                (- 0 signed-id)
-                signed-id)]
-            (when
-              (compiler-load-same-source-path-id? entry-path-id source-path-id)
-              (let
-                [module-id : i64 (array-ref entries (+ 2 (* 2 index)))]
-                (return
-                  (if (< signed-id 0)
-                    (Err
-                      (box
-                        (cdiag.compiler-diagnostic-load
-                          ModuleIdentity
-                          (cdiag.compiler-diagnostic-at-start
-                            (ci.intern-str entry-path-id)
-                            (str_cat.str-cat
-                              "compiler-load: an import reaches the nameless entry file "
-                              (ci.intern-str entry-path-id)
-                              "; add `(module "
-                              (ci.intern-str module-id)
-                              ")` to that file")))))
-                    (compiler-load-seen-module-with-paths
-                      (& path)
-                      source-path-id
-                      ""
-                      module-id
-                      (&
-                        (ast.ast-decl-list-singleton
-                          (ast.ast-decl-module-id module-id)))
-                      seen))))))))]
     (if (compiler-load-session-state-surface-summary-seen-expected-module?
       load-state
       source-path-id
@@ -18489,139 +18448,130 @@
         expected-module
         adopt-declared-module
         seen)
-      (if (and path-dedup (sym_i64_env.sym-i64-contains-id seen path-key-id))
-        (Ok
-          (ast.ast-decl-list-new)
-          (ast.ast-decl-path-list-new)
-          (ast.ast-decl-module-list-new)
-          seen)
-        (let
-          [parse-identity : CompilerLoadParseIdentity
-            (CompilerLoadParseIdentity
-              source-path-id
-              (compiler-load-module-fallback-id-for-parse
-                (& (string.copy module-id-fallback))
-                expected-module)
-              decl-owner-id)]
-          [module-id-fallback-id : i64 parse-identity.module-fallback-id]
-          [source-module-fallback-id : i64
-            (cond
-              [(>= source-module-fallback-id-hint 0)
-                source-module-fallback-id-hint]
-              [(= (string.string-length source-module-fallback) 0)
-                cbi.compiler-builtin-id-fix-empty]
-              [(string.eq source-module-fallback module-id-fallback)
-                module-id-fallback-id]
-              [else
-                (compiler-load-parse-context-name-id source-module-fallback)])]
-          [parse-cfgs : sym_i64_env.SymI64Env cfgs]
-          [serve : bool
-            (compiler-load-session-state-parsed-programs-serve?
-              load-state
-              cache-current)]
-          [consumer : CompilerLoadParsedProgramConsumer
-            (CompilerLoadParsedProgramConsumer
-              true
-              (string.copy path)
-              seen
-              (string.copy module-id-fallback)
-              parse-identity.module-fallback-id)]
-          (if (compiler-load-module-source-on-disk? load-state (& path))
-            (let
-              [unconfigured-suffix : CompilerLoadMaybePath
-                (compiler-load-unconfigured-stdlib-disk-suffix
-                  load-state
-                  (& path))]
-              [verified-suffix : CompilerLoadMaybePath (CompilerLoadNoPath)]
-              [program
-                (match (& unconfigured-suffix)
-                  [(CompilerLoadSomePath suffix)
-                    (match (compiler-load-parse-verified-file-diagnostic-detached-with-pools
-                      load-state
-                      (string.copy path)
-                      suffix
-                      parse-cfgs
-                      pools)
-                      [(OkVerified prog ok?)
-                        (when
-                          ok?
-                          (set!
-                            verified-suffix
-                            (CompilerLoadSomePath (string.copy suffix))))
-                        prog]
-                      [(Err diag)
-                        (try
-                          (compiler-load-session-state-recover-file-program
-                            load-state
-                            (& path)
-                            diag
-                            parse-cfgs
-                            pools))])]
-                  [(CompilerLoadNoPath)
-                    (try
-                      (match (compiler-load-session-state-parse-shared
-                        load-state
-                        serve
-                        cache-current
-                        CompilerLoadProgramFile
-                        (& path)
-                        source-path-id
-                        (& "")
-                        parse-cfgs
-                        pools
-                        (& consumer)
-                        stdlib-roots)
-                        [(Ok program)
-                          (parser.ResultAstProgramDiagnostic.Ok program)]
-                        [(Err failure)
-                          (compiler-load-session-state-recover-file-program
-                            load-state
-                            (& path)
-                            failure
-                            parse-cfgs
-                            pools)]))])]
-              (compiler-load-bind-path-dedup
-                (compiler-load-stamp-verified-stdlib-disk-result-id
-                  load-state
-                  (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
+      (let
+        [_reload : unit
+          (let
+            [entries (& (compiler-load-session-data load-state).entry-sources)]
+            [count : i64 (array-ref entries 0)]
+            (for [index (iterator.range 0 count)]
+              (let
+                [signed-id : i64 (array-ref entries (+ 1 (* 2 index)))]
+                [entry-path-id : i64
+                  (if (< signed-id 0)
+                    (- 0 signed-id)
+                    signed-id)]
+                (when
+                  (compiler-load-same-source-path-id?
+                    entry-path-id
+                    source-path-id)
+                  (let
+                    [module-id : i64 (array-ref entries (+ 2 (* 2 index)))]
+                    [path : String (ci.intern-str entry-path-id)]
+                    (return
+                      (if (< signed-id 0)
+                        (Err
+                          (box
+                            (cdiag.compiler-diagnostic-load
+                              ModuleIdentity
+                              (cdiag.compiler-diagnostic-at-start
+                                (ci.intern-str entry-path-id)
+                                (str_cat.str-cat
+                                  "compiler-load: an import reaches the nameless entry file "
+                                  (ci.intern-str entry-path-id)
+                                  "; add `(module "
+                                  (ci.intern-str
+                                    (compiler-load-source-name-id
+                                      load-state
+                                      (& path)
+                                      (& (compiler-load-dirname (& path)))))
+                                  ")` to that file")))))
+                        (compiler-load-seen-module-with-paths
+                          (& path)
+                          source-path-id
+                          ""
+                          module-id
+                          (&
+                            (ast.ast-decl-list-singleton
+                              (ast.ast-decl-module-id module-id)))
+                          seen))))))))]
+        (if (and path-dedup (sym_i64_env.sym-i64-contains-id seen path-key-id))
+          (Ok
+            (ast.ast-decl-list-new)
+            (ast.ast-decl-path-list-new)
+            (ast.ast-decl-module-list-new)
+            seen)
+          (let
+            [parse-identity : CompilerLoadParseIdentity
+              (CompilerLoadParseIdentity
+                source-path-id
+                (compiler-load-module-fallback-id-for-parse
+                  (& (string.copy module-id-fallback))
+                  expected-module)
+                decl-owner-id)]
+            [module-id-fallback-id : i64 parse-identity.module-fallback-id]
+            [source-module-fallback-id : i64
+              (cond
+                [(>= source-module-fallback-id-hint 0)
+                  source-module-fallback-id-hint]
+                [(= (string.string-length source-module-fallback) 0)
+                  cbi.compiler-builtin-id-fix-empty]
+                [(string.eq source-module-fallback module-id-fallback)
+                  module-id-fallback-id]
+                [else
+                  (compiler-load-parse-context-name-id source-module-fallback)])]
+            [parse-cfgs : sym_i64_env.SymI64Env cfgs]
+            [serve : bool
+              (compiler-load-session-state-parsed-programs-serve?
+                load-state
+                cache-current)]
+            [consumer : CompilerLoadParsedProgramConsumer
+              (CompilerLoadParsedProgramConsumer
+                true
+                (string.copy path)
+                seen
+                (string.copy module-id-fallback)
+                parse-identity.module-fallback-id)]
+            (if (compiler-load-module-source-on-disk? load-state (& path))
+              (let
+                [unconfigured-suffix : CompilerLoadMaybePath
+                  (compiler-load-unconfigured-stdlib-disk-suffix
                     load-state
-                    (& (string.copy path))
-                    program
-                    seen
-                    stdlib-roots
-                    expected-module
-                    adopt-declared-module
-                    (string.copy import-root)
-                    parse-cfgs
-                    pools
-                    (string.copy module-id-fallback)
-                    parse-identity
-                    (string.copy source-module-fallback)
-                    source-module-fallback-id)
-                  source-path-id
-                  (& path)
-                  (& verified-suffix))
-                path-dedup
-                path-key-id))
-            (match (compiler-load-embedded-stdlib-source-for-path
-              (& (string.copy path)))
-              [(CompilerEmbeddedStdlibSomeSource source)
-                (let
-                  [program
-                    (try
-                      (begin
-                        (compiler-load-session-state-note-stdlib-origin!
-                          load-state
-                          (& (string.copy path))
-                          true)
+                    (& path))]
+                [verified-suffix : CompilerLoadMaybePath (CompilerLoadNoPath)]
+                [program
+                  (match (& unconfigured-suffix)
+                    [(CompilerLoadSomePath suffix)
+                      (match (compiler-load-parse-verified-file-diagnostic-detached-with-pools
+                        load-state
+                        (string.copy path)
+                        suffix
+                        parse-cfgs
+                        pools)
+                        [(OkVerified prog ok?)
+                          (when
+                            ok?
+                            (set!
+                              verified-suffix
+                              (CompilerLoadSomePath (string.copy suffix))))
+                          prog]
+                        [(Err diag)
+                          (try
+                            (compiler-load-session-state-recover-file-program
+                              load-state
+                              (& path)
+                              diag
+                              parse-cfgs
+                              pools))])]
+                    [(CompilerLoadNoPath)
+                      (try
                         (match (compiler-load-session-state-parse-shared
                           load-state
                           serve
                           cache-current
-                          CompilerLoadProgramEmbedded
+                          CompilerLoadProgramFile
                           (& path)
                           source-path-id
-                          (& source)
+                          (& "")
                           parse-cfgs
                           pools
                           (& consumer)
@@ -18629,38 +18579,94 @@
                           [(Ok program)
                             (parser.ResultAstProgramDiagnostic.Ok program)]
                           [(Err failure)
-                            (compiler-load-session-state-recover-source-program
+                            (compiler-load-session-state-recover-file-program
                               load-state
                               (& path)
-                              (& source)
                               failure
                               parse-cfgs
-                              pools)])))]
-                  (compiler-load-bind-path-dedup
-                    (compiler-load-stamp-result-provenance-id
-                      (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
-                        load-state
-                        (& (string.copy path))
-                        program
-                        seen
-                        stdlib-roots
-                        expected-module
-                        adopt-declared-module
-                        (string.copy import-root)
-                        parse-cfgs
-                        pools
-                        (string.copy module-id-fallback)
-                        parse-identity
-                        (string.copy source-module-fallback)
-                        source-module-fallback-id)
-                      source-path-id
-                      (& path)
-                      (&
-                        (compiler-load-embedded-stdlib-provenance-path (& path))))
-                    path-dedup
-                    path-key-id))]
-              [(CompilerEmbeddedStdlibNoSource)
-                (Err (compiler-load-source-read-diagnostic path))])))))))
+                              pools)]))])]
+                (compiler-load-bind-path-dedup
+                  (compiler-load-stamp-verified-stdlib-disk-result-id
+                    load-state
+                    (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
+                      load-state
+                      (& (string.copy path))
+                      program
+                      seen
+                      stdlib-roots
+                      expected-module
+                      adopt-declared-module
+                      (string.copy import-root)
+                      parse-cfgs
+                      pools
+                      (string.copy module-id-fallback)
+                      parse-identity
+                      (string.copy source-module-fallback)
+                      source-module-fallback-id)
+                    source-path-id
+                    (& path)
+                    (& verified-suffix))
+                  path-dedup
+                  path-key-id))
+              (match (compiler-load-embedded-stdlib-source-for-path
+                (& (string.copy path)))
+                [(CompilerEmbeddedStdlibSomeSource source)
+                  (let
+                    [program
+                      (try
+                        (begin
+                          (compiler-load-session-state-note-stdlib-origin!
+                            load-state
+                            (& (string.copy path))
+                            true)
+                          (match (compiler-load-session-state-parse-shared
+                            load-state
+                            serve
+                            cache-current
+                            CompilerLoadProgramEmbedded
+                            (& path)
+                            source-path-id
+                            (& source)
+                            parse-cfgs
+                            pools
+                            (& consumer)
+                            stdlib-roots)
+                            [(Ok program)
+                              (parser.ResultAstProgramDiagnostic.Ok program)]
+                            [(Err failure)
+                              (compiler-load-session-state-recover-source-program
+                                load-state
+                                (& path)
+                                (& source)
+                                failure
+                                parse-cfgs
+                                pools)])))]
+                    (compiler-load-bind-path-dedup
+                      (compiler-load-stamp-result-provenance-id
+                        (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
+                          load-state
+                          (& (string.copy path))
+                          program
+                          seen
+                          stdlib-roots
+                          expected-module
+                          adopt-declared-module
+                          (string.copy import-root)
+                          parse-cfgs
+                          pools
+                          (string.copy module-id-fallback)
+                          parse-identity
+                          (string.copy source-module-fallback)
+                          source-module-fallback-id)
+                        source-path-id
+                        (& path)
+                        (&
+                          (compiler-load-embedded-stdlib-provenance-path
+                            (& path))))
+                      path-dedup
+                      path-key-id))]
+                [(CompilerEmbeddedStdlibNoSource)
+                  (Err (compiler-load-source-read-diagnostic path))]))))))))
 
 (define (compiler-load-source-fallback-with-pools
   [state : (&mut CompilerLoadSessionState)]
@@ -19476,10 +19482,7 @@
               seen))
           (Ok decls paths modules (sym_i64_env.sym-i64-bind-id seen name entry))))]
     [(Err diag)
-      (owned_view.compiler-owned-cell-set!
-        (compiler-load-session-data state).entry-sources
-        0
-        0)
+      (set! (array-ref (compiler-load-session-data state).entry-sources 0) 0)
       (Err diag)]))
 
 (define (compiler-load-entry-key-id [name-id : i64]) : i64

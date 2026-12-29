@@ -72,6 +72,33 @@ for route in "" --no-prebuilt-stdlib; do
 done
 end-file
 
+file want-no.sh
+# want-no.sh STATUS TEXT FORBID COMMAND...: status, text present, forbid absent.
+set -eu
+want=$1 text=$2 forbid=$3; shift 3
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; }
+  case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+  case $out in *"$forbid"*) echo "unexpected \`$forbid\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+done
+end-file
+
+file err-no.sh
+# err-no.sh STATUS FILE TEXT FORBID COMMAND...: error details and absent forbid.
+set -eu
+want=$1 file=$2 text=$3 forbid=$4; shift 4
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; }
+  case $out in *"$file"*) ;; *) echo "no \`$file\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+  case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+  case $out in *"$forbid"*) echo "unexpected \`$forbid\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+done
+end-file
+
 file gen-computed.sh
 # gen-computed.sh DIR: writes a macro whose Expr operand spells the generated
 # import, so the loader scan cannot see the import path before expansion.
@@ -368,6 +395,27 @@ exec sh "{{work}}/want.sh" 7 "" "{{compiler}}" run stdlib.tl --opt-level 2
 cwd {{dir}}
 sh rm -rf "{{out}}"
 
+case generated-import-nameless-entry-combined-cross-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin"))
+end-file
+file app/src/a.tl
+(define (seven) : i64 7)
+end-file
+file app/src/b.tl
+(import a)
+(cfg test (import stdlib.test))
+(define (eight) : i64 (+ (a.seven) 1))
+(test cross (test.assert-i64-eq (eight) 8 "eight"))
+end-file
+file app/order.txt
+src/b.tl
+src/a.tl
+end-file
+cwd {{dir}}/app
+step combined-cross-file
+exec sh "{{work}}/want-no.sh" 0 "TypeLisp test batch passed" "test: --combined load failed" "{{compiler}}" test --batch order.txt --combined
+
 case generated-import-nameless-entry-combined
 file typelisp.pkg
 (package (name "app") (version "1") (kind bin))
@@ -429,4 +477,4 @@ exec sh "{{work}}/err.sh" 1 "comp/main.tl" "(module comp.main)" "{{compiler}}" t
 step literal-reversed
 exec sh "{{work}}/want.sh" 0 "TypeLisp test file: lit/main.tl (1 test(s))" "{{compiler}}" test --batch lit-r.txt --combined
 step computed-reversed
-exec sh "{{work}}/err.sh" 1 "comp/main.tl" "(module comp.main)" "{{compiler}}" test --batch comp-r.txt --combined
+exec sh "{{work}}/err-no.sh" 1 "comp/main.tl" "(module comp.main)" "__tl_combined_file_mod_" "{{compiler}}" test --batch comp-r.txt --combined
