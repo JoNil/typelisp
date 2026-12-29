@@ -16949,10 +16949,6 @@
             stdlib-roots)))]
     [_ : unit
       (compiler-load-session-state-surface-summary-load-enter! load-state)]
-    [entry? : bool
-      (and
-        (= entry-depth 0)
-        (compiler-load-no-expected-module? expected-module))]
     [_reflection : unit
       (compiler-load-session-state-note-program-reflection!
         load-state
@@ -16998,6 +16994,15 @@
             (compiler-load-entry-projection! load-state (& load-decls))
             (match identity
               [(Ok module-id module-name-id)
+                (set!
+                  seen
+                  (compiler-load-seen-entry-bind
+                    seen
+                    entry-depth
+                    expected-module
+                    module-name-id
+                    (not explicit-module)
+                    source-path-id))
                 (match (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
                   (if adopt-declared-module
@@ -17010,12 +17015,7 @@
                       load-state
                       module-name-id
                       source-path-id
-                      (compiler-load-seen-entry-bind
-                        seen
-                        entry?
-                        module-name-id
-                        (not explicit-module)
-                        source-path-id)
+                      seen
                       false)]
                   [(Err diag) (ResultCompilerLoadAliasCheck.Err diag)])
                   [(Ok)
@@ -17080,12 +17080,7 @@
                                 (& (string.copy source-module))
                                 source-module-id
                                 (sym_i64_env.sym-i64-bind-id
-                                  (compiler-load-seen-entry-bind
-                                    seen
-                                    entry?
-                                    module-name-id
-                                    (not explicit-module)
-                                    source-path-id)
+                                  seen
                                   module-name-id
                                   source-path-id)
                                 stdlib-roots
@@ -19210,11 +19205,15 @@
 ;; no package names it by its path. A load with an empty SEEN is a prelude.
 (define (compiler-load-seen-entry-bind
   [seen : sym_i64_env.SymI64Env]
-  [entry? : bool]
+  [entry-depth : i64]
+  [expected-module : ast.AstMaybeModuleName]
   [module-id : i64]
   [file-name? : bool]
   [source-path-id : i64]) : sym_i64_env.SymI64Env
-  (if (and entry? (>= seen.head 0))
+  (if (and
+    (= entry-depth 0)
+    (compiler-load-no-expected-module? expected-module)
+    (>= seen.head 0))
     (sym_i64_env.sym-i64-bind-id
       seen
       (compiler-load-entry-key-id
@@ -20407,10 +20406,6 @@
         (compiler-load-session-data compiler-load-active-session-state).surface-summary-load-depth
         0)]
     [_ : unit (compiler-load-surface-summary-load-enter!)]
-    [entry? : bool
-      (and
-        (= entry-depth 0)
-        (compiler-load-no-expected-module? expected-module))]
     [_reflection : unit
       (compiler-load-session-state-note-program-reflection!
         (& compiler-load-active-session-state)
@@ -20453,6 +20448,15 @@
                 source-module-id)]
             (match identity
               [(Ok module-id module-name-id)
+                (set!
+                  seen
+                  (compiler-load-seen-entry-bind
+                    seen
+                    entry-depth
+                    expected-module
+                    module-name-id
+                    false
+                    source-path-id))
                 (match (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
                   (if adopt-declared-module
@@ -20465,12 +20469,7 @@
                       (& compiler-load-active-session-state)
                       module-name-id
                       source-path-id
-                      (compiler-load-seen-entry-bind
-                        seen
-                        entry?
-                        module-name-id
-                        false
-                        source-path-id)
+                      seen
                       false)]
                   [(Err diag) (ResultCompilerLoadAliasCheck.Err diag)])
                   [(Ok)

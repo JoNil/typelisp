@@ -728,3 +728,52 @@ step run
 exec sh "{{work}}/want.sh" 28 "{{compiler}}" run
 step check
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
+
+# A package entry that claims a stdlib module identity collides on both stdlib
+# routes when an import brings in the compiler's own stdlib module, directly or
+# through reflection-materialized lazy imports.
+case module-one-identity-package-stdlib-entry
+file direct/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "stdlib/base64.tl"))
+end-file
+file direct/stdlib/base64.tl
+(module stdlib.base64)
+(import src.helper as h)
+(define (base64-value) : i64 99)
+(define (main) : i64 (h.get))
+end-file
+file direct/src/helper.tl
+(module src.helper)
+(import stdlib.base64 as b)
+(define (get) : i64 (b.base64-value))
+end-file
+file lazy/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "stdlib/base64.tl"))
+end-file
+file lazy/stdlib/base64.tl
+(module stdlib.base64)
+(import src.helper as h)
+(define (base64-value) : i64 99)
+(define (main) : i64 (h.get))
+end-file
+file lazy/src/reflect.tl
+(module src.reflect)
+(import stdlib.comptime)
+(defmacro (seen?) : bool (comptime.module-value? "stdlib.base64" "base64-value"))
+end-file
+file lazy/src/helper.tl
+(module src.helper)
+(import stdlib.base64 as _b)
+(import src.reflect as r)
+(define (get) : i64 (if (r.seen?) 99 0))
+end-file
+cwd {{dir}}/direct
+step direct
+exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" check
+exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" build
+exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" run
+cwd {{dir}}/lazy
+step lazy-reflected
+exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" check
+exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" build
+exec sh "{{work}}/want.sh" root:stdlib.base64 "{{compiler}}" run
