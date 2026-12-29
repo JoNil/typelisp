@@ -22845,7 +22845,7 @@
         "first read of dense declaration returns 0")
       (test.assert-i64-eq
         (array-length c.flow-decls)
-        (* 17 8)
+        (* 17 tc_core.tc-flow-width)
         "first dense write allocates flow-decls for 0..=indirect")
       (test.assert-i64-eq
         (tc_i64_i64_map.len (& c.flow))
@@ -22861,6 +22861,16 @@
         (tc_core.tc-flow-get (& c) 3 tc_core.tc-flow-changed)
         2
         "dense add updates changed clock")
+      (tc_core.tc-flow-add! (&mut c) 16 tc_core.tc-flow-extern-store 1)
+      (tc_core.tc-flow-add! (&mut c) 16 tc_core.tc-flow-locals 2)
+      (test.assert-i64-eq
+        (tc_core.tc-flow-get (& c) 16 tc_core.tc-flow-extern-store)
+        1
+        "boundary extern store retains its own origin")
+      (test.assert-i64-eq
+        (tc_core.tc-flow-get (& c) 16 tc_core.tc-flow-locals)
+        2
+        "boundary locals retain their own origin")
       (tc_core.tc-flow-add! (&mut c) 16 tc_core.tc-flow-aliased 8)
       (test.assert-i64-eq
         (tc_core.tc-flow-get (& c) 16 tc_core.tc-flow-aliased)
