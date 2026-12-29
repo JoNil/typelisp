@@ -17,6 +17,7 @@ if-host windows
 step coff-provider
 exec clang --target=x86_64-pc-windows-msvc -std=c99 -Wall -Wextra -c provider.c -o provider.obj
 stderr empty
+sh . "{{root}}/scripts/lib-coff-archive.sh" && write_coff_archive "" . provider.lib provider.obj
 end-if
 step build-o0
 run build --opt-level 0 --backend-mode sse2

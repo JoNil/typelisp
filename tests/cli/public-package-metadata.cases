@@ -199,7 +199,7 @@ end-file
 file wrap/src/lib.tl
 (define (two) : i64 2)
 end-file
-sh mkdir -p "{{dir}}/wrap/vendor"
+sh mkdir -p "{{dir}}/wrap/vendor" "{{dir}}/app/winlib"
 file tdep/typelisp.pkg
 (package (name "tdep") (version "1") (kind staticlib)
   (link (libraries "testonlylib")))
@@ -209,7 +209,7 @@ file tdep/src/lib.tl
 end-file
 file -x app/typelisp.pkg
 (package (name "app") (version "1") (kind bin)
-  (link (linux-args "-Wl,--as-needed") (windows-args "/NOLOGO"))
+  (link (linux-args "-Wl,--as-needed") (windows-search-paths "winlib"))
   (dependencies
     (wrap "../wrap")
     (wrap2 "../wrap")
@@ -252,7 +252,7 @@ if-host linux
 sh jq -e '.native_link.linker_args as $a | ($a | index("-Wl,--start-group")) < ($a | index("-Wl,--as-needed")) and ($a | index("-Wl,--as-needed")) < ($a | index("-lm")) and ($a | last) == "-Wl,--end-group"' "{{dir}}/m.json" > /dev/null
 end-if
 if-host windows
-sh jq -e '.native_link.linker_args | index("kernel32.lib") != null and index("/NOLOGO") != null and all(.[]; . != "-Wl,--start-group")' "{{dir}}/m.json" > /dev/null
+sh jq -e '.native_link.linker_args | index("kernel32.lib") != null and any(.[]; startswith("/LIBPATH:")) and all(.[]; . != "-Wl,--start-group")' "{{dir}}/m.json" > /dev/null
 end-if
 sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
