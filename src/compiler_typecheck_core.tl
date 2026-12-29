@@ -57942,10 +57942,13 @@
 
 ;; Equality as a conversion: region tags aside, and each callback keeps the
 ;; loans its counterpart declares (array joins, merges, mismatch fallbacks).
-(define (tc-coercion-equal?
+;; When INVARIANT? is true, every callback loan contract must match in both
+;; directions (as required under `&mut` and `MutPtr`).
+(define (tc-coercion-equal-mode?
   [ctx : TcContext]
   [expected : (& expected ast.AstType)]
-  [actual : (& actual ast.AstType)]) : bool
+  [actual : (& actual ast.AstType)]
+  [invariant? : bool]) : bool
   (or
     (ast.ty-node-shallow-ref-eq? expected actual)
     (and
@@ -57959,14 +57962,29 @@
         (or
           (= 0 (bit-and flags ast.ast-type-flag-has-func))
           (= 0 (bit-and flags ast.ast-type-flag-has-region))
-          (tc-type-loans-kept? ctx expected actual))))))
+          (tc-type-loans-kept-mode? ctx expected actual invariant?))))))
 
-;; Region-insensitive equality identifies callbacks whose declarations
-;; disagree on a loan. Check each pair of callbacks the equal shapes share.
-(define (tc-type-loans-kept?
+(define (tc-coercion-equal?
   [ctx : TcContext]
   [expected : (& expected ast.AstType)]
   [actual : (& actual ast.AstType)]) : bool
+  (tc-coercion-equal-mode? ctx expected actual false))
+
+(define (tc-coercion-invariant-equal?
+  [ctx : TcContext]
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]) : bool
+  (tc-coercion-equal-mode? ctx expected actual true))
+
+;; Region-insensitive equality identifies callbacks whose declarations
+;; disagree on a loan. Check each pair of callbacks the equal shapes share.
+;; Crossing a mutable reference or mutable raw pointer switches to invariant
+;; checking for its entire referent.
+(define (tc-type-loans-kept-mode?
+  [ctx : TcContext]
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]
+  [invariant? : bool]) : bool
   (let
     [want : ast.AstType (tc-type-strip-region-ref expected)]
     [got : ast.AstType (tc-type-strip-region-ref actual)]
@@ -57974,46 +57992,70 @@
       [(Func actual-params actual-ret)
         (match (& want)
           [(Func expected-params expected-ret)
-            (and
-              (tc-selected-function-ownership?
-                ctx
-                (& want)
-                (& got)
-                (ast.ty-node-list-len expected-params))
-              (tc-type-list-loans-kept? ctx actual-params expected-params)
-              (tc-type-loans-kept?
-                ctx
-                (& (ast.ty-node-get expected-ret))
-                (& (ast.ty-node-get actual-ret))))]
+            (let
+              [arity : i64 (ast.ty-node-list-len expected-params)]
+              (and
+                (tc-selected-function-ownership? ctx (& want) (& got) arity)
+                (or
+                  (not invariant?)
+                  (tc-selected-function-ownership? ctx (& got) (& want) arity))
+                (tc-type-list-loans-kept-mode?
+                  ctx
+                  actual-params
+                  expected-params
+                  invariant?)
+                (tc-type-loans-kept-mode?
+                  ctx
+                  (& (ast.ty-node-get expected-ret))
+                  (& (ast.ty-node-get actual-ret))
+                  invariant?)))]
           [_ true])]
       [(Tuple actual-elems)
         (match (& want)
           [(Tuple expected-elems)
-            (tc-type-list-loans-kept? ctx expected-elems actual-elems)]
+            (tc-type-list-loans-kept-mode?
+              ctx
+              expected-elems
+              actual-elems
+              invariant?)]
           [_ true])]
       [(or (Array actual-elem _) (DynArray actual-elem) (Slice actual-elem)
-           (Box actual-elem) (Ref _ actual-elem) (MutRef _ actual-elem))
+           (Box actual-elem) (Ref _ actual-elem) (Ptr actual-elem)
+           (Invalidate _ actual-elem) (CFunc actual-elem _))
         (match (& want)
           [(or (Array expected-elem _) (DynArray expected-elem)
                (Slice expected-elem) (Box expected-elem) (Ref _ expected-elem)
-               (MutRef _ expected-elem))
-            (tc-type-loans-kept?
+               (Ptr expected-elem) (Invalidate _ expected-elem)
+               (CFunc expected-elem _))
+            (tc-type-loans-kept-mode?
               ctx
               (& (ast.ty-node-get expected-elem))
-              (& (ast.ty-node-get actual-elem)))]
+              (& (ast.ty-node-get actual-elem))
+              invariant?)]
+          [_ true])]
+      [(or (MutRef _ actual-elem) (MutPtr actual-elem))
+        (match (& want)
+          [(or (MutRef _ expected-elem) (MutPtr expected-elem))
+            (tc-type-loans-kept-mode?
+              ctx
+              (& (ast.ty-node-get expected-elem))
+              (& (ast.ty-node-get actual-elem))
+              true)]
           [_ true])]
       [_ true])))
 
-(define (tc-type-list-loans-kept?
+(define (tc-type-list-loans-kept-mode?
   [ctx : TcContext]
   [expected : i64]
-  [actual : i64]) : bool
+  [actual : i64]
+  [invariant? : bool]) : bool
   (for [index (iterator.range 0 (ast.ty-node-list-len expected))]
     (unless
-      (tc-type-loans-kept?
+      (tc-type-loans-kept-mode?
         ctx
         (& (ast.ty-node-get (ast.ty-node-list-get expected index)))
-        (& (ast.ty-node-get (ast.ty-node-list-get actual index))))
+        (& (ast.ty-node-get (ast.ty-node-list-get actual index)))
+        invariant?)
       (return false)))
   true)
 
@@ -58152,7 +58194,7 @@
                   env
                   expected-lifetime
                   actual-lifetime))
-              (tc-coercion-equal?
+              (tc-coercion-invariant-equal?
                 ctx
                 (& (ast.ty-node-get expected-inner))
                 (& (ast.ty-node-get actual-inner))))]
@@ -58486,7 +58528,10 @@
                     (not
                       (tc-lifetime-outlives-lifetime-id? env source required)))
                   (tc-lifetime-coercion-outlives-detail source required)]
-                [(tc-type-eq (deref (& want-inner-ty)) (deref (& got-inner-ty)))
+                [(tc-coercion-invariant-equal?
+                    ctx
+                    (& want-inner-ty)
+                    (& got-inner-ty))
                   (if (tc-lifetime-outlives-lifetime-id? env source required)
                     ""
                     (tc-lifetime-coercion-outlives-detail source required))]
@@ -58698,9 +58743,10 @@
                   Nil)]
               (or
                 (not
-                  (tc-type-eq
-                    (ast.ty-node-get a-inner)
-                    (ast.ty-node-get b-inner)))
+                  (tc-coercion-invariant-equal?
+                    ctx
+                    (& (ast.ty-node-get a-inner))
+                    (& (ast.ty-node-get b-inner))))
                 (not
                   (tc-name-id-list-empty?
                     (tc-name-id-list-difference a-tags b-tags)))
@@ -76656,7 +76702,8 @@
               [(No) false]
               [(Shared want-elem got-elem)
                 (tc-type-coercible-core? ctx env (& want-elem) (& got-elem))]
-              [(Mutable want-elem got-elem) (tc-type-eq want-elem got-elem)])))
+              [(Mutable want-elem got-elem)
+                (tc-coercion-invariant-equal? ctx (& want-elem) (& got-elem))])))
         (let
           [lifetime : i64 (tc-call-string-temporary-lifetime ctx arg)]
           [want : ast.AstType expected]
