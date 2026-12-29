@@ -801,6 +801,7 @@ file ssh_auth_policy.tl
 end-file
 file ssh_channel_bodies.tl
 (import stdlib.ssh_channel_bodies as m)
+(import stdlib.ssh_wire_core as wire)
 (define (use [p0 : (& bytes)] [p1 : (& wire.SshSpan)]) : unit
   (let [r (m.channel-kind-id p0 p1)] unit))
 (define (main) : i64
@@ -842,6 +843,7 @@ file ssh_extensions.tl
 end-file
 file ssh_kex.tl
 (import stdlib.ssh_kex as m)
+(import stdlib.ssh_wire_core as wire)
 (define (use [p0 : (& wire.SshWireLimits)]) : unit
   (let [r (m.max-extension-count p0)] unit))
 (define (main) : i64
@@ -920,6 +922,7 @@ file ssh_transport_policy.tl
 end-file
 file ssh_userauth.tl
 (import stdlib.ssh_userauth as m)
+(import stdlib.ssh_wire_core as wire)
 (define (use [p0 : (& bytes)] [p1 : (& wire.SshWireLimits)]) : unit
   (let [r (m.check-prefix p0 p1)] unit))
 (define (main) : i64

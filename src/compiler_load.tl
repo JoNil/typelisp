@@ -23,6 +23,7 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_cfg_core as cfg_core)
+(import compiler_tli_types as tli)
 (import compiler_tli_codec as tli_codec)
 (import compiler_tli_hydrate as tli_hydrate)
 (import sym_i64_env)
