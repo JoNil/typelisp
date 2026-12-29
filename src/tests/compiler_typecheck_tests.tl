@@ -7944,12 +7944,14 @@
 
 (define (compiler-typecheck-stdlib-comptime-surface-tests-ok?) : bool
   (and
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/comptime.tl"
       "(module stdlib.comptime)
 (defenum Expr
   (Int i64))"
       "typecheck: stdlib well-known type mismatch for stdlib.comptime.Expr: expected variant Bool at index 0")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/comptime.tl"
       (str_cat.str-cat
         "(module stdlib.comptime)\n"
         "(defenum Expr
@@ -8355,7 +8357,7 @@
     (compiler-typecheck-error-ok?
       "(module stdlib.math)
 (define (main) : f64 (__tl_float_mul_add 2.0 3.0 4.0))"
-      "typecheck: unbound name __tl_float_mul_add")
+      "__tl_tc_kind:E0221:typecheck: module `stdlib.math` is reserved for the stdlib; rename the module, or name its directory with --stdlib-root")
     (compiler-typecheck-ok?
       "(define (__tl_float_mul_add [a : i64] [b : i64] [c : i64]) : i64 (+ (* a b) c))
 (define (main) : i64 (__tl_float_mul_add 2 3 4))")))
@@ -9960,13 +9962,15 @@
     (if (or x)
       42
       (if (or x y z) 42 0))))")
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/core_macros.tl"
       (str_cat.str-cat
         (compiler-typecheck-macro-prelude-module-source)
         "(define (main) : i64 (and 1 41))
 (defmacro (and [lhs : i64] [rhs : i64]) : i64
   `(+ ,lhs ,rhs))"))
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/core_macros.tl"
       (str_cat.str-cat
         (compiler-typecheck-macro-prelude-module-source)
         "(define (main [x : bool] [y : bool]) : i64
@@ -9992,12 +9996,14 @@
         "(defstruct NotIterable (value i64))
 (define (main) : unit (for [item (NotIterable 1)]))")
       "typecheck: for expects at least one body expression after its binding clauses")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/core_macros.tl"
       (str_cat.str-cat
         (compiler-typecheck-macro-prelude-module-source)
         "(define (main [a : bool]) : bool (and a 1))")
       "typecheck: macro operand type mismatch: expected bool, got i32")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/core_macros.tl"
       (str_cat.str-cat
         (compiler-typecheck-macro-prelude-module-source)
         "(define (main [a : bool]) : bool (or 1 a))")
@@ -10261,7 +10267,8 @@
 (gen)
 (define (main) : i64 0)"
       "typecheck: expression macro cannot be used at module scope")
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/core_macros.tl"
       "(define (runtime-touch [text : String]) : unit
   (if true
     (unsafe
@@ -13759,9 +13766,13 @@
     ;; stdlib roots, and unrooted disk paths (#11186, #8205).
     [embedded-ok? : bool (compiler-typecheck-ok? (string.copy (& eq-source)))]
     [forged-after-embedded-rejected? : bool
-      (compiler-typecheck-error-ok?
-        (string.copy (& forged-math))
-        "typecheck: unbound name __tl_float_sqrt")]
+      (and
+        (compiler-typecheck-error-ok?
+          (string.copy (& forged-math))
+          "__tl_tc_kind:E0221:typecheck: module `stdlib.math` is reserved for the stdlib; rename the module, or name its directory with --stdlib-root")
+        (compiler-typecheck-error-ok?
+          (string.copy (& user-sqrt))
+          "typecheck: unbound name __tl_float_sqrt"))]
     [configured-stdlib-ok? : bool
       (compiler-typecheck-stdlib-ok?
         "stdlib/math.tl"
@@ -13775,9 +13786,13 @@
             (& load.compiler-load-active-session-state)
             "stdlib")]
         [rejected? : bool
-          (compiler-typecheck-error-ok?
-            (string.copy (& forged-math))
-            "typecheck: unbound name __tl_float_sqrt")]
+          (and
+            (compiler-typecheck-error-ok?
+              (string.copy (& forged-math))
+              "__tl_tc_kind:E0221:typecheck: module `stdlib.math` is reserved for the stdlib; rename the module, or name its directory with --stdlib-root")
+            (compiler-typecheck-error-ok?
+              (string.copy (& user-sqrt))
+              "typecheck: unbound name __tl_float_sqrt"))]
         (load.compiler-load-session-state-embedded-provenance-reset!
           (& load.compiler-load-active-session-state))
         (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))

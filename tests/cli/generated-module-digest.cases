@@ -193,7 +193,7 @@ shared-locals-other|(g.shared 1)|(g.shared 2)|E0503
 wildcards|(g.wild 1)|(g.wild 1)|11
 wildcards-other|(g.wild 1)|(g.wild-other 1)|E0503
 written-by-hand|src.hand|(g.byhand 2)|HAND
-stdlib-owned|(g.extra 1)|(g.extra 1)|E0503
+stdlib-owned|(g.extra 1)|(g.extra 1)|E0221
 end-file
 file table.sh
 compiler=$1; dir=$2; bad=0
@@ -215,6 +215,7 @@ while IFS='|' read -r row library application want; do
             "$compiler" run --manifest-path "$p/app/typelisp.pkg" $route > "$p/out" 2>&1; got=$?
             grep -q 'error\[E0503\].*has incompatible payload' "$p/out" && got=E0503
             grep -q 'error\[E0503\].*cannot add declarations to hand-written module' "$p/out" && got=HAND
+            grep -q 'error\[E0221\].*is reserved for the stdlib' "$p/out" && got=E0221
             [ "$got" = "$want" ] || { echo "$row, $turn first $route: $got, want $want: $(grep -m1 error "$p/out")"; bad=1; }
         done
     done
@@ -273,6 +274,12 @@ file vector-like.tl
 (import (g.two stdlib.vectors.generated.i64) as n)
 (define (main) : i64 (+ (m.a) (n.b)))
 end-file
+file vector-prefix.tl
+(import g)
+(import (g.one stdlib_like.vector.generated.i64) as m)
+(import (g.two stdlib_like.vector.generated.i64) as n)
+(define (main) : i64 (+ (m.a) (n.b)))
+end-file
 file vector-inside.tl
 (import g)
 (import (g.one app.stdlib.vector.generated.i64) as m)
@@ -310,6 +317,11 @@ stderr contains error[E0503]
 stderr contains has incompatible payload
 step vector-like
 run check "{{dir}}/vector-like.tl"
+exit 1
+stderr contains error[E0221]
+stderr contains is reserved for the stdlib
+step vector-prefix
+run check "{{dir}}/vector-prefix.tl"
 exit 1
 stderr contains error[E0503]
 stderr contains has incompatible payload

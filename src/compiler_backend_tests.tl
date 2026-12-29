@@ -922,9 +922,9 @@
 
 (define (compiler-backend-emit-runtime-atomic-wrapper-source
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (match (lower.lower-compiler-source-with-path-mode
+  (match (lower_tests.lower-compiler-stdlib-source-with-mode
     "stdlib/runtime.tl"
-    (compiler-backend-runtime-atomic-wrapper-source)
+    (& (compiler-backend-runtime-atomic-wrapper-source))
     (backend.compiler-backend-lower-mode-for-target target (Scalar)))
     [(Ok program spans lower-owner)
       (let
@@ -12367,7 +12367,7 @@ entry:
       "    call strlen\n")))
 
 (define (compiler-backend-stdlib-env-runtime-source) : String
-  "(module stdlib.env.test)
+  "(module env.test)
 (unsafe (extern (env-ffi-getenv [arg0 : (Ptr u8)]) : (Ptr u8) (:symbol \"getenv\")))
 (unsafe (extern (env-ffi-strlen [arg0 : (Ptr u8)]) : i64 (:symbol \"strlen\")))
 (define (var-exists? [name : (& name str)]) : bool
