@@ -167561,7 +167561,7 @@
   (tc-stdlib-comptime-macro-surface-ok-reset! macro-state)
   (tc-unqualified-import-ambiguity-reset!)
   (macro-alias-derived-cache-reset-for-state! macro-state)
-  (cload.compiler-load-surface-summaries-reset!)
+  (cload.compiler-load-clear! (& cload.compiler-load-active-session-state))
   (ctfe_support.ctfe-build-seen-reset!)
   (tc-hygiene-clear-active-top-env! macro-state)
   (tc-macro-walk-set! macro-state macro-expand-active-module "")
