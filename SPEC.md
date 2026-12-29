@@ -1678,6 +1678,10 @@ macro body:
   string slicing, string length, `int->string`, layout/reflection queries, and the
   `Expr`/`ExprList`/`ExprClause` constructor and inspector surface are
   available.
+- A macro body may call these helpers and other macros, but no other function.
+  What the called name resolves to at the macro's definition decides, not how
+  it is spelled: a program's own function is refused even if it, its module or
+  its import alias has a helper's or helper module's name.
 - CTFE lexical `let` bindings may be updated with `set!` and used by `while`.
   This is compile-time-local mutation only: assignments store only CTFE values,
   cannot address runtime places, and every loop iteration shares the enclosing
@@ -2251,7 +2255,21 @@ A view keeps the references it was read through. Read
 through `&mut` references only, it is a *mutable view*: writing its elements
 or fields, `replace!` of its parts and lending it with `(&mut ...)` write the
 referent itself, and a view read through it, a copy of it, or a binding of a
-`match` on it (a view of the matched part) is mutable too.
+`match` on it (a view of the matched part) is mutable too. Three views are
+read-only whatever they were read through: a copy of a `match` binding; a view
+whose owner is not known, which is one that a call returned or that an `if` or
+`match` selected; and what a `match` binds of an enum's view that has no name, as
+in `(match (let [z x.e] z) ...)`. Neither such a view nor a part of it is written
+or lent with `(&mut ...)`: match the place, `(match x.e ...)`, or bind the view to
+a name first. A function that lends a part for writing returns a reference
+`(&mut r T)`, and a caller can lend the part itself, `(&mut x.field)`.
+No form that gives a view is lent whole, as in `(&mut (begin c x.field))`, since
+the write would not reach the owner.
+A `&mut` inside a view is held to the same rules, also when a `match`, a `let`
+or a join bound it to a name, and also when it is an arena handle
+`(in r (&mut r T))`: nothing is written through it if the view was read through
+a `&` or its owner is not known, and a write through it is a write of what lies
+behind the view, which a live borrow of that rejects.
 A name bound to a view, however it was bound, has no storage of its own and
 cannot be assigned: `(set! u value)` is rejected with `E0207` whatever the
 value, while a value allocated in an arena, or moved out of a box there, is not
@@ -2260,14 +2278,38 @@ tagged with an arena's region is also rejected when the checker cannot tell
 whether the name owns that value or views it.
 A `match` on a view, or through a reference, binds a move-only part as a view
 too, also a part that holds references: no form may take it out of its owner
-(`E0208`). A `match` on a temporary moves the parts out.
+(`E0208`). A `match` on a temporary moves the parts out. `try` always takes its
+operand apart, so a view is no operand for it.
+Not supported yet (`E0211`), and refused also where no view is behind it: a
+`match` that takes apart a view that has no name, unless its type is an enum; one
+on a value in an arena that the function knows only by a parameter,
+`[a : (& (arena.Arena r))]`, unless its type is an enum and the value has a name or
+holds references; and, for a value in an arena that a call or another form gives,
+moving a part out of a struct that holds references and using a handle
+`(in r (&mut r T))`: bind the value to a name first. Nor is anything written
+(`E0207`) through a `&mut` that a struct, enum or tuple in a parameter's arena
+holds, or into a box that an enum there holds, if what the box holds has
+references. In the last case, change the enum in a function that takes and returns
+it, as in `(set! x (in-arena a (change x)))`.
+A value that is not named by a plain place is owned only if the checker knows
+that it is. An `if`, `cond`, `match`, `begin`, `let` or `in-arena` form gives a
+view if any value it can give is one, and that view is used under the rules of
+this section in every position: projected, matched, bound, lent, passed, or
+owned by a `with`. Neither the view's type nor the kind of arena behind it, or
+whether an annotation names that arena, changes this.
+A copy of a `match` binding borrows all of the part that the binding stands for:
+writing any of that part before the copy's last use is rejected ("cannot ...
+borrowed place"). Bind a reference to what is read, `(& p.field)`, to write the
+rest.
 The declared signature decides whether a call's result is a view, before the
 caller's lifetimes are filled in; for a function value it is the function type's
 own. A result whose declared type has no region tag is a value of the caller's
 own, whatever references it holds. A declared result `(in r T)` is one too when
 a parameter is the arena `r`, as in `[a : (& (arena.Arena r))]`: the function's
 body is checked for it, and returning a view as such a result is rejected with
-`E0208`. Any other tagged result counts as a view, also when the caller's
+`E0208`. So is a result tagged with the region of an arena in the caller that no
+parameter mentions, which only a closure made there gives: its body is checked
+the same way. Any other tagged result counts as a view, also when the caller's
 lifetime for `r` is an arena.
 A mutable view that is written holds its path exclusively while it is used, as
 a `&mut` reborrow does: using the owner, or another view of the same storage,
@@ -2279,6 +2321,12 @@ behind a shared reference", or "mutable borrow through a shared reference"
 when the write reaches a `&mut` through that `&`). The non-escaping subtype
 rule above concerns
 arena regions; it does not make a view writable or owned.
+
+**Implementation note (non-normative).** The checker does not yet see every use
+of another view of the same storage: not where a form without a name gives it, as
+in `(match (begin x m) ...)` for a name `m` (#12909, #12910), nor in a second
+`match` on an enum in a parameter's arena (#12863), nor in a second call of a
+closure that stored a reborrow of what it captured (#12952).
 
 **Confinement rule:** A region-tagged value may cross a function boundary only
 when the signature explicitly preserves its input-tied lifetime. For example,

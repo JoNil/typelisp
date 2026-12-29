@@ -7,7 +7,10 @@
 (import stdlib.string)
 (import stdlib.test)
 
-(cfg windows (extern (get-active-code-page) : u32 (:symbol "GetACP")))
+(cfg
+  windows
+  (unsafe
+    (extern (get-active-code-page) : u32 (:symbol "GetACP") (:safe))))
 
 (define (assert-code-page) : unit
   (cfg

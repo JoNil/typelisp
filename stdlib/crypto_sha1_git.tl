@@ -469,7 +469,9 @@
 ;: Render a public traditional Git object ID as 40 lowercase hex bytes.
 (define (to-hex [digest : (& digest GitSha1Digest)]) : String
   (let
-    [output : (MutPtr u8) (string.string-runtime-alloc 40)]
+    [output : (MutPtr u8)
+      (unsafe
+        (string.string-runtime-alloc 40))]
     [index : i64 0]
     (while (< index 20)
       (let

@@ -73,7 +73,8 @@
 ;: `tl_abort_string` accepts the same two-word string handle for owned `String`
 ;: and borrowed `str`; this declaration intentionally takes the owned form so
 ;: importing formatting does not introduce reference-typed runtime ABI state.
-(extern (format-runtime-abort-string [message : String]) : never (:symbol "tl_abort_string"))
+(unsafe
+  (extern (format-runtime-abort-string [message : String]) : never (:symbol "tl_abort_string") (:safe)))
 
 ;: Render one supported ASCII/control character as a String for formatting.
 (define (format-char-string [value : char]) : String
@@ -248,7 +249,9 @@
             single-byte
             single-byte-source?
             delimiter))]
-      [dst : (MutPtr u8) (string.string-runtime-alloc output-len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (string.string-runtime-alloc output-len))]
       [index : i64 0]
       [cursor : i64 1]
       (unsafe
@@ -370,10 +373,12 @@
   (home i64))
 
 ;: Create an arena for PrintSink growth.
-(extern (format-arena-make) : i64 (:symbol "tl_arena_make_small"))
+(unsafe
+  (extern (format-arena-make) : i64 (:symbol "tl_arena_make_small") (:safe)))
 
 ;: Return the calling thread's active arena.
-(extern (format-arena-current) : i64 (:symbol "tl_arena_current"))
+(unsafe
+  (extern (format-arena-current) : i64 (:symbol "tl_arena_current") (:safe)))
 
 ;: Select the calling thread's active arena.
 (unsafe
@@ -855,7 +860,9 @@
       (if (and (= display-len rendered-len) (= padding 0) (not add-plus?))
         (KeepRendered)
         (let
-          [dst : (MutPtr u8) (string.string-runtime-alloc output-len)]
+          [dst : (MutPtr u8)
+            (unsafe
+              (string.string-runtime-alloc output-len))]
           [zero-pad? : bool
             (if numeric?
               options.sign-aware-zero-pad
@@ -8018,7 +8025,9 @@
 (define (format-u64-core [value : u64]) : String
   (let
     [digits : i64 (format-u64-digit-count value)]
-    [dst : (MutPtr u8) (string.string-runtime-alloc digits)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (string.string-runtime-alloc digits))]
     [cursor : u64 value]
     [index : i64 (- digits 1)]
     (while (>= index 0)
@@ -8066,7 +8075,9 @@
         2
         0)]
     [output-len : i64 (+ prefix-len digits)]
-    [dst : (MutPtr u8) (string.string-runtime-alloc output-len)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (string.string-runtime-alloc output-len))]
     [remaining : u64 value]
     [mask : u64 (- (shl (cast 1 : u64) shift) (cast 1 : u64))]
     [index : i64 (- output-len 1)]
@@ -8220,7 +8231,9 @@
                   "format: exponent output length overflow")
                 (+ fixed-output-len (+ 1 fraction-digits)))
               fixed-output-len)]
-          [dst : (MutPtr u8) (string.string-runtime-alloc output-len)]
+          [dst : (MutPtr u8)
+            (unsafe
+              (string.string-runtime-alloc output-len))]
           [cursor : i64 0]
           [digit-index : i64 0]
           [digit-start : i64
@@ -8967,7 +8980,9 @@
         decimal-position
         1)]
     [output-len : i64 (ftoa-fixed-output-length neg integer-digits precision)]
-    [dst : (MutPtr u8) (string.string-runtime-alloc output-len)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (string.string-runtime-alloc output-len))]
     [cursor : i64 0]
     (when
       neg

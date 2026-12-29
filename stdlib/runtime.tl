@@ -26,7 +26,8 @@
 
 (cfg
   windows
-  (extern (runtime-windows-get-std-handle [arg0 : i32]) : i64 (:symbol "GetStdHandle")))
+  (unsafe
+    (extern (runtime-windows-get-std-handle [arg0 : i32]) : i64 (:symbol "GetStdHandle"))))
 
 ;: Windows kernel32 `WriteFile` binding for the OS write primitive.
 (cfg
@@ -42,32 +43,46 @@
 ;: Windows kernel32 `ExitProcess` binding for the OS exit primitive.
 (cfg
   windows
-  (extern (runtime-windows-exit-process [arg0 : i32]) : never (:symbol "ExitProcess")))
+  (unsafe
+    (extern (runtime-windows-exit-process [arg0 : i32]) : never (:symbol "ExitProcess") (:safe))))
 
 ;; Debug/backtrace builds use backend-owned accessors rather than exposing raw
 ;; section/TLS symbols to ordinary TypeLisp lowering. The whole block is
 ;; removed for release builds by compiler-driver's internal cfg.
 (cfg
   compiler-backtrace
-  (extern (runtime-backtrace-map-begin) : (Ptr i64) (:symbol "tl_backtrace_map_begin")))
+  (unsafe
+    (extern (runtime-backtrace-map-begin) : (Ptr i64) (:symbol "tl_backtrace_map_begin"))))
+
 (cfg
   compiler-backtrace
-  (extern (runtime-backtrace-map-end) : (Ptr i64) (:symbol "tl_backtrace_map_end")))
+  (unsafe
+    (extern (runtime-backtrace-map-end) : (Ptr i64) (:symbol "tl_backtrace_map_end"))))
+
 (cfg
   compiler-backtrace
-  (extern (runtime-backtrace-string-begin) : (Ptr u8) (:symbol "tl_backtrace_string_begin")))
+  (unsafe
+    (extern (runtime-backtrace-string-begin) : (Ptr u8) (:symbol "tl_backtrace_string_begin"))))
+
 (cfg
   compiler-backtrace
-  (extern (runtime-backtrace-string-end) : (Ptr u8) (:symbol "tl_backtrace_string_end")))
+  (unsafe
+    (extern (runtime-backtrace-string-end) : (Ptr u8) (:symbol "tl_backtrace_string_end"))))
+
 (cfg
   (all linux compiler-backtrace)
-  (extern (runtime-backtrace-frame-pointer) : (Ptr i64) (:symbol "tl_backtrace_frame_pointer")))
+  (unsafe
+    (extern (runtime-backtrace-frame-pointer) : (Ptr i64) (:symbol "tl_backtrace_frame_pointer"))))
+
 (cfg
   (all linux compiler-backtrace)
-  (extern (runtime-backtrace-stack-low) : i64 (:symbol "tl_backtrace_stack_low_get")))
+  (unsafe
+    (extern (runtime-backtrace-stack-low) : i64 (:symbol "tl_backtrace_stack_low_get"))))
+
 (cfg
   (all linux compiler-backtrace)
-  (extern (runtime-backtrace-stack-high) : i64 (:symbol "tl_backtrace_stack_high_get")))
+  (unsafe
+    (extern (runtime-backtrace-stack-high) : i64 (:symbol "tl_backtrace_stack_high_get"))))
 
 (cfg
   (all windows compiler-backtrace)
@@ -80,11 +95,13 @@
 
 (cfg
   (all windows compiler-backtrace)
-  (extern (runtime-windows-get-environment-strings) : (Ptr u8) (:symbol "GetEnvironmentStringsA")))
+  (unsafe
+    (extern (runtime-windows-get-environment-strings) : (Ptr u8) (:symbol "GetEnvironmentStringsA"))))
 
 ;: Runtime active-arena allocator. The backend still emits `tl_alloc`; this
 ;: prelude uses it for helpers that moved out of hand-written assembly.
-(extern (runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc"))
+(unsafe
+  (extern (runtime-alloc [arg0 : i64]) : (MutPtr u8) (:symbol "tl_alloc")))
 
 ;: Stage2+ compiler builds expose a forward-only entry for destinations whose
 ;: allocation proves they cannot overlap the source. The embedded-stdlib cfg
@@ -101,10 +118,12 @@
     (extern (runtime-copy-bytes! [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy"))))
 
 ;: Return the currently active arena handle.
-(extern (runtime-arena-current) : i64 (:symbol "tl_arena_current"))
+(unsafe
+  (extern (runtime-arena-current) : i64 (:symbol "tl_arena_current") (:safe)))
 
 ;: Create the process-lifetime atomic arena used for borrowed view records.
-(extern (runtime-arena-make-atomic) : i64 (:symbol "tl_arena_make_atomic"))
+(unsafe
+  (extern (runtime-arena-make-atomic) : i64 (:symbol "tl_arena_make_atomic") (:safe)))
 
 (unsafe
   (extern (runtime-arena-set [arg0 : i64]) : unit (:symbol "tl_arena_set")))
@@ -207,9 +226,21 @@
   windows
   (define (runtime-windows-fd-handle [fd : i64]) : i64
     (match fd
-      [0 (runtime-windows-get-std-handle (cast -10 : i32))]
-      [1 (runtime-windows-get-std-handle (cast -11 : i32))]
-      [2 (runtime-windows-get-std-handle (cast -12 : i32))]
+      [0
+        (let
+          [arg0 : i32 (cast -10 : i32)]
+          (unsafe
+            (runtime-windows-get-std-handle arg0)))]
+      [1
+        (let
+          [arg0 : i32 (cast -11 : i32)]
+          (unsafe
+            (runtime-windows-get-std-handle arg0)))]
+      [2
+        (let
+          [arg0 : i32 (cast -12 : i32)]
+          (unsafe
+            (runtime-windows-get-std-handle arg0)))]
       [_ fd])))
 
 ;: Write `count` bytes from `buf` to `fd`; returns the bytes written or `-1`.
@@ -463,7 +494,9 @@
   (all windows compiler-backtrace)
   (define (backtrace-env-value) : (Ptr u8)
     (let
-      [block : (Ptr u8) (runtime-windows-get-environment-strings)]
+      [block : (Ptr u8)
+        (unsafe
+          (runtime-windows-get-environment-strings))]
       [entry : (Ptr u8) block]
       [result : (Ptr u8) (ptr-null : (Ptr u8))]
       [scanned : i64 0]
@@ -1343,7 +1376,9 @@
         (if negative
           (+ digit-count 1)
           digit-count)]
-      [buf : (MutPtr u8) (runtime-alloc len)]
+      [buf : (MutPtr u8)
+        (unsafe
+          (runtime-alloc len))]
       [digit-index : i64 (- digit-count 1)]
       [write-cursor : i64 magnitude]
       [digit-base : i64
@@ -1374,7 +1409,9 @@
   (define (substring [src : (Ptr u8)] [start : i64] [len : i64])
     (:export-symbol "tl_substring") : String
     (let
-      [dst : (MutPtr u8) (runtime-alloc len)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (runtime-alloc len))]
       (unsafe
         (runtime-copy-bytes! dst (ptr-offset src start) len))
       (unsafe
@@ -1411,7 +1448,9 @@
       (unsafe
         (runtime-arena-set view-arena))
       (let
-        [slot : (MutPtr u8) (runtime-alloc 16)]
+        [slot : (MutPtr u8)
+          (unsafe
+            (runtime-alloc 16))]
         (unsafe
           (runtime-arena-set home))
         (unsafe
@@ -1438,7 +1477,9 @@
     (:export-symbol "tl_string_concat") : String
     (let
       [total : i64 (+ a-len b-len)]
-      [dst : (MutPtr u8) (runtime-alloc total)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (runtime-alloc total))]
       (unsafe
         (runtime-copy-bytes! dst a a-len))
       (unsafe
@@ -1458,7 +1499,9 @@
     (:export-symbol "tl_string_concat3") : String
     (let
       [total : i64 (+ a-len (+ b-len c-len))]
-      [dst : (MutPtr u8) (runtime-alloc total)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (runtime-alloc total))]
       [off-b : i64 a-len]
       [off-c : i64 (+ a-len b-len)]
       (unsafe
@@ -1484,7 +1527,9 @@
     (:export-symbol "tl_string_concat4") : String
     (let
       [total : i64 (+ a-len (+ b-len (+ c-len d-len)))]
-      [dst : (MutPtr u8) (runtime-alloc total)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (runtime-alloc total))]
       [off-b : i64 a-len]
       [off-c : i64 (+ a-len b-len)]
       [off-d : i64 (+ a-len (+ b-len c-len))]
@@ -1515,7 +1560,9 @@
     (:export-symbol "tl_string_concat5") : String
     (let
       [total : i64 (+ a-len (+ b-len (+ c-len (+ d-len e-len))))]
-      [dst : (MutPtr u8) (runtime-alloc total)]
+      [dst : (MutPtr u8)
+        (unsafe
+          (runtime-alloc total))]
       [off-b : i64 a-len]
       [off-c : i64 (+ a-len b-len)]
       [off-d : i64 (+ a-len (+ b-len c-len))]

@@ -4,5 +4,9 @@
 
 (define (main) : i64
   (let
-    [entry : (-> i64 i64) (cast thread.thread-windows-entry : (-> i64 i64))]
+    [entry : (-> i64 i64)
+      (cast
+        (unsafe
+          thread.thread-windows-entry)
+        : (-> i64 i64))]
     0))

@@ -114,11 +114,13 @@ cli_transcripts_files() {
                 tests/cli/public-for-owned-item-span.cases \
                 tests/cli/public-generated-decl-context.cases \
                 tests/cli/public-check-build-agree.cases \
+                tests/cli/public-lower-comptime-error-identity.cases \
                 tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-extern-safe.cases \
                 tests/cli/public-qualified-helper-unimported.cases \
+                tests/cli/public-macro-helper-identity.cases \
                 tests/cli/public-constructor-function-value.cases \
                 tests/cli/public-function-value-objects.cases
             ;;
@@ -171,6 +173,7 @@ cli_transcripts_files() {
                 tests/cli/public-c292-untracked-arena-tli.cases \
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-with-escape-hidden-store-tli.cases \
+                tests/cli/public-branded-pool-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-stdin.cases \

@@ -6,4 +6,6 @@
   (f 0))
 
 (define (main) : i64
-  (invoke thread.thread-windows-entry))
+  (invoke
+    (unsafe
+      thread.thread-windows-entry)))

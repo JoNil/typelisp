@@ -7,5 +7,8 @@
 
 (define (main) : i64
   (let
-    [holder : Holder (Holder thread.thread-windows-entry)]
+    [holder : Holder
+      (Holder
+        (unsafe
+          thread.thread-windows-entry))]
     0))

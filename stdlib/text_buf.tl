@@ -126,7 +126,9 @@
       [buf : TextBuf
         (unsafe
           (ptr-read (ptr-cast slot : (Ptr TextBuf))))]
-      [storage : (MutPtr u8) (string.string-runtime-alloc count)]
+      [storage : (MutPtr u8)
+        (unsafe
+          (string.string-runtime-alloc count))]
       [chunk : String
         (begin
           (unsafe
