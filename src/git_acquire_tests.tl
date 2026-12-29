@@ -20,16 +20,6 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 
-(define (verified-commit [source : (& owner acquire.Verified)]) : (&
-    owner
-    git.GitVerifiedCommit)
-  (& source.commit))
-
-(define (verified-negotiated [source : (& owner acquire.Verified)]) : (&
-    owner
-    acquire.Negotiated)
-  (& source.negotiated))
-
 (define (scripted-read!
   [session : (&mut proto.GitSession)]
   [wire : (& acquire.Wire)]
@@ -545,12 +535,6 @@
     [(Err (Pack _)) (io.panic "script pack rejected")]
     [(Err _) (io.panic "scripted acquisition failed")]))
 
-(define (commit-is? [source : (& source acquire.Verified)] [hex : (& str)]) : bool
-  (let
-    [id : (& source git.GitObjectId)
-      (git.git-verified-commit-id (verified-commit source))]
-    (string.eq (& id.hex) hex)))
-
 (define (require-failure [result : acquire.ResultVerified] [message : String]) : acquire.Error
   (match result
     [(Ok _) (io.panic message)]
@@ -597,8 +581,41 @@
     (fs.try-remove-file (& (fixture.child path "typelisp.pkg"))))
   (fixture.require-io (fs.try-remove-dir path)))
 
-;; The encoded inventory of a staged checkout.
-(define (verify-checkout [source : acquire.Verified]) : String
+(define (remove-staged
+  [path : (& str)]
+  [acquired : (& acquired acquire.Acquired)]) : unit
+  (let
+    [i (- (array-length acquired.inventory.entries) 1)]
+    (while (>= i 0)
+      (let
+        [entry : (& acquired inv.GitInventoryEntry)
+          (& (array-ref acquired.inventory.entries i))]
+        [entry-path (fixture.child path (& entry.path))]
+        (if (= (inv.git-inventory-kind-tag (& entry.kind)) 1)
+          (fixture.require-io (fs.try-remove-dir (& entry-path)))
+          (fixture.require-io (fs.try-remove-file (& entry-path)))))
+      (-= i 1)))
+  (fixture.require-io (fs.try-remove-dir path)))
+
+(define (encoded-inventory [acquired : (& acquired acquire.Acquired)]) : String
+  (match (git-inventory-test-encode (& acquired.inventory))
+    [(Ok bytes) bytes]
+    [(Err _) (io.panic "staged inventory does not encode")]))
+
+(define (commit-is? [source : acquire.Verified] [hex : (& str)]) : bool
+  (let
+    [path (fixture.temp "." "git-acquire")]
+    [tree (fixture.child (& path) "stage")]
+    [acquired
+      (match (stage-checkout source (& path))
+        [(Ok acquired) acquired]
+        [(Err _) (io.panic "verified checkout failed")])]
+    [commit (string.copy (& acquired.commit.hex))]
+    (remove-staged (& tree) (& acquired))
+    (fixture.require-io (fs.try-remove-dir (& path)))
+    (string.eq (& commit) hex)))
+
+(define (verify-checkout [source : acquire.Verified]) : acquire.Acquired
   (let
     [path (fixture.temp "." "git-acquire")]
     [tree (fixture.child (& path) "stage")]
@@ -625,9 +642,8 @@
     (fixture.check-absent (& (fixture.child (& tree) "unselected")))
     (remove-tree (& tree))
     (fixture.require-io (fs.try-remove-dir (& path)))
-    (match (git-inventory-test-encode (& acquired.inventory))
-      [(Ok bytes) bytes]
-      [(Err _) (io.panic "staged inventory does not encode")])))
+    (encoded-inventory (& acquired))
+    acquired))
 
 (define (canonical [wide : bool]) : unit
   (let
@@ -649,54 +665,60 @@
       (& body))
     (let
       [source (obtain (git.Branch (string.copy (& branch))))]
-      [negotiated (verified-negotiated (& source))]
       (fixture.require negotiated-deepen "depth-one fetch event")
-      (fixture.require negotiated.deepen "depth-one fetch negotiated")
-      (fixture.require
-        (=
-          (git.git-object-id-bytes (fixture.format-for wide))
-          (git.git-object-id-bytes
-            (proto.git-protocol-format-copy (& negotiated.format))))
-        "negotiated object format")
-      (fixture.require (commit-is? (& source) (& id)) "branch canonical ID")
       (let
-        [inventory (verify-checkout source)]
+        [checked (verify-checkout source)]
+        (fixture.require checked.negotiated.deepen "depth-one fetch negotiated")
+        (fixture.require
+          (=
+            (git.git-object-id-bytes (fixture.format-for wide))
+            (git.git-object-id-bytes
+              (proto.git-protocol-format-copy (& checked.negotiated.format))))
+          "negotiated object format")
+        (fixture.require
+          (string.eq (& checked.commit.hex) (& id))
+          "branch canonical ID")
+        (let
+          [inventory (encoded-inventory (& checked))]
+          (v2
+            wide
+            ""
+            (& outer)
+            (wire_fixture.gp-line
+              (str_cat.str-cat
+                (string.copy (& tag))
+                " "
+                (string.copy (& outer))
+                " peeled:"
+                (string.copy (& id))))
+            (& tag)
+            (& body))
+          (let
+            [nested (obtain (git.GitRevSelector.Tag outer))]
+            (fixture.require (not negotiated-deepen) "full fetch event")
+            (let
+              [nested-checked (verify-checkout nested)]
+              [nested-inventory (encoded-inventory (& nested-checked))]
+              (fixture.require
+                (string.eq (& nested-checked.commit.hex) (& id))
+                "nested tag commit")
+              (fixture.require
+                (string.eq (& inventory) (& nested-inventory))
+                "nested tag inventory differs"))))
         (v2
           wide
           ""
-          (& outer)
-          (wire_fixture.gp-line
-            (str_cat.str-cat
-              (string.copy (& tag))
-              " "
-              (string.copy (& outer))
-              " peeled:"
-              (string.copy (& id))))
-          (& tag)
+          (& light)
+          (ref-line (string.copy (& id)) (string.copy (& light)))
+          (& id)
           (& body))
-        (let
-          [nested (obtain (git.GitRevSelector.Tag outer))]
-          (fixture.require (not negotiated-deepen) "full fetch event")
-          (fixture.require (commit-is? (& nested) (& id)) "nested tag commit")
-          (let
-            [nested-inventory (verify-checkout nested)]
-            (fixture.require
-              (string.eq (& inventory) (& nested-inventory))
-              "nested tag inventory differs"))))
-      (v2
-        wide
-        ""
-        (& light)
-        (ref-line (string.copy (& id)) (string.copy (& light)))
-        (& id)
-        (& body))
-      (fixture.require
-        (commit-is? (& (obtain (git.GitRevSelector.Tag light))) (& id))
-        "lightweight tag commit")
-      (v2 wide "" "" (ref-line (string.copy (& id)) "HEAD") (& id) (& body))
-      (fixture.require
-        (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
-        "advertised exact commit"))))
+        (fixture.require
+          (commit-is? (obtain (git.GitRevSelector.Tag light)) (& id))
+          "lightweight tag commit")
+        (v2 wide "" "" (ref-line (string.copy (& id)) "HEAD") (& id) (& body))
+        (fixture.require
+          (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
+          "advertised exact commit")))))
 
 (define (capabilities [wide : bool]) : unit
   (let
@@ -885,7 +907,7 @@
     [pin (git.ExactId (string.copy (& id)))]
     (legacy (& (other-id false)) (& id) " allow-reachable-sha1-in-want")
     (fixture.require
-      (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
+      (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
       "allowed legacy exact commit")
     (legacy (& (other-id false)) (& id) " allow-any-sha1-in-want")
     (match (run-acquire (& pin) (acquire.default-limits))
@@ -907,7 +929,7 @@
     [tip (ref-line (string.copy (& other)) "refs/heads/main")]
     (v2 wide "" "" (string.copy (& tip)) (& id) (& (full-pack wide)))
     (fixture.require
-      (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
+      (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
       "unadvertised V2 exact commit")
     (v2 wide "" "" (string.copy (& tip)) (& id) (& (full-pack wide)))
     (set!
@@ -933,7 +955,7 @@
         (& id)
         (& (array-ref bodies i)))
       (fixture.require
-        (commit-is? (& (obtain (git.ExactId (string.copy (& id))))) (& id))
+        (commit-is? (obtain (git.ExactId (string.copy (& id)))) (& id))
         "internal delta pack commit"))))
 
 (define (checkout-rejections) : unit

@@ -174,9 +174,9 @@
 
 (defstruct Verified
   (store pack.GitPackStore (:opaque))
-  (commit git.GitVerifiedCommit)
+  (commit git.GitVerifiedCommit (:opaque))
   (peeled bool (:opaque))
-  (negotiated Negotiated))
+  (negotiated Negotiated (:opaque)))
 
 (defenum ResultVerified
   (:must-use)
