@@ -871,7 +871,8 @@
           pools
           (ci.intern-compat-state-capture-active)
           (tc_core.TcSemanticObserver 0)
-          false))]
+          false
+          true))]
     [out : text_buf.TextBuf (text_buf.empty)]
     [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     (tc_core.tc-checked-expr-type-fact-recording-end!)

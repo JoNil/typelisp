@@ -1,21 +1,21 @@
-# A root that declares a prebuilt stdlib module's id (#11272, #11344): its rows
-# share the hydrated module id but not the interface's provenance, so neither
-# policy/macro/typecheck passes nor lowering treat them as hydrated rows
+# A root that declares a prebuilt stdlib module's id (#11272, #11344) is checked
+# as the program's own file. When the program also loads that stdlib module, the
+# module has two files and the root is rejected (#12838)
 # (gate stage2-public-tool-cli-transcripts-4).
 # Run by scripts/verify-public-tools.sh.
 do none
 target -
 opt -
 
-case prebuilt-stdlib-root-claims-hydrated-module-id
-sh printf '%s\n' '(module stdlib.string)' '(import stdlib.io)' '(define bad : (& str) "x")' '(define (main) : i64 (io.print "hi") 0)' > "{{dir}}/claim.tl"
+case prebuilt-stdlib-root-claims-prebuilt-module-id
+sh printf '%s\n' '(module stdlib.base64)' '(import stdlib.io)' '(define bad : (& str) "x")' '(define (main) : i64 (io.print "hi") 0)' > "{{dir}}/claim.tl"
 run compile "{{dir}}/claim.tl" --target {{host-target}} -o "{{dir}}/claim.s"
 exit nonzero
 stderr contains elided reference lifetime is only allowed in function signatures
 
-case prebuilt-stdlib-root-claims-hydrated-extern-policy
+case prebuilt-stdlib-root-claims-prebuilt-extern-policy
 file claim_extern.tl
-(module stdlib.string)
+(module stdlib.base64)
 (import stdlib.io)
 (unsafe (extern bad-ext : (& str)))
 (define (main) : i64 (io.print "hi") 0)
@@ -24,9 +24,9 @@ run compile "{{dir}}/claim_extern.tl" --target {{host-target}} -o "{{dir}}/claim
 exit nonzero
 stderr contains elided reference lifetime is only allowed in function signatures
 
-case prebuilt-stdlib-root-claims-hydrated-defmacro-body
+case prebuilt-stdlib-root-claims-prebuilt-defmacro-body
 file claim_defmacro.tl
-(module stdlib.string)
+(module stdlib.base64)
 (import stdlib.io)
 (defmacro (bad-mac) : i64 "oops")
 (define (main) : i64 (io.print "hi") 0)
@@ -35,9 +35,9 @@ run compile "{{dir}}/claim_defmacro.tl" --target {{host-target}} -o "{{dir}}/cla
 exit nonzero
 stderr contains macro body must return Expr
 
-case prebuilt-stdlib-root-claims-hydrated-inert-check
+case prebuilt-stdlib-root-claims-prebuilt-inert-check
 file claim_inert.tl
-(module stdlib.string)
+(module stdlib.base64)
 (import stdlib.io)
 (defmacro (bad-mac) : i64 "oops")
 end-file
@@ -59,10 +59,8 @@ file claim_lower.tl
       (drop-box b)
       v)))
 end-file
-step build
 run build "{{dir}}/claim_lower.tl" -o "{{dir}}/claim_lower{{exe}}"
-exit 0
-stderr empty
-step run
-exec "{{dir}}/claim_lower{{exe}}"
-exit 7
+exit 1
+stderr contains error[E0305]: compiler-load: 
+stderr contains module 'stdlib.string' two sources
+stderr contains claim_lower.tl

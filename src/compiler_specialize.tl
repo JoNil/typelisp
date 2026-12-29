@@ -1,9 +1,11 @@
 ;; compiler_specialize.tl - Selfhost comptime function specialization.
+(import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
 (import compiler_ctfe as ctfe)
+(import compiler_decl_digest as digest)
 (import compiler_diagnostic as cdiag)
 (import compiler_float as cfloat)
 (import stdlib.string)
@@ -12,6 +14,7 @@
 (import (hashmap.hashmap i64 i64) as spec_id_i64_map)
 (import (hashmap.hashmap String i64) as spec_name_map)
 (import compiler_intern as spec_ci)
+(import compiler_intern_state as cis)
 (import compiler_builtin_ids as cbi)
 (import compiler_owned_view as owned_view)
 (import compiler_profile_state as profile_state)
@@ -433,8 +436,9 @@
   (slots-address u64)
   (len i64))
 
-;: The comptime bindings of one specialization body: type-valued parameters and
-;: value parameters. A binder shadows its name in both maps.
+;: The comptime bindings of one specialization body: type-valued parameters (by
+;: their own names, never masked) and value/type-parameter names (masked by
+;: binders; type parameters store `Type`).
 (defstruct SpecSubst
   (types SpecTypeSubst)
   (values SpecValueSubst))
@@ -1202,18 +1206,6 @@
   [alias : i64]) : i64
   (spec_ci.intern-compat-state-composite-pair-id intern-state module alias))
 
-(define (spec-import-shadow-global!
-  [imports : (&mut imports SpecImports)]
-  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
-  [module : i64]
-  [name : i64]) : unit
-  (when
-    (>= (spec_id_i64_map.get-value-or (& imports.shadow-slots) name -1) 0)
-    (spec_id_i64_map.insert-ref!
-      (&mut imports.targets)
-      (spec-import-key intern-state module name)
-      -1)))
-
 (define (spec-imports-from-decls
   [intern-state : (&mut intern-state spec_ci.InternCompatState)]
   [decls : (& ast.AstDeclList)]
@@ -1260,47 +1252,6 @@
                     imports.next-slot)
                   (+= imports.next-slot 1)))))]
         [_ unit]))
-    ;; A value in the caller's module can be a field root with the same
-    ;; spelling as an import alias.
-    (set! module cbi.compiler-builtin-id-fix-empty)
-    (when
-      (> imports.next-slot first-shadow-slot)
-      (for [index (iterator.range 0 count)]
-        (match (ast.ast-decl-unwrapped-ref
-          (ast.ast-decl-list-ref-borrowed decls index))
-          [(Module next-module) (set! module next-module)]
-          [(DefFn _ name params _ _ _)
-            (when
-              (and
-                (>=
-                  (spec_id_i64_map.get-value-or
-                    (& imports.shadow-slots)
-                    name
-                    -1)
-                  0)
-                (not (spec-param-list-has-comptime? params)))
-              (spec-import-shadow-global!
-                (&mut imports)
-                intern-state
-                module
-                name))]
-          [(or (Def _ name _ _) (Extern _ name _ _ _) (DefStruct _ name _ _ _)
-               (DefStructLifetimes _ name _ _ _ _) (DefDispatch _ name _)
-               (IncludeStr name _) (IncludeStrLzss name _) (IncludeBin name _))
-            (spec-import-shadow-global! (&mut imports) intern-state module name)]
-          [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
-            (for [variant (iterator.range 0 variants.len)]
-              (match (ast.ast-variant-def-list-get
-                variants
-                variant
-                (ast.ast-variant-def-fallback))
-                [(Def name _ _)
-                  (spec-import-shadow-global!
-                    (&mut imports)
-                    intern-state
-                    module
-                    name)]))]
-          [_ unit])))
     imports))
 
 (define (spec-template-clone [template : (& template SpecTemplate)]) : SpecTemplate
@@ -2557,478 +2508,11 @@
     [(Some name-id) (Some (spec_ci.intern-str name-id))]
     [(None) (None)]))
 
-(define (gen-struct-repr-aligns-eq?
-  [a-align : i64]
-  [a-fields : (& ast.AstFieldAligns)]
-  [b-align : i64]
-  [b-fields : (& ast.AstFieldAligns)]) : bool
-  (let
-    [len : i64 (ast.ast-field-aligns-len a-fields)]
-    (unless
-      (and (= a-align b-align) (= len (ast.ast-field-aligns-len b-fields)))
-      (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (=
-          (ast.ast-field-aligns-ref a-fields index)
-          (ast.ast-field-aligns-ref b-fields index))
-        (return false))
-      unit)
-    true))
-
-(define (gen-struct-repr-eq?
-  [a : (& ast.AstStructRepr)]
-  [b : (& ast.AstStructRepr)]) : bool
-  (match (ast.ast-struct-repr-value-ref a)
-    [(Default a-align a-fields)
-      (match (ast.ast-struct-repr-value-ref b)
-        [(Default b-align b-fields)
-          (gen-struct-repr-aligns-eq? a-align a-fields b-align b-fields)]
-        [_ false])]
-    [(C a-align a-fields)
-      (match (ast.ast-struct-repr-value-ref b)
-        [(C b-align b-fields)
-          (gen-struct-repr-aligns-eq? a-align a-fields b-align b-fields)]
-        [_ false])]))
-
-(define (gen-variant-payload-cleanup-list-eq?
-  [a : (& ast.AstVariantPayloadCleanupList)]
-  [b : (& ast.AstVariantPayloadCleanupList)]) : bool
-  (unless (= a.len b.len) (return false))
-  (for [index (iterator.range 0 a.len)]
-    (unless
-      (=
-        (ast.ast-variant-payload-cleanup-list-get
-          a
-          index
-          (ast.ast-variant-payload-cleanup-fallback))
-        (ast.ast-variant-payload-cleanup-list-get
-          b
-          index
-          (ast.ast-variant-payload-cleanup-fallback)))
-      (return false))
-    unit)
-  true)
-
-(define (gen-spmd-param-class-list-eq?
-  [a : (& a ast.AstSpmdParamClassList)]
-  [b : (& b ast.AstSpmdParamClassList)]) : bool
-  (let
-    [len : i64 (ast.ast-spmd-param-class-list-len a)]
-    (unless (= len (ast.ast-spmd-param-class-list-len b)) (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (=
-          (ast.ast-spmd-param-class-list-get a index Uniform)
-          (ast.ast-spmd-param-class-list-get b index Uniform))
-        (return false))
-      unit)
-    true))
-
-(define (gen-spmd-specialization-fallback) : ast.AstSpmdSpecialization
-  (ast.AstSpmdSpecialization
-    2
-    (box (ast.ast-spmd-param-class-list-new))
-    Unit
-    -1))
-
-(define (gen-spmd-specialization-eq?
-  [a : ast.AstSpmdSpecialization]
-  [b : ast.AstSpmdSpecialization]) : bool
-  (and
-    (= a.lanes b.lanes)
-    (gen-spmd-param-class-list-eq?
-      (& (__tl-box-place a.args))
-      (& (__tl-box-place b.args)))
-    (= a.result b.result)
-    (= a.index-param b.index-param)))
-
-(define (gen-spmd-specialization-list-eq?
-  [a : (& a ast.AstSpmdSpecializationList)]
-  [b : (& b ast.AstSpmdSpecializationList)]) : bool
-  (let
-    [len : i64 (ast.ast-spmd-specialization-list-len a)]
-    (unless (= len (ast.ast-spmd-specialization-list-len b)) (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (gen-spmd-specialization-eq?
-          (ast.ast-spmd-specialization-list-get
-            a
-            index
-            (gen-spmd-specialization-fallback))
-          (ast.ast-spmd-specialization-list-get
-            b
-            index
-            (gen-spmd-specialization-fallback)))
-        (return false))
-      unit)
-    true))
-
-(define (gen-fn-metadata-eq?
-  [a : (& ast.AstFnMetadata)]
-  [b : (& ast.AstFnMetadata)]) : bool
-  (match a
-    [(No)
-      (match b
-        [(No) true]
-        [_ false])]
-    [(Export a-symbol)
-      (match b
-        [(Export b-symbol) (spec_ci.intern-id-eq? a-symbol b-symbol)]
-        [_ false])]
-    [(CExport a-symbol)
-      (match b
-        [(CExport b-symbol) (spec_ci.intern-id-eq? a-symbol b-symbol)]
-        [_ false])]
-    [(SpmdCallable a-items)
-      (match b
-        [(SpmdCallable b-items)
-          (gen-spmd-specialization-list-eq? a-items b-items)]
-        [_ false])]))
-
-(define (gen-import-kind-eq?
-  [a : (& ast.AstImportKind)]
-  [b : (& ast.AstImportKind)]) : bool
-  (match a
-    [(Module)
-      (match b
-        [(Module) true]
-        [_ false])]
-    [(ModuleAll)
-      (match b
-        [(ModuleAll) true]
-        [_ false])]
-    [(ModuleItem a-item)
-      (match b
-        [(ModuleItem b-item) (= a-item b-item)]
-        [_ false])]
-    [(Macro _)
-      (match b
-        [(Macro _) true]
-        [_ false])]
-    [(MacroDecls _)
-      (match b
-        [(MacroDecls _) true]
-        [_ false])]))
-
-(define (gen-import-spec-eq?
-  [a : (& ast.AstImportSpec)]
-  [b : (& ast.AstImportSpec)]) : bool
-  (match a
-    [(Spec a-kind a-path a-module a-alias _)
-      (match b
-        [(Spec b-kind b-path b-module b-alias _)
-          (and
-            (gen-import-kind-eq? a-kind b-kind)
-            (string.eq a-path b-path)
-            (= a-module b-module)
-            (= a-alias b-alias))])]))
-
-(define (gen-test-metadata-eq?
-  [a : (& a ast.AstTestMetadata)]
-  [b : (& b ast.AstTestMetadata)]) : bool
-  (and
-    (= (ast.ast-test-metadata-slow? a) (ast.ast-test-metadata-slow? b))
-    (=
-      (ast.ast-test-metadata-timeout-ms a)
-      (ast.ast-test-metadata-timeout-ms b))
-    (string.eq
-      (ast.ast-test-metadata-should-fail a)
-      (ast.ast-test-metadata-should-fail b))
-    (match (ast.ast-test-metadata-ignore-reason a)
-      [(No)
-        (match (ast.ast-test-metadata-ignore-reason b)
-          [(No) true]
-          [_ false])]
-      [(Some a-reason)
-        (match (ast.ast-test-metadata-ignore-reason b)
-          [(Some b-reason) (string.eq a-reason b-reason)]
-          [_ false])])))
-
-;; Generated identity permits reuse only when declaration semantics agree.
-;; Marker flags affect nominal semantics even though they do not affect ABI.
-(define (gen-aggregate-markers-eq?
-  [a : (& ast.AstDeclMeta)]
-  [b : (& ast.AstDeclMeta)]) : bool
-  (=
-    (ast.ast-decl-meta-aggregate-markers a)
-    (ast.ast-decl-meta-aggregate-markers b)))
-
-(define (gen-maybe-type-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a : (& ast.AstMaybeType)]
-  [b : (& ast.AstMaybeType)]) : bool
-  (match a
-    [(No)
-      (match b
-        [(No) true]
-        [_ false])]
-    [(Some a-ty)
-      (match b
-        [(Some b-ty) (ctfe.ctfe-type-eq-in-env env a-ty b-ty)]
-        [_ false])]))
-
-(define (gen-expr-id-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a-id : i64]
-  [b-id : i64]) : bool
-  (let
-    [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
-    (ctfe.ctfe-expr-eq-in-env
-      (deref env)
-      (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) a-id))
-      (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) b-id)))))
-
-(define (gen-param-list-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a : (& ast.AstParamList)]
-  [b : (& ast.AstParamList)]) : bool
-  (let
-    [len : i64 (ast.ast-param-list-len a)]
-    (unless (= len (ast.ast-param-list-len b)) (return false))
-    (for [index (iterator.range 0 len)]
-      (match (ast.ast-param-list-get a index (ast.ast-param-fallback))
-        [(Param a-name a-ty a-comptime)
-          (match (ast.ast-param-list-get b index (ast.ast-param-fallback))
-            [(Param b-name b-ty b-comptime)
-              (unless
-                (and
-                  (= a-name b-name)
-                  (ctfe.ctfe-type-eq-in-env env (& a-ty) (& b-ty))
-                  (= a-comptime b-comptime))
-                (return false))])])
-      unit)
-    true))
-
-(define (gen-macro-param-list-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a : (& ast.AstMacroParamList)]
-  [b : (& ast.AstMacroParamList)]) : bool
-  (let
-    [len : i64 (ast.ast-macro-param-list-len a)]
-    (unless (= len (ast.ast-macro-param-list-len b)) (return false))
-    (for [index (iterator.range 0 len)]
-      (match (ast.ast-macro-param-list-get
-        a
-        index
-        (ast.ast-macro-param-fallback))
-        [(Param a-name a-ty a-variadic a-type-kinds)
-          (match (ast.ast-macro-param-list-get
-            b
-            index
-            (ast.ast-macro-param-fallback))
-            [(Param b-name b-ty b-variadic b-type-kinds)
-              (unless
-                (and
-                  (= a-name b-name)
-                  (ctfe.ctfe-type-eq-in-env env (& a-ty) (& b-ty))
-                  (= a-variadic b-variadic)
-                  (ast.ast-macro-type-kind-list-eq?
-                    (& a-type-kinds)
-                    (& b-type-kinds)))
-                (return false))])])
-      unit)
-    true))
-
-(define (gen-field-list-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a : (& ast.AstFieldDefList)]
-  [b : (& ast.AstFieldDefList)]) : bool
-  (unless (= a.len b.len) (return false))
-  (for [index (iterator.range 0 a.len)]
-    (match (ast.ast-field-def-list-get a index (ast.ast-field-def-fallback))
-      [(Def a-name a-ty a-cleanup a-opaque)
-        (match (ast.ast-field-def-list-get b index (ast.ast-field-def-fallback))
-          [(Def b-name b-ty b-cleanup b-opaque)
-            (unless
-              (and
-                (spec_ci.intern-syntax-id-eq? a-name b-name)
-                (ctfe.ctfe-type-eq-in-env env (& a-ty) (& b-ty))
-                (= a-opaque b-opaque)
-                (= a-cleanup b-cleanup))
-              (return false))])])
-    unit)
-  true)
-
-(define (gen-variant-list-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a : (& ast.AstVariantDefList)]
-  [b : (& ast.AstVariantDefList)]) : bool
-  (unless (= a.len b.len) (return false))
-  (for [index (iterator.range 0 a.len)]
-    (match (ast.ast-variant-def-list-get a index (ast.ast-variant-def-fallback))
-      [(Def a-name a-payloads a-cleanups)
-        (match (ast.ast-variant-def-list-get
-          b
-          index
-          (ast.ast-variant-def-fallback))
-          [(Def b-name b-payloads b-cleanups)
-            (unless
-              (and
-                (= a-name b-name)
-                (ctfe.ctfe-type-list-eq-in-env
-                  env
-                  (& a-payloads)
-                  (& b-payloads))
-                (gen-variant-payload-cleanup-list-eq?
-                  (& a-cleanups)
-                  (& b-cleanups)))
-              (return false))])])
-    unit)
-  true)
-
-(define (gen-decl-list-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a : (& ast.AstDeclList)]
-  [b : (& ast.AstDeclList)]) : bool
-  (let
-    [len : i64 (ast.ast-decl-list-len a)]
-    (unless (= len (ast.ast-decl-list-len b)) (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (gen-decl-eq-with-env
-          env
-          (ast.ast-decl-list-ref-borrowed a index)
-          (ast.ast-decl-list-ref-borrowed b index))
-        (return false))
-      unit)
-    true))
-
-(define (gen-decl-eq-with-env
-  [env : (& env ctfe.CtfeEnv)]
-  [a : (& ast.AstDecl)]
-  [b : (& ast.AstDecl)]) : bool
-  (match a
-    [(Def _ a-name a-ty a-value-box)
-      (match b
-        [(Def _ b-name b-ty b-value-box)
-          (and
-            (= a-name b-name)
-            (gen-maybe-type-eq-with-env env a-ty b-ty)
-            (gen-expr-id-eq-with-env env a-value-box b-value-box))]
-        [_ false])]
-    [(DefFn a-meta a-name a-params a-ret a-body-box a-metadata)
-      (match b
-        [(DefFn b-meta b-name b-params b-ret b-body-box b-metadata)
-          (and
-            (= a-name b-name)
-            (gen-param-list-eq-with-env env a-params b-params)
-            (ctfe.ctfe-type-eq-in-env env a-ret b-ret)
-            (gen-expr-id-eq-with-env env a-body-box b-body-box)
-            (=
-              (ast.ast-decl-meta-cold? a-meta)
-              (ast.ast-decl-meta-cold? b-meta))
-            (gen-fn-metadata-eq? a-metadata b-metadata))]
-        [_ false])]
-    [(DefEnum a-meta a-name a-cleanup a-variants)
-      (match b
-        [(DefEnum b-meta b-name b-cleanup b-variants)
-          (and
-            (gen-aggregate-markers-eq? a-meta b-meta)
-            (= a-name b-name)
-            (= a-cleanup b-cleanup)
-            (gen-variant-list-eq-with-env env a-variants b-variants))]
-        [_ false])]
-    [(DefEnumLifetimes a-meta a-name a-lifetimes a-cleanup a-variants)
-      (match b
-        [(DefEnumLifetimes b-meta b-name b-lifetimes b-cleanup b-variants)
-          (and
-            (gen-aggregate-markers-eq? a-meta b-meta)
-            (= a-name b-name)
-            (ctfe.ctfe-lifetime-list-eq a-lifetimes b-lifetimes)
-            (= a-cleanup b-cleanup)
-            (gen-variant-list-eq-with-env env a-variants b-variants))]
-        [_ false])]
-    [(DefStruct a-meta a-name a-repr a-cleanup a-fields)
-      (match b
-        [(DefStruct b-meta b-name b-repr b-cleanup b-fields)
-          (and
-            (gen-aggregate-markers-eq? a-meta b-meta)
-            (= a-name b-name)
-            (gen-struct-repr-eq? a-repr b-repr)
-            (= a-cleanup b-cleanup)
-            (gen-field-list-eq-with-env env a-fields b-fields))]
-        [_ false])]
-    [(DefStructLifetimes a-meta a-name a-lifetimes a-repr a-cleanup a-fields)
-      (match b
-        [(DefStructLifetimes
-            b-meta
-            b-name
-            b-lifetimes
-            b-repr
-            b-cleanup
-            b-fields)
-          (and
-            (gen-aggregate-markers-eq? a-meta b-meta)
-            (= a-name b-name)
-            (ctfe.ctfe-lifetime-list-eq a-lifetimes b-lifetimes)
-            (gen-struct-repr-eq? a-repr b-repr)
-            (= a-cleanup b-cleanup)
-            (gen-field-list-eq-with-env env a-fields b-fields))]
-        [_ false])]
-    [(DefMacro _ a-name a-params a-ret a-body-box)
-      (match b
-        [(DefMacro _ b-name b-params b-ret b-body-box)
-          (and
-            (= a-name b-name)
-            (gen-macro-param-list-eq-with-env env a-params b-params)
-            (ctfe.ctfe-type-eq-in-env env a-ret b-ret)
-            (gen-expr-id-eq-with-env env a-body-box b-body-box))]
-        [_ false])]
-    [(Import _ a-spec)
-      (match b
-        [(Import _ b-spec) (gen-import-spec-eq? a-spec b-spec)]
-        [_ false])]
-    [(IncludeStr a-name a-path)
-      (match b
-        [(IncludeStr b-name b-path)
-          (and (= a-name b-name) (string.eq a-path b-path))]
-        [_ false])]
-    [(IncludeStrComptime a-name a-path)
-      (match b
-        [(IncludeStrComptime b-name b-path)
-          (and (= a-name b-name) (string.eq a-path b-path))]
-        [_ false])]
-    [(IncludeStrLzss a-name a-path)
-      (match b
-        [(IncludeStrLzss b-name b-path)
-          (and (= a-name b-name) (string.eq a-path b-path))]
-        [_ false])]
-    [(IncludeBin a-name a-path)
-      (match b
-        [(IncludeBin b-name b-path)
-          (and (= a-name b-name) (string.eq a-path b-path))]
-        [_ false])]
-    [(Test a-name a-body-box a-metadata _)
-      (match b
-        [(Test b-name b-body-box b-metadata _)
-          (and
-            (= a-name b-name)
-            (gen-test-metadata-eq? a-metadata b-metadata)
-            (gen-expr-id-eq-with-env env a-body-box b-body-box))]
-        [_ false])]
-    [(Module a-name)
-      (match b
-        [(Module b-name) (= a-name b-name)]
-        [_ false])]
-    [(ModuleBody a-name a-body-box)
-      (match b
-        [(ModuleBody b-name b-body-box)
-          (and
-            (= a-name b-name)
-            (gen-decl-list-eq-with-env env a-body-box b-body-box))]
-        [_ false])]
-    [(Unsafe a-inner-box)
-      (match b
-        [(Unsafe b-inner-box)
-          (gen-decl-eq-with-env env a-inner-box b-inner-box)]
-        [_ (gen-decl-eq-with-env env a-inner-box b)])]
-    [_ false]))
-
+;; The one comparison of generated declarations: also a `.tli`'s, by its digests.
 (define (gen-decl-eq? [a : (& ast.AstDecl)] [b : (& ast.AstDecl)]) : bool
   (let
-    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
-    (gen-decl-eq-with-env (& env) a b)))
+    [names (digest.Names -1 -1)]
+    (= (digest.decl-digest a names) (digest.decl-digest b names))))
 
 (define (gen-key-exprs-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -3139,12 +2623,10 @@
       (str_cat.str-cat "conflicting generated item: " item))
     (str_cat.str-cat "generated identity: " key)))
 
-;; Normalization's reflections CTFE environment. Only two paths read it: the
-;; key of a generated declaration that carries no metadata key is evaluated by
-;; CTFE, and a declaration registered again under an existing key has its
-;; payload compared with the first one's. Both are rare, and the environment
-;; reflects the whole program into the pool base arena, so it is built on the
-;; first read instead of before the walk.
+;; Normalization's reflections CTFE environment. Only the key of a generated
+;; declaration that carries no metadata key reads it, which is rare, and the
+;; environment reflects the whole program into the pool base arena, so it is
+;; built on the first read instead of before the walk.
 (defstruct GenLazyCtfeEnv
   (env (__tl_dyn-array ctfe.CtfeEnv))
   (built (__tl_dyn-array bool)))
@@ -3171,8 +2653,6 @@
   [owner : (&mut owner SpecOwnerContext)]
   [decls : (& out ast.AstDeclList)]
   [out-index : i64]
-  [env : (&mut env GenLazyCtfeEnv)]
-  [program : (& program ast.AstProgram)]
   [template : (& ast.AstDecl)]
   [module-id : i64]
   [item-id : i64]
@@ -3219,9 +2699,7 @@
       [(Some slot)
         (let
           [existing (ast.ast-decl-list-ref-borrowed decls slot)]
-          (if (begin
-            (gen-lazy-ctfe-env-force! owner env program)
-            (gen-decl-eq-with-env (& (array-ref env.env 0)) existing template))
+          (if (gen-decl-eq? existing template)
             (Ok (ast.ast-decl-list-new) registry module-id)
             (let
               [key : String
@@ -3325,8 +2803,6 @@
                 owner
                 decls
                 out-index
-                env
-                program
                 decl
                 module-id
                 actual-id
@@ -3685,29 +3161,12 @@
               (+= kept 1))]))
       (spec-value-subst-from-slots (& slots) kept))))
 
-(define (spec-type-subst-remove-name
-  [subs : (& subs SpecTypeSubst)]
-  [name-id : i64]) : SpecTypeSubst
-  (if (< (spec-type-subst-find subs name-id) 0)
-    (deref subs)
-    (let
-      [slots : (__tl_dyn-array SpecTypeBinding)
-        (__tl_make-array SpecTypeBinding subs.len)]
-      [kept : i64 0]
-      (for [at (iterator.range 0 subs.len)]
-        (match (spec-type-subst-at subs at)
-          [(Bind key-id _)
-            (unless
-              (= key-id name-id)
-              (set! (array-ref slots kept) (spec-type-subst-at subs at))
-              (+= kept 1))]))
-      (spec-type-subst-from-slots (& slots) kept))))
-
-;; A binder shadows its name in both maps.
+;; A type under a binder `T` still means the parameter.
 (define (spec-subst-remove-name [subs : (& subs SpecSubst)] [name-id : i64]) : SpecSubst
-  (SpecSubst
-    (spec-type-subst-remove-name (& subs.types) name-id)
-    (spec-value-subst-remove-name (& subs.values) name-id)))
+  (let
+    [scope : SpecSubst (deref subs)]
+    (set! scope.values (spec-value-subst-remove-name (& subs.values) name-id))
+    scope))
 
 (define (spec-subst-remove-params
   [subs : (& subs SpecSubst)]
@@ -4394,6 +3853,110 @@
                       (ast.ast-expr-cons rewritten-arg (& rest-runtime)))]
                   [(Err diag) (Err diag)])))]))]))
 
+;; What a type of a template calls its type parameter NAME, the AT-th: a name
+;; that no declaration can have (#12853). `NAME` is still what binds values.
+(define (spec-type-param-own-name [name : i64] [at : i64]) : i64
+  (cis.intern-structural-session-type-param-id
+    (cis.intern-structural-session-handle-from-source-names
+      (spec_ci.intern-source-name-session-capture-active-handle))
+    name
+    at))
+
+(define (spec-own-type-param-subst [params : (& ast.AstParamList)]) : SpecTypeSubst
+  (let
+    [types : SpecTypeSubst (spec-type-subst-new)]
+    (for [at (iterator.range 0 params.len)]
+      (match (ast.ast-param-list-get params at (ast.ast-param-fallback))
+        [(Param name ty comptime?)
+          (when
+            (and comptime? (spec-type-kind? (& ty)))
+            (set!
+              types
+              (spec-type-subst-cons
+                name
+                (Var (spec-type-param-own-name name at))
+                types)))]))
+    types))
+
+;; DECL with the types that mean its type parameters naming them so, or
+;; `(Keep)`.
+(define (spec-own-template-type-params
+  [owner : (& owner SpecOwnerContext)]
+  [decl : (& ast.AstDecl)]) : SpecMaybeDecl
+  (match decl
+    [(Unsafe inner)
+      (match (spec-own-template-type-params owner inner)
+        [(Some owned) (Some (Unsafe (box owned)))]
+        [_ (Keep)])]
+    [(ModuleBody name body)
+      (let
+        [owned : ast.AstDeclList (ast.clone-ast-decl-list body)]
+        (spec-own-type-params! (spec-owner-pools owner) (&mut owned))
+        (Some (ModuleBody name (box owned))))]
+    [(DefFn decl-meta name params ret body metadata)
+      (let
+        [types : SpecTypeSubst (spec-own-type-param-subst params)]
+        (when (= types.len 0) (return (Keep)))
+        (match (spec-substitute-expr-with-owner
+          owner
+          (& (spec-owner-expr-get owner body))
+          (& (SpecSubst types (spec-value-subst-new))))
+          [(Ok owned-body)
+            (Some
+              (ast.ast-decl-def-fn-metadata-id
+                (ast.clone-ast-decl-meta decl-meta)
+                name
+                (spec-substitute-param-types-with-owner owner params (& types))
+                (spec-substitute-type-with-owner owner ret (& types))
+                owned-body
+                metadata))]
+          [(Err _) (Keep)]))]
+    [_ (Keep)]))
+
+;; No signature can skip `spec-own-type-params!` unnoticed.
+(define (spec-signature-owned?
+  [pools : ast.AstNodePoolContext]
+  [params : (& ast.AstParamList)]
+  [ret : (& ast.AstType)]) : bool
+  (let
+    [types : SpecTypeSubst (spec-own-type-param-subst params)]
+    [missed? : bool false]
+    (when
+      (!= types.len 0)
+      (let
+        [interns : spec_ci.InternCompatState
+          (spec_ci.intern-compat-state-capture-active)]
+        [owner : SpecOwnerContext (spec-owner-context-new pools interns)]
+        (spec-substitute-param-list-if-changed-with-owner
+          owner
+          params
+          (& types)
+          (&mut missed?))
+        (spec-substitute-type-step owner (& types) ret (&mut missed?))
+        unit))
+    (not missed?)))
+
+;; Does so in DECLS. Every declaration passes here before a name of it resolves.
+(define (spec-own-type-params!
+  [pools : ast.AstNodePoolContext]
+  [decls : (&mut decls ast.AstDeclList)]) : unit
+  (when
+    (!= ast.ast-comptime-param-count 0)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle (ast.ast-node-pool-context-payload-arena pools)))
+      (let
+        [interns : spec_ci.InternCompatState
+          (spec_ci.intern-compat-state-capture-active)]
+        [owner : SpecOwnerContext (spec-owner-context-new pools interns)]
+        (for [index (iterator.range decls.offset (+ decls.offset decls.len))]
+          (match (spec-own-template-type-params
+            owner
+            (array-ref decls.slots index))
+            [(Some decl) (set! (array-ref decls.slots index) decl)]
+            [_ unit]))))
+    (ast.ast-node-pool-context-publish-to-compat! pools)))
+
 (define (spec-build-specialization
   [params : (& ast.AstParamList)]
   [values : (& SpecValueList)]) : ResultSpecBuild
@@ -4426,8 +3989,15 @@
                     [(Type actual-ty)
                       (Ok
                         runtime
-                        value-subs
-                        (spec-type-subst-cons name actual-ty type-subs))]
+                        (spec-value-subst-cons
+                          name
+                          (Type actual-ty)
+                          ty
+                          value-subs)
+                        (spec-type-subst-cons
+                          (spec-type-param-own-name name index)
+                          actual-ty
+                          type-subs))]
                     [_
                       (Err
                         (box
@@ -4763,7 +4333,13 @@
     [pools : ast.AstNodePoolContext (spec-owner-pools owner)]
     [view (ast.ast-expr-unspan-view-with-pools (& pools) place)]
     (match (ast.ast-expr-unspan-view-ref (& view))
-      [(Var name) (spec-value-subst-lookup subs name)]
+      [(Var name)
+        (match (spec-value-subst-lookup subs name)
+          [(Some _)
+            (match (spec-value-subst-value subs name)
+              [(Type _) (None)]
+              [_ (Some name)])]
+          [(None) (None)])]
       [(or (StructGet receiver-box _) (ArrayRef receiver-box _))
         (spec-ptr-addr-of-place-value-conflict-with-owner
           owner
@@ -5090,7 +4666,11 @@
                       owner
                       (& (spec-owner-expr-get owner arg)))
                       [(Some id)
-                        (if (< (spec-value-subst-find (& subs.values) id) 0)
+                        (if (or
+                          (< (spec-value-subst-find (& subs.values) id) 0)
+                          (match (spec-value-subst-value (& subs.values) id)
+                            [(Type _) true]
+                            [_ false]))
                           (spec-substitute-walk-with-owner owner subs walk arg)
                           (spec-ctfe-value-to-expr-with-owner
                             owner
@@ -5148,40 +4728,43 @@
     [p : ast.AstNodePoolContext (spec-owner-pools owner)]
     (match expr-view
       [(Var name)
-        (match (spec-type-subst-lookup (& subs.types) name)
+        (match (spec-value-subst-lookup (& subs.values) name)
           [(Some _)
-            (Err
-              (box
-                (spec-diagnostic-at-expr
-                  (RuntimeSubstitution)
-                  expr
-                  (str_cat.str-cat
-                    "type-valued comptime parameter '"
-                    (spec_ci.intern-compat-state-str
-                      (spec-owner-intern-state owner)
-                      name)
-                    "' cannot be used as a runtime value"))))]
-          [(None)
-            (match (spec-value-subst-lookup (& subs.values) name)
-              [(Some _)
-                (let
-                  ;; At its declared type, as the parameter's runtime twin.
-                  [ty : ast.AstType
-                    (spec-substitute-type-with-owner
+            (let
+              [val : ctfe.CompilerCtfeValue
+                (spec-value-subst-value (& subs.values) name)]
+              (match (& val)
+                [(Type _)
+                  (Err
+                    (box
+                      (spec-diagnostic-at-expr
+                        (RuntimeSubstitution)
+                        expr
+                        (str_cat.str-cat
+                          "type-valued comptime parameter '"
+                          (spec_ci.intern-compat-state-str
+                            (spec-owner-intern-state owner)
+                            name)
+                          "' cannot be used as a runtime value"))))]
+                [_
+                  (let
+                    ;; At its declared type, as the parameter's runtime twin.
+                    [ty : ast.AstType
+                      (spec-substitute-type-with-owner
+                        owner
+                        (spec-value-subst-type (& subs.values) name)
+                        (& subs.types))]
+                    (match (spec-ctfe-value-to-expr-with-owner
                       owner
-                      (spec-value-subst-type (& subs.values) name)
-                      (& subs.types))]
-                  (match (spec-ctfe-value-to-expr-with-owner
-                    owner
-                    (& (spec-value-subst-value (& subs.values) name))
-                    (& ty)
-                    expr)
-                    [(Ok literal)
-                      (Ok (ast.ast-expr-ann-with-pools p literal (& ty)))]
-                    [(Err diag)
-                      (spec-subst-hold-value-failure! (&mut walk.held) diag)
-                      (Ok (spec-substitute-keep-or-push owner expr-id expr))]))]
-              [(None) (Ok (spec-substitute-keep-or-push owner expr-id expr))])])]
+                      (& val)
+                      (& ty)
+                      expr)
+                      [(Ok literal)
+                        (Ok (ast.ast-expr-ann-with-pools p literal (& ty)))]
+                      [(Err diag)
+                        (spec-subst-hold-value-failure! (&mut walk.held) diag)
+                        (Ok (spec-substitute-keep-or-push owner expr-id expr))]))]))]
+          [(None) (Ok (spec-substitute-keep-or-push owner expr-id expr))])]
       [(Lambda lambda-box)
         (match (& (__tl-box-place lambda-box))
           [(Lambda params ret body-box)
@@ -5301,42 +4884,43 @@
                 mbody))
             (Ok (spec-substitute-keep-or-push owner expr-id expr))))]
       [(Set name value-box)
-        (match (spec-type-subst-lookup (& subs.types) name)
+        (match (spec-value-subst-lookup (& subs.values) name)
           [(Some _)
-            (Err
-              (box
-                (spec-diagnostic-at-expr
-                  (RuntimeSubstitution)
-                  expr
-                  (str_cat.str-cat
-                    "type-valued comptime parameter '"
-                    (spec_ci.intern-compat-state-str
-                      (spec-owner-intern-state owner)
-                      name)
-                    "' cannot be assigned"))))]
-          [(None)
-            (match (spec-value-subst-lookup (& subs.values) name)
-              [(Some _)
-                (spec-subst-hold-value-failure!
-                  (&mut walk.held)
-                  (box
-                    (spec-diagnostic-at-expr
-                      (RuntimeSubstitution)
-                      expr
-                      (str_cat.str-cat
-                        "cannot assign to comptime parameter '"
-                        (spec_ci.intern-compat-state-str
-                          (spec-owner-intern-state owner)
-                          name)
-                        "'"))))]
-              [(None) unit])
             (let
-              [rewritten : i64
-                (try
-                  (spec-substitute-walk-with-owner owner subs walk value-box))]
-              (if (!= rewritten value-box)
-                (Ok (ast.ast-expr-set-id-with-pools p name rewritten))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
+              [text : String
+                (spec_ci.intern-compat-state-str
+                  (spec-owner-intern-state owner)
+                  name)]
+              (match (spec-value-subst-value (& subs.values) name)
+                [(Type _)
+                  (return
+                    (Err
+                      (box
+                        (spec-diagnostic-at-expr
+                          (RuntimeSubstitution)
+                          expr
+                          (str_cat.str-cat
+                            "type-valued comptime parameter '"
+                            text
+                            "' cannot be assigned")))))]
+                [_
+                  (spec-subst-hold-value-failure!
+                    (&mut walk.held)
+                    (box
+                      (spec-diagnostic-at-expr
+                        (RuntimeSubstitution)
+                        expr
+                        (str_cat.str-cat
+                          "cannot assign to comptime parameter '"
+                          text
+                          "'"))))]))]
+          [(None) unit])
+        (let
+          [rewritten : i64
+            (try (spec-substitute-walk-with-owner owner subs walk value-box))]
+          (if (!= rewritten value-box)
+            (Ok (ast.ast-expr-set-id-with-pools p name rewritten))
+            (Ok (spec-substitute-keep-or-push owner expr-id expr))))]
       [(Match match-box)
         (match (& (__tl-box-place match-box))
           [(Match scrutinee-box arms)
@@ -5404,8 +4988,48 @@
             (if (!= rewritten place-box)
               (Ok (ast.ast-expr-ptr-addr-of-id-with-pools p rewritten))
               (Ok (spec-substitute-keep-or-push owner expr-id expr)))))]
-      [(or (Borrow _ _ _) (Literal _))
-        (Ok (spec-substitute-keep-or-push owner expr-id expr))]
+      [(Literal _) (Ok (spec-substitute-keep-or-push owner expr-id expr))]
+      ;; The clause `[name : TYPE value]` of a macro call holds type syntax.
+      [(BracketClause items)
+        (let
+          [out : ast.AstExprList (ast.ast-expr-list-with-capacity items.len)]
+          [typed? : bool false]
+          [ch : bool false]
+          (for [at (iterator.range 0 items.len)]
+            (let
+              [item : i64 (ast.ast-expr-list-get (& items) at -1)]
+              [next : i64
+                (try
+                  (if (and typed? (= at 2))
+                    (spec-substitute-type-expr-with-owner owner subs walk item)
+                    (spec-substitute-walk-with-owner owner subs walk item)))]
+              (when
+                (= at 1)
+                (set!
+                  typed?
+                  (match (spec-expr-var-name-id-with-owner
+                    owner
+                    (& (spec-owner-expr-get owner item)))
+                    [(Some name) (= name cbi.compiler-builtin-id-fix-colon)]
+                    [(None) false])))
+              (when (!= next item) (set! ch true))
+              (ast.ast-expr-list-push (&mut out) next)))
+          (Ok
+            (if ch
+              (ast.ast-expr-bracket-clause-with-pools p out)
+              (spec-substitute-keep-or-push owner expr-id expr))))]
+      ;; A borrow of a comptime parameter is not one of its value.
+      [(Borrow _ _ _)
+        (let
+          [scope : SpecSubst (deref subs)]
+          (set! scope.values (spec-value-subst-new))
+          (spec-substitute-walk-default-with-owner
+            owner
+            (& scope)
+            walk
+            expr-id
+            expr
+            expr-view))]
       [_
         (spec-substitute-walk-default-with-owner
           owner

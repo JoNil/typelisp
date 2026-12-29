@@ -5,6 +5,7 @@
 (import compiler_object_archive as summary)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as core)
+(import linker_archive_output as output)
 (import linker_coff_import_member_writer as short_import)
 (import linker_coff_library_reader as coff)
 (import linker_coff_object_reader_tests as coff_fixture)
@@ -19,6 +20,148 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector pe.Library core) as libraries)
+
+(defenum RowCheck
+  (ValidRow)
+  (InvalidRow core.ArchiveErrorKind i64))
+
+(define (verify-row
+  [bytes : (& str)]
+  [member : (& core.ArchiveMember)]
+  [name : (& str)]
+  [metadata : (& (Array i64 4))]
+  [payload : (& str)]
+  [profile : (& core.ArchiveProfile)]
+  [kind : core.ArchiveErrorKind]) : RowCheck
+  (let
+    [header
+      (buf.to-string
+        (output.append-header
+          (buf.with-capacity 60)
+          name
+          metadata
+          (string.string-length payload)
+          profile))]
+    [start member.id.header-offset]
+    (unless
+      (string.is-string-prefix-at bytes (& header) start)
+      (let
+        [mismatch (archive.first-mismatch bytes (& header) start (+ start 60))]
+        (return
+          (InvalidRow
+            (if (< mismatch (+ start 16))
+              (BadName)
+              (BadNumeric))
+            mismatch))))
+    (unless
+      (string.is-string-prefix-at bytes payload member.payload-offset)
+      (return
+        (InvalidRow
+          kind
+          (archive.first-mismatch
+            bytes
+            payload
+            member.payload-offset
+            (+ member.payload-offset member.payload-size)))))
+    (ValidRow)))
+
+;; Verify a known producer plan. The scanner preserves stable physical IDs
+;; and borrowed payload spans. A matching envelope alone is not provenance.
+(define (verify-plan
+  [bytes : (& input str)]
+  [members : (& m (Slice summary.Member))]
+  [format : target.CompilerBackendTarget]
+  [identity : core.ArchiveIdentity]
+  [limits : core.ArchiveLimits]) : (core.ArchiveScanResult input)
+  (let
+    [windows?
+      (match format
+        [(Windows) true]
+        [(Linux) false])]
+    [prof (archive.profile windows?)]
+    [plan
+      (match (archive.layout members windows? false (& limits))
+        [(Ok plan) plan]
+        [(Err _)
+          (return
+            (ScanFailed (core.ArchiveError (InvalidEncoder) identity -1 0)))])]
+    [prefix (archive.special-count (& plan) windows?)]
+    [count (length members)]
+    (match (core.scan bytes identity (& prof) limits)
+      [(ScanFailed error) (ScanFailed error)]
+      [(Scanned directory)
+        (when
+          (or
+            (!= plan.total (string.string-length bytes))
+            (!= (+ prefix count) (array-length directory.members)))
+          (return
+            (ScanFailed
+              (core.ArchiveError
+                (PayloadRange)
+                identity
+                -1
+                (string.string-length bytes)))))
+        (let
+          [special : (Array i64 4) (array 0 0 0 0)]
+          [ordinary : (Array i64 4) (array 0 0 0 420)]
+          (for [i (iterator.range 0 prefix)]
+            (let
+              [member (& (array-ref directory.members i))]
+              [long? (and (> plan.long-size 0) (= i (- prefix 1)))]
+              [name
+                (if long?
+                  (string.copy (& archive.names-name))
+                  (string.copy (& archive.directory-name)))]
+              [payload
+                (cond
+                  [long? (archive.long-names members (& plan) windows?)]
+                  [(= i 0) (archive.first-directory members (& plan))]
+                  [else (archive.second-directory members (& plan))])]
+              (match (verify-row
+                bytes
+                member
+                (& name)
+                (&
+                  (if long?
+                    (archive.long-metadata windows?)
+                    special))
+                (& payload)
+                (& prof)
+                (InvalidIndexTarget))
+                [(ValidRow) unit]
+                [(InvalidRow kind offset)
+                  (return
+                    (ScanFailed (core.ArchiveError kind identity i offset)))])))
+          (for [i (iterator.range 0 count)]
+            (let
+              [ordinal (+ prefix i)]
+              [member (& (array-ref directory.members ordinal))]
+              [expected : (& m summary.Member) (& (array-ref members i))]
+              [name
+                (archive.raw-name (& expected.name) (array-ref plan.names i))]
+              (unless
+                (= member.id.header-offset (array-ref plan.headers i))
+                (return
+                  (ScanFailed
+                    (core.ArchiveError
+                      (InvalidMember)
+                      identity
+                      ordinal
+                      member.id.header-offset))))
+              (match (verify-row
+                bytes
+                member
+                (& name)
+                (& ordinary)
+                (& expected.object.bytes)
+                (& prof)
+                (PayloadRange))
+                [(ValidRow) unit]
+                [(InvalidRow kind offset)
+                  (return
+                    (ScanFailed
+                      (core.ArchiveError kind identity ordinal offset)))])))
+          (Scanned directory))])))
 
 (define (make-member
   [format : target.CompilerBackendTarget]
@@ -192,7 +335,7 @@
               b.target.ordinal
               4
               "second tie selects the long member")))])
-    (match (archive.verify-plan (& data) view format identity limits)
+    (match (verify-plan (& data) view format identity limits)
       [(ScanFailed _) (test.assert-true false "strict archive round trip")]
       [(Scanned directory)
         (let
@@ -238,7 +381,7 @@
     (for [i (iterator.range 0 (string.string-length (& data)))]
       (let
         [prefix (string.substring (& data) 0 i)]
-        (match (archive.verify-plan (& prefix) view format identity limits)
+        (match (verify-plan (& prefix) view format identity limits)
           [(ScanFailed _) unit]
           [(Scanned _)
             (test.assert-true false "every strict prefix is truncated")])))
@@ -275,7 +418,7 @@
             (test.assert-true
               false
               "standalone reader rejects an invalid index offset")])
-        (match (archive.verify-plan (& data) view format identity limits)
+        (match (verify-plan (& data) view format identity limits)
           [(ScanFailed failure)
             (test.assert-i64-eq
               failure.offset
@@ -493,6 +636,129 @@
                     (& why)
                     (& (ar.error-message "a.lib" (& check.error)))
                     "general verifier diagnostic")])]))])))
+
+(test
+  coff-index-names-at-byte-offsets
+  (let
+    [nul (buf.to-string (buf.from-array (__tl_make-array u8 1)))]
+    (for [width (iterator.range 2 19)]
+      (let
+        [name
+          (cat.str-cat
+            (string.substring "aabcdefghijklmnop" 0 (- width 1))
+            (string.copy (& nul)))]
+        [data
+          (cat.str-cat
+            "x"
+            (string.copy (& name))
+            "AA"
+            (string.copy (& nul))
+            name)]
+        [at (+ 4 width)]
+        (for [previous (array (cast 0 : i64) 3)]
+          (test.assert-true
+            (archive.coff-index-name? (& data) 1 at width previous true)
+            "first row or short predecessor")
+          (test.assert-false
+            (archive.coff-index-name? (& data) 1 at (+ width 1) previous true)
+            "truncated name")
+          (for [i (iterator.range 0 width)]
+            (test.assert-false
+              (archive.coff-index-name?
+                (& (patch-bytes (& data) (+ at i) "X"))
+                1
+                at
+                width
+                previous
+                true)
+              "mismatch including terminator")))))))
+
+(test
+  coff-ordered-word-boundaries
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [limits (archive.default-limits)]
+    [low (buf.to-string (buf.push (buf.with-capacity 1) (cast 127 : u8)))]
+    [high (buf.to-string (buf.push (buf.with-capacity 1) (cast 128 : u8)))]
+    [top (buf.to-string (buf.push (buf.with-capacity 1) (cast 255 : u8)))]
+    (for [i (iterator.range 0 17)]
+      (let
+        [prefix (string.substring "abcdefghijklmnop" 0 i)]
+        [left
+          (cat.str-cat
+            (string.copy (& prefix))
+            (string.copy (& low))
+            "zzzzzzzzzzzzzzzz")]
+        [right (cat.str-cat prefix (string.copy (& high)) "aaaaaaaaaaaaaaaa")]
+        [data
+          (encode
+            (__tl_make-array
+              (make-member format "a.obj" "" (& left) (& right))
+              (make-member format "b.obj" "" (& right) ""))
+            format)]
+        (check-coff-index (& data) limits true true)
+        (match (archive.decode
+          (& data)
+          format
+          (core.ArchiveIdentity 3 5)
+          limits)
+          [(DecodeFailed _) (test.assert-true false "word boundary fixture")]
+          [(Decoded decoded)
+            (let
+              [first (array-ref decoded.first 0).name-offset]
+              [second (array-ref decoded.second 0).name-offset]
+              [last (array-ref decoded.second 2).name-offset]
+              [end (+ last (string.string-length (& right)))]
+              (check-coff-index
+                (&
+                  (patch-bytes
+                    (& (patch-bytes (& data) (+ first i) (& top)))
+                    (+ second i)
+                    (& top)))
+                limits
+                false
+                false)
+              (check-coff-index
+                (&
+                  (patch-bytes
+                    (& (patch-bytes (& data) first (& right)))
+                    second
+                    (& right)))
+                limits
+                false
+                false)
+              (check-coff-index
+                (& (patch-bytes (& data) (- last 2) "x"))
+                limits
+                false
+                false)
+              (check-coff-index
+                (& (patch-bytes (& data) end "x"))
+                limits
+                false
+                false))])))))
+
+(test
+  coff-ordered-prefix-and-name-limit
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [limits (archive.default-limits)]
+    [buffer (buf.with-capacity 4096)]
+    (for [_i (iterator.range 0 4096)]
+      (set! buffer (buf.push buffer (cast 120 : u8))))
+    (let
+      [name (buf.to-string buffer)]
+      (for [n (array (cast 1 : i64) 6 7 8 14 15 16 31 4095)]
+        (let
+          [prefix (string.substring-view (& name) 0 n)]
+          [longer (string.substring-view (& name) 0 (+ n 1))]
+          [data
+            (encode
+              (__tl_make-array
+                (make-member format "a.obj" "" prefix longer)
+                (make-member format "b.obj" "" prefix longer))
+              format)]
+          (check-coff-index (& data) limits true true))))))
 
 (test
   coff-ordered-and-permuted-directories

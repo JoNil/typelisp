@@ -2503,12 +2503,13 @@
     [ctx : tc.TcContext (walk-context state)]
     [env : tc.TcTypeEnv (walk-env state)]
     [name : String (tc.tc-hygiene-name-text-id name-id)]
+    ;; The caller found no local binding that this name could project from.
     (match (tc.tc-source-name-lookup-key-with-field-check-lookup
       ctx
       env
       name
       name-id
-      true)
+      false)
       [(Ok _ lookup-id)
         (match (use-handle ctx name-id lookup-id)
           [(Some handle)
@@ -4316,7 +4317,14 @@
             session
             source-name-id
             root-source-id)]
-        (if (< recv-id 0)
+        (if (or
+          (< recv-id 0)
+          (!=
+            (tc.tc-dotted-place-root-source-id
+              (walk-context state)
+              env
+              source-name-id)
+            root-source-id))
           false
           (match (tc.tc-lookup-visible-id (walk-context state) env recv-id)
             [(Err _) false]

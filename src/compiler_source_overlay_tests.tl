@@ -16,10 +16,165 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import (vector.vector source_overlay.CompilerSourceOverlayEntry core) as overlay_entry_vec)
+(import cli_event_core as events)
+(import compiler_typecheck_core as tc)
+(import sym_i64_env)
 
 (define (compiler-source-overlay-entry-count
   [overlay : (& overlay source_overlay.CompilerSourceOverlay)]) : i64
   (overlay_entry_vec.len (& overlay.entries)))
+
+(defstruct CompilerCheckOverlayResult
+  (check check_core.ResultCompilerCheck)
+  (ledger source_overlay.CompilerSourceLedger))
+
+(defenum ResultCompilerCheckOverlay
+  (:must-use)
+  (Checked CompilerCheckOverlayResult)
+  (Rejected source_overlay.CompilerSourceOverlayError))
+
+(defstruct CompilerCheckOverlayPackageResult
+  (check check_core.ResultCompilerCheckWithPaths)
+  (ledger source_overlay.CompilerSourceLedger))
+
+(defenum ResultCompilerCheckOverlayPackage
+  (:must-use)
+  (Checked CompilerCheckOverlayPackageResult)
+  (Rejected source_overlay.CompilerSourceOverlayError))
+
+(define (compiler-check-file-with-roots-and-cfg
+  [path : (& path str)]
+  [stdlib-roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : check_core.ResultCompilerCheck
+  (match (events.compiler-phase
+    "read"
+    path
+    (compiler_load.compiler-load-try-read-file-text path))
+    [(OkIoString source)
+      (check_core.compiler-check-source-with-roots-and-cfg
+        path
+        source
+        stdlib-roots
+        cfgs)]
+    [(ErrIoString _)
+      (Err
+        (cdiag.compiler-diagnostic-list-box-single
+          (compiler_load.compiler-load-source-read-diagnostic path))
+        (cdiag.compiler-advisory-list-empty))]))
+
+(define (compiler-check-overlay-ledger-status
+  [overlay : (& overlay source_overlay.CompilerSourceOverlay)]
+  [ledger : (& ledger source_overlay.CompilerSourceLedger)]
+  [passed : bool])
+  (:cold) : source_overlay.CompilerSourceOverlayStatus
+  (if (source_overlay.compiler-source-ledger-failed? ledger)
+    (Err (source_overlay.compiler-source-ledger-failure ledger))
+    (let
+      [unread : svec.Vec
+        (source_overlay.compiler-source-overlay-unread overlay ledger)]
+      [first : String (svec.get (& unread) 0 "")]
+      (if (or (not passed) (= (svec.len (& unread)) 0))
+        (Ok)
+        (Err
+          (source_overlay.compiler-source-overlay-error
+            source_overlay.compiler-source-overlay-error-unread
+            (& first)
+            "the check never read an admitted overlay source"))))))
+
+(define (compiler-check-file-with-overlay
+  [path : String]
+  [stdlib-roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [overlay : source_overlay.CompilerSourceOverlay])
+  (:cold) : ResultCompilerCheckOverlay
+  (match (check_core.compiler-check-overlay-editable
+    (& overlay)
+    (& stdlib-roots))
+    [(Err failure) (Rejected failure)]
+    [(Ok)
+      (let
+        [state : compiler_load.CompilerLoadSessionState
+          (compiler_load.compiler-load-serial-test-session-state)]
+        [_install : unit
+          (compiler_load.compiler-load-session-state-source-provider-install!
+            (&mut state)
+            overlay)]
+        [source : String
+          (compiler_load.compiler-load-session-read-source-text (& path))]
+        [check : check_core.ResultCompilerCheck
+          (check_core.compiler-check-source-with-roots-and-cfg
+            path
+            source
+            stdlib-roots
+            cfgs)]
+        [status : source_overlay.CompilerSourceOverlayStatus
+          (let
+            [provider : compiler_load.CompilerLoadSourceProvider
+              (compiler_load.compiler-load-session-state-source-provider
+                (& state))]
+            (compiler-check-overlay-ledger-status
+              (& provider.overlay)
+              (& provider.ledger)
+              (match (& check)
+                [(Ok _ _) true]
+                [(Err _ _) false])))]
+        [ledger : source_overlay.CompilerSourceLedger
+          (compiler_load.compiler-load-session-state-source-provider-finish!
+            (&mut state))]
+        (match status
+          [(Err failure) (Rejected failure)]
+          [(Ok) (Checked (CompilerCheckOverlayResult check ledger))]))]))
+
+(define (compiler-check-package-entry-file-with-overlay
+  [path : String]
+  [stdlib-roots : svec.Vec]
+  [manifest-dir : String]
+  [deps : compiler_load.CompilerPkgDeps]
+  [emit-entry : bool]
+  [cfgs : sym_i64_env.SymI64Env]
+  [overlay : source_overlay.CompilerSourceOverlay])
+  (:cold) : ResultCompilerCheckOverlayPackage
+  (match (check_core.compiler-check-overlay-editable
+    (& overlay)
+    (& stdlib-roots))
+    [(Err failure) (Rejected failure)]
+    [(Ok)
+      (let
+        [state : compiler_load.CompilerLoadSessionState
+          (compiler_load.compiler-load-serial-test-session-state)]
+        [_install : unit
+          (compiler_load.compiler-load-session-state-source-provider-install!
+            (&mut state)
+            overlay)]
+        [check : check_core.ResultCompilerCheckWithPaths
+          (check_core.compiler-check-package-entry-file-with-roots-and-cfg
+            path
+            (svec.clone-vec (& stdlib-roots))
+            manifest-dir
+            deps
+            emit-entry
+            cfgs
+            cfgs
+            (& stdlib-roots)
+            (tc.tc-serial-job-state))]
+        [status : source_overlay.CompilerSourceOverlayStatus
+          (let
+            [provider : compiler_load.CompilerLoadSourceProvider
+              (compiler_load.compiler-load-session-state-source-provider
+                (& state))]
+            (compiler-check-overlay-ledger-status
+              (& provider.overlay)
+              (& provider.ledger)
+              (match (& check)
+                [(Ok _ _ _) true]
+                [(Err _ _) false])))]
+        [ledger : source_overlay.CompilerSourceLedger
+          (compiler_load.compiler-load-session-state-source-provider-finish!
+            (&mut state))]
+        (match status
+          [(Err failure) (Rejected failure)]
+          [(Ok) (Checked (CompilerCheckOverlayPackageResult check ledger))]))]))
 
 (define overlay-test-a : String
   "(import b)
@@ -129,7 +284,7 @@
   (match admitted
     [(Err failure) (- 0 (* 100 failure.code))]
     [(Ok overlay)
-      (match (check_core.compiler-check-file-with-overlay
+      (match (compiler-check-file-with-overlay
         (overlay-test-path root)
         stdlib-roots
         (check_core.compiler-check-language-cfgs)
@@ -145,7 +300,7 @@
   (overlay-test-check-with-roots "a.tl" admitted (svec.new)))
 
 (define (overlay-test-plain-check-ok? [root : String]) : bool
-  (match (check_core.compiler-check-file-with-roots-and-cfg
+  (match (compiler-check-file-with-roots-and-cfg
     (overlay-test-path root)
     (svec.new)
     (check_core.compiler-check-language-cfgs))
@@ -226,7 +381,7 @@
       (source_overlay.compiler-source-ledger-new
         (source_overlay.compiler-source-overlay-default-limits))]
     [(Ok overlay)
-      (match (check_core.compiler-check-file-with-overlay
+      (match (compiler-check-file-with-overlay
         (overlay-test-path root)
         (svec.new)
         (check_core.compiler-check-language-cfgs)
@@ -309,7 +464,7 @@
   (let
     [plain : String
       (overlay-test-diagnostic-text
-        (check_core.compiler-check-file-with-roots-and-cfg
+        (compiler-check-file-with-roots-and-cfg
           (overlay-test-path "e.tl")
           (svec.new)
           (check_core.compiler-check-language-cfgs)))]
@@ -317,7 +472,7 @@
       (match (overlay-test-admit (svec.new) (svec.new))
         [(Err _) "rejected"]
         [(Ok overlay)
-          (match (check_core.compiler-check-file-with-overlay
+          (match (compiler-check-file-with-overlay
             (overlay-test-path "e.tl")
             (svec.new)
             (check_core.compiler-check-language-cfgs)
@@ -642,7 +797,7 @@
       [(Err failure)
         (OverlayTestPackageOutcome (- 0 (* 100 failure.code)) empty)]
       [(Ok overlay)
-        (match (check_core.compiler-check-package-entry-file-with-overlay
+        (match (compiler-check-package-entry-file-with-overlay
           "target/check_overlay/pkg/app/src/main.tl"
           (svec.new)
           "target/check_overlay/pkg/app"

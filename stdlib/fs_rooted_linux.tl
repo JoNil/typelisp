@@ -3986,6 +3986,71 @@
     [(LinuxRootedExecutableFile) fs-linux-rooted-executable-file-mode]
     [(LinuxRootedPrivateFile) fs-linux-rooted-private-file-mode]))
 
+;: Write one chunk to a live child file without applying its final mode,
+;: flushing, or closing. A non-Ok failure sticks on the file handle so
+;: subsequent writes and seal observe the primary failure without mutating more
+;: bytes, while leaving the descriptor open for explicit seal or close.
+(define (linux-rooted-file-write-chunk!
+  [file : (&mut file FsLinuxRootedFile)]
+  [contents : (& contents bytes)]
+  [promised-length : i64]
+  [cancel-check : (-> bool)]) : FsLinuxRootedResult
+  (unsafe
+    (let
+      [state : FsLinuxRootedHandleState (linux-rooted-state-read file.state)]
+      (cond
+        [(< state.fd 0) LinuxRootedClosed]
+        [(not (linux-rooted-result-ok? state.result)) state.result]
+        [else
+          (let
+            [operation : FsLinuxRootedResult
+              (linux-rooted-write-all
+                state.fd
+                contents
+                promised-length
+                cancel-check)]
+            (unless
+              (linux-rooted-result-ok? operation)
+              (linux-rooted-state-write!
+                file.state
+                (FsLinuxRootedHandleState state.fd operation LinuxRootedClosed)))
+            operation)]))))
+
+;: Seal a live child file: if no prior chunk write failed, apply the requested
+;: final mode and optionally flush; always attempt one close and report the
+;: primary operation and close outcomes independently. The state fd is poisoned
+;: before close so lexical cleanup is an idempotent no-op.
+(define (linux-rooted-file-seal!
+  [file : (&mut file FsLinuxRootedFile)]
+  [mode : FsLinuxRootedFileMode]
+  [flush : bool]
+  [cancel-check : (-> bool)]) : FsLinuxRootedFinishResult
+  (unsafe
+    (let
+      [state : FsLinuxRootedHandleState (linux-rooted-state-read file.state)]
+      (if (< state.fd 0)
+        (FsLinuxRootedFinishResult LinuxRootedClosed LinuxRootedClosed)
+        (let
+          [operation : FsLinuxRootedResult state.result]
+          (when
+            (linux-rooted-result-ok? operation)
+            (set!
+              operation
+              (linux-rooted-apply-mode
+                state.fd
+                (linux-rooted-file-mode-value mode)
+                cancel-check)))
+          (when
+            (and (linux-rooted-result-ok? operation) flush)
+            (set! operation (linux-rooted-flush-fd state.fd cancel-check)))
+          (linux-rooted-state-write!
+            file.state
+            (FsLinuxRootedHandleState state.fd operation LinuxRootedClosed))
+          (let
+            [close-result : FsLinuxRootedResult
+              (linux-rooted-state-close-result file.state)]
+            (FsLinuxRootedFinishResult operation close-result)))))))
+
 ;: Finish a child file. Every path attempts one close after the optional
 ;: write/mode/flush work; close status is returned independently. The state fd
 ;: is poisoned before close so lexical cleanup is an idempotent no-op.
@@ -3996,36 +4061,14 @@
   [mode : FsLinuxRootedFileMode]
   [flush : bool]
   [cancel-check : (-> bool)]) : FsLinuxRootedFinishResult
-  (unsafe
-    (let
-      [state : FsLinuxRootedHandleState (linux-rooted-state-read file.state)]
-      (if (or (< state.fd 0) (not (linux-rooted-result-ok? state.result)))
-        (FsLinuxRootedFinishResult LinuxRootedClosed LinuxRootedClosed)
-        (let
-          [operation : FsLinuxRootedResult
-            (linux-rooted-write-all
-              state.fd
-              contents
-              promised-length
-              cancel-check)]
-          (if (linux-rooted-result-ok? operation)
-            (set!
-              operation
-              (linux-rooted-apply-mode
-                state.fd
-                (linux-rooted-file-mode-value mode)
-                cancel-check))
-            unit)
-          (if (and (linux-rooted-result-ok? operation) flush)
-            (set! operation (linux-rooted-flush-fd state.fd cancel-check))
-            unit)
-          (linux-rooted-state-write!
-            file.state
-            (FsLinuxRootedHandleState state.fd operation LinuxRootedClosed))
-          (let
-            [close-result : FsLinuxRootedResult
-              (linux-rooted-state-close-result file.state)]
-            (FsLinuxRootedFinishResult operation close-result)))))))
+  (let
+    [_written : FsLinuxRootedResult
+      (linux-rooted-file-write-chunk!
+        file
+        contents
+        promised-length
+        cancel-check)]
+    (linux-rooted-file-seal! file mode flush cancel-check)))
 
 ;: Prove a live stage descriptor is a regular file whose permission and
 ;: special bits are exactly `permissions`.

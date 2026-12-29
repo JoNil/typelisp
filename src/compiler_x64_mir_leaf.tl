@@ -100,7 +100,8 @@
 (defstruct EarlierCheck
   (key i64)
   (offset i64)
-  (site i64))
+  (site i64)
+  (debug-loc i64))
 
 (import (vector.vector PhiTramp core) as phi_tramps)
 (import (vector.vector EarlierCheck core) as earlier_checks)
@@ -1739,9 +1740,8 @@
         (var-ok? p.dst vars)
         (>= (elem-bytes (elem-of (& p.ty))) 4)
         (ty-vw? (vec-ty p.lanes (& p.ty)))
-        (ptr-ok? (& p.base) vars)
-        (not (lit-val? (& p.base)))
-        (vec-index-ok? (& p.index-base) (& p.index) vars))]
+        (vec-index-ok? (& p.base) (& p.index) vars)
+        (or (= p.lane 0) (var-val? (& p.into) vars)))]
     [(VectorShuffle p)
       (and
         (var-ok? p.dst vars)
@@ -3264,7 +3264,7 @@
     [(GatherLoad p)
       (and
         (= (vec-of vt (& p.base)) 0)
-        (= (vec-of vt (& p.index-base)) 0)
+        (or (= p.lane 0) (= (vec-of vt (& p.into)) (vec-ty p.lanes (& p.ty))))
         (= (vec-of vt (& p.index)) 0))]
     [(VectorShuffle p)
       (let
@@ -4595,12 +4595,7 @@
         (when (var-is? (& pp.index) d) (return -1))
         (when (var-is? (& pp.base) d) (+= is-d 1))]
       [(GatherLoad gp)
-        (when
-          (or
-            (var-is? (& gp.base) d)
-            (var-is? (& gp.index-base) d)
-            (var-is? (& gp.index) d))
-          (return -1))]
+        (when (or (var-is? (& gp.base) d) (var-is? (& gp.index) d)) (return -1))]
       [(VectorShuffle sp) (when (var-is? (& sp.active-lanes) d) (return -1))]
       [(Splat _ v _ _) (when (var-is? v d) (return -1))]
       [(or (VectorBinOp _) (VectorUnOp _) (VectorCompare _)
@@ -12612,6 +12607,7 @@
 ;; Append the record of the bounds check `label` to `earlier`.
 (define (note-earlier-checks!
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [fname : i64]
   [label : i64]
   [key : i64]
@@ -12627,7 +12623,10 @@
           (EarlierCheck
             key
             (cast entry.offset : i64)
-            (abort-location-val entry.path-id (& entry.span))))
+            (abort-location-val entry.path-id (& entry.span))
+            (if ispans.debug?
+              (dbg-span-loc span-index entry.path-id (& entry.span))
+              0)))
         (when
           entry.unsigned-index?
           (lmap.insert-ref! sites (* -2 earlier.len) 1))))))
@@ -12730,6 +12729,7 @@
                     (if ispans-ready?
                       (note-earlier-checks!
                         ispans
+                        span-index
                         fname
                         label
                         key
@@ -12737,6 +12737,7 @@
                         earlier)
                       (note-earlier-checks!
                         (& lazy-ispans)
+                        span-index
                         fname
                         label
                         key
@@ -13109,16 +13110,18 @@
   [b : (&mut mo.MirFnBuilder)]
   [seen : (&mut lmap.Map)]
   [blk : i64]
-  [row : i64]) : i64
+  [row : i64]
+  [loc : i64]) : i64
   (let
     [at : i64 (array-ref b.block-starts.slots blk)]
     [n : i64 (- b.instrs.len at)]
     [h : i64
       (shrink.mix
         (shrink.token-hash (& b.syms) (array-ref b.instrs.slots at))
-        (if (< row b.rows.len)
-          (array-ref b.rows.slots row).loc
-          0))]
+        (cond
+          [(!= loc 0) loc]
+          [(< row b.rows.len) (array-ref b.rows.slots row).loc]
+          [else 0]))]
     [v : i64 (lmap.lookup-value-or (lmap.get-borrowed seen h) -1)]
     (when
       (and (>= b.locs.len 2) (>= (array-ref b.locs.slots (- b.locs.len 2)) at))
@@ -13132,6 +13135,7 @@
       (unless
         (and
           (= (array-ref b.block-starts.slots (+ j 1)) (+ y n))
+          (= loc (dbg-stub-loc-at b y))
           (all? [k (it.range 0 n)]
             (shrink.same-token?
               (& b.syms)
@@ -14471,15 +14475,15 @@
   [off : i64]) : unit
   (vec-store-at! b t x (rsp-addr off)))
 
-;; `d` of type `t` with each `size`-byte lane its own number. The table has two
-;; vectors of 8-byte lanes, then one of 4, 2 and 1.
+;; `d` of type `t` with each `size`-byte lane its own number. The table has a
+;; vector each of 8-, 4-, 2- and 1-byte lanes.
 (define (vec-lane-id!
   [b : (&mut mo.MirFnBuilder)]
   [t : i64]
   [d : i64]
   [size : i64]) : bool
   (let
-    [row : i64 (cond [(= size 8) 0] [(= size 4) 2] [(= size 2) 3] [else 4])]
+    [row : i64 (cond [(= size 8) 0] [(= size 4) 1] [(= size 2) 2] [else 3])]
     [label : String
       (if (ty-vz? t)
         (bf.compiler-backend-avx512-i64-lane-id-label)
@@ -16699,10 +16703,10 @@
     (br! b mo.mir-op-jcc-local 4 skip)
     skip))
 
-;; Lower the `GatherLoad` `ins` into `d`: one load for each lane, blended into
-;; its half of the result by scratch XMM1. The bounds checks of all lanes come
-;; before it in the IR. With the address of the indexes and the element pointer
-;; both spilled, each lane reloads the two.
+;; Lower the `GatherLoad` `ins`, one lane, into `d`: broadcast the element, then
+;; blend it into the lanes before it. The upper half of 512 bits has no blend by
+;; immediate: the lower one moves up, then each element comes in at the top and
+;; moves the rest down.
 (define (vec-gather!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -16712,124 +16716,57 @@
   (match ins
     [(GatherLoad p)
       (let
-        [r : i64 ctx.s1]
-        [size : i64 (elem-bytes (elem-of (& p.ty)))]
-        [half : i64 (/ 32 size)]
-        [elems : i64 (load-ptr! b ctx pi (& p.base) -1)]
-        [at : MirAddr (no-addr)]
-        (when (or (< d 0) (< r 0)) (return false))
-        ;; `at` stays the address of the first index when both fit.
-        (when
-          (or (>= elems 0) (gather-homed? ctx p))
-          (set! at (gather-indexes! b ctx pi p))
-          (unless at.ok (return false))
-          (when
-            (any? [x (array at.base at.idx)]
-              (and (>= x 0) (or (= x r) (= x ctx.s2))))
-            (when (< ctx.s2 0) (return false))
-            (lea-addr! b ctx.s2 at)
-            (set! at (MirAddr (>= elems 0) false ctx.s2 no-reg 0 0)))
-          (when
-            (and at.ok (< elems 0))
-            (set! elems (load-ptr! b ctx pi (& p.base) ctx.s2))
-            (when (< elems 0) (return false))))
-        (for [lane (it.range 0 p.lanes)]
-          (let
-            [from : MirAddr at]
-            [into : i64 (pick (< lane half) d 0)]
-            [k : i64 (% lane half)]
-            (unless
-              at.ok
-              (set! from (gather-indexes! b ctx pi p))
-              (unless from.ok (return false)))
-            (+= from.disp (* 8 lane))
-            (load8! b r from)
+        [dword? : bool (= (elem-bytes (elem-of (& p.ty))) 4)]
+        [half : i64 (pick dword? 8 4)]
+        [z? : bool (>= p.lane half)]
+        [first? : bool (= p.lane 0)]
+        [elems : i64 (load-ptr! b ctx pi (& p.base) ctx.s2)]
+        [index : i64 (load-ptr! b ctx pi (& p.index) ctx.s1)]
+        [into : i64 (pick first? 0 (vin! b ctx ins (& p.into)))]
+        [x : i64 (pick first? d 1)]
+        (when (or (< d 0) (< elems 0) (< index 0) (< into 0)) (return false))
+        (vec-mem!
+          b
+          (pick z? mo.mir-fp-evex-width 32)
+          (cond
+            [z? (pick dword? vf.vpbroadcastd-z vf.vpbroadcastq-z)]
+            [else (pick dword? vf.vpbroadcastd vf.vpbroadcastq)])
+          x
+          0
+          (MirAddr true false elems index (pick dword? 2 3) 0))
+        (cond
+          [first? unit]
+          [z?
             (when
-              p.lane-offset
-              (unless (gather-logical! b ctx p r) (return false)))
-            (let
-              [base : i64
-                (if at.ok
-                  elems
-                  (load-ptr! b ctx pi (& p.base) ctx.s2))]
-              (when (< base 0) (return false))
-              (vec-mem!
-                b
-                32
-                (pick (= size 4) vf.vpbroadcastd vf.vpbroadcastq)
-                (pick (= k 0) into 1)
-                0
-                (MirAddr
-                  true
-                  false
-                  base
-                  r
-                  (log2 size)
-                  (pick p.lane-offset (* lane size) 0))))
-            (when
-              (> k 0)
+              (= p.lane half)
               (vec-ins!
                 b
-                32
-                vf.vpblendd-i
+                mo.mir-fp-evex-width
+                vf.vinserti64x4-z-i
+                d
                 into
                 into
-                1
-                (if (= size 4)
-                  (shl 1 k)
-                  (shl 3 (* 2 k)))))))
-        (when
-          (> p.lanes half)
-          (vec-ins! b mo.mir-fp-evex-width vf.vinserti64x4-z-i d d 0 1))
+                1)
+              (set! into d))
+            (vec-ins!
+              b
+              mo.mir-fp-evex-width
+              (pick dword? vf.valignd-z vf.valignq-z)
+              d
+              x
+              into
+              1)]
+          [else
+            (vec-ins!
+              b
+              32
+              vf.vpblendd-i
+              d
+              into
+              x
+              (pick dword? (shl 1 p.lane) (shl 3 (* 2 p.lane))))])
         true)]
     [_ false]))
-
-;; The address of the first index of the gather `p`: its table's first element
-;; when the elements are lane offsets, else the one at the logical index.
-(define (gather-indexes!
-  [b : (&mut mo.MirFnBuilder)]
-  [ctx : (& c LeafCtx)]
-  [pi : bs.CompilerBackendProgramIndex]
-  [p : (& c ir.CompilerIrInstrGatherLoadPayload)]) : MirAddr
-  (let
-    [first : ir.CompilerIrValue
-      (if p.lane-offset
-        (ir.CompilerIrValue.I64 0)
-        (copy-val (& p.index)))]
-    (vec-addr! b ctx pi (& p.index-base) (& first) (& (ast.AstType.I64)))))
-
-;; Whether the address of the gather's indexes needs no scratch register.
-(define (gather-homed?
-  [ctx : (& c LeafCtx)]
-  [p : (& c ir.CompilerIrInstrGatherLoadPayload)]) : bool
-  (and
-    (>= (gp-of ctx (& p.index-base)) 0)
-    (or
-      p.lane-offset
-      (>= (gp-of ctx (& p.index)) 0)
-      (match (const-val (resolve-val ctx (& p.index)))
-        [(Some _) true]
-        [(None) false]))))
-
-;; Add the gang's first logical index to the lane offset in `r`.
-(define (gather-logical!
-  [b : (&mut mo.MirFnBuilder)]
-  [ctx : (& c LeafCtx)]
-  [p : (& c ir.CompilerIrInstrGatherLoadPayload)]
-  [r : i64]) : bool
-  (let
-    [g : i64 (gp-of ctx (& p.index))]
-    [slot : i64 (spill-slot ctx (& p.index))]
-    (cond
-      [(>= g 0) (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add r g 0)]
-      [(!= slot no-slot) (rsp-alu-rm! b 8 mo.mir-alu-add r slot)]
-      [else
-        (match (const-val (resolve-val ctx (& p.index)))
-          [(Some n)
-            (when (not (imm32? n)) (return false))
-            (alu! b mo.mir-op-alu-ri 8 mo.mir-alu-add r 0 n)]
-          [(None) (return false)])])
-    true))
 
 ;; Abort unless every selector of the shuffle `ins` names an active lane. An
 ;; inactive lane's selector is zero.
@@ -18978,9 +18915,27 @@
 (define (reload-home-keeps? [r : i64]) : bool
   (or (= r (+ 32 14)) (= r (+ 32 15)) (= r (+ 48 7))))
 
-;; A spilled vector or opmask whose one use is the next instruction stays in the
-;; register that would reload it, and needs no slot: nothing between the two
-;; writes a scratch register.
+;; The instruction after `i`, or for one lane of a gather its next lane when only
+;; the checks of an index are between: they write no vector register.
+(define (next-vector-instr [ins : (& ir.CompilerIrInstrSeq)] [i : i64]) : i64
+  (let
+    [k : i64 (+ i 1)]
+    (match (& (array-ref ins.slots i))
+      [(GatherLoad _) unit]
+      [_ (return k)])
+    (while (< k ins.len)
+      (match (& (array-ref ins.slots k))
+        [(GatherLoad _) (return k)]
+        [(or (Gep _ _ _ _) (BoundsCheck _ _ _)) unit]
+        [(Load _ _ ty) (when (!= (elem-of ty) el-i64) (break))]
+        [(BinOp _ _ _ _ ty) (when (!= (elem-of (& (ir-ty ty))) el-i64) (break))]
+        [_ (break)])
+      (+= k 1))
+    (+ i 1)))
+
+;; A spilled vector or opmask whose one use is the next instruction
+;; (`next-vector-instr`) stays in the register that would reload it, and needs no
+;; slot: nothing between the two writes a scratch vector register.
 (define (home-adjacent-vectors!
   [seq : (& ir.CompilerIrBlockSeq)]
   [scan : (& ScanInfo)]
@@ -18992,6 +18947,7 @@
       (for [i (it.range 0 (- ins.len 1))]
         (let
           [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
+          [next : i64 (next-vector-instr ins i)]
           (when
             (and
               (var-ok? d (array-length regs))
@@ -19008,7 +18964,7 @@
             (let
               [r : i64
                 (vec-reload-home
-                  (& (array-ref ins.slots (+ i 1)))
+                  (& (array-ref ins.slots next))
                   (& (ir.CompilerIrValue.Var d))
                   (ty-vk? (array-ref scan.var-tys d)))]
               (when
@@ -19017,7 +18973,7 @@
                   (begin
                     (set! ids.len 0)
                     (ir.compiler-ir-instr-use-var-ids-into!
-                      (& (array-ref ins.slots (+ i 1)))
+                      (& (array-ref ins.slots next))
                       (&mut ids))
                     (any? [u (it.range 0 ids.len)]
                       (= (array-ref ids.slots u) d))))
@@ -23030,8 +22986,7 @@
     ;; What reaches a caller: `mir-clobbers`, less general registers of aborts.
     [written : i64 0]
     [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
-    ;; -O0 --debug: code after the body keeps lines of its own too.
-    [lines? : bool (and dbg? (bs.compiler-backend-state-unoptimized? st))]
+    [o0-lines? : bool (and dbg? (bs.compiler-backend-state-unoptimized? st))]
     [merge-ud2? : bool
       (and
         (not dbg?)
@@ -23262,19 +23217,8 @@
             ;; A stub has the line of its failed check, as in the message; an
             ;; edge must not take the line of the stub before it.
             (when
-              lines?
-              (mo.mir-fn-builder-note-loc!
-                b
-                (if tr.abort?
-                  (let
-                    [checks (blk-instrs seq tr.from-lbl)]
-                    (dbg-instr-loc
-                      span-index
-                      ispans
-                      ctx.fname
-                      floc
-                      (& (array-ref checks.slots tr.dst-bi))))
-                  floc)))
+              (and dbg? (not tr.abort?))
+              (mo.mir-fn-builder-note-loc! b floc))
             (unless
               (if tr.abort?
                 (emit-abort-stub! b (& ctx) fa pi seq (&mut tramps) tr)
@@ -23333,13 +23277,31 @@
               (&mut tails))
             (if tr.abort?
               (let
+                [loc : i64
+                  (cond
+                    [(not dbg?) 0]
+                    [(> tr.earlier 0)
+                      (let
+                        [earlier : i64
+                          (array-ref ctx.earlier.slots (- tr.earlier 1)).debug-loc]
+                        (pick (= earlier 0) floc earlier))]
+                    [else
+                      (let
+                        [checks (blk-instrs seq tr.from-lbl)]
+                        (dbg-instr-loc
+                          span-index
+                          ispans
+                          ctx.fname
+                          floc
+                          (& (array-ref checks.slots tr.dst-bi))))])]
                 [shared : i64
-                  (if lines?
+                  (if o0-lines?
                     tr.mir-blk
-                    (share-abort-stub! b (&mut seen) tr.mir-blk r0))]
+                    (share-abort-stub! b (&mut seen) tr.mir-blk r0 loc))]
                 (set! (array-ref tramps.slots ti).mir-blk shared)
                 (if (= shared tr.mir-blk)
                   (begin
+                    (when dbg? (dbg-note-stub! b tstart loc))
                     (when
                       (and
                         merge-ud2?
@@ -23403,7 +23365,7 @@
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
     ;; At -O0 each copy of a tail keeps its own lines.
-    (unless lines? (merge-tails! b (& tails)))
+    (unless o0-lines? (merge-tails! b (& tails)))
     (drop-idle-saves! b (& ctx))
     (reuse-bases!
       b
@@ -24789,22 +24751,26 @@
 (define (fp? [ctx : (& LeafCtx)]) : bool
   (and (> ctx.saved-cnt 0) (= (array-ref ctx.saved-regs 0) r-rbp)))
 
+(define (dbg-span-loc
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [path-id : i64]
+  [span : (& ast.AstSourceSpan)]) : i64
+  (let
+    [file : i64 (bs.compiler-backend-debug-file-number span-index path-id)]
+    [line : i64 (ast.ast-source-span-start-line (deref span))]
+    [col : i64 (ast.ast-source-span-start-col (deref span))]
+    (if (or (<= file 0) (> file 0x7fffff) (<= line 0) (> line 0xffffff))
+      0
+      (bit-or
+        (shl file 40)
+        (bit-or (shl line 16) (pick (or (< col 0) (> col 0xffff)) 0 col))))))
+
 (define (dbg-loc
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [location : (& ir.CompilerMaybeSourceLocation)]) : i64
   (match location
     [(No) 0]
-    [(Some loc)
-      (let
-        [file : i64
-          (bs.compiler-backend-debug-file-number span-index loc.path-id)]
-        [line : i64 (ast.ast-source-span-start-line loc.span)]
-        [col : i64 (ast.ast-source-span-start-col loc.span)]
-        (if (or (<= file 0) (> file 0x7fffff) (<= line 0) (> line 0xffffff))
-          0
-          (bit-or
-            (shl file 40)
-            (bit-or (shl line 16) (pick (or (< col 0) (> col 0xffff)) 0 col)))))]))
+    [(Some loc) (dbg-span-loc span-index loc.path-id (& loc.span))]))
 
 ;; An instruction without its own location takes its function's.
 (define (dbg-instr-loc
@@ -24823,6 +24789,42 @@
             (ir.compiler-ir-symbol-typed-id fname)
             ins)))]
     (pick (= loc 0) floc loc)))
+
+;; Active --debug location at instruction `at` (0 if none), skipping parameter
+;; home markers (`mir-debug-loc-home`). O(1) for the latest row, O(log n)
+;; upper-bound binary search otherwise.
+(define (dbg-stub-loc-at [b : (& mo.MirFnBuilder)] [at : i64]) : i64
+  (let
+    [n : i64 b.locs.len]
+    (when (< n 2) (return 0))
+    (let
+      [k : i64
+        (if (<= (array-ref b.locs.slots (- n 2)) at)
+          (- n 2)
+          (let
+            [lo : i64 0]
+            [hi : i64 (- (shr n 1) 1)]
+            (while (< lo hi)
+              (let
+                [mid : i64 (+ lo (shr (- hi lo) 1))]
+                (if (<= (array-ref b.locs.slots (shl mid 1)) at)
+                  (set! lo (+ mid 1))
+                  (set! hi mid))))
+            (- (shl lo 1) 2)))]
+      (while (and
+        (>= k 0)
+        (= (array-ref b.locs.slots (+ k 1)) mir_dbg.mir-debug-loc-home))
+        (-= k 2))
+      (if (< k 0)
+        0
+        (array-ref b.locs.slots (+ k 1))))))
+
+(define (dbg-note-stub! [b : (&mut mo.MirFnBuilder)] [at : i64] [loc : i64]) : unit
+  (let
+    [prev : i64 (dbg-stub-loc-at b at)]
+    (when
+      (and (!= loc 0) (!= loc prev))
+      (mo.mir-fn-builder-relocate! b at prev loc))))
 
 ;; The function's debug record.
 (define (dbg-record

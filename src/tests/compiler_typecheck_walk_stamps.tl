@@ -8,11 +8,21 @@
 (import compiler_intern as ci)
 (import compiler_symbols as csym)
 (import compiler_check_core as check_core)
+(import stdlib.vector)
+(import (vector.vector String) as walk_svec)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.iterator)
 (import stdlib.io)
 (cfg test (import stdlib.test))
+
+(define (compiler-check-source [path : String] [source : String])
+  (:cold) : check_core.ResultCompilerCheck
+  (check_core.compiler-check-source-with-roots-and-cfg
+    path
+    source
+    (walk_svec.new)
+    (check_core.compiler-check-language-cfgs)))
 
 (define (walk-push [ty : ast.AstType]) : i64
   (let
@@ -482,7 +492,7 @@
     [serial : tc.TcJobState (tc.tc-serial-job-state)]
     [outer : tc.TcTypeWalkBinding (tc.tc-type-walk-bind! serial)]
     [ok : bool
-      (match (check_core.compiler-check-source "tests/walk_context.tl" source)
+      (match (compiler-check-source "tests/walk_context.tl" source)
         [(Ok _ _) true]
         [(Err _ _) false])]
     [issued : i64 (walk-table-serial)]
@@ -652,7 +662,7 @@
 ;; Error injection: a failing check whose types fan out runs under its own
 ;; binding; afterwards the caller's binding is back and every word is idle.
 (define (walk-failing-check-test [job : tc.TcJobState]) : unit
-  (match (check_core.compiler-check-source
+  (match (compiler-check-source
     "tests/walk_failing.tl"
     "(define (main) : i64
   (let [p (tuple 1 1)] [q (tuple p p)] [r (tuple q q)] [s (tuple r r)]

@@ -1,6 +1,6 @@
-;; #11186: forged `(module stdlib.runtime)` with a same-named definition and
-;; macro cannot bypass CTFE private-intrinsic admission. The call is well typed
-;; for the forged definition, which comptime selects and cannot call.
+;; #11186: a forged `(module stdlib.runtime)` cannot stand in for the runtime
+;; that every program loads, so its same-named definition and macro reach no
+;; private intrinsic: two files hold the module (#12838).
 (module stdlib.runtime)
 
 (import stdlib.comptime)

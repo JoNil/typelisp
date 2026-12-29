@@ -690,6 +690,343 @@
       0
       82)))
 
+(define (streaming-tests [parent : (& rooted.Directory)]) : i64
+  (with
+    ([dir
+        (rooted.create-directory parent "stream" rooted.never-cancelled)
+        rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& dir)).operation)
+      (return 110))
+    (let
+      [before (close-count)]
+      [part-a : String "pay"]
+      [part-b : String "load"]
+      [other-text : String "different"]
+      (with
+        ([file
+            (rooted.create-file (& dir) "streamed" rooted.never-cancelled)
+            rooted.drop-file])
+        (unless
+          (rooted.ok? (rooted.file-status (& file)).operation)
+          (return 111))
+        (cfg
+          windows
+          (native.inject! native.ShortWrite)
+          (native.linux-rooted-test-set-write-max! 2))
+        (let
+          [w1
+            (rooted.write-chunk!
+              (&mut file)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              rooted.never-cancelled)]
+          [w2
+            (rooted.write-chunk!
+              (&mut file)
+              (byte_buf.str-as-bytes (& part-b))
+              4
+              rooted.never-cancelled)]
+          (cfg
+            windows
+            (native.inject! native.Normal)
+            (native.linux-rooted-test-set-write-max! 0))
+          (unless
+            (and (rooted.ok? w1) (rooted.ok? w2) (= (close-count) before))
+            (return 112)))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut file)
+              rooted.ExecutableFile
+              true
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (rooted.finished? sealed)
+              sealed.executable
+              (= (close-count) (+ before 1))
+              (closed?
+                (rooted.write-chunk!
+                  (&mut file)
+                  (byte_buf.str-as-bytes (& part-a))
+                  3
+                  rooted.never-cancelled))
+              (closed?
+                (rooted.seal!
+                  (&mut file)
+                  rooted.RegularFile
+                  false
+                  rooted.never-cancelled).status.operation))
+            (return 113))))
+      ;; Sticky LengthMismatch on write-chunk! leaves handle open until seal!.
+      (with
+        ([sticky
+            (rooted.create-file (& dir) "sticky" rooted.never-cancelled)
+            rooted.drop-file])
+        (let
+          [bad
+            (rooted.write-chunk!
+              (&mut sticky)
+              (byte_buf.str-as-bytes (& part-a))
+              4
+              rooted.never-cancelled)]
+          [second
+            (rooted.write-chunk!
+              (&mut sticky)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match bad
+                [(LengthMismatch) true]
+                [_ false])
+              (match second
+                [(LengthMismatch) true]
+                [_ false])
+              (= (close-count) (+ before 1)))
+            (return 114)))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut sticky)
+              rooted.RegularFile
+              true
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match sealed.status.operation
+                [(LengthMismatch) true]
+                [_ false])
+              (rooted.ok? sealed.status.close)
+              (= (close-count) (+ before 2))
+              (closed?
+                (rooted.seal!
+                  (&mut sticky)
+                  rooted.RegularFile
+                  false
+                  rooted.never-cancelled).status.operation))
+            (return 115))))
+      ;; Cancelled write-chunk! sticks until seal!.
+      (with
+        ([cancelled-file
+            (rooted.create-file (& dir) "cancelled" rooted.never-cancelled)
+            rooted.drop-file])
+        (let
+          [w
+            (rooted.write-chunk!
+              (&mut cancelled-file)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              cancel)]
+          (unless
+            (and
+              (match w
+                [(Cancelled) true]
+                [_ false])
+              (= (close-count) (+ before 2)))
+            (return 116)))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut cancelled-file)
+              rooted.RegularFile
+              false
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match sealed.status.operation
+                [(Cancelled) true]
+                [_ false])
+              (rooted.ok? sealed.status.close)
+              (= (close-count) (+ before 3)))
+            (return 117))))
+      ;; Sticky WriteFailure must not be overwritten by a subsequent mismatched
+      ;; write-chunk! call (Linux/Windows parity).
+      (with
+        ([wf-file
+            (rooted.create-file
+              (& dir)
+              "sticky-write-failure"
+              rooted.never-cancelled)
+            rooted.drop-file])
+        (cfg
+          windows
+          (native.inject! native.ZeroWrite)
+          (native.linux-rooted-test-fail-on!
+            native.fs-linux-rooted-syscall-kind-write
+            (+
+              (native.linux-rooted-test-call-count
+                native.fs-linux-rooted-syscall-kind-write)
+              1)
+            5))
+        (let
+          [w1
+            (rooted.write-chunk!
+              (&mut wf-file)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              rooted.never-cancelled)]
+          (cfg windows (native.inject! native.Normal))
+          (let
+            [w2
+              (rooted.write-chunk!
+                (&mut wf-file)
+                (byte_buf.str-as-bytes (& part-a))
+                4
+                rooted.never-cancelled)]
+            [st (rooted.file-status (& wf-file))]
+            (unless
+              (and
+                (match w1
+                  [(WriteFailure) true]
+                  [_ false])
+                (match w2
+                  [(WriteFailure) true]
+                  [_ false])
+                (match st.operation
+                  [(WriteFailure) true]
+                  [_ false])
+                (= (close-count) (+ before 3)))
+              (return 123))))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut wf-file)
+              rooted.RegularFile
+              true
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match sealed.status.operation
+                [(WriteFailure) true]
+                [_ false])
+              (rooted.ok? sealed.status.close)
+              (= (close-count) (+ before 4)))
+            (return 124))))
+      ;; Create a distinct peer file to test negative identity comparison.
+      (with
+        ([peer
+            (rooted.create-file (& dir) "peer" rooted.never-cancelled)
+            rooted.drop-file])
+        (unless
+          (rooted.finished?
+            (rooted.finish!
+              (&mut peer)
+              (byte_buf.str-as-bytes (& other-text))
+              9
+              rooted.RegularFile
+              false
+              rooted.never-cancelled))
+          (return 118)))
+      ;; Snapshot, identity, and rewind checks across independent readers.
+      (with
+        ([r1
+            (rooted.open-reader (& dir) "streamed" rooted.continue-read)
+            rooted.drop-reader]
+          [r2
+            (rooted.open-reader (& dir) "streamed" rooted.continue-read)
+            rooted.drop-reader]
+          [r3
+            (rooted.open-reader (& dir) "peer" rooted.continue-read)
+            rooted.drop-reader])
+        (let
+          [s1 (rooted.reader-snapshot (& r1) rooted.continue-read)]
+          [s2 (rooted.reader-snapshot (& r2) rooted.continue-read)]
+          [s3 (rooted.reader-snapshot (& r3) rooted.continue-read)]
+          [sc
+            (rooted.reader-snapshot
+              (& r1)
+              (lambda ([_step : fs.RootedReadStep]) : bool
+                true))]
+          [storage (byte_buf.from-array (__tl_make-array u8 16))]
+          (unless
+            (and
+              (rooted.ok? s1.result)
+              (= s1.length 7)
+              (>= s1.links (cast 1 : u64))
+              (cfg
+                windows
+                (not s1.executable)
+                (and s1.executable (= s1.permissions 493)))
+              (rooted.ok? s2.result)
+              (rooted.ok? s3.result)
+              (= s3.length 9)
+              (rooted.same-file-identity? (& s1) (& s2))
+              (not (rooted.same-file-identity? (& s1) (& s3)))
+              (match sc.result
+                [(Cancelled) true]
+                [_ false])
+              (not (rooted.same-file-identity? (& sc) (& s1))))
+            (return 119))
+          (unless
+            (and
+              (match (rooted.read-into!
+                (&mut r1)
+                (byte_buf.as-mut-bytes (&mut storage))
+                16
+                rooted.continue-read)
+                [(Ok count) (= count 7)]
+                [_ false])
+              (string.eq
+                (&
+                  (byte_buf.bytes-to-string
+                    (byte_buf.bytes-slice-view
+                      (byte_buf.as-bytes (& storage))
+                      0
+                      7)))
+                "payload")
+              (match (rooted.read-into!
+                (&mut r1)
+                (byte_buf.as-mut-bytes (&mut storage))
+                16
+                rooted.continue-read)
+                [(Ok count) (= count 0)]
+                [_ false])
+              (match (rooted.rewind-reader!
+                (&mut r1)
+                (lambda ([_step : fs.RootedReadStep]) : bool
+                  true))
+                [(Cancelled) true]
+                [_ false])
+              (rooted.ok?
+                (rooted.rewind-reader! (&mut r1) rooted.continue-read))
+              (match (rooted.read-into!
+                (&mut r1)
+                (byte_buf.as-mut-bytes (&mut storage))
+                16
+                rooted.continue-read)
+                [(Ok count) (= count 7)]
+                [_ false])
+              (string.eq
+                (&
+                  (byte_buf.bytes-to-string
+                    (byte_buf.bytes-slice-view
+                      (byte_buf.as-bytes (& storage))
+                      0
+                      7)))
+                "payload"))
+            (return 120))
+          (unless
+            (and
+              (rooted.ok? (rooted.close-reader! (&mut r1)))
+              (closed? (rooted.rewind-reader! (&mut r1) rooted.continue-read))
+              (closed?
+                (rooted.reader-snapshot (& r1) rooted.continue-read).result)
+              (not
+                (rooted.same-file-identity?
+                  (& (rooted.reader-snapshot (& r1) rooted.continue-read))
+                  (& s2)))
+              (rooted.ok? (rooted.close-reader! (&mut r2)))
+              (rooted.ok? (rooted.close-reader! (&mut r3))))
+            (return 121)))))
+    (let
+      [removed (rooted.remove-owned-tree! parent "stream" (&mut dir))]
+      (if (and (rooted.ok? removed.operation) (rooted.ok? removed.close))
+        0
+        122))))
+
 (define (materialize
   [claim : (& rooted.Directory)]
   [dir : (& rooted.Directory)]) : i64
@@ -724,6 +1061,8 @@
     [_ (unless (= inspection-code 0) (return inspection-code))]
     [read-code (reader-tests dir)]
     [_ (unless (= read-code 0) (return read-code))]
+    [stream-code (streaming-tests dir)]
+    [_ (unless (= stream-code 0) (return stream-code))]
     [component-code : i64 (component-tests dir)]
     (unless (= component-code 0) (return component-code)))
   (finish-tests dir))
@@ -1592,6 +1931,345 @@
         (return 249)))
     0))
 
+(define (replace-and-flush-tests [root : (& rooted.Directory)]) : i64
+  (with
+    ([work
+        (rooted.create-directory root "cutover-parity" rooted.never-cancelled)
+        rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& work)).operation)
+      (return 250))
+    ;; Invalid names and pre-rename cancellation must not mutate anything.
+    (let
+      [before : i64 (close-count)]
+      [bad-src : rooted.Mutation
+        (rooted.replace-entry!
+          (& work)
+          "bad/src"
+          (& work)
+          "target"
+          rooted.never-cancelled)]
+      [bad-dst : rooted.Mutation
+        (rooted.replace-entry!
+          (& work)
+          "src"
+          (& work)
+          (cfg windows "bad:dst" "bad/dst")
+          rooted.never-cancelled)]
+      [dot-dst : rooted.Mutation
+        (rooted.replace-entry!
+          (& work)
+          "src"
+          (& work)
+          ".."
+          rooted.never-cancelled)]
+      (unless
+        (and
+          (match bad-src.operation
+            [(InvalidComponent) true]
+            [_ false])
+          (closed? bad-src.close)
+          (match bad-dst.operation
+            [(InvalidComponent) true]
+            [_ false])
+          (closed? bad-dst.close)
+          (match dot-dst.operation
+            [(InvalidComponent) true]
+            [_ false])
+          (closed? dot-dst.close)
+          (= (close-count) before))
+        (return 251)))
+    ;; Closed handle checks for replace-entry! and directory-flush!.
+    (with
+      ([closed-dir
+          (rooted.create-directory (& work) "closed-sub" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (and
+          (rooted.ok? (rooted.directory-status (& closed-dir)).operation)
+          (rooted.ok? (rooted.close-directory! (&mut closed-dir))))
+        (return 252))
+      (let
+        [r1 : rooted.Mutation
+          (rooted.replace-entry!
+            (& closed-dir)
+            "a"
+            (& work)
+            "b"
+            rooted.never-cancelled)]
+        [r2 : rooted.Mutation
+          (rooted.replace-entry!
+            (& work)
+            "a"
+            (& closed-dir)
+            "b"
+            rooted.never-cancelled)]
+        [f1 : rooted.Outcome
+          (rooted.directory-flush! (& closed-dir) rooted.never-cancelled)]
+        (unless
+          (and (closed? r1.operation) (closed? r2.operation) (closed? f1))
+          (return 253))))
+    (unless
+      (rooted.ok?
+        (rooted.remove-empty-directory!
+          (& work)
+          "closed-sub"
+          rooted.never-cancelled).operation)
+      (return 254))
+    ;; directory-flush! contract: Linux Ok/Cancelled, Windows Unsupported/Cancelled.
+    (let
+      [fl-cancel : rooted.Outcome (rooted.directory-flush! (& work) cancel)]
+      [fl-live : rooted.Outcome
+        (rooted.directory-flush! (& work) rooted.never-cancelled)]
+      (unless
+        (and
+          (match fl-cancel
+            [(Cancelled) true]
+            [_ false])
+          (cfg
+            windows
+            (match fl-live
+              [(Unsupported) true]
+              [_ false])
+            (rooted.ok? fl-live)))
+        (return 255)))
+    ;; Stage v1, hold verified Reader across replace-entry!, verify same physical ID.
+    (with
+      ([stage1
+          (rooted.create-directory (& work) "stage1" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (and
+          (rooted.ok? (rooted.directory-status (& stage1)).operation)
+          (write-named-file! (& stage1) "primary" "payload-v1"))
+        (return 256))
+      ;; Pre-rename cancel leaves source in place and target absent.
+      (let
+        [cancelled : rooted.Mutation
+          (rooted.replace-entry! (& stage1) "primary" (& work) "target" cancel)]
+        (unless
+          (and
+            (match cancelled.operation
+              [(Cancelled) true]
+              [_ false])
+            (closed? cancelled.close))
+          (return 257)))
+      (with
+        ([held
+            (rooted.open-reader (& stage1) "primary" rooted.continue-read)
+            rooted.drop-reader])
+        (let
+          [snap-before : rooted.ReaderSnapshot
+            (rooted.reader-snapshot (& held) rooted.continue-read)]
+          (unless
+            (and
+              (rooted.ok? (rooted.reader-status (& held)).operation)
+              (rooted.ok? snap-before.result)
+              (= snap-before.length 10))
+            (return 258))
+          (let
+            [cut : rooted.Mutation
+              (rooted.replace-entry!
+                (& stage1)
+                "primary"
+                (& work)
+                "target"
+                rooted.never-cancelled)]
+            (unless
+              (and
+                (rooted.ok? cut.operation)
+                (match cut.close
+                  [(or (Ok) (Closed)) true]
+                  [_ false]))
+              (return 259)))
+          (let
+            [snap-after : rooted.ReaderSnapshot
+              (rooted.reader-snapshot (& held) rooted.continue-read)]
+            (unless
+              (and
+                (rooted.ok? snap-after.result)
+                (rooted.same-file-identity? (& snap-before) (& snap-after)))
+              (return 260)))
+          (with
+            ([cur
+                (rooted.open-reader (& work) "target" rooted.continue-read)
+                rooted.drop-reader])
+            (let
+              [snap-cur : rooted.ReaderSnapshot
+                (rooted.reader-snapshot (& cur) rooted.continue-read)]
+              (unless
+                (and
+                  (rooted.ok? (rooted.reader-status (& cur)).operation)
+                  (rooted.ok? snap-cur.result)
+                  (rooted.same-file-identity? (& snap-before) (& snap-cur))
+                  (read-component-matches? (& work) "target" "payload-v1")
+                  (rooted.ok? (rooted.close-reader! (&mut cur))))
+                (return 261))))
+          (unless (rooted.ok? (rooted.close-reader! (&mut held))) (return 262))))
+      (unless (rooted.ok? (rooted.close-directory! (&mut stage1))) (return 263)))
+    (unless
+      (rooted.ok?
+        (rooted.remove-empty-directory!
+          (& work)
+          "stage1"
+          rooted.never-cancelled).operation)
+      (return 264))
+    ;; Replace existing target while old reader is open; verify both readers.
+    (with
+      ([old-reader
+          (rooted.open-reader (& work) "target" rooted.continue-read)
+          rooted.drop-reader]
+        [stage2
+          (rooted.create-directory (& work) "stage2" rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (and
+          (rooted.ok? (rooted.reader-status (& old-reader)).operation)
+          (rooted.ok? (rooted.directory-status (& stage2)).operation)
+          (write-named-file! (& stage2) "primary" "payload-v2-newer"))
+        (return 265))
+      (with
+        ([new-reader
+            (rooted.open-reader (& stage2) "primary" rooted.continue-read)
+            rooted.drop-reader])
+        (let
+          [snap-new : rooted.ReaderSnapshot
+            (rooted.reader-snapshot (& new-reader) rooted.continue-read)]
+          (unless
+            (and
+              (rooted.ok? (rooted.reader-status (& new-reader)).operation)
+              (rooted.ok? snap-new.result))
+            (return 266))
+          (let
+            [cut2 : rooted.Mutation
+              (rooted.replace-entry!
+                (& stage2)
+                "primary"
+                (& work)
+                "target"
+                rooted.never-cancelled)]
+            (unless
+              (and
+                (rooted.ok? cut2.operation)
+                (match cut2.close
+                  [(or (Ok) (Closed)) true]
+                  [_ false]))
+              (return 267)))
+          ;; Verify old-reader still reads v1 and current name is v2 with snap-new identity.
+          (let
+            [buf : byte_buf.ByteBuf (byte_buf.from-string "................")]
+            (match (rooted.read-into!
+              (&mut old-reader)
+              (byte_buf.as-mut-bytes (&mut buf))
+              16
+              rooted.continue-read)
+              [(Ok n)
+                (let
+                  [got : String
+                    (string.substring (& (byte_buf.to-string buf)) 0 n)]
+                  (unless (string.eq (& got) "payload-v1") (return 268)))]
+              [_ (return 268)]))
+          (with
+            ([cur2
+                (rooted.open-reader (& work) "target" rooted.continue-read)
+                rooted.drop-reader])
+            (let
+              [snap-cur2 : rooted.ReaderSnapshot
+                (rooted.reader-snapshot (& cur2) rooted.continue-read)]
+              (unless
+                (and
+                  (rooted.ok? (rooted.reader-status (& cur2)).operation)
+                  (rooted.same-file-identity? (& snap-new) (& snap-cur2))
+                  (read-component-matches? (& work) "target" "payload-v2-newer")
+                  (rooted.ok? (rooted.close-reader! (&mut cur2))))
+                (return 269))))
+          (unless
+            (rooted.ok? (rooted.close-reader! (&mut new-reader)))
+            (return 270))))
+      (unless
+        (and
+          (rooted.ok? (rooted.close-reader! (&mut old-reader)))
+          (rooted.ok? (rooted.close-directory! (&mut stage2))))
+        (return 271)))
+    (unless
+      (rooted.ok?
+        (rooted.remove-empty-directory!
+          (& work)
+          "stage2"
+          rooted.never-cancelled).operation)
+      (return 272))
+    ;; Target-specific fault injection: Linux EXDEV + dir fsync failure;
+    ;; Windows RenameFailure + FlushAndClose (operation Ok with CloseFailure).
+    (cfg
+      windows
+      (begin
+        (unless (write-named-file! (& work) "fault-src" "fault") (return 273))
+        (native.inject! native.RenameFailure)
+        (let
+          [rf : rooted.Mutation
+            (rooted.replace-entry!
+              (& work)
+              "fault-src"
+              (& work)
+              "target"
+              rooted.never-cancelled)]
+          (native.inject! native.Normal)
+          (unless
+            (and
+              (match rf.operation
+                [(IoFailure) true]
+                [_ false])
+              (rooted.ok? rf.close))
+            (return 274)))
+        (native.inject! native.FlushAndClose)
+        (let
+          [fc : rooted.Mutation
+            (rooted.replace-entry!
+              (& work)
+              "fault-src"
+              (& work)
+              "target"
+              rooted.never-cancelled)]
+          (native.inject! native.Normal)
+          (unless
+            (and
+              (rooted.ok? fc.operation)
+              (match fc.close
+                [(CloseFailure) true]
+                [_ false]))
+            (return 275))))
+      (begin
+        (unless (write-named-file! (& work) "fault-src" "fault") (return 273))
+        (fail-next! native.fs-linux-rooted-syscall-kind-renameat 18)
+        (let
+          [exdev : rooted.Mutation
+            (rooted.replace-entry!
+              (& work)
+              "fault-src"
+              (& work)
+              "target"
+              rooted.never-cancelled)]
+          (unless
+            (match exdev.operation
+              [(CrossDevice) true]
+              [_ false])
+            (return 274)))
+        (fail-next! native.fs-linux-rooted-syscall-kind-directory-fsync 5)
+        (let
+          [fl-err : rooted.Outcome
+            (rooted.directory-flush! (& work) rooted.never-cancelled)]
+          (unless
+            (match fl-err
+              [(FlushFailure) true]
+              [_ false])
+            (return 275)))
+        (unless
+          (rooted.ok?
+            (rooted.unlink-entry! (& work) "fault-src" rooted.never-cancelled).operation)
+          (return 276))))
+    (unless (rooted.ok? (rooted.close-directory! (&mut work))) (return 277)))
+  0)
+
 (define (main) : i64
   (with
     ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
@@ -1640,6 +2318,9 @@
               (let
                 [reopen-code : i64 (reopen-directory-tests (& root))]
                 (unless (= reopen-code 0) (return reopen-code)))
+              (let
+                [cutover-code : i64 (replace-and-flush-tests (& root))]
+                (unless (= cutover-code 0) (return cutover-code)))
               (if (and
                 (rooted.ok? (rooted.publication-volume (& child)))
                 (rooted.ok? (rooted.close-directory! (&mut child)))

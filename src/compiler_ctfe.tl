@@ -1508,10 +1508,7 @@
   (alias-scope i64)
   ;; The address of the word that points to the `CompilerSymbols`, which knows
   ;; the type each module binds to a bare name; 0 without one (#12652).
-  (symbols u64)
-  ;; The `[comptime T : type]` parameters of the template whose body the macro
-  ;; walk is in. They are bound names that denote no type yet.
-  (type-params (__tl_dyn-array i64)))
+  (symbols u64))
 
 (define (clone-ctfe-reflect-field-list [items : (& CtfeReflectFieldList)]) : CtfeReflectFieldList
   (let
@@ -2065,8 +2062,7 @@
     (CtfeReflectAlignTable (__tl_make-array i64 0) 0)
     (ctfe_key_map.with-capacity 1)
     -1
-    (cast 0 : u64)
-    (__tl_make-array i64 0)))
+    (cast 0 : u64)))
 
 ;; Record a struct's declared alignments under its canonical key.
 (define (ctfe-reflect-info-list-add-aligns
@@ -2105,8 +2101,7 @@
       (CtfeReflectAlignTable words needed)
       items.aliases
       items.alias-scope
-      items.symbols
-      items.type-params)))
+      items.symbols)))
 
 ;; The declared alignment of the struct with canonical key `key-id`: its own
 ;; value for `field` -1, otherwise that field's. 0 when it declares none.
@@ -2178,8 +2173,7 @@
       aligns
       items.aliases
       items.alias-scope
-      items.symbols
-      items.type-params)))
+      items.symbols)))
 
 ;; Retained as a compatibility hook for callers that delimit metadata builds.
 ;; Each metadata list now owns its id index, so no shared String-derived set is
@@ -2403,17 +2397,15 @@
 
 ;; `env` evaluating as code of REPRESENTATION: outside an (:opaque)
 ;; aggregate's module family or provider, its layout and reflection queries
-;; fail (#8735, #8733). `symbols` and `type-params` say what the names that
-;; reflection reads mean.
+;; fail (#8735, #8733). `symbols` says what the names that reflection reads
+;; mean.
 (define (ctfe-env-with-representation
   [env : CtfeEnv]
   [representation : CtfeRepresentation]
-  [symbols : u64]
-  [type-params : (__tl_dyn-array i64)]) : CtfeEnv
+  [symbols : u64]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.reflections.symbols symbols)
-    (set! metadata.reflections.type-params type-params)
     (set! metadata.representation representation)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
@@ -2539,14 +2531,12 @@
   [env : CtfeEnv]
   [pools : ast.AstNodePoolContext]
   [representation : CtfeRepresentation]
-  [symbols : u64]
-  [type-params : (__tl_dyn-array i64)]) : CtfeEnv
+  [symbols : u64]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.pools pools)
     (set! metadata.representation representation)
     (set! metadata.reflections.symbols symbols)
-    (set! metadata.reflections.type-params type-params)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
@@ -5255,8 +5245,7 @@
       infos.aligns
       aliases
       infos.alias-scope
-      infos.symbols
-      infos.type-params)))
+      infos.symbols)))
 
 ;; `infos` resolving dotted names through `module-id`'s import aliases.
 (define (ctfe-reflect-info-list-in-scope
@@ -5680,15 +5669,6 @@
       (ctfe-type-key-component
         (string.int->string (ast.ast-type-list-store-len bases lifetimes)))
       (ctfe-lifetime-list-key-at session bases lifetimes 0))))
-
-(define (ctfe-lifetime-list-eq
-  [a : (& ast.AstLifetimeList)]
-  [b : (& ast.AstLifetimeList)]) : bool
-  (let
-    [len : i64 (ast.ast-lifetime-list-len a)]
-    (and
-      (= len (ast.ast-lifetime-list-len b))
-      (ast.ast-lifetime-list-eq-at? a b len))))
 
 (define (ctfe-type-key-with-reflections-and-pools
   [session : cis.InternStructuralSessionHandle]
@@ -7187,7 +7167,7 @@
       (when
         (and
           (!= infos.symbols (cast 0 : u64))
-          (not (ctfe-type-param? infos name)))
+          (not (cis.intern-structural-session-type-param-id? session name)))
         (return true))]
     [_ unit])
   (match ty
@@ -7208,11 +7188,6 @@
         session
         pools
         infos)]))
-
-(define (ctfe-type-param? [infos : (& CtfeReflectInfoList)] [name : i64]) : bool
-  (for [index (iterator.range 0 (array-length infos.type-params))]
-    (when (= (array-ref infos.type-params index) name) (return true)))
-  false)
 
 (define (ctfe-type-id-unsettled?
   [session : cis.InternStructuralSessionHandle]
@@ -7888,7 +7863,7 @@
               (Ok
                 (ctfe-syntax-expr-push
                   env
-                  (& (BinaryData bytes))
+                  (& (ast.ast-expr-stored-bytes bytes))
                   (ast.ast-ty-dyn-array-with-pools
                     (ctfe-env-pools env)
                     (& (U8))))
@@ -14706,7 +14681,12 @@
           (ctfe-quote-literal-type lit)
           fuel)]
       [(BinaryData bytes)
-        (Ok (ctfe-ast-push env (BinaryData (string.copy bytes))) (Expr) fuel)]
+        (Ok
+          (ctfe-ast-push
+            env
+            (BinaryData (ast.ast-binary-data-copy (& (deref bytes)))))
+          (Expr)
+          fuel)]
       [(If cond-box then-branch-box else-branch-box)
         (match (ctfe-quote-expr cond-box env fuel quasiquote scratch)
           [(Ok quoted-cond cond-ty cond-fuel)
@@ -15387,24 +15367,6 @@
     [(Region _ inner)
       (ctfe-value-to-literal-for-type value (& (ast.ty-node-get inner)))]
     [_ (ctfe-value-to-literal value)]))
-
-(define (ctfe-type-list-eq-in-env
-  [env : (& env CtfeEnv)]
-  [a : (& ast.AstTypeList)]
-  [b : (& ast.AstTypeList)]) : bool
-  (let
-    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
-    [seg-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
-    [len : i64 (ast.ast-type-list-len a)]
-    (unless (= len (ast.ast-type-list-len b)) (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (ast.ast-type-seg-ids-eq?
-          seg-bases
-          (ast.ast-type-list-get a index (ast.ast-type-id-fallback))
-          (ast.ast-type-list-get b index (ast.ast-type-id-fallback)))
-        (return false)))
-    true))
 
 (define (ctfe-type-eq-in-env
   [env : (& env CtfeEnv)]

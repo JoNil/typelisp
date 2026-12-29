@@ -34,6 +34,17 @@
 (cfg test (import lint_baseline_core as lint_baseline))
 (import cli_option_core as cli_option)
 
+(define (lsp-source-for-compiler-span
+  [fallback-path : (& fallback-path str)]
+  [fallback-text : (& str)]
+  [span : (& span cdiag.CompilerDiagnosticSpan)])
+  (:cold) : String
+  (let
+    [path : String (cdiag.compiler-diagnostic-span-path span)]
+    (if (or (string.eq path "") (string.eq path fallback-path))
+      (string.copy fallback-text)
+      (lsp.lsp-read-file-text-or (& path) ""))))
+
 (cfg
   test
   (define (lsp-test-default-cfgs) : sym_i64_env.SymI64Env
@@ -608,7 +619,7 @@
       (cdiag.compiler-diagnostic-primary-span diag)]
     [path : String (cdiag.compiler-diagnostic-span-path span)]
     [text : String
-      (lsp.lsp-source-for-compiler-span fallback-path fallback-text span)]
+      (lsp-source-for-compiler-span fallback-path fallback-text span)]
     [labels : cdiag.CompilerDiagnosticLabelList
       (cdiag.compiler-diagnostic-secondary-spans diag)]
     [range : json.Json

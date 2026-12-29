@@ -1202,6 +1202,13 @@
   (No)
   (Some tli.TliDecodeFailure))
 
+(defstruct TliHydratedGenerated
+  (digest i64)
+  ;; The source that generated it.
+  (place-id i64))
+
+(import (vector.vector TliHydratedGenerated core) as generated_vec)
+
 (defstruct TliHydratedFacts
   ;; End of the `startup-order` prefix whose modules may defer; -2 awaits the
   ;; entry's imports.
@@ -1222,6 +1229,8 @@
   (any-fn-program-shadow bool)
   ;; Module id -> the provenance id of the rows its interface projected.
   (hydrated-modules tli_i64_map.Map)
+  ;; Module ids projected from records with `tli-module-is-generated`.
+  (hydrated-generated-modules tli_i64_map.Map)
   (fn-summary-slots tli_i64_map.Map)
   (fn-summary-by-link-slots tli_i64_map.Map)
   (fn-summaries fn_summary_vec.Vec)
@@ -1251,7 +1260,62 @@
   ;; Every projected record's `global-write-sets`, each symbol interned once,
   ;; and the slot of row 0 of the record being projected.
   (write-sets write_set_vec.Vec)
-  (write-set-base i64))
+  (write-set-base i64)
+  ;; Every projected record's `generated`, and (module, name) -> its slot.
+  (generated generated_vec.Vec)
+  (generated-slots tli_i64_map.Map))
+
+;: The slot in `facts.generated` of what an interface generated as NAME-ID in
+;: the module, or -1.
+(define (tli-hydrated-generated-slot
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (tli_i64_map.get-value-or
+    (& facts.generated-slots)
+    (tli-generated-key module-id name-id)
+    -1))
+
+(define (tli-generated-key [module-id : i64] [name-id : i64]) : i64
+  (intern_state.intern-structural-key-raw
+    (intern_state.intern-structural-session-composite-pair-key
+      (tli-template-structural-session)
+      module-id
+      name-id)))
+
+(define (tli-hydrate-generated!
+  [facts : (&mut TliHydratedFacts)]
+  [record : (& tli.TliModuleRecord)]
+  [place-id : i64]) : unit
+  (for [i (iterator.range 0 (array-length record.generated))]
+    (let
+      [row (& (array-ref record.generated i))]
+      [key : i64
+        (tli-generated-key
+          (tli-hydrate-name (& row.module-name))
+          (tli-hydrate-name (& row.name)))]
+      [slot : i64 (tli_i64_map.get-value-or (& facts.generated-slots) key -1)]
+      (cond
+        [(< slot 0)
+          (tli_i64_map.insert-ref!
+            (&mut facts.generated-slots)
+            key
+            facts.generated.len)
+          (generated_vec.push-ref!
+            (&mut facts.generated)
+            (TliHydratedGenerated row.digest place-id))]
+        [(!= (array-ref facts.generated.slots slot).digest row.digest)
+          (set!
+            facts.failure
+            (TliOptionalFailure.Some
+              (tli.TliDecodeFailure
+                (tli.TliDecodeError.DigestMismatch)
+                0
+                (str_cat.str-cat
+                  "incompatible generated module `"
+                  (& row.module-name)
+                  "` across interfaces"))))]
+        [else unit]))))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
@@ -1268,6 +1332,7 @@
     0
     false
     (tli_i64_map.with-capacity 32)
+    (tli_i64_map.with-capacity 8)
     (tli_i64_map.with-capacity 256)
     (tli_i64_map.with-capacity 256)
     (fn_summary_vec.new)
@@ -1286,7 +1351,9 @@
     (tli_i64_vec.new)
     (tli_i64_vec.new)
     (write_set_vec.new)
-    0))
+    0
+    (generated_vec.new)
+    (tli_i64_map.with-capacity 0)))
 
 (define (tli-link-slot [facts : (& TliHydratedFacts)] [link-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.fn-summary-by-link-slots) link-id -1))
@@ -1309,6 +1376,11 @@
   [facts : (& TliHydratedFacts)]
   [module-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.hydrated-modules) module-id -1))
+
+(define (tli-hydrated-facts-module-generated?
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]) : bool
+  (tli_i64_map.contains? (& facts.hydrated-generated-modules) module-id))
 
 (define (tli-hydrated-facts-fn-summary-slot
   [facts : (& TliHydratedFacts)]
@@ -1538,7 +1610,7 @@
             [copy : (__tl_dyn-array u8) (__tl_make-array u8 n)]
             (for [i (iterator.range 0 n)]
               (set! (array-ref copy i) (array-ref raw i)))
-            (ast.AstExpr.BinaryData
+            (ast.ast-expr-stored-bytes
               (byte_buf.to-string (byte_buf.from-array copy))))]
         [_ (ast.AstExpr.Literal (ast.AstLiteral.Unit))])]
     (ast.ast-node-pool-context-expr-push pools node)))
@@ -3067,7 +3139,14 @@
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
       (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
-      (tli-hydrate-record-call-sets! facts record))
+      (when
+        (!= (bit-and record.flags tli.tli-module-is-generated) 0)
+        (tli_i64_map.insert-ref!
+          (&mut facts.hydrated-generated-modules)
+          mod-id
+          1))
+      (tli-hydrate-record-call-sets! facts record)
+      (tli-hydrate-generated! facts record prov-id))
     (tli-hydrate-push-decl!
       decls
       paths
@@ -3615,6 +3694,27 @@
   [multi : (& TliMultiCatalog)]
   [module-name : (& str)]) : bool
   (>= (tli-multi-catalog-find-module multi module-name) 0))
+
+(define (tli-multi-catalog-has-handwritten-module?
+  [multi : (& TliMultiCatalog)]
+  [module-name : (& str)]) : bool
+  (let
+    [gid : i64 (tli-multi-catalog-find-module multi module-name)]
+    (if (< gid 0)
+      false
+      (let
+        [b-idx : i64 (tli_i64_vec.get (& multi.gid-bundle) gid -1)]
+        [local : i64 (tli_i64_vec.get (& multi.gid-local) gid -1)]
+        (and
+          (>= b-idx 0)
+          (>= local 0)
+          (=
+            (bit-and
+              (array-ref
+                (array-ref multi.bundles.slots b-idx).directory.entries
+                local).flags
+              tli.tli-module-is-generated)
+            0))))))
 
 ;; Module names of the attached `--extra-tli` bundles: neither the stdlib nor a
 ;; package dependency.
@@ -4271,7 +4371,12 @@
                     (array-ref
                       (array-ref multi.bundles.slots b-idx).records
                       local).source-path))]
-              [prov-id : i64 (tli-hydrate-name (& phys-path))]
+              [prov-id : i64
+                (tli-hydrate-name
+                  (&
+                    (tli-hydrate-provenance-path
+                      (array-ref multi.bundles.slots b-idx).is-stdlib
+                      (& phys-path))))]
               (when
                 (and
                   (< dummy-body-id 0)

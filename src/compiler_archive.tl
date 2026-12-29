@@ -760,10 +760,6 @@
             (member-error failure.ordinal "invalid archive layout at byte ")
             (string.int->string failure.offset)))])))
 
-(defenum RowCheck
-  (ValidRow)
-  (InvalidRow core.ArchiveErrorKind i64))
-
 (define (first-mismatch
   [bytes : (& str)]
   [expected : (& str)]
@@ -780,143 +776,6 @@
             (!= (string.string-ref bytes at) (string.string-ref expected i)))
           (return at))))
     (+ offset size)))
-
-(define (verify-row
-  [bytes : (& str)]
-  [member : (& core.ArchiveMember)]
-  [name : (& str)]
-  [metadata : (& (Array i64 4))]
-  [payload : (& str)]
-  [profile : (& core.ArchiveProfile)]
-  [kind : core.ArchiveErrorKind]) : RowCheck
-  (let
-    [header
-      (buf.to-string
-        (output.append-header
-          (buf.with-capacity 60)
-          name
-          metadata
-          (string.string-length payload)
-          profile))]
-    [start member.id.header-offset]
-    (unless
-      (string.is-string-prefix-at bytes (& header) start)
-      (let
-        [mismatch (first-mismatch bytes (& header) start (+ start 60))]
-        (return
-          (InvalidRow
-            (if (< mismatch (+ start 16))
-              (BadName)
-              (BadNumeric))
-            mismatch))))
-    (unless
-      (string.is-string-prefix-at bytes payload member.payload-offset)
-      (return
-        (InvalidRow
-          kind
-          (first-mismatch
-            bytes
-            payload
-            member.payload-offset
-            (+ member.payload-offset member.payload-size)))))
-    (ValidRow)))
-
-;; Verify a known producer plan. The scanner preserves stable physical IDs
-;; and borrowed payload spans. A matching envelope alone is not provenance.
-(define (verify-plan
-  [bytes : (& input str)]
-  [members : (& m (Slice object.Member))]
-  [format : target.CompilerBackendTarget]
-  [identity : core.ArchiveIdentity]
-  [limits : core.ArchiveLimits]) : (core.ArchiveScanResult input)
-  (let
-    [windows?
-      (match format
-        [(Windows) true]
-        [(Linux) false])]
-    [profile (profile windows?)]
-    [plan
-      (match (layout members windows? false (& limits))
-        [(Ok plan) plan]
-        [(Err _)
-          (return
-            (ScanFailed (core.ArchiveError (InvalidEncoder) identity -1 0)))])]
-    [prefix (special-count (& plan) windows?)]
-    [count (length members)]
-    (match (core.scan bytes identity (& profile) limits)
-      [(ScanFailed error) (ScanFailed error)]
-      [(Scanned directory)
-        (when
-          (or
-            (!= plan.total (string.string-length bytes))
-            (!= (+ prefix count) (array-length directory.members)))
-          (return
-            (ScanFailed
-              (core.ArchiveError
-                (PayloadRange)
-                identity
-                -1
-                (string.string-length bytes)))))
-        (let
-          [special : (Array i64 4) (array 0 0 0 0)]
-          [ordinary : (Array i64 4) (array 0 0 0 420)]
-          (for [i (iterator.range 0 prefix)]
-            (let
-              [member (& (array-ref directory.members i))]
-              [long? (and (> plan.long-size 0) (= i (- prefix 1)))]
-              [name
-                (if long?
-                  (string.copy (& names-name))
-                  (string.copy (& directory-name)))]
-              [payload
-                (cond
-                  [long? (long-names members (& plan) windows?)]
-                  [(= i 0) (first-directory members (& plan))]
-                  [else (second-directory members (& plan))])]
-              (match (verify-row
-                bytes
-                member
-                (& name)
-                (&
-                  (if long?
-                    (long-metadata windows?)
-                    special))
-                (& payload)
-                (& profile)
-                (InvalidIndexTarget))
-                [(ValidRow) unit]
-                [(InvalidRow kind offset)
-                  (return
-                    (ScanFailed (core.ArchiveError kind identity i offset)))])))
-          (for [i (iterator.range 0 count)]
-            (let
-              [ordinal (+ prefix i)]
-              [member (& (array-ref directory.members ordinal))]
-              [expected : (& m object.Member) (& (array-ref members i))]
-              [name (raw-name (& expected.name) (array-ref plan.names i))]
-              (unless
-                (= member.id.header-offset (array-ref plan.headers i))
-                (return
-                  (ScanFailed
-                    (core.ArchiveError
-                      (InvalidMember)
-                      identity
-                      ordinal
-                      member.id.header-offset))))
-              (match (verify-row
-                bytes
-                member
-                (& name)
-                (& ordinary)
-                (& expected.object.bytes)
-                (& profile)
-                (PayloadRange))
-                [(ValidRow) unit]
-                [(InvalidRow kind offset)
-                  (return
-                    (ScanFailed
-                      (core.ArchiveError kind identity ordinal offset)))])))
-          (Scanned directory))])))
 
 (defstruct DecodedArchive
   (:lifetimes input)
@@ -1333,6 +1192,97 @@
 
 (clone.gen-clone CoffOrder)
 
+(defmacro (coff-name-word [p : Expr] [i : Expr]) : u64
+  `(let
+    [word : u64 0]
+    (ptr-write!
+      (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))
+      (ptr-read (ptr-cast (ptr-offset ,p ,i) : (Ptr (Array u8 8)))))
+    word))
+
+(define (coff-index-name?
+  [bytes : (& str)]
+  [offset : i64]
+  [at : i64]
+  [width : i64]
+  [previous-width : i64]
+  [allow-tie? : bool]) : bool
+  (let
+    [length (string.string-length bytes)]
+    [limit
+      (if (< previous-width width)
+        previous-width
+        width)]
+    [i : i64 0]
+    (when
+      (or
+        (< width 1)
+        (< previous-width 0)
+        (< offset 0)
+        (> offset (- length width))
+        (< at previous-width)
+        (> at (- length width)))
+      (return false))
+    (unsafe
+      (let
+        [first (ptr-offset (string-data bytes) offset)]
+        [name (ptr-offset (string-data bytes) at)]
+        [prior (ptr-offset name (- 0 previous-width))]
+        (when
+          (< limit 8)
+          (while (< i limit)
+            (let
+              [a (ptr-read (ptr-offset prior i))]
+              [b (ptr-read (ptr-offset name i))]
+              (when (> a b) (return false))
+              (when (< a b) (break)))
+            (+= i 1))
+          (when
+            (and (> previous-width 0) (= i limit) (not allow-tie?))
+            (return false))
+          (for [j (iterator.range 0 width)]
+            (unless
+              (= (ptr-read (ptr-offset first j)) (ptr-read (ptr-offset name j)))
+              (return false)))
+          (return true))
+        (let
+          [last (- limit 8)]
+          (while true
+            (let
+              [b (coff-name-word name i)]
+              (unless (= b (coff-name-word first i)) (return false))
+              (let
+                [a (coff-name-word prior i)]
+                (when
+                  (!= a b)
+                  (let
+                    [diff (bit-xor a b)]
+                    [through-first-difference
+                      (*
+                        (bit-and (bit-xor diff (- diff 1)) 0x0101010101010101)
+                        255)]
+                    (when
+                      (>
+                        (bit-and a through-first-difference)
+                        (bit-and b through-first-difference))
+                      (return false)))
+                  (+= i 8)
+                  (break))))
+            (when (= i last) (return (and allow-tie? (= previous-width width))))
+            (+= i 8)
+            (when (> i last) (set! i last))))
+        (while (< i width)
+          (let
+            [pos
+              (if (> i (- width 8))
+                (- width 8)
+                i)]
+            (unless
+              (= (coff-name-word first pos) (coff-name-word name pos))
+              (return false)))
+          (+= i 8))
+        true))))
+
 (define (coff-order [library : (& lib (ar.ArArchive input))] [prefix : i64]) : CoffOrder
   (let
     [directory (& library.directory)]
@@ -1358,15 +1308,17 @@
       [indices (coff-index-rows! (&mut check) bytes start end ordinary count)]
       [name (+ indices (* 2 count))]
       (unless
-        (ar.charge! (&mut check) (* 2 count) indices)
+        (and
+          (ar.charge! (&mut check) (* 2 count) indices)
+          (ar.charge! (&mut check) (* 4 (- end name)) name))
         (return (Unordered)))
+      (string.substring-bounds-check bytes indices (* 2 count))
       (let
         [next (__tl_make-array i64 ordinary)]
         [order (__tl_make-array i32 count)]
         [group : i64 -1]
         [previous : i64 -1]
-        [previous-name : i64 0]
-        [previous-size : i64 0]
+        [previous-width : i64 0]
         (for [i (iterator.range 0 ordinary)]
           (unless
             (=
@@ -1394,47 +1346,38 @@
             [slot
               (let
                 [at (+ indices (* k 2))]
-                (-
-                  (bit-or
-                    (cast (string.string-ref bytes at) : i64)
-                    (shl (cast (string.string-ref bytes (+ at 1)) : i64) 8))
-                  1))]
+                [index : u16 0]
+                (unsafe
+                  (ptr-write!
+                    (ptr-cast (ptr-addr-of index) : (MutPtr (Array u8 2)))
+                    (ptr-read
+                      (ptr-cast
+                        (ptr-offset (string-data bytes) at)
+                        : (Ptr (Array u8 2))))))
+                (- (cast index : i64) 1))]
             (when (or (< slot 0) (>= slot ordinary)) (return (Unordered)))
             (let
               [i (array-ref next slot)]
               (when (>= i count) (return (Unordered)))
               (let
                 [hint (& (array-ref first i))]
-                [size hint.name-size]
-                [width (+ size 1)]
+                [width (+ hint.name-size 1)]
                 (unless
                   (and
                     (= hint.target.ordinal (+ prefix slot))
                     (<= width (- end name))
-                    (string.is-string-prefix-at
+                    (coff-index-name?
                       bytes
-                      (string.substring-view bytes hint.name-offset width)
-                      name))
+                      hint.name-offset
+                      name
+                      width
+                      previous-width
+                      (> slot previous)))
                   (return (Unordered)))
-                (when
-                  (> k 0)
-                  (let
-                    [cmp
-                      (ar.compare-spans!
-                        (&mut check)
-                        bytes
-                        previous-name
-                        previous-size
-                        name
-                        size)]
-                    (when
-                      (or (> cmp 0) (and (= cmp 0) (<= slot previous)))
-                      (return (Unordered)))))
                 (set! (array-ref order k) (cast i : i32))
                 (set! (array-ref next slot) (+ i 1))
                 (set! previous slot)
-                (set! previous-name name)
-                (set! previous-size size)
+                (set! previous-width width)
                 (+= name width)))))
         (ar.check-tail! (&mut check) bytes start name end 2)
         (if check.ok

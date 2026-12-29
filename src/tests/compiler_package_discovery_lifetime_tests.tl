@@ -16,6 +16,8 @@
 (import compiler_cfg_core as cfg_core)
 (import compiler_diagnostic as diag)
 (import compiler_driver_core as driver)
+(import compiler_target_cfg_core as target_cfg)
+(import cli_event_core as events)
 (import compiler_intern as ci)
 (import compiler_intern_tests as intern_tests)
 (import compiler_load as load)
@@ -30,6 +32,66 @@
 (import tlci_core_tests)
 (import tlci_loader_tests)
 
+(define (compiler-check-file-with-roots
+  [path : String]
+  [stdlib-roots : roots_vec.Vec])
+  (:cold) : check.ResultCompilerCheck
+  (match (events.compiler-phase
+    "read"
+    (& path)
+    (load.compiler-load-try-read-file-text (& path)))
+    [(OkIoString source)
+      (check.compiler-check-source-with-roots-and-cfg
+        path
+        source
+        stdlib-roots
+        (check.compiler-check-language-cfgs))]
+    [(ErrIoString _)
+      (Err
+        (diag.compiler-diagnostic-list-box-single
+          (load.compiler-load-source-read-diagnostic (& path)))
+        (diag.compiler-advisory-list-empty))]))
+
+(define (compiler-driver-load-package-file-with-runtime
+  [input-path : String]
+  [target : be_state.CompilerBackendTarget]
+  [stdlib-roots : roots_vec.Vec]
+  [manifest-dir : String]
+  [deps : load.CompilerPkgDeps]
+  [emit-entry : bool]) : load.ResultCompilerLoadWithPaths
+  (driver.compiler-driver-load-package-file-with-runtime-cfg
+    (& input-path)
+    (& stdlib-roots)
+    (& manifest-dir)
+    (& deps)
+    emit-entry
+    (driver.compiler-driver-target-cfgs target (cfg_core.compiler-cfg-empty))))
+
+(define (compiler-driver-load-package-paths-with-runtime
+  [input-path : String]
+  [target : be_state.CompilerBackendTarget]
+  [cfg-names : (& cfg-names roots_vec.Vec)]
+  [stdlib-roots : roots_vec.Vec]
+  [manifest-dir : String]
+  [deps : load.CompilerPkgDeps]
+  [emit-entry : bool]) : driver.ResultCompilerDriverPackagePaths
+  (driver.compiler-driver-load-package-discovery-paths
+    input-path
+    target
+    cfg-names
+    (&
+      (cfg_core.compiler-cfg-snapshot-from-env
+        (driver.compiler-driver-target-cfgs
+          target
+          (target_cfg.compiler-target-user-cfgs cfg-names))))
+    (& stdlib-roots)
+    (& (roots_vec.clone-vec (& stdlib-roots)))
+    (& manifest-dir)
+    (& deps)
+    emit-entry
+    false
+    (load.compiler-load-invocation-debug-info?)))
+
 (define (discovery-test-roots) : roots_vec.Vec
   (let
     [roots : roots_vec.Vec (roots_vec.new)]
@@ -40,7 +102,7 @@
 (define (discovery-test-load
   [path : String]
   [target : be_state.CompilerBackendTarget]) : driver.ResultCompilerDriverPackagePaths
-  (driver.compiler-driver-load-package-paths-with-runtime
+  (compiler-driver-load-package-paths-with-runtime
     path
     target
     (& (roots_vec.new))
@@ -98,7 +160,7 @@
   package-discovery-copies-paths-and-restores-session
   (discovery-test-write-fixture!)
   (driver.compiler-driver-reset-file-state!)
-  (match (driver.compiler-driver-load-package-file-with-runtime
+  (match (compiler-driver-load-package-file-with-runtime
     "target/exp/package-discovery-lifetime/src/main.tl"
     (Linux)
     (discovery-test-roots)
@@ -150,7 +212,7 @@
                   (= (doc_test.doc-test-run-report-count-ref (& report)) 2)
                   (doc_test.doc-test-run-report-ok? report))
                 (io.panic "retired paths must still find both doctests")))]))])
-  (match (check.compiler-check-file-with-roots
+  (match (compiler-check-file-with-roots
     "target/exp/package-discovery-lifetime/src/main.tl"
     (discovery-test-roots))
     [(Ok _ _) unit]
@@ -419,7 +481,7 @@
     [names : roots_vec.Vec (roots_vec.new)]
     [parent-interns : i64 (ci.intern-active-table-id)]
     (roots_vec.push-ref! (&mut names) "selected")
-    (match (driver.compiler-driver-load-package-paths-with-runtime
+    (match (compiler-driver-load-package-paths-with-runtime
       "target/exp/package-discovery-lifetime/src/cfg.tl"
       (Linux)
       (& names)

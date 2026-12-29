@@ -31,17 +31,10 @@
   (Ok GitCheckoutInventory)
   (Err String))
 
-(defenum ResultGitInventoryBytes
-  (:must-use)
-  (Ok String)
-  (Err String))
-
 (define git-inventory-domain : String
   "typelisp-git-checkout-inventory")
 (define git-inventory-schema : i64
   1)
-(define git-inventory-max-i64 : i64
-  9223372036854775807)
 
 (define (git-inventory-format-tag [format : (& git.GitObjectFormat)])
   (:cold) : i64
@@ -198,21 +191,6 @@
         0
         8))))
 
-(define (git-inventory-entry-size [entry : (& GitInventoryEntry)] [width : i64])
-  (:cold) : i64
-  (let
-    [tag : i64 (git-inventory-kind-tag (& entry.kind))]
-    (if (and
-      (= (string.string-length (& entry.object-id)) width)
-      (git-inventory-path-valid? (& entry.path))
-      (>= entry.blob-length 0)
-      (or (!= tag 1) (= entry.blob-length 0)))
-      (git-inventory-record-size
-        width
-        (string.string-length (& entry.path))
-        (= tag 1))
-      -1)))
-
 (define (git-inventory-write-bytes!
   [out : (&mut buffer.ByteBufBuilder)]
   [value : (& str)]) : unit
@@ -253,58 +231,6 @@
     (git-inventory-write-bytes! out path)
     (git-inventory-write-bytes! out id)
     (when (!= tag 1) (byte_le.push-u64! out length))))
-
-(define (git-inventory-encode [inventory : (& inventory GitCheckoutInventory)])
-  (:cold) : ResultGitInventoryBytes
-  (let
-    [width : i64
-      (if (= (git-inventory-format-tag (& inventory.format)) 1)
-        20
-        32)]
-    [count : i64 (array-length inventory.entries)]
-    [size : i64 (git-inventory-header-size width)]
-    [aggregate : i64 0]
-    (when
-      (or
-        (!= (string.string-length (& inventory.commit)) width)
-        (!= (string.string-length (& inventory.tree)) width))
-      (return (Err "inventory: invalid header ID width")))
-    (for [i (iterator.range 0 count)]
-      (let
-        [entry : (& inventory GitInventoryEntry)
-          (& (array-ref inventory.entries i))]
-        [record-size : i64 (git-inventory-entry-size entry width)]
-        (when
-          (or
-            (< record-size 0)
-            (> record-size (- git-inventory-max-i64 size))
-            (> entry.blob-length (- git-inventory-max-i64 aggregate)))
-          (return (Err "inventory: invalid record or overflowing inventory")))
-        (+= size record-size)
-        (+= aggregate entry.blob-length)))
-    (unless
-      (git-inventory-preorder? inventory)
-      (return (Err "inventory: records are not in Git tree preorder")))
-    (let
-      [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-with-capacity size)]
-      (git-inventory-write-header!
-        (&mut out)
-        (& inventory.format)
-        (& inventory.commit)
-        (& inventory.tree)
-        count
-        aggregate)
-      (for [i (iterator.range 0 count)]
-        (let
-          [row : (& inventory GitInventoryEntry)
-            (& (array-ref inventory.entries i))]
-          (git-inventory-write-record!
-            (&mut out)
-            (& row.kind)
-            (& row.path)
-            (& row.object-id)
-            row.blob-length)))
-      (Ok (buffer.byte-buf-builder-finish-string (& out))))))
 
 ;; Use the same little-endian byte order as the builder, reading from a byte
 ;; string once the caller has checked the complete field's bounds.

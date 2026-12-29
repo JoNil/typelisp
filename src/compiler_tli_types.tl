@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  27)
+  33)
 (define tli-header-size : i64
   144)
 
@@ -28,6 +28,10 @@
   4)
 (define tli-module-has-templates : i64
   32)
+(define tli-module-is-generated : i64
+  64)
+(define tli-module-flags-mask : i64
+  (bit-or 31 (bit-or tli-module-has-templates tli-module-is-generated)))
 
 (defenum TliDecodeError
   (Magic)
@@ -298,8 +302,13 @@
 ;; or foreign callee that could).
 (define tli-fn-sync-switches-arena : i64
   2097152)
+
+;; The function may store what it allocates in an `in-arena` over a global's
+;; handle, or call a function there.
+(define tli-fn-hides-arena-store : i64
+  4194304)
 (define tli-fn-effect-flags-mask : i64
-  4194303)
+  8388607)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -434,6 +443,21 @@
   (signature TliType)
   (summary TliFnSummary))
 
+;; The content of a module, a declaration or an import a Module macro generated, as
+;; `compiler_decl_digest` computes it: a program that generates the same module
+;; compares its own with it. `module-name` is the module generated into, which
+;; another interface may own: a library's additions to it stay with the library.
+(defstruct TliGeneratedRow
+  (module-name String)
+  (name String)
+  (digest i64))
+
+(define (tli-clone-generated [row : (& TliGeneratedRow)]) : TliGeneratedRow
+  (TliGeneratedRow
+    (string.copy (& row.module-name))
+    (string.copy (& row.name))
+    row.digest))
+
 (defstruct TliTemplatePayload
   (identity (__tl_dyn-array u8))
   (ast (__tl_dyn-array u8)))
@@ -493,6 +517,7 @@
   (borrowed-calls (__tl_dyn-array i64))
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
+  (generated (__tl_dyn-array TliGeneratedRow))
   (templates TliTemplatePayload))
 
 ;; The wire function count, decoded or skimmed.

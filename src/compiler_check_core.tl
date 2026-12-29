@@ -200,34 +200,10 @@
     cdiag.CompilerAdvisoryList)
   (Err (Box cdiag.CompilerDiagnosticList) cdiag.CompilerAdvisoryList))
 
-;; A check answered from one admitted overlay generation (#7455): the check's
-;; own result and the ledger of every source it consumed, in first-read order.
-(defstruct CompilerCheckOverlayResult
-  (check ResultCompilerCheck)
-  (ledger source_overlay.CompilerSourceLedger))
-
-(defenum ResultCompilerCheckOverlay
-  (:must-use)
-  (Checked CompilerCheckOverlayResult)
-  (Rejected source_overlay.CompilerSourceOverlayError))
-
-(defstruct CompilerCheckOverlayPackageResult
-  (check ResultCompilerCheckWithPaths)
-  (ledger source_overlay.CompilerSourceLedger))
-
-(defenum ResultCompilerCheckOverlayPackage
-  (:must-use)
-  (Checked CompilerCheckOverlayPackageResult)
-  (Rejected source_overlay.CompilerSourceOverlayError))
-
 (define (compiler-check-advisories-for-job [job-state : tc.TcJobState])
   (:cold) : cdiag.CompilerAdvisoryList
   (cdiag.compiler-advisory-sink-snapshot
     (tc.tc-job-state-advisory-sink job-state)))
-
-(define (compiler-check-serial-advisories)
-  (:cold) : cdiag.CompilerAdvisoryList
-  (compiler-check-advisories-for-job (tc.tc-serial-job-state)))
 
 (cfg
   compile-profile
@@ -417,7 +393,8 @@
           (ast.ast-node-pool-context-capture-active)
           (ci.intern-compat-state-capture-active)
           (tc.tc-job-state-semantic-observer job-state)
-          false)))
+          false
+          true)))
       [(Ok summary ctx _ checked-paths)
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
@@ -629,15 +606,6 @@
           (compiler-check-load-diagnostics diag)
           (compiler-check-advisories-for-job job-state)))]))
 
-(define (compiler-check-file-with-roots
-  [path : String]
-  [stdlib-roots : svec.Vec])
-  (:cold) : ResultCompilerCheck
-  (compiler-check-file-with-roots-and-cfg
-    path
-    stdlib-roots
-    (compiler-check-language-cfgs)))
-
 ;: Check `source` once with `observer` installed on the serial job.
 (define (compiler-check-source-observed
   [path : String]
@@ -659,23 +627,6 @@
         job)]
     (compiler-check-observer-finish! observing)
     result))
-
-(define (compiler-check-file-with-roots-and-cfg
-  [path : (& path str)]
-  [stdlib-roots : svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env])
-  (:cold) : ResultCompilerCheck
-  (match (events.compiler-phase
-    "read"
-    path
-    (compiler_load.compiler-load-try-read-file-text path))
-    [(OkIoString source)
-      (compiler-check-source-with-roots-and-cfg path source stdlib-roots cfgs)]
-    [(ErrIoString _)
-      (Err
-        (cdiag.compiler-diagnostic-list-box-single
-          (compiler_load.compiler-load-source-read-diagnostic path))
-        (cdiag.compiler-advisory-list-empty))]))
 
 (define (compiler-check-package-source-with-prelude-recovery
   [path : (& path str)]
@@ -1064,14 +1015,6 @@
         (compiler-check-package-finish-tli-and-deps!)
         result)]))
 
-(define (compiler-check-source [path : String] [source : String])
-  (:cold) : ResultCompilerCheck
-  (compiler-check-source-with-roots-and-cfg
-    path
-    source
-    (svec.new)
-    (compiler-check-language-cfgs)))
-
 (define (compiler-check-observed-request
   [request : CompilerObservedCheckRequest])
   (:cold) : ResultCompilerCheck
@@ -1295,121 +1238,3 @@
           [(Ok) unit])
         (+= index 1)))
     status))
-
-;; The ledger's verdict on a finished overlay check: a recording failure, or,
-;; when the check `passed`, an admitted entry it never read and whose candidate
-;; it therefore did not check. A failing check keeps its diagnostics however
-;; many entries it stopped short of.
-(define (compiler-check-overlay-ledger-status
-  [overlay : (& overlay source_overlay.CompilerSourceOverlay)]
-  [ledger : (& ledger source_overlay.CompilerSourceLedger)]
-  [passed : bool])
-  (:cold) : source_overlay.CompilerSourceOverlayStatus
-  (if (source_overlay.compiler-source-ledger-failed? ledger)
-    (Err (source_overlay.compiler-source-ledger-failure ledger))
-    (let
-      [unread : svec.Vec
-        (source_overlay.compiler-source-overlay-unread overlay ledger)]
-      [first : String (svec.get (& unread) 0 "")]
-      (if (or (not passed) (= (svec.len (& unread)) 0))
-        (Ok)
-        (Err
-          (source_overlay.compiler-source-overlay-error
-            source_overlay.compiler-source-overlay-error-unread
-            (& first)
-            "the check never read an admitted overlay source"))))))
-
-;; Check `path` with `overlay` answering its admitted sources. The root and
-;; every import are resolved exactly as in `compiler-check-file-with-roots-and-cfg`;
-;; only the bytes of an admitted resolved source differ. The overlay is
-;; installed on the serial session for the duration of the check.
-(define (compiler-check-file-with-overlay
-  [path : String]
-  [stdlib-roots : svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [overlay : source_overlay.CompilerSourceOverlay])
-  (:cold) : ResultCompilerCheckOverlay
-  (match (compiler-check-overlay-editable (& overlay) (& stdlib-roots))
-    [(Err failure) (Rejected failure)]
-    [(Ok)
-      (let
-        [state : compiler_load.CompilerLoadSessionState
-          (compiler_load.compiler-load-serial-test-session-state)]
-        [_install : unit
-          (compiler_load.compiler-load-session-state-source-provider-install!
-            (&mut state)
-            overlay)]
-        [source : String
-          (compiler_load.compiler-load-session-read-source-text (& path))]
-        [check : ResultCompilerCheck
-          (compiler-check-source-with-roots-and-cfg
-            path
-            source
-            stdlib-roots
-            cfgs)]
-        [status : source_overlay.CompilerSourceOverlayStatus
-          (let
-            [provider : compiler_load.CompilerLoadSourceProvider
-              (compiler_load.compiler-load-session-state-source-provider
-                (& state))]
-            (compiler-check-overlay-ledger-status
-              (& provider.overlay)
-              (& provider.ledger)
-              (match (& check)
-                [(Ok _ _) true]
-                [(Err _ _) false])))]
-        [ledger : source_overlay.CompilerSourceLedger
-          (compiler_load.compiler-load-session-state-source-provider-finish!
-            (&mut state))]
-        (match status
-          [(Err failure) (Rejected failure)]
-          [(Ok) (Checked (CompilerCheckOverlayResult check ledger))]))]))
-
-;; The package-entry form of `compiler-check-file-with-overlay`.
-(define (compiler-check-package-entry-file-with-overlay
-  [path : String]
-  [stdlib-roots : svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
-  [emit-entry : bool]
-  [cfgs : sym_i64_env.SymI64Env]
-  [overlay : source_overlay.CompilerSourceOverlay])
-  (:cold) : ResultCompilerCheckOverlayPackage
-  (match (compiler-check-overlay-editable (& overlay) (& stdlib-roots))
-    [(Err failure) (Rejected failure)]
-    [(Ok)
-      (let
-        [state : compiler_load.CompilerLoadSessionState
-          (compiler_load.compiler-load-serial-test-session-state)]
-        [_install : unit
-          (compiler_load.compiler-load-session-state-source-provider-install!
-            (&mut state)
-            overlay)]
-        [check : ResultCompilerCheckWithPaths
-          (compiler-check-package-entry-file-with-roots-and-cfg
-            path
-            (svec.clone-vec (& stdlib-roots))
-            manifest-dir
-            deps
-            emit-entry
-            cfgs
-            cfgs
-            (& stdlib-roots)
-            (tc.tc-serial-job-state))]
-        [status : source_overlay.CompilerSourceOverlayStatus
-          (let
-            [provider : compiler_load.CompilerLoadSourceProvider
-              (compiler_load.compiler-load-session-state-source-provider
-                (& state))]
-            (compiler-check-overlay-ledger-status
-              (& provider.overlay)
-              (& provider.ledger)
-              (match (& check)
-                [(Ok _ _ _) true]
-                [(Err _ _) false])))]
-        [ledger : source_overlay.CompilerSourceLedger
-          (compiler_load.compiler-load-session-state-source-provider-finish!
-            (&mut state))]
-        (match status
-          [(Err failure) (Rejected failure)]
-          [(Ok) (Checked (CompilerCheckOverlayPackageResult check ledger))]))]))

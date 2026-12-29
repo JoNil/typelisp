@@ -854,6 +854,40 @@
           (set! (deref file.state).status (Status result Closed))
           result)))))
 
+;: Write one chunk without flushing or closing. Any failure sticks on the file
+;: state while leaving the handle open for explicit seal or close.
+(cfg
+  windows
+  (define (write-chunk!
+    [file : (&mut File)]
+    [data : (& bytes)]
+    [promised : i64]
+    [cancel : (-> bool)]) : Outcome
+    (write-file! file data promised false cancel)))
+
+;: Optionally flush a live writer when no prior chunk write failed, then close
+;: once and report operation and close outcomes independently.
+(cfg
+  windows
+  (define (seal! [file : (&mut File)] [flush : bool] [cancel : (-> bool)]) : Status
+    (unsafe
+      (let
+        [handle : i64 (deref file.state).handle]
+        (when (= handle -1) (return (Status Closed Closed)))
+        (let
+          [operation : Outcome (deref file.state).status.operation]
+          (when
+            (ok-outcome? operation)
+            (set!
+              operation
+              (cond
+                [(cancel) Cancelled]
+                [flush (flush-handle handle)]
+                [else Ok]))
+            (set! (deref file.state).status (Status operation Closed)))
+          (close-state! file.state)
+          (file-status file))))))
+
 ;: Write the promised bytes, optionally flush, then report the operation and close independently.
 (cfg
   windows
@@ -864,16 +898,9 @@
     [executable : bool]
     [flush : bool]
     [cancel : (-> bool)]) : Finished
-    (unsafe
-      (let
-        [handle : i64 (deref file.state).handle]
-        (when
-          (= handle -1)
-          (return (Finished (Status Closed Closed) executable)))
-        (let
-          [operation : Outcome (write-file! file data promised flush cancel)]
-          (close-state! file.state)
-          (Finished (Status operation (file-status file).close) executable))))))
+    (let
+      [_written : Outcome (write-chunk! file data promised cancel)]
+      (Finished (seal! file flush cancel) executable))))
 
 ;: Acquire an independent read cursor relative to a retained directory.
 (cfg
@@ -1431,6 +1458,9 @@
 
 ;: Rename the entry at `name` through one exact handle that pins it, to
 ;: `target` relative to the live destination directory, under `policy`.
+;: Cancellation is polled only before issuing `NtSetInformationFile`; once the
+;: rename succeeds, `Publication.operation` stays `Ok` and close errors are
+;: returned independently in the second tuple element.
 (cfg
   windows
   (define (rename-entry
@@ -1438,36 +1468,62 @@
     [name : (& str)]
     [destination : (& Directory)]
     [target : (& str)]
-    [policy : RenamePolicy]) : (Tuple Publication Outcome)
+    [policy : RenamePolicy]
+    [cancel : (-> bool)]) : (Tuple Publication Outcome)
     (match (wide-name name true 255)
       [(Rejected reason) (tuple (Publication reason NotAttempted) Closed)]
       [(Encoded units)
-        (with
-          ([entry
-              (unsafe
-                (open-mutation-entry
-                  parent
-                  (__tl_array-data units)
-                  (cast (* 2 (array-length units)) : u16)
-                  directory-mutation-access))
-              drop-directory])
+        (let
+          [src-handle : i64
+            (unsafe
+              (deref parent.state).handle)]
+          [dst-handle : i64
+            (unsafe
+              (deref destination.state).handle)]
+          (when
+            (or (= src-handle -1) (= dst-handle -1))
+            (return (tuple (Publication Closed NotAttempted) Closed)))
+          (when
+            (cancel)
+            (return (tuple (Publication Cancelled NotAttempted) Closed)))
           (let
-            [status : Status (directory-status (& entry))]
+            [src-vol : Outcome (publication-volume parent)]
             (unless
-              (ok-outcome? status.operation)
-              (return
-                (tuple (Publication status.operation NotAttempted) status.close)))
+              (ok-outcome? src-vol)
+              (return (tuple (Publication src-vol NotAttempted) Closed))))
+          (let
+            [dst-vol : Outcome (publication-volume destination)]
+            (unless
+              (ok-outcome? dst-vol)
+              (return (tuple (Publication dst-vol NotAttempted) Closed))))
+          (with
+            ([entry
+                (unsafe
+                  (open-mutation-entry
+                    parent
+                    (__tl_array-data units)
+                    (cast (* 2 (array-length units)) : u16)
+                    directory-mutation-access))
+                drop-directory])
             (let
-              [renamed : Publication
-                (rename-directory!
-                  (&mut entry)
-                  destination
-                  target
-                  255
-                  policy
-                  Visible
-                  never-cancel)]
-              (tuple renamed (close-directory! (&mut entry))))))])))
+              [status : Status (directory-status (& entry))]
+              (unless
+                (ok-outcome? status.operation)
+                (return
+                  (tuple
+                    (Publication status.operation NotAttempted)
+                    status.close)))
+              (let
+                [renamed : Publication
+                  (rename-directory!
+                    (&mut entry)
+                    destination
+                    target
+                    255
+                    policy
+                    Visible
+                    cancel)]
+                (tuple renamed (close-directory! (&mut entry)))))))])))
 
 ;: Quarantine the entry at this name via an exact handle. The caller must
 ;: serialize admission and quarantine within its cache namespace.
@@ -1478,7 +1534,7 @@
     [name : (& str)]
     [destination : (& Directory)]
     [target : (& str)]) : (Tuple Publication Outcome)
-    (rename-entry parent name destination target NoReplace)))
+    (rename-entry parent name destination target NoReplace never-cancel)))
 
 ;: Atomically replace the destination entry current at rename time with the
 ;: entry at `name`. POSIX semantics let a destination held open with delete
@@ -1490,7 +1546,7 @@
     [name : (& str)]
     [destination : (& Directory)]
     [target : (& str)]) : (Tuple Publication Outcome)
-    (rename-entry parent name destination target ReplaceExisting)))
+    (rename-entry parent name destination target ReplaceExisting never-cancel)))
 
 (cfg
   windows

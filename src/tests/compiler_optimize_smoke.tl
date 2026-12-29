@@ -3334,6 +3334,7 @@
     (smoke-assert-verified (& func))
     (match (opt.opt-join-select-final-pass
       (ast.ast-node-pool-reader-type-segment-bases)
+      (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
       (&mut (opt.opt-use-cache-new))
       func)
       [(Result out changed?)
