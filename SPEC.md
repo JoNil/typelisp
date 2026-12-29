@@ -2026,6 +2026,18 @@ Rules:
   to the macro-introduced identifier through an intentional escape API.
 - Nested and recursive macro expansion compose by retaining all existing
   scopes and adding a new expansion scope for each expansion step.
+- Type names written in a macro template (both bare names such as `T` and
+  qualified names such as `alias.T`, in type annotations, `(type ...)`,
+  pointer/array forms, struct/enum fields, signatures, and operands forwarded
+  to another macro as a type) follow the same lexical scoping rule. In an
+  expression macro they resolve strictly as types in the macro's definition
+  module (including its own imports); in a `: Decls` or `: Module` output they
+  resolve against the output's own type declarations and imports first and
+  then the macro's definition module. Names bound only at the use site, in the
+  entry file, or in unrelated loaded modules, as well as non-type binders
+  (fields, parameters, lifetimes, value definitions, or module aliases used
+  bare), never capture a quoted type name; to refer to a caller's type, pass
+  it as an operand (for example `[t : Expr]` and `(type ,t)`).
 
 `quote` and `quasiquote` both produce scoped template syntax. `unquote`
 evaluates to an `Expr` and inserts that expression with its existing scope

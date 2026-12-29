@@ -330,3 +330,69 @@
               (seen-add! (&mut seen) piece (&mut w)))]
           [(Err why)
             (io.panic (str_cat.str-cat "does not parse: " piece ": " why))])))))
+
+(test
+  free-macro-local-distinguishes-definition-module
+  (let
+    [_ready (parser.compiler-parse-source-builtins-prepare!)]
+    [ses : cis.InternStructuralSessionHandle
+      (cis.intern-structural-session-handle-from-source-names
+        (ci.intern-source-name-session-capture-active-handle))]
+    [def-a1
+      (cis.intern-structural-session-macro-definition-identity
+        ses
+        (ci.intern "mod_a")
+        (ci.intern "m1"))]
+    [def-a2
+      (cis.intern-structural-session-macro-definition-identity
+        ses
+        (ci.intern "mod_a")
+        (ci.intern "m2"))]
+    [def-b
+      (cis.intern-structural-session-macro-definition-identity
+        ses
+        (ci.intern "mod_b")
+        (ci.intern "m1"))]
+    [t : i64 (ci.intern "T")]
+    [la1 : i64
+      (cis.intern-macro-local-identity-raw
+        (cis.intern-structural-session-macro-local-identity ses def-a1 2049 t))]
+    [la2 : i64
+      (cis.intern-macro-local-identity-raw
+        (cis.intern-structural-session-macro-local-identity ses def-a2 2050 t))]
+    [lb : i64
+      (cis.intern-macro-local-identity-raw
+        (cis.intern-structural-session-macro-local-identity ses def-b 2049 t))]
+    [oa : i64
+      (cis.intern-macro-local-identity-raw
+        (cis.intern-structural-session-macro-local-identity ses def-a1 1025 t))]
+    [ob : i64
+      (cis.intern-macro-local-identity-raw
+        (cis.intern-structural-session-macro-local-identity ses def-b 1025 t))]
+    [wa1 (plain-writer)]
+    [wa2 (plain-writer)]
+    [wb (plain-writer)]
+    [woa (plain-writer)]
+    [wob (plain-writer)]
+    (digest.name! (&mut wa1) la1)
+    (digest.name! (&mut wa2) la2)
+    (digest.name! (&mut wb) lb)
+    (digest.name! (&mut woa) oa)
+    (digest.name! (&mut wob) ob)
+    (let
+      [ha1 : i64 (digest.finish (&mut wa1))]
+      [ha2 : i64 (digest.finish (&mut wa2))]
+      [hb : i64 (digest.finish (&mut wb))]
+      [hoa : i64 (digest.finish (&mut woa))]
+      [hob : i64 (digest.finish (&mut wob))]
+      (test.assert-i64-eq
+        ha1
+        ha2
+        "def-bound free names from the same definition module share a digest")
+      (test.assert-true
+        (!= ha1 hb)
+        "def-bound free names from different definition modules have distinct digests")
+      (test.assert-i64-eq
+        hoa
+        hob
+        "output-only free names from different definition modules share a digest"))))

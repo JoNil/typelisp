@@ -2691,7 +2691,8 @@
       (when
         (= to-ty.bits 9)
         (let
-          [from-ast : ast.AstType (compiler_ir_types.ir-type-unpack from-ty)]
+          [from-ast : compiler_ast_types.AstType
+            (compiler_ir_types.ir-type-unpack from-ty)]
           (when
             (be_operand.compiler-backend-float-type? (& from-ast))
             (be_state.compiler-backend-program-collections-add-float!

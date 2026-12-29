@@ -10054,7 +10054,7 @@
   (tc_core.macro-hygiene-global-name-id
     (tc_core.tc-context-macro-state c)
     n
-    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id c) -1 c)
+    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id c) -1 c 0)
     false
     false))
 

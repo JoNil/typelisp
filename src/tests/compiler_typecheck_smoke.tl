@@ -4934,9 +4934,10 @@
         source-id
         root-module-id
         declaration-id
-        unused-context)]
+        unused-context
+        0)]
     [surface-hygiene : tc_core.MacroHygieneContext
-      (tc_core.MacroHygieneContext source-id root-module-id -1 unused-context)]
+      (tc_core.MacroHygieneContext source-id root-module-id -1 unused-context 0)]
     [direct-local-id : i64
       (tc_core.macro-hygiene-local-id session-a hygiene 3 source-id)]
     [surface-local-id : i64
@@ -4948,7 +4949,8 @@
           (+ source-id 1)
           root-module-id
           declaration-id
-          unused-context)
+          unused-context
+          0)
         3
         source-id)]
     [deep-local-id : i64
