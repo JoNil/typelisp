@@ -28,6 +28,23 @@
 (import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
 (import (vector.vector lvf.LspDocument core) as lsp_document_vec)
 
+(define (compiler-check-source [path : String] [source : String])
+  (:cold) : check_core.ResultCompilerCheck
+  (check_core.compiler-check-source-with-roots-and-cfg
+    path
+    source
+    (lsp_svec.new)
+    (check_core.compiler-check-language-cfgs)))
+
+(define (lsp-decl-vec-get
+  [decls : (& decls lsp_decl_vec.Vec)]
+  [index : i64]
+  [fallback : lvf.LspDeclEntry])
+  (:cold) : lvf.LspDeclEntry
+  (if (and (>= index 0) (< index (lsp_decl_vec.len decls)))
+    (lvf.lsp-decl-entry-clone (lvf.lsp-decl-vec-ref decls index))
+    fallback))
+
 (define (lsp-smoke-write-text [path : (& path str)] [contents : String]) : unit
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
 
@@ -292,7 +309,13 @@
     ""))
 
 (define (lsp-transcript-run [input : String]) : lsp.LspTranscriptResult
-  (lsp.lsp-frame-run-transcript (& input) (lsp_svec.new) false))
+  (let
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    (lsp.lsp-frame-run-transcript-ref
+      (& input)
+      (& roots)
+      false
+      semantic_index.compiler-semantic-index-parse-error-limit)))
 
 (define (lsp-transcript-result-contains?
   [result : (& result lsp.LspTranscriptResult)]
@@ -806,11 +829,11 @@
     [ok-src : String "(define (main) : i64 42)"]
     [bad-src : String "(define (main) : i64 (+ 1 \"two\"))"]
     [ok-result : bool
-      (match (check_core.compiler-check-source "ok.tl" ok-src)
+      (match (compiler-check-source "ok.tl" ok-src)
         [(Ok _ _) true]
         [(Err _ _) false])]
     [bad-result : bool
-      (match (check_core.compiler-check-source "bad.tl" bad-src)
+      (match (compiler-check-source "bad.tl" bad-src)
         [(Ok _ _) false]
         [(Err _ _) true])]
     (and ok-result bad-result)))
@@ -967,7 +990,7 @@
           [(Found _ text _ decls)
             (let
               [entry : lvf.LspDeclEntry
-                (lvf.lsp-decl-vec-get (& decls) 0 (lsp.lsp-decl-entry-fallback))]
+                (lsp-decl-vec-get (& decls) 0 (lsp.lsp-decl-entry-fallback))]
               (and
                 (string.contains (& text) (& fresh-name))
                 (= (lsp_decl_vec.len (& decls)) 1)
@@ -991,7 +1014,7 @@
           [(Found _ text _ decls)
             (let
               [entry : lvf.LspDeclEntry
-                (lvf.lsp-decl-vec-get (& decls) 0 (lsp.lsp-decl-entry-fallback))]
+                (lsp-decl-vec-get (& decls) 0 (lsp.lsp-decl-entry-fallback))]
               (and
                 (string.contains (& text) (& overlay-name))
                 (= (lsp_decl_vec.len (& decls)) 1)
@@ -1052,9 +1075,9 @@
     [first-decls : lsp_decl_vec.Vec (lsp.lsp-scan-decls first)]
     [second-decls : lsp_decl_vec.Vec (lsp.lsp-scan-decls second)]
     [wide : lvf.LspDeclEntry
-      (lvf.lsp-decl-vec-get (& second-decls) 0 (lsp.lsp-decl-entry-fallback))]
+      (lsp-decl-vec-get (& second-decls) 0 (lsp.lsp-decl-entry-fallback))]
     [next : lvf.LspDeclEntry
-      (lvf.lsp-decl-vec-get (& second-decls) 1 (lsp.lsp-decl-entry-fallback))]
+      (lsp-decl-vec-get (& second-decls) 1 (lsp.lsp-decl-entry-fallback))]
     (and
       (= (lsp_decl_vec.len (& first-decls)) 1)
       (= (lsp_decl_vec.len (& second-decls)) 2)

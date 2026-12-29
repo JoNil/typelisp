@@ -824,21 +824,21 @@
       [(string.eq op "gather_load")
         (let
           [base : ir.CompilerIrValue (ir-text-value! cur)]
-          [index-base : ir.CompilerIrValue (ir-text-comma-value! cur)]
+          [into : ir.CompilerIrValue (ir-text-comma-value! cur)]
           [index : ir.CompilerIrValue (ir-text-comma-value! cur)]
-          [lane-offset : bool
+          [lane : i64
             (begin
-              (ir-text-expect! cur "lane_offset")
-              (string.eq (ir-text-word! cur "") "true"))]
+              (ir-text-expect! cur "lane")
+              (ir-text-int! cur))]
           [lanes : i64 (ir-text-lanes! cur)]
           (GatherLoad
             (box
               (ir.CompilerIrInstrGatherLoadPayload
                 dst
                 base
-                index-base
+                into
                 index
-                lane-offset
+                lane
                 lanes
                 (ir-text-typed! cur)))))]
       [(string.eq op "vector_shuffle")
@@ -1498,7 +1498,7 @@
   vector_store %3, %1, %24 lanes 8 : i64
   predicated_store %3, %1, %24 mask %19 lanes 8 : i64
   %25 = predicated_load %3, %1 mask %19 lanes 8 : i64
-  %26 = gather_load %3, %1, %14 lane_offset true lanes 8 : i64
+  %26 = gather_load %3, %24, %1 lane 1 lanes 8 : i64
   %27 = vector_shuffle %24, %14, %14 active 8 lanes 8 : i64
   %28 = vector_shuffle %24, %14,  active 8 lanes 8 : i64
   %29 = tail_mask %1, %5 lanes 8

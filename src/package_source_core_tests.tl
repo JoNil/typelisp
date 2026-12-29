@@ -10,9 +10,54 @@
 (import stdlib.string)
 (cfg test (import stdlib.str_cat_runtime as str_cat))
 (cfg test (import compiler_load))
-(cfg test (import tlci_core as tlci))
+(import tlci_core as tlci)
 (import package_source_core as pkgsrc)
 (cfg test (import package_lock_core))
+
+(defenum PackageSourceBindingVerification
+  (:must-use)
+  (Match i64)
+  ;; Stable ordering: expected/current-source digest first, actual/image
+  ;; digest second.
+  (Mismatch i64 i64)
+  (Unreadable String)
+  (MissingOrLegacy)
+  (UnsupportedSchema i64)
+  (Malformed String))
+
+(define (package-source-set-digest [source-set : pkgsrc.PackageSourceSet])
+  (:cold) : pkgsrc.ResultPackageSourceDigest
+  (match (package-source-set-digest-diagnostic source-set)
+    [(Ok digest) (Ok digest)]
+    [(Err failure) (Err (pkgsrc.package-source-render-digest-failure failure))]))
+
+(define (package-source-set-digest-diagnostic
+  [source-set : pkgsrc.PackageSourceSet])
+  (:cold) : pkgsrc.ResultPackageSourceDigestDiagnostic
+  (pkgsrc.package-source-files-digest
+    (& source-set.manifest-path)
+    (& source-set.manifest-dir)
+    (& source-set.sources)))
+
+(define (package-source-binding-verification-from-admission
+  [admission : tlci.TlciPackageSourceBindingAdmission])
+  (:cold) : PackageSourceBindingVerification
+  (match admission
+    [(Match digest) (Match digest)]
+    [(Mismatch expected actual) (Mismatch expected actual)]
+    [(MissingOrLegacy) (MissingOrLegacy)]
+    [(UnsupportedSchema schema) (UnsupportedSchema schema)]
+    [(Malformed message) (Malformed message)]))
+
+(define (package-source-verify-binding
+  [source-set : pkgsrc.PackageSourceSet]
+  [rodata : (__tl_dyn-array u8)])
+  (:cold) : PackageSourceBindingVerification
+  (match (package-source-set-digest source-set)
+    [(Err message) (Unreadable message)]
+    [(Ok expected)
+      (package-source-binding-verification-from-admission
+        (tlci.tlci-package-source-binding-admit rodata expected))]))
 
 (test
   package-source-fetched-boundary-rejects-lexical-escapes-before-io
@@ -118,17 +163,33 @@
     unit
     (io.panic "package-source: entry sort self-test mismatch")))
 
+(define (package-source-test-lock-stage-path
+  [destination : String]
+  [sequence : i64]
+  [attempt : i64]) : String
+  (string.append
+    (string.append
+      (string.append
+        (string.append
+          (string.append
+            destination
+            (package_lock_core.package-lock-stage-infix))
+          (string.int->string (fs.process-id)))
+        ".")
+      (string.int->string sequence))
+    (string.append "." (string.int->string attempt))))
+
 (define (package-source-verify-binding-for
   [command : (& command str)]
   [manifest-path : (& manifest-path str)]
   [has-manifest : bool]
-  [rodata : (__tl_dyn-array u8)]) : pkgsrc.PackageSourceBindingVerification
+  [rodata : (__tl_dyn-array u8)]) : PackageSourceBindingVerification
   (match (pkgsrc.package-source-discover-for
     (string.copy command)
     (string.copy manifest-path)
     has-manifest)
     [(Err message) (Unreadable message)]
-    [(Ok source-set) (pkgsrc.package-source-verify-binding source-set rodata)]))
+    [(Ok source-set) (package-source-verify-binding source-set rodata)]))
 
 (cfg
   test
@@ -264,7 +325,7 @@
   test
   (define (package-source-binding-test-digest
     [source-set : pkgsrc.PackageSourceSet]) : i64
-    (match (pkgsrc.package-source-set-digest source-set)
+    (match (package-source-set-digest source-set)
       [(Ok digest) digest]
       [(Err message) (io.panic message)])))
 
@@ -293,14 +354,14 @@
               false)]
           [baseline : i64 0]
           [binding : (__tl_dyn-array u8) (tlci.tlci-empty-bytes)]
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set root false))
             [(Ok digest) (set! baseline digest)]
             [(Err message) (io.panic message)])
           (if (not (= baseline 1959683407))
             (io.panic "package-source: pinned digest mismatch")
             unit)
-          (match (pkgsrc.package-source-set-digest alternate)
+          (match (package-source-set-digest alternate)
             [(Ok digest)
               (if (not (= digest baseline))
                 (io.panic
@@ -308,7 +369,7 @@
                 unit)]
             [(Err message) (io.panic message)])
           (set! binding (package-source-binding-test-bound-pack baseline))
-          (match (pkgsrc.package-source-verify-binding
+          (match (package-source-verify-binding
             (package-source-binding-test-source-set root false)
             (package-source-binding-test-bound-pack baseline))
             [(Match digest)
@@ -319,7 +380,7 @@
           (if (not (package-source-binding-test-write a "(changed)\n"))
             (io.panic "package-source: unable to mutate digest fixture")
             unit)
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set root false))
             [(Ok digest)
               (if (= digest baseline)
@@ -333,14 +394,14 @@
           (if (not (package-source-binding-test-write c "(c)\n"))
             (io.panic "package-source: unable to add digest fixture")
             unit)
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set root true))
             [(Ok digest)
               (if (= digest baseline)
                 (io.panic "package-source: add source did not change digest")
                 unit)]
             [(Err message) (io.panic message)])
-          (match (pkgsrc.package-source-verify-binding
+          (match (package-source-verify-binding
             (package-source-binding-test-source-set root false)
             (package-source-binding-test-bound-pack 12345))
             [(Mismatch expected actual)
@@ -349,12 +410,12 @@
                 (io.panic
                   "package-source: mismatch did not preserve expected/actual order"))]
             [_ (io.panic "package-source: mismatch admission failed")])
-          (match (pkgsrc.package-source-verify-binding
+          (match (package-source-verify-binding
             (package-source-binding-test-source-set root false)
             (tlci.tlci-empty-bytes))
             [(MissingOrLegacy) unit]
             [_ (io.panic "package-source: missing binding admission failed")])
-          (match (pkgsrc.package-source-verify-binding
+          (match (package-source-verify-binding
             (package-source-binding-test-source-set root false)
             (package-source-binding-test-pack
               2
@@ -365,14 +426,14 @@
                 (io.panic "package-source: unsupported schema changed"))]
             [_
               (io.panic "package-source: unsupported binding admission failed")])
-          (match (pkgsrc.package-source-verify-binding
+          (match (package-source-verify-binding
             (package-source-binding-test-source-set root false)
             (package-source-binding-test-pack
               tlci.tlci-package-source-binding-schema-version
               (__tl_make-array u8 7)))
             [(Malformed _) unit]
             [_ (io.panic "package-source: malformed binding admission failed")])
-          (match (pkgsrc.package-source-verify-binding
+          (match (package-source-verify-binding
             (package-source-binding-test-source-set root false)
             (package-source-binding-test-bound-pack baseline))
             [(Match _) unit]
@@ -385,7 +446,7 @@
             [(OkIoUnit) unit]
             [(ErrIoUnit _)
               (io.panic "package-source: unable to delete fixture")])
-          (match (pkgsrc.package-source-verify-binding source-set binding)
+          (match (package-source-verify-binding source-set binding)
             [(Unreadable _) unit]
             [_ (io.panic "package-source: deleted source was not unreadable")])
           ;; Leave the ignored fixture in a restorable state for a rerun.
@@ -431,24 +492,24 @@
           [renamed-sources : svec.Vec (svec.new)]
           (svec.push-ref! (&mut reversed) (string.copy (& b)))
           (svec.push-ref! (&mut reversed) (string.copy (& a)))
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources root reversed))
             [(Err _) unit]
             [_ (io.panic "package-source: reversed source list was accepted")])
           (svec.push-ref! (&mut duplicate) (string.copy (& a)))
           (svec.push-ref! (&mut duplicate) (string.copy (& a)))
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources root duplicate))
             [(Err _) unit]
             [_ (io.panic "package-source: duplicate source list was accepted")])
           (svec.push-ref! (&mut collision-left) collision-a)
           (svec.push-ref! (&mut collision-right) collision-b)
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources
               collision-root
               collision-left))
             [(Ok left)
-              (match (pkgsrc.package-source-set-digest
+              (match (package-source-set-digest
                 (package-source-binding-test-source-set-from-sources
                   collision-root
                   collision-right))
@@ -465,7 +526,7 @@
             [(ErrIoUnit _) (io.panic "package-source: rename fixture failed")])
           (svec.push-ref! (&mut renamed-sources) (string.copy (& a)))
           (svec.push-ref! (&mut renamed-sources) (string.copy (& renamed)))
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources
               root
               renamed-sources))
@@ -544,25 +605,25 @@
           (svec.push-ref! (&mut target-sources) (string.copy (& target-source)))
           (svec.push-ref! (&mut nested-sources) (string.copy (& nested-source)))
           (svec.push-ref! (&mut outside-sources) outside)
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources
               root
               empty-sources))
             [(Err _) unit]
             [_ (io.panic "package-source: empty source set was accepted")])
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources
               root
               target-sources))
             [(Err _) unit]
             [_ (io.panic "package-source: target source was accepted")])
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources
               root
               nested-sources))
             [(Err _) unit]
             [_ (io.panic "package-source: nested source was accepted")])
-          (match (pkgsrc.package-source-set-digest
+          (match (package-source-set-digest
             (package-source-binding-test-source-set-from-sources
               root
               outside-sources))
@@ -637,7 +698,7 @@
   package-source-lock-stage-names-match-the-writer-spelling-exactly
   (let
     [built : String
-      (package_lock_core.package-lock-stage-path
+      (package-source-test-lock-stage-path
         (package_lock_core.package-lock-file-name)
         7
         3)]

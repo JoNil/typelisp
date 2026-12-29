@@ -18,10 +18,6 @@
   64)
 (define compiler-object-elf-section-header-size : i64
   64)
-(define compiler-object-elf-symbol-size : i64
-  24)
-(define compiler-object-elf-relocation-size : i64
-  24)
 (define compiler-object-elf-sht-nobits : i64
   8)
 
@@ -232,14 +228,3 @@
           h.align
           h.entry-size)))
     (Ok (layout.compiler-object-layout-bytes-string (& out)))))
-
-;; The writer bounds files below 4 GiB, so section file offsets fit u32.
-(define (compiler-object-elf-section-field
-  [object : (& str)]
-  [index : i64]
-  [field : i64]) : i64
-  (layout.compiler-object-layout-u32-at
-    object
-    (+
-      (layout.compiler-object-layout-u32-at object 40)
-      (+ (* index compiler-object-elf-section-header-size) field))))

@@ -616,7 +616,7 @@ end
           (test.assert-true
             (string.contains (& hdr) "#ifndef TYPELISP_FIXTURE_H")
             hdr)
-          (match (abi.ffi-abi-table-deserialize (& abi-text))
+          (match (abi.ffi-abi-table-deserialize-impl (& abi-text) true)
             [(Err msg)
               (io.panic
                 (str_cat.str-cat "abi round-trip failed: " msg "\n" abi-text))]
@@ -677,7 +677,7 @@ end
           (test.assert-true
             (string.contains (& abi-text) "module fixture\n")
             (string.copy (& abi-text)))
-          (match (abi.ffi-abi-table-deserialize (& abi-text))
+          (match (abi.ffi-abi-table-deserialize-impl (& abi-text) true)
             [(Err msg)
               (io.panic
                 (str_cat.str-cat "abi round-trip failed: " msg "\n" abi-text))]

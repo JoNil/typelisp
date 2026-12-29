@@ -345,6 +345,9 @@
     (connector.copy-socket-addr (& meta.peer))))
 
 ;: Owned idle-slot table cleaned up deterministically when the pool is closed.
+;: A slot whose `live` flag is false holds a moved-out connection. The next idle
+;: connection overwrites it, so the table never holds more than `max-idle-total`
+;: slots.
 (defstruct PoolSlotTable
   (slots (__tl_dyn-array PoolSlot) (:opaque))
   (live (__tl_dyn-array bool) (:opaque))
@@ -531,31 +534,6 @@
                 (__tl_array-push! pool.origins entry)
                 n))))))))
 
-;: Compact dead slot tombstones out of `pool.table` in `pool.home` when sparse.
-(define (maybe-compact-slots! [pool : (&mut HttpPool)]) : unit
-  (let
-    [n : i64 (array-length pool.table.live)]
-    [idle : i64 pool.stats.idle]
-    [threshold : i64 (math.i64-max 16 (* 2 pool.config.max-idle-total))]
-    (when
-      (or (and (= idle 0) (> n 0)) (and (> n threshold) (> (- n idle) idle)))
-      (in-arena
-        pool.home
-        (let
-          [old : PoolSlotTable (replace! pool.table (empty-slot-table))]
-          [old-n : i64 (array-length old.live)]
-          (for [i (iterator.range 0 old-n)]
-            (let
-              [taken : (Tuple bool PoolSlot)
-                (__tl_array-take! old.slots old.live i)]
-              (when
-                (tuple-ref taken 0)
-                (let
-                  [m : PoolSlotMeta (copy-slot-meta (& (array-ref old.meta i)))]
-                  (__tl_array-push! pool.table.slots (tuple-ref taken 1))
-                  (__tl_array-push! pool.table.live true)
-                  (__tl_array-push! pool.table.meta m))))))))))
-
 ;: Whether an idle slot has exceeded idle-age, lifetime, request cap, or clock monotonicity.
 (define (slot-expired?
   [config : (& HttpPoolConfig)]
@@ -644,7 +622,6 @@
             (& (array-ref pool.table.meta i))
             now-ms)
           (when (evict-slot-at! pool i) (set! evicted (+ evicted 1))))))
-    (when (> evicted 0) (maybe-compact-slots! pool))
     evicted))
 
 ;: Deterministically close every idle connection currently stored in `pool`.
@@ -667,7 +644,6 @@
             (set! pool.stats.idle (- pool.stats.idle 1))
             (set! pool.stats.closes (+ pool.stats.closes 1))
             (set! closed (+ closed 1))))))
-    (maybe-compact-slots! pool)
     closed))
 
 ;: Close every idle connection in `pool`, consume the pool, and return final stats.
@@ -1063,7 +1039,6 @@
                                     1))
                                 (set! pool.stats.active (+ pool.stats.active 1))
                                 (set! pool.stats.reuses (+ pool.stats.reuses 1))
-                                (maybe-compact-slots! pool)
                                 (return
                                   (HttpPoolLeased
                                     (HttpPoolLease
@@ -1088,8 +1063,7 @@
                                   pool.stats.evictions
                                   (+ pool.stats.evictions 1))
                                 (set! pool.stats.closes (+ pool.stats.closes 1))])]))
-                      (set! searching? false))))))
-            (maybe-compact-slots! pool)))
+                      (set! searching? false))))))))
         ;; Enforce per-origin and global active caps before dialing fresh.
         (let
           [current-idx : i64
@@ -1116,7 +1090,6 @@
             (let
               [_evicted : bool (evict-slot-at! pool victim)]
               unit)))
-        (maybe-compact-slots! pool)
         ;; Dial fresh via stdlib.net.http_connector.
         (let
           ;; `validate-dial-target` already checked redirect approval and the
@@ -1329,18 +1302,33 @@
       (set! pool.next-seq (+ seq 1))
       (in-arena
         pool.home
-        (__tl_array-push! pool.table.slots (PoolSlotIdle conn))
-        (__tl_array-push! pool.table.live true)
-        (__tl_array-push!
-          pool.table.meta
-          (PoolSlotMeta
-            origin-index
-            origin-gen
-            created-ms
-            now-ms
-            next-requests
-            seq
-            (connector.copy-socket-addr (& peer)))))
+        (let
+          [slot : PoolSlot (PoolSlotIdle conn)]
+          [meta : PoolSlotMeta
+            (PoolSlotMeta
+              origin-index
+              origin-gen
+              created-ms
+              now-ms
+              next-requests
+              seq
+              (connector.copy-socket-addr (& peer)))]
+          [count : i64 (array-length pool.table.live)]
+          [index : i64 0]
+          (while (and (< index count) (array-ref pool.table.live index))
+            (+= index 1))
+          (if (< index count)
+            (begin
+              (unsafe
+                (ptr-write!
+                  (ptr-offset (__tl_array-data pool.table.slots) index)
+                  slot))
+              (set! (array-ref pool.table.live index) true)
+              (set! (array-ref pool.table.meta index) meta))
+            (begin
+              (__tl_array-push! pool.table.slots slot)
+              (__tl_array-push! pool.table.live true)
+              (__tl_array-push! pool.table.meta meta)))))
       (set! (array-ref pool.origins origin-index).in-use? true)
       (set!
         (array-ref pool.origins origin-index).idle

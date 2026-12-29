@@ -1,0 +1,183 @@
+# Generated struct and enum layouts take their field types from the output's
+# own generated imports before the walk ends, including a macro used twice, a
+# later symbol rebuild, and constructor checking inside functions with macro
+# calls (#12856, #12963). Each case runs with the prebuilt and source stdlib at
+# -O0 and -O2.
+do none
+target -
+opt 0 2
+
+case generated-output-size-of
+file size.tl
+(import stdlib.comptime)
+(defmacro (of [t : type]) : i64
+  (comptime.expr-int (size-of t)))
+(defmacro (off [t : type]) : i64
+  (comptime.expr-int (offset-of t y)))
+end-file
+file model.tl
+(defstruct Late (a i64) (b i64) (c i64))
+(defenum Pick (One i64) (Two i64 i64))
+end-file
+file g.tl
+(defmacro (wrap) : Decls
+  `(begin
+    (defstruct Wrap (x Late) (y i64))
+    (import model.*)
+    (defenum Choice (A Late) (B))
+    (defstruct Picked (x Pick) (y i64))))
+end-file
+file main.tl
+(import size)
+(import g)
+(g.wrap)
+(define (main) : i64
+  (if (and
+      (= (size.of Wrap) 32)
+      (= (size.off Wrap) 24)
+      (= (size.of Choice) 32)
+      (= (size.of Picked) 32))
+    42
+    1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+
+case generated-output-type-twice
+file size.tl
+(import stdlib.comptime)
+(defmacro (of [t : type]) : i64
+  (comptime.expr-int (size-of t)))
+end-file
+file gm.tl
+(import stdlib.comptime)
+(defmacro (small) : Module
+  `(begin
+    (module gen.small)
+    (defstruct Cell (v i64))))
+(defmacro (big) : Module
+  `(begin
+    (module gen.big)
+    (defstruct Cell (v i64) (w i64) (z i64))))
+end-file
+file g.tl
+(import gm)
+(defmacro (wrap [n : Expr] [k : Expr]) : Decls
+  `(begin
+    (defstruct ,n (x Cell) (y i64))
+    (import (,k))))
+end-file
+file a.tl
+(module app.a)
+(import size)
+(import g)
+(import gm)
+(g.wrap Wa gm.small)
+(define (go) : i64 (size.of Wa))
+end-file
+file b.tl
+(module app.b)
+(import size)
+(import g)
+(import gm)
+(g.wrap Wb gm.big)
+(define (go) : i64 (size.of Wb))
+end-file
+file main.tl
+(import a)
+(import b)
+(define (main) : i64
+  (+ (* 2 (a.go)) (b.go)))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 64
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 64
+stderr empty
+
+case generated-output-type-rebuilt
+file size.tl
+(import stdlib.comptime)
+(defmacro (of [t : type]) : i64
+  (comptime.expr-int (size-of t)))
+end-file
+file model.tl
+(defstruct Late (a i64) (b i64) (c i64))
+end-file
+file fresh.tl
+(defstruct Unused (a i64))
+(define (nine) : i64 9)
+end-file
+file g.tl
+(defmacro (wrap) : Decls
+  `(begin
+    (defstruct Wrap (x Late) (y i64))
+    (import model.*)))
+(defmacro (more) : Decls
+  `(begin
+    (import fresh as r)
+    (define (nine) : i64 (r.nine))))
+end-file
+file main.tl
+(import size)
+(import g)
+(g.wrap)
+(g.more)
+(define (main) : i64
+  (+ (size.of Wrap) (nine)))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 41
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 41
+stderr empty
+
+case generated-output-build-and-macro
+file size.tl
+(import stdlib.comptime)
+(defmacro (of [t : type]) : i64
+  (comptime.expr-int (size-of t)))
+end-file
+file model.tl
+(defstruct Late (a i64) (b i64) (c i64))
+end-file
+file g.tl
+(defmacro (wrap) : Decls
+  `(begin
+    (defstruct Wrap (x Late) (y i64))
+    (import model.*)))
+(defmacro (one [v : i64]) : i64
+  `(+ ,v 1))
+end-file
+file main.tl
+(import size)
+(import model)
+(import g)
+(g.wrap)
+(define (main) : i64
+  (let
+    [w (Wrap (model.Late 1 2 3) 4)]
+    (if (and true true)
+      (+ (size.of Wrap) w.y (g.one w.x.c))
+      0)))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 40
+stderr empty
+step source-stdlib
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 40
+stderr empty

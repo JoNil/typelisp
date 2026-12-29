@@ -1,5 +1,6 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive)
+(import linker_archive_core_tests as archive_tests)
 (import stdlib.byte_buf as buf)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -127,11 +128,17 @@
         (let
           [id : archive.ArchiveMemberId
             (array-ref parsed.directory.members first).id]
-          (match (archive.open! (& parsed.directory) (&mut parsed.session) id)
+          (match (archive_tests.open!
+            (& parsed.directory)
+            (&mut parsed.session)
+            id)
             [(Opened opened _)
               (test.assert-i64-eq opened.ordinal first "load-once identity")]
             [_ (test.assert-true false "ordinary member open")])
-          (match (archive.open! (& parsed.directory) (&mut parsed.session) id)
+          (match (archive_tests.open!
+            (& parsed.directory)
+            (&mut parsed.session)
+            id)
             [(AlreadyOpened _) unit]
             [_ (test.assert-true false "duplicate open")]))])))
 
@@ -866,7 +873,7 @@
           (set! changed.content (cast 74 : u64))
           (match (ar.read (& b) changed (GnuSystemV) (limits))
             [(ReadArchive second)
-              (match (archive.check-id
+              (match (archive_tests.check-id
                 (& second.directory)
                 (array-ref first.hints 0).target)
                 [(InvalidId (StaleIdentity)) unit]

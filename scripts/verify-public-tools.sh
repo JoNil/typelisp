@@ -90,6 +90,7 @@ cli_transcripts_files() {
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \
                 tests/cli/public-c410-strict-callbacks.cases \
+                tests/cli/public-deferred-callback-containers.cases \
                 tests/cli/public-c451-entry-name-buckets.cases \
                 tests/cli/public-c454-arena-handle.cases \
                 tests/cli/public-c454-callback-splits.cases \
@@ -111,6 +112,7 @@ cli_transcripts_files() {
                 tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-for-owned-item-span.cases \
                 tests/cli/public-generated-decl-context.cases \
+                tests/cli/public-check-build-agree.cases \
                 tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
@@ -132,6 +134,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
+                tests/cli/public-same-module-programs.cases \
                 tests/cli/public-extern-function-params.cases \
                 tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \
@@ -167,6 +170,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-array-lifetime-join.cases \
                 tests/cli/public-c292-untracked-arena-tli.cases \
                 tests/cli/public-c292-worker-rewind-tli.cases \
+                tests/cli/public-with-escape-hidden-store-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-stdin.cases \
@@ -200,6 +204,7 @@ cli_transcripts_files() {
                 tests/cli/public-elem-ptr-tli.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-imported-holds-reference.cases \
+                tests/cli/public-arena-part-move.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \

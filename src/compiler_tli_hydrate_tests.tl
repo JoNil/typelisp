@@ -6,9 +6,6 @@
 (cfg test (import build_cli_core as build))
 (cfg test (import stdlib.crypto_sha256 as sha256))
 (import compiler_tli_types as tli)
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import compiler_incremental_binary as binary))
 (import tlci_core as tlci)
 (import compiler_intern as intern)
 (cfg
@@ -41,6 +38,29 @@
 (import compiler_tli_compact_ir as compact)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
+
+(define (tli-sysroot-file-overrides-expected?
+  [full : (& str)]
+  [expected : (& str)]) : bool
+  (match (io.try-read-file full)
+    [(OkIoBytes actual)
+      (sysroot.tli-sysroot-text-overrides-expected?
+        (& (byte_buf.to-string actual))
+        expected)]
+    [(ErrIoBytes _) true]))
+
+(define (tli-test-bytes-eq?
+  [left : (& left (__tl_dyn-array u8))]
+  [right : (& right (__tl_dyn-array u8))]) : bool
+  (let
+    [equal? : bool (= (array-length left) (array-length right))]
+    [index : i64 0]
+    (while (and equal? (< index (array-length left)))
+      (if (= (array-ref left index) (array-ref right index))
+        unit
+        (set! equal? false))
+      (+= index 1))
+    equal?))
 
 (define (tli-hydrate-fixture-module [name : String] [init : String] [cfg : i64]) : tli.TliModuleRecord
   (let
@@ -253,14 +273,12 @@
         [(Err message) (io.panic message)]
         [(Ok payload)
           (test.assert-true
-            (binary.compiler-incremental-binary-bytes-eq?
+            (tli-test-bytes-eq?
               (& record.templates.identity)
               (& payload.identity))
             "unrelated producer identities do not affect the table")
           (test.assert-true
-            (binary.compiler-incremental-binary-bytes-eq?
-              (& record.templates.ast)
-              (& payload.ast))
+            (tli-test-bytes-eq? (& record.templates.ast) (& payload.ast))
             "canonical AST payload")])
       (intern.intern-reset!)
       (let
@@ -955,12 +973,12 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n")
           (io.panic "exact-matching file reported stdlib override"))
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 2)\n")
           (io.panic "modified top-level file missed stdlib override"))
@@ -970,7 +988,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n\n")
           (io.panic "blanked inline-test file reported stdlib override"))
@@ -981,7 +999,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& nested-file)
             "(define y : i64 0)\n")
           (io.panic "modified nested file missed stdlib override"))
@@ -994,7 +1012,7 @@
 (define (tli-test-extract-io) : tli.TliBundle
   (api.compiler-typecheck-reset-load-session!)
   (let
-    [files : (Array String 13)
+    [files : (Array String 14)
       (array
         "io.tl"
         "atomic.tl"
@@ -1002,6 +1020,7 @@
         "checked_size.tl"
         "clone.tl"
         "comptime.tl"
+        "debug_unordered.tl"
         "format.tl"
         "format_writer_core.tl"
         "io_core.tl"
@@ -1125,8 +1144,8 @@
       [(Ok root)
         (test.assert-i64-eq
           (hydrate.tli-catalog-ready-count (& catalog))
-          11
-          "stdlib.io has ten transitive dependencies")
+          12
+          "stdlib.io has eleven transitive dependencies")
         (match (hydrate.tli-catalog-record (& catalog) root)
           [(Some row) (tli-test-io-facts row)]
           [(None) (io.panic "stdlib.io did not hydrate")])]

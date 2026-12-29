@@ -6,6 +6,15 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 
+(defstruct GitCollisionIndex
+  (sealed collision.GitCollisionBuilder))
+
+(define (git-collision-frozen-usage [index : (& GitCollisionIndex)]) : collision.GitCollisionLimits
+  (collision.git-collision-usage (& index.sealed)))
+
+(define (git-collision-freeze [builder : collision.GitCollisionBuilder]) : GitCollisionIndex
+  (GitCollisionIndex builder))
+
 (define (require [ok : bool] [message : (& str)]) : unit
   (unless ok (io.panic (string.copy message))))
 
@@ -294,15 +303,14 @@
     (add-file (&mut builder) parent "leaf" "leaf")
     (add-file (&mut builder) child "child" "child")
     (let
-      [frozen : collision.GitCollisionIndex
-        (collision.git-collision-freeze builder)]
+      [frozen : GitCollisionIndex (git-collision-freeze builder)]
       [next : collision.GitCollisionBuilder (new-builder (test-limits))]
       [next-root : collision.GitCollisionParent
         (collision.git-collision-root (& next))]
       [next-child : collision.GitCollisionParent
         (add-dir (&mut next) next-root "three" "")]
       (require
-        (= (collision.git-collision-frozen-usage (& frozen)).nodes 131)
+        (= (git-collision-frozen-usage (& frozen)).nodes 131)
         "frozen node count")
       (reject-foreign-parent! (&mut next) root)
       (reject-foreign-parent! (&mut next) child)

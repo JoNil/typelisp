@@ -9,6 +9,13 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_builtin_ids as cbi)
+
+(define (cbi-test-state-set!
+  [state : (&mut state cbi.CompilerBuiltinIdsState)]
+  [index : i64]
+  [value : i64]) : unit
+  (set! (array-ref state.ids index) value))
+
 (import compiler_diagnostic as cdiag)
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
@@ -3998,6 +4005,22 @@
         (+ (cast (ptr-read tiny-field) : i64)
           (+ (ptr-read pair-field)
             (cast (ptr-read nested-field) : i64)))))))")
+
+(define (compiler-lower-ptr-write-home-pin-source) : String
+  "(defstruct HomeWide (a i64) (b i64) (c i64) (d i64) (e i64))
+(define (mk-home [n : i64]) : HomeWide (HomeWide n n n n n))
+(define (assign-inside) : i64
+  (let
+    [h : HomeWide (mk-home 1)]
+    (unsafe
+      (ptr-write! (ptr-addr-of h.b) (begin (set! h (mk-home 2)) 7)))
+    (+ h.b (* 10 h.a))))
+(define (assign-after) : i64
+  (let
+    [h : HomeWide (mk-home 1)]
+    (unsafe (ptr-write! (ptr-addr-of h.b) 7))
+    (set! h (mk-home 2))
+    (+ h.b (* 10 h.a))))")
 
 (define (compiler-lower-raw-pointer-direct-call-source) : String
   "(extern (raw-make) : (MutPtr i64))
@@ -13496,7 +13519,10 @@
       (and
         (= (lower-test-count functions "f" (VectorLoad)) 0)
         (= (lower-test-count functions "f" (VectorReduce)) 1)
-        (= (lower-test-function-vector-shape-count functions "f" lanes (F32)) 2)
+        ;; One gather load for each lane, and the reduction.
+        (=
+          (lower-test-function-vector-shape-count functions "f" lanes (F32))
+          (+ lanes 1))
         (> (lower-test-count functions "f" (Bounds)) 0))]
     [_ false]))
 
@@ -13874,6 +13900,17 @@
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
         (= (lower-test-count functions "main" (AddrOf)) 1)
         (>= (lower-test-count functions "main" (StorePtr)) 2))]
+    [_ false]))
+
+(define (compiler-lower-ptr-write-home-pin-shape-ok?) : bool
+  (match (lower-test-functions
+    (lower.lower-compiler-source (compiler-lower-ptr-write-home-pin-source)))
+    [(Some functions)
+      (and
+        ;; The pinned `set!` in the value copies into the existing home.
+        (= (lower-test-count functions "assign-inside" (CopyBytes)) 1)
+        ;; Once the store ends, the pin is gone and `set!` rebinds again.
+        (= (lower-test-count functions "assign-after" (CopyBytes)) 0))]
     [_ false]))
 
 (define (compiler-lower-register-addr-of-shape-ok?) : bool
@@ -16344,11 +16381,11 @@
       (ci.intern-compat-state-table-id intern-state)
       (ci.intern-compat-state-pool-len intern-state)
       true)
-    (cbi.state-set! (&mut state) 90 comptime-id)
-    (cbi.state-set! (&mut state) 91 comptime-error-id)
-    (cbi.state-set! (&mut state) 94 bare-id)
-    (cbi.state-set! (&mut state) 149 stdlib-comptime-id)
-    (cbi.state-set! (&mut state) 150 stdlib-error-id)
+    (cbi-test-state-set! (&mut state) 90 comptime-id)
+    (cbi-test-state-set! (&mut state) 91 comptime-error-id)
+    (cbi-test-state-set! (&mut state) 94 bare-id)
+    (cbi-test-state-set! (&mut state) 149 stdlib-comptime-id)
+    (cbi-test-state-set! (&mut state) 150 stdlib-error-id)
     state))
 
 (test
@@ -24534,6 +24571,12 @@
   (test.assert-true
     (compiler-lower-raw-pointer-aggregate-copy-shape-ok?)
     "raw-pointer aggregate copy proof rejects nested closure/ref punning and keeps ref-free idioms"))
+
+(test
+  compiler-lower-ptr-write-home-pin-shape
+  (test.assert-true
+    (compiler-lower-ptr-write-home-pin-shape-ok?)
+    "ptr-write! keeps a ptr-addr-of root's home only until its store ends"))
 
 (test
   compiler-lower-raw-store-and-ptr-write-fail-closed

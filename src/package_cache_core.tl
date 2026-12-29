@@ -626,18 +626,6 @@
     [(ErrFsFileKind _)
       (Unavailable "checkout inventory: cannot inspect cache root")]))
 
-(define (package-cache-then-mkdir [result : io.ResultIoUnit] [path : String])
-  (:cold) : io.ResultIoUnit
-  (let
-    [_ (try result)]
-    (fs.try-mkdir-if-missing (& path))))
-
-(define (package-cache-prepare-entry-parents [root : (& str)])
-  (:cold) : io.ResultIoUnit
-  (package-cache-then-mkdir
-    (fs.try-mkdir-if-missing root)
-    (package-cache-git-dir root)))
-
 (define (package-cache-write-file
   [root : (& str)]
   [name : (& str)]

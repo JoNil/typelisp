@@ -9,6 +9,9 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 
+(define (git-pkt-response-end) : String
+  "0002")
+
 (define (gp-require [ok : bool] [message : String]) : unit
   (unless ok (io.panic message)))
 
@@ -130,7 +133,7 @@
   (gp-require (string.eq (gp-pkt "a") "0005a") "one-byte payload")
   (gp-require (string.eq (pkt.git-pkt-flush) "0000") "flush")
   (gp-require (string.eq (pkt.git-pkt-delim) "0001") "delim")
-  (gp-require (string.eq (pkt.git-pkt-response-end) "0002") "response-end")
+  (gp-require (string.eq (git-pkt-response-end) "0002") "response-end")
   (gp-require
     (match (pkt.git-pkt-encode-data "")
       [(Err (EmptyPacket)) true]
@@ -159,7 +162,7 @@
     (pkt.git-pkt-delim)
     (gp-pkt (str_cat.str-cat "bin" (gp-byte 0) (gp-byte 255) (gp-byte 10)))
     (pkt.git-pkt-flush)
-    (pkt.git-pkt-response-end)))
+    (git-pkt-response-end)))
 
 (define (gp-split-expected) : String
   (str_cat.str-cat
@@ -2007,7 +2010,7 @@
   (cond
     [(= choice 0) (pkt.git-pkt-flush)]
     [(= choice 1) (pkt.git-pkt-delim)]
-    [(= choice 2) (pkt.git-pkt-response-end)]
+    [(= choice 2) (git-pkt-response-end)]
     [(= choice 3) (gp-line "version 2")]
     [(= choice 4) (gp-line "fetch=shallow")]
     [(= choice 5) (gp-line "packfile")]

@@ -1,7 +1,7 @@
 ;; Computed-index gather OOB trap in logical-lane order (#8405, 64-bit lanes):
 ;; lane 1 computes 99 (OOB) and lane 3 computes -9 (also OOB) in one full gang.
-;; Scalar, AVX2, and AVX-512 must all check logical lanes in order before the
-;; hardware gather and abort on lane 1 (index=99 length=16).
+;; Scalar, AVX2, and AVX-512 must all check each logical lane in order before
+;; loading it, and abort on lane 1 (index=99 length=16).
 (define table : (Array f64 16)
   (array 0.0 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0 13.0 14.0 15.0))
 
