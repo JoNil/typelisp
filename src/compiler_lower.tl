@@ -514,49 +514,6 @@
   (count i64)
   (escaped i64))
 
-;; The cache is one owner-private dense cell. Its 15 scalar entries replace the
-;; former process globals without copying a wide aggregate on every call query.
-(define lower-comptime-cache-size : i64
-  15)
-(define lower-comptime-cache-generation-index : i64
-  0)
-(define lower-comptime-cache-table-id-index : i64
-  1)
-(define lower-comptime-cache-id-index : i64
-  2)
-(define lower-comptime-cache-comptime-dot-id-index : i64
-  3)
-(define lower-comptime-cache-comptime-slash-id-index : i64
-  4)
-(define lower-comptime-cache-comptime-error-dot-id-index : i64
-  5)
-(define lower-comptime-cache-comptime-error-slash-id-index : i64
-  6)
-(define lower-comptime-cache-stdlib-dot-dot-id-index : i64
-  7)
-(define lower-comptime-cache-stdlib-dot-slash-id-index : i64
-  8)
-(define lower-comptime-cache-stdlib-slash-dot-id-index : i64
-  9)
-(define lower-comptime-cache-stdlib-slash-slash-id-index : i64
-  10)
-(define lower-comptime-cache-stdlib-error-dot-dot-id-index : i64
-  11)
-(define lower-comptime-cache-stdlib-error-dot-slash-id-index : i64
-  12)
-(define lower-comptime-cache-stdlib-error-slash-dot-id-index : i64
-  13)
-(define lower-comptime-cache-stdlib-error-slash-slash-id-index : i64
-  14)
-
-(define (lower-comptime-error-id-cache-empty) : (__tl_dyn-array i64)
-  (let
-    [cache : (__tl_dyn-array i64)
-      (__tl_make-array i64 lower-comptime-cache-size)]
-    (set! (array-ref cache lower-comptime-cache-generation-index) -1)
-    (set! (array-ref cache lower-comptime-cache-table-id-index) -1)
-    cache))
-
 ;; Package identity is job-owned. Function-local lowering keeps its four SPMD
 ;; traversal values and two memo generations in a separate one-word capability;
 ;; only the lazily allocated memo backing is retained by the job for reuse.
@@ -839,11 +796,6 @@
     : CompilerLowerArenaState
     (unobserved (compiler-lower-arena-state-new))]
   [interns : ci.InternCompatState seed.intern-state]
-  [comptime-error-cache
-    : (__tl_dyn-array i64)
-    (observed-by
-      lower-comptime-error-id-cache-fingerprint
-      (lower-comptime-error-id-cache-empty))]
   [checked-pools
     : CompilerLowerCheckedPoolsState
     (observed-by
@@ -1320,14 +1272,6 @@
 
 (define (compiler-lower-state-size) : i64
   (comptime (size-of (type CompilerLowerState))))
-
-(define (lower-comptime-error-id-cache-fingerprint
-  [cache : (__tl_dyn-array i64)]) : i64
-  (let
-    [out : i64 0]
-    (for [index (iterator.range 0 lower-comptime-cache-size)]
-      (set! out (hash.combine out (hash.i64 (array-ref cache index)))))
-    out))
 
 (define (compiler-lower-checked-pools-state-fingerprint
   [handoff : CompilerLowerCheckedPoolsState]) : i64
@@ -9531,7 +9475,6 @@
   (lower-alias-symbol-memo-release! lower-state)
   (lower-reach-scratch-state-reset! lower-state)
   (lower-module-decl-index-reset! lower-state)
-  (lower-comptime-error-ids-reset! lower-state)
   (compiler-lower-state-set-debug-formals!
     lower-state
     (ir.CompilerDebugFormals.None))
@@ -13797,118 +13740,25 @@
 (define (lower-comptime-runtime-skip-module? [module : (& module str)]) : bool
   (string.eq module "stdlib.comptime"))
 
-(define (lower-comptime-error-ids-reset! [lower-state : CompilerLowerState]) : unit
-  (let
-    [cache : (__tl_dyn-array i64)
-      (compiler-lower-state-comptime-error-cache lower-state)]
-    (for [index (iterator.range 0 lower-comptime-cache-size)]
-      (set! (array-ref cache index) 0))
-    (set! (array-ref cache lower-comptime-cache-generation-index) -1)
-    (set! (array-ref cache lower-comptime-cache-table-id-index) -1)))
-
-(define (lower-comptime-error-ids-ensure!
-  [lower-state : CompilerLowerState]
-  [builtin-state : cbi.CompilerBuiltinIdsState]) : unit
-  (let
-    [intern-state : ci.InternCompatState
-      (compiler-lower-state-interns lower-state)]
-    [generation : i64 (ci.intern-compat-state-generation intern-state)]
-    [table-id : i64 (ci.intern-compat-state-table-id intern-state)]
-    [cache : (__tl_dyn-array i64)
-      (compiler-lower-state-comptime-error-cache lower-state)]
-    (unless
+;; Whether call-head declaration HEAD (`tc-call-head-binding`) is
+;; `stdlib.comptime.error` or `stdlib.comptime.comptime-error`.
+(define (lower-comptime-error-head? [ctx : tc_core.TcContext] [head : i64]) : bool
+  (if (< head 0)
+    false
+    (let
+      [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
       (and
-        (= (array-ref cache lower-comptime-cache-table-id-index) table-id)
-        (= (array-ref cache lower-comptime-cache-generation-index) generation))
-      (unless
-        (cbi.state-table-current-with? builtin-state generation table-id)
-        (io.panic "lower: builtin snapshot does not match intern owner"))
-      (set!
-        (array-ref cache lower-comptime-cache-id-index)
-        (cbi.state-ref builtin-state 94))
-      (set!
-        (array-ref cache lower-comptime-cache-comptime-dot-id-index)
-        (cbi.state-ref builtin-state 90))
-      (set!
-        (array-ref cache lower-comptime-cache-comptime-slash-id-index)
-        (cbi.state-ref builtin-state 90))
-      (set!
-        (array-ref cache lower-comptime-cache-comptime-error-dot-id-index)
-        (cbi.state-ref builtin-state 91))
-      (set!
-        (array-ref cache lower-comptime-cache-comptime-error-slash-id-index)
-        (cbi.state-ref builtin-state 91))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-dot-dot-id-index)
-        (cbi.state-ref builtin-state 149))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-dot-slash-id-index)
-        (cbi.state-ref builtin-state 149))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-slash-dot-id-index)
-        (cbi.state-ref builtin-state 149))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-slash-slash-id-index)
-        (cbi.state-ref builtin-state 149))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-error-dot-dot-id-index)
-        (cbi.state-ref builtin-state 150))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-error-dot-slash-id-index)
-        (cbi.state-ref builtin-state 150))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-error-slash-dot-id-index)
-        (cbi.state-ref builtin-state 150))
-      (set!
-        (array-ref cache lower-comptime-cache-stdlib-error-slash-slash-id-index)
-        (cbi.state-ref builtin-state 150))
-      ;; Publish the stamp last so readers never accept partially rebuilt IDs.
-      (set! (array-ref cache lower-comptime-cache-table-id-index) table-id)
-      (set! (array-ref cache lower-comptime-cache-generation-index) generation))))
-
-(define (lower-comptime-error-call-id-with-cache?
-  [lower-state : CompilerLowerState]
-  [id : i64]) : bool
-  (let
-    [cache : (__tl_dyn-array i64)
-      (compiler-lower-state-comptime-error-cache lower-state)]
-    (or
-      (= id (array-ref cache lower-comptime-cache-id-index))
-      (= id (array-ref cache lower-comptime-cache-comptime-dot-id-index))
-      (= id (array-ref cache lower-comptime-cache-comptime-slash-id-index))
-      (= id (array-ref cache lower-comptime-cache-comptime-error-dot-id-index))
-      (=
-        id
-        (array-ref cache lower-comptime-cache-comptime-error-slash-id-index))
-      (= id (array-ref cache lower-comptime-cache-stdlib-dot-dot-id-index))
-      (= id (array-ref cache lower-comptime-cache-stdlib-dot-slash-id-index))
-      (= id (array-ref cache lower-comptime-cache-stdlib-slash-dot-id-index))
-      (= id (array-ref cache lower-comptime-cache-stdlib-slash-slash-id-index))
-      (=
-        id
-        (array-ref cache lower-comptime-cache-stdlib-error-dot-dot-id-index))
-      (=
-        id
-        (array-ref cache lower-comptime-cache-stdlib-error-dot-slash-id-index))
-      (=
-        id
-        (array-ref cache lower-comptime-cache-stdlib-error-slash-dot-id-index))
-      (=
-        id
-        (array-ref cache lower-comptime-cache-stdlib-error-slash-slash-id-index)))))
-
-(define (lower-comptime-error-call-id?
-  [lower-state : CompilerLowerState]
-  [id : i64]) : bool
-  (lower-comptime-error-call-id-with-cache? lower-state id))
-
-(define (lower-comptime-error-source-or-lookup-id?
-  [lower-state : CompilerLowerState]
-  [source-id : i64]
-  [lookup-id : i64]) : bool
-  (or
-    (lower-comptime-error-call-id-with-cache? lower-state source-id)
-    (lower-comptime-error-call-id-with-cache? lower-state lookup-id)))
+        (=
+          (csym.compiler-symbols-owner-module-id-at-index-or symbols head -1)
+          cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+        (tc_core.tc-stdlib-provided? ctx head)
+        (let
+          [decl-name : String
+            (tc_core.tc-env-key-name-text
+              (csym.compiler-symbols-decl-name-id-at-index symbols head))]
+          (or
+            (tc_core.tc-qualified-name-base-eq? (& decl-name) "error")
+            (tc_core.tc-qualified-name-base-eq? (& decl-name) "comptime-error")))))))
 
 (define (lower-decl-kept-by-reach-or-dispatch?
   [lower-state : CompilerLowerState]
@@ -42186,6 +42036,12 @@
                         scope.type-env
                         raw-name)]
                     (cond
+                      [(lower-comptime-error-head? scope.ctx head)
+                        (Err
+                          (lower-err-at-id
+                            scope.ctx
+                            origin
+                            "lower: comptime-error is compile-time only"))]
                       [(> (string.string-length atomic-symbol) 0)
                         (lower-atomic-call
                           scope
@@ -42465,15 +42321,6 @@
                           args
                           result-ty
                           origin)]
-                      [(lower-comptime-error-source-or-lookup-id?
-                          (lower-state-owner state)
-                          source-id
-                          name-id)
-                        (Err
-                          (lower-err-at-id
-                            scope.ctx
-                            origin
-                            "lower: comptime-error is compile-time only"))]
                       [else
                         (lower-call-ordinary
                           scope
@@ -75818,7 +75665,9 @@
           (cond
             [(and
                 unshadowed
-                (lower-comptime-error-call-id? (lower-state-owner state) name))
+                (lower-comptime-error-head?
+                  scope.ctx
+                  (tc_core.tc-call-head-binding scope.ctx scope.type-env name)))
               (ResultLowerState.Err
                 (lower-err-at-id
                   (& scope.ctx)
@@ -83800,7 +83649,6 @@
   (let
     [intern-box : (Box ci.InternCompatState)
       (compiler-lower-state-interns-box driver.lower-state)]
-    (lower-comptime-error-ids-ensure! driver.lower-state driver.builtin-state)
     (cfg
       (any compile-profile test)
       (compiler-lower-profile-reset! driver.lower-state)
