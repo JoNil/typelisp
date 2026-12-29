@@ -571,7 +571,7 @@
         (make-array u8 32)
         false
         false
-        false
+        0
         -1
         -1)]
     (test.assert-true

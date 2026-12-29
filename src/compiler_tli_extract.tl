@@ -3825,9 +3825,7 @@
                                             : u8)))
                                       (let
                                         [pos : i64
-                                          (array-ref
-                                            (deref records)
-                                            owner-slot).foreign-callbacks.len]
+                                          (array-ref (deref records) owner-slot).foreign-callbacks.len]
                                         (str_map.insert-ref! seen key pos)
                                         (global_writes.push-ref!
                                           (&mut

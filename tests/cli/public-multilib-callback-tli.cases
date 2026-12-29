@@ -606,7 +606,7 @@ file mm/typelisp.pkg
   (kind "lib")
   (entry "src/lib.tl")
   (dependencies
-    (mb (path "../mb"))))
+    (mb "../mb")))
 end-file
 file mm/src/lib.tl
 (module mm.src.lib)
@@ -622,8 +622,8 @@ file two/typelisp.pkg
   (kind "lib")
   (entry "src/lib.tl")
   (dependencies
-    (mb (path "../mb"))
-    (mm (path "../mm"))))
+    (mb "../mb")
+    (mm "../mm")))
 end-file
 file two/src/safe.tl
 (module two.src.safe)
@@ -641,8 +641,8 @@ file two/src/evil.tl
 end-file
 file two/src/lib.tl
 (module two.src.lib)
-(import two.src.safe)
-(import two.src.evil)
+(import src.safe)
+(import src.evil)
 
 (define (touch) : i64
   0)
@@ -654,7 +654,7 @@ file app_evil/typelisp.pkg
   (kind "bin")
   (entry "src/main.tl")
   (dependencies
-    (two (path "../two"))))
+    (two "../two")))
 end-file
 file app_evil/src/main.tl
 (import stdlib.arena)
@@ -671,7 +671,7 @@ file app_safe/typelisp.pkg
   (kind "bin")
   (entry "src/main.tl")
   (dependencies
-    (two (path "../two"))))
+    (two "../two")))
 end-file
 file app_safe/src/main.tl
 (import stdlib.arena)
@@ -724,7 +724,7 @@ file app_hooks_std/typelisp.pkg
   (kind "bin")
   (entry "src/main.tl")
   (dependencies
-    (hooks_std (path "../hooks_std"))))
+    (hooks_std "../hooks_std")))
 end-file
 file app_hooks_std/src/main.tl
 (import stdlib.arena)
@@ -764,7 +764,7 @@ file app_dep_mut/typelisp.pkg
   (kind "bin")
   (entry "src/main.tl")
   (dependencies
-    (dep_mut (path "../dep_mut"))))
+    (dep_mut "../dep_mut")))
 end-file
 file app_dep_mut/src/main.tl
 (import stdlib.byte_buf_core as bbc)
@@ -786,7 +786,7 @@ file app_dep_mut_safe/typelisp.pkg
   (kind "bin")
   (entry "src/main.tl")
   (dependencies
-    (dep_mut (path "../dep_mut"))))
+    (dep_mut "../dep_mut")))
 end-file
 file app_dep_mut_safe/src/main.tl
 (import stdlib.byte_buf_core as bbc)

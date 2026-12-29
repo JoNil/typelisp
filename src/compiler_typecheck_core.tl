@@ -112359,9 +112359,7 @@
             (effect_words.push-ref!
               (&mut collector.arena-callback-refs)
               collector.declaration)
-            (effect_words.push-ref!
-              (&mut collector.arena-callback-refs)
-              target))
+            (effect_words.push-ref! (&mut collector.arena-callback-refs) target))
           (when
             (!= (array-ref collector.collected indirect) 0)
             (tc-global-effect-enqueue! collector target)))
@@ -114291,9 +114289,7 @@
   [module-id : i64]
   [name : i64]
   [decl-unsafe? : bool]) : unit
-  (when
-    (or (>= collector.foreign 0) (> collector.flowing 0))
-    (return unit))
+  (when (or (>= collector.foreign 0) (> collector.flowing 0)) (return unit))
   (let
     [cb-flags : i64
       (tc-with-tli-facts
@@ -114314,8 +114310,7 @@
           (!= (bit-and cb-flags tli.tli-fn-spawn-callback) 0)
           (not decl-unsafe?))
         (let
-          [bucket : i64
-            (tc-spawn-global-decl-bucket! owner collector index)]
+          [bucket : i64 (tc-spawn-global-decl-bucket! owner collector index)]
           (tc-spawn-global-mark-callback! collector.spawn-state index)
           (global_effects.add-call! (&mut collector.graph) bucket index)))
       (when
@@ -120570,6 +120565,7 @@
           (deref state).count)]
       [assumed-len : i64 facts.arena-assumed.len]
       [buckets : effect_words.Vec (effect_words.new)]
+      [bucket-reaches : effect_words.Vec (effect_words.new)]
       [bucket-starts : (__tl_dyn-array i64) (__tl_make-array i64 assumed-len)]
       [bucket-ends : (__tl_dyn-array i64) (__tl_make-array i64 assumed-len)]
       [own : effect_words.Vec (effect_words.new)]
@@ -120585,14 +120581,27 @@
           [calls : (& facts (__tl_dyn-array i64))
             (tli_hydrate.tli-hydrated-facts-arena-call-set (& facts) slot)]
           (for [entry (iterator.range 0 (array-length (deref calls)))]
-            (effect_words.push-ref!
-              (&mut buckets)
-              (tc-tli-arena-call-node
-                ctx
-                state
-                (& facts)
-                (array-ref (deref calls) entry)
-                true))))
+            (let
+              [type-idx : i64 (array-ref (deref calls) entry)]
+              [call-ty : ast.AstType
+                (tli_hydrate.tli-hydrate-type
+                  (tli_hydrate.tli-hydrated-facts-arena-call-type
+                    (& facts)
+                    type-idx))]
+              [reach? : bool
+                (match (tc-type-strip-region-ref
+                  (& (tc-resolve-type-ref ctx (& call-ty))))
+                  [(Func ps _)
+                    (tc-types-reach-writable-storage? ctx ps -1 false true Nil)]
+                  [_ true])]
+              (effect_words.push-ref!
+                (&mut buckets)
+                (tc-tli-arena-call-node ctx state (& facts) type-idx true))
+              (effect_words.push-ref!
+                (&mut bucket-reaches)
+                (if reach?
+                  1
+                  0)))))
         (set! (array-ref bucket-ends at) (effect_words.len (& buckets))))
       (when (= (effect_words.len (& buckets)) 0) (return unit))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
@@ -120642,14 +120651,28 @@
                         (tli_hydrate.tli-hydrated-facts-fn-summary-at
                           (& facts)
                           fn-slot)]
-                      [fl : i64
-                        (if (!=
-                          (bit-and
-                            row.own-callback-flags
-                            tli.tli-fn-arena-callback)
-                          0)
-                          1
+                      [stores-global? : bool
+                        (tc-arena-store-stores? state indirect index false)]
+                      [is-lambda? : bool
+                        (string.is-string-prefix-at
+                          (& (tc-global-effect-node-name ctx index))
+                          "<lambda "
                           0)]
+                      [fl : i64
+                        (+
+                          (if (!=
+                            (bit-and
+                              row.own-callback-flags
+                              tli.tli-fn-arena-callback)
+                            0)
+                            1
+                            0)
+                          (if stores-global?
+                            2
+                            0)
+                          (if is-lambda?
+                            8
+                            0))]
                       (effect_words.push-ref! (&mut ext-storing) index)
                       (effect_words.push-ref! (&mut ext-gids) row.record-index)
                       (effect_words.push-ref! (&mut ext-flags) fl)))))]
@@ -120665,6 +120688,8 @@
                   (let
                     [own-cb? : bool
                       (tc_i64_i64_map.contains? (& stdlib-own-cb) index)]
+                    [stores-global? : bool
+                      (tc-arena-store-stores? state indirect index false)]
                     [owner-mid : i64
                       (csym.compiler-symbols-owner-module-id-at-index-or
                         (tc-context-symbols ctx)
@@ -120675,9 +120700,14 @@
                     (effect_words.push-ref! (&mut ext-gids) owner-mid)
                     (effect_words.push-ref!
                       (&mut ext-flags)
-                      (if own-cb?
-                        5
-                        4))))
+                      (+
+                        4
+                        (if own-cb?
+                          1
+                          0)
+                        (if stores-global?
+                          2
+                          0)))))
                 (effect_words.push-ref! (&mut own) index))]
             [(Err _) unit])))
       ;; Collecting the buckets makes the nodes of this program's lambdas.
@@ -120712,21 +120742,24 @@
                         (& seen))]
                     (tc-arena-store-reachable-stdlib-modules ctx (& roots)))
                   (tc_i64_i64_map.with-capacity 0))]
-              [marker : i64 (- (- -1 (shl 1 50)) at)]
+              [marker-global : i64 (- (- -1 (shl 1 50)) (* at 2))]
+              [marker-arg : i64 (- (- -1 (shl 1 50)) (+ (* at 2) 1))]
               [graph : global_effects.Graph (tc-arena-store-query-graph state)]
               [enclosing : i64 (arena.tl_arena_current)]
               (unsafe
                 (arena.tl_arena_set (deref state).arena))
               (for [k (iterator.range 0 (effect_words.len (& own-storing)))]
-                (global_effects.add-write!
-                  (&mut graph)
-                  (effect_words.get (& own-storing) k 0)
-                  marker))
+                (let
+                  [node : i64 (effect_words.get (& own-storing) k 0)]
+                  (global_effects.add-write! (&mut graph) node marker-global)
+                  (global_effects.add-write! (&mut graph) node marker-arg)))
               (for [k (iterator.range 0 (effect_words.len (& ext-storing)))]
                 (let
                   [fl : i64 (effect_words.get (& ext-flags) k 0)]
                   [own-cb? : bool (!= (bit-and fl 1) 0)]
+                  [stores-global? : bool (!= (bit-and fl 2) 0)]
                   [src-stdlib? : bool (!= (bit-and fl 4) 0)]
+                  [is-lambda? : bool (!= (bit-and fl 8) 0)]
                   [fg : i64 (effect_words.get (& ext-gids) k -1)]
                   [already-checked? : bool
                     (and
@@ -120739,16 +120772,25 @@
                           (array-ref seen fg))))]
                   (unless
                     already-checked?
-                    (global_effects.add-write!
-                      (&mut graph)
-                      (effect_words.get (& ext-storing) k 0)
-                      marker))))
+                    (let
+                      [node : i64 (effect_words.get (& ext-storing) k 0)]
+                      (global_effects.add-write! (&mut graph) node marker-arg)
+                      (when
+                        (or stores-global? is-lambda?)
+                        (global_effects.add-write!
+                          (&mut graph)
+                          node
+                          marker-global))))))
               (tc-arena-store-set-query-graph! state graph)
               (unsafe
                 (arena.tl_arena_set enclosing))
               (for [bi (iterator.range b-start b-end)]
                 (let
                   [bucket : i64 (effect_words.get (& buckets) bi 0)]
+                  [marker : i64
+                    (if (!= (effect_words.get (& bucket-reaches) bi 0) 0)
+                      marker-arg
+                      marker-global)]
                   [path : effect_words.Vec
                     (tc-arena-store-witness! state bucket marker)]
                   [found : i64
