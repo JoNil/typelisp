@@ -7,7 +7,8 @@
 ;; so ordinary compiles do not gain runtime data or entry instructions.
 (import stdlib.profile)
 
-(extern (compiler-startup-clock-process-entry) : i64 (:symbol "tl_startup_profile_process_entry_tick"))
+(unsafe
+  (extern (compiler-startup-clock-process-entry) : i64 (:symbol "tl_startup_profile_process_entry_tick") (:safe)))
 
 (define compiler-startup-clock-globals-start-tick : i64
   (profile.now-ticks))

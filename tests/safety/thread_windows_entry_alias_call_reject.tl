@@ -4,5 +4,7 @@
 
 (define (main) : i64
   (let
-    [entry : (CFunc unsafe-non-null (-> i64 i64)) thread.thread-windows-entry]
+    [entry : (CFunc unsafe-non-null (-> i64 i64))
+      (unsafe
+        thread.thread-windows-entry)]
     (entry 0)))

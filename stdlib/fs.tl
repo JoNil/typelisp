@@ -226,12 +226,16 @@
   (unsafe
     (extern (fs-win-delete-file [arg0 : (Ptr u16)]) : i32 (:symbol "DeleteFileW"))))
 
-(cfg windows (extern (fs-win-get-last-error) : i32 (:symbol "GetLastError")))
+(cfg
+  windows
+  (unsafe
+    (extern (fs-win-get-last-error) : i32 (:symbol "GetLastError") (:safe))))
 
 ;: Windows kernel32 blocking `Sleep` binding for transient-failure retries.
 (cfg
   windows
-  (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep")))
+  (unsafe
+    (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep") (:safe))))
 
 ;: Attempts a Windows rename makes before reporting a transient failure: at
 ;: most 100 ms of sleep. Windows refuses to move a directory while a descendant
@@ -466,7 +470,8 @@
         (fs-windows-delete-entry path true)))))
 
 ;: Windows `GetCurrentProcessId` binding for process ids.
-(extern (fs-windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId"))
+(unsafe
+  (extern (fs-windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId") (:safe)))
 
 ;: Windows `GetCurrentDirectoryA` binding for current-directory lookup.
 (unsafe
@@ -484,7 +489,8 @@
 
 (cfg
   windows
-  (extern (fs-win-are-file-apis-ansi) : i32 (:symbol "AreFileApisANSI")))
+  (unsafe
+    (extern (fs-win-are-file-apis-ansi) : i32 (:symbol "AreFileApisANSI") (:safe))))
 
 (cfg
   windows
@@ -3970,7 +3976,8 @@
 
 (cfg
   (all test windows)
-  (extern (fs-test-win-tick-count) : u64 (:symbol "GetTickCount64")))
+  (unsafe
+    (extern (fs-test-win-tick-count) : u64 (:symbol "GetTickCount64") (:safe))))
 
 ;: Check the exact requested sleep separately from elapsed time on the host.
 (cfg

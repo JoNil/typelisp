@@ -2739,13 +2739,25 @@
 (define (native-wait-table [table : ws.WinsockTable] [image : u64]) : ws.WinsockTable
   (set!
     table.cleanup
-    (c-fn-check (ws.winsock-lookup-cleanup image (ffi.cstr "udp_test_cleanup"))))
+    (c-fn-check
+      (let
+        [name : (Ptr u8) (ffi.cstr "udp_test_cleanup")]
+        (unsafe
+          (ws.winsock-lookup-cleanup image name)))))
   (set!
     table.close
-    (c-fn-check (ws.winsock-lookup-close image (ffi.cstr "udp_test_close"))))
+    (c-fn-check
+      (let
+        [name : (Ptr u8) (ffi.cstr "udp_test_close")]
+        (unsafe
+          (ws.winsock-lookup-close image name)))))
   (set!
     table.select
-    (c-fn-check (ws.winsock-lookup-select image (ffi.cstr "udp_test_select"))))
+    (c-fn-check
+      (let
+        [name : (Ptr u8) (ffi.cstr "udp_test_select")]
+        (unsafe
+          (ws.winsock-lookup-select image name)))))
   table)
 
 (define (run-native-waits
@@ -2817,55 +2829,80 @@
               (set!
                 table.startup
                 (c-fn-check
-                  (ws.winsock-lookup-startup
-                    image
-                    (ffi.cstr "udp_test_startup"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_startup")]
+                    (unsafe
+                      (ws.winsock-lookup-startup image name)))))
               (set!
                 table.socket
                 (c-fn-check
-                  (ws.winsock-lookup-socket image (ffi.cstr "udp_test_socket"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_socket")]
+                    (unsafe
+                      (ws.winsock-lookup-socket image name)))))
               (set!
                 table.ioctl
                 (c-fn-check
-                  (ws.winsock-lookup-ioctl image (ffi.cstr "udp_test_ioctl"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_ioctl")]
+                    (unsafe
+                      (ws.winsock-lookup-ioctl image name)))))
               (set!
                 table.set-option
                 (c-fn-check
-                  (ws.winsock-lookup-set-option image (ffi.cstr "udp_test_set"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_set")]
+                    (unsafe
+                      (ws.winsock-lookup-set-option image name)))))
               (set!
                 table.bind
                 (c-fn-check
-                  (ws.winsock-lookup-bind image (ffi.cstr "udp_test_bind"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_bind")]
+                    (unsafe
+                      (ws.winsock-lookup-bind image name)))))
               (set!
                 table.peer-name
                 (c-fn-check
-                  (ws.winsock-lookup-peer-name image (ffi.cstr "udp_test_peer"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_peer")]
+                    (unsafe
+                      (ws.winsock-lookup-peer-name image name)))))
               (set!
                 table.receive-from
                 (c-fn-check
-                  (ws.winsock-lookup-receive-from
-                    image
-                    (ffi.cstr "udp_test_receive"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_receive")]
+                    (unsafe
+                      (ws.winsock-lookup-receive-from image name)))))
               (set!
                 table.send-to
                 (c-fn-check
-                  (ws.winsock-lookup-send-to image (ffi.cstr "udp_test_send"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_send")]
+                    (unsafe
+                      (ws.winsock-lookup-send-to image name)))))
               (set!
                 table.get-option
                 (c-fn-check
-                  (ws.winsock-lookup-get-option image (ffi.cstr "udp_test_get"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_get")]
+                    (unsafe
+                      (ws.winsock-lookup-get-option image name)))))
               (set!
                 table.duplicate-socket
                 (c-fn-check
-                  (ws.winsock-lookup-duplicate-socket
-                    image
-                    (ffi.cstr "udp_test_duplicate"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_duplicate")]
+                    (unsafe
+                      (ws.winsock-lookup-duplicate-socket image name)))))
               (set!
                 table.last-error
                 (c-fn-check
-                  (ws.winsock-lookup-last-error
-                    image
-                    (ffi.cstr "udp_test_error"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "udp_test_error")]
+                    (unsafe
+                      (ws.winsock-lookup-last-error image name)))))
               (unsafe
                 (ws.winsock-write-published-table! table))
               (run-cases)
@@ -2873,31 +2910,45 @@
               (set!
                 table.connect
                 (c-fn-check
-                  (ws.winsock-lookup-connect
-                    image
-                    (ffi.cstr "tcp_test_connect"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "tcp_test_connect")]
+                    (unsafe
+                      (ws.winsock-lookup-connect image name)))))
               (set!
                 table.listen
                 (c-fn-check
-                  (ws.winsock-lookup-listen image (ffi.cstr "tcp_test_listen"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "tcp_test_listen")]
+                    (unsafe
+                      (ws.winsock-lookup-listen image name)))))
               (set!
                 table.accept
                 (c-fn-check
-                  (ws.winsock-lookup-accept image (ffi.cstr "tcp_test_accept"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "tcp_test_accept")]
+                    (unsafe
+                      (ws.winsock-lookup-accept image name)))))
               (set!
                 table.receive
                 (c-fn-check
-                  (ws.winsock-lookup-receive image (ffi.cstr "tcp_test_read"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "tcp_test_read")]
+                    (unsafe
+                      (ws.winsock-lookup-receive image name)))))
               (set!
                 table.send
                 (c-fn-check
-                  (ws.winsock-lookup-send image (ffi.cstr "tcp_test_write"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "tcp_test_write")]
+                    (unsafe
+                      (ws.winsock-lookup-send image name)))))
               (set!
                 table.shutdown
                 (c-fn-check
-                  (ws.winsock-lookup-shutdown
-                    image
-                    (ffi.cstr "tcp_test_shutdown"))))
+                  (let
+                    [name : (Ptr u8) (ffi.cstr "tcp_test_shutdown")]
+                    (unsafe
+                      (ws.winsock-lookup-shutdown image name)))))
               (unsafe
                 (ws.winsock-write-published-table! table))
               (udp-transfer-matrix 4)

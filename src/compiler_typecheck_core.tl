@@ -103233,7 +103233,18 @@
             [(TcMaybeString.Some foreign) (TcSelectedResult.Err foreign sink)]
             [(TcMaybeString.No) (TcSelectedResult.Err message sink)]))]
       [(ResultTcBinding.Ok var-ty _ origin)
-        ;; Unsafe extern data is written, as it is read, only in `unsafe`.
+        (when
+          (and
+            (match (& var-ty)
+              [(ast.AstType.Func _ _) true]
+              [_ false])
+            (tc-set-function-declaration? ctx env name))
+          (return
+            (TcSelectedResult.Err
+              (tc-set-function-declaration-message ctx name)
+              sink)))
+        ;; Unsafe extern data is written, as it is read, only in `unsafe`,
+        ;; and only by its owner: that rule is reported first.
         (when
           (match (& origin)
             [(TcBindingOrigin.Unrepresented)
@@ -103244,165 +103255,164 @@
             [_ false])
           (match (tc-var-binding-lookup-mode ctx env name true)
             [(ResultTcBinding.Err message)
-              (return (TcSelectedResult.Err message sink))]
+              (let
+                [handle : i64 (tc-selected-value-symbol-handle ctx name)]
+                (return
+                  (TcSelectedResult.Err
+                    (if (tc-module-ids-same?
+                      (tc-move-global-owner-module-id ctx handle)
+                      (tc-context-module-id ctx))
+                      message
+                      (str_cat.str-cat
+                        (tc-move-foreign-global-write-head)
+                        "assign to"
+                        (tc-move-foreign-global-write-tail ctx name handle)))
+                    sink)))]
             [_ unit]))
-        (if (and
-          (match (& var-ty)
-            [(ast.AstType.Func _ _) true]
-            [_ false])
-          (tc-set-function-declaration? ctx env name))
-          (TcSelectedResult.Err
-            (tc-set-function-declaration-message ctx name)
-            sink)
-          (match (match (tc-selected-set-view
-            ctx
-            env
-            (& origin)
-            (& var-ty)
-            sink)
-            [(TcSelectedCounted.Counted view next)
-              (if (= view 0)
-                (tc-infer-selected-operand-id
-                  ctx
-                  env
-                  value-id
-                  (ast.AstMaybeType.Some var-ty)
-                  (& source)
-                  next)
-                (TcSelectedResult.Err
-                  (tc-set-view-message ctx name (& source))
-                  next))])
-            [(TcSelectedResult.Err message next)
-              (TcSelectedResult.Err message next)]
-            [(TcSelectedResult.Ok value-ty child next)
-              (match (tc-set-value-ok ctx env name value var-ty value-ty)
-                [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
-                [(ResultTcUnit.Ok)
-                  (when
-                    (match (& next)
-                      [(TcSelectedSink.Query) true]
-                      [_ false])
-                    (return
-                      (tc-selected-unrepresented
-                        (ResultTcType.Ok ast.AstType.Unit)
-                        next)))
-                  (let
-                    ;; A module value is assigned in its static place.
-                    [global : i64
-                      (match (& origin)
-                        [(TcBindingOrigin.Unrepresented)
-                          (tc-selected-global-index ctx env name)]
-                        [_ -1])]
-                    (cond
-                      ;; Types compare as the graph sees them: a binder of a
-                      ;; Copy value read through a reference (`(in p T)`)
-                      ;; holds a plain `T` (`tc-selected-canonical-type`).
-                      [(not
-                          (tc-selected-same-type?
-                            (tc-selected-canonical-type ctx var-ty)
-                            (tc-selected-canonical-type ctx value-ty)))
+        (match (match (tc-selected-set-view ctx env (& origin) (& var-ty) sink)
+          [(TcSelectedCounted.Counted view next)
+            (if (= view 0)
+              (tc-infer-selected-operand-id
+                ctx
+                env
+                value-id
+                (ast.AstMaybeType.Some var-ty)
+                (& source)
+                next)
+              (TcSelectedResult.Err
+                (tc-set-view-message ctx name (& source))
+                next))])
+          [(TcSelectedResult.Err message next)
+            (TcSelectedResult.Err message next)]
+          [(TcSelectedResult.Ok value-ty child next)
+            (match (tc-set-value-ok ctx env name value var-ty value-ty)
+              [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
+              [(ResultTcUnit.Ok)
+                (when
+                  (match (& next)
+                    [(TcSelectedSink.Query) true]
+                    [_ false])
+                  (return
+                    (tc-selected-unrepresented
+                      (ResultTcType.Ok ast.AstType.Unit)
+                      next)))
+                (let
+                  ;; A module value is assigned in its static place.
+                  [global : i64
+                    (match (& origin)
+                      [(TcBindingOrigin.Unrepresented)
+                        (tc-selected-global-index ctx env name)]
+                      [_ -1])]
+                  (cond
+                    ;; Types compare as the graph sees them: a binder of a
+                    ;; Copy value read through a reference (`(in p T)`)
+                    ;; holds a plain `T` (`tc-selected-canonical-type`).
+                    [(not
+                        (tc-selected-same-type?
+                          (tc-selected-canonical-type ctx var-ty)
+                          (tc-selected-canonical-type ctx value-ty)))
+                      (TcSelectedResult.Ok
+                        ast.AstType.Unit
+                        (tc-selected-occ-none)
+                        next)]
+                    [(>= global 0)
+                      (match (tc-selected-global-place-of
+                        ctx
+                        (& var-ty)
+                        global
+                        name
+                        (& source)
+                        next)
+                        [(TcSelectedPlaceResult.Err message after)
+                          (TcSelectedResult.Err message after)]
+                        [(TcSelectedPlaceResult.Ok _ place after)
+                          (if tc-atomic-arena-owner-seen?
+                            (let
+                              [owners : TcNameIdList
+                                (tc-store-thread-user-atomic-owners
+                                  ctx
+                                  env
+                                  (& value-ty)
+                                  (& var-ty))]
+                              (tc-selected-with-unjoined-thread-users
+                                ctx
+                                env
+                                owners
+                                syntax
+                                (& source)
+                                (tc-selected-place-assign
+                                  (ResultTcType.Ok ast.AstType.Unit)
+                                  false
+                                  syntax
+                                  (tc-ownership-source-copy (& source))
+                                  place
+                                  child
+                                  after)))
+                            (tc-selected-place-assign
+                              (ResultTcType.Ok ast.AstType.Unit)
+                              false
+                              syntax
+                              source
+                              place
+                              child
+                              after))])]
+                    ;; Extern data is foreign static storage: safe code
+                    ;; cannot borrow it and a raw pointer carries no loan,
+                    ;; so a store to it is a raw write of its value.
+                    [(and
+                        (match (& origin)
+                          [(TcBindingOrigin.Unrepresented) true]
+                          [_ false])
+                        (let
+                          [handle : i64
+                            (tc-selected-value-symbol-handle ctx name)]
+                          (and
+                            (csym.compiler-symbols-handle-found? handle)
+                            (=
+                              (csym.compiler-symbol-handle-kind handle)
+                              (csym.compiler-symbol-kind-extern)))))
+                      (if (tc-selected-occ-selected? child)
+                        (let
+                          [id : typed.TypedOccurrenceId
+                            (tc-selected-occ-id child)]
+                          (tc-selected-publish
+                            (ResultTcType.Ok ast.AstType.Unit)
+                            syntax
+                            (& source)
+                            (typed.TypedOperation.Primitive
+                              (typed.TypedPrimitive.RawWrite 1))
+                            (__tl_make-array id)
+                            next))
                         (TcSelectedResult.Ok
                           ast.AstType.Unit
                           (tc-selected-occ-none)
-                          next)]
-                      [(>= global 0)
-                        (match (tc-selected-global-place-of
+                          next))]
+                    [else
+                      (if tc-atomic-arena-owner-seen?
+                        (tc-selected-with-unjoined-thread-users
                           ctx
-                          (& var-ty)
-                          global
-                          name
-                          (& source)
-                          next)
-                          [(TcSelectedPlaceResult.Err message after)
-                            (TcSelectedResult.Err message after)]
-                          [(TcSelectedPlaceResult.Ok _ place after)
-                            (if tc-atomic-arena-owner-seen?
-                              (let
-                                [owners : TcNameIdList
-                                  (tc-store-thread-user-atomic-owners
-                                    ctx
-                                    env
-                                    (& value-ty)
-                                    (& var-ty))]
-                                (tc-selected-with-unjoined-thread-users
-                                  ctx
-                                  env
-                                  owners
-                                  syntax
-                                  (& source)
-                                  (tc-selected-place-assign
-                                    (ResultTcType.Ok ast.AstType.Unit)
-                                    false
-                                    syntax
-                                    (tc-ownership-source-copy (& source))
-                                    place
-                                    child
-                                    after)))
-                              (tc-selected-place-assign
-                                (ResultTcType.Ok ast.AstType.Unit)
-                                false
-                                syntax
-                                source
-                                place
-                                child
-                                after))])]
-                      ;; Extern data is foreign static storage: safe code
-                      ;; cannot borrow it and a raw pointer carries no loan,
-                      ;; so a store to it is a raw write of its value.
-                      [(and
-                          (match (& origin)
-                            [(TcBindingOrigin.Unrepresented) true]
-                            [_ false])
-                          (let
-                            [handle : i64
-                              (tc-selected-value-symbol-handle ctx name)]
-                            (and
-                              (csym.compiler-symbols-handle-found? handle)
-                              (=
-                                (csym.compiler-symbol-handle-kind handle)
-                                (csym.compiler-symbol-kind-extern)))))
-                        (if (tc-selected-occ-selected? child)
-                          (let
-                            [id : typed.TypedOccurrenceId
-                              (tc-selected-occ-id child)]
-                            (tc-selected-publish
-                              (ResultTcType.Ok ast.AstType.Unit)
-                              syntax
-                              (& source)
-                              (typed.TypedOperation.Primitive
-                                (typed.TypedPrimitive.RawWrite 1))
-                              (__tl_make-array id)
-                              next))
-                          (TcSelectedResult.Ok
-                            ast.AstType.Unit
-                            (tc-selected-occ-none)
-                            next))]
-                      [else
-                        (if tc-atomic-arena-owner-seen?
-                          (tc-selected-with-unjoined-thread-users
+                          env
+                          (tc-erased-func-thread-user-atomic-owners
                             ctx
                             env
-                            (tc-erased-func-thread-user-atomic-owners
-                              ctx
-                              env
-                              (& value-ty)
-                              (& var-ty))
-                            syntax
-                            (& source)
-                            (tc-selected-assignment
-                              env
-                              origin
-                              child
-                              syntax
-                              (& source)
-                              next))
+                            (& value-ty)
+                            (& var-ty))
+                          syntax
+                          (& source)
                           (tc-selected-assignment
                             env
                             origin
                             child
                             syntax
                             (& source)
-                            next))]))])]))])))
+                            next))
+                        (tc-selected-assignment
+                          env
+                          origin
+                          child
+                          syntax
+                          (& source)
+                          next))]))])])])))
 
 (define (tc-for-owned-step-guarded? [ctx : TcContext] [done-id : i64]) : bool
   ;; A step whose done slot is the literal `true` is already guarded by its

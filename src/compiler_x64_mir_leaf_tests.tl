@@ -4817,7 +4817,7 @@
   mir-tail-merge-shares-runtime-abort-guards-at-o2-only
   (let
     [src
-      "(extern (tl_oob_abort) : never)
+      "(unsafe (extern (tl_oob_abort) : never (:safe)))
 (define (guarded [n : i64]) (:cold) : i64
   (when (< n 0) (tl_oob_abort))
   (when (< n 4) (tl_oob_abort))
@@ -5066,10 +5066,10 @@
   ;; The sixth argument's two words do not fit in %r9, so both go to the stack
   ;; and the seventh argument takes %r9, as the legacy bank walk places them.
   (match (test_support.compiler-backend-lower-source-for-target
-    "(extern (str-sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [m : String] [g : i64]) : i64
-  (:symbol \"str_sink_c\"))
+    "(unsafe (extern (str-sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [m : String] [g : i64]) : i64
+  (:symbol \"str_sink_c\")))
 (define (str_platform [m : String] [k : i64]) (:cold) : i64
-  (str-sink 1 2 3 4 5 m k))
+  (unsafe (str-sink 1 2 3 4 5 m k)))
 (define (main) : i64 (str_platform \"abc\" 7))
 "
     (be_state.CompilerBackendTarget.Linux))
@@ -17247,7 +17247,7 @@ entry:
   ;; Item 5: volatile-store indexed address emits store-r directly without lea.
   (let
     [src
-      "(extern (vstore32 [p : (MutPtr i32)] [v : i32]) : unit (:symbol \"tl_volatile_i32_store_ptr\"))
+      "(unsafe (extern (vstore32 [p : (MutPtr i32)] [v : i32]) : unit (:symbol \"tl_volatile_i32_store_ptr\")))
 (define (wipe_idx [buf : (MutPtr u8)] [n : i64]) (:cold) : unit
   (let [i : i64 0]
     (while (< i n)
@@ -17593,10 +17593,10 @@ exit:
       "(defstruct Words24 (:repr c) (a i64) (b i64) (c i64))
 (define global-f64 : f64 9.0)
 (define global-f32 : f32 (cast 8.0 : f32))
-(extern words-f64 (:symbol \"tl_cabi_gf_words_f64\") : (CFunc non-null (-> Words24 f64 i64)))
-(extern words-f32 (:symbol \"tl_cabi_gf_words_f32\") : (CFunc non-null (-> Words24 f32 i64)))
-(define (pointer-f64) (:cold) : i64 (words-f64 (Words24 1 2 3) global-f64))
-(define (pointer-f32) (:cold) : i64 (words-f32 (Words24 1 2 3) global-f32))
+(unsafe (extern words-f64 (:symbol \"tl_cabi_gf_words_f64\") : (CFunc non-null (-> Words24 f64 i64))))
+(unsafe (extern words-f32 (:symbol \"tl_cabi_gf_words_f32\") : (CFunc non-null (-> Words24 f32 i64))))
+(define (pointer-f64) (:cold) : i64 ((unsafe words-f64) (Words24 1 2 3) global-f64))
+(define (pointer-f32) (:cold) : i64 ((unsafe words-f32) (Words24 1 2 3) global-f32))
 (define (main) : i64 (+ (pointer-f64) (pointer-f32)))"]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
     [printed (mir_print.mir-object-unit-print-asm (& u))]
@@ -20488,22 +20488,22 @@ _tl_start:
 (defstruct Bytes3 (:repr c) (a u8) (b u8) (c u8))
 (defstruct Bytes9 (:repr c) (a Bytes3) (b Bytes3) (c Bytes3))
 (defstruct Bytes27 (:repr c) (a Bytes9) (b Bytes9) (c Bytes9))
-(extern (f3-w24 [a : f64] [b : f64] [c : f64] [t : Words24]) : i64 (:symbol \"tl_cabi_stack_f3_w24\"))
-(extern (f4-b27 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) : i64 (:symbol \"tl_cabi_stack_f4_b27\"))
-(extern (full [a : f64] [b : f64] [c : f64] [d : f64] [e : f64] [f : f64] [g : f64] [h : f64] [i : i64] [t : Words24] [u : Words40]) : i64 (:symbol \"tl_cabi_stack_full\"))
-(extern (two [a : f64] [b : f64] [t : Words40]) : i64 (:symbol \"tl_cabi_stack_two\"))
+(unsafe (extern (f3-w24 [a : f64] [b : f64] [c : f64] [t : Words24]) : i64 (:symbol \"tl_cabi_stack_f3_w24\")))
+(unsafe (extern (f4-b27 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) : i64 (:symbol \"tl_cabi_stack_f4_b27\")))
+(unsafe (extern (full [a : f64] [b : f64] [c : f64] [d : f64] [e : f64] [f : f64] [g : f64] [h : f64] [i : i64] [t : Words24] [u : Words40]) : i64 (:symbol \"tl_cabi_stack_full\")))
+(unsafe (extern (two [a : f64] [b : f64] [t : Words40]) : i64 (:symbol \"tl_cabi_stack_two\")))
 (define (call-two [a : f64] [b : f64] [t : Words40]) (:cold) : i64
-  (two b a t))
+  (unsafe (two b a t)))
 (define (call-f3 [a : f64] [b : f64] [c : f64] [t : Words24]) (:cold) : i64
-  (f3-w24 a b c t))
+  (unsafe (f3-w24 a b c t)))
 (define (call-f4 [a : f32] [b : f64] [c : f32] [d : f64] [t : Bytes27]) (:cold) : i64
-  (f4-b27 a b c d t))
+  (unsafe (f4-b27 a b c d t)))
 (define (call-full [a : f64] [b : f64] [c : f64] [d : f64] [e : f64] [f : f64] [g : f64] [h : f64] [i : i64] [t : Words24] [u : Words40]) (:cold) : i64
-  (full a b c d e f g h i t u))
+  (unsafe (full a b c d e f g h i t u)))
 (define (copy40-extra [u : Words40]) (:cold) : i64
   (let
     [u2 : Words40 u]
-    (full 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9 (Words24 1 2 3) u2)))
+    (let [t (Words24 1 2 3)] (unsafe (full 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9 t u2)))))
 (define (main) : i64
   (let
     [w24 : Words24 (Words24 10 11 12)]
@@ -22398,14 +22398,14 @@ dead:
     [src
       "(defstruct Pair (:repr c) (a i64) (b f64))
 (defstruct Words (:repr c) (a i64) (b i64) (c i64))
-(extern (take [k : i64] [w : Words] [p : Pair]) : i64 (:symbol \"t_take\"))
-(extern (give [k : i64]) : Pair (:symbol \"t_give\"))
-(extern (vary [k : i32] ...) : i32 (:symbol \"t_vary\"))
-(extern take-ptr (:symbol \"t_take_ptr\") : (CFunc non-null (-> i64 Words Pair i64)))
-(define (direct [k : i64]) (:cold) : i64 (take k (Words 1 2 3) (Pair 4 5.0)))
-(define (through [k : i64]) (:cold) : i64 (take-ptr k (Words 1 2 3) (Pair 4 5.0)))
-(define (result [k : i64]) (:cold) : i64 (let [p : Pair (give k)] (+ p.a (cast p.b : i64))))
-(define (many [k : i32] [x : f64]) (:cold) : i32 (vary k x k x))
+(unsafe (extern (take [k : i64] [w : Words] [p : Pair]) : i64 (:symbol \"t_take\")))
+(unsafe (extern (give [k : i64]) : Pair (:symbol \"t_give\")))
+(unsafe (extern (vary [k : i32] ...) : i32 (:symbol \"t_vary\")))
+(unsafe (extern take-ptr (:symbol \"t_take_ptr\") : (CFunc non-null (-> i64 Words Pair i64))))
+(define (direct [k : i64]) (:cold) : i64 (let [w (Words 1 2 3)] [p (Pair 4 5.0)] (unsafe (take k w p))))
+(define (through [k : i64]) (:cold) : i64 ((unsafe take-ptr) k (Words 1 2 3) (Pair 4 5.0)))
+(define (result [k : i64]) (:cold) : i64 (let [p : Pair (unsafe (give k))] (+ p.a (cast p.b : i64))))
+(define (many [k : i32] [x : f64]) (:cold) : i32 (unsafe (vary k x k x)))
 (define (main) : i64
   (+ (direct 1) (through 2) (result 3) (cast (many 4 1.5) : i64)))"]
     (assert-all-mir (& src) "C call")
@@ -22437,7 +22437,7 @@ dead:
   (let
     [src
       "(import stdlib.string)
-(extern (text [k : i64]) : String (:symbol \"t_text\"))
+(unsafe (extern (text [k : i64]) : String (:symbol \"t_text\")))
 (define (inc [x : i64]) (:cold) : i64 (+ x 1))
 (define (dec [x : i64]) (:cold) : i64 (- x 1))
 (define (choose [c : bool]) (:cold) : (-> i64 i64) (if c inc dec))
@@ -22449,7 +22449,7 @@ dead:
   (+
     ((choose true) 1)
     (string.string-length (word false))
-    (string.string-length (text 1))
+    (string.string-length (unsafe (text 1)))
     (far (unsafe (int->ptr (cast 8 : u64) : (Ptr i64))))
     (cast (over 1) : i64)
     (cast (under 1) : i64)))"]

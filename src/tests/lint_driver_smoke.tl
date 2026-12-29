@@ -1921,7 +1921,7 @@
                 (str_cat.str-cat
                   "(defstruct GoodType (bad_Field i64))
 (defenum GoodEnum (bad-variant))
-(extern BadExtern : i64)
+(unsafe (extern BadExtern : i64))
 (import pkg.data as BadAlias)
 ("
                   "test BadTest unit)

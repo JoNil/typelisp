@@ -129,13 +129,13 @@
         (tokens.format-token-text (tokens.format-token-at stream 6))
         "value")
       (fmt-render-80-fixpoint?
-        "(extern (b [r : i64] [x : ...f64]) : i64 (:symbol \"b\"))")
+        "(unsafe\n  (extern (b [r : i64] [x : ...f64]) : i64 (:symbol \"b\")))")
       (fmt-render-80-fixpoint?
-        "(extern (c [r : i64] [x : ...i8]) : i64 (:symbol \"c\"))")
+        "(unsafe\n  (extern (c [r : i64] [x : ...i8]) : i64 (:symbol \"c\")))")
       (fmt-render-80-fixpoint?
-        "(extern (d [r : i64] [x : ...i64]) : i64 (:symbol \"d\"))")
+        "(unsafe\n  (extern (d [r : i64] [x : ...i64]) : i64 (:symbol \"d\")))")
       (fmt-render-80-fixpoint?
-        "(extern (open [r : i64] ...) : i64 (:symbol \"open\"))")
+        "(unsafe\n  (extern (open [r : i64] ...) : i64 (:symbol \"open\")))")
       (fmt-render-80-fixpoint?
         "(define (main) : i64\n  (begin\n    (array-ref items 0).value\n    (tuple-ref items 0).value\n    (deref item).inner.value))"))))
 
@@ -342,7 +342,7 @@
 (define (format-cst-fixture) : String
   "(import std)
 ; header comment
-(extern (io.emit [arg0 : i64]) : unit)
+(unsafe (extern (io.emit [arg0 : i64]) : unit))
 (defenum Maybe (Some i64) (None))
 (defstruct Point (x i64) (y i64))
 (define (main [xs : (__tl_dyn-array i64)] [p : Point]) : i64
@@ -446,7 +446,7 @@
     [(Err err) (io.panic err.message)]))
 
 (define (format-rules-decls-expected) : String
-  "(import std)\n(import ffi)\n\n(extern (io.emit-string [arg0 : String]) : unit (:abi c) (:symbol \"external_emit_string\"))\n(extern (print-int [arg0 : i64]) : unit)\n\n(defenum Maybe\n  (Some i64)\n  (None))\n\n(defstruct Point\n  (x i64)\n  (y i64))\n\n(define KEY_A : i64\n  1)\n(define KEY_B : i64\n  2)")
+  "(import std)\n(import ffi)\n\n(unsafe\n  (extern (io.emit-string [arg0 : String]) : unit (:abi c) (:symbol \"external_emit_string\")))\n\n(unsafe\n  (extern (print-int [arg0 : i64]) : unit))\n\n(defenum Maybe\n  (Some i64)\n  (None))\n\n(defstruct Point\n  (x i64)\n  (y i64))\n\n(define KEY_A : i64\n  1)\n(define KEY_B : i64\n  2)")
 
 (define (format-rules-flow-expected) : String
   "(define (main [x : i64]) : i64\n  (begin\n    (let\n      [y : i64 1]\n      (if (< x y)\n        (while (< x 10)\n          (set! x (+ x 1)))\n        x))\n    (match (Some x)\n      [(Some v) v]\n      [None 0])))")
@@ -576,7 +576,7 @@
   (let
     [decls : String
       (format-rules-render-source-width
-        "(import std) (import ffi) (extern (io.emit-string [arg0 : String]) : unit (:abi c) (:symbol \"external_emit_string\")) (extern (print-int [arg0 : i64]) : unit) (defenum Maybe (Some i64) (None)) (defstruct Point (x i64) (y i64)) (define KEY_A : i64 1) (define KEY_B : i64 2)"
+        "(import std) (import ffi) (unsafe (extern (io.emit-string [arg0 : String]) : unit (:abi c) (:symbol \"external_emit_string\"))) (unsafe (extern (print-int [arg0 : i64]) : unit)) (defenum Maybe (Some i64) (None)) (defstruct Point (x i64) (y i64)) (define KEY_A : i64 1) (define KEY_B : i64 2)"
         80)]
     [flow : String
       (format-rules-render-source-width

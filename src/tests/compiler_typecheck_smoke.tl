@@ -4388,7 +4388,7 @@
 (define (get) : i64 value)
 (defstruct Item (n i64))
 (defenum Choice (Empty) (Full i64))
-(extern (foreign [x : i64]) : i64)
+(unsafe (extern (foreign [x : i64]) : i64))
 (module entry.module)
 (import helper.module as helper)
 (defstruct LocalHelper (value bool))
@@ -5179,7 +5179,7 @@
             (let
               [decls : ast.AstDeclList (deref decls-box)]
               (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
-                (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+                (match (ast.ast-decl-list-unwrapped-ref-at (& decls) index)
                   [(Extern _ _ _ metadata _)
                     (match (& (deref metadata))
                       [(Metadata _ _ links _ _)
@@ -5887,19 +5887,19 @@
       (and
         (compiler-typecheck-smoke-generated-link-row-span-ok?
           "(defmacro (emit) : Decls
-  `(extern (f) : i64 (:link-lib \"m\") (:link-search \"dir\")))
+  `(unsafe (extern (f) : i64 (:link-lib \"m\") (:link-search \"dir\"))))
 (emit)"
           (ast.ast-source-span 3 1 3 6))
         (compiler-typecheck-smoke-generated-link-row-span-ok?
           "(defmacro (emit [name : Expr]) : Decls
-  `(extern (f) : i64 (:link-lib ,name)))
+  `(unsafe (extern (f) : i64 (:link-lib ,name))))
 (defmacro (outer) : Decls
   `(begin (emit \"m\")))
   (outer)"
           (ast.ast-source-span 5 3 5 9))
         (compiler-typecheck-smoke-generated-link-row-span-ok?
           "(defmacro (made) : Module
-  `(module gen (extern (f) : i64 (:link-lib \"m\"))))
+  `(module gen (unsafe (extern (f) : i64 (:link-lib \"m\")))))
 (import (made) as gen)"
           (ast.ast-source-span 3 1 3 22)))
       (io.panic "typecheck: a generated link row lacks the span of its call"))

@@ -66,12 +66,19 @@
   windows
   (define (platform-ok?) : bool
     (let
-      [stdout : i64 (runtime.runtime-windows-get-std-handle (cast -11 : i32))]
+      [stdout : i64
+        (let
+          [arg0 : i32 (cast -11 : i32)]
+          (unsafe
+            (runtime.runtime-windows-get-std-handle arg0)))]
       [freq : i64 0]
       [ok : i32
-        (profile.windows-query-performance-frequency
+        (let
+          [arg0 : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of freq))]
           (unsafe
-            (ptr-addr-of freq)))]
+            (profile.windows-query-performance-frequency arg0)))]
       (and
         (= (runtime.runtime-windows-fd-handle 1) stdout)
         (= (runtime.runtime-windows-fd-handle 17) 17)

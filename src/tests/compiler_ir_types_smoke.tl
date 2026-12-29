@@ -1589,7 +1589,8 @@
 
 ;; Arenas destroyed from here on are poisoned, so a read of a retired label
 ;; generation traps instead of passing silently.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (compiler-ir-smoke-label-spelling [index : i64]) : String
   (str_cat.str-cat "ir-smoke-label-" (string.int->string index)))
