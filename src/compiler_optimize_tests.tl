@@ -46799,7 +46799,7 @@ exit:
       (string.copy body))))
 
 (test
-  unroll-literal-current-and-next
+  unroll-literal-latch-order
   (opt-test-literal-counter
     "i64"
     "%0 = phi [2, entry], [%3, body] : i64
@@ -46826,10 +46826,7 @@ exit:
      %3 = sub %1, 3 : i64
      %7 = le 0, %3 : i64"
     "%2"
-    4))
-
-(test
-  unroll-literal-wrapping-steps
+    4)
   (opt-test-literal-counter
     "u8"
     "%0 = phi [254, entry], [%1, body] : u8
@@ -46850,10 +46847,7 @@ exit:
      %1 = sub %0, -9223372036854775808 : i64
      %7 = lt %1, 0 : i64"
     "%1"
-    2))
-
-(test
-  unroll-literal-refusals
+    2)
   (opt-test-literal-counter
     "i64"
     "%0 = phi [2, entry], [%1, body] : i64
@@ -46889,10 +46883,7 @@ exit:
      %1 = add %0, 2 : i64
      %7 = lt %1, 34 : i64"
     "%1"
-    0))
-
-(test
-  unroll-literal-latch-order
+    0)
   (let
     [orders (array "lt %1, 3" "le %1, 3" "gt 3, %1" "ge 3, %1")]
     [types (array "i64" "u64")]
@@ -78098,7 +78089,31 @@ return 0" true)
             exit))))))
 
 (test
-  loop-call-counter-types
+  fill-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? true true)
+    "fill through a copied MutPtr"))
+
+(test
+  copy-call-moved-base-pointer
+  (test.assert-true
+    (opt-loop-call-moved-base? false true)
+    "copy through copied pointers"))
+
+(test
+  fill-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? true false)
+    "fill through a copied u64"))
+
+(test
+  copy-call-moved-base-u64
+  (test.assert-true
+    (opt-loop-call-moved-base? false false)
+    "copy through copied u64 addresses"))
+
+(test
+  fill-call-constant-fill
   (opt-test-call-counter
     "0"
     "add %4, 1 : i64"
@@ -78154,34 +78169,7 @@ return 0" true)
     "lt %10, %1 : i64"
     "%4"
     true
-    false))
-
-(test
-  fill-call-moved-base-pointer
-  (test.assert-true
-    (opt-loop-call-moved-base? true true)
-    "fill through a copied MutPtr"))
-
-(test
-  copy-call-moved-base-pointer
-  (test.assert-true
-    (opt-loop-call-moved-base? false true)
-    "copy through copied pointers"))
-
-(test
-  fill-call-moved-base-u64
-  (test.assert-true
-    (opt-loop-call-moved-base? true false)
-    "fill through a copied u64"))
-
-(test
-  copy-call-moved-base-u64
-  (test.assert-true
-    (opt-loop-call-moved-base? false false)
-    "copy through copied u64 addresses"))
-
-(test
-  fill-call-constant-fill
+    false)
   (test.assert-i64-eq
     (compiler-optimize-fill-call-self-test)
     42
