@@ -154800,7 +154800,11 @@
       (tc-cleanup-field-helper-name ctx owner-name-id cleanup-name-id)]
     [cleanup-ty (try (tc-lookup-visible-id ctx env lookup-name))]
     [cleanup-display : String
-      (ci.intern-syntax-name-text-or cleanup-name-id "<structural-name>")]
+      (if (ci.intern-renderable-id? cleanup-name-id)
+        (ci.intern-syntax-name-text-or cleanup-name-id "<structural-name>")
+        (tc-env-key-name-text-for-session
+          (tc-type-env-structural-session env)
+          cleanup-name-id))]
     [resource-ty : ast.AstType (tc-type-without-regions member-ty)]
     [instantiated-ty : ast.AstType
       (if enum?
@@ -154849,39 +154853,54 @@
           " variant "
           " field ")
         member-name)]
-    (match (tc-lookup-unsafe-key-id
-      env
-      (tc-env-name-key-id (tc-type-env-structural-session env) lookup-name))
+    [lookup-key : i64
+      (tc-env-name-key-id (tc-type-env-structural-session env) lookup-name)]
+    (match (tc-lookup-unsafe-key-id env lookup-key)
       [(Ok _ unsafe)
-        (if (and
-          unsafe
-          (let
-            [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-            [handle : i64
-              (csym.compiler-symbols-lookup-value-id-or
-                symbols
-                lookup-name
-                (csym.compiler-symbols-missing-handle))]
-            (or
-              (not (csym.compiler-symbols-handle-found? handle))
-              (tc-opaque-foreign-index?
-                ctx
-                (csym.compiler-symbol-handle-index handle)))))
-          (Err
-            (str_cat.str-cat
-              (cdiag.compiler-diagnostic-typecheck-tag (UnsafeContext))
-              "typecheck: "
-              owner
-              " cleanup function "
-              cleanup-display
-              " is an unsafe declaration outside the module family of its owner"))
-          Ok)]
+        (cond
+          [(not unsafe) Ok]
+          [(tc-foreign-value-key? ctx lookup-key)
+            (Err
+              (str_cat.str-cat
+                (cdiag.compiler-diagnostic-typecheck-tag (UnsafeContext))
+                "typecheck: "
+                owner
+                " cleanup function "
+                (& cleanup-display)
+                " is an unsafe extern and cannot be used directly as a :cleanup hook; wrap it in a function such as (unsafe (define (close [x : "
+                (tc-type-render resource-ty)
+                "]) : unit (unsafe ("
+                (& cleanup-display)
+                " x))))"))]
+          [(let
+              [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+              [handle : i64
+                (csym.compiler-symbols-lookup-value-id-or
+                  symbols
+                  lookup-key
+                  (csym.compiler-symbols-missing-handle))]
+              (or
+                (not (csym.compiler-symbols-handle-found? handle))
+                (tc-opaque-foreign-index?
+                  ctx
+                  (csym.compiler-symbol-handle-index handle))))
+            (Err
+              (str_cat.str-cat
+                (cdiag.compiler-diagnostic-typecheck-tag (UnsafeContext))
+                "typecheck: "
+                owner
+                " cleanup function "
+                cleanup-display
+                " is an unsafe declaration outside the module family of its owner"))]
+          [else Ok])]
       [(Err _) Ok])))
 
 ;; A cleanup hook runs implicitly wherever its owner's scope ends, in safe code
-;; too. An unsafe hook seals its owner (#9783), which only the owner's module
-;; family can build in safe code, so the hook must belong to that family: a
-;; foreign unsafe declaration would let any module run it from safe code.
+;; too. An unsafe extern is rejected in every module and must be wrapped in a
+;; function (#12885). An unsafe `define` hook seals its owner (#9783), which
+;; only the owner's module family can build in safe code, so it must belong to
+;; that family: a foreign unsafe declaration would let any module run it from
+;; safe code.
 (define (tc-check-cleanup-member
   [ctx : TcContext]
   [env : TcTypeEnv]
