@@ -62645,93 +62645,8 @@
           expr-id
           "non-contiguous sequence writes inside masked branches")])))
 
-;; Snapshot the active lanes of a varying enum array slice into a private
-;; aligned stack buffer so later stores or calls cannot mutate a `let` binding
-;; or a multi-arm `match` scrutinee (#12902). Inactive lanes are never loaded.
-(define (lower-avx2-enum-snapshot-gang
-  [m : (& LowerMaskedEmitCtx)]
-  [state : LowerState]
-  [src-base : ir.CompilerIrValue]
-  [enum-ty : (& ast.AstType)]
-  [expr-id : i64]) : ResultLowerExpr
-  (let
-    [ctx : tc_core.TcContext (lower-mctx-ctx m)]
-    [lanes : i64 m.site.lanes]
-    [elem-size : i64 (lower-type-size ctx enum-ty)]
-    [elem-align : i64 (lower-type-align ctx enum-ty)]
-    [total-size : i64
-      (if (and (> elem-size 0) (> lanes (/ 9223372036854775807 elem-size)))
-        -1
-        (* lanes elem-size))]
-    (if (< total-size 0)
-      (Err
-        (lower-err-at-id
-          (& ctx)
-          expr-id
-          "lower: inline storage exceeds the aligned native stack frame size range"))
-      (match (lower-reserve-inline-storage-aligned
-        state
-        total-size
-        elem-align
-        (& (U64)))
-        [(Err message) (Err message)]
-        [(Ok (Expr alloc-state dst-base _))
-          (when
-            (<= elem-size 0)
-            (return (Ok (Expr alloc-state dst-base (deref enum-ty)))))
-          (match (lower-mctx-mask m)
-            [(No)
-              (Ok
-                (Expr
-                  (lower-copy-bytes-compact
-                    alloc-state
-                    (& dst-base)
-                    0
-                    src-base
-                    0
-                    total-size)
-                  dst-base
-                  (deref enum-ty)))]
-            [(Some _)
-              (let
-                [s : LowerState alloc-state]
-                [loop : LowerActiveLoop
-                  (lower-open-active-loop
-                    s
-                    (lower-active-bits s (lower-mctx-mask m) lanes))]
-                [byte-off : ir.CompilerIrValue
-                  (lower-built-value
-                    (lower-emit-binop-borrowed
-                      s
-                      Mul
-                      (& (Var loop.lane))
-                      (& (I64 elem-size))
-                      (& (I64))))]
-                [src-lane : ir.CompilerIrValue
-                  (lower-built-value
-                    (lower-emit-gep
-                      s
-                      (& src-base)
-                      (lower-ir-copy-value (& byte-off))
-                      (& (U8))))]
-                [dst-lane : ir.CompilerIrValue
-                  (lower-built-value
-                    (lower-emit-gep s (& dst-base) byte-off (& (U8))))]
-                (set!
-                  s
-                  (lower-copy-bytes-compact
-                    s
-                    (& dst-lane)
-                    0
-                    src-lane
-                    0
-                    elem-size))
-                (set! s (lower-spmd-end-block s (Jump loop.header) loop.exit))
-                (Ok (Expr s dst-base (deref enum-ty))))])]))))
-
-;; Keep a varying enum lane as the address of a private gang snapshot in stack
-;; storage (copied from active lanes on `ArrayRef` and reused zero-copy on
-;; `Var`). Tag and payload vectors are assembled below from active-lane-only
+;; Keep a varying enum lane as the address of the gang's first contiguous
+;; element. Tag and payload vectors are assembled below from active-lane-only
 ;; scalar loads, avoiding a dedicated enum gather representation in both SIMD
 ;; backends.
 (define (lower-avx2-masked-enum-source
@@ -62803,15 +62718,7 @@
                             idx-value
                             (& resolved))
                             [(Expr base-state base _)
-                              (match (lower-avx2-enum-snapshot-gang
-                                m
-                                base-state
-                                base
-                                (& resolved)
-                                expr-id)
-                                [(Ok (Expr snap-state snap-base _))
-                                  (Ok (Source snap-state snap-base resolved))]
-                                [(Err message) (Err message)])])])]
+                              (Ok (Source base-state base resolved))])])]
                     [(Err message) (Err message)])
                   No))]
             [(No) No]))]

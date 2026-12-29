@@ -1,0 +1,64 @@
+# SPMD enum `let`/`match` evaluation order (#12902).
+target -
+opt 0 2
+
+file direct_set.tl
+(defenum E
+  (P i64)
+  (Q i64))
+
+(define (fill-direct-set
+  [es : (&mut es (__tl_dyn-array E))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [e (array-ref es i)]
+      (begin
+        (set! (array-ref es i) (Q 100))
+        (match e
+          [(P x) (set! (array-ref out i) (+ x 1))]
+          [(Q x) (set! (array-ref out i) (+ x 2))])))))
+
+(define (main) : i64
+  (let
+    [es : (__tl_dyn-array E) (__tl_make-array E 8)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [k : i64 0]
+    (while (< k 8)
+      (set! (array-ref es k) (if (= (% k 2) 0) (P k) (Q k)))
+      (set! k (+ k 1)))
+    (fill-direct-set (&mut es) (&mut out) 8)
+    (set! k 0)
+    (while (< k 8)
+      (let
+        [want : i64 (if (= (% k 2) 0) (+ k 1) (+ k 2))]
+        (when (!= (array-ref out k) want) (return 1)))
+      (set! k (+ k 1)))
+    42))
+end-file
+
+case spmd-enum-let-order-run
+source tests/spmd/spmd_enum_let_order.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+case spmd-enum-let-direct-set-run
+source {{work}}/direct_set.tl
+mode scalar sse2
+do link-run
+exit 42
+in stderr
+empty
+
+case spmd-enum-let-direct-set-reject
+source {{work}}/direct_set.tl
+mode avx2 avx512
+do compile
+exit nonzero
+in stderr
+contains error[E0711]
