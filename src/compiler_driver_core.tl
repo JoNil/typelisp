@@ -4408,9 +4408,7 @@
   [surface-arena : i64]
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (let
-    [_plan : unit
-      (compiler_load.compiler-load-plan-prelude-projection! load-state)]
-    [restored : compiler_load.CompilerLoadRestoredPrelude (No)]
+    [restored (compiler_load.compiler-load-plan-prelude-projection! load-state)]
     [_prelude-begin : unit
       (cfg
         compile-startup-profile
@@ -4455,7 +4453,7 @@
             entry)
             [(Ok entry-decls entry-paths entry-modules seen)
               (match restored
-                [(No) unit]
+                [(or (No) (Pending)) unit]
                 [(Yes decls paths modules)
                   (let
                     [marker : i64 (- prelude-decls.len 1)]

@@ -4,6 +4,8 @@
 (import compiler_tli_hydrate as hydrate)
 (import compiler_tli_codec as codec)
 (cfg test (import build_cli_core as build))
+(cfg test (import compiler_driver_core as driver))
+(cfg test (import compiler_profile_state as profile_state))
 (cfg test (import stdlib.crypto_sha256 as sha256))
 (import compiler_tli_types as tli)
 (import tlci_core as tlci)
@@ -1719,13 +1721,13 @@
             "_tl_c36_compact_self"
             "the extern-ref carries the callee's archive symbol")]))))
 
-(define (tli-test-make-simple-bundle
+(define (tli-test-simple-module
   [mod-name : String]
   [src-path : String]
   [cfg-digest : (Array u8 32)]
   [imports : (__tl_dyn-array tli.TliImport)]
   [has-init? : bool]
-  [fn-link-symbol : String]) : (__tl_dyn-array u8)
+  [fn-link-symbol : String]) : tli.TliModuleRecord
   (let
     [inits : (__tl_dyn-array String)
       (if has-init?
@@ -1785,6 +1787,24 @@
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
+    record))
+
+(define (tli-test-make-simple-bundle
+  [mod-name : String]
+  [src-path : String]
+  [cfg-digest : (Array u8 32)]
+  [imports : (__tl_dyn-array tli.TliImport)]
+  [has-init? : bool]
+  [fn-link-symbol : String]) : (__tl_dyn-array u8)
+  (let
+    [record
+      (tli-test-simple-module
+        mod-name
+        src-path
+        cfg-digest
+        imports
+        has-init?
+        fn-link-symbol)]
     [bundle : tli.TliBundle
       (tli.TliBundle
         0
@@ -3033,6 +3053,215 @@
   (match (codec.tli-decode-directory-copy wire codec.TliTrust.Owned)
     [(codec.TliDirectoryResult.Ok directory) directory]
     [(codec.TliDirectoryResult.Err f) (io.panic f.message)]))
+
+(define (tli-test-prelude-demand [facts : (& hydrate.TliHydratedFacts)]) : unit
+  (test.assert-i64-eq facts.deferred.len 2 "both decoded rows are pending")
+  (test.assert-i64-eq facts.fn-summaries.len 0 "summaries wait for demand")
+  (let
+    [name (intern.intern "helper")]
+    [runtime (intern.intern "stdlib.runtime")]
+    [core (intern.intern "stdlib.core_macros")]
+    [runtime-key (intern.intern-composite-pair-id runtime name)]
+    [core-key (intern.intern-composite-pair-id core name)]
+    [link (array-ref (array-ref facts.archive-symbols.slots 1) 0)]
+    [core-slot (hydrate.tli-hydrated-facts-fn-summary-slot-by-link facts link)]
+    (test.assert-i64-eq core-slot 0 "archive demand reaches the second module")
+    (test.assert-i64-eq
+      (hydrate.tli-hydrated-facts-fn-summary-slot facts core-key)
+      core-slot
+      "canonical demand reuses the same summary")
+    (test.assert-i64-eq
+      (hydrate.tli-hydrated-facts-fn-summary-slot facts runtime-key)
+      1
+      "equal names keep distinct owners")
+    (let
+      [row (hydrate.tli-hydrated-facts-fn-summary-at facts 1)]
+      (test.assert-i64-eq row.effect-flags tli.tli-fn-must-use "retained flags")
+      (test.assert-i64-eq row.fn-index 0 "original function index")
+      (test.assert-i64-eq
+        (hydrate.tli-hydrated-facts-fn-summary-slot-by-link
+          facts
+          row.link-symbol-id)
+        1
+        "canonical demand publishes its link"))
+    (match (hydrate.tli-deferred-decl facts 0)
+      [(Extern _ id (Function) _ (Func _ ret))
+        (test.assert-i64-eq id name "decoded declaration")
+        (match (ast.ty-node-get ret)
+          [(I64) unit]
+          [_ (io.panic "lost result type")])]
+      [_ (io.panic "expected the runtime declaration")])))
+
+(define (tli-test-prelude-layout
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [modules : (& ast.AstDeclModuleList)]) : unit
+  (test.assert-i64-eq paths.len decls.len "path alignment")
+  (test.assert-i64-eq modules.len decls.len "module alignment")
+  (for [i (iterator.range 0 2)]
+    (let
+      [index (+ 1 (* 2 i))]
+      [owner
+        (intern.intern
+          (if (= i 0)
+            "stdlib.runtime"
+            "stdlib.core_macros"))]
+      [path
+        (if (= i 0)
+          "stdlib/runtime.tl"
+          "stdlib/core_macros.tl")]
+      (match (ast.ast-decl-list-ref-borrowed decls (- index 1))
+        [(Module id)
+          (test.assert-i64-eq id owner "module precedes its declaration")]
+        [_ (io.panic "expected prelude module")])
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Extern _ id (Function) _ _)
+          (test.assert-i64-eq id (intern.intern "helper") "restored name")]
+        [_ (io.panic "expected restored declaration")])
+      (test.assert-i64-eq
+        (ast.ast-decl-path-list-owner-id paths index -1)
+        owner
+        "restored owner")
+      (test.assert-i64-eq
+        (ast.ast-decl-module-list-get-id modules index -1)
+        owner
+        "restored module")
+      (test.assert-i64-eq
+        (ast.ast-decl-path-list-provenance-id paths index -1)
+        (intern.intern (hydrate.tli-hydrate-provenance-path true (& path)))
+        "restored provenance")))
+  (match (ast.ast-decl-list-ref-borrowed decls 4)
+    [(Module id)
+      (test.assert-i64-eq id cbi.compiler-builtin-id-fix-empty "root marker")]
+    [_ (io.panic "expected root marker after the prelude")])
+  (test.assert-owned-string-eq
+    (ast.ast-decl-path-list-get paths 4 "")
+    "stdlib/core_macros.tl"
+    "marker path")
+  (test.assert-true (> decls.len 5) "entry follows the root marker"))
+
+(test
+  tli-decoded-prelude-demand-fallback-and-early-errors
+  (tli-test-mkdir "target")
+  (tli-test-mkdir "target/exp")
+  (let
+    [root
+      (match (fs.try-create-temp-dir-in "target/exp" "prelude")
+        [(OkIoString dir) dir]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    [path (fs.path-join (& root) "main.tl")]
+    [runtime
+      (tli-test-simple-module
+        "stdlib.runtime"
+        "stdlib/runtime.tl"
+        (make-array u8 32)
+        (__tl_make-array tli.TliImport 0)
+        false
+        "stdlib.runtime/helper")]
+    [core
+      (tli-test-simple-module
+        "stdlib.core_macros"
+        "stdlib/core_macros.tl"
+        (make-array u8 32)
+        (__tl_make-array tli.TliImport 0)
+        false
+        "stdlib.core_macros/helper")]
+    [_flags : unit
+      (set!
+        (array-ref runtime.functions 0).summary.effect-flags
+        tli.tli-fn-must-use)]
+    [records (__tl_make-array runtime)]
+    [_core : unit (__tl_array-push! records core)]
+    [bundle
+      (tli.TliBundle
+        tli.tli-is-stdlib-bundle
+        "build"
+        "target"
+        records
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array tli.TliCompactBodyEntry 0))]
+    [wire (codec.tli-encode-bundle (& bundle))]
+    [entries
+      (array
+        ""
+        "(define (main) : i64 42)\n(import)"
+        "(import stdlib.runtime.*)\n(define (main) : i64 (helper))"
+        "(define (main) : i64 42)")]
+    (for [i (iterator.range 0 (array-length entries))]
+      (let
+        [state (load.compiler-load-session-state-new)]
+        [pools (ast.ast-node-pool-context-new-with-capacities 16 16)]
+        [storage (arena.tl_arena_make)]
+        [dir
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle storage))
+            (tli-test-owned-directory (& wire)))]
+        (match (load.compiler-load-session-state-tli-attach-bundle!
+          (& state)
+          storage
+          true
+          ""
+          ""
+          ""
+          "/sysroot/libstdlib.a"
+          (tlci.tlci-spmd-callables-empty)
+          dir
+          (& (make-array u8 32))
+          (sym_i64_env.sym-i64-empty))
+          [(Ok _) unit]
+          [(Err message) (io.panic message)])
+        (when
+          (> i 0)
+          (match (io.try-write-file
+            (& path)
+            (byte_buf.str-as-bytes (& (array-ref entries i))))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (io.panic (io.error-message error))]))
+        (match (driver.compiler-driver-load-file-with-runtime-with-state-pools-and-surface
+          (&mut state)
+          (& path)
+          (& (strings.new))
+          (sym_i64_env.sym-i64-empty)
+          pools
+          (arena.tl_arena_current)
+          (profile_state.compiler-profile-state-new))
+          [(Ok decls paths modules _)
+            (test.assert-true (>= i 2) "missing and partial entries fail")
+            (when
+              (= i 2)
+              (tli-test-prelude-layout (& decls) (& paths) (& modules)))]
+          [(Err error)
+            (when
+              (>= i 2)
+              (io.panic
+                (diag.compiler-diagnostic-render (& (__tl-box-place error)))))])
+        (let
+          [addr (load.compiler-load-session-state-tli-facts-ptr (& state))]
+          (test.assert-true (!= addr 0) "prelude was loaded")
+          (let
+            [facts (hydrate.tli-facts-ref (& addr))]
+            (test.assert-i64-eq
+              facts.owner-arena
+              (load.compiler-load-session-state-tli-arena (& state))
+              "catalog lifetime")
+            (test.assert-i64-eq facts.self-ptr addr "live summary address")
+            (if (= i 3)
+              (tli-test-prelude-demand facts)
+              (begin
+                (test.assert-i64-eq
+                  facts.deferred.len
+                  0
+                  "no provisional rows survive rejection")
+                (test.assert-i64-eq
+                  facts.fn-summaries.len
+                  2
+                  "all eager summaries restored")))))
+        (load.compiler-load-session-state-tli-release! (& state))
+        (ast.ast-node-pool-context-destroy-storage! pools)))
+    (fs.try-remove-file-if-exists (& path))
+    (fs.try-remove-dir-if-exists (& root))
+    unit))
 
 ;; The file offset of the only function row of the only module.
 (define (tli-test-only-row-at [wire : (& (__tl_dyn-array u8))]) : i64

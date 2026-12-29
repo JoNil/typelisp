@@ -2265,16 +2265,22 @@
                 (cast (ptr->int (ptr-addr-of holder)) : i64)))
             0))))))
 
+(defenum CompilerLoadRestoredPrelude
+  (No)
+  (Pending)
+  (Yes ast.AstDeclList ast.AstDeclPathList ast.AstDeclModuleList))
+
 (define (compiler-load-plan-prelude-projection!
-  [state : (& CompilerLoadSessionState)]) : unit
+  [state : (& CompilerLoadSessionState)]) : CompilerLoadRestoredPrelude
   (when
     (compiler-load-session-state-tli-active? state)
     (unsafe
       (let
         [holder (compiler-load-tli-catalog state)]
-        [multi (ptr-read holder).multi]
+        [multi (deref holder).multi]
         (when
           (and
+            (= multi.projected-cursor 0)
             (= multi.bundles.len 1)
             multi.has-stdlib-bundle
             (array-ref multi.bundles.slots 0).owns-arena
@@ -2289,17 +2295,17 @@
               "stdlib.core_macros"))
           (set!
             (deref holder).facts.projection-end
-            tli_hydrate.tli-provisional-prelude))))))
-
-(defenum CompilerLoadRestoredPrelude
-  (No)
-  (Yes ast.AstDeclList ast.AstDeclPathList ast.AstDeclModuleList))
+            tli_hydrate.tli-provisional-prelude)
+          (return (Pending))))))
+  (No))
 
 (define (compiler-load-restore-prelude!
   [state : (& CompilerLoadSessionState)]
   [pools : ast.AstNodePoolContext]
   [restored : (&mut CompilerLoadRestoredPrelude)]) : ResultCompilerLoadAliasCheck
-  (unless (compiler-load-session-state-tli-active? state) (return (Ok)))
+  (match (& (deref restored))
+    [(Pending) unit]
+    [_ (return (Ok))])
   (unsafe
     (let
       [holder (compiler-load-tli-catalog state)]

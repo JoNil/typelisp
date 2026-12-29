@@ -1,0 +1,80 @@
+do none
+target -
+opt 0 2
+
+case decoded-prelude-owner-and-late-demand
+file names.tl
+(import stdlib.runtime as rt)
+(import stdlib.string as s)
+
+(define (string-length [n : i64]) : i64 (+ n 38))
+
+(define (main) : i64
+  (let [len rt.string-length]
+    (string-length (+ (len "ab") (s.string-length "xy")))))
+end-file
+file late.tl
+(import stdlib.runtime as rt)
+
+(define (main) : i64
+  (+ (rt.string-length "ab") (comptime (+ 22 18))))
+end-file
+file generated.tl
+(import stdlib.comptime as ct)
+
+(defmacro (make-values) : Module
+  (if (and (module-value? "stdlib.comptime" "expr-int")
+           (module-value? "stdlib.runtime" "runtime-test-case-finish!"))
+    `(begin (module values) (define (answer) : i64 42))
+    `(begin (module values) (define (answer) : i64 1))))
+
+(import (make-values) as v)
+
+(define (main) : i64 (v.answer))
+end-file
+each names late generated
+step prebuilt
+run run "{{dir}}/{{each}}.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step source
+run run "{{dir}}/{{each}}.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+
+case decoded-prelude-unsafe-call
+file main.tl
+(import stdlib.runtime as rt)
+
+(define (write-byte [p : (Ptr u8)]) : i64 (rt.os-write 1 p 1))
+
+(define (main) : i64 42)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0209]: typecheck: rt/os-write requires unsafe context
+sh cp "{{stderr}}" "{{dir}}/prebuilt.err"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib -o "{{dir}}/out.s"
+exit 1
+same "{{dir}}/prebuilt.err" "{{stderr}}"
+
+case decoded-prelude-helper-shadow
+file main.tl
+(import stdlib.comptime as ct)
+
+(defmacro (count [ct : Expr]) : i64
+  (ct.expr-int 42))
+
+(define (main) : i64 (count 0))
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0506]
+sh cp "{{stderr}}" "{{dir}}/prebuilt.err"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib -o "{{dir}}/out.s"
+exit 1
+same "{{dir}}/prebuilt.err" "{{stderr}}"
