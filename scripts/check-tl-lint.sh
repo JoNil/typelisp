@@ -16,7 +16,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-timing.sh"
 
 case "$(uname -s)" in
-    Linux* | MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=5376 ;;
+    Linux* | MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=5888 ;;
     *)
         echo "TypeLisp lint check is unsupported on this host" >&2
         exit 1
@@ -38,6 +38,9 @@ case "$LINT_WORKERS" in
         exit 2
         ;;
 esac
+if [ "${TYPELISP_LINT_WORKERS+x}" != x ] && [ "${BOOTSTRAP_JOBS:-}" = 1 ]; then
+    LINT_WORKERS=1
+fi
 
 WORKDIR="$ROOT/target/tl-lint-check"
 rm -rf "$WORKDIR"
@@ -228,14 +231,8 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
 
 LINT_POOL_DIR="$WORKDIR/pool"
 LINT_POOL_QUEUE="$WORKDIR/pool.queue"
-LINT_POOL_SRC_QUEUE="$WORKDIR/pool-src.queue"
-LINT_POOL_LARGE_QUEUE="$WORKDIR/pool-large.queue"
-LINT_POOL_TEST_QUEUE="$WORKDIR/pool-test.queue"
-LINT_POOL_OTHER_QUEUE="$WORKDIR/pool-other.queue"
-: > "$LINT_POOL_SRC_QUEUE"
-: > "$LINT_POOL_LARGE_QUEUE"
-: > "$LINT_POOL_TEST_QUEUE"
-: > "$LINT_POOL_OTHER_QUEUE"
+LINT_POOL_CHUNKS="$WORKDIR/pool-chunks"
+: > "$LINT_POOL_CHUNKS"
 
 # Produce both compiler interfaces first. Within the dependent work,
 # prioritize larger chunks while independent stdlib and fixture jobs fill
@@ -280,7 +277,8 @@ LINT_TEST_TLI_NEED=compiler-interface-test
 
 for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
     [ -f "$lint_chunk" ] || continue
-    chunk_id=$(basename "$lint_chunk" .txt)
+    chunk_id=${lint_chunk##*/}
+    chunk_id=${chunk_id%.txt}
     chunk_is_src=0
     while IFS= read -r lint_source; do
         [ -n "$lint_source" ] || continue
@@ -290,31 +288,49 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
     done < "$lint_chunk"
     if [ -f "$lint_chunk.windows" ]; then
         # Source-only compiler consumers use the compiler reservation without a TLI dependency.
-        printf '%s|%s\n' "$chunk_id" "$LINT_WINDOWS_CAP_MIB" >> "$LINT_POOL_SRC_QUEUE"
+        printf '3|%s|%s|none|%s\n' "$chunk_id" "$LINT_WINDOWS_CAP_MIB" "$lint_chunk" >> "$LINT_POOL_CHUNKS"
     elif [ "$chunk_is_src" -eq 1 ] ||
         { [ -f "$lint_chunk.compiler" ] && [ -n "$SRC_CORE_TLI" ]; }; then
         chunk_cap=$LINT_SRC_CAP_MIB
-        chunk_queue=$LINT_POOL_SRC_QUEUE
+        chunk_tier=3
         chunk_need=$LINT_TLI_NEED
         if [ -f "$lint_chunk.large" ]; then
             chunk_cap=$LINT_LARGE_CAP_MIB
-            chunk_queue=$LINT_POOL_LARGE_QUEUE
+            chunk_tier=2
         fi
         if [ -f "$lint_chunk.test-tli" ]; then
             chunk_cap=$LINT_LARGE_CAP_MIB
-            chunk_queue=$LINT_POOL_TEST_QUEUE
+            chunk_tier=1
             chunk_need=$LINT_TEST_TLI_NEED
         fi
-        printf '%s|%s|%s\n' "$chunk_id" "$chunk_cap" "$chunk_need" >> "$chunk_queue"
+        printf '%s|%s|%s|%s|%s\n' "$chunk_tier" "$chunk_id" "$chunk_cap" "$chunk_need" "$lint_chunk" >> "$LINT_POOL_CHUNKS"
     else
-        printf '%s|%s\n' "$chunk_id" "$LINT_OTHER_CAP_MIB" >> "$LINT_POOL_OTHER_QUEUE"
+        printf '4|%s|%s|none|%s\n' "$chunk_id" "$LINT_OTHER_CAP_MIB" "$lint_chunk" >> "$LINT_POOL_CHUNKS"
     fi
 done
 # Start test consumers early so their larger dependency graphs drain alongside
-# the ordinary compiler chunks.
-LC_ALL=C sort -t '|' -k2,2nr -k1,1 "$LINT_POOL_TEST_QUEUE" >> "$LINT_POOL_QUEUE"
-cat "$LINT_POOL_LARGE_QUEUE" "$LINT_POOL_SRC_QUEUE" >> "$LINT_POOL_QUEUE"
-cat "$LINT_POOL_OTHER_QUEUE" >> "$LINT_POOL_QUEUE"
+# the ordinary compiler chunks. LPT-order each tier by the chunk's total
+# source line count (ties by chunk id), counting lines in one awk pass with no
+# per-file shell forks; "none" marks records without a needs field.
+awk -F '|' '
+    function chunk_lines(list,   line, source, n) {
+        n = 0
+        while ((getline source < list) > 0) {
+            while ((getline line < source) > 0) n++
+            close(source)
+        }
+        close(list)
+        return n
+    }
+    {
+        printf "%s|%d|%s|%s|%s\n", $1, chunk_lines($5), $2, $3, $4
+    }
+' "$LINT_POOL_CHUNKS" |
+    LC_ALL=C sort -t '|' -k1,1n -k2,2nr -k3,3 |
+    awk -F '|' '{
+        if ($5 == "none") print $3 "|" $4
+        else print $3 "|" $4 "|" $5
+    }' >> "$LINT_POOL_QUEUE"
 
 # lint_target_flags TARGET: the target and cfg flags of a windows or linux lint.
 lint_target_flags() {
