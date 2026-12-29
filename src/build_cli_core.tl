@@ -6925,11 +6925,7 @@
       (for [name (array (string.copy library) (string.copy (& lib)))]
         (let
           [candidate : String
-            (if (= (string.string-length dir) 0)
-              (string.copy (& name))
-              (load.compiler-load-join-root-path
-                (string.copy dir)
-                (string.copy (& name))))]
+            (load.compiler-load-join-root-path dir (string.copy (& name)))]
           [child (try (build-package-v5-file-child "library" (& candidate)))]
           (set! out (text_buf.append out child)))))
     (Ok (text_buf.render out))))
@@ -6938,6 +6934,7 @@
 ;; exact byte length, full SHA-256, and canonical basename (no host paths).
 (define (build-package-v5-admitted-children
   [target : be_state.CompilerBackendTarget]
+  [route : (& link_classify.LinkRoute)]
   [inputs : (& build_run_core.SourceToolNativeLink)]
   [dynamic : (& build_run_core.SourceToolDynamicLink)])
   (:cold) : ResultBuildString
@@ -7034,12 +7031,23 @@
                               item.size
                               (& item.digest))))))]
                   [(Library)
-                    (if (and
-                      (be_facts.compiler-backend-target-windows? target)
-                      (> (cli_svec.len (& dirs)) 0))
-                      (build-package-v5-windows-library-children
-                        (& dirs)
-                        (& value))
+                    (if (be_facts.compiler-backend-target-windows? target)
+                      (match route
+                        [(link_classify.InternalStaticPe)
+                          (let
+                            [path : String
+                              (build_run_core.source-tool-pe-library-path
+                                (& dirs)
+                                (& value))]
+                            (if (string.eq (& path) "")
+                              (Ok "")
+                              (build-package-v5-file-child "library" (& path))))]
+                        [_
+                          (if (> (cli_svec.len (& dirs)) 0)
+                            (build-package-v5-windows-library-children
+                              (& dirs)
+                              (& value))
+                            (Ok ""))])
                       (Ok ""))]
                   [(WindowsResource)
                     (build-package-v5-resource-child (& value) (&mut remaining))]
@@ -7158,7 +7166,12 @@
                   (string.copy (& source.generation))))]
             [_ ""])]
         [children : String
-          (try (build-package-v5-admitted-children target link-inputs dynamic))]
+          (try
+            (build-package-v5-admitted-children
+              target
+              (& classified.route)
+              link-inputs
+              dynamic))]
         [canonical : String
           (str_cat.str-cat
             base

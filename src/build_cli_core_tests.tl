@@ -2514,6 +2514,204 @@
 
 (cfg
   test
+  (define (build-v5-test-remove-file [path : String]) : unit
+    (match (fs.try-remove-file-if-exists (& path))
+      [_ unit])))
+
+(cfg
+  test
+  (define (build-v5-test-link-with-win-lib
+    [root-dir : (& str)]
+    [search-dir : (& str)]
+    [lib-name : (& str)]) : build_run_core.SourceToolNativeLink
+    (let
+      [inputs : build_run_core.SourceToolNativeLink
+        (build_run_core.source-tool-link-inputs-empty)]
+      [norm-root : String (fs.path-normalize root-dir)]
+      [manifest : String
+        (load.compiler-load-join-root-path (& norm-root) "typelisp.pkg")]
+      (set! inputs.facts.root-package "v5_pkg")
+      (set! inputs.facts.root-path (string.copy (& manifest)))
+      (when
+        (not (string.eq search-dir ""))
+        (let
+          [norm-search : String (fs.path-normalize search-dir)]
+          (nlf.native-link-facts-add!
+            (&mut inputs.facts)
+            (nlf.NativeLinkKind.SearchPath)
+            (& norm-search)
+            (nlf.NativeLinkOrigin.Package
+              "v5_pkg"
+              (string.copy (& manifest))
+              (nlf.NativeLinkPlatform.WindowsOnly)
+              0))))
+      (nlf.native-link-facts-add!
+        (&mut inputs.facts)
+        (nlf.NativeLinkKind.Library)
+        lib-name
+        (nlf.NativeLinkOrigin.Package
+          "v5_pkg"
+          manifest
+          (nlf.NativeLinkPlatform.WindowsOnly)
+          0))
+      inputs)))
+
+(test
+  build-package-v5-windows-pe-library-resolution
+  (let
+    [root-a (pgt.temp-dir)]
+    [root-b (pgt.temp-dir)]
+    [vendor-a (fs.path-join (& root-a) "vendor")]
+    [vendor-b (fs.path-join (& root-b) "vendor")]
+    [lib-name
+      (str_cat.str-cat "v5_pe_cwd_test_" (string.int->string (fs.process-id)))]
+    [lib-file (str_cat.str-cat (string.copy (& lib-name)) ".lib")]
+    [vendor-lib-a (fs.path-join (& vendor-a) (& lib-file))]
+    [vendor-lib-b (fs.path-join (& vendor-b) (& lib-file))]
+    [cwd-lib (fs.path-join (& (fs.current-dir)) (& lib-file))]
+    [gen1 "1111111111111111111111111111111111111111111111111111111111111111"]
+    (test.assert-true
+      (io.result-unit-ok? (fs.try-mkdir (& vendor-a)))
+      "mkdir vendor a")
+    (test.assert-true
+      (io.result-unit-ok? (fs.try-mkdir (& vendor-b)))
+      "mkdir vendor b")
+    (pgt.write-text (& vendor-lib-a) "!<arch>\nvendor-lib-AAAA")
+    (pgt.write-text (& vendor-lib-b) "!<arch>\nvendor-lib-AAAA")
+    (with
+      ([cwd-guard (string.copy (& cwd-lib)) build-v5-test-remove-file])
+      (match (fs.try-remove-file-if-exists (& cwd-guard))
+        [_ unit])
+      (let
+        [tools-a (native_tools.empty-bindings)]
+        [tools-b (native_tools.empty-bindings)]
+        (set! tools-a.cwd (str_cat.str-cat (string.copy (& root-a)) "/cwd-one"))
+        (set! tools-b.cwd (str_cat.str-cat (string.copy (& root-b)) "/cwd-two"))
+        (let
+          [in-a
+            (build-v5-test-link-with-win-lib
+              (& root-a)
+              (& vendor-a)
+              (& lib-name))]
+          [in-b
+            (build-v5-test-link-with-win-lib
+              (& root-b)
+              (& vendor-b)
+              (& lib-name))]
+          [in-cwd-only
+            (build-v5-test-link-with-win-lib (& root-a) "" (& lib-name))]
+          [v5-vendor-a
+            (build-v5-test-identity (& tools-a) Windows (& in-a) false)]
+          [v5-vendor-b
+            (build-v5-test-identity (& tools-b) Windows (& in-b) false)]
+          ;; (b) Without a cwd `.lib`, InternalStaticPe resolves search-dir `.lib`
+          ;; and keeps `v5.canonical` cwd- and relocation-invariant.
+          (test.assert-true
+            (and
+              (string.contains
+                (& v5-vendor-a.canonical)
+                "link-route 21:typelisp-static-pe-v1\n")
+              (string.contains (& v5-vendor-a.canonical) "content-child ")
+              (string.contains (& v5-vendor-a.canonical) "library 23 ")
+              (string.contains (& v5-vendor-a.canonical) (& lib-file)))
+            "InternalStaticPe search-dir library must enter v5 canonical identity")
+          (test.assert-true
+            (string.eq (& v5-vendor-a.canonical) (& v5-vendor-b.canonical))
+            "without cwd .lib, InternalStaticPe v5 identity must stay cwd- and relocation-invariant")
+          (test.assert-true
+            (and
+              (not (string.contains (& v5-vendor-a.canonical) (& root-a)))
+              (not (string.contains (& v5-vendor-a.canonical) "cwd-one")))
+            "InternalStaticPe v5 identity must exclude host paths and cwd")
+          ;; (a) Cwd `.lib` with empty search-paths enters v5.canonical and invalidates on mutation.
+          (pgt.write-text (& cwd-guard) "!<arch>\ncwd-lib-1111111")
+          (let
+            [v5-cwd1
+              (build-v5-test-identity (& tools-a) Windows (& in-cwd-only) false)]
+            (test.assert-true
+              (and
+                (string.contains
+                  (& v5-cwd1.canonical)
+                  "link-route 21:typelisp-static-pe-v1\n")
+                (string.contains (& v5-cwd1.canonical) "content-child ")
+                (string.contains (& v5-cwd1.canonical) "library 23 ")
+                (string.contains (& v5-cwd1.canonical) (& lib-file)))
+              "cwd .lib with empty search-paths must enter InternalStaticPe v5 identity")
+            (pgt.write-text (& cwd-guard) "!<arch>\ncwd-lib-2222222")
+            (let
+              [v5-cwd2
+                (build-v5-test-identity
+                  (& tools-a)
+                  Windows
+                  (& in-cwd-only)
+                  false)]
+              (test.assert-false
+                (string.eq (& v5-cwd1.canonical) (& v5-cwd2.canonical))
+                "same-size mutation of cwd .lib must invalidate InternalStaticPe v5 identity")))
+          ;; (a) Cwd `.lib` shadowing search-dir `.lib` enters v5.canonical and invalidates on mutation.
+          (let
+            [v5-shadow1
+              (build-v5-test-identity (& tools-a) Windows (& in-a) false)]
+            (test.assert-false
+              (string.eq (& v5-shadow1.canonical) (& v5-vendor-a.canonical))
+              "shadowing cwd .lib must change InternalStaticPe v5 identity")
+            (pgt.write-text (& cwd-guard) "!<arch>\ncwd-lib-3333333")
+            (let
+              [v5-shadow2
+                (build-v5-test-identity (& tools-a) Windows (& in-a) false)]
+              (test.assert-false
+                (string.eq (& v5-shadow1.canonical) (& v5-shadow2.canonical))
+                "same-size mutation of shadowing cwd .lib must invalidate InternalStaticPe v5 identity")))
+          ;; ExternalWindowsSealed never reads caller cwd, only declared search dirs.
+          (let
+            [ext-tools
+              (build-v5-test-sealed-tools
+                (& root-a)
+                "xwin.md.console"
+                gen1
+                (cast 10 : u8)
+                (win_plan.MsvcLink)
+                (native_tools.LinkModeExternal)
+                false)]
+            [v5-ext-empty
+              (build-v5-test-identity
+                (& ext-tools)
+                Windows
+                (& in-cwd-only)
+                false)]
+            [v5-ext-vendor1
+              (build-v5-test-identity (& ext-tools) Windows (& in-a) false)]
+            (test.assert-true
+              (and
+                (string.contains
+                  (& v5-ext-empty.canonical)
+                  "link-route 26:external-windows-sealed-v1\n")
+                (not
+                  (string.contains (& v5-ext-empty.canonical) "content-child ")))
+              "ExternalWindowsSealed with empty search-paths must ignore caller cwd .lib")
+            (pgt.write-text (& cwd-guard) "!<arch>\ncwd-lib-4444444")
+            (let
+              [v5-ext-vendor2
+                (build-v5-test-identity (& ext-tools) Windows (& in-a) false)]
+              (test.assert-true
+                (string.eq
+                  (& v5-ext-vendor1.canonical)
+                  (& v5-ext-vendor2.canonical))
+                "ExternalWindowsSealed must stay unaffected by caller cwd .lib mutations"))
+            (pgt.write-text (& vendor-lib-a) "!<arch>\nvendor-lib-BBBB")
+            (let
+              [v5-ext-vendor3
+                (build-v5-test-identity (& ext-tools) Windows (& in-a) false)]
+              (test.assert-false
+                (string.eq
+                  (& v5-ext-vendor1.canonical)
+                  (& v5-ext-vendor3.canonical))
+                "ExternalWindowsSealed must invalidate when search-dir .lib mutates"))))))
+    (pgt.remove-tree (& root-a))
+    (pgt.remove-tree (& root-b))))
+
+(cfg
+  test
   (define (build-package-dep-contexts-parse [kind : (& str)] [deps : (& str)]) : load.ResultCompilerPkgManifestDiagnostic
     (load.compiler-load-parse-manifest-diagnostic
       ""
