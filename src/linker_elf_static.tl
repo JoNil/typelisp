@@ -76,27 +76,28 @@
     (native.FileInput
       (native.NativePathRef "compiler" path kind (native.UnspecifiedContent)))))
 
-;; The invocation binds the generated object and optional hydrated stdlib
-;; archive to logical file identities. Staging and publication paths are
-;; supplied separately by the driver.
+;; The invocation binds the generated object and optional hydrated/package
+;; static archives to logical file identities. Staging and publication paths
+;; are supplied separately by the driver.
 (define (closed-plan
   [profile : (& native.NativeToolchainProfile)]
-  [has-archive? : bool]
+  [archive-count : i64]
   [origins : LinkInputOrigins]
   [limits : (& manifest.NativeLinkLimits)]) : ResultPlan
   (let
-    [events (builder.event-builder 18)]
+    [events (builder.event-builder (+ 18 archive-count))]
     (append-closed-input!
       (&mut events)
       origins.object
       "program.o"
       (native.ObjectFile))
-    (when
-      has-archive?
+    (for [i (iterator.range 0 archive-count)]
       (append-closed-input!
         (&mut events)
-        origins.archive
-        "archive.a"
+        (clone.deep origins.archive)
+        (if (= i 0)
+          "archive.a"
+          (cat.str-cat "archive-" (string.int->string i) ".a"))
         (native.StaticArchiveFile)))
     (finish-closed-plan events profile limits)))
 
@@ -132,14 +133,45 @@
       [(BuiltManifest value) (Ok value)]
       [(BuildRejected why) (Err why)])))
 
+(define (read-one-archive!
+  [selected : (& pa.Selections)]
+  [g : (&mut graph.Graph)]
+  [groups : (&mut names.Map)]
+  [archive : (& str)]
+  [strip-debug : bool]
+  [live? : bool]) : graph.Status
+  (with
+    ([scratch (arena.make) arena.destroy-safe!])
+    (match (in-arena
+      scratch
+      (link_input.read-archive selected archive input.max-input))
+      [(Ok contents)
+        (let
+          ;; `text` aliases `contents`; both die with `scratch`.
+          [text
+            (in-arena
+              scratch
+              (unsafe
+                (input.file-text (& contents))))]
+          (input.extract! g groups archive (& text) strip-debug live?))]
+      [(Limit)
+        (Err
+          (graph.archive-capacity!
+            g
+            archive
+            -1
+            "archive exceeds input limit"
+            (ar.diagnostic archive -1 -1 0 "archive exceeds input limit")))]
+      [(Failure why) (Err (string.copy (& why)))])))
+
 (define (read-closed-inputs!
   [selected : (& pa.Selections)]
   [g : (&mut graph.Graph)]
   [object : (& str)]
-  [archive : (& str)]
+  [archives : (& (__tl_dyn-array String))]
   [strip-debug : bool]
   [require-dwarf? : bool]
-  [live? : bool]) : graph.Status
+  [live-stdlib-index : i64]) : graph.Status
   (let
     [groups : names.Map (names.with-capacity 32)]
     ;; Input bytes live in a scratch arena; the graph keeps copies only.
@@ -156,31 +188,44 @@
     (when
       (and require-dwarf? (not (input.has-dwarf-cu? g)))
       (return (Err "DwarfDebug requires a compiler DWARF compilation unit")))
-    (when (string.eq archive "") (return (Ok)))
-    (with
-      ([scratch (arena.make) arena.destroy-safe!])
-      (match (in-arena
-        scratch
-        (link_input.read-archive selected archive input.max-input))
-        [(Ok contents)
-          (let
-            ;; `text` aliases `contents`; both die with `scratch`.
-            [text
-              (in-arena
-                scratch
-                (unsafe
-                  (input.file-text (& contents))))]
-            (input.extract! g (&mut groups) archive (& text) strip-debug live?))]
-        [(Limit)
+    (let
+      [count : i64 (array-length archives)]
+      (when (= count 0) (return (Ok)))
+      (when
+        (= count 1)
+        (if (string.eq (& (array-ref archives 0)) "")
+          (return (Ok))
           (return
-            (Err
-              (graph.archive-capacity!
-                g
-                archive
-                -1
-                "archive exceeds input limit"
-                (ar.diagnostic archive -1 -1 0 "archive exceeds input limit"))))]
-        [(Failure why) (Err (string.copy (& why)))]))))
+            (read-one-archive!
+              selected
+              g
+              (&mut groups)
+              (& (array-ref archives 0))
+              strip-debug
+              (= live-stdlib-index 0)))))
+      ;; Multi-archive freestanding group fixpoint: iterate archives in
+      ;; manifest order until a full pass extracts no additional sections.
+      (let
+        [pass : i64 0]
+        (while (< pass 64)
+          (let
+            [before : i64 g.sections.len]
+            (for [i (iterator.range 0 count)]
+              (let
+                [archive (& (array-ref archives i))]
+                (unless
+                  (string.eq archive "")
+                  (try
+                    (read-one-archive!
+                      selected
+                      g
+                      (&mut groups)
+                      archive
+                      strip-debug
+                      false)))))
+            (when (= g.sections.len before) (break))
+            (+= pass 1)))
+        (Ok)))))
 
 (define (closed-profile [dwarf? : bool]) : native.NativeToolchainProfile
   (if dwarf?
@@ -226,13 +271,13 @@
   (Err String))
 
 (define (admit-closed-input
-  [has-archive? : bool]
+  [archive-count : i64]
   [dwarf? : bool]
   [origins : LinkInputOrigins]
   [limits : (& manifest.NativeLinkLimits)]) : ClosedInputResult
   (let
     [profile (closed-profile dwarf?)]
-    [plan (try (closed-plan (& profile) has-archive? origins limits))]
+    [plan (try (closed-plan (& profile) archive-count origins limits))]
     (admit-plan plan profile limits)))
 
 ;; The closed profile is compiled-in data, so its validated content digest
@@ -293,7 +338,40 @@
   (result LinkResult)
   (explanation String))
 
-;; `compact?` packs loads as -Os does; `live?` extracts on live-code demand.
+;; `compact?` packs loads as -Os does; `live-stdlib-index` names the single
+;; prebuilt stdlib archive when live-code extraction applies, else -1.
+(define (link-with-archives
+  [selected : (& pa.Selections)]
+  [object : (& str)]
+  [archives : (& (__tl_dyn-array String))]
+  [path : (& str)]
+  [origins : LinkInputOrigins]
+  [debug : DebugSections]
+  [compact? : bool]
+  [explain? : bool]
+  [live-stdlib-index : i64]) : Explained
+  (let
+    [g : graph.Graph (graph.new)]
+    (explain.set-enabled! (&mut g.explain) explain?)
+    (let
+      [r
+        (link-graph!
+          selected
+          (&mut g)
+          object
+          archives
+          path
+          origins
+          debug
+          compact?
+          live-stdlib-index)]
+      (Explained
+        r
+        (if explain?
+          (explain_render.render (& g) explain_render.default-max-rows)
+          "")))))
+
+;; Single-archive convenience wrapper for standalone tools/tests.
 (define (link-with-debug-sections
   [selected : (& pa.Selections)]
   [object : (& str)]
@@ -305,36 +383,33 @@
   [explain? : bool]
   [live? : bool]) : Explained
   (let
-    [g : graph.Graph (graph.new)]
-    (explain.set-enabled! (&mut g.explain) explain?)
-    (let
-      [r
-        (link-graph!
-          selected
-          (&mut g)
-          object
-          archive
-          path
-          origins
-          debug
-          compact?
-          live?)]
-      (Explained
-        r
-        (if explain?
-          (explain_render.render (& g) explain_render.default-max-rows)
-          "")))))
+    [archives : (__tl_dyn-array String)
+      (if (string.eq archive "")
+        (__tl_make-array String 0)
+        (__tl_make-array (string.copy archive)))]
+    (link-with-archives
+      selected
+      object
+      (& archives)
+      path
+      origins
+      debug
+      compact?
+      explain?
+      (if (and live? (= (array-length (& archives)) 1))
+        0
+        -1))))
 
 (define (link-graph!
   [selected : (& pa.Selections)]
   [g : (&mut graph.Graph)]
   [object : (& str)]
-  [archive : (& str)]
+  [archives : (& (__tl_dyn-array String))]
   [path : (& str)]
   [origins : LinkInputOrigins]
   [debug : DebugSections]
   [compact? : bool]
-  [live? : bool]) : LinkResult
+  [live-stdlib-index : i64]) : LinkResult
   (let
     [limits (manifest.default-limits)]
     [require-dwarf?
@@ -349,35 +424,41 @@
       selected
       g
       object
-      archive
+      archives
       strip?
       require-dwarf?
-      live?)
+      live-stdlib-index)
       [(Err reason) (return (Failed (graph.failed g reason)))]
       [(Ok) unit])
     (let
-      [closed
-        (match (admit-closed-input
-          (not (string.eq archive ""))
-          (or require-dwarf? (and (not strip?) (input.has-dwarf-cu? g)))
-          origins
-          (& limits))
-          [(Ok value) value]
-          [(Err why) (return (Failed (graph.failed g why)))])]
-      (match (image.render!
-        g
-        (& closed.entry)
-        closed.id.policy
-        (byte_buf.as-bytes (& closed.id.manifest))
-        (byte_buf.as-bytes (& closed.id.profile))
-        compact?)
-        [(Ok data)
-          (let
-            [out (byte_buf.from-array data)]
-            (match (publish path (byte_buf.as-bytes (& out)))
-              [(Ok) (Linked)]
-              [(Err why) (Failed (graph.Failure (graph.OutputWrite) why))]))]
-        [(Err why) (Failed (graph.failed g why))]))))
+      [nonempty-archives : i64 0]
+      (for [i (iterator.range 0 (array-length archives))]
+        (unless
+          (string.eq (& (array-ref archives i)) "")
+          (+= nonempty-archives 1)))
+      (let
+        [closed
+          (match (admit-closed-input
+            nonempty-archives
+            (or require-dwarf? (and (not strip?) (input.has-dwarf-cu? g)))
+            origins
+            (& limits))
+            [(Ok value) value]
+            [(Err why) (return (Failed (graph.failed g why)))])]
+        (match (image.render!
+          g
+          (& closed.entry)
+          closed.id.policy
+          (byte_buf.as-bytes (& closed.id.manifest))
+          (byte_buf.as-bytes (& closed.id.profile))
+          compact?)
+          [(Ok data)
+            (let
+              [out (byte_buf.from-array data)]
+              (match (publish path (byte_buf.as-bytes (& out)))
+                [(Ok) (Linked)]
+                [(Err why) (Failed (graph.Failure (graph.OutputWrite) why))]))]
+          [(Err why) (Failed (graph.failed g why))])))))
 
 (define (link
   [object : (& str)]

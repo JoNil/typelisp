@@ -16,6 +16,7 @@
 (import native_link_manifest_records as records)
 (import native_link_manifest_types as n)
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.fs)
 (import stdlib.hashmap)
 (import stdlib.iterator)
@@ -26,6 +27,39 @@
 (import (hashmap.hashmap String i64) as root_map)
 (import (vector.vector n.NativeRootBinding core) as bindings)
 (import (vector.vector i64 core) as ints)
+
+(defstruct LowerDiagnostic
+  (reason String)
+  (event-id String)
+  (field String)
+  (detail String))
+
+(import (vector.vector LowerDiagnostic core) as diag_vec)
+
+(defstruct LowerFailure
+  (message String)
+  (diagnostics (__tl_dyn-array LowerDiagnostic)))
+
+(define (format-diagnostic [d : (& LowerDiagnostic)]) : String
+  (str_cat.str-cat
+    "["
+    (& d.event-id)
+    "] "
+    (& d.reason)
+    " "
+    (& d.field)
+    ": "
+    (& d.detail)))
+
+(define (format-diagnostics [items : (& (__tl_dyn-array LowerDiagnostic))]) : String
+  (let
+    [out : String ""]
+    (for [i (iterator.range 0 (array-length items))]
+      (when (> i 0) (set! out (str_cat.str-cat out "\n")))
+      (set!
+        out
+        (str_cat.str-cat out (format-diagnostic (& (array-ref items i))))))
+    out))
 
 ;: The most fact rows, and archive members, one link may have.
 (define max-rows : i64
@@ -76,16 +110,26 @@
       "."
       (string.substring path 0 (math.i64-max 1 (- start 1))))))
 
-;: Which limit or rule `facts` break, or "". `link-problem` checks it before
-;: it allocates for them.
-(define (link-fault [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : String
+;: All limit or rule violations in `facts`, each with its reason and event id.
+;: `link-problem` checks these before allocating for manifest lowering.
+(define (link-faults [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : (__tl_dyn-array
+    LowerDiagnostic)
   (let
     [left : i64 max-total-bytes]
+    [out : diag_vec.Vec (diag_vec.new)]
     (when
       (> (nlf.native-link-facts-len facts) max-rows)
-      (return "Error: native link input: more than 2048 declarations"))
-    (for [fact (& facts.rows)]
+      (diag_vec.push-ref!
+        (&mut out)
+        (LowerDiagnostic
+          "resource-limit"
+          "manifest"
+          "manifest.rows"
+          "Error: native link input: more than 2048 declarations")))
+    (for [idx (iterator.range 0 (nlf.native-link-facts-len facts))]
       (let
+        [fact (nlf.native-link-facts-ref facts idx)]
+        [event-id : String (str_cat.str-cat "row-" (string.int->string idx))]
         ;; The value, and the names and paths that declare it.
         [size : i64
           (+
@@ -93,40 +137,106 @@
             (string.string-length (& facts.root-package))
             (string.string-length (& facts.root-path))
             (match (& fact.origin)
-              [(Extern name path module _)
+              [(Extern pkg name path module _)
                 (+
+                  (string.string-length pkg)
                   (string.string-length name)
                   (string.string-length path)
                   (string.string-length module))]
               [(or (Package name path _ _) (DependencyArchive name path))
                 (+ (string.string-length name) (string.string-length path))]
               [_ 0]))]
-        [why : String
-          (cond
-            [(> (string.string-length (& fact.value)) max-value-bytes)
-              "is longer than 16384 bytes"]
-            [(> size left) "exceeds the size limit of all link inputs"]
-            [(string.contains-char (& fact.value) (cast 0 : char))
-              "contains a NUL byte"]
-            [(and
-                (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Library)))
-                (> (name-start windows? (& fact.value)) 0))
+        [bad-row? : bool false]
+        (when
+          (> (string.string-length (& fact.value)) max-value-bytes)
+          (set! bad-row? true)
+          (diag_vec.push-ref!
+            (&mut out)
+            (LowerDiagnostic
+              "resource-limit"
+              (string.copy (& event-id))
+              "input.value"
               (str_cat.str-cat
-                "names a path, `"
+                "Error: native link input: "
+                (nlf.native-link-kind-name (& fact.kind))
+                " declared by "
+                (nlf.native-link-declared-at fact)
+                " is longer than 16384 bytes"))))
+        (when
+          (> size left)
+          (set! bad-row? true)
+          (diag_vec.push-ref!
+            (&mut out)
+            (LowerDiagnostic
+              "resource-limit"
+              (string.copy (& event-id))
+              "input.size"
+              (str_cat.str-cat
+                "Error: native link input: "
+                (nlf.native-link-kind-name (& fact.kind))
+                " declared by "
+                (nlf.native-link-declared-at fact)
+                " exceeds the size limit of all link inputs"))))
+        (when
+          (string.contains-char (& fact.value) (cast 0 : char))
+          (set! bad-row? true)
+          (diag_vec.push-ref!
+            (&mut out)
+            (LowerDiagnostic
+              "invalid-name"
+              (string.copy (& event-id))
+              "input.value"
+              (str_cat.str-cat
+                "Error: native link input: "
+                (nlf.native-link-kind-name (& fact.kind))
+                " declared by "
+                (nlf.native-link-declared-at fact)
+                " contains a NUL byte"))))
+        (when
+          (and
+            (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Library)))
+            (> (name-start windows? (& fact.value)) 0))
+          (set! bad-row? true)
+          (diag_vec.push-ref!
+            (&mut out)
+            (LowerDiagnostic
+              "unsealed-path"
+              (string.copy (& event-id))
+              "input.library"
+              (str_cat.str-cat
+                "Error: native link input: "
+                (nlf.native-link-kind-name (& fact.kind))
+                " declared by "
+                (nlf.native-link-declared-at fact)
+                " names a path, `"
                 (& fact.value)
-                "`: a library name has no path separator; give its directory as a search path (`--link-search`)")]
-            [else
-              (-= left size)
-              (continue)])]
-        (return
-          (str_cat.str-cat
-            "Error: native link input: "
-            (nlf.native-link-kind-name (& fact.kind))
-            " declared by "
-            (nlf.native-link-declared-at fact)
-            " "
-            why))))
-    ""))
+                "`: a library name has no path separator; give its directory as a search path (`--link-search`)"))))
+        (unless bad-row? (-= left size))
+        (when (>= out.len 64) (break))))
+    (let
+      [res : (__tl_dyn-array LowerDiagnostic)
+        (__tl_make-array LowerDiagnostic out.len)]
+      (for [i (iterator.range 0 out.len)]
+        (set!
+          (array-ref res i)
+          (replace! (array-ref out.slots i) (LowerDiagnostic "" "" "" ""))))
+      res)))
+
+;: Which limit or rule `facts` break, or "". `link-problem` checks it before
+;: it allocates for them.
+(define (link-fault [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : String
+  (let
+    [faults : (__tl_dyn-array LowerDiagnostic) (link-faults facts windows?)]
+    (if (= (array-length (& faults)) 0)
+      ""
+      (let
+        [out : String ""]
+        (for [i (iterator.range 0 (array-length (& faults)))]
+          (when (> i 0) (set! out (str_cat.str-cat out "\n")))
+          (set!
+            out
+            (str_cat.str-cat out (string.copy (& (array-ref faults i).detail)))))
+        out))))
 
 (defstruct Lowered
   (input n.NativeLinkSemanticInput)
@@ -136,6 +246,11 @@
   (:must-use)
   (Ok Lowered)
   (Err String))
+
+(defenum ResultLoweredDetailed
+  (:must-use)
+  (OkDetailed Lowered)
+  (ErrDetailed LowerFailure))
 
 (defstruct Lowering
   (windows? bool)
@@ -319,12 +434,13 @@
         (root_map.insert-ref! (&mut l.used-ids) (string.copy (& name)) index)
         name))))
 
-(define (place-file!
+(define (place-file-with-content!
   [l : (&mut Lowering)]
   [id : (& str)]
   [base : (& str)]
   [path : (& str)]
-  [kind : n.NativeFileKind]) : n.NativePathRef
+  [kind : n.NativeFileKind]
+  [content : n.ExpectedContent]) : n.NativePathRef
   (let
     [start : i64 (name-start l.windows? path)]
     [dir : String (directory l.windows? path)]
@@ -332,10 +448,20 @@
       (bind-root! l (& (logical-id l id base (& dir))) (& dir))
       (string.substring path start (- (string.string-length path) start))
       kind
-      (n.UnspecifiedContent))))
+      content)))
+
+(define (place-file!
+  [l : (&mut Lowering)]
+  [id : (& str)]
+  [base : (& str)]
+  [path : (& str)]
+  [kind : n.NativeFileKind]) : n.NativePathRef
+  (place-file-with-content! l id base path kind (n.UnspecifiedContent)))
 
 (define (archive-content [item : (& pa.Archive)]) : n.ExpectedContent
-  (n.ExactContent (n.ContentIdentity (cast 1 : u32) (pa.sha256 item))))
+  (if (string.eq (& item.digest) "")
+    (n.UnspecifiedContent)
+    (n.ExactContent (n.ContentIdentity (cast 1 : u32) (pa.sha256 item)))))
 
 (define (archive-path
   [path : n.NativePathRef]
@@ -348,7 +474,9 @@
       [item (& (array-ref archives.items.slots i))]
       (n.NativePathRef
         path.root-id
-        (pa.relative item)
+        (if (string.eq (& item.file) "")
+          path.relative
+          (pa.relative item))
         (n.StaticArchiveFile)
         (archive-content item)))))
 
@@ -374,7 +502,7 @@
     [origin : n.NativeLinkProvenance
       (match (& fact.origin)
         [(Cli _ _) (n.CommandLineOrigin (cast rank : u64))]
-        [(Extern symbol path module span)
+        [(Extern package symbol path module span)
           (set! base (directory l.windows? path))
           (set!
             id
@@ -382,6 +510,9 @@
               "source"
               (logical-id l "module" "." module)))
           (n.SourceOrigin
+            (if (string.eq package "")
+              (string.copy (& facts.root-package))
+              (string.copy package))
             (if (string.eq module "")
               (logical-id l "source" (& l.root) path)
               (string.copy (& id)))
@@ -435,7 +566,8 @@
         [(WindowsResource)
           (n.ResourceInput
             (place-file! l (& id) (& base) value (n.ResourceFile)))]
-        ;; No v1 event; see `SourceToolNativeLink.windows-manifest`.
+        ;; Lowered once from `facts.windows-manifest` into a canonical
+        ;; `WindowsManifestControl` event.
         [(WindowsManifest) (return unit)])]
     (builder.append! (&mut l.events) origin payload)))
 
@@ -458,7 +590,7 @@
           (=
             class
             (match (& fact.origin)
-              [(Extern _ _ _ _) 1]
+              [(Extern _ _ _ _ _) 1]
               [(Cli _ _) 3]
               [(Undeclared) 4]
               [_
@@ -515,15 +647,96 @@
     (n.ArtifactOrigin "typelisp.build" "link-group" (cast index : u64))
     payload))
 
-;: The validated manifest of one link and the host directories of its roots.
-;: `facts` are the link's rows, which the caller has checked with
-;: `link-fault`; a static archive leaves its rows to its consumers.
-(define (lower
+(define (append-windows-manifest!
+  [l : (&mut Lowering)]
+  [facts : (& nlf.NativeLinkFacts)]) : unit
+  (when (not l.windows?) (return unit))
+  (let
+    [id : String "invocation"]
+    [base : String "."]
+    [origin : n.NativeLinkProvenance
+      (match (& facts.windows-manifest-origin)
+        [(Package package path _ position)
+          (set! base (directory l.windows? path))
+          (set!
+            id
+            (bind-root! l (& (str_cat.str-cat "package." package)) (& base)))
+          (let
+            [manifest : n.NativePathRef
+              (place-file! l (& id) (& base) path (n.PackageManifestFile))]
+            (if (string.eq path (& facts.root-path))
+              (n.PackageOrigin
+                manifest
+                (string.copy package)
+                "windows-manifest"
+                (cast position : u64))
+              (n.DependencyOrigin
+                (if (string.eq (& facts.root-package) "")
+                  "program"
+                  (string.copy (& facts.root-package)))
+                (string.copy package)
+                manifest
+                "windows-manifest"
+                (cast position : u64))))]
+        [_
+          (n.CompilerRuntimeOrigin
+            "typelisp.build.windows-manifest"
+            (cast 0 : u64))])]
+    (match (& facts.windows-manifest)
+      [(nlf.UnsetManifest) unit]
+      [(nlf.DefaultManifest)
+        (builder.append!
+          (&mut l.events)
+          origin
+          (n.Control (n.WindowsManifestControl (n.DefaultWindowsManifest))))]
+      [(nlf.NoManifest)
+        (builder.append!
+          (&mut l.events)
+          origin
+          (n.Control (n.WindowsManifestControl (n.NoWindowsManifest))))]
+      [(nlf.StructuredManifest level utf8?)
+        (builder.append!
+          (&mut l.events)
+          origin
+          (n.Control
+            (n.WindowsManifestControl
+              (n.StructuredWindowsManifest
+                (n.clone-windows-manifest-execution-level level)
+                utf8?))))]
+      [(nlf.FileManifest path content)
+        (let
+          [ref : n.NativePathRef
+            (place-file-with-content!
+              l
+              (& id)
+              (& base)
+              path
+              (n.ResourceFile)
+              (clone.deep content))]
+          (builder.append!
+            (&mut l.events)
+            origin
+            (n.Control (n.WindowsManifestControl (n.FileWindowsManifest ref)))))])))
+
+(define (single-failure
+  [reason : String]
+  [event-id : String]
+  [field : String]
+  [detail : String]) : LowerFailure
+  (let
+    [diags : (__tl_dyn-array LowerDiagnostic)
+      (__tl_make-array LowerDiagnostic 1)]
+    (set! (array-ref diags 0) (LowerDiagnostic reason event-id field detail))
+    (LowerFailure (format-diagnostics (& diags)) diags)))
+
+;: The validated manifest of one link and the host directories of its roots,
+;: returning all validation diagnostics with event IDs on failure.
+(define (lower-detailed
   [facts : (& nlf.NativeLinkFacts)]
   [profile : n.NativeToolchainProfile]
   [output : n.NativeOutputKind]
   ;; The program object's host path, or an archive's member names.
-  [objects : (& (__tl_dyn-array String))]) : ResultLowered
+  [objects : (& (__tl_dyn-array String))]) : ResultLoweredDetailed
   (let
     [limits : core.NativeLinkLimits (lower-limits)]
     [link? : bool
@@ -536,10 +749,22 @@
     [group? : bool (and (> rows 0) (not windows?))]
     (when
       (> count max-members)
-      (return (Err "more than 65535 archive members")))
+      (return
+        (ErrDetailed
+          (single-failure
+            "resource-limit"
+            "manifest"
+            "manifest.objects"
+            "more than 65535 archive members"))))
     (when
       (> rows max-rows)
-      (return (Err "a native link takes at most 2048 inputs")))
+      (return
+        (ErrDetailed
+          (single-failure
+            "resource-limit"
+            "manifest"
+            "manifest.rows"
+            "a native link takes at most 2048 inputs"))))
     (let
       [l : Lowering
         (Lowering
@@ -551,7 +776,7 @@
               (if link?
                 (+ rows (array-length profile.inputs))
                 0)
-              18))
+              19))
           (bindings.new)
           (root_map.new)
           (root_map.new)
@@ -600,6 +825,7 @@
         (builder.ExplicitSectionGcOrigin
           (n.CompilerRuntimeOrigin "typelisp.build.section-gc" (cast 0 : u64)))
         (& limits))
+      (when link? (append-windows-manifest! (&mut l) facts))
       (let
         [logical : (__tl_dyn-array n.LogicalRoot)
           (__tl_make-array n.LogicalRoot l.roots.len)]
@@ -631,7 +857,13 @@
               (profiles.reserved-profile-identity (& profile.id)))
               [(builder.BuiltManifest manifest) manifest]
               [(builder.BuildRejected why)
-                (return (Err (str_cat.str-cat "native link manifest: " why)))])]
+                (return
+                  (ErrDetailed
+                    (single-failure
+                      "invalid-control"
+                      "manifest"
+                      "manifest.build"
+                      why)))])]
           ;; Consumers get what the bytes say.
           [decoded : n.NativeLinkManifest
             (match (match (records.encode-manifest-record
@@ -643,7 +875,13 @@
                 (record_codec.NativeManifestFailed why)])
               [(record_codec.NativeManifest value) value]
               [(record_codec.NativeManifestFailed _)
-                (return (Err "native link manifest has no canonical encoding"))])]
+                (return
+                  (ErrDetailed
+                    (single-failure
+                      "invalid-version"
+                      "manifest"
+                      "manifest.encode"
+                      "native link manifest has no canonical encoding")))])]
           [input (n.NativeLinkSemanticInput decoded profile)]
           [checked : core.NativeLinkValidation
             (core.validate-into!
@@ -651,13 +889,48 @@
               (& limits)
               (codec.TrustReservedProfile))]
           (if checked.ok
-            (Ok (Lowered input roots))
-            (Err
-              (str_cat.str-cat
-                "native link manifest: "
-                (& (array-ref checked.diagnostics 0).field)
-                ": "
-                (& (array-ref checked.diagnostics 0).detail)))))))))
+            (OkDetailed (Lowered input roots))
+            (let
+              [diags : (__tl_dyn-array LowerDiagnostic)
+                (__tl_make-array LowerDiagnostic checked.count)]
+              [event-count : i64 (array-length (& input.manifest.events))]
+              (for [i (iterator.range 0 checked.count)]
+                (let
+                  [d : (& checked core.NativeLinkDiagnostic)
+                    (& (array-ref checked.diagnostics i))]
+                  [eid : String
+                    (if (and
+                      (>= d.event-ordinal 0)
+                      (< d.event-ordinal event-count))
+                      (string.copy
+                        (& (array-ref input.manifest.events d.event-ordinal).id))
+                      "manifest")]
+                  (set!
+                    (array-ref diags i)
+                    (LowerDiagnostic
+                      (core.reason-name (& d.reason))
+                      eid
+                      (string.copy (& d.field))
+                      (string.copy (& d.detail))))))
+              (ErrDetailed
+                (LowerFailure
+                  (str_cat.str-cat
+                    "native link manifest: "
+                    (format-diagnostics (& diags)))
+                  diags)))))))))
+
+;: The validated manifest of one link and the host directories of its roots.
+;: `facts` are the link's rows, which the caller has checked with
+;: `link-fault`; a static archive leaves its rows to its consumers.
+(define (lower
+  [facts : (& nlf.NativeLinkFacts)]
+  [profile : n.NativeToolchainProfile]
+  [output : n.NativeOutputKind]
+  ;; The program object's host path, or an archive's member names.
+  [objects : (& (__tl_dyn-array String))]) : ResultLowered
+  (match (lower-detailed facts profile output objects)
+    [(OkDetailed value) (Ok value)]
+    [(ErrDetailed failure) (Err failure.message)]))
 
 ;: Why the declared inputs `facts` cannot be linked, or "". Every link and
 ;: report checks this once, before it orders the rows or opens an output. The

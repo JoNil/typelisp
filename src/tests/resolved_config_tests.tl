@@ -222,29 +222,21 @@
         (process.args-single (string.copy value))))))
 
 (test
-  resolved-native-tools-snapshot
+  resolved-native-tools-ignore-ambient-env
   (let
     [linux-name : String "TYPELISP_LINUX_CC"]
     [windows-name : String "TYPELISP_WINDOWS_LINK"]
     [saved-linux : env.EnvMaybeString (env.get (& linux-name))]
     [saved-windows : env.EnvMaybeString (env.get (& windows-name))]
-    [cwd : String (fs.current-dir)]
     [_old-linux : bool (env.set! (& linux-name) "old/cc")]
     [_old-windows : bool (env.set! (& windows-name) "old/link.exe")]
     [first : cli.CompilerInvocationPaths (cli.compiler-invocation-paths)]
-    [_new-linux : bool (env.set! (& linux-name) "new/cc")]
-    [_new-windows : bool (env.set! (& windows-name) "new/link.exe")]
-    [second : cli.CompilerInvocationPaths (cli.compiler-invocation-paths)]
     [saved : load.CompilerCommandSession
       (load.compiler-command-session-enter (& first))]
     [linux : native_tools.SourceToolBindings
       (load.compiler-load-native-bindings Linux)]
     [windows : native_tools.SourceToolBindings
       (load.compiler-load-native-bindings Windows)]
-    [later-linux : native_tools.SourceToolBindings
-      (native_tools.bindings (& second.native-tools) Linux)]
-    [later-windows : native_tools.SourceToolBindings
-      (native_tools.bindings (& second.native-tools) Windows)]
     [link : native.ResultSourceToolCommand
       (native.source-tool-windows-linker-command
         (& windows)
@@ -258,26 +250,16 @@
     (config-test-restore-env (& windows-name) saved-windows)
     (config-test-check
       (and
-        (string.eq
-          (process.command-executable (& linux.crt-linker))
-          (cli.compiler-invocation-path "old/cc" (& cwd)))
+        (string.eq (process.command-executable (& linux.crt-linker)) "")
+        (string.eq (process.command-executable (& windows.linker)) "")
         (string.eq linux.origins.assembler "in-process Linux assembler")
         (string.eq windows.origins.assembler "in-process Windows assembler")
-        (string.eq linux.origins.crt-linker "TYPELISP_LINUX_CC")
-        (string.eq windows.origins.linker "TYPELISP_WINDOWS_LINK")
+        (string.eq linux.origins.linker "in-process Linux linker")
+        (string.eq windows.origins.linker "in-process Windows linker")
         (match link
-          [(Ok command)
-            (string.eq
-              (process.command-executable (& command))
-              (cli.compiler-invocation-path "old/link.exe" (& cwd)))]
-          [_ false])
-        (string.eq
-          (process.command-executable (& later-linux.crt-linker))
-          (cli.compiler-invocation-path "new/cc" (& cwd)))
-        (string.eq
-          (process.command-executable (& later-windows.linker))
-          (cli.compiler-invocation-path "new/link.exe" (& cwd))))
-      "native command bindings must survive changes between invocations")))
+          [(Err _) true]
+          [(Ok _) false]))
+      "ambient TYPELISP_LINUX_CC/TYPELISP_WINDOWS_LINK must not bind ordinary builds")))
 
 (test
   resolved-root-bindings-follow-their-declaring-directory

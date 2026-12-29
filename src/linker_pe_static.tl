@@ -786,19 +786,7 @@
 
 (defenum ResultLink
   (Linked VerifiedImage)
-  (NeedsHost String)
   (Failed graph.Failure))
-
-;; An unresolved import marks the state for a host linker. Any input a user's
-;; native library brings may still link through the host linker, as it did
-;; before the internal linker took it.
-(define (link-failure
-  [s : (& imp.State)]
-  [native? : bool]
-  [failure : graph.Failure]) : ResultLink
-  (if (or s.needs-host native?)
-    (NeedsHost failure.message)
-    (Failed failure)))
 
 ;; The rendered ledger of a resolution, ending with why it stopped if it did.
 (define (explanation [g : (& graph.Graph)] [status : (& graph.Status)]) : String
@@ -856,7 +844,7 @@
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
-  [native? : bool]
+  [_native? : bool]
   [explain? : bool]
   [rebase : reloc.Rebase]
   [sources : policy.ExportSources]
@@ -885,10 +873,7 @@
       [(Err message)
         (return
           (Explained
-            (link-failure
-              (& s)
-              native?
-              (graph.failed (& g) (string.copy message)))
+            (Failed (graph.failed (& g) (string.copy message)))
             (if explain?
               (explanation (& g) (& resolved))
               "")))]
@@ -905,8 +890,7 @@
           exports
           dll?)
           [(Ok image) (Linked image)]
-          [(Err message)
-            (link-failure (& s) native? (graph.failed (& g) message))])]
+          [(Err message) (Failed (graph.failed (& g) message))])]
       (Explained
         result
         (if explain?
@@ -1066,27 +1050,11 @@
 
 (defenum ResultDebugLink
   (Linked DebugImage)
-  (NeedsHost String)
   (Failed graph.Failure))
 
 (defstruct ExplainedDebug
   (result ResultDebugLink)
   (explanation String))
-
-;; A host linker can still link past a PDB format limit, as it can resolve an
-;; unsupported import or take any input of a user's native library.
-(define (debug-failure
-  [s : (& imp.State)]
-  [native? : bool]
-  [failure : graph.Failure]) : ResultDebugLink
-  (if (or
-    s.needs-host
-    native?
-    (match (& failure.kind)
-      [(graph.Capacity) true]
-      [_ false]))
-    (NeedsHost failure.message)
-    (Failed failure)))
 
 ;; The image's RSDS record names `pdb-name`, which the caller places beside
 ;; the image named `name`.
@@ -1096,7 +1064,7 @@
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
-  [native? : bool]
+  [_native? : bool]
   [name : (& str)]
   [pdb-name : (& str)]
   [explain? : bool]) : ExplainedDebug
@@ -1116,17 +1084,17 @@
         explain?
         (&mut rendered))
         [(Ok pair) (ResultDebugLink.Linked pair)]
-        [(Err failure) (debug-failure (& s) native? failure)])]
+        [(Err failure) (ResultDebugLink.Failed failure)])]
     (ExplainedDebug result rendered.text)))
 
 (test
-  pdb-capacity-needs-host
+  pdb-capacity-fails-closed-without-host-fallback
   ;; One compiland per archive member: one more module than u16 stream
-  ;; indices can name reaches the PDB builder's stream check.
+  ;; indices can name reaches the PDB builder's stream check and fails directly
+  ;; with Capacity (no host linker fallback after internal selection).
   (let
     [modules (- msf.max-streams (- pdb.first-module-stream 1))]
     [debug (cv.projection)]
-    [state (imp.new)]
     (for [i (iterator.range 0 modules)]
       (contributions.push-ref!
         (&mut debug.contributions)
@@ -1163,19 +1131,17 @@
       (& (layout.empty-plan)))
       [(Ok _) (test.assert-true false "over-limit PDB accepted")]
       [(Err failure)
-        (match (debug-failure (& state) false (pdb-failure failure))
-          [(NeedsHost message)
-            (test.assert-string-eq
-              (& message)
-              "PDB modules exceed u16 stream indices"
-              "capacity message")]
-          [_ (test.assert-true false "PDB capacity did not select the host")])])
-    (match (debug-failure
-      (& state)
-      false
-      (pdb-failure (msf.failed "invalid C13")))
-      [(Failed _) unit]
-      [_ (test.assert-true false "malformed debug input selected the host")])))
+        (let
+          [f : graph.Failure (pdb-failure failure)]
+          (test.assert-true
+            (match (& f.kind)
+              [(graph.Capacity) true]
+              [_ false])
+            "capacity failure kind")
+          (test.assert-string-eq
+            (& f.message)
+            "PDB modules exceed u16 stream indices"
+            "capacity message"))])))
 
 (test
   admit-res-file-rejects-over-budget

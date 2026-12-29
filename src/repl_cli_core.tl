@@ -38,10 +38,12 @@
 (import compiler_driver_core as driver)
 (import compiler_intern as ci)
 (import compiler_load)
+(import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
 (import compiler_check_core)
 (import compiler_parse_core as parser)
 (import compiler_typecheck_core as tc)
+(import native_tool_config_core as native_tools)
 (import build_run_core)
 (import stdlib.string)
 (import source_text_core as source_text)
@@ -751,18 +753,25 @@
             (let
               [options : cli_option.CliCompileOptions
                 (cli_option.cli-compile-options)]
+              [_resolve : String
+                (native_tools.resolve!
+                  (&mut options.paths.native-tools)
+                  (target_cfg.clone-compiler-target-cfg (& options.target)))]
               ;; The run owns its own temp dir; this one holds only the source.
               [status : i64
-                (build_run_core.source-tool-run-source
-                  (string.copy (& source-path))
-                  (build_run_core.source-tool-backend-target options.target)
-                  options.stdlib-roots
-                  options.cfgs
-                  (process.args-empty)
-                  options.opt-level
-                  (Scalar)
-                  (build_run_core.source-tool-link-inputs-empty)
-                  options.debug)]
+                (compiler_load.compiler-command-session-finish
+                  (compiler_load.compiler-command-session-enter
+                    (& options.paths))
+                  (build_run_core.source-tool-run-source
+                    (string.copy (& source-path))
+                    (build_run_core.source-tool-backend-target options.target)
+                    options.stdlib-roots
+                    options.cfgs
+                    (process.args-empty)
+                    options.opt-level
+                    (Scalar)
+                    (build_run_core.source-tool-link-inputs-empty)
+                    options.debug))]
               [file-result : io.ResultIoUnit
                 (repl-try-remove-file-if-exists source-path)]
               [dir-result : io.ResultIoUnit

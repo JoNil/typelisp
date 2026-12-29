@@ -308,24 +308,37 @@ stderr contains libhidden.a: link input exceeds reader byte limit
 sh rm "{{vendor}}/libhidden.a"
 sh for suffix in '' .runtime-inputs .s .o; do cmp "{{bin}}$suffix" "{{dir}}/saved/scripted$suffix" || exit 1; done
 
-# Unselected driver. A bare nested script comes from LIBRARY_PATH. Its -l
-# first resolves there, then a new candidate on the declared path wins.
-step unselected-script
+# An unselected config directory never falls back to ambient TYPELISP_LINUX_CC
+# or LIBRARY_PATH (#7424).
+step unselected-driver-rejected
 sh CCV_auto="XDG_CONFIG_HOME={{dir}}/unselected XDG_CACHE_HOME={{dir}}/cache TYPELISP_LINUX_CC=/usr/bin/gcc LIBRARY_PATH={{dir}}/ambient"
+exec env {{auto}} "{{compiler}}" {{build}}
+exit nonzero
+stderr contains selected Linux toolchain profile
+
+# Under the selected profile, a bare nested script comes from a declared search
+# path (`../ambient`). Its -l first resolves there, then a new candidate on an
+# earlier search path (`vendor`) wins, and script byte changes / .so preference
+# / cycle rejection all hold.
+step nested-script
+file scripted/typelisp.pkg
+(package (name "scripted") (version "1") (kind bin) (entry "src/main.tl")
+  (link (linux-search-paths "vendor" "../ambient") (linux-libraries "wrap")))
+end-file
 sh printf 'INPUT ( inner.so )\n' > "{{vendor}}/libwrap.so"
 sh printf 'INPUT ( -ltlhidden )\n' > "{{dir}}/ambient/inner.so"
 sh cp "{{dir}}/11.a" "{{dir}}/ambient/libtlhidden.a"
-exec env {{auto}} "{{compiler}}" {{build}}
+exec env {{env}} "{{compiler}}" {{build}}
 exit 0
 stdout contains Built {{bin}}
 exec "{{bin}}"
 exit 11
-exec env {{auto}} "{{compiler}}" {{build}}
+exec env {{env}} "{{compiler}}" {{build}}
 exit 0
 stdout contains Fresh {{bin}}
-step unselected-script-shadow
+step nested-script-shadow
 sh cp "{{dir}}/22.a" "{{vendor}}/libtlhidden.a"
-exec env {{auto}} "{{compiler}}" {{build}}
+exec env {{env}} "{{compiler}}" {{build}}
 exit 0
 stdout contains Built {{bin}}
 exec "{{bin}}"
@@ -335,24 +348,24 @@ contains {{dir}}/ambient/inner.so
 contains {{vendor}}/libtlhidden.a
 not-contains {{dir}}/ambient/libtlhidden.a
 sh cp "{{dir}}/22.a" "{{dir}}/ambient/libtlhidden.a"
-exec env {{auto}} "{{compiler}}" {{build}}
+exec env {{env}} "{{compiler}}" {{build}}
 exit 0
 stdout contains Fresh {{bin}}
 step nested-script-bytes
 sh printf 'INPUT( -ltlhidden  )\n' > "{{dir}}/ambient/inner.so"
-exec env {{auto}} "{{compiler}}" {{build}}
+exec env {{env}} "{{compiler}}" {{build}}
 exit 0
 stdout contains Built {{bin}}
 step nested-script-prefer-so
 sh printf 'INPUT ( %s )\n' "{{dir}}/11.a" > "{{vendor}}/libtlhidden.so"
-exec env {{auto}} "{{compiler}}" {{build}}
+exec env {{env}} "{{compiler}}" {{build}}
 exit 0
 stdout contains Built {{bin}}
 exec "{{bin}}"
 exit 11
 step nested-script-cycle
 sh printf 'INPUT ( inner.so )\n' > "{{vendor}}/libtlhidden.so"
-exec env {{auto}} "{{compiler}}" {{build}}
+exec env {{env}} "{{compiler}}" {{build}}
 exit nonzero
 stdout not-contains Fresh
 stderr contains linker scripts nest too deeply
@@ -382,7 +395,9 @@ in file {{dir}}/labs-c.explain
 contains toolchain profile: selected host-clang.dyn-nonpie, 0 probes
 exec "{{dir}}/labs-c"
 exit 9
-# Without a selection the poisoned ambient driver is used, and fails.
+# Without a selection the poisoned ambient driver is never probed; the build
+# rejects deterministically as unsealed (#7424).
 exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib m --stdlib-root "{{root}}/stdlib"
 exit nonzero
-stderr contains missing-cc
+stderr contains selected Linux toolchain profile
+stderr not-contains missing-cc

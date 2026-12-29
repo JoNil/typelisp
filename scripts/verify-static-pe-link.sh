@@ -1152,7 +1152,9 @@ done
 execute "$RV/resolver-handles.exe"
 
 # Exercise each unsupported neighbor separately so an earlier unresolved
-# symbol cannot hide a new static import.
+# symbol cannot hide a new static import. Once internal PE linking is selected
+# (#7424), unresolved symbols fail closed directly in typelisp-static-pe-v1
+# with zero host fallback.
 for symbol in GetSystemDirectoryA GetFileSize GetFileTypeEx ReadFileEx GetAdaptersAddresses; do
     cat > "$RV/neighbor.tl" <<SRC
 (extern (neighbor) : i64 (:symbol "$symbol"))
@@ -1164,12 +1166,14 @@ SRC
         echo "Unexpected built-in resolver import: $symbol" >&2
         exit 1
     fi
-    grep -F "\"external_reason\":\"unresolved external: $symbol\"" "$RV/neighbor.events" >/dev/null ||
+    grep -F "unresolved external: $symbol" "$RV/neighbor.events" >/dev/null &&
+        grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RV/neighbor.events" >/dev/null ||
         { cat "$RV/neighbor.events" >&2; exit 1; }
     test ! -e "$RV/neighbor.exe"
 done
 
-# A failed public link must preserve the last published bytes.
+# A failed public link must preserve the last published bytes and never fall
+# back to a host linker.
 cp "$RUN/main.exe" "$RV/main.exe"
 cat > "$RV/missing.tl" <<'SRC'
 (extern (missing-native) : i64 (:symbol "intentionally_missing_pe_symbol"))
@@ -1177,9 +1181,8 @@ cat > "$RV/missing.tl" <<'SRC'
 SRC
 if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RV/missing.tl" --target windows-x86_64 \
     --no-prebuilt-stdlib --message-format json -o "$RV/main.exe" > "$RV/failure" 2>&1; then exit 1; fi
-grep -F '"external_reason":"unresolved external: intentionally_missing_pe_symbol"' "$RV/failure" >/dev/null
-# The unresolved import selects the host linker; the denied one cannot start.
-grep -F 'error[E0805]: cannot start the host linker for target windows-x86_64' "$RV/failure" >/dev/null
+grep -F 'unresolved external: intentionally_missing_pe_symbol' "$RV/failure" >/dev/null
+grep -F '"tool":"typelisp-static-pe-v1","exit_code":1' "$RV/failure" >/dev/null
 cmp "$RUN/main.exe" "$RV/main.exe"
 }
 

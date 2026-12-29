@@ -1695,6 +1695,7 @@ sh jq -e -s '([.[] | select(.kind == "doctest-source") | [.index, (.path | endsw
 if-host linux
 sh mkdir "{{dir}}/bin"
 sh ln -s "{{compiler}}" "{{dir}}/bin/typelisp"
+sh rm -rf "{{dir}}/pkg/target"
 step normal-doctest-package-orphan-build-path
 exec env PATH="{{dir}}/bin:$PATH" typelisp build --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/bare"
 exit 0

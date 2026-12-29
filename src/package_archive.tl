@@ -22,6 +22,11 @@
 (define (unbound [path : String]) : Archive
   (Archive path "" "" "" 0 ""))
 
+;: A direct/user archive whose full-file SHA-256 content identity has been
+;: admitted without a package generation record.
+(define (content-only [path : String] [size : i64] [digest : String]) : Archive
+  (Archive path "" "" "" size digest))
+
 (defstruct Selections
   (items entries.Vec)
   (index paths.Map)
