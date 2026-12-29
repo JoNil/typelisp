@@ -24083,7 +24083,9 @@
   (let
     [user-a : i64 (ci.intern "ordinary_user_fn_alpha")]
     [user-b : i64 (ci.intern "ordinary_user_fn_beta")]
-    [comptime-type-info-id : i64 (ci.intern "comptime/type-info")]
+    [comptime-type-info-id : i64 (ci.intern "stdlib.comptime/type-info")]
+    ;; A user's own module `comptime`, which is no stdlib helper (#12877).
+    [user-type-info-id : i64 (ci.intern "comptime/type-info")]
     [stdlib-string-len-id : i64 (ci.intern "stdlib.string/string-length")]
     [slice-id : i64 (ci.intern "slice-view")]
     [atomic-id : i64 (ci.intern "atomic-load")]
@@ -24165,24 +24167,30 @@
       [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
       [comptime-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env comptime-type-info-id 1)]
+      [user-info : tc_core.TcCallBuiltinName
+        (tc_core.tc-call-builtin-name ctx env user-type-info-id 1)]
       [stdlib-len-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env stdlib-string-len-id 1)]
       (test.assert-true
         (< comptime-type-info-id pool-len0)
-        "comptime/type-info is source-interned before filter build")
+        "stdlib.comptime/type-info is source-interned before filter build")
       (test.assert-true
         (< stdlib-string-len-id pool-len0)
         "stdlib.string/string-length is source-interned before filter build")
       (test.assert-true
         (ci.intern-qualified? comptime-type-info-id)
-        "comptime/type-info is slash-qualified")
+        "stdlib.comptime/type-info is slash-qualified")
       (test.assert-true
         (ci.intern-qualified? stdlib-string-len-id)
         "stdlib.string/string-length is slash-qualified")
       (test.assert-i64-eq
         comptime-info.arm
         18
-        "comptime/type-info bypasses bare-name bloom filter and resolves to arm 18")
+        "stdlib.comptime/type-info bypasses bare-name bloom filter and resolves to arm 18")
+      (test.assert-i64-eq
+        user-info.arm
+        0
+        "a user module's comptime/type-info is an ordinary function")
       (test.assert-i64-eq
         stdlib-len-info.arm
         2
