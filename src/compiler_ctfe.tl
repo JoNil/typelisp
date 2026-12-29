@@ -372,11 +372,9 @@
   (unsafe
     (deref (compiler-ctfe-macro-state-view state)).call-targets))
 
-(define (ctfe-macro-call-targets-set!
-  [state : CompilerCtfeMacroState]
-  [targets : i64]) : unit
+(define (ctfe-macro-call-targets-set! [s : CompilerCtfeMacroState] [t : i64]) : unit
   (unsafe
-    (set! (deref (compiler-ctfe-macro-state-ptr state)).call-targets targets)))
+    (set! (deref (compiler-ctfe-macro-state-ptr s)).call-targets t)))
 
 (define (ctfe-visible-macro-names-reset!) : unit
   (ctfe-visible-macro-names-reset-for-state! (compiler-ctfe-serial-macro-state)))
@@ -724,75 +722,6 @@
     (ctfe-builtin-sequence-length-id? name-id)
     (ctfe-builtin-sequence-nth-id? name-id)
     (ctfe-builtin-expr-binding-clause-inspector-id? name-id)))
-
-(define (ctfe-comptime-syntax-helper-id? [name-id : i64]) : bool
-  (ctfe-builtin-refresh!)
-  (or
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "string-append")
-      (ctfe-builtin "string-concat")
-      (ctfe-builtin "int->string")
-      (ctfe-builtin "comptime-error"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "expr-bool")
-      (ctfe-builtin "expr-int")
-      (ctfe-builtin "expr-string")
-      (ctfe-builtin "expr-var"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "expr-struct-get")
-      (ctfe-builtin "expr-tuple-ref")
-      (ctfe-builtin "expr-struct-set")
-      (ctfe-builtin "expr-splice"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "expr-if")
-      (ctfe-builtin "pattern-wildcard")
-      (ctfe-builtin "pattern-binding")
-      (ctfe-builtin "pattern-variant"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "pattern-list-empty")
-      (ctfe-builtin "pattern-list-cons")
-      (ctfe-builtin "match-arm")
-      (ctfe-builtin "match-arm-list-empty"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "match-arm-list-cons")
-      (ctfe-builtin "expr-match")
-      (ctfe-builtin "expr-type")
-      (ctfe-builtin "type-info"))
-    (ctfe-builtin-id-any4?
-      name-id
-      (ctfe-builtin "module-name")
-      (ctfe-builtin "module-export-macro?")
-      (ctfe-builtin "module-hook")
-      (ctfe-builtin "pattern-list-bindings"))
-    (ctfe-builtin-id-any2?
-      name-id
-      (ctfe-builtin "pattern-binding-typed")
-      (ctfe-builtin "expr-resource-scope"))
-    (ctfe-builtin-id-any2?
-      name-id
-      (ctfe-builtin "expr-let-scope")
-      (ctfe-builtin "expr-set-var"))
-    (ctfe-builtin-id-any3?
-      name-id
-      (ctfe-builtin "expr-begin-unit")
-      (ctfe-builtin "expr-not")
-      (ctfe-builtin "expr-while"))
-    (= name-id (ctfe-builtin "syntax-name-fresh"))
-    (= name-id (ctfe-builtin "type-expr"))
-    (ctfe-builtin-id-any3?
-      name-id
-      (ctfe-builtin "expr-borrow")
-      (ctfe-builtin "expr-array-ref")
-      (ctfe-builtin "expr-replace"))
-    (ctfe-builtin-inspector-id? name-id)
-    (ctfe-builtin-expr-clause-list-inspector-id? name-id)
-    (ctfe-builtin-expr-binding-clause-list-inspector-id? name-id)))
 
 (defmacro (ctfe-private-string-length [text : Expr]) : i64
   `(string.string-length ,text))
@@ -3993,11 +3922,9 @@
       fact)))
 
 ;; The helper that call head FUNC of the running transformer calls, or -1.
-(define (ctfe-macro-call-helper-id
-  [state : CompilerCtfeMacroState]
-  [func : i64]) : i64
+(define (ctfe-macro-call-helper-id [s : CompilerCtfeMacroState] [func : i64]) : i64
   (let
-    [fact : i64 (ctfe-call-target (ctfe-macro-call-targets state) func)]
+    [fact (ctfe-call-target (ctfe-macro-call-targets s) func)]
     (if (= (ctfe-call-target-tag fact) (ctfe-call-target-builtin))
       (ctfe-call-target-payload fact)
       -1)))
@@ -7849,36 +7776,36 @@
       (ctfe-builtin "comptime-error")]
     [else name-id]))
 
-;; The helper NAME-ID denotes where no user binding claims it: a bare name, or
-;; one that `string.` or `comptime.` qualifies. Any other name is itself.
+;; Helper id for NAME-ID when unshadowed (`string.`/`comptime.` or bare).
 (define (ctfe-source-helper-id [name-id : i64]) : i64
   (ctfe-builtin-refresh!)
   (cond
     [(not (ci.intern-renderable-id? name-id)) name-id]
     [(ci.intern-qualified? name-id)
-      (if (ctfe-helper-module-id? (ci.intern-qualified-module-id name-id))
-        (ctfe-helper-id
-          (ci.intern-qualified-module-id name-id)
-          (ci.intern-qualified-base-id name-id))
-        name-id)]
+      (let
+        [m (ci.intern-qualified-module-id name-id)]
+        (if (ctfe-helper-module-id? m)
+          (ctfe-helper-id m (ci.intern-qualified-base-id name-id))
+          name-id))]
     [(not (ci.intern-dotted? name-id)) (ctfe-helper-id -1 name-id)]
     [else
       (let
-        [prefix : i64 (ci.intern-dotted-prefix-id name-id)]
-        (cond
-          [(or
-              (= prefix cbi.compiler-builtin-id-fix-string)
-              (= prefix cbi.compiler-builtin-id-fix-stdlib_dot_string))
-            (ctfe-helper-id
-              cbi.compiler-builtin-id-fix-stdlib_dot_string
-              (ci.intern-dotted-final-id name-id))]
-          [(or
-              (= prefix cbi.compiler-builtin-id-fix-comptime)
-              (= prefix cbi.compiler-builtin-id-fix-stdlib_dot_comptime))
-            (ctfe-helper-id
-              cbi.compiler-builtin-id-fix-stdlib_dot_comptime
-              (ci.intern-dotted-final-id name-id))]
-          [else name-id]))]))
+        [p (ci.intern-dotted-prefix-id name-id)]
+        [f (ci.intern-dotted-final-id name-id)]
+        [m
+          (cond
+            [(or
+                (= p cbi.compiler-builtin-id-fix-string)
+                (= p cbi.compiler-builtin-id-fix-stdlib_dot_string))
+              cbi.compiler-builtin-id-fix-stdlib_dot_string]
+            [(or
+                (= p cbi.compiler-builtin-id-fix-comptime)
+                (= p cbi.compiler-builtin-id-fix-stdlib_dot_comptime))
+              cbi.compiler-builtin-id-fix-stdlib_dot_comptime]
+            [else -1])]
+        (if (< m 0)
+          name-id
+          (ctfe-helper-id m f)))]))
 
 (define (ctfe-eval-comptime-error-call
   [args : (& ast.AstExprList)]
@@ -11379,39 +11306,36 @@
   [env : CtfeEnv])
   (:cold) : ResultCtfe
   (let
-    [session : cis.InternStructuralSessionHandle
-      (ctfe-env-structural-session env)]
-    [tag : i64 (ctfe-call-target-tag fact)]
-    [module-id : i64 (- (ctfe-call-target-payload fact) 1)]
+    [session (ctfe-env-structural-session env)]
+    [text (ctfe-name-text-for-session session name)]
+    [tag (ctfe-call-target-tag fact)]
+    [mod (- (ctfe-call-target-payload fact) 1)]
     (when
-      (and (= tag (ctfe-call-target-unbound)) (= module-id 0))
+      (and (= tag (ctfe-call-target-unbound)) (= mod 0))
       (return
         (ctfe-eval-error
           expr
           (cdiag.compiler-diagnostic-typecheck-tagged
             (UnboundName)
-            (str_cat.str-cat
-              "typecheck: unbound name "
-              (ctfe-name-text-for-session session name))))))
+            (str_cat.str-cat "typecheck: unbound name " text)))))
     (ctfe-eval-error
       expr
       (str_cat.str-cat
         "unsupported compile-time call "
-        (ctfe-name-text-for-session session name)
+        text
         (cond
           [(= tag (ctfe-call-target-local)) ": it calls a runtime binding"]
           [(!= tag (ctfe-call-target-declaration))
             ": it calls no compile-time helper"]
-          [(< module-id 0)
-            ": it calls a declaration, not a compile-time helper"]
+          [(< mod 0) ": it calls a declaration, not a compile-time helper"]
           [else
             (str_cat.str-cat
               ": it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of "
-              (if (= module-id cbi.compiler-builtin-id-fix-empty)
+              (if (= mod cbi.compiler-builtin-id-fix-empty)
                 "this file"
                 (str_cat.str-cat
                   "module "
-                  (ctfe-name-text-for-session session module-id))))])))))
+                  (ctfe-name-text-for-session session mod))))])))))
 
 (define (ctfe-eval-call
   [func-id : i64]
@@ -11437,29 +11361,12 @@
             (cis.intern-expression-name-fallback-id
               (ctfe-env-structural-session env)
               candidate)]
-          [store : CtfeEnvArena (ctfe-env-arena-read env.arena-store)]
-          [root : i64
-            (if (and
-              (ci.intern-renderable-id? name)
-              (not (ci.intern-qualified? name))
-              (ci.intern-dotted? name))
-              (ci.intern-leading-dot-id name)
-              -1)]
-          ;; Without a checked target, a macro identity's spelling: a
-          ;; definition-site global, or a Decls output's free name that its
-          ;; output scope has yet to settle.
-          [call-id : i64
+          ;; Without a checked target, fall back to the raw spelling.
+          [call-id
             (if (= tag (ctfe-call-target-builtin))
               (ctfe-call-target-payload fact)
               (ctfe-source-helper-id
                 (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name)))]
-          ;; A lexical binding shadows any helper, even before its body is checked.
-          (when
-            (or
-              (>= (ctfe-env-find-slot store env.head name) 0)
-              (and (>= root 0) (>= (ctfe-env-find-slot store env.head root) 0)))
-            (return
-              (ctfe-unsupported-call expr name (ctfe-call-target-local) env)))
           ;; In a checked body only a selected builtin or helper is called; a
           ;; declaration or runtime binding is not one, whatever its spelling.
           (when

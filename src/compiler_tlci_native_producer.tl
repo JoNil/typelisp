@@ -177,12 +177,6 @@
   (:cold) : String
   (ci.intern-compat-state-syntax-name-text-or context.intern-state id ""))
 
-(define (native-local-bound? [name : String])
-  (:cold) : bool
-  (or
-    (>= (native-local-index (string.copy (& name))) 0)
-    (not (string.eq (native-data-local-text name) ""))))
-
 ;; The name of the compile-time helper that call head FUNC, spelled HEAD-ID,
 ;; calls, or "" for any other call.
 (define (native-head-name
@@ -190,16 +184,6 @@
   [func : i64]
   [head-id : i64])
   (:cold) : String
-  (when
-    (or
-      (native-local-bound? (native-intern-str context head-id))
-      (and
-        (ci.intern-renderable-id? head-id)
-        (not (ci.intern-qualified? head-id))
-        (ci.intern-dotted? head-id)
-        (native-local-bound?
-          (native-intern-str context (ci.intern-leading-dot-id head-id)))))
-    (return ""))
   (let
     [fact : i64 (ctfe.ctfe-call-target context.call-targets func)]
     (native-intern-str
@@ -386,9 +370,13 @@
       (or
         (> (array-ref embedded-native-local-len 0) 0)
         (> (array-ref native-data-local-len 0) 0)))
-      (if (native-local-bound? (native-intern-str context name-id))
-        -1
-        found)
+      (let
+        [name : String (native-intern-str context name-id)]
+        (if (or
+          (>= (native-local-index (string.copy (& name))) 0)
+          (not (string.eq (native-data-local-text name) "")))
+          -1
+          found))
       found)))
 
 (define embedded-stdlib-tlci-native-report-count : (__tl_dyn-array i64)

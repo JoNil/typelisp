@@ -82,6 +82,35 @@ exit 1
 stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
 stderr not-contains error[E0505]
 
+# Rewritten StructGet call heads are still checked for comptime purity (E0200).
+case impure-struct-field-call
+file impure.tl
+(import stdlib.comptime as ct)
+
+(defstruct FakeCt
+  (struct-field-count (-> Expr i64)))
+
+(define bad : FakeCt
+  (FakeCt
+    (lambda ([_ignored : Expr]) : i64
+      0)))
+
+(defmacro (fields [T : type (:kind struct enum)]) : i64
+  (ct.expr-int (bad.struct-field-count T)))
+
+(define (main) : i64
+  (begin
+    (set!
+      bad
+      (FakeCt
+        (lambda ([_ignored : Expr]) : i64
+          1)))
+    42))
+end-file
+run check "{{dir}}/impure.tl"
+exit 1
+stderr contains error[E0200]: typecheck: comptime purity rejects mutable global bad; reference path: fields -> bad
+
 case user-helper-from-package
 file dep/typelisp.pkg
 (package (name "dep") (version "1.0.0") (kind "lib"))
@@ -228,6 +257,18 @@ file dep/src/lib.tl
        [(comptime.Expr.Int comptime-error) (comptime-error "msg")]
        [_ `1])))
 
+(defmacro (make-let-dotted-boom) : Decls
+  `(defmacro (ldboom) : i64
+     (let
+       [comptime : i64 5]
+       (comptime.error "msg"))))
+
+(defmacro (make-match-dotted-boom) : Decls
+  `(defmacro (mdboom [n : Expr]) : i64
+     (match n
+       [(comptime.Expr.Int comptime) (comptime.error "msg")]
+       [_ `1])))
+
 (defmacro (shadow-let-branch [flag : Expr]) : i64
   (if (expr-string? flag)
     (let
@@ -266,6 +307,20 @@ file app/match.tl
 (define (main) : i64
   (mboom 5))
 end-file
+file app/let_dotted.tl
+(import dep.src.lib as dep)
+(dep.make-let-dotted-boom)
+
+(define (main) : i64
+  (ldboom))
+end-file
+file app/match_dotted.tl
+(import dep.src.lib as dep)
+(dep.make-match-dotted-boom)
+
+(define (main) : i64
+  (mdboom 5))
+end-file
 cwd {{dir}}/app
 run run --manifest-path typelisp.pkg
 exit 42
@@ -295,4 +350,22 @@ stderr not-contains error[E0505]
 run expand --manifest-path typelisp.pkg --dependency-macros-from-source
 exit 1
 stderr contains error[E0506]: unsupported compile-time call comptime-error: it calls a runtime binding
+stderr not-contains error[E0505]
+sh cp "{{dir}}/app/let_dotted.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime.error: it calls a runtime binding
+stderr not-contains error[E0505]
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime.error: it calls a runtime binding
+stderr not-contains error[E0505]
+sh cp "{{dir}}/app/match_dotted.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime.error: it calls a runtime binding
+stderr not-contains error[E0505]
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime.error: it calls a runtime binding
 stderr not-contains error[E0505]

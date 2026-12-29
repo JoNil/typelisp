@@ -9881,11 +9881,11 @@
                       (build-package-clean-stage (& stage))
                       (events.report-error message)
                       (return 1))])]
-              [native-context : compiler_tlci_native_producer.TlciNativeSourceContext
+              [native-context
                 (compiler_tlci_native_producer.tlci-native-source-context-new
                   (tc_core.tc-context-pools ctx)
                   (ci.intern-compat-state-capture-active))]
-              [_ : unit
+              [_
                 (set!
                   native-context.call-targets
                   (tc_core.macro-call-targets! ctx))]
