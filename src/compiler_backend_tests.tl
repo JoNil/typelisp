@@ -6925,7 +6925,13 @@ entry:
               ".L_tl_main_stack_reservation_failed:\n    movl $-12, %ecx\n    call GetStdHandle\n")
             (asm-has?
               asm
-              "    call WriteFile\n    movl $134, %ecx\n    call ExitProcess\n"))
+              "    call WriteFile\n    movl $134, %ecx\n    call ExitProcess\n")
+            (=
+              (test_support.compiler-backend-string-count
+                asm
+                "    call WriteFile\n")
+              2)
+            (asm-lacks? asm "TlsAlloc"))
           (asm-has? asm "    push %r14\n    movq %rcx, %r12\n")
           (asm-lacks?
             asm
@@ -11760,7 +11766,12 @@ entry:
             (test_support.compiler-backend-string-count
               asm
               "    call WriteFile\n")
-            2)
+            3)
+          (=
+            (test_support.compiler-backend-string-count
+              asm
+              "    call TlsAlloc\n")
+            1)
           (asm-lacks? asm "    ud2\n")))
       (asm-has?
         asm
