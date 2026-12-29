@@ -2628,14 +2628,15 @@
 (defenum LowerVectorMapValue
   (Array i64)
   ;; Gather `source[indexes[i]]`; indexes are contiguous i64 lanes and source
-  ;; accesses are non-contiguous reads.
-  (Gather i64 i64)
+  ;; accesses are non-contiguous reads. The last field of each gather is the
+  ;; index expression, for the position of a failing check.
+  (Gather i64 i64 i64)
   ;; Gather `source[i + offsets[program-index]]` without materializing a
-  ;; logical-index array. The backend forms the i64 index lanes directly.
-  (GatherLaneOffset i64 i64)
+  ;; logical-index array.
+  (GatherLaneOffset i64 i64 i64)
   ;; Gather `source[index-plan]` where `index-plan` is a computed varying i64
   ;; plan spilled into a gang-sized frame scratch and checked in lane order.
-  (GatherComputed i64 (Box LowerVectorMapValue))
+  (GatherComputed i64 (Box LowerVectorMapValue) i64)
   ;; A dynamic array indexed by `(program-index)`. Unlike `Array`, this source
   ;; repeats the same lane vector for every foreach gang.
   (LaneArray i64)
@@ -2672,10 +2673,10 @@
 (define (lower-clone-vector-map-value [plan : (& LowerVectorMapValue)]) : LowerVectorMapValue
   (match plan
     [(Array id) (Array id)]
-    [(Gather source indexes) (Gather source indexes)]
-    [(GatherLaneOffset source offsets) (GatherLaneOffset source offsets)]
-    [(GatherComputed source index-plan)
-      (GatherComputed source (box (lower-clone-vector-map-value index-plan)))]
+    [(Gather source indexes at) (Gather source indexes at)]
+    [(GatherLaneOffset source offsets at) (GatherLaneOffset source offsets at)]
+    [(GatherComputed source index-plan at)
+      (GatherComputed source (box (lower-clone-vector-map-value index-plan)) at)]
     [(LaneArray id) (LaneArray id)]
     [(Uniform value) (Uniform value)]
     [(BroadcastArray id value) (BroadcastArray id value)]
@@ -56484,7 +56485,7 @@
                       index))
                     [(Some indexes-var indexes-elem _)
                       (if (tc_core.tc-type-eq indexes-elem (I64))
-                        (Some (Gather source-var indexes-var))
+                        (Some (Gather source-var indexes-var indexes-box))
                         (No))]
                     [(No)
                       (match (if index-shadowed?
@@ -56497,7 +56498,11 @@
                           (lower-clone-ast-expr (& indexes))))
                         [(Some offsets-var offsets-elem)
                           (if (tc_core.tc-type-eq offsets-elem (I64))
-                            (Some (GatherLaneOffset source-var offsets-var))
+                            (Some
+                              (GatherLaneOffset
+                                source-var
+                                offsets-var
+                                indexes-box))
                             (No))]
                         [(No)
                           (match (lower-simple-vector-map-value
@@ -56513,7 +56518,10 @@
                                   4)
                                 0)
                                 (Some
-                                  (GatherComputed source-var (box index-plan)))
+                                  (GatherComputed
+                                    source-var
+                                    (box index-plan)
+                                    indexes-box))
                                 (No))]
                             [(No) (No)])])]))
                 (No))]
@@ -56556,9 +56564,9 @@
 ;;   32 = has a shift, whose count trap differs from a bounds trap.
 (define (lower-vector-map-value-flags [plan : (& LowerVectorMapValue)]) : i64
   (match plan
-    [(Gather _ _) 19]
-    [(GatherLaneOffset _ _) 27]
-    [(GatherComputed _ index-plan)
+    [(Gather _ _ _) 19]
+    [(GatherLaneOffset _ _ _) 27]
+    [(GatherComputed _ index-plan _)
       (bit-or 19 (lower-vector-map-value-flags index-plan))]
     [(Shuffle source selector)
       (match selector
@@ -57329,12 +57337,12 @@
         0
         (lower-vector-map-elem-size elem-ty))]
     ;; The gang reads the i64 indexes, not the source.
-    [(Gather _ index-var)
+    [(Gather _ index-var _)
       (lower-array-var-set-add (lower-array-var-set-empty) index-var 0 8)]
-    [(or (GatherLaneOffset _ _) (LaneArray _) (Uniform _) (LaneIndex)
+    [(or (GatherLaneOffset _ _ _) (LaneArray _) (Uniform _) (LaneIndex)
          (LaneCount))
       (lower-array-var-set-empty)]
-    [(GatherComputed _ index-plan)
+    [(GatherComputed _ index-plan _)
       (lower-vector-map-value-array-vars (deref index-plan) (& (I64)))]
     [(Shuffle source selector)
       (lower-array-var-set-merge
@@ -57397,7 +57405,7 @@
 (define (lower-vector-map-value-has-computed-gather?
   [plan : (& LowerVectorMapValue)]) : bool
   (match plan
-    [(GatherComputed _ _) true]
+    [(GatherComputed _ _ _) true]
     [(or (Shuffle lhs rhs) (Stage _ lhs rhs) (BinOp _ lhs rhs))
       (or
         (lower-vector-map-value-has-computed-gather? (deref lhs))
@@ -57416,7 +57424,7 @@
   [elem-ty : (& ast.AstType)]) : bool
   (match plan
     [(Cast _ _) false]
-    [(GatherComputed _ index-plan)
+    [(GatherComputed _ index-plan _)
       (= (bit-and (lower-vector-map-value-flags (deref index-plan)) 4) 0)]
     [(Stage staged-ty staged value)
       (and
@@ -57880,30 +57888,6 @@
       (Var v)
       (deref elem-ty))))
 
-(define (lower-emit-gather-load
-  [state : LowerState]
-  [base : ir.CompilerIrValue]
-  [index-base : ir.CompilerIrValue]
-  [index : ir.CompilerIrValue]
-  [lane-offset : bool]
-  [lanes : i64]
-  [elem-ty : ast.AstType]) : LowerExpr
-  (let
-    [v : i64 (lower-fresh-var-id state)]
-    (Expr
-      (lower-state-emit
-        state
-        (ir.ir-instr-gather-load
-          v
-          base
-          index-base
-          index
-          lane-offset
-          lanes
-          (deref (& elem-ty))))
-      (Var v)
-      elem-ty)))
-
 (define (lower-emit-vector-shuffle-instr
   [state : LowerState]
   [source : ir.CompilerIrValue]
@@ -57928,15 +57912,21 @@
       (Var v)
       elem-ty)))
 
-(define (lower-emit-gather-checks
+;; Gather `lanes` elements of `source-data` by the indexes in `table-data`. Each
+;; lane reads its index once, checks it and then reads the element by it.
+(define (lower-emit-gather
   [state : LowerState]
   [table-data : (& ir.CompilerIrValue)]
   [base-index-var : i64]
   [lanes : i64]
   [source-len : (& ir.CompilerIrValue)]
-  [lane-offset? : bool]) : LowerExpr
+  [source-data : (& ir.CompilerIrValue)]
+  [elem-ty : (& ast.AstType)]
+  [lane-offset? : bool]
+  [location : (& ir.CompilerMaybeSourceLocation)]) : LowerExpr
   (let
     [s : LowerState state]
+    [into : ir.CompilerIrValue Unit]
     (for [lane (iterator.range 0 lanes)]
       (let
         [logical : ir.CompilerIrValue (Var base-index-var)]
@@ -57962,8 +57952,29 @@
             gathered
             (lower-emit-binop s Add logical loaded (I64)))
           (set! gathered loaded))
-        (set! s (lower-emit-bounds-check s gathered (deref source-len)))))
-    (Expr s Unit (Unit))))
+        (set!
+          s
+          (lower-state-record-latest-bounds-check
+            (lower-emit-bounds-check s gathered (deref source-len))
+            "bounds_ok"
+            false
+            location))
+        (let
+          [v : i64 (lower-fresh-var-id s)]
+          (set!
+            s
+            (lower-state-emit
+              s
+              (ir.ir-instr-gather-load
+                v
+                (deref source-data)
+                into
+                gathered
+                lane
+                lanes
+                (deref elem-ty))))
+          (set! into (Var v)))))
+    (Expr s into (deref elem-ty))))
 
 (define (lower-emit-vector-store-data
   [state : LowerState]
@@ -60272,7 +60283,7 @@
     ;; i64 shape, and the dynamic emitter reads their cached array bases.
     [(Shuffle source _)
       (lower-vector-map-preheader-cache-leaves state lanes elem-ty source cache)]
-    [(GatherComputed _ index-plan)
+    [(GatherComputed _ index-plan _)
       (if (= (lower-vector-map-scalar-lane-bytes elem-ty) 8)
         (lower-vector-map-preheader-cache-leaves
           state
@@ -60674,8 +60685,8 @@
 (define (lower-vector-map-leaf-key [plan : (& LowerVectorMapValue)]) : LowerMaybeVectorMapKey
   (match plan
     [(LowerVectorMapValue.Array var) (Some (Array var))]
-    [(LowerVectorMapValue.Gather src indexes) (Some (Gather src indexes))]
-    [(LowerVectorMapValue.GatherLaneOffset src offsets)
+    [(LowerVectorMapValue.Gather src indexes _) (Some (Gather src indexes))]
+    [(LowerVectorMapValue.GatherLaneOffset src offsets _)
       (Some (GatherLaneOffset src offsets))]
     [(LowerVectorMapValue.LaneArray var) (Some (LaneArray var))]
     [(LowerVectorMapValue.Uniform value) (Some (Uniform value))]
@@ -60731,6 +60742,27 @@
     elem-ty)
     [(Expr addr-state elem-ptr _) (lower-emit-load addr-state elem-ptr elem-ty)]))
 
+;; One lane of a gather in a scalar tail: element `index`, checked at `at`.
+(define (lower-emit-gather-lane
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [source-var : i64]
+  [index : ir.CompilerIrValue]
+  [elem-ty : (& ast.AstType)]
+  [at : i64]) : LowerExpr
+  (match (lower-sequence-element-addr
+    ctx
+    state
+    source-var
+    index
+    (& (I64))
+    elem-ty)
+    [(Expr s elem-ptr _)
+      (lower-emit-load
+        (lower-state-record-latest-bounds-check-at-id ctx s at false)
+        elem-ptr
+        elem-ty)]))
+
 (define (lower-emit-vector-gather
   [state : LowerState]
   [source-var : i64]
@@ -60741,7 +60773,8 @@
   [lane-offset : i64]
   [elem-ty : (& ast.AstType)]
   [emit-mode : (& LowerVectorMapEmitMode)]
-  [lane-offset? : bool]) : LowerExpr
+  [lane-offset? : bool]
+  [location : (& ir.CompilerMaybeSourceLocation)]) : LowerExpr
   (match emit-mode
     [(Predicated _ _) (Expr state Unit (deref elem-ty))]
     [(Full)
@@ -60785,22 +60818,16 @@
               shifted-ptr
               (lower-emit-gep s (& table-data) (I64 lane-offset) (& (I64))))
             (set! table-data shifted-ptr)))
-        (match (lower-emit-gather-checks
+        (lower-emit-gather
           s
           (& table-data)
           index-var
           lanes
           (& source-len)
-          lane-offset?)
-          [(Expr checked-state _ _)
-            (lower-emit-gather-load
-              checked-state
-              source-data
-              table-data
-              (Var index-var)
-              lane-offset?
-              lanes
-              (deref elem-ty))]))]))
+          (& source-data)
+          elem-ty
+          lane-offset?
+          location))]))
 
 ;; Emit `plan` across `map-site.lanes / piece-lanes` narrower vector pieces of
 ;; type `piece-ty`. When `scratch-opt` is `Some`, each piece vector is spilled
@@ -60953,7 +60980,7 @@
 
 ;; Evaluate `index-plan` (an `i64` vector-map plan) into a fresh gang-sized
 ;; `i64` frame scratch buffer (`map-site.lanes` qwords) so computed gathers
-;; reuse `lower-emit-gather-checks` and `lower-emit-gather-load`.
+;; reuse `lower-emit-gather`.
 (define (lower-emit-vector-map-i64-scratch
   [map-site : (& LowerVectorMapSite)]
   [state : LowerState]
@@ -61250,7 +61277,7 @@
                 elem-ty)])
           leaf-key
           cache)]
-      [(Gather source-var indexes-var)
+      [(Gather source-var indexes-var at)
         (lower-vector-map-finish-leaf
           (match target
             [(Vector emit-mode)
@@ -61264,7 +61291,8 @@
                 map-site.lane-offset
                 elem-ty
                 emit-mode
-                false)]
+                false
+                (& (lower-expression-id-location ctx state at)))]
             [(Scalar cur-idx _)
               (match (lower-emit-scalar-sequence-load
                 ctx
@@ -61273,15 +61301,16 @@
                 (Var cur-idx)
                 (& (I64)))
                 [(Expr idx-state gathered-idx _)
-                  (lower-emit-scalar-sequence-load
+                  (lower-emit-gather-lane
                     ctx
                     idx-state
                     source-var
                     gathered-idx
-                    elem-ty)])])
+                    elem-ty
+                    at)])])
           leaf-key
           cache)]
-      [(GatherLaneOffset source-var offsets-var)
+      [(GatherLaneOffset source-var offsets-var at)
         (lower-vector-map-finish-leaf
           (match target
             [(Vector emit-mode)
@@ -61295,7 +61324,8 @@
                 map-site.lane-offset
                 elem-ty
                 emit-mode
-                true)]
+                true
+                (& (lower-expression-id-location ctx state at)))]
             [(Scalar cur-idx _)
               ;; The tail loop mutates `cur-idx`. Emit this subtraction raw
               ;; instead of using the lowering-time copy folder, which
@@ -61324,15 +61354,16 @@
                       offset
                       (I64))
                       [(Expr idx-state gathered-idx _)
-                        (lower-emit-scalar-sequence-load
+                        (lower-emit-gather-lane
                           ctx
                           idx-state
                           source-var
                           gathered-idx
-                          elem-ty)])]))])
+                          elem-ty
+                          at)])]))])
           leaf-key
           cache)]
-      [(GatherComputed source-var index-plan)
+      [(GatherComputed source-var index-plan at)
         (match target
           [(Vector emit-mode)
             (match emit-mode
@@ -61367,24 +61398,18 @@
                             s
                             (lower-state-emit alloc-s (Mov var (I64 0) (I64))))
                           (set! zero-var var)])
-                      (match (lower-emit-gather-checks
+                      (match (lower-emit-gather
                         s
                         (& scratch)
                         zero-var
                         map-site.lanes
                         (& source-len)
-                        false)
-                        [(Expr checked-state _ _)
-                          (match (lower-emit-gather-load
-                            checked-state
-                            source-data
-                            scratch
-                            (I64 0)
-                            false
-                            map-site.lanes
-                            (deref elem-ty))
-                            [(Expr gather-state gather-val _)
-                              (Emit gather-state gather-val next-cache)])]))])])]
+                        (& source-data)
+                        elem-ty
+                        false
+                        (& (lower-expression-id-location ctx state at)))
+                        [(Expr gather-state gather-val _)
+                          (Emit gather-state gather-val next-cache)]))])])]
           [(Scalar _ _)
             (match (lower-emit-vector-map-value
               map-site
@@ -61394,12 +61419,13 @@
               target
               cache)
               [(Emit idx-state idx-val idx-cache)
-                (match (lower-emit-scalar-sequence-load
+                (match (lower-emit-gather-lane
                   ctx
                   idx-state
                   source-var
                   idx-val
-                  elem-ty)
+                  elem-ty
+                  at)
                   [(Expr load-state load-val _)
                     (Emit load-state load-val idx-cache)])])])]
       [(LaneArray array-var)

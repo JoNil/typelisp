@@ -9160,7 +9160,7 @@
       (Select = value value value = type)
       (FloatMulAdd = value value value type)
       (PredicatedLoad = value value value = type)
-      (GatherLoad = value value value flag = type)
+      (GatherLoad = value value value = = type)
       (VectorShuffle = value value maybe-value value = type)
       (CallIndirect = value call-args type type)
       (CallIndirectC = value call-args type)

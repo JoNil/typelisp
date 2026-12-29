@@ -82723,6 +82723,77 @@ store_ptr %6, %0 : "
       2
       "the load table keeps a raw load of the slot")))
 
+;; A loop over a one-word slot that is stored, `read` and loaded in each trip.
+(define (opt-gather-slot-promoted? [read : (& str)]) : bool
+  (>
+    (opt.opt-function-frame
+      (&
+        (opt.opt-loop-promote-function
+          (&mut (opt.opt-use-cache-new))
+          false
+          (irt.func
+            (str_cat.str-cat
+              "function @f(h=%0:i64, n=%1:i64) -> i64 vars 10 {
+entry:
+%2 = alloc u64
+%3 = addr_of %2 storage 1
+store_ptr %3, %0 : i64
+jump pre
+pre:
+jump head
+head:
+%4 = phi [0, pre], [%7, body] : i64
+%5 = lt %4, %1 : i64
+branch %5, body, exit
+body:
+%6 = load %3 : i64
+%7 = add %4, 1 : i64
+store_ptr %3, %7 : i64
+"
+              read
+              "
+jump head
+exit:
+%8 = load %3 : i64
+return %8
+}")))))
+    10))
+
+;; The stores left of two to one address with `read` between them.
+(define (opt-gather-overwritten-stores [read : (& str)]) : i64
+  (let
+    [out : ir.CompilerIrInstrSeq
+      (opt-dead-store-run-with-array-param
+        (irt.instrs
+          (str_cat.str-cat
+            "%2 = gep %0, 1 : i64
+store_ptr %2, 1 : i64
+"
+            read
+            "
+store_ptr %2, 2 : i64")))]
+    (opt-count-storeptr-instrs out)))
+
+(test
+  a-gather-reads-the-memory-behind-its-base
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-true
+    (opt-gather-slot-promoted? "%9 = add %6, 1 : i64")
+    "loop promotion takes the slot when only loads read it")
+  (test.assert-false
+    (opt-gather-slot-promoted?
+      "%9 = gather_load %3, unit, 0 lane 0 lanes 4 : i64")
+    "loop promotion leaves a slot that a gather reads in memory")
+  (test.assert-i64-eq
+    (opt-gather-overwritten-stores "%3 = add 1, 2 : i64")
+    1
+    "the first of two stores to one address is dead")
+  (test.assert-i64-eq
+    (opt-gather-overwritten-stores
+      "%3 = gather_load %2, unit, 0 lane 0 lanes 4 : i64")
+    2
+    "a store that a gather reads is not dead"))
+
 ;; The length of the array behind parameter `xs-ty`, before and after a raw store into its
 ;; buffer: how many loads the load table leaves.
 (define (opt-raw-store-length-loads [xs-ty : ast.AstType]) : i64
@@ -104409,7 +104480,7 @@ i0.cont:
                 (opt-reach-test-value only 0)
                 (opt-reach-test-value only 1)
                 (opt-reach-test-value only 2)
-                false
+                1
                 4
                 (I64)))))
         (set!
