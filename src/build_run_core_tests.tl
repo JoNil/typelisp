@@ -2027,6 +2027,9 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
       [bad-paths : cli_svec.Vec (cli_svec.new)]
       [bad-inputs : build_run.SourceToolNativeLink
         (build_run.clone-source-tool-link-inputs (& inputs))]
+      [oversized-paths : cli_svec.Vec (cli_svec.new)]
+      [oversized-inputs : build_run.SourceToolNativeLink
+        (build_run.clone-source-tool-link-inputs (& inputs))]
       [path-mode : win_plan.WindowsPathMode
         (cfg
           windows
@@ -2058,6 +2061,15 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
           (string.copy (& deep-lib))
           (array-length (& arch))
           "0000000000000000000000000000000000000000000000000000000000000000"))
+      (pa.add!
+        (&mut oversized-inputs.facts.archives)
+        (pa.Archive
+          (string.copy (& view-lib))
+          "h"
+          "i"
+          (string.copy (& deep-lib))
+          (- (array-length (& arch)) 1)
+          (string.copy (& arch-digest))))
       (test.assert-true
         (not
           (build_run.source-tool-windows-archive-path-too-long? (& deep-lib) 0))
@@ -2079,6 +2091,68 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
             (string.contains (& why) "missing or changed selected archive")
             why)])
       (build_run.source-tool-remove-link-files (& bad-paths))
+      (test.assert-true
+        (= (cli_svec.len (& bad-paths)) 0)
+        "digest mismatch records no staged path")
+      (test.assert-true
+        (not (io.file-exists? (string.copy (& expected-staged))))
+        "digest mismatch leaks no staged archive")
+      (match (build_run.source-tool-windows-stage-long-archives!
+        (& tools)
+        (& obj)
+        (&mut oversized-inputs)
+        (&mut oversized-paths)
+        (string.string-length (& deep-lib)))
+        [(Ok) (test.assert-true false "oversized archive must reject staging")]
+        [(Err why)
+          (test.assert-true
+            (string.contains (& why) "missing or changed selected archive")
+            why)])
+      (test.assert-true
+        (= (cli_svec.len (& oversized-paths)) 0)
+        "oversized archive records no staged path")
+      (test.assert-true
+        (not (io.file-exists? (string.copy (& expected-staged))))
+        "oversized archive leaks no staged archive")
+      (cfg
+        (not windows)
+        (let
+          [link-lib : String (fs.path-join (& deep-dir) "s.lib")]
+          [link-inputs : build_run.SourceToolNativeLink
+            (build_run.clone-source-tool-link-inputs (& inputs))]
+          [link-paths : cli_svec.Vec (cli_svec.new)]
+          [target-c (io.c-string (& deep-lib))]
+          [link-c (io.c-string (& link-lib))]
+          [sym-status : i64
+            (unsafe
+              (syscall
+                88
+                (cast (ptr->int (io.array-const-ptr target-c)) : i64)
+                (cast (ptr->int (io.array-const-ptr link-c)) : i64)))]
+          (test.assert-true (= sym-status 0) "creates archive symlink")
+          (set!
+            (array-ref link-inputs.facts.archives.items.slots 0).file
+            (string.copy (& link-lib)))
+          (match (build_run.source-tool-windows-stage-long-archives!
+            (& tools)
+            (& obj)
+            (&mut link-inputs)
+            (&mut link-paths)
+            (string.string-length (& link-lib)))
+            [(Ok)
+              (test.assert-true false "symlink archive must reject staging")]
+            [(Err why)
+              (test.assert-true
+                (string.contains (& why) "non-regular or linked archive")
+                why)])
+          (test.assert-true
+            (= (cli_svec.len (& link-paths)) 0)
+            "symlink archive records no staged path")
+          (test.assert-true
+            (not (io.file-exists? (string.copy (& expected-staged))))
+            "symlink archive leaks no staged archive")
+          (match (fs.try-remove-file-if-exists (& link-lib))
+            [_ unit])))
       (match (build_run.source-tool-windows-stage-long-archives!
         (& tools)
         (& obj)

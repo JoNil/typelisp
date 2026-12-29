@@ -1,5 +1,6 @@
 (import package_archive as pa)
 (import build_package_generation as pg)
+(import stdlib.fs_rooted as rooted)
 (import toolchain_profile_revalidate as rv)
 (import compiler_backend_runtime_common as runtime_common)
 (import package_lock_core as package_edit)
@@ -1766,53 +1767,180 @@
   [dst : (& str)]
   [expected-size : i64]
   [expected-digest : (& str)]) : SourceToolCommandStatus
-  (match (io.try-read-file src)
-    [(ErrIoBytes error)
-      (Err
-        (str_cat.str-cat
-          "build: cannot read archive '"
-          (string.copy src)
-          "' for Windows link staging: "
-          (io.error-message error)))]
-    [(OkIoBytes contents)
-      (let
-        [view (byte_buf.as-bytes (& contents))]
-        [size : i64 (byte_buf.bytes-length view)]
-        (when
-          (not (string.eq expected-digest ""))
-          (unless
-            (= size expected-size)
-            (return
-              (Err
-                (str_cat.str-cat
-                  "build: missing or changed selected archive "
-                  (string.copy src)))))
-          (match (sha256.digest view)
-            [(sha256.Sha256FinalizeOk hash)
-              (let
-                [actual : String (sha256.to-hex (& hash))]
-                (unless
-                  (string.eq (& actual) expected-digest)
-                  (return
-                    (Err
-                      (str_cat.str-cat
-                        "build: missing or changed selected archive "
-                        (string.copy src))))))]
+  (let
+    [verify-digest? : bool (not (string.eq expected-digest ""))]
+    [max-bytes : i64
+      (if verify-digest?
+        expected-size
+        archive.max-archive-bytes)]
+    (when
+      (or (< max-bytes 0) (> max-bytes archive.max-archive-bytes))
+      (return
+        (Err
+          (str_cat.str-cat
+            "build: missing or changed selected archive "
+            (string.copy src)))))
+    (let
+      [dir-path : String (fs.dirname src)]
+      [leaf : String (fs.basename src)]
+      (with
+        ([dir
+            (rooted.open-root (& dir-path) rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (rooted.ok? (rooted.directory-status (& dir)).operation)
+          (return
+            (Err
+              (str_cat.str-cat
+                "build: cannot read archive '"
+                (string.copy src)
+                "' for Windows link staging"))))
+        (with
+          ([reader
+              (rooted.open-reader (& dir) (& leaf) rooted.continue-read)
+              rooted.drop-reader])
+          (match (rooted.reader-status (& reader)).operation
+            [(rooted.Ok) unit]
+            [(or (rooted.UnsafeResolution) (rooted.WrongKind))
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "build: refusing to stage non-regular or linked archive '"
+                    (string.copy src)
+                    "' for Windows link staging")))]
             [_
               (return
                 (Err
                   (str_cat.str-cat
-                    "build: cannot digest archive "
-                    (string.copy src))))]))
-        (match (io.try-write-file dst view)
-          [(OkIoUnit) (Ok)]
-          [(ErrIoUnit error)
-            (Err
-              (str_cat.str-cat
-                "build: cannot stage archive '"
-                (string.copy dst)
-                "': "
-                (io.error-message error)))]))]))
+                    "build: cannot read archive '"
+                    (string.copy src)
+                    "' for Windows link staging")))])
+          (let
+            [snap : rooted.ReaderSnapshot
+              (rooted.reader-snapshot (& reader) rooted.continue-read)]
+            (unless
+              (rooted.ok? snap.result)
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "build: cannot read archive '"
+                    (string.copy src)
+                    "' for Windows link staging"))))
+            (when
+              (or
+                (< snap.length 0)
+                (if verify-digest?
+                  (!= snap.length expected-size)
+                  (> snap.length max-bytes)))
+              (return
+                (Err
+                  (str_cat.str-cat
+                    (if verify-digest?
+                      "build: missing or changed selected archive "
+                      "build: archive exceeds size limit for Windows link staging: ")
+                    (string.copy src)))))
+            (let
+              [contents (byte_buf.from-array (__tl_make-array u8 snap.length))]
+              [probe (byte_buf.from-array (__tl_make-array u8 1))]
+              [state : sha256.Sha256State (sha256.new)]
+              [pos : i64 0]
+              (while (< pos snap.length)
+                (let
+                  [rem : i64 (- snap.length pos)]
+                  [want : i64
+                    (if (< rem 1048576)
+                      rem
+                      1048576)]
+                  [dest-view
+                    (byte_buf.bytes-mut-slice-view
+                      (byte_buf.as-mut-bytes (&mut contents))
+                      pos
+                      want)]
+                  (match (rooted.read-into!
+                    (&mut reader)
+                    dest-view
+                    want
+                    rooted.continue-read)
+                    [(Err _)
+                      (return
+                        (Err
+                          (str_cat.str-cat
+                            "build: cannot read archive '"
+                            (string.copy src)
+                            "' for Windows link staging")))]
+                    [(Ok n)
+                      (when
+                        (or (<= n 0) (> n want))
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              "build: missing or changed selected archive "
+                              (string.copy src)))))
+                      (when
+                        verify-digest?
+                        (match (sha256.update!
+                          (&mut state)
+                          (byte_buf.bytes-slice-view
+                            (byte_buf.as-bytes (& contents))
+                            pos
+                            n))
+                          [(sha256.Sha256UpdateOk) unit]
+                          [_
+                            (return
+                              (Err
+                                (str_cat.str-cat
+                                  "build: cannot digest archive "
+                                  (string.copy src))))]))
+                      (+= pos n)])))
+              (match (rooted.read-into!
+                (&mut reader)
+                (byte_buf.as-mut-bytes (&mut probe))
+                1
+                rooted.continue-read)
+                [(Ok 0) unit]
+                [_
+                  (return
+                    (Err
+                      (str_cat.str-cat
+                        "build: missing or changed selected archive "
+                        (string.copy src))))])
+              (when
+                verify-digest?
+                (match (sha256.finalize! (&mut state))
+                  [(sha256.Sha256FinalizeOk hash)
+                    (let
+                      [actual : String (sha256.to-hex (& hash))]
+                      (unless
+                        (string.eq (& actual) expected-digest)
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              "build: missing or changed selected archive "
+                              (string.copy src))))))]
+                  [_
+                    (return
+                      (Err
+                        (str_cat.str-cat
+                          "build: cannot digest archive "
+                          (string.copy src))))]))
+              (unless
+                (rooted.ok? (rooted.close-reader! (&mut reader)))
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "build: cannot read archive '"
+                      (string.copy src)
+                      "' for Windows link staging"))))
+              (match (io.try-write-file dst (byte_buf.as-bytes (& contents)))
+                [(OkIoUnit) (Ok)]
+                [(ErrIoUnit error)
+                  (source-tool-remove-link-file (string.copy dst))
+                  (Err
+                    (str_cat.str-cat
+                      "build: cannot stage archive '"
+                      (string.copy dst)
+                      "': "
+                      (io.error-message error)))]))))))))
 
 (define (source-tool-windows-stage-long-archives!
   [tools : (& native_tools.SourceToolBindings)]
@@ -2937,12 +3065,6 @@
 (defenum SourceToolDynamicLink
   (Other)
   (Prepared native_dynamic.Plan native_dynamic.ProfileUse))
-
-(define (source-tool-dynamic-link-interrupted!
-  [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolNativeLink)]) : unit
-  (source-tool-link-plan! target (& inputs.facts) "")
-  (source-tool-native-event! target "typelisp-dynamic-elf-v1" -1))
 
 (define (source-tool-prepare-dynamic-link!
   [tools : (& native_tools.SourceToolBindings)]

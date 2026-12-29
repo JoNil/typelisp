@@ -2,9 +2,10 @@
 # Linux regression for #10385 & #7424: SIGTERM to a package build waiting on
 # its sealed external linker reaps the linker, removes the unpublished stage
 # and exits 143. A retry links the same executable as a clean build.
-# For Linux discovery (`toolchain discover-linux`), SIGTERM and process-group
-# SIGINT reap the probe tree; a subsequent build under the selected stored
-# profile runs zero driver probes and handles mid-preparation SIGTERM cleanly.
+# For Linux, `toolchain discover-linux` uses `setup-discovery-authority`
+# (`cancel-mask = -1`, no signal-deferral scope), so this script verifies
+# that a subsequent build under the selected stored profile runs zero driver
+# probes and handles missing libraries and mid-preparation SIGTERM cleanly.
 # Run with TYPELISP_BIN set to a bootstrapped compiler.
 set -eu
 export LC_ALL=C
@@ -151,8 +152,8 @@ for stage in "$out"/.generations/.stage-* "$out"/*.generation.stage-*; do
 done
 
 # The Linux stand-in driver. Probes run with an exact environment, so the
-# hold marker, pid file and host driver are compiled in. Discovery resolves
-# the driver's tools beside it; copies keep each a regular file.
+# probe log path and host driver are compiled in. Discovery resolves the
+# driver's tools beside it; copies keep each a regular file.
 host_cc=$(command -v cc) || fail "no host cc"
 host_cc=$(readlink -f "$host_cc")
 case "$("$host_cc" --version)" in
@@ -165,22 +166,14 @@ cat > "$WORK/holding-cc.c" <<'C'
 #include <unistd.h>
 int main(int argc, char **argv) {
     (void)argc;
-    FILE *probes = fopen(HOLD_PID ".probes", "a");
+    FILE *probes = fopen(PROBE_LOG, "a");
     if (!probes || fputc('x', probes) == EOF || fclose(probes)) return 4;
-    if (access(HOLD_MARKER, F_OK) == 0) {
-        FILE *pid = fopen(HOLD_PID ".tmp", "w");
-        if (!pid) return 3;
-        fprintf(pid, "%ld\n", (long)getpid());
-        fclose(pid);
-        rename(HOLD_PID ".tmp", HOLD_PID);
-        for (;;) pause();
-    }
     argv[0] = HOST_CC;
     execv(HOST_CC, argv);
     return 127;
 }
 C
-"$host_cc" -O1 -DHOLD_MARKER="\"$WORK/hold\"" -DHOLD_PID="\"$WORK/probe.pid\"" \
+"$host_cc" -O1 -DPROBE_LOG="\"$WORK/probe.probes\"" \
     -DHOST_CC="\"$host_cc\"" "$WORK/holding-cc.c" -o "$WORK/driver/cc"
 for tool in as ld ar; do
     path=$(command -v "$tool") || fail "no host $tool"
@@ -195,32 +188,10 @@ check_dynamic_events() {
     ' "$1" >/dev/null || fail "expected one link plan and Linux linker statuses $2 in $1"
 }
 
-# await_probe BUILD: wait until the stand-in holds a probe; print its pid.
-await_probe() {
-    attempt=0
-    while [ ! -s "$WORK/probe.pid" ]; do
-        kill -0 "$1" 2>/dev/null || fail "process exited before a probe held"
-        [ "$attempt" -lt 600 ] || { kill -KILL "$1"; fail "probe never held"; }
-        sleep 0.1
-        attempt=$((attempt + 1))
-    done
-    cat "$WORK/probe.pid"
-}
-
-# assert_reaped PID: the held probe is gone shortly after the process exits.
-assert_reaped() {
-    attempt=0
-    while kill -0 "$1" 2>/dev/null; do
-        [ "$attempt" -lt 30 ] || { kill -KILL "$1"; fail "probe $1 survived cancellation"; }
-        sleep 0.1
-        attempt=$((attempt + 1))
-    done
-}
-
 # Discover and select the stand-in driver profile, then verify zero-probe
 # builds, freshness, missing-library failure isolation, and mid-preparation
 # SIGTERM cancellation.
-probes="$WORK/probe.pid.probes"
+probes="$WORK/probe.probes"
 rm -rf "$WORK/pkg/target"
 "$COMPILER" toolchain discover-linux --driver "$WORK/driver/cc" --dialect "$dialect" \
     --scratch "$WORK/tmp" --runtime-floor 2.17 --profile-id counted --store --select dyn-nonpie \

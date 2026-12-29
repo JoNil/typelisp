@@ -1,8 +1,7 @@
 ;; One-shot native-link route classification (#7424): lower all ordered link
 ;; facts, validate and canonical-round-trip the manifest/profile, classify the
 ;; complete job once as internal, external, or rejected before creating or
-;; truncating any output, and carry a typed primary + private-scratch
-;; side-artifact inventory for transactional publication (#7411).
+;; truncating any output.
 ;;
 ;; Auto mode depends strictly on the validated manifest/profile capability
 ;; contract, never on ambient PATH/CC/LIB/msvc.find-tool discovery, partial
@@ -58,22 +57,6 @@
     [(ExternalLinuxFreestanding) "external-linux-freestanding-v1"]
     [(ExternalWindowsSealed) "external-windows-sealed-v1"]
     [(RejectedLink) "rejected"]))
-
-;; Typed output + private-scratch side-artifact inventory handed to #7411
-;; transactional publication.
-(defstruct NativeArtifactInventory
-  (primary-path String)
-  (debug-path String)
-  (implib-path String)
-  (exp-path String)
-  (scratch-manifest-res String)
-  (scratch-runtime-obj String)
-  (scratch-cwd String))
-
-(clone_gen.gen-clone NativeArtifactInventory)
-
-(define (empty-inventory [primary : (& str)]) : NativeArtifactInventory
-  (NativeArtifactInventory (string.copy primary) "" "" "" "" "" ""))
 
 ;; One-shot classification outcome for a complete output link job.
 (defstruct ClassifiedLinkJob
