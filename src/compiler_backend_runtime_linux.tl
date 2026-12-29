@@ -20,6 +20,7 @@
 (define (compiler-backend-runtime-arena-data
   [arena-debug : bool]
   [backtrace : bool]
+  [profile : bool]
   [freestanding : bool]
   [null-arena-in-bss : bool]
   [member? : bool]) : String
@@ -66,6 +67,18 @@ tl_backtrace_stack_high:
     .zero 8
 "
       "")
+    (if profile
+      "    .globl tl_profile_alloc_total_bytes
+tl_profile_alloc_total_bytes:
+    .zero 8
+    .globl tl_profile_alloc_live_bytes
+tl_profile_alloc_live_bytes:
+    .zero 8
+    .globl tl_profile_alloc_peak_bytes
+tl_profile_alloc_peak_bytes:
+    .zero 8
+"
+      "")
     "\n"
     (runtime_common.compiler-backend-runtime-null-arena-data null-arena-in-bss)
     (runtime_common.compiler-backend-runtime-arena-poison-data arena-debug)))
@@ -90,7 +103,8 @@ tl_backtrace_stack_high:
     (& (compiler-backend-runtime-usable-end-offset))
     (& size-reg)
     (& next-reg)
-    profile))
+    profile
+    false))
 
 ;; tl_region_mark's body is the target-neutral recipe, which also feeds the
 ;; Windows COFF leaf, so its ELF symbol directives are added by this Linux
@@ -121,6 +135,7 @@ tl_backtrace_stack_high:
           (runtime_common.compiler-backend-runtime-arena-debug-text?
             features.arena-debug)
           features.backtrace
+          features.profile
           freestanding
           (and freestanding (not features.arena-debug))
           member?))]
@@ -172,7 +187,8 @@ tl_alloc:
     (runtime_common.compiler-backend-runtime-profile-alloc-account
       "%rdi"
       ".L_tl_alloc_profile_fast_done"
-      profile)
+      profile
+      "")
     "    ret
 .L_tl_alloc_atomic:
     xorl %r11d, %r11d
@@ -205,7 +221,8 @@ tl_alloc:
       "%r10"
       ".L_tl_alloc_profile_cas_done"
       profile
-      "%rdx")
+      "%rdx"
+      "")
     "    cmpl $3, %esi
     jne .L_tl_alloc_cas_done
     andb $-3, 48(%r8)
@@ -290,7 +307,8 @@ tl_alloc:
       "%rdi"
       ".L_tl_alloc_profile_map_done"
       profile
-      "%r10")
+      "%r10"
+      "")
     "    movq %r8, %fs:tl_current_arena@tpoff
     movq %rcx, %rax
     ret
@@ -424,7 +442,9 @@ PFX_unmap:
                 "%rbx"
                 "%r8")
               "%r10"
-              profile))
+              profile
+              ""
+              ""))
           (if destroy?
             (str_cat.str-cat
               "    push NEXT\n"
@@ -689,7 +709,9 @@ tl_region_reset:
     (runtime_common.compiler-backend-runtime-profile-live-sub
       "%r9"
       "%r11"
-      profile)
+      profile
+      ""
+      "")
     "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     jne .L_tl_region_reset_drop_newer_poison
     movq 24(%r9), %rsi
@@ -719,7 +741,9 @@ tl_region_reset:
       "%r8"
       "%rbx"
       "%r10"
-      profile)
+      profile
+      ""
+      "")
     "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     je .L_tl_region_reset_restore_set
     movq 16(%r8), %rcx
@@ -1125,6 +1149,7 @@ tl_backtrace_stack_set:
       (& "%rdi")
       false
       profile
+      false
       (& ".L_tl_alloc_abort")
       (& ".L_tl_alloc_zeroed_atomic")
       (& ".L_tl_alloc_new_arena")
@@ -1271,8 +1296,8 @@ tl_alloc_zeroed:
       (compiler-backend-runtime-linux-render
         closed
         profile
-        (CommonProfile)
-        (runtime_common.compiler-backend-runtime-profile-functions))
+        (LinuxRuntimeProfile)
+        (runtime_common.compiler-backend-runtime-profile-functions false))
       (compiler-backend-runtime-linux-render
         closed
         features.startup-profile
