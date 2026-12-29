@@ -101,13 +101,6 @@
   (tc_core.tc-typecheck-checked-result-summary
     (typecheck-compiler-request-checked request)))
 
-(define (typecheck-compiler-borrowed-request
-  [request : (TypecheckBorrowedRequest load prefix)])
-  (:cold) : tc_core.ResultCompilerTypecheck
-  (tc_core.tc-typecheck-checked-result-summary
-    (typecheck-compiler-borrowed-request-checked request)))
-
-;; Serial/test entries.
 (define (typecheck-compiler-program-with-paths-cache
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
@@ -342,16 +335,6 @@
   (define compiler-typecheck-pipeline-runs : i64
     0))
 
-;; Generate declaration families before type-directed macro expansion; then
-;; normalize generated declarations, specialize if needed, and typecheck once.
-;; Summary and checked callers use the same owner publication and pool guards.
-(define (typecheck-compiler-borrowed-request-checked
-  [request : (TypecheckBorrowedRequest load prefix)])
-  (:cold) : tc_core.ResultCompilerTypecheckChecked
-  (typecheck-compiler-borrowed-request-checked-with-post-expand
-    request
-    typecheck-post-expand-keep))
-
 (define (typecheck-compiler-borrowed-request-checked-with-post-expand
   [request : (TypecheckBorrowedRequest load prefix)]
   [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
@@ -503,22 +486,6 @@
       cfgs
       cache-scope)))
 
-(define (typecheck-compiler-program-with-paths-checked
-  [program : ast.AstProgram]
-  [paths : ast.AstDeclPathList])
-  (:cold) : tc_core.ResultCompilerTypecheckChecked
-  (typecheck-compiler-program-with-paths-checked-cache
-    program
-    paths
-    (svec.new)
-    ""
-    (typecheck-compiler-source-language-cfgs)
-    (tc_core.tc-prefix-default-cache-scope)))
-
-(define (typecheck-compiler-program [program : ast.AstProgram])
-  (:cold) : tc_core.ResultCompilerTypecheck
-  (typecheck-compiler-program-with-paths program (ast.ast-decl-path-list-new)))
-
 (define (typecheck-compiler-source-language-cfgs)
   (:cold) : sym_i64_env.SymI64Env
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -602,14 +569,9 @@
                   paths)]
               [(Err diag)
                 (Err (cdiag.compiler-diagnostic-list-box-single diag))])
-            (typecheck-compiler-program program))]
+            (typecheck-compiler-program-with-paths
+              program
+              (ast.ast-decl-path-list-new)))]
         [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
     (tc_core.compiler-typecheck-reset-file-state!)
     result))
-
-(define (compiler-typecheck-summary-score
-  [summary : tc_core.CompilerTypecheckSummary])
-  (:cold) : i64
-  (match summary
-    [(CompilerTypecheckSummary values functions externs)
-      (+ values (+ (* functions 10) (* externs 100)))]))

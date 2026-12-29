@@ -131,20 +131,8 @@
   (Cancelled)
   (OverLimit))
 
-(define (plan-domain) : String
-  (string.copy (& inventory.git-inventory-domain)))
-
-(define plan-schema : i64
-  inventory.git-inventory-schema)
-
-(define (plan-commit [plan : (& owner Plan)]) : (& owner git.GitObjectId)
-  (& plan.commit))
-
 (define (plan-root [plan : (& owner Plan)]) : (& owner git.GitObjectId)
   (& plan.root))
-
-(define (plan-limits [plan : (& owner Plan)]) : (& owner Limits)
-  (& plan.limits))
 
 (define (plan-usage [plan : (& owner Plan)]) : (& owner Usage)
   (& plan.usage))

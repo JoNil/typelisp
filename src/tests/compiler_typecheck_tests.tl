@@ -23,6 +23,31 @@
 (import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
 
+(define (compiler-typecheck-summary-score
+  [summary : tc_core.CompilerTypecheckSummary])
+  (:cold) : i64
+  (match summary
+    [(CompilerTypecheckSummary values functions externs)
+      (+ values (+ (* functions 10) (* externs 100)))]))
+
+(define (typecheck-compiler-program-with-paths-checked
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList])
+  (:cold) : tc_core.ResultCompilerTypecheckChecked
+  (tc_api.typecheck-compiler-program-with-paths-checked-cache
+    program
+    paths
+    (svec.new)
+    ""
+    (tc_api.typecheck-compiler-source-language-cfgs)
+    (tc_core.tc-prefix-default-cache-scope)))
+
+(define (typecheck-compiler-program [program : ast.AstProgram])
+  (:cold) : tc_core.ResultCompilerTypecheck
+  (tc_api.typecheck-compiler-program-with-paths
+    program
+    (ast.ast-decl-path-list-new)))
+
 (define (compiler-typecheck-write-text [path : String] [contents : String]) : unit
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
 
@@ -271,7 +296,7 @@
 (define (compiler-typecheck-program-error-ok?
   [program : ast.AstProgram]
   [want : String]) : bool
-  (match (tc_api.typecheck-compiler-program program)
+  (match (typecheck-compiler-program program)
     [(Err diag)
       (let
         [first : cdiag.CompilerDiagnostic
@@ -379,7 +404,7 @@
 
 (define (compiler-typecheck-ok-score? [src : String] [want : i64]) : bool
   (match (tc_api.typecheck-compiler-source src)
-    [(Ok summary) (= (tc_api.compiler-typecheck-summary-score summary) want)]
+    [(Ok summary) (= (compiler-typecheck-summary-score summary) want)]
     [(Err _) false]))
 
 (define (compiler-typecheck-stdlib-program-result
@@ -428,7 +453,7 @@
   [src : String]
   [want : i64]) : bool
   (match (compiler-typecheck-stdlib-program-result path src)
-    [(Ok summary) (= (tc_api.compiler-typecheck-summary-score summary) want)]
+    [(Ok summary) (= (compiler-typecheck-summary-score summary) want)]
     [(Err _) false]))
 
 (define (compiler-typecheck-stdlib-error-ok?
@@ -4459,7 +4484,7 @@
 (defenum OtherResult (OkOther i64) (ErrOther Error))
 (defenum OuterOption (SomeOuter bool) (NoneOuter))")
     [(Ok program)
-      (match (tc_api.typecheck-compiler-program-with-paths-checked
+      (match (typecheck-compiler-program-with-paths-checked
         program
         (ast.ast-decl-path-list-new))
         [(Ok _ ctx _ _) (compiler-typecheck-try-query-context-ok? ctx)]
@@ -8882,7 +8907,7 @@
                 (ast.ast-decl-def-macro-id name params ret body)]
               [_
                 (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))])))
-        (match (tc_api.typecheck-compiler-program (ast.ast-program rebuilt))
+        (match (typecheck-compiler-program (ast.ast-program rebuilt))
           [(Ok _) true]
           [(Err _) false]))]
     [(Err _) false]))
@@ -10830,7 +10855,7 @@
       (set! x (+ x 1))
       (if flag x 0))))")
     [(Ok summary)
-      (if (= (tc_api.compiler-typecheck-summary-score summary) 121)
+      (if (= (compiler-typecheck-summary-score summary) 121)
         unit
         (io.panic "typecheck: smoke score mismatch"))]
     [(Err diag)
@@ -13211,8 +13236,7 @@
                     (ast.ast-struct-repr-c)
                     cleanup
                     fields))
-                (match (tc_api.typecheck-compiler-program
-                  (ast.ast-program decls))
+                (match (typecheck-compiler-program (ast.ast-program decls))
                   [(Err diag)
                     (let
                       [value : cdiag.CompilerDiagnostic

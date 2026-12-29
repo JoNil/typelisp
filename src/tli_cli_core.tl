@@ -111,18 +111,6 @@
   (not
     (embedded.compiler-embedded-stdlib-source-matches-blanked? text expected)))
 
-;; Return true when `full` cannot be read or differs from `expected` once
-;; inline tests are blanked.
-(define (tli-sysroot-file-overrides-expected?
-  [full : (& str)]
-  [expected : (& str)]) : bool
-  (match (io.try-read-file full)
-    [(OkIoBytes actual)
-      (tli-sysroot-text-overrides-expected?
-        (& (byte_buf.to-string actual))
-        expected)]
-    [(ErrIoBytes _) true]))
-
 ;; Return true when `full` cannot be read or differs from the embedded module
 ;; `suffix` once inline tests are blanked. A file that is byte for byte the
 ;; source the module was built from, by the fingerprint its frame records,

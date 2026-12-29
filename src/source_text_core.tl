@@ -286,38 +286,32 @@
       (= (next-line-start "ab" 2) 2))
     (io.panic "source-text prefix/suffix/line helpers changed")))
 
-;; LF and CRLF each end one line: the same error on line 3 reports the same
-;; line and column with either line ending. A lone `\r` ends no line.
-(define (source-text-line-col-is?
-  [text : (& text str)]
-  [off : i64]
-  [line : i64]
-  [col : i64]) : bool
-  (let
-    [at : SourceTextLineCol (source-text-line-col-at-offset text off false)]
-    (and (= at.line line) (= at.col col))))
-
 (test
   source-text-line-terminators
-  (unless
-    (and
-      (source-text-line-break-end? "a\nb" 1 3)
-      (source-text-line-break-end? "a\r\nb" 2 4)
-      (not (source-text-line-break-end? "a\r\nb" 1 4))
-      (not (source-text-line-break-end? "a\rb" 1 3))
-      (not (source-text-line-break-end? "a\r" 1 2))
-      (source-text-line-col-is? "a\nb\n  c" 6 3 3)
-      (source-text-line-col-is? "a\r\nb\r\n  c" 8 3 3)
-      (source-text-line-col-is? "a\rb\r  c" 6 1 7)
-      (source-text-line-col-is? "a\r\nb" 1 1 2)
-      (= (array-length (source-text-line-starts "a\rb\r\nc\nd")) 3)
-      (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 1) 5)
-      (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 2) 7)
-      (= (source-text-offset-at-byte-position "a\rb\rcd" 2 1) 6)
-      (= (source-text-offset-at-byte-position "ab\rcd" 0 9) 5)
-      (= (source-text-offset-at-byte-position "ab\r\ncd" 0 9) 3)
-      (= (source-text-offset-at-byte-position "ab\r\ncd" 1 0) 4)
-      (= (source-text-skip-line "; x\ry" 0 5) 5)
-      (= (source-text-skip-line "; x\ry\nz" 0 7) 6)
-      (= (source-text-skip-line "; x\r\ny" 0 6) 5))
-    (io.panic "source-text line terminators changed")))
+  (let
+    [c1 (source-text-line-col-at-offset "a\nb\n  c" 6 false)]
+    [c2 (source-text-line-col-at-offset "a\r\nb\r\n  c" 8 false)]
+    [c3 (source-text-line-col-at-offset "a\rb\r  c" 6 false)]
+    [c4 (source-text-line-col-at-offset "a\r\nb" 1 false)]
+    (unless
+      (and
+        (source-text-line-break-end? "a\nb" 1 3)
+        (source-text-line-break-end? "a\r\nb" 2 4)
+        (not (source-text-line-break-end? "a\r\nb" 1 4))
+        (not (source-text-line-break-end? "a\rb" 1 3))
+        (not (source-text-line-break-end? "a\r" 1 2))
+        (and (= c1.line 3) (= c1.col 3))
+        (and (= c2.line 3) (= c2.col 3))
+        (and (= c3.line 1) (= c3.col 7))
+        (and (= c4.line 1) (= c4.col 2))
+        (= (array-length (source-text-line-starts "a\rb\r\nc\nd")) 3)
+        (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 1) 5)
+        (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 2) 7)
+        (= (source-text-offset-at-byte-position "a\rb\rcd" 2 1) 6)
+        (= (source-text-offset-at-byte-position "ab\rcd" 0 9) 5)
+        (= (source-text-offset-at-byte-position "ab\r\ncd" 0 9) 3)
+        (= (source-text-offset-at-byte-position "ab\r\ncd" 1 0) 4)
+        (= (source-text-skip-line "; x\ry" 0 5) 5)
+        (= (source-text-skip-line "; x\ry\nz" 0 7) 6)
+        (= (source-text-skip-line "; x\r\ny" 0 6) 5))
+      (io.panic "source-text line terminators changed"))))

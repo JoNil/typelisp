@@ -6,9 +6,9 @@
 ;; public C name, the internal link identity, the FFI-safe signature, and the
 ;; declaration's source span; per aggregate it names, the checked C layout.
 ;;
-;; Export selection is `ffi-abi-select-exports`: a function enters the table
-;; when and only when it carries `(:c-export "public_name")` metadata. A raw
-;; `(:export-symbol "...")` never enters the canonical C ABI table.
+;; Export selection is `ffi-abi-select-exports-mode`: a function enters the
+;; table when and only when it carries `(:c-export "public_name")` metadata. A
+;; raw `(:export-symbol "...")` never enters the canonical C ABI table.
 ;;
 ;; The admitted type vocabulary is closed: fixed-width integers, f32/f64,
 ;; bool, unit as a result or `void` pointee, raw pointers, `(:repr c)` structs
@@ -1241,9 +1241,6 @@
               (Ok table)
               (Err ref-err))))))))
 
-(define (ffi-abi-table-deserialize [text : (& str)]) : ResultFfiAbiTableDecode
-  (ffi-abi-table-deserialize-impl text true))
-
 (define (ffi-abi-table-canonical-deserialize [text : (& str)]) : ResultFfiAbiTableDecode
   (ffi-abi-table-deserialize-impl text false))
 
@@ -1862,19 +1859,6 @@
             (string.copy entry-path)
             "C export: no top-level function in this file carries (:c-export \"...\")")))
       (Ok out))))
-
-(define (ffi-abi-select-exports
-  [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)]
-  [entry-path : (& str)]
-  [filter-entry? : bool]) : ResultFfiAbiCandidates
-  (ffi-abi-select-exports-mode
-    decls
-    paths
-    entry-path
-    (if filter-entry?
-      1
-      0)))
 
 (define (ffi-abi-collect-raw-export-symbols [decls : (& ast.AstDeclList)]) : ffi_svec.Vec
   (let

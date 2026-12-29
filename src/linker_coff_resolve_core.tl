@@ -475,14 +475,6 @@
 (define (include! [p : (&mut Policy)] [name : (& str)] [origin : i64]) : unit
   (named.push-ref! (&mut p.includes) (Named (string.copy name) "" origin)))
 
-;; The next /INCLUDE name to root, or "" once every one is taken.
-(define (next-include! [p : (&mut Policy)]) : String
-  (if (< p.included p.includes.len)
-    (begin
-      (set! (deref p).included (+ p.included 1))
-      (string.copy (& (array-ref p.includes.slots (- p.included 1)).name)))
-    ""))
-
 ;; Library `path` is on the link.
 (define (link-library! [p : (&mut Policy)] [path : (& str)]) : unit
   (strings.push-ref! (&mut p.linked) (lower-stem path)))
