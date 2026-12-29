@@ -33980,15 +33980,6 @@
 ;; parameter (pins mark slot-ends with i64-max). Fresh slots fill the gaps a
 ;; sparse parameter id leaves behind, so slot ids never run past the pinned
 ;; band and the overall renumbering stays inside [0, vars).
-(define (compiler-reg-color-next-free-slot
-  [slot-ends : (& slot-ends (__tl_dyn-array i64))]
-  [from : i64]) : i64
-  (if (>= from (array-length slot-ends))
-    from
-    (if (= (array-ref slot-ends from) 9223372036854775807)
-      (compiler-reg-color-next-free-slot slot-ends (+ from 1))
-      from)))
-
 ;; Lowest used slot whose previous occupant ended strictly before `start`.
 ;; STRICT `<`: phi parallel copies at a block edge read inputs and write
 ;; destinations at the same interval position, so same-position reuse would let
@@ -35339,24 +35330,10 @@
                   (> end (array-ref range-ends root))
                   (set! (array-ref range-ends root) end))))))))))
 
-(define (compiler-reg-color-range-free?
-  [slot-ends : (& slot-ends (__tl_dyn-array i64))]
-  [slot : i64]
-  [size : i64]
-  [start : i64]) : bool
-  (let
-    [i : i64 0]
-    [ok : bool true]
-    (if (> (+ slot size) (array-length slot-ends))
-      (set! ok false)
-      unit)
-    (while (and ok (< i size))
-      (if (< (array-ref slot-ends (+ slot i)) start)
-        unit
-        (set! ok false))
-      (+= i 1))
-    ok))
-
+;; The first `size` neighbouring slots at or above `from` whose last occupant ends
+;; before `start`. The table has a slot for every word a frame can need: each
+;; value takes slots others left, or the ones right above the highest in use, so
+;; no more are ever in use than the values have words.
 (define (compiler-reg-color-next-free-range
   [slot-ends : (& slot-ends (__tl_dyn-array i64))]
   [from : i64]
@@ -35364,12 +35341,17 @@
   [start : i64]) : i64
   (let
     [slot : i64 from]
-    [done : bool false]
-    (while (not done)
-      (if (compiler-reg-color-range-free? slot-ends slot size start)
-        (set! done true)
-        (+= slot 1)))
-    slot))
+    (for [at (iterator.range from (array-length slot-ends))]
+      (if (< (array-ref slot-ends at) start)
+        (when (= (- (+ at 1) slot) size) (return slot))
+        (set! slot (+ at 1))))
+    (io.panic "regalloc: no room in the frame's slot table")))
+
+;; The first slot at or above `from` that is not reserved for the whole function.
+(define (compiler-reg-color-next-free-slot
+  [slot-ends : (& slot-ends (__tl_dyn-array i64))]
+  [from : i64]) : i64
+  (compiler-reg-color-next-free-range slot-ends from 1 9223372036854775807))
 
 (define (compiler-reg-color-set-range-ends!
   [slot-ends : (&mut slot-ends (__tl_dyn-array i64))]
@@ -35377,9 +35359,7 @@
   [size : i64]
   [end : i64]) : unit
   (for [i (iterator.range 0 size)]
-    (if (< (+ slot i) (array-length slot-ends))
-      (set! (array-ref slot-ends (+ slot i)) end)
-      unit)))
+    (set! (array-ref slot-ends (+ slot i)) end)))
 
 (define (compiler-reg-color-storage-ranges
   [slot-ends : (&mut slot-ends (__tl_dyn-array i64))]
@@ -35562,13 +35542,12 @@
     (< var (array-length direct-stack-params))
     (> (array-ref direct-stack-params var) 0)))
 
-;; Reserve parameter stack homes: scalar parameters keep private ids during
-;; coloring; non-addressable spilled group parameters get two dedicated spill
-;; slots (word0/word1) in `group-slot0`/`group-slot1`; RegisterPair, const-pack,
-;; direct-stack, and addressable group parameters are skipped here (addressable
-;; group parameters receive contiguous 16-byte pairs below). When the prologue
-;; consumes expanded, caller-frame, or group parameters, its remap reserves
-;; dense private slots; a fresh word id need not extend the frame.
+;; Reserve parameter stack homes, packed from slot 0 whatever the parameters'
+;; ids: scalar parameters get a private slot; non-addressable spilled group
+;; parameters get two dedicated spill slots (word0/word1) in
+;; `group-slot0`/`group-slot1`; RegisterPair, const-pack, direct-stack, and addressable
+;; group parameters are skipped here (addressable group parameters receive
+;; contiguous 16-byte pairs below).
 (define (compiler-reg-color-param-pins
   [params : (& ir.CompilerIrParamSeq)]
   [group-vars : (& live.CompilerLiveI64Set)]
@@ -35581,8 +35560,7 @@
   [slot-has-scalar : (&mut slot-has-scalar (__tl_dyn-array bool))]
   [group-slot0 : (&mut group-slot0 (__tl_dyn-array i64))]
   [group-slot1 : (&mut group-slot1 (__tl_dyn-array i64))]
-  [ref-counts : (&mut ref-counts (__tl_dyn-array i64))]
-  [compact? : bool]) : i64
+  [ref-counts : (&mut ref-counts (__tl_dyn-array i64))]) : i64
   (let
     [out : i64 0]
     (for [position (iterator.range 0 params.len)]
@@ -35628,19 +35606,13 @@
                         (set! out (compiler-reg-max out (+ s1 1)))))))
                 (let
                   [pin-slot : i64
-                    (if compact?
-                      (compiler-reg-color-next-free-slot (& slot-ends) out)
-                      var-id)]
+                    (compiler-reg-color-next-free-slot (& slot-ends) out)]
+                  (+= (array-ref ref-counts var-id) 1)
+                  (set! (array-ref remap var-id) pin-slot)
+                  (set! (array-ref slot-ends pin-slot) 9223372036854775807)
                   (when
-                    (and
-                      (< var-id (array-length remap))
-                      (< pin-slot (array-length slot-ends)))
-                    (+= (array-ref ref-counts var-id) 1)
-                    (set! (array-ref remap var-id) pin-slot)
-                    (set! (array-ref slot-ends pin-slot) 9223372036854775807)
-                    (when
-                      (< pin-slot (array-length slot-has-scalar))
-                      (set! (array-ref slot-has-scalar pin-slot) true)))
+                    (< pin-slot (array-length slot-has-scalar))
+                    (set! (array-ref slot-has-scalar pin-slot) true))
                   (set! out (compiler-reg-max out (+ pin-slot 1)))))))]))
     out))
 
@@ -37514,7 +37486,6 @@
   [slot-candidate-vars : i64]
   [identity-pinned : (& live.CompilerLiveI64Set)]
   [direct-stack-params : (& (__tl_dyn-array i64))]
-  [expanded-params? : bool]
   [stack-only? : bool]
   [share-slots? : bool]
   [has-ep-live? : bool]
@@ -37535,7 +37506,6 @@
           slot-candidate-vars
           identity-pinned
           direct-stack-params
-          expanded-params?
           stack-only?
           share-slots?
           has-ep-live?
@@ -37552,7 +37522,6 @@
       slot-candidate-vars
       identity-pinned
       direct-stack-params
-      expanded-params?
       stack-only?
       share-slots?
       has-ep-live?
@@ -37680,7 +37649,6 @@
   [slot-candidate-vars : i64]
   [identity-pinned : (& live.CompilerLiveI64Set)]
   [direct-stack-params : (& (__tl_dyn-array i64))]
-  [expanded-params? : bool]
   [stack-only? : bool]
   [share-slots? : bool]
   [has-ep-live? : bool]
@@ -37889,11 +37857,7 @@
             (&mut slot-has-scalar)
             (&mut group-slot0)
             (&mut group-slot1)
-            (&mut ref-counts)
-            (or
-              expanded-params?
-              (> (array-length direct-stack-params) 0)
-              color-groups?))]
+            (&mut ref-counts))]
         ;; Single-def spilled AddrOf results rematerialise at every use instead
         ;; of consuming a frame slot.
         [remat-addr-of : (__tl_dyn-array i64)

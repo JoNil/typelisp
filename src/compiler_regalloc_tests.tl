@@ -15367,6 +15367,7 @@
         [(None) false])]
     [(None) false]))
 
+;; A parameter's slot follows its place among the parameters, not its id.
 (define (compiler-reg-color-spill-param-pins-ok?) : bool
   (match (compiler-reg-color-stack-slots
     (ast.ast-node-pool-reader-type-segment-bases)
@@ -15386,9 +15387,9 @@
     [(Remap remap slots _ _ _)
       (and
         (= slots 2)
-        (= (array-ref remap 1) 1)
+        (= (array-ref remap 1) 0)
         (= (array-ref remap 0) (array-ref remap 2))
-        (not (= (array-ref remap 0) 1)))]
+        (not (= (array-ref remap 0) 0)))]
     [(None) false]))
 
 (define (compiler-reg-color-avx2-param-ranges-ok?) : bool
@@ -15426,7 +15427,6 @@
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
       false
-      false
       true
       false
       (& (live.compiler-live-function-empty)))
@@ -15438,7 +15438,7 @@
           (compiler-regalloc-self-test-require!
             "AVX2 special parameter range reservation"
             (and
-              (= uniform 2)
+              (= uniform 0)
               (>= active 3)
               (<= (+ active 1) slots)
               (or (< uniform (- active 3)) (> uniform active))
@@ -15468,7 +15468,6 @@
         vars
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         stack-only?
         true
         false
@@ -15842,7 +15841,6 @@
         vars
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         false
         share-slots?
         false
@@ -16971,7 +16969,6 @@
           vars
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
-          false
           true
           true
           false
@@ -19514,7 +19511,6 @@
     (& identity-pinned)
     (& (__tl_make-array i64 0))
     false
-    false
     true
     false
     (& (live.compiler-live-function-empty))))
@@ -20018,7 +20014,6 @@
           (& (live.compiler-live-set-empty))
           (& direct)
           false
-          false
           true
           false
           (& (live.compiler-live-function-empty)))
@@ -20097,7 +20092,6 @@
           (& (live.compiler-live-set-empty))
           (& direct)
           false
-          false
           true
           false
           (& (live.compiler-live-function-empty)))
@@ -20173,7 +20167,6 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        false
         true
         false
         (& (live.compiler-live-function-empty)))]
@@ -20197,7 +20190,6 @@
         2
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         false
         true
         false
@@ -20234,7 +20226,6 @@
         1
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         false
         true
         false
@@ -20331,7 +20322,6 @@
           vars
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
-          false
           false
           true
           false
@@ -20442,7 +20432,6 @@
           vars
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
-          false
           false
           true
           false
@@ -20580,7 +20569,6 @@
         3
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
-        false
         false
         true
         false
@@ -20974,7 +20962,6 @@
       8
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
-      false
       false
       true
       false

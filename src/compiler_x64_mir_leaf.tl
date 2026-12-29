@@ -18363,7 +18363,8 @@
 (define color-object-words : i64
   0x1000000)
 
-(define (object-words-of [blks : (& ir.CompilerIrBlockList)]) : i64
+;; The words of all frame objects, less `apart` for each object.
+(define (object-words-of [blks : (& ir.CompilerIrBlockList)] [apart : i64]) : i64
   (let
     [words : i64 0]
     (match blks
@@ -18372,7 +18373,9 @@
           (match (& (array-ref seq.slots b))
             [(Block _ ins)
               (for [i (it.range 0 ins.len)]
-                (+= words (ir.compiler-ir-object-words ins i)))]))])
+                (let
+                  [w : i64 (ir.compiler-ir-object-words ins i)]
+                  (when (> w 0) (+= words (- w apart)))))]))])
     words))
 
 ;; The slots legacy stack coloring gives the planned blocks: values live in
@@ -18388,7 +18391,7 @@
   [origins : (& regalloc.CompilerRegColorOrigins)]
   [vars : i64]) : (__tl_dyn-array i64)
   (when
-    (> (object-words-of blks) color-object-words)
+    (> (object-words-of blks 0) color-object-words)
     (return (__tl_make-array i64 0)))
   (let
     [groups : live.CompilerLiveI64Set
@@ -18415,7 +18418,6 @@
       vars
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
-      false
       false
       true
       false
@@ -25044,10 +25046,11 @@
                   (not cold?)
                   (not (bs.compiler-backend-state-debug-info? st))
                   ;; For size, only a small frame does without its pointer: a
-                  ;; slot is a byte cheaper through it.
+                  ;; slot is a byte cheaper through it. An object's first word
+                  ;; is a var.
                   (or
                     (not (bs.compiler-backend-state-optimize-for-size? st))
-                    (< (+ orig-vars (object-words-of orig-blocks)) 32)))]
+                    (< (+ orig-vars (object-words-of orig-blocks 1)) 32)))]
               [no-disp : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               [o2p : O2Plan
                 (plan-o2 vw bases tp.abi st pi pf (& no-disp) rbp? crypto?)]
