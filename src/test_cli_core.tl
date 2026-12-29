@@ -34,6 +34,7 @@
 (import native_tool_config_core as native_tools)
 (import build_run_core)
 (import package_dep_core)
+(import package_policy_core as pkg_policy)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import lex as lexer)
@@ -7335,44 +7336,6 @@
             test-mode
             invocation)))]))
 
-;; A `--list` builds a dependency that has never been built, as `test` does,
-;; but leaves an existing dependency artifact to fail closed when invalid.
-(define (tltest-list-needs-dependency-build?
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [profile : pkg_profile.PackageProfile]
-  [target : target_cfg.CompilerTargetCfg]) : bool
-  (for [index (iterator.range 0 (compiler_load.compiler-pkg-deps-count deps))]
-    (let
-      [dep : compiler_load.CompilerPkgDep
-        (compiler_load.compiler-pkg-dep-list-at (& deps.ordered) index)]
-      (unless
-        dep.remote
-        (let
-          [dep-dir : String
-            (compiler_load.compiler-load-normalize-path
-              (&
-                (compiler_load.compiler-load-dependency-root
-                  manifest-dir
-                  (string.copy (& dep.path)))))]
-          [manifest-path : String (fs.path-join (& dep-dir) "typelisp.pkg")]
-          (match (compiler_load.compiler-load-read-manifest (& manifest-path))
-            [(Err _) (return true)]
-            [(Ok dep-manifest)
-              (let
-                [archive : String
-                  (tli_cli.tli-package-dependency-path
-                    (&
-                      (tli_cli.tli-package-archive-path
-                        (pkg_profile.clone-package-profile (& profile))
-                        (& dep-dir)
-                        (& dep-manifest.name)
-                        (target_cfg.clone-compiler-target-cfg (& target)))))]
-                (when
-                  (not (io.file-exists? (string.copy (& archive))))
-                  (return true)))])))))
-  false)
-
 (define (tltest-run-package-sources
   [source-set : package_source_core.PackageSourceSet]
   [cli-options : cli_option.CliCompileOptions]
@@ -7427,12 +7390,20 @@
     (when
       (or
         (not invocation.tool.list-only)
-        (build_run_core.source-tool-declares-remote? (& deps.ordered))
-        (tltest-list-needs-dependency-build?
+        (tli_cli.tli-transitive-deps-need-build?
           manifest-dir
           (& deps)
           (pkg_profile.clone-package-profile (& profile))
-          (target_cfg.clone-compiler-target-cfg (& effective.target))))
+          (target_cfg.clone-compiler-target-cfg (& effective.target)))
+        (and
+          (pkg_policy.package-policy-lock-given?
+            (& cli-options.paths.package-policy))
+          (or
+            (build_run_core.source-tool-declares-remote?
+              (& manifest.deps.ordered))
+            (match (& manifest.lock-input)
+              [(Ok file) file.existed]
+              [(Err _) true]))))
       (match (build_run_core.source-tool-build-package-deps!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
