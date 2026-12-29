@@ -115161,6 +115161,7 @@
     [(or (Ptr inner) (MutPtr inner))
       (or
         (not (tc-type-allocation-free? ctx (ast.ty-node-get inner) stack))
+        (tc-type-can-hold-arena-handle? ctx (ast.ty-node-get inner) Nil)
         (and
           include-cfunc?
           (tc-type-reaches-writable-storage?
@@ -115188,6 +115189,7 @@
               next)]
           [(= d -1) false]
           [else true]))]
+    [(or (Var _) (VarArgs _ _)) true]
     [_ false]))
 
 (define (tc-types-reach-writable-storage?
@@ -119286,6 +119288,45 @@
             (effect_words.push-ref! o d))]
         [_ unit]))))
 
+;; Whether assumed-bucket member `node` can store through a parameter or
+;; capture. Top-level functions capture nothing, so they can only store
+;; through a parameter whose type reaches writable storage; lambdas and other
+;; declarations stay conservative.
+(define (tc-arena-store-assumed-through?
+  [ctx : TcContext]
+  [indirect : i64]
+  [node : i64]) : bool
+  (if (or
+    (>= node indirect)
+    (not
+      (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) node)))
+    true
+    (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+      (tc-context-symbols ctx)
+      node)
+      [(DefFn _ _ params _ _ _)
+        (let
+          [owner : TcContext
+            (tc-context-with-nominal-owner-index-module ctx node)]
+          [arity : i64 (ast.ast-param-list-len params)]
+          (for [index (iterator.range 0 arity)]
+            (match (ast.ast-param-list-get
+              params
+              index
+              (ast.ast-param-fallback))
+              [(Param _ ty _)
+                (when
+                  (tc-type-reaches-writable-storage?
+                    owner
+                    (& ty)
+                    -1
+                    false
+                    true
+                    Nil)
+                  (return true))]))
+          false)]
+      [_ true])))
+
 ;; A module interface names the buckets whose function values its arena checks
 ;; took to store nothing where it would outlive an arena (`tc-arena-store-assume!`).
 ;; Which they are is up to the program, so this one checks its own functions
@@ -119337,24 +119378,23 @@
       (tc-arena-store-lambda-nodes! state (&mut own))
       ;; Mark those of this program's own that may store.
       (for [at (iterator.range 0 (effect_words.len (& own)))]
-        (when
-          (tc-arena-store-stores?
-            state
-            indirect
-            (effect_words.get (& own) at 0)
-            true)
-          (let
-            [graph : global_effects.Graph (tc-arena-store-query-graph state)]
-            [enclosing : i64 (arena.tl_arena_current)]
-            (unsafe
-              (arena.tl_arena_set (deref state).arena))
-            (global_effects.add-write!
-              (&mut graph)
-              (effect_words.get (& own) at 0)
-              marker)
-            (tc-arena-store-set-query-graph! state graph)
-            (unsafe
-              (arena.tl_arena_set enclosing)))))
+        (let
+          [node : i64 (effect_words.get (& own) at 0)]
+          (when
+            (tc-arena-store-stores?
+              state
+              indirect
+              node
+              (tc-arena-store-assumed-through? ctx indirect node))
+            (let
+              [graph : global_effects.Graph (tc-arena-store-query-graph state)]
+              [enclosing : i64 (arena.tl_arena_current)]
+              (unsafe
+                (arena.tl_arena_set (deref state).arena))
+              (global_effects.add-write! (&mut graph) node marker)
+              (tc-arena-store-set-query-graph! state graph)
+              (unsafe
+                (arena.tl_arena_set enclosing))))))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
         (let
           [path : effect_words.Vec
