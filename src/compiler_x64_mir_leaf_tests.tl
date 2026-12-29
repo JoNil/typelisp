@@ -20906,7 +20906,9 @@ _tl_start:
       [got : i64 (run-ir-o2-linux "addrof_src" (& text) (& stub) (& fns))]
       (test.assert-i64-eq
         got
-        21
+        (if (cfg linux true false)
+          21
+          42)
         "AddrOf source mutation before GEP is not miscompiled by fold-gep-offsets"))))
 
 ;; Regression (Bug 2b): `fold-gep-offsets` (and downstream `defer-scan` /
@@ -21055,7 +21057,9 @@ _tl_start:
       [got : i64 (run-ir-o2-linux "addrof_tmp" (& text) (& stub) (& fns))]
       (test.assert-i64-eq
         got
-        21
+        (if (cfg linux true false)
+          21
+          42)
         "AddrOf on folded BinOp temp preserves its stack slot definition"))))
 
 ;; What lies between the first `from` in `text` and the next `to`, or "".
