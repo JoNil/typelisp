@@ -1,0 +1,80 @@
+do none
+target -
+opt -
+
+case extern-arena-callbacks
+each direct fixed typed
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(extern (each [n : i64] ...) : unit)
+(define (direct) : unit (each 1))
+
+(extern (visit [cb : (CFunc nullable (-> unit))]) : unit)
+(define (fixed) : unit (visit (ptr-null : (CFunc nullable (-> unit)))))
+
+(defstruct Handler (:repr c) (cb (CFunc nullable (-> unit))))
+(extern (dispatch [n : i64] [rest : ...Handler]) : unit)
+(define (typed) : unit (dispatch 1))
+
+(extern (numbers [n : i64] [rest : ...i64]) : unit)
+(define (scalars) : unit (numbers 1 2))
+end-file
+file relay/typelisp.pkg
+(package (name "relay") (version "1") (kind lib) (entry "src/lib.tl") (dependencies (dep "../dep")))
+end-file
+file -x relay/src/lib.tl
+(module relay.src.lib)
+(import dep.src.lib as dep)
+(define (invoke) : unit (dep.{{each}}))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (relay "../relay")))
+end-file
+file -x app/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import relay.src.lib as relay)
+(import dep.src.lib as dep)
+
+(define saved : String "")
+(define (store) (:export-symbol "store_cb") : unit
+  (set! saved (cfg literal "ab" (string.append "a" "b"))))
+(define callback : (-> unit) store)
+
+(define (feed [a : (& arena.Arena)]) : unit
+  (in-arena (deref a) (cfg scalars (dep.scalars) (cfg transitive (relay.invoke) (dep.{{each}})))))
+
+(define (main) : i64
+  (let [a (arena.make)]
+    (feed (& a))
+    (arena.destroy-safe! a))
+  (string.string-length (& saved)))
+end-file
+step check
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step transitive
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg transitive --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step build-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+step literal-callback
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal
+exit 0
+step literal-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg literal --cfg transitive --no-prebuilt-stdlib
+exit 0
+step scalar-varargs
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --cfg scalars --no-prebuilt-stdlib
+exit 0

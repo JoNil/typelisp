@@ -118334,6 +118334,17 @@
         (return false))))
   true)
 
+(define (tc-flow-extern-calls-back? [ctx : TcContext] [function : i64]) : bool
+  (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+    (tc-context-symbols ctx)
+    function)
+    [(Extern _ _ (Function) metadata ty)
+      (tc-global-effect-extern-takes-callback?
+        (tc-context-with-nominal-owner-index-module ctx function)
+        metadata
+        (& ty))]
+    [_ false]))
+
 ;; Record what the call of `func` with `args` does, and return its origin.
 (define (tc-flow-call!
   [ctx : TcContext]
@@ -118431,7 +118442,13 @@
               calls?
               (>= function 0)
               (not (tc-flow-node-keeps? ctx c.graph.indirect function)))
-              held
+              (begin
+                (when
+                  (and
+                    (= c.subject -2)
+                    (tc-flow-extern-calls-back? ctx function))
+                  (tc-flow-add! c at 0 tli.tli-call-flow-values))
+                held)
               (bit-or held (tc-flow-allocated c)))
             (cond
               [(not calls?) true]

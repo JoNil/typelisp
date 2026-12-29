@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-extern-arena-callbacks	4	all	stage2 extern callbacks through package interfaces	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/extern-arena-callbacks.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that library calls to variadic and callback-taking externs account for the consumer's arena stores while harmless callbacks and scalar tails remain valid.
