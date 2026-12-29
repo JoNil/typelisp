@@ -56,8 +56,8 @@
   (match h.e
     [(Y p)
       (let
-        [r p]
         [_o (replace! p (box 8))]
+        [r p]
         (deref r))]
     [(N) 0]))
 

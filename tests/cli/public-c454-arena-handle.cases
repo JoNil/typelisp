@@ -4,7 +4,7 @@
 # doubt, so its refusals name no rewrite. form7 is #12852, 7: the dependency
 # stores a lambda that returns the active arena's handle through `&mut`; form9 and
 # form10 are its 9 and 10.
-# vector-branded: #12869, refused in the dependency itself.
+# vector-branded: #12869, accepted across package .tli and runs exit 42.
 do none
 target -
 opt -
@@ -798,10 +798,43 @@ file vector_branded/typelisp.pkg
   (dependencies (dep "../dep_vector_branded")))
 end-file
 file vector_branded/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as strings)
 (import dep.src.lib as D)
 
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [pool : (&mut (D.Pool r))] [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! pool n)))))))
+
 (define (main) : i64
-  0)
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [a (arena.make)]
+    [names (in-arena a (strings.new))]
+    [pool (D.Pool a names 0)]
+    (fill! (&mut pool) 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names (& pool)) 100))
+          42
+          7)))))
 end-file
 step string-branded
 run run --manifest-path "{{dir}}/string_branded/typelisp.pkg" --target {{host-target}}
@@ -908,10 +941,8 @@ step form10-safe-src
 run run --manifest-path "{{dir}}/form10_safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
 step vector-branded
-run build --manifest-path "{{dir}}/vector_branded/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+run run --manifest-path "{{dir}}/vector_branded/typelisp.pkg" --target {{host-target}}
+exit 42
 step vector-branded-src
-run build --manifest-path "{{dir}}/vector_branded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+run run --manifest-path "{{dir}}/vector_branded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42

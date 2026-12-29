@@ -5390,10 +5390,8 @@
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [operation : (& operation typed.TypedOperation)]
-  [views-only? : bool]
   [children : (& children (__tl_dyn-array typed.TypedOccurrenceId))]) : TcSelectedMaybeTypeId
   (let
-    [joined : TcSelectedMaybeTypeId TcSelectedMaybeTypeId.No]
     [count : i64 (array-length children)]
     [index : i64
       (match operation
@@ -5402,10 +5400,6 @@
         [(typed.TypedOperation.Sequence) (- count 1)]
         ;; A scoped arena's one child, its body.
         [(typed.TypedOperation.ArenaScope _) (- count 1)]
-        [(typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code _))
-          (if (and views-only? (= code (tc-selected-form-code-in-arena)))
-            (- count 1)
-            count)]
         [_ count])]
     (while (and (>= index 0) (< index count))
       (let
@@ -5424,74 +5418,97 @@
         (match (tc-selected-occurrence-live-type! store lease result)
           [(TcSelectedMaybeTypeId.No) (set! index (+ index 1))]
           [(TcSelectedMaybeTypeId.Found type)
-            (unless views-only? (return (TcSelectedMaybeTypeId.Found type)))
-            ;; A mixed join requires owned alternatives. Normalization
-            ;; diagnoses the move at the borrowed alternative.
-            (when
-              (= (array-ref store.types type.handle.index).view 0)
-              (return TcSelectedMaybeTypeId.No))
-            (set! joined (TcSelectedMaybeTypeId.Found type))
-            (+= index 1)]
+            (return (TcSelectedMaybeTypeId.Found type))]
           [(TcSelectedMaybeTypeId.Err error)
             (return (TcSelectedMaybeTypeId.Err error))])))
-    joined))
+    TcSelectedMaybeTypeId.No))
 
-;; Only a loan-producing operation, or one forwarding such a value, can
-;; introduce a view. The selected occurrence retains its checked region
-;; independently, including when a call substitutes the active arena. Which
-;; kind of view the result is (`typed.TypedType.view`), 0 for none.
+;; Which kind of view a join gives (`typed.TypedType.view`): a view if any
+;; alternative is one. With an owned alternative it is never reached as the
+;; part it stands for, so that normalization refuses such a view in it.
+(define (tc-selected-join-view
+  [store : (& store typed.TypedStore)]
+  [operation : (& operation typed.TypedOperation)]
+  [children : (& children (__tl_dyn-array typed.TypedOccurrenceId))]) : i64
+  (let
+    [view : i64 (typed.typed-view-none)]
+    [owned? : bool false]
+    [arms? : bool
+      (match operation
+        [(typed.TypedOperation.Match _) true]
+        [_ false])]
+    [index : i64
+      (match operation
+        [(or (typed.TypedOperation.If) (typed.TypedOperation.Match _)) 1]
+        [_ (- (array-length children) 1)])]
+    (while (and (>= index 0) (< index (array-length children)))
+      (let
+        [child : i64 (cast (array-ref children index).handle.index : i64)]
+        [value : typed.TypedOccurrenceId
+          (if arms?
+            (typed.typed-arm-value store child)
+            (typed.TypedOccurrenceId
+              (typed.typed-handle-copy (& (array-ref children index).handle))))]
+        [given : i64 (typed.typed-value-view store (& value))]
+        (match (&
+          (array-ref
+            store.types
+            (array-ref store.occurrences value.handle.index).type.handle.index).value)
+          [(ast.AstType.Never) unit]
+          [_
+            (cond
+              [(= given (typed.typed-view-none)) (set! owned? true)]
+              [(> given view) (set! view given)]
+              [else unit])])
+        (+= index 1)))
+    (if (and owned? (= view (typed.typed-view-part)))
+      (typed.typed-view-loan)
+      view)))
+
+;; Which kind of view the result is (`typed.TypedType.view`), 0 for none. The
+;; selected occurrence retains its checked region independently, including when
+;; a call substitutes the active arena. A new operation must say here what it
+;; gives.
 (define (tc-selected-result-view
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [store : (& store typed.TypedStore)]
   [operation : (& operation typed.TypedOperation)]
   [children : (& children (__tl_dyn-array typed.TypedOccurrenceId))]) : i64
   (match operation
-    [(typed.TypedOperation.Borrow _) 1]
-    [(typed.TypedOperation.Read binder)
-      (match (typed.typed-binder-get!
-        store
-        lease
-        (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))
-        [(typed.TypedBinderView.Ok row)
-          (array-ref store.types row.type.handle.index).view]
-        [_ 0])]
-    [_
-      (match (tc-selected-read-result-type-id!
-        store
-        lease
-        operation
-        true
-        children)
-        [(TcSelectedMaybeTypeId.Found type)
-          (array-ref store.types type.handle.index).view]
-        [_ 0])]))
-
-;; Which kind of view the value of occurrence `row` is, 0 for none.
-(define (tc-selected-row-view
-  [store : (& store typed.TypedStore)]
-  [row : (& row typed.TypedOccurrence)]) : i64
-  (let
-    [type (& (array-ref store.types row.type.handle.index))]
-    (match (& row.operation)
-      ;; A part moved out of a pattern's view is one too.
-      [(typed.TypedOperation.MovePlace place)
-        (typed.typed-moved-view store place (& type.value))]
-      [_ type.view])))
-
-;; `tc-selected-row-view` of occurrence `id`.
-(define (tc-selected-child-view
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
-  [id : (& id typed.TypedOccurrenceId)]) : i64
-  (match (typed.typed-occurrence-get!
-    store
-    lease
-    (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
-    [(typed.TypedNodeResult.Ok _)
-      (tc-selected-row-view
-        store
-        (& (array-ref store.occurrences id.handle.index)))]
-    [_ 0]))
+    [(typed.TypedOperation.Borrow _) (typed.typed-view-loan)]
+    [(typed.TypedOperation.Read binder) (typed.typed-binder-view store binder)]
+    ;; Not known to be fresh, or a temporary's: a view.
+    [(typed.TypedOperation.Primitive primitive)
+      (match (tc-selected-primitive-source-form primitive)
+        [1 (typed.typed-view-none)]
+        [2
+          (typed.typed-value-view
+            store
+            (& (array-ref children (- (array-length children) 1))))]
+        [_ (typed.typed-view-loan)])]
+    [(or (typed.TypedOperation.If) (typed.TypedOperation.Match _)
+         (typed.TypedOperation.Sequence) (typed.TypedOperation.ArenaScope _)
+         (typed.TypedOperation.TrackOperandThreadUser _))
+      (tc-selected-join-view store operation children)]
+    ;; A call's signature decides (`tc-selected-result-loan?`), and a part
+    ;; moved out is asked its place (`typed.typed-value-view`). The rest is a
+    ;; new value, a Copy one or none.
+    [(or (typed.TypedOperation.Call _) (typed.TypedOperation.MovePlace _)
+         (typed.TypedOperation.Literal _) (typed.TypedOperation.ReplacePlace _)
+         (typed.TypedOperation.CopyPlace _) (typed.TypedOperation.Unary _)
+         (typed.TypedOperation.Binary _) (typed.TypedOperation.Project _)
+         (typed.TypedOperation.FormPlace _) (typed.TypedOperation.AssignPlace _)
+         (typed.TypedOperation.Initialize _) (typed.TypedOperation.Assign _)
+         (typed.TypedOperation.While) (typed.TypedOperation.Break)
+         (typed.TypedOperation.Continue) (typed.TypedOperation.Return)
+         (typed.TypedOperation.Arm) (typed.TypedOperation.Pattern _)
+         (typed.TypedOperation.Invalidate _) (typed.TypedOperation.EndBrand _)
+         (typed.TypedOperation.ThreadUsers _)
+         (typed.TypedOperation.ThreadUsersIfLive _ _)
+         (typed.TypedOperation.TrackThreadUser _ _ _)
+         (typed.TypedOperation.RequireReleased _ _)
+         (typed.TypedOperation.RequireUnheld _ _ _)
+         (typed.TypedOperation.ArenaEnd _ _))
+      (typed.typed-view-none)]))
 
 ;; An occurrence published with its intrinsic result (`tc-selected-publish`
 ;; derives it for every form).
@@ -5587,7 +5604,6 @@
                         cap.store
                         cap.lease
                         (& operation)
-                        false
                         (& children))
                       TcSelectedMaybeTypeId.No)
                       [(TcSelectedMaybeTypeId.Found type)
@@ -5600,15 +5616,14 @@
                             (match (& ty)
                               [(ast.AstType.Region _ _)
                                 (cond
-                                  [never? 0]
-                                  [call-view? 1]
+                                  [never? (typed.typed-view-none)]
+                                  [call-view? (typed.typed-view-loan)]
                                   [else
                                     (tc-selected-result-view
-                                      cap.store
-                                      cap.lease
+                                      (& cap.store)
                                       (& operation)
                                       (& children))])]
-                              [_ 0])]
+                              [_ (typed.typed-view-none)])]
                           (typed.typed-type-record!
                             cap.store
                             cap.lease
@@ -7139,7 +7154,9 @@
                     (let
                       [resolved (tc-resolve-type ctx ty)]
                       (or
-                        (tc-selected-tagged-product? ctx env (& resolved))
+                        (match (& resolved)
+                          [(ast.AstType.Region _ _) true]
+                          [_ false])
                         (> (tc-selected-reference-kind ctx (& resolved)) 0)
                         (tc-type-reaches-cleanup? ctx resolved)))]
                   [_ false]))
@@ -9150,8 +9167,7 @@
   ;; The arm takes its enum owner's shell over (`tc-selected-match-shell?`):
   ;; its binders of cleanup-carrying payloads own their obligations.
   (shell? bool)
-  ;; A borrowed match on a temporary known to be owned
-  ;; (`tc-selected-owned-source?`): no owner is behind the parts it binds.
+  ;; A borrowed match on a value that is no view: no owner is behind its parts.
   (owned? bool))
 
 (defenum TcSelectedMaybePlace
@@ -10392,25 +10408,25 @@
       entry.ty
       ;; A borrowed pattern binds a move-only part as a view. A part with
       ;; loans of its own uses the pattern's existing loan routes, which
-      ;; preserve the permissions of each nested reference; one of an owned
-      ;; temporary is no view, and a `&mut` keeps the route it was read by
-      ;; wherever it moves.
+      ;; preserve the permissions of each nested reference; a `&mut` keeps the
+      ;; route it was read by wherever it moves.
       (match position
-        [(TcSelectedMaybePlace.Some _) 0]
+        [(TcSelectedMaybePlace.Some _) (typed.typed-view-none)]
         [(TcSelectedMaybePlace.No)
           (match (& entry.ty)
             [(ast.AstType.Region _ _)
               (let
                 [part : ast.AstType (tc-selected-strip-regions (& entry.ty))]
                 (cond
-                  [(tc-type-copyable-ref? ctx (& entry.ty)) 0]
-                  [(tc-selected-type-loan-free? part) 1]
-                  [cursor.owned? 0]
+                  [(tc-type-copyable-ref? ctx (& entry.ty))
+                    (typed.typed-view-none)]
+                  [(tc-selected-type-loan-free? part) (typed.typed-view-loan)]
+                  [cursor.owned? (typed.typed-view-none)]
                   [else
                     (match (& part)
-                      [(ast.AstType.MutRef _ _) 0]
-                      [_ 2])]))]
-            [_ 0])])
+                      [(ast.AstType.MutRef _ _) (typed.typed-view-none)]
+                      [_ (typed.typed-view-part)])]))]
+            [_ (typed.typed-view-none)])])
       kind
       source)
       [(TcSelectedBinderLookup.Ok found)
@@ -10790,19 +10806,18 @@
                 (and
                   borrowed?
                   (> (array-length children) 0)
+                  (=
+                    (typed.typed-value-view
+                      (& cap.store)
+                      (& (array-ref children 0)))
+                    (typed.typed-view-none))
                   (tc-selected-tagged-value-type?
                     ctx
                     (&
                       (tc-selected-occurrence-type!
                         cap.store
                         cap.lease
-                        (& (array-ref children 0)))))
-                  (tc-selected-owned-source?
-                    ctx
-                    true
-                    cap.store
-                    cap.lease
-                    (& (array-ref children 0)))))]
+                        (& (array-ref children 0)))))))]
             [result : TcSelectedPatternResult
               (if (< slot 0)
                 TcSelectedPatternResult.Unsupported
@@ -11411,21 +11426,6 @@
         ty)]
     [_ ty]))
 
-;; A region-tagged view of an enum (a value read through a reference): matched
-;; in place like a shared borrow of it, its bindings are views too.
-(define (tc-selected-view-scrutinee? [ctx : TcContext] [ty : ast.AstType]) : bool
-  (let
-    [resolved : ast.AstType (tc-resolve-type ctx ty)]
-    (and
-      (or
-        (tc-selected-nominal-holder-view? ctx (& resolved))
-        (tc-selected-view-type? ctx (& resolved)))
-      (not (tc-type-copyable-ref? ctx (& resolved)))
-      (match (tc-type-strip-region resolved)
-        [(ast.AstType.Enum _) true]
-        [(ast.AstType.EnumArgs _ _) true]
-        [_ false]))))
-
 ;; A shared reference to an enum, a struct, a tuple or a fixed array (outer
 ;; regions aside, as legacy matches it): its bindings are references into the
 ;; referent (SPEC 5.13).
@@ -11491,7 +11491,7 @@
                             projection.container-type.handle.index))]
                       (when
                         (or
-                          (= container.view 1)
+                          (= container.view (typed.typed-view-loan))
                           (match (tc-type-strip-region-ref (& container.value))
                             [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _))
                               true]
@@ -11513,10 +11513,8 @@
               (and
                 (!= cursor place)
                 (=
-                  (array-ref
-                    store.types
-                    (array-ref store.places cursor).type.handle.index).view
-                  1))
+                  (typed.typed-place-view (& (deref store)) cursor)
+                  (typed.typed-view-loan)))
               (return
                 (if element?
                   3
@@ -11670,10 +11668,8 @@
                             [else
                               (TcSelectedDerefProbe.Direct
                                 (!=
-                                  (array-ref
-                                    cap.store.types
-                                    (array-ref cap.store.places place).type.handle.index).view
-                                  0)
+                                  (typed.typed-place-view (& cap.store) place)
+                                  (typed.typed-view-none))
                                 (TcSelectedSink.Capture cap))]))]))
                     [(TcSelectedDerefProbe.Deref after)
                       (tc-selected-scrutinee-read
@@ -11832,6 +11828,7 @@
                             ctx
                             env
                             ty
+                            view?
                             id
                             indices
                             scrut-id
@@ -11860,6 +11857,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : ast.AstType]
+  [view? : bool]
   [id : typed.TypedPlaceId]
   [indices : (__tl_dyn-array typed.TypedOccurrenceId)]
   [scrut-id : i64]
@@ -11871,7 +11869,7 @@
     bind)
   (let
     [root : u32 id.handle.index]
-    (if (tc-selected-view-scrutinee? ctx ty)
+    (if (= (tc-selected-match-kind ctx env (& ty) view?) 1)
       (match (tc-selected-view-receiver
         ctx
         env
@@ -12006,6 +12004,17 @@
       (tc-selected-scrutinee-source ctx id (& source))
       (TcSelectedPlaceResult.Ok ty place sink))))
 
+;; Whether `value` is a view.
+(define (tc-selected-viewed?
+  [sink : (& sink (TcSelectedSink store lease intern bind))]
+  [value : (& value typed.TypedOccurrenceId)]) : bool
+  (match sink
+    [(TcSelectedSink.Capture cap)
+      (!=
+        (typed.typed-value-view (& (deref (deref (deref cap)).store)) value)
+        (typed.typed-view-none))]
+    [_ false]))
+
 (define (tc-selected-scrutinee-value
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -12021,6 +12030,12 @@
       (if (tc-selected-occ-selected? occurrence)
         (let
           [value : typed.TypedOccurrenceId (tc-selected-occ-id occurrence)]
+          [kind : i64
+            (tc-selected-match-kind
+              ctx
+              env
+              (& ty)
+              (tc-selected-viewed? (& next) (& value)))]
           (cond
             [(tc-never-type-ref? (& ty))
               (TcSelectedScrutinee.Ok
@@ -12031,11 +12046,7 @@
                   value
                   TcSelectedMaybePlace.No)
                 next)]
-            [(or
-                (tc-selected-borrowed-scrutinee? ctx (& ty))
-                (tc-selected-view-scrutinee?
-                  ctx
-                  (tc-selected-strip-arena-tags-ref ctx env (& ty))))
+            [(or (tc-selected-borrowed-scrutinee? ctx (& ty)) (= kind 1))
               (TcSelectedScrutinee.Ok
                 ty
                 (TcSelectedMatchScrutinee.MatchGraph
@@ -12044,18 +12055,9 @@
                   value
                   TcSelectedMaybePlace.No)
                 next)]
-            [(or
-                (let
-                  [ty : ast.AstType ty]
-                  (match (tc-selected-canonical-type
-                    ctx
-                    (tc-resolve-type ctx ty))
-                    [(ast.AstType.Ref _ _) true]
-                    [(ast.AstType.MutRef _ _) true]
-                    [_ false]))
-                (tc-selected-owned-scrutinee?
-                  ctx
-                  (& (tc-selected-strip-arena-tags-ref ctx env (& ty)))))
+            [(= kind 2)
+              (TcSelectedScrutinee.Ok ty TcSelectedMatchScrutinee.No next)]
+            [else
               (match next
                 [(TcSelectedSink.Query)
                   (TcSelectedScrutinee.Ok
@@ -12063,21 +12065,7 @@
                     TcSelectedMatchScrutinee.No
                     TcSelectedSink.Query)]
                 [(TcSelectedSink.Capture cap)
-                  (if (and
-                    (!=
-                      (tc-selected-child-view cap.store cap.lease (& value))
-                      0)
-                    (tc-selected-view-scrutinee? ctx ty))
-                    (TcSelectedScrutinee.Ok
-                      ty
-                      (TcSelectedMatchScrutinee.MatchGraph
-                        ty
-                        2
-                        value
-                        TcSelectedMaybePlace.No)
-                      (TcSelectedSink.Capture cap))
-                    (tc-selected-scrutinee-binder! ctx ty value source cap))])]
-            [else (TcSelectedScrutinee.Ok ty TcSelectedMatchScrutinee.No next)]))
+                  (tc-selected-scrutinee-binder! ctx ty value source cap)])]))
         (TcSelectedScrutinee.Ok ty TcSelectedMatchScrutinee.No next))]))
 
 ;; A by-value scrutinee that is not a place lives in a synthetic binder.
@@ -12100,7 +12088,7 @@
   (let
     [type-id : typed.TypedTypeId
       (match (let
-        [view : i64 (tc-selected-child-view store lease (& value))]
+        [view : i64 (typed.typed-value-view (& (deref store)) (& value))]
         (typed.typed-type-record! store lease (deref ty) view))
         [(typed.TypedTypeIdResult.Ok id) id]
         [(typed.TypedTypeIdResult.Err error)
@@ -12434,6 +12422,22 @@
         ;; arena-store summary does not count what its body allocates.
         [_explicit : unit
           (tc-arena-store-note! ctx arena-id 6 (tc-name-id-list-empty? regions))]
+        ;; A branded arena owner whose region was not rewound, phased, or
+        ;; elided from a bare `arena.Arena` parameter: allocations inside it
+        ;; belong to that brand, not the caller's active arena.
+        [_branded : unit
+          (tc-arena-store-note!
+            ctx
+            arena-id
+            8
+            (match (tc-arena-target ctx (& arena-ty))
+              [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
+                (and
+                  (not (tc-scratch-region-id? brand))
+                  (not (tc-name-id-list-empty? regions))
+                  (tc-name-id-list-empty? (tc-name-id-list-rest regions))
+                  (= (tc-name-id-list-head regions) brand))]
+              [_ false]))]
         [next : (TcSelectedSink store lease intern bind)
           (if (tc-name-id-list-empty? regions)
             noted
@@ -13509,6 +13513,7 @@
               cap.store
               cap.lease
               (& result-ty)
+              (typed.typed-value-view (& cap.store) (& call))
               source)
               [(TcSelectedSyntheticBinder.Err message)
                 (return
@@ -15306,6 +15311,7 @@
         store
         lease
         (& (ast.AstType.Unit))
+        (typed.typed-view-none)
         source
         display)
         [(TcSelectedSyntheticBinder.Err message)
@@ -15962,6 +15968,7 @@
                             cap.store
                             cap.lease
                             (& ty)
+                            (typed.typed-value-view (& cap.store) (& val-id))
                             source)
                             [(TcSelectedSyntheticBinder.Err message)
                               (return
@@ -17387,6 +17394,7 @@
             cap.store
             cap.lease
             (& ok-ty)
+            (typed.typed-view-none)
             (& source))
             [(TcSelectedSyntheticBinder.Ok id) id]
             [(TcSelectedSyntheticBinder.Err message)
@@ -17444,6 +17452,7 @@
               (if result?
                 err-ty
                 ast.AstType.Unit))
+            (typed.typed-view-none)
             (& source))
             [(TcSelectedSyntheticBinder.Ok id) id]
             [(TcSelectedSyntheticBinder.Err message)
@@ -17583,11 +17592,13 @@
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [ty : (& ty ast.AstType)]
+  ;; The kind of view of the value it holds.
+  [view : i64]
   [source : (& source ownership.OwnershipSource)]
   [name : i64]) : TcSelectedSyntheticBinder
   (let
     [type-id : typed.TypedTypeId
-      (match (typed.typed-type-add! store lease (deref ty))
+      (match (typed.typed-type-record! store lease (deref ty) view)
         [(typed.TypedTypeIdResult.Ok id) id]
         [(typed.TypedTypeIdResult.Err error)
           (return (TcSelectedSyntheticBinder.Err (tc-selected-error error)))])]
@@ -17615,8 +17626,9 @@
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [ty : (& ty ast.AstType)]
+  [view : i64]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedSyntheticBinder
-  (tc-selected-named-synthetic-binder! store lease ty source -1))
+  (tc-selected-named-synthetic-binder! store lease ty view source -1))
 
 ;; A read of a synthetic binder's whole value.
 (define (tc-selected-binder-read!
@@ -20170,53 +20182,50 @@
           (tc-selected-place-temporary ctx env arg-id (& source) sink))
           [(TcSelectedPlaceResult.Err message next)
             (TcSelectedResult.Err message next)]
-          [(TcSelectedPlaceResult.Ok ty place found)
-            (match (tc-selected-owned-handle-place ctx (& place) (& ty) found)
-              ;; A binder that owns an `(in r (&mut r T))` handle is the
-              ;; reference itself (#10290): the write goes through it to its
-              ;; referent.
-              [(TcSelectedCounted.Counted handle next)
-                (match place
-                  [(TcSelectedPlace.Unrepresented)
-                    (tc-selected-unrepresented (ResultTcType.Ok ty) next)]
-                  [(TcSelectedPlace.Selected id indices)
-                    (match (let
-                      [resolved : ast.AstType (tc-resolve-type-ref ctx (& ty))]
-                      (if (= handle 1)
-                        (tc-selected-strip-regions (& resolved))
-                        resolved))
-                      [(ast.AstType.Ref _ inner)
-                        (tc-selected-write-through
-                          ctx
-                          ty
-                          inner
-                          id
-                          indices
-                          arg-id
-                          (& source)
-                          next)]
-                      [(ast.AstType.MutRef _ inner)
-                        (tc-selected-write-through
-                          ctx
-                          ty
-                          inner
-                          id
-                          indices
-                          arg-id
-                          (& source)
-                          next)]
-                      [_
-                        (tc-selected-publish-borrow
-                          (ast.AstType.MutRef
-                            0
-                            (ast.ast-node-pool-reader-type-push
-                              (& (tc-type-strip-region-ref (& ty)))))
-                          true
-                          id
-                          indices
-                          (typed.TypedSyntax.Source arg-id)
-                          (& source)
-                          next)])])])])])))
+          [(TcSelectedPlaceResult.Ok ty place next)
+            (match place
+              [(TcSelectedPlace.Unrepresented)
+                (tc-selected-unrepresented (ResultTcType.Ok ty) next)]
+              [(TcSelectedPlace.Selected id indices)
+                ;; A write goes through a reference, wherever that sits and
+                ;; whatever region tags it has: an arena's handle
+                ;; `(in r (&mut r T))` is the reference itself (#10290).
+                (match (if (tc-selected-captured-place? (& next) (& id))
+                  (tc-resolve-type ctx ty)
+                  (tc-selected-strip-regions
+                    (& (tc-resolve-type-ref ctx (& ty)))))
+                  [(ast.AstType.Ref _ inner)
+                    (tc-selected-write-through
+                      ctx
+                      ty
+                      inner
+                      id
+                      indices
+                      arg-id
+                      (& source)
+                      next)]
+                  [(ast.AstType.MutRef _ inner)
+                    (tc-selected-write-through
+                      ctx
+                      ty
+                      inner
+                      id
+                      indices
+                      arg-id
+                      (& source)
+                      next)]
+                  [_
+                    (tc-selected-publish-borrow
+                      (ast.AstType.MutRef
+                        0
+                        (ast.ast-node-pool-reader-type-push
+                          (& (tc-type-strip-region-ref (& ty)))))
+                      true
+                      id
+                      indices
+                      (typed.TypedSyntax.Source arg-id)
+                      (& source)
+                      next)])])])])))
 
 ;; The expression a place expression's projections start from: a binder or
 ;; any other value expression (a call, a deref).
@@ -21240,68 +21249,6 @@
     [(ast.AstType.StructArgs _ _) true]
     [(ast.AstType.EnumArgs _ _) true]
     [_ false]))
-
-(define (tc-selected-arena-lifetimes-only?
-  [env : TcTypeEnv]
-  [lifetimes : ast.AstLifetimeList]) : bool
-  (let
-    [count : i64 (ast.ast-lifetime-list-len (& lifetimes))]
-    [index : i64 0]
-    [all? : bool (> count 0)]
-    (while (and all? (< index count))
-      (unless
-        (tc-selected-arena-region?
-          env
-          (ast.ast-lifetime-list-get
-            (& lifetimes)
-            index
-            (ast.ast-lifetime-fallback)))
-        (set! all? false))
-      (set! index (+ index 1)))
-    all?))
-
-;; `ty` without the outer region tags that name a lifetime of `owner` (a
-;; constructed aggregate type).
-(define (tc-selected-strip-lifetime-tags
-  [ctx : TcContext]
-  [ty : ast.AstType]
-  [owner : ast.AstType]) : ast.AstType
-  (match (tc-resolve-type-ref ctx (& ty))
-    [(ast.AstType.Region region inner)
-      (if (let
-        [owner : ast.AstType owner]
-        [lifetime : i64 region]
-        (match owner
-          [(ast.AstType.StructArgs _ lifetimes)
-            (tc-selected-lifetime-member?
-              (ast.ty-node-lifetimes lifetimes)
-              lifetime)]
-          [(ast.AstType.EnumArgs _ lifetimes)
-            (tc-selected-lifetime-member?
-              (ast.ty-node-lifetimes lifetimes)
-              lifetime)]
-          [_ false]))
-        (tc-selected-strip-lifetime-tags ctx (ast.ty-node-get inner) owner)
-        ty)]
-    [_ ty]))
-
-(define (tc-selected-lifetime-member?
-  [lifetimes : ast.AstLifetimeList]
-  [lifetime : i64]) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index (ast.ast-lifetime-list-len (& lifetimes))))
-      (when
-        (=
-          (ast.ast-lifetime-list-get
-            (& lifetimes)
-            index
-            (ast.ast-lifetime-fallback))
-          lifetime)
-        (set! found true))
-      (set! index (+ index 1)))
-    found))
 
 (define (tc-selected-publish-nullary-variant
   [ty : ast.AstType]
@@ -23043,6 +22990,18 @@
                 sink)]
             [_ (tc-selected-unrepresented (ResultTcType.Ok ty) sink)])))]))
 
+;; `(&mut form)` of a form that gives a view: the write would reach a copy.
+(define (tc-lent-view-message [source : (& source ownership.OwnershipSource)])
+  (:cold) : String
+  (tc-selected-expansion-framed
+    source.expansion
+    (tc-rich-error-with-help
+      (tc-selected-source-span source)
+      (tc-kind-message
+        (BorrowViolation)
+        "typecheck: cannot mutably borrow a view that a call or another form gives")
+      "give a `(&mut ...)` instead of the view, or borrow the place itself, as in `(&mut x.field)`")))
+
 ;; `id` is `arg-id` or an expression its wrappers enclose: each expansion is
 ;; entered so the operand types in its own unsafe context (#9259).
 (define (tc-infer-selected-temporary-borrow-arg-at
@@ -23135,6 +23094,23 @@
                                   (ResultTcType.Ok ty)
                                   TcSelectedSink.Query)]
                               [(TcSelectedSink.Capture cap2)
+                                (when
+                                  (and
+                                    mutable
+                                    (!=
+                                      (typed.typed-value-view
+                                        (& cap2.store)
+                                        (& value))
+                                      (typed.typed-view-none)))
+                                  (return
+                                    (TcSelectedResult.Err
+                                      (tc-lent-view-message
+                                        (&
+                                          (tc-selected-read-operand-source
+                                            ctx
+                                            arg-id
+                                            (tc-ownership-source-copy source))))
+                                      (TcSelectedSink.Capture cap2))))
                                 (match (tc-selected-temporary-place!
                                   operand-ty
                                   value
@@ -23160,7 +23136,12 @@
                                               id
                                               indices
                                               (typed.TypedSyntax.Source arg-id)
-                                              source
+                                              (&
+                                                (tc-selected-read-operand-source
+                                                  ctx
+                                                  arg-id
+                                                  (tc-ownership-source-copy
+                                                    source)))
                                               after)]
                                           (if tc-atomic-arena-owner-seen?
                                             (tc-selected-with-unjoined-thread-users
@@ -25160,32 +25141,65 @@
           TcSelectedSink.Query)))
     next))
 
+(define (tc-selected-sink-arena-region?
+  [sink : (& sink (TcSelectedSink store lease intern bind))]
+  [region : i64]) : bool
+  (match sink
+    [(TcSelectedSink.Capture cap)
+      (typed.typed-arena-region? (& (deref (deref (deref cap)).store)) region)]
+    [(TcSelectedSink.Query) false]))
+
 (define (tc-selected-constructor-signature-ok?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [params : (& params ast.AstTypeList)]
   [ret : ast.AstType]
-  [result : ast.AstType]) : bool
+  [result : ast.AstType]
+  [sink : (& sink (TcSelectedSink store lease intern bind))]) : bool
   (let
     [holding? : bool (tc-selected-holding-type? ctx (& ret))]
-    [branded? : bool
-      (and
-        (tc-selected-lifetime-args-type? (deref (& ret)))
-        (let
-          [result : ResultTcType (Ok result)]
-          (match result
-            [(ResultTcType.Ok ty)
-              (match (tc-type-strip-region (tc-resolve-type ctx ty))
-                [(ast.AstType.StructArgs _ lifetimes)
-                  (tc-selected-arena-lifetimes-only?
-                    env
-                    (ast.ty-node-lifetimes lifetimes))]
-                [(ast.AstType.EnumArgs _ lifetimes)
-                  (tc-selected-arena-lifetimes-only?
-                    env
-                    (ast.ty-node-lifetimes lifetimes))]
-                [_ false])]
-            [(ResultTcType.Err _) false])))]
+    ;; Formal lifetimes of `ret` instantiated to arena regions in `result`:
+    ;; tags of those brands are allocation tags, not borrowed views.
+    [arena-formals : (__tl_dyn-array i64)
+      (let
+        [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+        (when
+          (tc-selected-lifetime-args-type? (deref (& ret)))
+          (let
+            [formal-lts : ast.AstLifetimeList
+              (match (tc-type-strip-region (deref (& ret)))
+                [(ast.AstType.StructArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [(ast.AstType.EnumArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [_ (ast.ast-lifetime-list-new)])]
+            [actual-lts : ast.AstLifetimeList
+              (match (tc-type-strip-region (tc-resolve-type ctx result))
+                [(ast.AstType.StructArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [(ast.AstType.EnumArgs _ lts) (ast.ty-node-lifetimes lts)]
+                [_ (ast.ast-lifetime-list-new)])]
+            [count : i64 (ast.ast-lifetime-list-len (& formal-lts))]
+            [at : i64 0]
+            (when
+              (= count (ast.ast-lifetime-list-len (& actual-lts)))
+              (while (< at count)
+                (let
+                  [actual-lt : i64
+                    (ast.ast-lifetime-list-get
+                      (& actual-lts)
+                      at
+                      (ast.ast-lifetime-fallback))]
+                  (when
+                    (or
+                      (tc-selected-arena-region? env actual-lt)
+                      (tc-selected-sink-arena-region? sink actual-lt))
+                    (tc-selected-i64s-push!
+                      (&mut out)
+                      (ast.ast-lifetime-list-get
+                        (& formal-lts)
+                        at
+                        (ast.ast-lifetime-fallback)))))
+                (set! at (+ at 1))))))
+        out)]
+    [branded? : bool (> (array-length arena-formals) 0)]
     [ok? : bool (tc-selected-call-type-ok? ctx (& ret))]
     [index : i64 0]
     (while (and ok? (< index (ast.ast-type-list-len params)))
@@ -25195,7 +25209,10 @@
             (ast.ast-type-list-get params index (ast.ast-type-id-fallback)))]
         [param : ast.AstType
           (if branded?
-            (tc-selected-strip-lifetime-tags ctx param (deref (& ret)))
+            (tc-selected-arena-erase
+              ctx
+              (& arena-formals)
+              (tc-resolve-type ctx param))
             param)]
         (set!
           ok?
@@ -25520,7 +25537,8 @@
                 env
                 declared-params
                 (deref (& resolved-declared-ret))
-                (deref (& result)))]
+                (deref (& result))
+                (& sink))]
             [(not foreign?)
               (tc-selected-call-signature-ok?
                 ctx
@@ -25754,12 +25772,13 @@
                                   intern
                                   bind)
                                   (tc-selected-publish-call
-                                    (match declared-ret
-                                      [(ast.AstType.Region _ _)
-                                        (tc-selected-signature-view?
+                                    (match (& result)
+                                      [(Ok type)
+                                        (tc-selected-result-loan?
                                           ctx
-                                          (& signature)
-                                          -1)]
+                                          (& after)
+                                          (& type)
+                                          (& signature))]
                                       [_ false])
                                     result
                                     kind
@@ -27557,6 +27576,21 @@
       (tc-infer-selected-place-id ctx env id source sink))
     (tc-selected-place-temporary ctx env id source sink)))
 
+;; Whether place `id` belongs to a value that a closure captured. An arena handle
+;; in one is no reference of its own: a later call can meet what this one lent.
+(define (tc-selected-captured-place?
+  [sink : (& sink (TcSelectedSink store lease intern bind))]
+  [id : (& id typed.TypedPlaceId)]) : bool
+  (match sink
+    [(TcSelectedSink.Capture cap)
+      (let
+        [store (& (deref (deref (deref cap)).store))]
+        (match (&
+          (array-ref store.binders (typed.typed-place-binder store id)).kind)
+          [(typed.TypedBinderKind.Capture) true]
+          [_ false]))]
+    [_ false]))
+
 ;; A receiver held in a move-only view (a value read through a reference and
 ;; bound by value) is projected through the view, as through the reference it
 ;; was read from: its parts are borrowed data, not the binder's own.
@@ -27573,87 +27607,113 @@
     [(TcSelectedPlaceResult.Ok type place sink)
       (match place
         [(TcSelectedPlace.Selected id indices)
-          (match sink
-            [(TcSelectedSink.Capture cap)
-              (let
-                ;; Only a binder holds a view; a projected place (an element
-                ;; read through a reference) is the referent storage itself.
-                [type-index : i64
-                  (match (typed.typed-place-get! cap.store cap.lease id)
-                    [(typed.TypedPlaceView.Ok row)
-                      (match (& row.kind)
-                        [(typed.TypedPlaceKind.Root _)
-                          (cast row.type.handle.index : i64)]
-                        [(typed.TypedPlaceKind.Projection _ _) -1])]
-                    [(typed.TypedPlaceView.Err _) -1])]
-                [place-type : ast.AstType
-                  (if (< type-index 0)
-                    ast.AstType.Never
-                    (match (typed.typed-type-value-at!
-                      cap.store
-                      cap.lease
-                      type-index)
-                      [(typed.TypedTypeValueResult.Ok value) value]
-                      [(typed.TypedTypeValueResult.Err _) ast.AstType.Never]))]
-                (if (and
-                  ;; A binder that owns an `(in r (&mut r T))` handle is the
-                  ;; reference itself, projected as a plain `(&mut r T)`
-                  ;; binder is.
-                  (not
-                    (tc-selected-owned-handle-binder?
-                      ctx
-                      cap.store
-                      cap.lease
-                      (& id)
-                      (& place-type)))
-                  (or
-                    (and
-                      (>= type-index 0)
-                      (= (array-ref cap.store.types type-index).view 1))
-                    (tc-selected-view-binder-type? ctx env place-type)))
-                  (let
-                    [referent : ast.AstType
-                      (tc-resolve-type
-                        ctx
-                        (tc-selected-strip-regions
-                          (& (tc-resolve-type-ref ctx (& place-type)))))]
-                    (match (tc-selected-place-project
-                      (& referent)
-                      (& referent)
+          (let
+            [captured? (tc-selected-captured-place? (& sink) (& id))]
+            (match sink
+              [(TcSelectedSink.Capture cap)
+                (let
+                  ;; Only a binder holds a view; a projected place (an element
+                  ;; read through a reference) is the referent storage itself.
+                  [type-index : i64
+                    (match (typed.typed-place-get! cap.store cap.lease id)
+                      [(typed.TypedPlaceView.Ok row)
+                        (match (& row.kind)
+                          [(typed.TypedPlaceKind.Root _)
+                            (cast row.type.handle.index : i64)]
+                          [(typed.TypedPlaceKind.Projection _ _) -1])]
+                      [(typed.TypedPlaceView.Err _) -1])]
+                  [place-type : ast.AstType
+                    (if (< type-index 0)
+                      ast.AstType.Never
+                      (match (typed.typed-type-value-at!
+                        cap.store
+                        cap.lease
+                        type-index)
+                        [(typed.TypedTypeValueResult.Ok value) value]
+                        [(typed.TypedTypeValueResult.Err _) ast.AstType.Never]))]
+                  ;; Only the mark says so: a handle `(in r (&mut r T))` without
+                  ;; one is the reference itself, projected as a plain `(&mut r T)`
+                  ;; is, and its route decides what may go through it.
+                  (if (and
+                    (>= type-index 0)
+                    (or
+                      (!=
+                        (array-ref cap.store.types type-index).view
+                        (typed.typed-view-none))
+                      (and
+                        (tc-selected-parameter-arena-value?
+                          ctx
+                          env
+                          (& place-type))
+                        (or
+                          captured?
+                          (=
+                            (tc-selected-reference-kind
+                              ctx
+                              (&
+                                (tc-selected-strip-regions
+                                  (& (tc-resolve-type-ref ctx (& place-type))))))
+                            0)))))
+                    (let
+                      [referent : ast.AstType
+                        (tc-resolve-type
+                          ctx
+                          (tc-selected-strip-regions
+                            (& (tc-resolve-type-ref ctx (& place-type)))))]
+                      (match (tc-selected-place-project
+                        (& referent)
+                        (& referent)
+                        (TcSelectedPlace.Selected id indices)
+                        typed.TypedProjectionKind.Deref
+                        source
+                        (TcSelectedSink.Capture cap))
+                        [(TcSelectedPlaceResult.Err message next)
+                          (TcSelectedPlaceResult.Err message next)]
+                        [(TcSelectedPlaceResult.Ok _ derefed next)
+                          (TcSelectedPlaceResult.Ok type derefed next)]))
+                    (TcSelectedPlaceResult.Ok
+                      type
                       (TcSelectedPlace.Selected id indices)
-                      typed.TypedProjectionKind.Deref
-                      source
-                      (TcSelectedSink.Capture cap))
-                      [(TcSelectedPlaceResult.Err message next)
-                        (TcSelectedPlaceResult.Err message next)]
-                      [(TcSelectedPlaceResult.Ok _ derefed next)
-                        (TcSelectedPlaceResult.Ok type derefed next)]))
-                  (TcSelectedPlaceResult.Ok
-                    type
-                    (TcSelectedPlace.Selected id indices)
-                    (TcSelectedSink.Capture cap))))]
-            [(TcSelectedSink.Query)
-              (TcSelectedPlaceResult.Ok
-                type
-                (TcSelectedPlace.Selected id indices)
-                TcSelectedSink.Query)])]
+                      (TcSelectedSink.Capture cap))))]
+              [(TcSelectedSink.Query)
+                (TcSelectedPlaceResult.Ok
+                  type
+                  (TcSelectedPlace.Selected id indices)
+                  TcSelectedSink.Query)]))]
         [(TcSelectedPlace.Unrepresented)
           (TcSelectedPlaceResult.Ok type TcSelectedPlace.Unrepresented sink)])]
     [(TcSelectedPlaceResult.Err message sink)
       (TcSelectedPlaceResult.Err message sink)]))
 
-;; A view binder's type: a region-tagged move-only value of a reference's
-;; lifetime (not an arena value).
-(define (tc-selected-view-binder-type?
+;; A move-only value tagged with a region that the body only names, such as a
+;; parameter's arena. A limit of what is supported, not what makes it sound: a
+;; `match` on one binds views, and nothing writes through a `&mut` it holds.
+(define (tc-selected-parameter-arena-value?
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [ty : ast.AstType]) : bool
-  (match (tc-resolve-type-ref ctx (& ty))
+  [ty : (& ty ast.AstType)]) : bool
+  (match (tc-resolve-type-ref ctx ty)
     [(ast.AstType.Region region _)
       (and
         (not (tc-selected-arena-region? env region))
-        (not (tc-type-copyable? ctx ty)))]
+        (not (tc-type-copyable-ref? ctx ty)))]
     [_ false]))
+
+;; How a `match` takes a scrutinee that is no reference: 0 as a value of its own,
+;; 1 as a view, 2 not at all: a view of any type but an enum that has no name.
+(define (tc-selected-match-kind
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]
+  [view? : bool]) : i64
+  (cond
+    ;; A Copy value is read out of a view.
+    [(or
+        (not (or view? (tc-selected-parameter-arena-value? ctx env ty)))
+        (tc-type-copyable-ref? ctx ty))
+      0]
+    [(tc-enum-shaped-type? (& (tc-resolve-type-ref ctx ty))) 1]
+    [else 2]))
 
 ;; The region `r` of a type `(in r (&mut r T))`: an exclusive reference tagged
 ;; with its own lifetime. A region tag is spelled or inferred as one, so any
@@ -27876,8 +27936,10 @@
       (cond
         [(or
             (= code (tc-selected-form-code-in-arena))
-            ;; The contents of a box that is a temporary.
-            (= code 112))
+            ;; The contents of a box, or a field of a struct, that is a
+            ;; temporary.
+            (= code 112)
+            (= code 113))
           2]
         [(or
             ;; `box`, arrays, a tuple, a closure.
@@ -27889,12 +27951,17 @@
             (= code 129)
             (= code 135)
             (= code (tc-selected-form-code-spawn))
+            ;; A copy of a Copy referent.
+            (= code 147)
             ;; `string-from-bytes`, a quasiquote, embedded data.
             (= code 118)
             (= code 155)
             (= code (tc-selected-form-code-fresh-data))
-            ;; An element taken out of its array.
+            ;; An element taken out of its array, or of an array or tuple
+            ;; that is a temporary.
             (= code (tc-selected-form-code-array-take))
+            (= code 152)
+            (= code (tc-selected-form-code-literal-select))
             ;; A scratch body's result, cloned out of the scratch arena.
             (= code 127)
             (= code (tc-selected-form-code-with-escape)))
@@ -27973,9 +28040,9 @@
       [(= form 1)
         (or
           (not arena?)
-          (and
-            (= (tc-selected-child-view store lease id) 0)
-            (tc-selected-call-owned? ctx store lease id)))]
+          (=
+            (typed.typed-value-view (& (deref store)) id)
+            (typed.typed-view-none)))]
       [(= form 2)
         (and
           (> count 0)
@@ -28053,52 +28120,80 @@
           [(TcSelectedMaybePlace.No) false])]
       [else false])))
 
-;; Whether occurrence `id`, if it is a call, gives a value of the caller's own.
-;; Its declared signature decides, not the lifetimes the caller fills in: an
+;; Whether a call with the declared `signature`, whose result has type `given`
+;; in the caller, gives a value of the caller's own. The signature decides, not
+;; the lifetimes the caller fills in: an
 ;; untagged result is one, whatever references it holds. A result `(in r T)` is
 ;; one only if `r` is the brand of an arena among the parameters: then the
 ;; callee may not return a view as it (E0208 there). Any other tag may name a
 ;; view of storage the callee reached.
-(define (tc-selected-call-owned?
+(define (tc-selected-signature-owned?
   [ctx : TcContext]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
-  [id : (& id typed.TypedOccurrenceId)]) : bool
-  (let
-    [signature : ast.AstType
-      (match (typed.typed-occurrence-get!
-        store
-        lease
-        (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
-        [(typed.TypedNodeResult.Ok node)
-          (match (& node.operation)
-            [(typed.TypedOperation.Call call)
-              (array-ref
-                store.types
-                (array-ref store.calls call.handle.index).signature.handle.index).value]
-            [_ (return true)])]
-        [(typed.TypedNodeResult.Err _) (return false)])]
-    (match (& signature)
-      [(ast.AstType.Func params ret)
-        (match (ast.ast-ty-func-declaration params ret)
-          [(ast.AstType.Func args result)
-            (let
-              [type : ast.AstType
-                (tc-resolve-type ctx (ast.ty-node-get result))]
-              (match (& type)
-                [(ast.AstType.Region region inner)
-                  (and
+  [regions : (& regions (__tl_dyn-array i64))]
+  [given : (& given ast.AstType)]
+  [signature : (& signature ast.AstType)]) : bool
+  (match signature
+    [(ast.AstType.Func params ret)
+      (match (ast.ast-ty-func-declaration params ret)
+        [(ast.AstType.Func args result)
+          (let
+            [type : ast.AstType (tc-resolve-type ctx (ast.ty-node-get result))]
+            (match (& type)
+              [(ast.AstType.Region region inner)
+                (and
+                  (or
                     (tc-type-list-lifetime-use?
                       ctx
                       args
                       region
                       TcLifetimeUse.Brand
                       Nil)
-                    (not
-                      (tc-selected-type-contains-view? (ast.ty-node-get inner))))]
-                [_ (not (tc-selected-type-contains-view? type))]))]
-          [_ false])]
-      [_ false])))
+                    ;; A closure's result can name an arena of the scope it was
+                    ;; made in, which no parameter mentions. It is owned for the
+                    ;; same reason: `normalize-in-context!` refuses a view that
+                    ;; leaves a body as an arena's value (E0208). Any other
+                    ;; region no parameter mentions is not known.
+                    (and
+                      (match given
+                        [(ast.AstType.Region arena _)
+                          (tc-selected-arena-region-in? ctx regions arena)]
+                        [_ false])
+                      (not
+                        (or
+                          (tc-type-list-pred-any? args 0 region)
+                          (tc-type-list-lifetime-use?
+                            ctx
+                            args
+                            region
+                            TcLifetimeUse.Reference
+                            Nil)))))
+                  (not
+                    (tc-selected-type-contains-view? (ast.ty-node-get inner))))]
+              [_ (not (tc-selected-type-contains-view? type))]))]
+        [_ false])]
+    [_ false]))
+
+;; Whether a call with the declared `signature` and a result of type `type`
+;; gives a view: a tagged move-only value not known to be the caller's.
+(define (tc-selected-result-loan?
+  [ctx : TcContext]
+  [sink : (& sink (TcSelectedSink store lease intern bind))]
+  [type : (& type ast.AstType)]
+  [signature : (& signature ast.AstType)]) : bool
+  (match type
+    [(ast.AstType.Region _ _)
+      (match sink
+        [(TcSelectedSink.Capture cap)
+          (let
+            [regions
+              (typed.typed-arena-regions-copy
+                (& (deref (deref (deref cap)).store)))]
+            (and
+              (not (tc-type-copyable-ref? ctx type))
+              (not
+                (tc-selected-signature-owned? ctx (& regions) type signature))))]
+        [_ false])]
+    [_ false]))
 
 ;; Whether `type` is a move-only value tagged with a region, no handle.
 (define (tc-selected-tagged-value-type?
@@ -28248,23 +28343,6 @@
         (TcSelectedCounted.Counted handle (TcSelectedSink.Capture cap)))]
     [(TcSelectedSink.Query) (TcSelectedCounted.Counted 0 TcSelectedSink.Query)]))
 
-;; A borrowed-region product temporary follows the same place route as a
-;; local of its tagged type. Arena allocations already have an owned route.
-(define (tc-selected-tagged-product?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [resolved : (& ast.AstType)]) : bool
-  (match resolved
-    [(ast.AstType.Region region inner)
-      (and
-        (not (tc-selected-arena-region? env region))
-        (match (tc-selected-layout-type ctx (& (ast.ty-node-get inner)))
-          [(or (ast.AstType.Struct _) (ast.AstType.StructArgs _ _)
-               (ast.AstType.Tuple _) (ast.AstType.Array _ _))
-            true]
-          [_ false]))]
-    [_ false]))
-
 ;; A value a projection reads, moves out of or writes in place is held in a
 ;; temporary, like Rust's place for `f().x`: FormPlace child 0 initializes a
 ;; Temporary binder from the value. Borrowing such a place stays a legacy
@@ -28317,14 +28395,32 @@
                       (tc-resolve-type
                         ctx
                         (tc-selected-strip-arena-tags-ref ctx env (& ty)))]
-                    [tagged? : bool
-                      (tc-selected-tagged-product? ctx env (& held))]
-                    (if (or
-                      tagged?
-                      (tc-selected-value-type-supported? ctx (& held))
-                      (> (tc-selected-reference-kind ctx (& held)) 0)
-                      (tc-selected-holding-type? ctx (& held))
-                      (tc-selected-loan-array? ctx (& held)))
+                    (if (match (& held)
+                      ;; Of the values behind another region only a product is.
+                      [(ast.AstType.Region _ inner)
+                        (match (tc-selected-layout-type
+                          ctx
+                          (& (ast.ty-node-get inner)))
+                          [(or (ast.AstType.Struct _)
+                               (ast.AstType.StructArgs _ _)
+                               (ast.AstType.Tuple _) (ast.AstType.Array _ _))
+                            true]
+                          [_ false])]
+                      [_
+                        (or
+                          (tc-selected-value-type-supported? ctx (& held))
+                          (> (tc-selected-reference-kind ctx (& held)) 0)
+                          ;; An arena's value that holds references is not taken
+                          ;; apart without a name.
+                          (and
+                            (tc-selected-holding-type? ctx (& held))
+                            (or
+                              (tc-selected-viewed? (& next) (& value))
+                              (not
+                                (tc-selected-nominal-holder-view?
+                                  ctx
+                                  (& (tc-resolve-type-ref ctx (& ty)))))))
+                          (tc-selected-loan-array? ctx (& held)))])
                       (match next
                         [(TcSelectedSink.Capture cap2)
                           (let
@@ -28334,13 +28430,7 @@
                                 value
                                 source
                                 cap2)]
-                            (if (or
-                              tagged?
-                              (match (& ty)
-                                [(ast.AstType.Region _ _) true]
-                                [_ false]))
-                              (tc-selected-view-receiver ctx env source place)
-                              place))]
+                            (tc-selected-view-receiver ctx env source place))]
                         [(TcSelectedSink.Query)
                           (TcSelectedPlaceResult.Ok
                             ty
@@ -28477,10 +28567,19 @@
                   [view-inner : i64
                     (match (& own)
                       [(ast.AstType.Region region rest)
-                        (if (tc-selected-arena-region-in?
-                          ctx
-                          (& (typed.typed-arena-regions-copy (& cap.store)))
-                          region)
+                        (if (and
+                          (tc-selected-arena-region-in?
+                            ctx
+                            (& (typed.typed-arena-regions-copy (& cap.store)))
+                            region)
+                          (=
+                            (match (& place)
+                              [(TcSelectedPlace.Selected id _)
+                                (typed.typed-place-view
+                                  (& cap.store)
+                                  (cast id.handle.index : i64))]
+                              [_ (typed.typed-view-none)])
+                            (typed.typed-view-none)))
                           -1
                           rest)]
                       [_ -1])]
@@ -61106,6 +61205,45 @@
             Nil))
         (try
           (typed.typed-arena-region-note! capture.store capture.lease region)))]
+    [(or (ast.AstType.StructArgs _ lifetimes)
+         (ast.AstType.EnumArgs _ lifetimes))
+      (let
+        [list : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
+        [param-types : i64 -1]
+        [index : i64 0]
+        (while (< index (ast.ast-lifetime-list-len (& list)))
+          (let
+            [region : i64
+              (ast.ast-lifetime-list-get
+                (& list)
+                index
+                (ast.ast-lifetime-fallback))]
+            (when
+              (not (typed.typed-arena-region? (& capture.store) region))
+              (when
+                (< param-types 0)
+                (set! param-types (tc-selected-parameter-types ctx params)))
+              (when
+                (and
+                  (tc-type-list-lifetime-use?
+                    ctx
+                    param-types
+                    region
+                    TcLifetimeUse.Brand
+                    Nil)
+                  (not
+                    (tc-type-list-lifetime-use?
+                      ctx
+                      param-types
+                      region
+                      TcLifetimeUse.Reference
+                      Nil)))
+                (try
+                  (typed.typed-arena-region-note!
+                    capture.store
+                    capture.lease
+                    region)))))
+          (set! index (+ index 1))))]
     [_ unit])
   (tc-selected-bindings-pin! (&mut capture.bindings) capture.lease current))
 
@@ -80282,12 +80420,9 @@
                         (match (& binding-ty)
                           [(ast.AstType.Region _ _)
                             (if takes?
-                              0
-                              (tc-selected-child-view
-                                cap.store
-                                cap.lease
-                                (& child)))]
-                          [_ 0])]
+                              (typed.typed-view-none)
+                              (typed.typed-value-view (& cap.store) (& child)))]
+                          [_ (typed.typed-view-none)])]
                       (tc-selected-current-binding-note-id!
                         cap.store
                         cap.lease
@@ -109134,8 +109269,11 @@
 ;; local `id`. 4: stored value `id` is tagged with a region, so it is no
 ;; allocation of the caller's arena. 6: `in-arena` arena `id` has no region, so
 ;; it is an explicit arena, not the caller's.
+;; 8: `in-arena` arena `id` is a branded owner whose region was not rewound or
+;; phased. 10: mutable borrow argument `id` borrows storage proven to live in
+;; the active arena region (and reaching no external writable storage).
 (define (tc-arena-store-fact-key [id : i64] [fact : i64]) : i64
-  (+ tc-arena-store-foreign-key (+ (* 8 id) fact)))
+  (+ tc-arena-store-foreign-key (+ (* 16 id) fact)))
 
 (define (tc-arena-store-fact?
   [tagged : (& tagged tc_i64_i64_map.Map)]
@@ -110442,6 +110580,12 @@
             [(Borrow mutable _ place)
               (or
                 (tc-global-effect-global-place? ctx collector place true)
+                (and
+                  mutable
+                  (tc-arena-store-fact?
+                    (& collector.tagged)
+                    (tc-arena-store-node (deref ctx) arg)
+                    10))
                 (and
                   (not mutable)
                   (tc-arena-store-harmless?
@@ -111872,47 +112016,59 @@
         (let
           [entry : i64 collector.bindings.len]
           [selected : i64 collector.selected]
+          [outer : i64 collector.inarena]
+          (set! collector.inarena -1)
           (+= collector.scoped 1)
           (tc-flow-scope! collector)
           (tc-global-effect-bind-push! collector name (No) -1)
           (tc-global-effect-scan-list! ctx collector node items)
           (-= collector.scoped 1)
           (set! collector.selected selected)
+          (set! collector.inarena outer)
           (tc-global-effect-unbind-to! collector entry))]
       [(WithEscape scratch items)
         (tc-global-effect-scan! ctx collector node scratch false)
         (let
           [selected : i64 collector.selected]
+          [outer : i64 collector.inarena]
+          (set! collector.inarena -1)
           (+= collector.scoped 1)
           (tc-flow-scope! collector)
           (tc-global-effect-scan-list! ctx collector node items)
           (-= collector.scoped 1)
-          (set! collector.selected selected))]
+          (set! collector.selected selected)
+          (set! collector.inarena outer))]
       [(WithScratch items)
         (let
           [selected : i64 collector.selected]
+          [outer : i64 collector.inarena]
+          (set! collector.inarena -1)
           (+= collector.scoped 1)
           (tc-flow-scope! collector)
           (tc-global-effect-scan-list! ctx collector node items)
           (-= collector.scoped 1)
-          (set! collector.selected selected))]
+          (set! collector.selected selected)
+          (set! collector.inarena outer))]
       [(InArena arena items)
         (tc-global-effect-scan! ctx collector node arena false)
         (let
           [outer : i64 collector.inarena]
           [bare? : bool (tc-arena-store-fact? (& collector.tagged) arena 6)]
+          [branded? : bool (tc-arena-store-fact? (& collector.tagged) arena 8)]
           (set! collector.storer node)
           (set!
             collector.inarena
-            (if (and
-              bare?
-              (or
-                (> collector.flowing 0)
-                (tc-arena-store-other-arena?
-                  (deref ctx)
-                  collector
-                  arena
-                  collector.bindings.len)))
+            (if (or
+              branded?
+              (and
+                bare?
+                (or
+                  (> collector.flowing 0)
+                  (tc-arena-store-other-arena?
+                    (deref ctx)
+                    collector
+                    arena
+                    collector.bindings.len))))
               collector.bindings.len
               -1))
           (when
@@ -116093,6 +116249,191 @@
               true))]
         [_ false]))))
 
+;; Result of walking a borrowed place before `tc-borrow-referent-type` strips
+;; outer region tags: the stripped place type and whether its storage is proven
+;; to live in `region`.
+(defenum TcBorrowStorageInRegion
+  (Ok ast.AstType bool)
+  (No))
+
+(define (tc-type-outer-has-region? [ty : (& ast.AstType)] [region : i64]) : bool
+  (tc-name-id-list-contains (tc-type-outer-regions ty) region))
+
+(define (tc-borrow-storage-step-type
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [base-in? : bool]
+  [region : i64]) : TcBorrowStorageInRegion
+  (let
+    [resolved : ast.AstType (tc-resolve-type ctx ty)]
+    [in? : bool (or base-in? (tc-type-outer-has-region? (& resolved) region))]
+    [stripped : ast.AstType (tc-type-strip-region resolved)]
+    (match (& stripped)
+      ;; Stepping through a stored reference targets the referent's storage,
+      ;; never the container's region.
+      [(or (ast.AstType.Ref lt inner) (ast.AstType.MutRef lt inner))
+        (let
+          [ref-ty : ast.AstType (tc-resolve-type ctx (ast.ty-node-get inner))]
+          (TcBorrowStorageInRegion.Ok
+            (tc-type-strip-region (deref (& ref-ty)))
+            (or (= lt region) (tc-type-outer-has-region? (& ref-ty) region))))]
+      [_ (TcBorrowStorageInRegion.Ok stripped in?)])))
+
+(define (tc-borrow-place-storage-walk
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : (& ast.AstExpr)]
+  [region : i64]) : TcBorrowStorageInRegion
+  (let
+    [bases : i64 (tc-context-expr-bases ctx)]
+    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner expr)]
+    (if (>= spanned-inner 0)
+      (tc-borrow-place-storage-walk
+        ctx
+        env
+        (& (ast.ast-expr-segment-bases-get bases spanned-inner))
+        region)
+      (match expr
+        [(ast.AstExpr.MacroExpansion inner _ _)
+          (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases inner))
+            region)]
+        [(ast.AstExpr.Var raw-name)
+          (let
+            [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
+            [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+            (if (>= root 0)
+              (match (tc-dotted-place-expr-id
+                (tc-context-structural-session ctx)
+                name
+                root)
+                [(ResultTcExprId.Ok virtual-id)
+                  (tc-borrow-place-storage-walk
+                    ctx
+                    env
+                    (& (ast.ast-expr-segment-bases-get bases virtual-id))
+                    region)]
+                [(ResultTcExprId.Err _) TcBorrowStorageInRegion.No])
+              (match (tc-lookup-hygiene-var-id ctx env name)
+                [(ResultTcType.Ok ty)
+                  (tc-borrow-storage-step-type ctx ty false region)]
+                [(ResultTcType.Err _)
+                  (match (tc-var-expr-after-local-field-check ctx env name)
+                    [(ResultTcType.Ok ty)
+                      (tc-borrow-storage-step-type ctx ty false region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])])))]
+        [(ast.AstExpr.StructGet receiver-box field)
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases receiver-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(ast.AstType.Struct struct-name)
+                  (match (tc-struct-field-type-id ctx struct-name field)
+                    [(ResultTcType.Ok field-ty)
+                      (tc-borrow-storage-step-type ctx field-ty base-in? region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])]
+                [(ast.AstType.StructArgs struct-name lifetimes)
+                  (match (tc-struct-field-type-with-args-id
+                    ctx
+                    struct-name
+                    (ast.ty-node-lifetimes lifetimes)
+                    field)
+                    [(ResultTcType.Ok field-ty)
+                      (tc-borrow-storage-step-type ctx field-ty base-in? region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [(ast.AstExpr.TupleRef tuple-box index)
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases tuple-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(ast.AstType.Tuple elems)
+                  (match (tc-type-list-ref (ast.ty-node-type-list elems) index)
+                    [(ResultTcType.Ok elem-ty)
+                      (tc-borrow-storage-step-type ctx elem-ty base-in? region)]
+                    [(ResultTcType.Err _) TcBorrowStorageInRegion.No])]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [(ast.AstExpr.ArrayRef array-box _)
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases array-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem)
+                     (ast.AstType.Slice elem))
+                  (tc-borrow-storage-step-type
+                    ctx
+                    (ast.ty-node-get elem)
+                    base-in?
+                    region)]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [(or (ast.AstExpr.BoxGet box-box) (ast.AstExpr.BoxTake box-box))
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (& (ast.ast-expr-segment-bases-get bases box-box))
+            region)
+            [(TcBorrowStorageInRegion.Ok base-ty base-in?)
+              (match (& base-ty)
+                [(ast.AstType.Box inner)
+                  (tc-borrow-storage-step-type
+                    ctx
+                    (ast.ty-node-get inner)
+                    base-in?
+                    region)]
+                [_ TcBorrowStorageInRegion.No])]
+            [(TcBorrowStorageInRegion.No) TcBorrowStorageInRegion.No])]
+        [_ TcBorrowStorageInRegion.No]))))
+
+;; Whether `at` is a mutable borrow whose borrowed place is proven to live in
+;; `region` and whose value reaches no writable storage outside `region`.
+(define (tc-borrow-place-storage-in-region?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [at : (& at ast.AstExpr)]
+  [region : i64]) : bool
+  (let
+    [uview
+      (ast.ast-expr-unspan-view-with-segment-bases
+        (tc-context-expr-bases ctx)
+        at)]
+    (match (ast.ast-expr-unspan-view-ref (& uview))
+      [(ast.AstExpr.Borrow mutable _ place)
+        (if (not mutable)
+          false
+          (match (tc-borrow-place-storage-walk
+            ctx
+            env
+            (&
+              (ast.ast-expr-segment-bases-get (tc-context-expr-bases ctx) place))
+            region)
+            [(TcBorrowStorageInRegion.Ok ty in?)
+              (and
+                in?
+                (not
+                  (tc-type-reaches-writable-storage?
+                    ctx
+                    (& ty)
+                    region
+                    false
+                    true
+                    Nil)))]
+            [(TcBorrowStorageInRegion.No) false]))]
+      [_ false])))
+
 ;; A callee allocates in the arena active at its call (SPEC 3.9). Under a
 ;; scoped arena `region`, the call is rejected when the callee may store an
 ;; allocation into a global (kind 0) or, through argument `at` of type `arg`,
@@ -116199,32 +116540,48 @@
                   tc-arena-store-captures-index
                   false)))]
           [(Some ty)
-            (when
-              (and
-                (>= region 0)
-                (tc-type-reaches-writable-storage?
-                  ctx
-                  (& ty)
-                  region
-                  false
-                  true
-                  Nil))
-              ;; Foreign code stores nothing through a function value: it
-              ;; reaches what the value stores through by calling it.
-              (tc-arena-store-record!
-                ctx
-                call
-                1
+            (let
+              [branded-storage? : bool
                 (if (and
-                  foreign?
-                  fnflow?
+                  (>= region 0)
                   (match (tc-type-strip-region-ref (& ty))
-                    [(Func _ _) true]
+                    [(ast.AstType.MutRef _ _) true]
                     [_ false]))
-                  (tc-arena-store-value-node ctx ctx env at (& ty) indirect)
-                  callee)
-                -1
-                false))
+                  (let
+                    [in-region? : bool
+                      (tc-borrow-place-storage-in-region? ctx env at region)]
+                    (when
+                      (>= call.argument 0)
+                      (tc-arena-store-note! ctx call.argument 10 in-region?))
+                    in-region?)
+                  false)]
+              (when
+                (and
+                  (>= region 0)
+                  (not branded-storage?)
+                  (tc-type-reaches-writable-storage?
+                    ctx
+                    (& ty)
+                    region
+                    false
+                    true
+                    Nil))
+                ;; Foreign code stores nothing through a function value: it
+                ;; reaches what the value stores through by calling it.
+                (tc-arena-store-record!
+                  ctx
+                  call
+                  1
+                  (if (and
+                    foreign?
+                    fnflow?
+                    (match (tc-type-strip-region-ref (& ty))
+                      [(Func _ _) true]
+                      [_ false]))
+                    (tc-arena-store-value-node ctx ctx env at (& ty) indirect)
+                    callee)
+                  -1
+                  false)))
             (when
               (and fnflow? (or (< callee indirect) (not foreign?)))
               (let
@@ -159383,7 +159740,7 @@
             ;; storage. The original type remains available to the lender
             ;; graph, which relates the loan to the signature and place.
             (when
-              (= (array-ref store.types index).view 1)
+              (= (array-ref store.types index).view (typed.typed-view-loan))
               (match (& ty)
                 [(ast.AstType.Region lifetime _)
                   (when
@@ -159427,6 +159784,17 @@
                         0
                         -1
                         false)]
+                    ;; Asked first: a tag that is left here is a view's, and what
+                    ;; follows erases an arena's generated brand.
+                    [(or
+                        (tc-selected-view-type? ctx (& resolved))
+                        (tc-selected-nominal-holder-view? ctx (& resolved)))
+                      (ownership_normalize.OwnershipNormalizeTypeClass
+                        key
+                        true
+                        1
+                        -1
+                        false)]
                     [(tc-selected-value-type-supported? ctx (& resolved))
                       (ownership_normalize.OwnershipNormalizeTypeClass
                         key
@@ -159439,15 +159807,6 @@
                         key
                         (= reference 1)
                         reference
-                        -1
-                        false)]
-                    [(or
-                        (tc-selected-view-type? ctx (& resolved))
-                        (tc-selected-nominal-holder-view? ctx (& resolved)))
-                      (ownership_normalize.OwnershipNormalizeTypeClass
-                        key
-                        true
-                        1
                         -1
                         false)]
                     ;; An array of references (or of aggregates holding them) holds its
@@ -160818,7 +161177,7 @@
   (bit-or expr-id 4611686018427387904))
 
 ;; Note for lowering, which runs when `store` is gone, which source expressions
-;; of the certified body in it give a view (`tc-selected-row-view`): the viewed
+;; of the certified body in it give a view (`typed-row-view`): the viewed
 ;; storage itself, which no binding may copy. Any other value is one its taker
 ;; owns: a join of a view with a value is no view and moves out of it, which
 ;; the certificate rejects. `--verify-ir` notes the other expressions too, so
@@ -160835,7 +161194,9 @@
     [views? : bool (tc-job-state-verify-ir? (tc-context-job-state ctx))]
     [type : i64 0]
     (while (and (not views?) (< type store.type-count))
-      (set! views? (!= (array-ref store.types type).view 0))
+      (set!
+        views?
+        (!= (array-ref store.types type).view (typed.typed-view-none)))
       (set! type (+ type 1)))
     (when
       (and views? (tc-selected-lowering? (tc-context-body-state ctx)))
@@ -160849,7 +161210,7 @@
                 [(typed.TypedOperation.FormPlace _) true]
                 [_ false])]
             [fact : i64
-              (if (= (tc-selected-row-view store row) 0)
+              (if (= (typed.typed-row-view store row) (typed.typed-view-none))
                 2
                 1)]
             (match (& row.syntax)
@@ -162015,9 +162376,11 @@
   [fields : (& fields (__tl_dyn-array i64))]) : String
   (let
     [text : String
-      (tc-hygiene-name-text-id-for-session
-        (tc-context-structural-session ctx)
-        name)]
+      (if (= name -1)
+        "<temporary>"
+        (tc-hygiene-name-text-id-for-session
+          (tc-context-structural-session ctx)
+          name))]
     [index : i64 0]
     (while (< index (array-length fields))
       (let
@@ -162201,13 +162564,36 @@
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
                   (& (tc-selected-borrow-message diagnostic.access (& name)))
-                  "declare the reference `(&mut ...)` to mutate through it, or borrow immutably"
+                  (cond
+                    [(= diagnostic.view 1)
+                      "what a call, `if`, `match` or unnamed `let` gives as a view is read-only: use the place or name itself, as in `(match x.field ...)` or `(&mut x.field)`, bind the value of a `let` to a name first, or give a `(&mut ...)` instead"]
+                    [(= diagnostic.view 2)
+                      "writing into an arena value that a `match` takes apart is not supported yet if it holds references: change it in a function that takes and returns it, as in `(set! x (in-arena a (change x)))`, where `change` matches its parameter, writes the part and builds the value again"]
+                    [else
+                      "declare the reference `(&mut ...)` to mutate through it, or borrow immutably"])
                   (tc-selected-source-span (& diagnostic.borrow))
-                  "this reference is shared")
+                  (if (= diagnostic.view 0)
+                    "this reference is shared"
+                    "this view is read-only"))
                 (tc-rich-error-one-secondary
                   (tc-selected-source-span (& core.source))
                   (& (tc-selected-borrow-message diagnostic.access (& name)))
-                  (tc-borrow-check-help)
+                  (if (!= diagnostic.view 0)
+                    (let
+                      [view : String
+                        (tc-selected-path-text
+                          ctx
+                          diagnostic.name
+                          (& (tc-selected-no-i64s)))]
+                      (str_cat.str-cat
+                        "`"
+                        (string.copy (& view))
+                        "` is a view of the matched part, and a copy of it borrows all of that part: bind only what you read, as in `(& "
+                        (string.copy (& view))
+                        ".field)`, or use `"
+                        view
+                        "` itself"))
+                    (tc-borrow-check-help))
                   (tc-selected-source-span (& diagnostic.borrow))
                   (str_cat.str-cat
                     "borrow of `"
