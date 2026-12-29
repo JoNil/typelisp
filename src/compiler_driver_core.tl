@@ -512,11 +512,6 @@
       allocation-profile)
     state))
 
-(define (compiler-driver-state-new-for-compile) : CompilerDriverState
-  (compiler-driver-state-new-for-compile-with-load-session
-    (compiler_load.compiler-load-session-state-new)
-    (allocation_profile.compiler-allocation-profile-none)))
-
 (define (compiler-driver-state-session-cache-enabled?
   [state : (& state CompilerDriverState)]) : bool
   (compiler_load.compiler-load-session-state-cache-enabled? state.load-session))
@@ -1248,14 +1243,6 @@
         (arena.tl_arena_current)
         compiler-driver-pending-frontend-return-arena))))
 
-;; Retained adapter for callers whose capability must survive an arbitrary
-;; caller arena. Per-entry compiler paths use the rotating adapter above.
-(define (compiler-driver-state-source-name-session
-  [state : (& CompilerDriverState)]) : ci.InternSourceNameSessionHandle
-  (compiler-driver-state-source-name-session-in-arena
-    state
-    (compiler-driver-state-surface-arena state)))
-
 (define (compiler-driver-state-capture-active-builtins!
   [state : (&mut CompilerDriverState)]) : unit
   (cbi.state-capture-from-globals! (&mut (array-ref state.builtin-ids 0)))
@@ -1288,44 +1275,6 @@
   ;; serial/test selector as a compile-job handoff.
   (compiler-driver-state-capture-active-interns! state)
   (compiler-driver-state-capture-active-builtins! state))
-
-(define (compiler-driver-lowered-from-active-pools-and-profile-state-and-backend-state
-  [program : compiler_ir_types.CompilerIrProgram]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [profile-state : profile_state.CompilerProfileState]
-  [backend-state : be_state.CompilerBackendState]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverLowered
-  (let
-    [pools : compiler_ast_types.AstNodePoolContext
-      (if (compiler_ast_types.ast-node-pool-compat-context-active?)
-        (compiler_ast_types.ast-node-pool-compat-context-current)
-        (compiler_ast_types.ast-node-pool-context-active-live))]
-    (compiler-driver-lowered-from-pools-and-profile-state-and-backend-state
-      program
-      spans
-      pools
-      profile-state
-      backend-state
-      (compiler_typecheck_core.tc-serial-job-state)
-      lower-state)))
-
-(define (compiler-driver-lowered-from-active-pools-and-profile-state
-  [program : compiler_ir_types.CompilerIrProgram]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [profile-state : profile_state.CompilerProfileState]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverLowered
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new-with-metrics
-        (ci.intern-compat-state-capture-active)
-        (profile_state.compiler-profile-state-metrics profile-state)
-        (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
-    (compiler-driver-lowered-from-active-pools-and-profile-state-and-backend-state
-      program
-      spans
-      profile-state
-      backend-state
-      lower-state)))
 
 (define (compiler-driver-lowered-from-pools-and-profile-state-and-backend-state
   [program : compiler_ir_types.CompilerIrProgram]
@@ -1360,21 +1309,6 @@
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-lookup
     load-state
     key))
-
-(define (compiler-driver-runtime-prelude-cache-store-with-state
-  [load-state : (&mut compiler_load.CompilerLoadSessionState)]
-  [key : compiler_load.CompilerLoadPreludeCacheKey]
-  [decls : (& compiler_ast_types.AstDeclList)]
-  [paths : (& compiler_ast_types.AstDeclPathList)]
-  [modules : (& compiler_ast_types.AstDeclModuleList)]
-  [seen : sym_i64_env.SymI64Env]) : unit
-  (compiler_load.compiler-load-session-state-runtime-prelude-cache-store
-    load-state
-    (& key)
-    decls
-    paths
-    modules
-    seen))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state-and-pools
   [load-state : (&mut compiler_load.CompilerLoadSessionState)]
@@ -4307,45 +4241,6 @@
           (__tl-box-place diag))
         diag)]))
 
-(define (compiler-driver-load-file-for-pic-image
-  [input-path : (& str)]
-  [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
-  (match (compiler_load.compiler-load-core-macro-prelude-with-roots-cfg
-    (sym_i64_env.sym-i64-empty)
-    stdlib-roots
-    cfgs)
-    [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-      (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg
-        input-path
-        prelude-seen
-        stdlib-roots
-        cfgs)
-        [(Ok entry-decls entry-paths entry-modules seen)
-          (Ok
-            (compiler_load.compiler-load-decl-list-append
-              (& prelude-decls)
-              (& entry-decls))
-            (compiler_load.compiler-load-decl-path-list-append
-              (& prelude-paths)
-              (& entry-paths))
-            (compiler_load.compiler-load-decl-module-list-append
-              (& prelude-modules)
-              (& entry-modules))
-            seen)]
-        [(Err diag)
-          (compiler-driver-load-failed
-            (compiler_load.compiler-load-session-take-load-diagnostics
-              (& compiler_load.compiler-load-active-session-state)
-              (__tl-box-place diag))
-            diag)])]
-    [(Err diag)
-      (compiler-driver-load-failed
-        (compiler_load.compiler-load-session-take-load-diagnostics
-          (& compiler_load.compiler-load-active-session-state)
-          (__tl-box-place diag))
-        diag)]))
-
 (define (compiler-driver-load-runtime-prelude-cold-with-pools
   [load-state : (&mut compiler_load.CompilerLoadSessionState)]
   [stdlib-roots : (& svec.Vec)]
@@ -4684,80 +4579,6 @@
           load-state
           (__tl-box-place diag))
         diag)]))
-
-(define (compiler-driver-load-and-lower-pic-image-and-profile-state
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]
-  [profile-state : profile_state.CompilerProfileState]) : ResultCompilerDriverLowered
-  (match (compiler-driver-load-file-for-pic-image
-    (& input-path)
-    (& stdlib-roots)
-    cfgs)
-    [(Ok decls paths modules _)
-      (begin
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-phase profile-state "load"))
-        (cfg
-          compile-profile
-          (compiler-driver-profile-start-phase profile-state))
-        (let
-          [cache-scope : String
-            (compiler_load.compiler-load-prelude-cache-key
-              "typecheck-prefix-lower"
-              (& stdlib-roots)
-              cfgs)]
-          (match (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache
-            (string.copy (& input-path))
-            (compiler_ast_types.ast-program decls)
-            (compiler_ast_types.ast-decl-path-list-with-modules
-              paths
-              (& modules))
-            (compiler-driver-lower-mode-for-target target mode)
-            stdlib-roots
-            cfgs
-            cache-scope)
-            [(Ok program spans lower-state)
-              (begin
-                (cfg
-                  compile-profile
-                  (compiler-driver-profile-finish-phase profile-state "lower"))
-                (if (compiler_ast_types.ast-node-pool-reader-type-exhausted?)
-                  (begin
-                    (compiler-driver-release-lower-arenas-after-emit!
-                      lower-state)
-                    (Err
-                      (box
-                        (compiler-driver-ty-node-pool-exhausted-diagnostic
-                          (& input-path)))
-                      (compiler-driver-advisories-for-job
-                        (compiler_typecheck_core.tc-serial-job-state))))
-                  (compiler-driver-lowered-from-active-pools-and-profile-state
-                    program
-                    spans
-                    profile-state
-                    lower-state)))]
-            [(Err diag)
-              (begin
-                (cfg
-                  compile-profile
-                  (compiler-driver-profile-finish-phase profile-state "lower"))
-                (Err
-                  diag
-                  (compiler-driver-advisories-for-job
-                    (compiler_typecheck_core.tc-serial-job-state))))])))]
-    [(Err diag)
-      (begin
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-phase profile-state "load"))
-        (Err
-          diag
-          (compiler-driver-advisories-for-job
-            (compiler_typecheck_core.tc-serial-job-state))))]))
 
 ;; This bookkeeping lives in the retained state surface, never in a source
 ;; arena that checked compaction may retire mid-call.
@@ -6006,23 +5827,6 @@
     emit-entry
     cfgs))
 
-(define (compiler-driver-load-package-file-with-runtime
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
-  [emit-entry : bool]) : compiler_load.ResultCompilerLoadWithPaths
-  (compiler-driver-load-package-file-with-runtime-cfg
-    (& input-path)
-    (& stdlib-roots)
-    (& manifest-dir)
-    (& deps)
-    emit-entry
-    (compiler-driver-target-cfgs
-      target
-      (compiler_parse_core.compiler-cfg-empty))))
-
 (defenum ResultCompilerDriverPackagePaths
   (:must-use)
   (Ok compiler_ast_types.AstDeclPathList)
@@ -6197,31 +6001,6 @@
           (arena.tl_arena_destroy intern-arena))
         (compiler_load.compiler-load-session-state-retire! state)
         result))))
-
-(define (compiler-driver-load-package-paths-with-runtime
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [cfg-names : (& cfg-names svec.Vec)]
-  [stdlib-roots : svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
-  [emit-entry : bool]) : ResultCompilerDriverPackagePaths
-  (compiler-driver-load-package-discovery-paths
-    input-path
-    target
-    cfg-names
-    (&
-      (cfg_core.compiler-cfg-snapshot-from-env
-        (compiler-driver-target-cfgs
-          target
-          (target_cfg.compiler-target-user-cfgs cfg-names))))
-    (& stdlib-roots)
-    (& (svec.clone-vec (& stdlib-roots)))
-    (& manifest-dir)
-    (& deps)
-    emit-entry
-    false
-    (compiler_load.compiler-load-invocation-debug-info?)))
 
 (define (compiler-driver-load-package-file-with-runtime-owned-cfg
   [input-path : String]
@@ -6539,27 +6318,6 @@
       opt-level
       dump-ir
       dump-pass)))
-
-(define (compiler-driver-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerDriver
-  ;; Emit-IR needs the macro prelude but must remain runtime-free so
-  ;; target parity checks compare user IR rather than OS-specific runtime IR.
-  (compiler-driver-emit-ir-lowered-result-with-level
-    (compiler-driver-load-and-lower-pic-image-and-profile-state
-      input-path
-      target
-      stdlib-roots
-      mode
-      (compiler-driver-target-cfgs target cfgs)
-      (profile_state.compiler-profile-state-new))
-    opt-level
-    false
-    ""))
 
 ;; Outcome of publishing one compile output file (#7638). Committed and
 ;; CommittedWarning leave the complete new bytes at the destination; the

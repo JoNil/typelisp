@@ -24,6 +24,7 @@
 (import compiler_float as cfloat)
 (import compiler_ctfe as ctfe_support)
 (import compiler_specialize as spec)
+(import compiler_decl_digest as digest)
 (import compiler_allocation_profile as allocation_profile)
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_surface_facts as surface_facts)
@@ -12683,6 +12684,32 @@
       (TcSelectedResult.Ok ty occ (TcSelectedSink.Capture cap))]
     [_ result]))
 
+;; The regions that `with-escape` over operand `id` of type `ty` rewinds, and
+;; the region marker's own name unless it is a direct local `arena.make` owner
+;; (whose non-escape is checked by the lender lane) or `arena.from-raw-handle`
+;; (#12870, #12967).
+(define (tc-escape-targets
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [ty : (& ty ast.AstType)]) : TcNameIdList
+  (let
+    [targets : TcNameIdList
+      (tc-in-arena-target-regions ctx env (tc-context-expr-get ctx id) ty)]
+    (if (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
+      [(Var name)
+        (or
+          (tc-ordinary-arena-owner-active-id? env name)
+          (tc-atomic-arena-owner-active-id? env name))]
+      [(Call func _)
+        (tc-sync-stdlib-function?
+          ctx
+          (tc-global-effect-callee ctx (& (tc-context-expr-get ctx func)) -1)
+          "stdlib.arena/from-raw-handle")]
+      [_ false])
+      targets
+      (tc-name-id-list-add targets (tc-region-marker-id)))))
+
 ;; `with-scratch` and `with-escape` (SPEC 5.16, #8223): the body is checked in
 ;; a scratch region, and `tc-clone-out-type` checks its clone-out step (or
 ;; plain Copy result when `step` is `-1` or identity) and enforces forbidden
@@ -12742,11 +12769,7 @@
         (let
           [escape-targets : TcNameIdList
             (if (>= scratch-id 0)
-              (tc-in-arena-target-regions
-                ctx
-                env
-                (tc-context-expr-get ctx scratch-id)
-                (& scratch-ty))
+              (tc-escape-targets ctx env scratch-id (& scratch-ty))
               Nil)]
           (match (let
             [source : ownership.OwnershipSource
@@ -22535,7 +22558,7 @@
           [(ast.AstExpr.Var _) false]
           [(ast.AstExpr.Set name value)
             (or
-              (tc-selected-name-may-denote-root? ctx env name root)
+              (tc-selected-name-may-denote-root? ctx name root)
               (tc-selected-writes-root? ctx env value root global? budget))]
           [(or (ast.AstExpr.Replace place-box _)
                (ast.AstExpr.StructSet place-box _ _)
@@ -22635,38 +22658,35 @@
              (ast.AstExpr.ArrayRef inner-box _))
           (tc-selected-place-roots-at? ctx env inner-box root)]
         [(ast.AstExpr.Var name)
-          (tc-selected-name-may-denote-root? ctx env name root)]
+          (tc-selected-name-may-denote-root? ctx name root)]
         [_ false]))))
 
-;; Whether `name` can denote the variable `root`: the same identity, or a
-;; dotted local-field spelling whose leading segment may be `root`. Structural
-;; (hygienic) identities are not decomposed and conservatively match.
+;; Whether `name` can denote the variable `root`: the same identity, or a dotted
+;; structural (hygienic) one, which is not decomposed and conservatively
+;; matches. A dotted source name is a module's: typing rewrote any projection.
 (define (tc-selected-name-may-denote-root?
   [ctx : TcContext]
-  [env : TcTypeEnv]
   [name : i64]
   [root : i64]) : bool
-  (if (= name root)
-    true
-    (let
-      [capacity : i64 (ci.intern-capacity)]
-      (if (and (>= name 0) (< name capacity))
-        (and
-          (tc-dotted-local-field-name-id? ctx env name)
-          (or
-            (not (and (>= root 0) (< root capacity)))
-            (= (ci.intern-leading-dot-id name) root)))
-        (>=
-          (tc-dotted-name-first-dot-id (tc-context-structural-session ctx) name)
-          0)))))
+  (or
+    (= name root)
+    (and
+      (or (< name 0) (>= name (ci.intern-capacity)))
+      (>=
+        (tc-dotted-name-first-dot-id (tc-context-structural-session ctx) name)
+        0))))
 
 (define (tc-selected-call-abi [ctx : TcContext] [key : i64]) : TcMaybeExternAbi
-  (if (< key 0)
-    TcMaybeExternAbi.No
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) key)
-      [(Ok (Extern _ _ (Function) metadata _))
-        (TcMaybeExternAbi.Some (ast.ast-extern-metadata-abi (deref metadata)))]
-      [_ TcMaybeExternAbi.No])))
+  (let
+    [syms : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    (if (csym.compiler-symbols-decl-valid-index? syms key)
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index syms key)
+        [(Extern _ _ (Function) metadata _)
+          (match metadata
+            [(ast.AstExternMetadata.Metadata abi _ _ _ _)
+              (TcMaybeExternAbi.Some (tc-clone-ast-extern-abi abi))])]
+        [_ TcMaybeExternAbi.No])
+      TcMaybeExternAbi.No)))
 
 ;; An extern signature the call slice records: value or reference parameters
 ;; (a reference argument is lent for the call) and a value result.
@@ -24182,7 +24202,9 @@
       (match expected
         [(ast.AstMaybeType.No) (ResultTcNameId.Ok name)]
         [(ast.AstMaybeType.Some want)
-          (if (tc-bare-variant-name-gate? ctx name)
+          (if (or
+            (tc-bare-variant-name-gate? ctx name)
+            (>= name (ci.intern-structural-key-base)))
             (tc-expected-bare-variant-retarget! ctx env id name want)
             (ResultTcNameId.Ok name))])]))
 
@@ -49716,46 +49738,26 @@
       name-id
       prefix-id)))
 
-(define (tc-source-leading-segment-wins-over-exact-id-from-dot?
-  [ctx : TcContext]
+;; Whether the dotted source name `name-id` starts with a local binding, which
+;; it then projects from, whatever the modules in scope hold (SPEC 4.4.3). A
+;; nearer local that is itself named `name-id` still wins.
+(define (tc-dotted-name-local-root?
   [env : TcTypeEnv]
   [name-id : i64]
   [first-dot : i64]) : bool
-  (if (or (<= first-dot 0) (< name-id 0) (>= name-id (ci.intern-capacity)))
-    false
+  (and
+    (> first-dot 0)
+    (>= name-id 0)
+    (< name-id (ci.intern-capacity))
     (let
-      [prefix-id : i64 (ci.intern-leading-dot-id name-id)]
+      [root : i64 (ci.intern-leading-dot-id name-id)]
       (and
-        (>= prefix-id 0)
-        (tc-source-leading-segment-wins-over-exact-id? env name-id prefix-id)
-        ;; A top-level definition or unqualified import in the entry module is
-        ;; hidden from named modules (#11194); it must not shadow an imported
-        ;; module's import alias. Lexical bindings and this module's own
-        ;; top-level bindings remain visible.
-        (not
+        (or
           (and
-            (tc-entry-hidden-filter-hit? prefix-id)
-            (tc-entry-name-hidden?
-              ctx
-              env
-              prefix-id
-              (tc-env-name-key-id
-                (tc-type-env-structural-session env)
-                prefix-id))
-            (not
-              (tc-source-name-bound-exact-id?
-                env
-                (tc-entry-hidden-key-id ctx prefix-id)))))
-        ;; A bare variant can bind the same name as its enum. A lexical
-        ;; binding or a struct value still provides an ordinary field root.
-        (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
-          [(Some _)
-            (or
-              (tc-name-lexically-bound-id? env prefix-id)
-              (match (tc-lookup-visible-id ctx env prefix-id)
-                [(Ok ty) (not (tc-variant-constructor-shaped-type? ctx ty))]
-                [(Err _) false]))]
-          [(None) true])))))
+            (tc-type-env-scoped-runtime-active? env)
+            (>= (tc-type-env-scoped-runtime-lookup-index env root) 0))
+          (tc-name-bound-before-hygiene-global-boundary-id? env root))
+        (tc-source-leading-segment-wins-over-exact-id? env name-id root)))))
 
 (define (tc-dotted-field-index-message [name : String]) : String
   (str_cat.str-cat
@@ -49830,23 +49832,6 @@
               (if (= old-source-id name-id)
                 source-id
                 (+ (- name-id old-source-id) source-id)))])])))
-
-(define (tc-dotted-local-field-name-id?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]) : bool
-  (if (or (< name-id 0) (>= name-id (ci.intern-capacity)))
-    false
-    (let
-      [first-dot : i64
-        (tc-name-first-dot-id (tc-type-env-structural-session env) name-id)]
-      (if (< first-dot 0)
-        false
-        (tc-source-leading-segment-wins-over-exact-id-from-dot?
-          ctx
-          env
-          name-id
-          first-dot)))))
 
 ;; Follow the same name and constructor lookup as a Var, stopping before
 ;; access checks, type construction, or semantic reference observation.
@@ -49944,11 +49929,7 @@
           [first-dot : i64 (tc-name-first-dot-id session name-id)]
           (cond
             [(< first-dot 0) -1]
-            [(tc-source-leading-segment-wins-over-exact-id-from-dot?
-                ctx
-                env
-                name-id
-                first-dot)
+            [(tc-dotted-name-local-root? env name-id first-dot)
               (ci.intern-leading-dot-id name-id)]
             [(tc-source-value-declared? ctx env name-id false) -1]
             [else
@@ -50028,6 +50009,24 @@
                 -1))))]
       [else -1])))
 
+;; The lookup key of the declaration that the value name `name-id` denotes in
+;; the current module, or -1.
+(define (tc-value-declaration-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [handle : i64 (tc-selected-value-symbol-handle ctx name-id)]
+    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (or
+        (= kind (csym.compiler-symbol-kind-function-define))
+        (= kind (csym.compiler-symbol-kind-value-define))
+        (= kind (csym.compiler-symbol-kind-extern))
+        (= kind (csym.compiler-symbol-kind-defdispatch))))
+      (tc-tli-hydrated-decl-canonical-id
+        ctx
+        (csym.compiler-symbol-handle-index handle))
+      -1)))
+
 (define (tc-dotted-place-name-id?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -50083,24 +50082,6 @@
           (ast.ast-node-push
             (Var (tc-dotted-name-with-source-id session name-id root-source-id))))))))
 
-(define (tc-dotted-local-field-expr-id-from-source-name-id
-  [session : cis.InternStructuralSessionHandle]
-  [name-id : i64]) : ResultTcExprId
-  (tc-dotted-place-expr-id
-    session
-    name-id
-    (ci.intern-leading-dot-id (tc-dotted-name-source-id session name-id))))
-
-(define (tc-dotted-local-field-expr-id
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]) : ResultTcExprId
-  (if (tc-dotted-local-field-name-id? ctx env name-id)
-    (tc-dotted-local-field-expr-id-from-source-name-id
-      (tc-type-env-structural-session env)
-      name-id)
-    (Err "")))
-
 (define (tc-dotted-place-set-expr-id
   [expr-bases : i64]
   [session : cis.InternStructuralSessionHandle]
@@ -50114,21 +50095,6 @@
       [(StructGet receiver-box field)
         (Ok (ast.ast-expr-struct-set-id receiver-box field value))]
       [_ (Err "typecheck: internal dotted field target mismatch")])))
-
-(define (tc-dotted-local-field-set-expr-id
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [name-id : i64]
-  [value : i64]) : ResultTcExprId
-  (if (tc-dotted-local-field-name-id? ctx env name-id)
-    (tc-dotted-place-set-expr-id
-      expr-bases
-      (tc-type-env-structural-session env)
-      name-id
-      (ci.intern-leading-dot-id name-id)
-      value)
-    (Err "")))
 
 ;; Typed macro operands are checked before they are captured. Dotted-place
 ;; checking normally canonicalizes the source node in place, but retaining that
@@ -53030,13 +52996,7 @@
   [check-local-field : bool]
   [source-lookup? : bool]) : TcNameLookup
   (when
-    (and
-      check-local-field
-      (tc-source-leading-segment-wins-over-exact-id-from-dot?
-        ctx
-        env
-        name-id
-        first-dot))
+    (and check-local-field (tc-dotted-name-local-root? env name-id first-dot))
     (return (Ok name name-id)))
   ;; The environment binds no variant, and a module's value can have the
   ;; variant's key, so a variant keeps its own spelling.
@@ -61919,7 +61879,8 @@
                     (let
                       [saved : i64
                         (tc-persistent-shadow-tracking-enter-mode! 2)]
-                      [res : ResultTcType (tc-expr ctx env expr)]
+                      [res : ResultTcType
+                        (tc-expr ctx (tc-hygiene-global-env env) expr)]
                       (tc-persistent-shadow-tracking-restore! saved)
                       res)
                     (let
@@ -61949,7 +61910,8 @@
                           (tc-context-set-provenance-id! ctx decl-prov-id))]
                       [saved : i64
                         (tc-persistent-shadow-tracking-enter-mode! 2)]
-                      [res : ResultTcType (tc-expr ctx env expr)]
+                      [res : ResultTcType
+                        (tc-expr ctx (tc-hygiene-global-env env) expr)]
                       [_restore-shadow : unit
                         (tc-persistent-shadow-tracking-restore! saved)]
                       [_restore-provider : unit
@@ -67244,7 +67206,9 @@
                   (tc-context-expr-get ctx expr-id))
                 (match (& expr)
                   [(Var _)
-                    (if (tc-bare-variant-name-gate? ctx name)
+                    (if (or
+                      (tc-bare-variant-name-gate? ctx name)
+                      (>= name (ci.intern-structural-key-base)))
                       (let
                         [resolved
                           (try
@@ -72367,11 +72331,7 @@
                         source-id)]
                     (if (or
                       (< first-dot 0)
-                      (tc-source-leading-segment-wins-over-exact-id-from-dot?
-                        ctx
-                        env
-                        source-id
-                        first-dot))
+                      (tc-dotted-name-local-root? env source-id first-dot))
                       source-id
                       (let
                         [current-module-id : i64 (tc-context-module-id ctx)]
@@ -80591,6 +80551,29 @@
           (match (tc-place-value-type-with-access ctx env true false (& place))
             [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
             [(ResultTcType.Ok place-ty)
+              ;; A tracked arena owner's identity is its binding (#13263), and
+              ;; `replace!` returns the old handle while leaving the place live;
+              ;; an active phase token's generation is similarly bound to its
+              ;; local (#10947).
+              (let
+                [place-var : i64
+                  (tc-expr-var-name-id-ref
+                    (tc-context-expr-segment-bases ctx)
+                    (& place))]
+                (when
+                  (and
+                    (>= place-var 0)
+                    (tc-move-arena-owner-local? env place-var))
+                  (return
+                    (TcSelectedResult.Err
+                      (tc-kind-message
+                        (cdiag.CompilerTypecheckKind.ArenaOwnership)
+                        "typecheck: replace! cannot replace a tracked arena owner local")
+                      sink)))
+                (match (tc-arena-phase-token-store-ok env place-var "replace")
+                  [(ResultTcUnit.Err message)
+                    (return (TcSelectedResult.Err message sink))]
+                  [(ResultTcUnit.Ok) unit]))
               (if (and
                 (tc-cleanup-owning-aggregate-type? ctx place-ty)
                 (not (tc-replace-owned-field-place? ctx env (& place))))
@@ -93503,8 +93486,11 @@
               [(Var name)
                 (when
                   (and
-                    (tc-bare-variant-name-gate? ctx name)
-                    (tc-bare-variant-name-id? name)
+                    (or
+                      (and
+                        (tc-bare-variant-name-gate? ctx name)
+                        (tc-bare-variant-name-id? name))
+                      (>= name (ci.intern-structural-key-base)))
                     (not (tc-name-lexically-bound-id? env name)))
                   (let
                     [expected : i64
@@ -96503,6 +96489,90 @@
 ;; macro template produces), so lowering, specialization and the semantic
 ;; index resolve the same variant without the expected type. Typed
 ;; macro-operand checks journal the rewrite and restore the written name.
+;; The plain spelling for expected-enum bare-variant resolution: a direct
+;; source name, an unbound free template name kept out of caller capture, or
+;; a pure definition-module bare-variant `MacroGlobal` (with no non-variant
+;; value or struct conflict there), unwrapping unsettled `ExpressionName`s.
+(define (tc-expected-bare-variant-source-id
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [probe-id : i64]) : i64
+  (cond
+    [(tc-bare-variant-name-id? name-id) name-id]
+    [(or
+        (tc-name-lexically-bound-id? env name-id)
+        (tc-name-lexically-bound-id? env probe-id))
+      -1]
+    [(tc-bare-variant-name-id? probe-id) probe-id]
+    [(>= probe-id (ci.intern-structural-key-base))
+      (let
+        [session : cis.InternStructuralSessionHandle
+          (tc-context-structural-session ctx)]
+        (match (cis.intern-structural-session-macro-local-record-for-raw
+          session
+          probe-id)
+          [(Some record)
+            (if (and
+              (macro-hygiene-free-local-scope? record.scope-id)
+              (tc-bare-variant-name-id? record.source-name-id))
+              record.source-name-id
+              -1)]
+          [(No)
+            (match (cis.intern-structural-session-macro-global-record-for-raw
+              session
+              probe-id)
+              [(Some record)
+                (let
+                  [src : i64 record.source-name-id]
+                  [def-mod : i64
+                    (macro-source-module-id record.definition-module-id)]
+                  [symbols : (& ctx csym.CompilerSymbols)
+                    (tc-context-symbols ctx)]
+                  [val-sym : i64
+                    (csym.compiler-symbols-lookup-value-in-module-id-or
+                      symbols
+                      def-mod
+                      src
+                      (csym.compiler-symbols-missing-handle))]
+                  [ty-sym : i64
+                    (csym.compiler-symbols-lookup-type-in-module-id-or
+                      symbols
+                      def-mod
+                      src
+                      (csym.compiler-symbols-missing-handle))]
+                  (if (and
+                    (match record.role
+                      [(Context) true]
+                      [_ false])
+                    (tc-bare-variant-name-id? src)
+                    (tc-bare-variant-declared-name? ctx src)
+                    (>= (tc-bare-variant-module-entry def-mod src) 0)
+                    (or
+                      (not (csym.compiler-symbols-handle-found? val-sym))
+                      (=
+                        (csym.compiler-symbol-handle-kind val-sym)
+                        (csym.compiler-symbol-kind-enum-variant))
+                      (not
+                        (csym.compiler-symbols-handle-declared-in?
+                          symbols
+                          val-sym
+                          def-mod)))
+                    (not
+                      (and
+                        (csym.compiler-symbols-handle-found? ty-sym)
+                        (=
+                          (csym.compiler-symbol-handle-kind ty-sym)
+                          (csym.compiler-symbol-kind-defstruct))
+                        (csym.compiler-symbols-handle-declared-in?
+                          symbols
+                          ty-sym
+                          def-mod))))
+                    src
+                    -1))]
+              [(No) -1])]))]
+    [else -1]))
+
 (define (tc-expected-bare-variant-retarget!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -96510,11 +96580,18 @@
   [name-id : i64]
   [expected : ast.AstType]) : ResultTcNameId
   (let
+    [probe-id : i64
+      (if (tc-bare-variant-name-id? name-id)
+        name-id
+        (macro-expression-probe-name-id ctx env name-id))]
+    [source-id : i64
+      (tc-expected-bare-variant-source-id ctx env name-id probe-id)]
+    [hygienic-variant? : bool (and (>= source-id 0) (!= source-id probe-id))]
     [enum-id : i64
       (if (and
-        (tc-bare-variant-declared-name? ctx name-id)
-        (tc-enum-shaped-type? (& expected))
-        (tc-bare-variant-name-id? name-id))
+        (>= source-id 0)
+        (tc-bare-variant-declared-name? ctx source-id)
+        (tc-enum-shaped-type? (& expected)))
         (tc-expected-enum-name-id ctx expected)
         -1)]
     [handle : i64
@@ -96523,26 +96600,28 @@
         (tc-source-variant-handle-for-enum-id-or
           ctx
           enum-id
-          name-id
+          source-id
           (csym.compiler-symbols-missing-handle)))]
     (cond
       [(not (csym.compiler-symbols-handle-found? handle)) (Ok name-id)]
-      [(or
-          (let
-            [symbol : i64 (tc-visible-value-symbol-handle ctx name-id)]
-            (and
-              (csym.compiler-symbols-handle-found? symbol)
-              (!=
-                (csym.compiler-symbol-handle-kind symbol)
-                (csym.compiler-symbol-kind-enum-variant))))
-          (tc-bare-variant-struct-conflict?
-            ctx
-            (csym.compiler-symbols-lookup-type-in-module-id-or
-              (tc-context-symbols ctx)
-              (tc-context-module-id ctx)
-              name-id
-              (csym.compiler-symbols-missing-handle))
-            name-id))
+      [(and
+          (not hygienic-variant?)
+          (or
+            (let
+              [symbol : i64 (tc-visible-value-symbol-handle ctx source-id)]
+              (and
+                (csym.compiler-symbols-handle-found? symbol)
+                (!=
+                  (csym.compiler-symbol-handle-kind symbol)
+                  (csym.compiler-symbol-kind-enum-variant))))
+            (tc-bare-variant-struct-conflict?
+              ctx
+              (csym.compiler-symbols-lookup-type-in-module-id-or
+                (tc-context-symbols ctx)
+                (tc-context-module-id ctx)
+                source-id
+                (csym.compiler-symbols-missing-handle))
+              source-id)))
         (if (tc-name-lexically-bound-id? env name-id)
           (Ok name-id)
           (Err
@@ -96550,13 +96629,16 @@
               (UnboundName)
               (str_cat.str-cat
                 "typecheck: ambiguous `"
-                (ci.intern-str name-id)
+                (ci.intern-str source-id)
                 "`: both the variant "
                 (tc-env-key-name-text (tc-bare-variant-enum-name-id ctx handle))
                 "."
-                (ci.intern-str name-id)
+                (ci.intern-str source-id)
                 " and a module-level declaration of that name are visible; qualify the variant"))))]
-      [(= (tc-bare-variant-visible-handle ctx name-id) handle) (Ok name-id)]
+      [(and
+          (= source-id name-id)
+          (= (tc-bare-variant-visible-handle ctx source-id) handle))
+        (Ok name-id)]
       [(tc-name-lexically-bound-id? env name-id) (Ok name-id)]
       [else
         (let
@@ -96572,7 +96654,7 @@
                   (tc-env-key-name-text
                     (tc-bare-variant-enum-name-id ctx handle))
                   "."
-                  (ci.intern-str name-id)))
+                  (ci.intern-str source-id)))
               false)]
           (tc-dotted-macro-journal-record!
             (tc-context-macro-state ctx)
@@ -100864,7 +100946,8 @@
 ;; using `(Region target (Var scratch-region))` under `tc-region-marker-id`:
 ;; `tc-active-region-owned-by-arena-id?` sees it as active (#10930), and
 ;; `tc-in-arena-regions` remaps inner `in-arena` on the same owner to
-;; `scratch-region` (#10929).
+;; `scratch-region` (#10929). The marker's own name stands for an arena that a
+;; global may name (`tc-escape-targets`).
 (define (tc-push-escape-target-regions
   [env : TcTypeEnv]
   [targets : TcNameIdList]
@@ -108413,7 +108496,10 @@
   ;; The indirect union discovers every synthetic node in the same scan.
   (when (> node collector.graph.indirect) (set! node collector.graph.indirect))
   (unless
-    (or collector.prefix-only (!= (array-ref collector.collected node) 0))
+    (or
+      collector.prefix-only
+      (> collector.flowing 0)
+      (!= (array-ref collector.collected node) 0))
     (set! (array-ref collector.collected node) 1)
     (effect_words.push-ref! (&mut collector.pending) node)))
 
@@ -108825,7 +108911,10 @@
                 (tc-arena-store-remap-node indirect remap edge.node)]
               ;; Other negative keys name expressions and lambdas for queries.
               (when
-                (or (>= key 0) (= key tc-arena-store-chosen-key))
+                (or
+                  (>= key 0)
+                  (= key tc-arena-store-chosen-key)
+                  (= key tc-arena-store-hidden-key))
                 (tc-global-effect-graph-add-write! out mapped-writer key))
               (set! head edge.next)))]
         [_ unit]))))
@@ -109093,6 +109182,12 @@
 ;; handle may be the caller's arena's, or a local that changed in one.
 (define tc-arena-store-handle-key : i64
   -4611686018427387905)
+
+;; The key a function writes whose `in-arena` over a global's handle keeps a store
+;; or a call out of the summary: the arena may be the one a `with-escape` around
+;; a call of it rewinds.
+(define tc-arena-store-hidden-key : i64
+  -4611686018427387909)
 
 ;; Expression `id` names local `name`: record for the queries about it what it
 ;; is here, a lambda's node or the union (macro copies of `id` may disagree).
@@ -110534,6 +110629,13 @@
             (csym.compiler-symbol-kind-value-define)))
           0
           1)]
+      [tagged? : bool
+        (and
+          (>= value 0)
+          (tc-arena-store-fact?
+            (& collector.tagged)
+            (tc-arena-store-node ctx value)
+            4))]
       ;; Where these values belong, their types say; whose content they hold,
       ;; call flow asks.
       [chosen? : bool
@@ -110541,10 +110643,7 @@
           (!= collector.outside 0)
           (>= value 0)
           (or
-            (tc-arena-store-fact?
-              (& collector.tagged)
-              (tc-arena-store-node ctx value)
-              4)
+            tagged?
             (tc-arena-store-explicit-result? ctx collector value)
             (and
               (>= collector.inarena 0)
@@ -110567,12 +110666,20 @@
             (&mut collector.graph)
             node
             (+ (tc-arena-store-global-key collector.graph.indirect) sink))]
-        [(= sink 0)
-          (tc-global-effect-graph-add-write!
-            (&mut collector.graph)
-            node
-            tc-arena-store-chosen-key)]
-        [else unit]))))
+        [else
+          ;; A region names no arena that a global's handle does.
+          (unless
+            tagged?
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-hidden-key))
+          (when
+            (= sink 0)
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-chosen-key))]))))
 
 ;; Whether stored value `value` is an `in-arena` over an arena with no region
 ;; whose result is allocated inside it (`tc-arena-store-fresh?`).
@@ -111112,39 +111219,50 @@
           (if (csym.compiler-symbols-decl-valid-index?
             (tc-context-symbols ctx)
             index)
-            (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
-              (tc-context-symbols ctx)
-              index)
-              [(DefFn _ _ _ ret _ _)
-                (if called
-                  (Some (tc-resolve-type owner ret))
-                  (No))]
-              [(DefStruct _ _ _ _ _)
-                (if called
-                  (Some
-                    (ast.AstType.Struct
-                      (tc-nominal-owner-id-or owner handle name)))
-                  (No))]
-              [(Def _ _ annotation _)
-                (if called
-                  (No)
-                  (match annotation
-                    [(Some ty) (Some (tc-resolve-type owner ty))]
-                    [(No) (No)]))]
-              [(Extern _ _ extern-kind _ ty)
-                (match extern-kind
-                  [(Function)
-                    (if called
-                      (match (tc-type-strip-region (tc-resolve-type owner ty))
-                        [(Func _ ret)
-                          (Some (tc-resolve-type owner (ast.ty-node-get ret)))]
-                        [_ (No)])
-                      (No))]
-                  [(Value)
-                    (if called
-                      (No)
-                      (Some (tc-resolve-type owner ty)))])]
-              [_ (No)])
+            (let
+              [decl
+                (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                  (tc-context-symbols ctx)
+                  index)]
+              (match decl
+                [(DefFn _ _ _ ret _ _)
+                  (if called
+                    (Some (tc-resolve-type owner ret))
+                    (match (tc-top-decl-type-ref owner decl)
+                      [(Ok ty) (Some ty)]
+                      [(Err _) (No)]))]
+                [(DefStruct _ _ _ _ _)
+                  (if called
+                    (Some
+                      (ast.AstType.Struct
+                        (tc-nominal-owner-id-or owner handle name)))
+                    (No))]
+                [(Def _ _ annotation _)
+                  (if called
+                    (No)
+                    (match annotation
+                      [(Some ty) (Some (tc-resolve-type owner ty))]
+                      [(No) (No)]))]
+                [(Extern _ _ extern-kind _ ty)
+                  (match extern-kind
+                    [(Function)
+                      (if called
+                        (match (tc-type-strip-region (tc-resolve-type owner ty))
+                          [(Func _ ret)
+                            (Some (tc-resolve-type owner (ast.ty-node-get ret)))]
+                          [_ (No)])
+                        (Some (tc-resolve-type owner ty)))]
+                    [(Value)
+                      (if called
+                        (No)
+                        (Some (tc-resolve-type owner ty)))])]
+                [(DefDispatch _ _ _)
+                  (if called
+                    (No)
+                    (match (tc-top-decl-type-ref owner decl)
+                      [(Ok ty) (Some ty)]
+                      [(Err _) (No)]))]
+                [_ (No)]))
             (No)))))))
 
 (define (tc-global-effect-nullary-pattern? [pattern : ast.AstPattern]) : bool
@@ -111755,7 +111873,13 @@
                             (deref ctx)
                             collector
                             (tc-context-semantic-id (deref ctx) cleanup))
-                          (tc-arena-store-origin! (deref ctx) collector init))
+                          (tc-arena-store-origin! (deref ctx) collector init)
+                          (tc-global-effect-known-type
+                            (deref ctx)
+                            collector
+                            (tc-context-semantic-id (deref ctx) cleanup)
+                            collector.bindings.len)
+                          init)
                         (tc-global-effect-call-edge!
                           ctx
                           collector
@@ -111853,7 +111977,7 @@
                   (if (> collector.flowing 0)
                     (let
                       [o (tc-arena-store-origin! cx collector src)]
-                      (tc-flow-clean! cx collector cl o))
+                      (tc-flow-clean! cx collector cl o (No) -1))
                     (tc-global-effect-add-call! collector node cl))))))
           (tc-global-effect-bind-push! collector snm (No) -1)
           (tc-global-effect-bind-index! collector inm)
@@ -111970,6 +112094,18 @@
             -1)
           -1
           0)
+        ;; Buffer growth allocates in `in-arena` even for Copy/static `value` (#12870).
+        (when
+          (and
+            collector.arena
+            (>= collector.inarena 0)
+            (= collector.flowing 0)
+            (not collector.prefix-only)
+            (not collector.address-only))
+          (tc-global-effect-graph-add-write!
+            (&mut collector.graph)
+            node
+            tc-arena-store-hidden-key))
         (tc-global-effect-scan! ctx collector node place false)
         (tc-global-effect-scan! ctx collector node value false)]
       [(PtrAddrOf place)
@@ -112066,6 +112202,7 @@
   [ctx : (& ctx TcContext)]
   [collector : (&mut collector TcGlobalEffectCollector)]
   [handle : i64]) : unit
+  (when (> collector.flowing 0) (return unit))
   (let
     [indirect : i64 collector.graph.indirect]
     [target : i64
@@ -112378,6 +112515,12 @@
           (when
             (or (< var-name 0) (= callee collector.graph.indirect))
             (set! collector.arena-pure false))
+          (when
+            (and explicit (>= callee 0) (= collector.flowing 0))
+            (tc-global-effect-graph-add-write!
+              (&mut collector.graph)
+              node
+              tc-arena-store-hidden-key))
           (tc-global-effect-call-edge!
             ctx
             collector
@@ -112542,7 +112685,9 @@
                   (deref ctx)
                   collector
                   (- cleanup 1)
-                  (tc-arena-store-origin! (deref ctx) collector place))))))
+                  (tc-arena-store-origin! (deref ctx) collector place)
+                  (No)
+                  place)))))
         (set! next-id place)]
       [_ (tc-global-effect-scan-complex! ctx collector node span-id cur)])
     next-id))
@@ -112662,6 +112807,122 @@
                         [(Owned) -1]
                         [_ -2])]
                     (tc-decl-cleanup-push! ctx ind (& ty) nm fn? out)))]))))]
+    [_ unit]))
+
+(define (tc-flow-decl-handle-index [ctx : TcContext] [handle : i64]) : i64
+  (if (or
+    (tc-global-function-symbol? ctx handle)
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (>=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-struct-cleanup))))
+    (csym.compiler-symbol-handle-index handle)
+    -1))
+
+(define (tc-decl-cleanup-scan-field!
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [index : i64]
+  [ty : (& ast.AstType)]
+  [nm : i64]) : unit
+  (when (< nm -1) (return unit))
+  (if (= nm -1)
+    (let
+      [hs (effect_words.new)]
+      (tc-collect-cleanup-handles! owner ty (&mut hs))
+      (for [i (iterator.range 0 hs.len)]
+        (let
+          [cl (effect_words.get (& hs) i 0)]
+          (if (> collector.flowing 0)
+            (tc-flow-clean! owner collector cl 1 (No) -1)
+            (tc-global-effect-add-call! collector index cl)))))
+    (if (> collector.flowing 0)
+      (let
+        [found
+          (tc-flow-decl-handle-index
+            owner
+            (tc-global-effect-handle owner Nil nm))]
+        [cl
+          (if (>= found 0)
+            found
+            collector.graph.indirect)]
+        [clean-ty : ast.AstMaybeType
+          (if (< found 0)
+            (tc-global-effect-declared-type owner nm false)
+            (Some (tc-resolve-type-ref owner ty)))]
+        [field-val : i64
+          (if (= (tc-flow-parts owner ty false) 0)
+            0
+            1)]
+        (tc-flow-clean! owner collector cl field-val clean-ty -1))
+      (let
+        [ind collector.graph.indirect]
+        [cl (tc-global-effect-callee owner (& (Var nm)) ind)]
+        (when
+          (>= cl 0)
+          (let
+            [target
+              (if (and (= cl ind) collector.arena)
+                (match (tc-global-effect-declared-type owner nm false)
+                  [(Some fn-ty)
+                    (tc-arena-store-func-node!
+                      owner
+                      ind
+                      (& fn-ty)
+                      true
+                      (tc-arena-store-use-dag?
+                        (tc-global-call-effects-ensure! owner)))]
+                  [(No) ind])
+                cl)]
+            (tc-global-effect-add-call! collector index target)))))))
+
+(define (tc-decl-cleanup-scan!
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [index : i64]
+  [decl : (& ast.AstDecl)]) : unit
+  (match (ast.ast-decl-unwrapped-ref decl)
+    [(or (DefStruct _ _ _ cl fs) (DefStructLifetimes _ _ _ _ cl fs))
+      (when
+        (ast.ast-struct-cleanup? cl)
+        (for [i (iterator.range 0 fs.len)]
+          (match (ast.ast-field-def-list-get fs i (ast.ast-field-def-fallback))
+            [(Def _ ty hk _)
+              (tc-decl-cleanup-scan-field!
+                owner
+                collector
+                index
+                (& ty)
+                (match hk
+                  [(Fn n) (ci.intern-syntax-id-value n)]
+                  [(Owned) -1]
+                  [_ -2]))])))]
+    [(or (DefEnum _ _ cl vs) (DefEnumLifetimes _ _ _ cl vs))
+      (when
+        (ast.ast-enum-cleanup? cl)
+        (let
+          [fb (ast.ast-variant-payload-cleanup-fallback)]
+          [tfb (ast.ast-type-id-fallback)]
+          (for [vi (iterator.range 0 vs.len)]
+            (match (ast.ast-variant-def-list-get
+              vs
+              vi
+              (ast.ast-variant-def-fallback))
+              [(Def _ ts hs)
+                (for [fi (iterator.range 0 ts.len)]
+                  (let
+                    [ty (ast.ty-node-get (ast.ast-type-list-get (& ts) fi tfb))]
+                    [hk (ast.ast-variant-payload-cleanup-list-get (& hs) fi fb)]
+                    (tc-decl-cleanup-scan-field!
+                      owner
+                      collector
+                      index
+                      (& ty)
+                      (match hk
+                        [(Fn n) (ci.intern-syntax-id-value n)]
+                        [(Owned) -1]
+                        [_ -2]))))]))))]
     [_ unit]))
 
 (define (tc-tli-hydrated-module-provenance-id
@@ -113845,6 +114106,12 @@
                   index
                   tc-arena-store-chosen-key))
               (when
+                (!= (bit-and row.effect-flags tli.tli-fn-hides-arena-store) 0)
+                (global_effects.add-write!
+                  (&mut collector.graph)
+                  index
+                  tc-arena-store-hidden-key))
+              (when
                 (!= (bit-and row.effect-flags 16) 0)
                 (global_effects.add-write!
                   (&mut collector.graph)
@@ -113961,21 +114228,9 @@
             [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
                  (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
               (let
-                [hs (effect_words.new)]
                 [selected : i64 collector.selected]
-                (tc-decl-cleanup-callees!
-                  owner
-                  collector.graph.indirect
-                  decl
-                  false
-                  (&mut hs))
                 (set! collector.selected (tc-flow-entry collector index))
-                (for [i (iterator.range 0 hs.len)]
-                  (let
-                    [cl (shr (effect_words.get (& hs) i 0) 1)]
-                    (if (> collector.flowing 0)
-                      (tc-flow-clean! owner collector cl 1)
-                      (tc-global-effect-add-call! collector index cl))))
+                (tc-decl-cleanup-scan! owner collector index decl)
                 (set! collector.selected selected))]
             [(Extern _ name kind metadata ty)
               (let
@@ -114028,21 +114283,23 @@
                           index
                           collector.graph.indirect))))))]
             [(DefDispatch _ _ variants)
-              (for [variant (iterator.range 0 variants.len)]
-                (match (ast.ast-dispatch-variant-list-get
-                  variants
-                  variant
-                  (ast.ast-dispatch-variant-fallback))
-                  [(Variant _ name)
-                    (let
-                      [callee : i64
-                        (tc-global-effect-callee
-                          owner
-                          (& (ast.AstExpr.Var name))
-                          collector.graph.indirect)]
-                      (when
-                        (>= callee 0)
-                        (tc-global-effect-add-call! collector index callee)))]))]
+              (if (> collector.flowing 0)
+                (tc-flow-dispatch-scan! owner collector index variants)
+                (for [variant (iterator.range 0 variants.len)]
+                  (match (ast.ast-dispatch-variant-list-get
+                    variants
+                    variant
+                    (ast.ast-dispatch-variant-fallback))
+                    [(Variant _ name)
+                      (let
+                        [callee : i64
+                          (tc-global-effect-callee
+                            owner
+                            (& (ast.AstExpr.Var name))
+                            collector.graph.indirect)]
+                        (when
+                          (>= callee 0)
+                          (tc-global-effect-add-call! collector index callee)))])))]
             [_ unit]))))
     (tc-context-restore-provider! ctx prev-provider prev-provenance)))
 
@@ -114159,6 +114416,11 @@
                     (&mut graph)
                     count
                     (tc-arena-store-wild-node count))
+                  ;; A function value of the importing program may hide a store.
+                  (global_effects.add-write!
+                    (&mut graph)
+                    (tc-arena-store-wild-node count)
+                    tc-arena-store-hidden-key)
                   graph)
                 (global_effects.new 0))
               (arena_store_nodes.with-capacity 0)
@@ -115400,6 +115662,25 @@
       0
       call.argument)))
 
+(define (tc-arena-store-record-rewound!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [call : TcArenaStoreCall]
+  [callee : i64]) : unit
+  (when
+    (and
+      (tc-env-has-escape-rewound-region? env)
+      (match (tc-escape-rewound-region env (tc-region-marker-id))
+        [(Some _) true]
+        [(No) false]))
+    (tc-arena-store-record!
+      ctx
+      call
+      0
+      callee
+      tc-arena-store-rewound-index
+      false)))
+
 (define (tc-arena-store-exempt [ctx : TcContext] [env : TcTypeEnv]) : i64
   (if (tc-in-unsafe? env)
     (let
@@ -115551,6 +115832,7 @@
             (when
               (>= reg 0)
               (tc-arena-store-record! ctx call 0 cl -1 false)
+              (tc-arena-store-record-rewound! ctx env call cl)
               (when w? (tc-arena-store-record! ctx call 1 cl -1 false)))
             (when
               (and fn? (< cl ind))
@@ -115702,6 +115984,30 @@
         (tc-arena-store-record! cx u k a.cl a.idx true)]
       [_ unit])))
 
+(define (tc-arena-store-extern-callee?
+  [ctx : TcContext]
+  [direct : i64]
+  [indirect : i64]) : bool
+  (and
+    (>= direct 0)
+    (< direct indirect)
+    (let
+      [syms : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index syms direct)
+        [(Extern _ _ _ _ _)
+          (let
+            [mod-id : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                syms
+                direct
+                cbi.compiler-builtin-id-fix-empty)]
+            (if (tc-tli-hydrated-symbol? ctx mod-id direct)
+              (tc-tli-hydrated-fn-is-extern?
+                ctx
+                (tc-tli-hydrated-decl-canonical-id ctx direct))
+              true))]
+        [_ false]))))
+
 ;; A callee allocates in the arena active at its call (SPEC 3.9). Under a
 ;; scoped arena `region`, the call is rejected when the callee may store an
 ;; allocation into a global (kind 0) or, through argument `at` of type `arg`,
@@ -115713,8 +116019,9 @@
 ;; types `params`; a `foreign?` one is a C function pointer, which captures
 ;; nothing but may reach what foreign code reaches. The
 ;; summary answers once every body is checked; `arg` is No for the check made
-;; once per call. Calls in `unsafe` are exempt, and an exemption that matters
-;; uses the block.
+;; once per call. Calls in `unsafe` are exempt unless the callee is a named
+;; extern function or a C function pointer (`foreign?`), and an exemption that
+;; matters uses the block.
 (define (tc-call-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -115768,7 +116075,13 @@
             true)])]
     (when (< callee 0) (return unit))
     (let
-      [exempt : i64 (tc-arena-store-exempt ctx env)]
+      [exempt : i64
+        (if (or
+          (not (tc-in-unsafe? env))
+          foreign?
+          (tc-arena-store-extern-callee? ctx direct indirect))
+          -2
+          (tc-arena-store-exempt ctx env))]
       ;; An exemption only marks its block used, for unused-unsafe tracking.
       (when (= exempt -1) (return unit))
       (let
@@ -115789,6 +116102,7 @@
             (when
               (>= region 0)
               (tc-arena-store-record! ctx call 0 callee -1 false)
+              (tc-arena-store-record-rewound! ctx env call callee)
               ;; A C function pointer captures nothing.
               (when
                 (and (>= callee indirect) (not foreign?))
@@ -115839,6 +116153,11 @@
 (define tc-arena-store-captures-index : i64
   -2)
 
+;; The `index` of a kind 0 query inside a `with-escape` whose arena a global may
+;; name: it counts what an `in-arena` over such a handle hides.
+(define tc-arena-store-rewound-index : i64
+  -3)
+
 ;; The node `query` asks about: the lambda its `head` names, else its function
 ;; or callee; -1 when its callers answer it, or the lambda captures nothing an
 ;; allocation could be stored into.
@@ -115866,7 +116185,11 @@
           [else (set! named graph.indirect)])
         (set! cursor edge.next)))
     (cond
-      [(and (< named 0) parameter?) -1]
+      [(and
+          (< named 0)
+          parameter?
+          (!= query.index tc-arena-store-rewound-index))
+        -1]
       [(<= named graph.indirect) node]
       [(and
           (= query.index tc-arena-store-captures-index)
@@ -115969,6 +116292,27 @@
               (tc-global-effect-node-name ctx node)
               "`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own")))))
     ""))
+
+;; The error for a call of `callee` along `path` in a `with-escape` body whose
+;; arena a global may name (`tc-arena-store-rewound-index`).
+(define (tc-arena-store-rewound-message
+  [ctx : TcContext]
+  [indirect : i64]
+  [callee : i64]
+  [path : (& path effect_words.Vec)])
+  (:cold) : String
+  (str_cat.str-cat
+    "typecheck: cannot call `"
+    (tc-global-effect-node-name ctx callee)
+    "` here: a global may name the arena that `with-escape` rewinds, and "
+    (if (=
+      (effect_words.get path (- (effect_words.len path) 1) -1)
+      (tc-arena-store-wild-node indirect))
+      "a function value of the importing program"
+      "an `in-arena` over a global's handle")
+    " may store an allocation of it (via "
+    (tc-arena-store-chain ctx path)
+    "); use `with-scratch` or a local non-escaping `arena.make`; region value would escape"))
 
 ;; --- function-value flow (#12001, #12005, #12076) ----------------------------
 ;; Track per-parameter calls (scoped or ordinary), stores and returns in 4-bit
@@ -117817,27 +118161,99 @@
     [(Some known) (= (tc-flow-parts ctx (& known) false) 0)]
     [(No) false]))
 
-;; Whether a function value of type `ty` takes an arena handle, for all that is
-;; known.
-(define (tc-flow-takes-handle? [ctx : TcContext] [ty : ast.AstMaybeType]) : bool
+;; Whether `ty` is not a concrete function type whose signature bucket the
+;; arena-store summary can name.
+(define (tc-flow-unknown-fn-type? [ctx : TcContext] [ty : ast.AstMaybeType]) : bool
   (match ty
     [(Some known)
       (match (tc-type-strip-region-ref (& known))
         [(Func params _)
           (!=
-            (bit-and
-              (tc-flow-parts ctx (& (ast.AstType.Tuple params)) false)
-              12)
+            (bit-and (tc-flow-parts ctx (& (ast.AstType.Tuple params)) false) 8)
             0)]
         [_ true])]
     [(No) true]))
+
+;; The resolved type of parameter `index` of function `function`, stripping any
+;; reference wrapper, or `No`.
+(define (tc-flow-param-type [ctx : TcContext] [function : i64] [index : i64]) : ast.AstMaybeType
+  (let
+    [raw : ast.AstMaybeType
+      (cond
+        [(< index 0) (No)]
+        [(>= function 0)
+          (let
+            [module
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                (tc-context-symbols ctx)
+                function
+                cbi.compiler-builtin-id-fix-empty)]
+            [owner
+              (tc-context-with-module-id
+                ctx
+                (tc-env-key-name-text module)
+                module)]
+            (match (csym.compiler-symbols-decl-at-index
+              (tc-context-symbols ctx)
+              function)
+              [(Ok decl)
+                (match (tc-top-decl-type owner decl)
+                  [(Ok ty)
+                    (match (tc-type-strip-region-ref (& ty))
+                      [(Func params _)
+                        (if (< index (ast.ty-node-list-len params))
+                          (Some
+                            (tc-resolve-type
+                              owner
+                              (ast.ty-node-get
+                                (ast.ty-node-list-get params index))))
+                          (No))]
+                      [_ (No)])]
+                  [(Err _) (No)])]
+              [(Err _) (No)]))]
+        [(< function -1)
+          (match (tc-context-expr-get ctx (- -2 function))
+            [(Lambda payload)
+              (match (__tl-box-place payload)
+                [(Lambda params _ _)
+                  (if (< index (ast.ast-param-list-len (& params)))
+                    (match (ast.ast-param-list-get
+                      (& params)
+                      index
+                      (ast.ast-param-fallback))
+                      [(Param _ ty _) (Some (tc-resolve-type ctx ty))])
+                    (No))])]
+            [_ (No)])]
+        [else (No)])]
+    (match raw
+      [(Some pt)
+        (Some
+          (match (tc-type-strip-region-ref (& pt))
+            [(or (Ref _ inner) (MutRef _ inner)) (ast.ty-node-get inner)]
+            [_ pt]))]
+      [(No) (No)])))
+
+;; The known function type of argument `arg` handed to `function` at `index`.
+(define (tc-flow-callback-type
+  [ctx : TcContext]
+  [c : (& c TcGlobalEffectCollector)]
+  [function : i64]
+  [index : i64]
+  [arg : i64]) : ast.AstMaybeType
+  (match (tc-global-effect-known-type ctx c arg c.bindings.len)
+    [(Some ty)
+      (match (tc-type-strip-region-ref (& ty))
+        [(Func _ _) (Some ty)]
+        [_ (tc-flow-param-type ctx function index)])]
+    [(No) (tc-flow-param-type ctx function index)]))
 
 ;; Whether some function that a value of type `ty`, or else of `arity`, can be
 ;; may store into a global, by the arena-store summary.
 (define (tc-flow-value-keeps?
   [ctx : TcContext]
   [ty : ast.AstMaybeType]
-  [arity : i64]) : bool
+  [arity : i64]
+  [assume? : bool]) : bool
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
     [indirect : i64
@@ -117850,14 +118266,6 @@
             [(Func params ret)
               (let
                 [list : ast.AstTypeList (ast.ty-node-type-list params)]
-                ;; The summary leaves out what a handle's arena was asked for.
-                (when
-                  (!=
-                    (bit-and
-                      (tc-flow-parts ctx (& (ast.AstType.Tuple params)) false)
-                      4)
-                    0)
-                  (return true))
                 (tc-arena-store-call-node-with-ret
                   ctx
                   indirect
@@ -117867,19 +118275,157 @@
                   true))]
             [_ indirect])]
         [(No) (tc-arena-store-arity-call-node! ctx arity)])]
-    (tc-flow-node-keeps? ctx indirect node)))
+    (tc-flow-node-keeps? ctx indirect node assume?)))
 
 ;; Whether effect-graph node `node` may store an allocation into a global, by
 ;; the arena-store summary.
-(define (tc-flow-node-keeps? [ctx : TcContext] [indirect : i64] [node : i64]) : bool
+(define (tc-flow-node-keeps?
+  [ctx : TcContext]
+  [indirect : i64]
+  [node : i64]
+  [assume? : bool]) : bool
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
     (tc-global-call-effects-collect! ctx state node true)
     (or
       (tc-arena-store-stores? state indirect node false)
       (begin
-        (tc-arena-store-assume! state node)
+        (when assume? (tc-arena-store-assume! state node))
         false))))
+
+;; Record what an unfollowed function value of known type `ty` (or `arity`) may
+;; keep of what it allocates in the selected arena, into `target` role 0.
+;; Returns whether the function value may keep its arguments in a global too.
+(define (tc-flow-value-call!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [target : i64]
+  [ty : ast.AstMaybeType]
+  [arity : i64]) : bool
+  (cond
+    [(= c.subject -2)
+      (if (tc-flow-unknown-fn-type? ctx ty)
+        (begin
+          (when
+            (!= (bit-and c.selected tc-flow-seen) 0)
+            (tc-flow-add! c target 0 (tc-flow-allocated c)))
+          true)
+        (begin
+          (tc-flow-add! c target 0 tli.tli-call-flow-values)
+          (if (tc-flow-value-keeps? ctx ty arity false)
+            (begin
+              (when
+                (!= (bit-and c.selected tc-flow-seen) 0)
+                (tc-flow-add! c target 0 (tc-flow-allocated c)))
+              true)
+            false)))]
+    [(tc-flow-value-keeps? ctx ty arity true)
+      (when
+        (!= (bit-and c.selected tc-flow-seen) 0)
+        (tc-flow-add! c target 0 (tc-flow-allocated c)))
+      true]
+    [else false]))
+
+;; Scan a `defdispatch` declaration's variants for call flow.
+(define (tc-flow-dispatch-scan!
+  [owner : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [index : i64]
+  [variants : (& ast.AstDispatchVariantList)]) : unit
+  (let
+    [selected : i64 c.selected]
+    [wanted : i64
+      (if (= c.outside 0)
+        (tc-flow-get c (+ index tc-flow-wanted) 0)
+        0)]
+    (set! c.selected (tc-flow-entry c index))
+    (for [variant (iterator.range 0 variants.len)]
+      (match (ast.ast-dispatch-variant-list-get
+        variants
+        variant
+        (ast.ast-dispatch-variant-fallback))
+        [(Variant _ name)
+          (let
+            [callee
+              (tc-flow-decl-handle-index
+                owner
+                (tc-global-effect-handle owner Nil name))]
+            (if (< callee 0)
+              (tc-flow-opaque! c index)
+              (begin
+                (effect_words.push-ref! (&mut c.reads) callee)
+                (tc-flow-want-mask! c callee wanted)
+                (let
+                  [kind (tc-flow-kind! owner c callee)]
+                  (cond
+                    [(= kind 1)
+                      (for [role (iterator.range 0 (+ tc-flow-result 1))]
+                        (tc-flow-add!
+                          c
+                          index
+                          role
+                          (tc-flow-callee c callee role)))
+                      (tc-flow-add!
+                        c
+                        index
+                        tc-flow-called
+                        (tc-flow-read! c callee tc-flow-called))]
+                    [(!= c.outside 0) (tc-flow-opaque! c index)]
+                    [else
+                      (let
+                        [params (bit-and wanted (- tc-flow-owner 1))]
+                        (tc-flow-add!
+                          c
+                          index
+                          tc-flow-result
+                          (tc-flow-allocated c))
+                        (tc-flow-unfollowed! c index params true)
+                        (tc-flow-unfollowed-decl!
+                          owner
+                          c
+                          index
+                          callee
+                          (!= params 0)
+                          true))])))))]))
+    (set! c.selected selected)))
+
+;; Record what an unfollowed declared function `decl` (>= 0) may keep of what
+;; it allocates in the selected arena, into `target` role 0. When `check-open?`
+;; is true (cleanups and dispatch scans), also propagate `tli-call-flow-values`
+;; for open externs when an arena beyond `tc-flow-own` is selected.
+(define (tc-flow-unfollowed-decl!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [target : i64]
+  [decl : i64]
+  [through? : bool]
+  [check-open? : bool]) : unit
+  (when
+    (!= (bit-and c.selected tc-flow-seen) 0)
+    (let
+      [state : (MutPtr TcGlobalCallEffects)
+        (tc-global-call-effects-ensure! ctx)]
+      (tc-global-call-effects-collect! ctx state decl true)
+      (cond
+        [(tc-arena-store-stores? state c.graph.indirect decl through?)
+          (tc-flow-add! c target 0 (tc-flow-allocated c))]
+        [(= c.subject -2)
+          (when
+            (and
+              check-open?
+              (!= (bit-and (tc-flow-allocated c) (- -1 tc-flow-own)) 0))
+            (tc-global-call-effects-collect! ctx state decl false)
+            (when
+              (>
+                (effect_words.len
+                  (&
+                    (tc-global-effect-witness!
+                      state
+                      decl
+                      tc-plain-effect-open-key)))
+                0)
+              (tc-flow-add! c target 0 tli.tli-call-flow-values)))]
+        [else (tc-arena-store-assume! state decl)]))))
 
 ;; Whether node `node` may store an allocation into a global, or `through?`
 ;; through an argument.
@@ -118036,10 +118582,48 @@
           (for [role (iterator.range 0 4)]
             (tc-flow-add! c index role (array-ref row role)))
           (when
-            (and
-              (!= (bit-and (array-ref row 0) tli.tli-call-flow-values) 0)
-              (tc-flow-node-keeps? ctx c.graph.indirect index))
-            (tc-flow-add! c index 0 tc-flow-unknown))
+            (!= (bit-and (array-ref row 0) tli.tli-call-flow-values) 0)
+            (let
+              [summary : (& facts tli_hydrate.TliHydratedFnSummaryRow)
+                (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+              [assume? : bool (!= c.subject -2)]
+              [keeps? : bool
+                (and
+                  (!=
+                    (bit-and summary.effect-flags tli.tli-fn-arena-calls-any)
+                    0)
+                  (tc-flow-node-keeps?
+                    ctx
+                    c.graph.indirect
+                    c.graph.indirect
+                    assume?))]
+              (when
+                (and (not keeps?) (>= summary.arena-call-set 0))
+                (let
+                  [state : (MutPtr TcGlobalCallEffects)
+                    (tc-global-call-effects-ensure! ctx)]
+                  [calls : (& facts (__tl_dyn-array i64))
+                    (tli_hydrate.tli-hydrated-facts-arena-call-set
+                      (& facts)
+                      summary.arena-call-set)]
+                  (for [entry (iterator.range 0 (array-length (deref calls)))]
+                    (let
+                      [bucket : i64
+                        (tc-tli-arena-call-node
+                          ctx
+                          state
+                          (& facts)
+                          (array-ref (deref calls) entry)
+                          true)]
+                      (when
+                        (tc-flow-node-keeps?
+                          ctx
+                          c.graph.indirect
+                          bucket
+                          assume?)
+                        (set! keeps? true)
+                        (break))))))
+              (when keeps? (tc-flow-add! c index 0 tc-flow-unknown))))
           0)
         3))))
 
@@ -118048,39 +118632,81 @@
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [cleanup : i64]
-  [value : i64]) : unit
+  [value : i64]
+  [ty : ast.AstMaybeType]
+  [arg : i64]) : unit
   (let
     [args : effect_words.Vec (effect_words.new)]
-    ;; A function value: neither -1 nor the indirect node has a body to scan.
+    ;; A function value: ask as for a call of one.
     (when
       (or (= cleanup -1) (= cleanup c.graph.indirect))
-      (tc-flow-add! c c.function 0 value)
+      (if (!= c.outside 0)
+        (tc-flow-opaque! c c.function)
+        (when
+          (tc-flow-value-call! ctx c c.function ty 1)
+          (tc-flow-add! c c.function 0 value)))
       (return unit))
-    (when
-      (>= cleanup 0)
-      (effect_words.push-ref! (&mut c.reads) cleanup)
-      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
-        (tc-context-symbols ctx)
-        cleanup)
-        [(DefDispatch _ _ variants)
-          (let
-            [owner (tc-context-with-nominal-owner-index-module ctx cleanup)]
-            [ids (tc-dispatch-variant-decl-indices owner variants)]
-            (for [at (iterator.range 0 variants.len)]
-              (tc-flow-clean! ctx c (array-ref ids at) value)))
-          (return unit)]
-        [_ unit]))
+    (when (>= cleanup 0) (effect_words.push-ref! (&mut c.reads) cleanup))
     (effect_words.push-ref! (&mut args) value)
     (tc-flow-want! c cleanup (& args) 0)
     (if (!= (tc-flow-kind! ctx c cleanup) 1)
-      (tc-flow-add! c c.function 0 value)
-      (for [role (iterator.range 0 2)]
-        (let
-          [origin : i64 (tc-flow-callee c cleanup role)]
-          [moved : i64 (tc-flow-at-call c origin (& args) 0)]
-          (tc-flow-add! c c.function role moved)
-          ;; What it stores through a `&mut` in `value` may be in any local.
-          (when (= role 1) (tc-flow-add! c c.function tc-flow-aliased moved)))))))
+      (if (!= c.outside 0)
+        (tc-flow-opaque! c c.function)
+        (begin
+          (tc-flow-add! c c.function 0 value)
+          (tc-flow-unfollowed-decl! ctx c c.function cleanup (!= value 0) true)))
+      (begin
+        (for [role (iterator.range 0 2)]
+          (let
+            [origin : i64 (tc-flow-callee c cleanup role)]
+            [moved : i64 (tc-flow-at-call c origin (& args) 0)]
+            (tc-flow-add! c c.function role moved)
+            ;; What it stores through a `&mut` in `value` may be in any local.
+            (when (= role 1) (tc-flow-add! c c.function tc-flow-aliased moved))))
+        ;; The cleanup calls the resource value itself (a callback resource).
+        (when
+          (!= (bit-and (tc-flow-read! c cleanup tc-flow-called) 1) 0)
+          (cond
+            [(!= c.outside 0) (tc-flow-opaque! c c.function)]
+            [(< arg 0)
+              (when
+                (tc-flow-value-call! ctx c c.function ty 0)
+                (tc-flow-add! c c.function 0 value))]
+            [else
+              (let
+                [unwrapped : i64 (tc-global-effect-unwrap-borrow ctx arg)]
+                [passed : i64 (tc-flow-function ctx c unwrapped)]
+                [param : i64 (tc-flow-param c (tc-flow-name ctx c unwrapped))]
+                (cond
+                  [(!= param 0)
+                    (tc-flow-add! c c.function tc-flow-called param)]
+                  [(begin
+                    (tc-flow-want! c passed (& (effect_words.new)) value)
+                    (and
+                      (= (tc-flow-kind! ctx c passed) 1)
+                      (= (tc-flow-read! c passed tc-flow-called) 0)))
+                    (tc-flow-run!
+                      c
+                      c.function
+                      passed
+                      (& (effect_words.new))
+                      value)
+                    (when
+                      (and (< passed -1) (!= (tc-flow-read! c passed 1) 0))
+                      (tc-flow-add!
+                        c
+                        c.function
+                        tc-flow-aliased
+                        tc-flow-unknown))]
+                  [else
+                    (when
+                      (tc-flow-value-call!
+                        ctx
+                        c
+                        c.function
+                        (tc-flow-callback-type ctx c cleanup 0 unwrapped)
+                        0)
+                      (tc-flow-add! c c.function 0 value))]))]))))))
 
 ;; What calls of each of the first `count` declarations do in any program, for
 ;; its interface row.
@@ -118170,7 +118796,7 @@
                     [_ false]))
                   3
                   (match (ast.ast-decl-unwrapped-ref (& decl))
-                    [(DefFn _ _ _ _ _ _) 1]
+                    [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _)) 1]
                     ;; Its generated cleanup function.
                     [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
                          (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
@@ -118206,15 +118832,7 @@
               (if (= (bit-and (tc-flow-read! c (- -2 lambda) tc-flow-slot) 1) 0)
                 (- -2 lambda)
                 -1)]
-            [(or
-                (tc-global-function-symbol? ctx handle)
-                (and
-                  (csym.compiler-symbols-handle-found? handle)
-                  (>=
-                    (csym.compiler-symbol-handle-kind handle)
-                    (csym.compiler-symbol-kind-struct-cleanup))))
-              (csym.compiler-symbol-handle-index handle)]
-            [else -1]))]
+            [else (tc-flow-decl-handle-index ctx handle)]))]
       [_ -1])))
 
 ;; `origin` of a callee, for a call whose arguments have origins `args`, and
@@ -118449,34 +119067,33 @@
           (tc-flow-add! c at tc-flow-result (bit-or held (tc-flow-allocated c)))]
         [else
           (tc-flow-add! c at tc-flow-result (tc-flow-allocated c))
-          (tc-flow-unfollowed!
-            c
-            at
-            (if (and
-              calls?
-              (>= function 0)
-              (not (tc-flow-node-keeps? ctx c.graph.indirect function)))
-              held
-              (bit-or held (tc-flow-allocated c)))
-            (cond
-              [(not calls?) true]
-              [(>= function 0) true]
-              [builtin? false]
-              ;; The reader of a row knows which functions there are.
-              [(and
-                (= c.subject -2)
-                (not
-                  (tc-flow-takes-handle?
-                    ctx
-                    (tc-global-effect-known-type ctx c site c.bindings.len))))
-                (tc-flow-add! c at 0 tli.tli-call-flow-values)
-                false]
-              [(= c.subject -2) true]
-              [else
-                (tc-flow-value-keeps?
+          (cond
+            [(not calls?)
+              (tc-flow-unfollowed!
+                c
+                at
+                (bit-or held (tc-flow-allocated c))
+                true)]
+            [(>= function 0)
+              (tc-flow-unfollowed! c at held true)
+              (tc-flow-unfollowed-decl! ctx c at function false false)]
+            [builtin?
+              (tc-flow-unfollowed!
+                c
+                at
+                (bit-or held (tc-flow-allocated c))
+                false)]
+            [else
+              (tc-flow-unfollowed!
+                c
+                at
+                (bit-or held (tc-flow-allocated c))
+                (tc-flow-value-call!
                   ctx
+                  c
+                  at
                   (tc-global-effect-known-type ctx c site c.bindings.len)
-                  args.len)]))])
+                  args.len))])])
       (for [index (iterator.range 0 args.len)]
         (let
           [arg : i64
@@ -118531,7 +119148,18 @@
               (when
                 (and calls? (< passed -1) (!= (tc-flow-read! c passed 1) 0))
                 (tc-flow-add! c c.function tc-flow-aliased tc-flow-unknown))]
-            [else (tc-flow-unfollowed! c at held true)])))
+            [else
+              (let
+                [keeps? : bool
+                  (if calls?
+                    (tc-flow-value-call!
+                      ctx
+                      c
+                      at
+                      (tc-flow-callback-type ctx c function index arg)
+                      0)
+                    true)]
+                (tc-flow-unfollowed! c at held keeps?))])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
       (tc-flow-add! c c.function tc-flow-called own)
       (for [sink (iterator.range 0 2)]
@@ -118820,6 +119448,26 @@
             (tc-flow-scan! ctx c at))
           (-= at 1))))))
 
+;; Propagate wanted-parameter / owner mask `wanted` to declaration `callee`.
+(define (tc-flow-want-mask!
+  [c : (&mut c TcGlobalEffectCollector)]
+  [callee : i64]
+  [wanted : i64]) : unit
+  (when
+    (and (= c.outside 0) (>= callee 0))
+    (let
+      [key : i64 (+ callee tc-flow-wanted)]
+      [known : i64 (tc-flow-get c key 0)]
+      [next : i64 (bit-or known wanted)]
+      (when
+        (!= next known)
+        (+= c.clock 1)
+        (tc_i64_i64_map.insert-ref! (&mut c.flow) (* key 8) next)
+        (tc_i64_i64_map.insert-ref!
+          (&mut c.flow)
+          (+ (* key 8) tc-flow-changed)
+          c.clock)))))
+
 ;; Call flow: `callee` is given `args`, and `rest` at any other parameter. Its
 ;; scan follows only parameters that were given content, and what it keeps of
 ;; its own allocations only where that is asked for (`tc-flow-owner`); it starts
@@ -118832,8 +119480,7 @@
   (when
     (and (= c.outside 0) (>= callee 0))
     (let
-      [key : i64 (+ callee tc-flow-wanted)]
-      [known : i64 (tc-flow-get c key 0)]
+      [known : i64 (tc-flow-get c (+ callee tc-flow-wanted) 0)]
       [wanted : i64
         (if (= (bit-and c.selected tc-flow-seen) 0)
           known
@@ -118853,14 +119500,7 @@
                 -1))
             0)
           (set! wanted (bit-or wanted (shl 1 index)))))
-      (when
-        (!= wanted known)
-        (+= c.clock 1)
-        (tc_i64_i64_map.insert-ref! (&mut c.flow) (* key 8) wanted)
-        (tc_i64_i64_map.insert-ref!
-          (&mut c.flow)
-          (+ (* key 8) tc-flow-changed)
-          c.clock)))))
+      (tc-flow-want-mask! c callee wanted))))
 
 ;; Whether pending function `at` is unscanned, or a function that its last scan
 ;; read changed since.
@@ -119199,13 +119839,19 @@
         (when
           (and (>= node 0) b2)
           (let
+            [rewound? : bool
+              (and
+                (= query.kind 0)
+                (= query.index tc-arena-store-rewound-index))]
             [global : effect_words.Vec
               (if (= query.kind 1)
                 (effect_words.new)
                 (tc-arena-store-witness!
                   state
                   node
-                  (tc-arena-store-global-key indirect)))]
+                  (if rewound?
+                    tc-arena-store-hidden-key
+                    (tc-arena-store-global-key indirect))))]
             [path : effect_words.Vec
               (if (or
                 (= query.kind 1)
@@ -119221,6 +119867,7 @@
                 ;; Copies of one macro's call report it once.
                 (!= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
                 (or
+                  rewound?
                   (>= query.exempt 0)
                   (begin
                     (when
@@ -119240,20 +119887,27 @@
                   [message : String
                     (tc-kind-message
                       (RegionEscape)
-                      (if (>= query.kind 2)
-                        ""
-                        (str_cat.str-cat
-                          "typecheck: cannot call `"
-                          (tc-global-effect-node-name ctx query.callee)
-                          "` here: it allocates in the active arena and may store an allocation "
-                          (if (= query.kind 0)
-                            "into a global"
-                            "through this argument")
-                          ", which would outlive the arena (via "
-                          (tc-arena-store-chain ctx (& path))
-                          ")"
-                          (tc-arena-store-handle-hint ctx state (& path))
-                          "; region value would escape")))]
+                      (cond
+                        [rewound?
+                          (tc-arena-store-rewound-message
+                            ctx
+                            indirect
+                            query.callee
+                            (& path))]
+                        [(>= query.kind 2) ""]
+                        [else
+                          (str_cat.str-cat
+                            "typecheck: cannot call `"
+                            (tc-global-effect-node-name ctx query.callee)
+                            "` here: it allocates in the active arena and may store an allocation "
+                            (if (= query.kind 0)
+                              "into a global"
+                              "through this argument")
+                            ", which would outlive the arena (via "
+                            (tc-arena-store-chain ctx (& path))
+                            ")"
+                            (tc-arena-store-handle-hint ctx state (& path))
+                            "; region value would escape")]))]
                   [located : String
                     (if (>= query.kind 2)
                       (tc-callback-arena-error
@@ -119273,7 +119927,9 @@
                       query.source-path)))))
             ;; A module interface names what passed (#11694).
             (unless
-              (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
+              (or
+                rewound?
+                (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1))
               (tc-arena-store-assume! state node))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     ;; Each query is answered once, by the check that queued it.
@@ -121834,7 +122490,6 @@
   (macro-splice-generation-mark i64)
   (macro-splice-generation-retired-mark i64)
   (macro-decl-generation-escape-capacity i64)
-  (macro-decl-generation-escape-kinds (__tl_dyn-array i64))
   (macro-decl-generation-escape-keys (__tl_dyn-array i64))
   (macro-decl-generation-escape-count i64)
   (macro-decl-generation-escape-overflow bool)
@@ -121842,6 +122497,8 @@
   (macro-expand-program-structurally-changed bool)
   (macro-active-decl-owner-id i64)
   (macro-active-decl-provenance-id i64)
+  ;; What a program that imports the entry file calls it.
+  (macro-entry-module-id i64)
   (macro-dependency-catalog-handle cload.CompilerLoadDependencyCatalogHandle)
   ;; Source-name provenance IDs repeat across every use of a dependency macro.
   ;; Cache their catalog slot in this compile-job-owned walk state so the hot
@@ -122022,11 +122679,11 @@
     0
     32
     (__tl_make-array i64 32)
-    (__tl_make-array i64 32)
     0
     false
     false
     false
+    cbi.compiler-builtin-id-fix-empty
     cbi.compiler-builtin-id-fix-empty
     cbi.compiler-builtin-id-fix-empty
     (cload.compiler-load-session-state-dependency-catalog-handle
@@ -123327,9 +123984,9 @@
 ;; R3-P1's generation covers ordinary firing declarations, whose entire product
 ;; is the survivor the copy-out persists. An IMPORT-PLACEHOLDER expansion is
 ;; different: besides its survivor it records the generated module in a
-;; whole-RUN memo (`macro-generated-module-memo-*`,
-;; `macro-generated-decls-memo-*`), and a later splice reads that entry -- and,
-;; on a module-memo hit, SPLICES the recorded catalog straight into the program.
+;; whole-RUN memo (`macro-generated-module-memo-*`), and a later splice reads
+;; that entry -- and, on a memo hit, SPLICES the recorded catalog straight into
+;; the program.
 ;; Those entries are built from the arena current at record time, so without
 ;; this they are a use-after-free two splices later.
 ;;
@@ -123349,12 +124006,9 @@
   (tc-macro-walk-set! state macro-decl-generation-escape-count 0)
   (tc-macro-walk-set! state macro-decl-generation-escape-overflow false))
 
-;: Record that memo `kind` (1 = generated-module memo, 2 = generated-decls memo)
-;: now holds declaration lists owned by the live declaration generation.
-(define (macro-decl-generation-escape-note!
-  [state : TcMacroState]
-  [kind : i64]
-  [key : i64]) : unit
+;: Record that entry `key` of the generated-module memo now holds declaration
+;: lists owned by the live declaration generation.
+(define (macro-decl-generation-escape-note! [state : TcMacroState] [key : i64]) : unit
   (if (not (tc-macro-walk-field state macro-decl-generation-active))
     unit
     (if (>=
@@ -123364,11 +124018,8 @@
       (let
         [count : i64
           (tc-macro-walk-field state macro-decl-generation-escape-count)]
-        [kinds : (__tl_dyn-array i64)
-          (tc-macro-walk-field state macro-decl-generation-escape-kinds)]
         [keys : (__tl_dyn-array i64)
           (tc-macro-walk-field state macro-decl-generation-escape-keys)]
-        (set! (array-ref kinds count) kind)
         (set! (array-ref keys count) key)
         (tc-macro-walk-set!
           state
@@ -127290,37 +127941,6 @@
     [(Unsafe inner-box) (macro-decl-import? inner-box)]
     [_ false]))
 
-(define (macro-decls-contain-generated-key?
-  [decls : (& ast.AstDeclList)]
-  [key : (& str)]) : bool
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 count)]
-      (when
-        (macro-decl-generated-key?
-          (ast.ast-decl-list-ref-borrowed decls index)
-          key)
-        (return true)))
-    false))
-
-(define (macro-decls-filter-generated-key
-  [decls : (& ast.AstDeclList)]
-  [key : (& str)]) : ast.AstDeclList
-  (let
-    [out : ast.AstDeclList (ast.ast-decl-list-new)]
-    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        (when
-          (and
-            (macro-decl-generated-key? decl key)
-            (not (macro-decl-import? decl)))
-          (ast.ast-decl-list-push-from
-            (&mut out)
-            (& decls.slots)
-            (+ decls.offset index)))))
-    out))
-
 (define (macro-decl-list-contains-structural?
   [decls : (& ast.AstDeclList)]
   [want : (& ast.AstDecl)]) : bool
@@ -127331,49 +127951,6 @@
         (spec.gen-decl-eq? (ast.ast-decl-list-ref-borrowed decls index) want)
         (return true)))
     false))
-
-(define (macro-module-replay-marker-decls
-  [target-module-id : i64]
-  [owner-module-id : i64]
-  [alias : ast.AstMaybeImportAlias]
-  [span : ast.AstSourceSpan]
-  [generated-body : (& ast.AstDeclList)]
-  [existing-body : (& ast.AstDeclList)]) : ast.AstDeclList
-  (let
-    [marker-decls : ast.AstDeclList
-      (macro-module-import-marker-decls target-module-id alias span)]
-    [missing-imports : ast.AstDeclList (ast.ast-decl-list-new)]
-    [missing-visible : ast.AstDeclList (ast.ast-decl-list-new)]
-    (for [index (iterator.range 0 (ast.ast-decl-list-len generated-body))]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
-        (if (macro-decl-import? decl)
-          (unless
-            (macro-decl-list-contains-structural? existing-body decl)
-            (ast.ast-decl-list-push-from
-              (&mut missing-imports)
-              (& generated-body.slots)
-              (+ generated-body.offset index)))
-          (match (macro-generated-visible-name decl)
-            [(Some name)
-              (match (macro-find-generated-visible-decl existing-body name)
-                [(Some _) unit]
-                [(No)
-                  (ast.ast-decl-list-push-from
-                    (&mut missing-visible)
-                    (& generated-body.slots)
-                    (+ generated-body.offset index))])]
-            [(None) unit]))))
-    (if (and (= missing-imports.len 0) (= missing-visible.len 0))
-      marker-decls
-      (macro-decl-list-append
-        (&
-          (ast.ast-decl-list-prepend-builder
-            (ast.ast-decl-module-id target-module-id)
-            (macro-decl-list-append (& missing-imports) missing-visible)))
-        (ast.ast-decl-list-prepend-builder
-          (ast.ast-decl-module-id owner-module-id)
-          marker-decls)))))
 
 (define (macro-find-generated-identity-module-in
   [decls : (& ast.AstDeclList)]
@@ -127394,22 +127971,6 @@
                 (macro-decl-generated-key? decl identity))
               (return (Some current)))])))
     (No)))
-
-(defenum MacroMaybeAstDecl
-  (No)
-  (Some i64))
-
-(defenum MacroGeneratedTargetReplayScan
-  (NoRelevant)
-  (AllMatched)
-  (MissingOnly)
-  (Incompatible))
-
-(defenum MacroGeneratedTargetReplay
-  (NoReplay)
-  (ReplayCompatible)
-  (ReplayAppendMissing)
-  (ReplayIncompatible))
 
 ;; Content-addressed module memo (plan P1). Program-global, spanning every file
 ;; and module: a generated module is expanded + materialized exactly once per
@@ -127568,7 +128129,7 @@
     ;; key so the copy-out re-persists this entry into the pool's base arena
     ;; before the generation dies.
     [_escape : unit
-      (macro-decl-generation-escape-note! state 1 (+ identity-id 1))]
+      (macro-decl-generation-escape-note! state (+ identity-id 1))]
     [_ensure : unit (macro-generated-module-memo-ensure! state)]
     [cursor : i64 (macro-generated-module-memo-bucket state identity-id)]
     [slot-state : TcMacroState state]
@@ -127667,11 +128228,6 @@
             cbi.compiler-builtin-id-fix-empty))]
       [(Empty) (ResultTcEnv.Ok base-env)])))
 
-(defenum MacroMaybeSpliceDecls
-  (No)
-  (Equal i64)
-  (Incompatible))
-
 ;; Decls-macro splice memo. A Decls-position macro call splices its generated
 ;; declarations inline, and the demand-driven walk rebuilds the whole-program
 ;; symbols right after every splice -- so a second call with the same generated
@@ -127685,12 +128241,28 @@
 ;; gen-register-generated-decl. Same lifecycle as the module memo: reset per
 ;; program, self-clears on intern-generation change. Admission is scoped by
 ;; the owning module and output segment as well as the expansion identity.
+;;
+;; The same table keeps what Module macros generated here: `owner` is the
+;; module, `generation` -1 and `name` the interned row name: one row for a module
+;; that one made (`macro-whole-module-name`) and one per named declaration and
+;; import added to a module that was there (`macro-generated-row-name`). A second
+;; expansion into the module, here or in a program that reads this one's `.tli`,
+;; compares with the row: by then the declarations' own bodies have expanded
+;; further.
+(defstruct TcMacroGeneratedRow
+  (owner i64)
+  (name i64)
+  (digest i64)
+  (generation i64)
+  (path-id i64)
+  (line i64))
+
+(import (vector.vector TcMacroGeneratedRow core) as generated_rows)
+
 (defstruct TcMacroGeneratedDeclsStateData
-  (capacity i64)
-  (keys (__tl_dyn-array i64))
-  (decls (__tl_dyn-array ast.AstDeclList))
-  (producer-generations (__tl_dyn-array i64))
-  (count i64)
+  ;; The (owner, name) pair id -> its row.
+  (slots tc_i64_i64_map.Map)
+  (rows generated_rows.Vec)
   (owner-table-id i64)
   (owner-reset-generation i64)
   (ready bool))
@@ -127702,11 +128274,8 @@
     TcMacroGeneratedDeclsStateData
     tc-macro-state-slot-generated-decls
     (TcMacroGeneratedDeclsStateData
-      1024
-      (__tl_make-array i64 0)
-      (__tl_make-array ast.AstDeclList 0)
-      (__tl_make-array i64 0)
-      0
+      (tc_i64_i64_map.new)
+      (generated_rows.new)
       -1
       -1
       false)))
@@ -127719,51 +128288,20 @@
   (let
     [table-id : i64 (tc-macro-state-source-name-table-id state)]
     [reset-generation : i64 (tc-macro-state-source-name-reset-generation state)]
-    [memo : (MutPtr TcMacroGeneratedDeclsStateData)
-      (tc-macro-generated-decls-state-ptr state)]
-    (unsafe
-      (if (and
-        (deref memo).ready
-        (= (deref memo).owner-table-id table-id)
-        (= (deref memo).owner-reset-generation reset-generation))
-        unit
-        (let
-          [owner : i64 (tc-macro-state-owner-arena state)]
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle owner))
-            (let
-              [_allocate : unit
-                (unless
-                  (= (array-length (deref memo).keys) (deref memo).capacity)
-                  (set!
-                    (deref memo).keys
-                    (__tl_make-array i64 (deref memo).capacity))
-                  (set!
-                    (deref memo).decls
-                    (__tl_make-array ast.AstDeclList (deref memo).capacity))
-                  (set!
-                    (deref memo).producer-generations
-                    (__tl_make-array i64 (deref memo).capacity)))]
-              [i : i64 0]
-              ;; Re-arming clears only the keys. Every read of `decls` needs a
-              ;; matching key and `put!` replaces the element, so a previous
-              ;; generation's lists are never read; refilling them would leave
-              ;; `capacity` dead lists in the owner arena on every re-arm.
-              (while (< i (deref memo).capacity)
-                (set! (array-ref (deref memo).keys i) 0)
-                (set! i (+ i 1)))
-              (set! (deref memo).count 0)
-              (set! (deref memo).owner-table-id table-id)
-              (set! (deref memo).owner-reset-generation reset-generation)
-              (set! (deref memo).ready true))))))))
-
-(define (macro-generated-decls-memo-bucket
-  [state : TcMacroState]
-  [identity-id : i64]) : i64
-  (bit-and
-    (* identity-id 2654435761)
-    (- (tc-macro-generated-decls-state-ref (& state)).capacity 1)))
+    [address : i64 (tc-macro-generated-decls-state-address state)]
+    [memo : TcMacroGeneratedDeclsStateData
+      (tc-state-cell-read address TcMacroGeneratedDeclsStateData)]
+    (unless
+      (and
+        memo.ready
+        (= memo.owner-table-id table-id)
+        (= memo.owner-reset-generation reset-generation))
+      (tc_i64_i64_map.clear-ref! (&mut memo.slots))
+      (set! memo.rows.len 0)
+      (set! memo.owner-table-id table-id)
+      (set! memo.owner-reset-generation reset-generation)
+      (set! memo.ready true)
+      (tc-state-cell-write! address TcMacroGeneratedDeclsStateData memo))))
 
 ;; Decls output is installed in the module that owns it: the consuming module,
 ;; or the module named by the latest `(module ...)` marker. Admission is per
@@ -127784,115 +128322,95 @@
       owner
       segment)))
 
-(define (macro-generated-decls-identity-id
+;: The row of NAME in OWNER, or -1.
+(define (macro-generated-row-slot
   [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]) : i64
-  (cis.intern-structural-key-raw
-    (cis.intern-structural-session-composite-pair-key
-      (tc-macro-state-structural-session state)
-      scope
-      (tc-macro-identity-intern-for-state state identity))))
-
-(define (macro-generated-decls-memo-lookup-slot
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]) : i64
+  [owner : i64]
+  [name-id : i64]) : i64
+  (macro-generated-decls-memo-ensure! state)
   (let
-    [identity-id : i64 (macro-generated-decls-identity-id state scope identity)]
-    [_ensure : unit (macro-generated-decls-memo-ensure! state)]
-    [memo : (& state TcMacroGeneratedDeclsStateData)
-      (tc-macro-generated-decls-state-ref (& state))]
-    [cursor : i64 (macro-generated-decls-memo-bucket state identity-id)]
-    [key : i64 (+ identity-id 1)]
-    [steps : i64 0]
-    (while (< steps memo.capacity)
-      (let
-        [slot : i64 (array-ref memo.keys cursor)]
-        (cond
-          [(= slot 0) (return -1)]
-          [(= slot key) (return cursor)]
-          [else
-            (set! cursor (bit-and (+ cursor 1) (- memo.capacity 1)))
-            (+= steps 1)])))
-    -1))
+    [memo (tc-macro-generated-decls-state-ref (& state))]
+    (tc_i64_i64_map.get-value-or
+      (& memo.slots)
+      (macro-decls-segment-scope state owner name-id)
+      -1)))
 
-(define (macro-generated-decls-memo-decl-len
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]) : i64
+(define (macro-generated-row-at [state : TcMacroState] [slot : i64]) : TcMacroGeneratedRow
   (let
-    [slot : i64 (macro-generated-decls-memo-lookup-slot state scope identity)]
-    (if (< slot 0)
+    [memo (tc-macro-generated-decls-state-ref (& state))]
+    (array-ref memo.rows.slots slot)))
+
+(define (macro-generated-row-put!
+  [state : TcMacroState]
+  [row : TcMacroGeneratedRow]) : unit
+  (let
+    [slot : i64 (macro-generated-row-slot state row.owner row.name)]
+    [address : i64 (tc-macro-generated-decls-state-address state)]
+    [memo : TcMacroGeneratedDeclsStateData
+      (tc-state-cell-read address TcMacroGeneratedDeclsStateData)]
+    (if (>= slot 0)
+      (set! (array-ref memo.rows.slots slot) row)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+        (tc_i64_i64_map.insert-ref!
+          (&mut memo.slots)
+          (macro-decls-segment-scope state row.owner row.name)
+          memo.rows.len)
+        (generated_rows.push-ref! (&mut memo.rows) row)
+        (tc-state-cell-write! address TcMacroGeneratedDeclsStateData memo)))))
+
+(define (macro-generated-row-note!
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]
+  [digest : i64]
+  [path-id : i64]
+  [span : ast.AstSourceSpan]) : unit
+  (macro-generated-row-put!
+    (tc-context-macro-state ctx)
+    (TcMacroGeneratedRow
+      module-id
+      name-id
+      digest
       -1
-      (let
-        [memo : (& state TcMacroGeneratedDeclsStateData)
-          (tc-macro-generated-decls-state-ref (& state))]
-        (ast.ast-decl-list-len (& (array-ref memo.decls slot)))))))
+      path-id
+      (ast.ast-source-span-start-line span))))
 
-(define (macro-generated-decls-memo-check
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]
-  [wrapped : (& wrapped ast.AstDeclList)]) : MacroMaybeSpliceDecls
-  (let
-    [slot : i64 (macro-generated-decls-memo-lookup-slot state scope identity)]
-    (if (< slot 0)
-      (No)
-      (let
-        [memo : (& state TcMacroGeneratedDeclsStateData)
-          (tc-macro-generated-decls-state-ref (& state))]
-        (if (macro-generated-decls-splice-equal?
-          (& (array-ref memo.decls slot))
-          wrapped)
-          (Equal (array-ref memo.producer-generations slot))
-          (Incompatible))))))
+(defenum TcGeneratedKnown
+  (Unknown)
+  ;; The content and the file and line that generated it; of an interface, its
+  ;; source file and -1.
+  (Known i64 i64 i64))
 
-(define (macro-generated-decls-memo-put!
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]
-  [decls : (& ast.AstDeclList)]
-  [producer-generation : i64]) : unit
+;: What this program, or an interface it reads, generated as NAME-ID in the
+;: module.
+(define (macro-generated-known
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]) : TcGeneratedKnown
   (let
-    [identity-id : i64 (macro-generated-decls-identity-id state scope identity)]
-    ;; R3-P2b: see macro-generated-module-memo-put!.
-    [_escape : unit
-      (macro-decl-generation-escape-note! state 2 (+ identity-id 1))]
-    [_ensure : unit (macro-generated-decls-memo-ensure! state)]
-    [memo : (MutPtr TcMacroGeneratedDeclsStateData)
-      (tc-macro-generated-decls-state-ptr state)]
-    (unsafe
-      (if (>= (* (deref memo).count 2) (deref memo).capacity)
-        unit
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [slot : i64 (macro-generated-row-slot state module-id name-id)]
+    (if (>= slot 0)
+      (let
+        [row : TcMacroGeneratedRow (macro-generated-row-at state slot)]
+        (Known row.digest row.path-id row.line))
+      (tc-with-tli-facts
+        [facts ctx]
+        (Unknown)
         (let
-          [cursor : i64 (macro-generated-decls-memo-bucket state identity-id)]
-          [key : i64 (+ identity-id 1)]
-          [steps : i64 0]
-          [done : bool false]
-          (while (if done
-            false
-            (< steps (deref memo).capacity))
-            (let
-              [slot : i64 (array-ref (deref memo).keys cursor)]
-              (if (or (= slot 0) (= slot key))
-                (begin
-                  (when
-                    (= slot 0)
-                    (set! (array-ref (deref memo).keys cursor) key)
-                    (set! (deref memo).count (+ (deref memo).count 1)))
-                  (set!
-                    (array-ref (deref memo).decls cursor)
-                    (ast.clone-ast-decl-list decls))
-                  (set!
-                    (array-ref (deref memo).producer-generations cursor)
-                    producer-generation)
-                  (set! done true))
-                (begin
-                  (set!
-                    cursor
-                    (bit-and (+ cursor 1) (- (deref memo).capacity 1)))
-                  (set! steps (+ steps 1)))))))))))
+          [at : i64
+            (tli_hydrate.tli-hydrated-generated-slot
+              (& facts)
+              module-id
+              name-id)]
+          (if (< at 0)
+            (Unknown)
+            (Known
+              (array-ref facts.generated.slots at).digest
+              (array-ref facts.generated.slots at).place-id
+              -1)))))))
 
 ;; R3-P2b: move one memoized declaration list out of the live declaration
 ;; generation and into the pool's base arena, in place, with the caller's id
@@ -127931,23 +128449,6 @@
 ;: Re-persist every memo entry this declaration's expansion recorded. Runs after
 ;: the survivor's copy-out, with the same maps, and leaves the pool's base arena
 ;: head published.
-;; Structural equality between two Decls-macro splices, mirroring the
-;; per-declaration gen-decl-eq? comparison gen-register-generated-decl applies
-;; in gen-normalize: unwrap the generated-meta wrappers and compare templates.
-(define (macro-generated-decls-splice-equal?
-  [a : (& ast.AstDeclList)]
-  [b : (& ast.AstDeclList)]) : bool
-  (let
-    [count : i64 (ast.ast-decl-list-len a)]
-    (when (!= count (ast.ast-decl-list-len b)) (return false))
-    (for [index (iterator.range 0 count)]
-      (unless
-        (spec.gen-decl-eq?
-          (ast.ast-decl-list-ref-borrowed a index)
-          (ast.ast-decl-list-ref-borrowed b index))
-        (return false)))
-    true))
-
 (define (macro-generated-decls-splice-first-item
   [decls : (& decls ast.AstDeclList)]) : String
   (if (<= (ast.ast-decl-list-len decls) 0)
@@ -127970,39 +128471,50 @@
   [pools : (& pools ast.AstNodePoolContext)]
   [job : TcJobState]
   [state : TcMacroState]
-  [scope : i64]
+  [module-id : i64]
+  [segment : i64]
   [identity : (& str)]
   [wrapped : (& wrapped ast.AstDeclList)]
   [call-id : i64]) : MacroDeclsSpliceAdmission
-  (match (macro-generated-decls-memo-check state scope identity wrapped)
-    [(No)
-      (macro-generated-decls-memo-put!
-        state
-        scope
-        identity
-        wrapped
-        (macro-segmented-program-next-generation job))
-      (SpliceAdmission true false)]
-    [(Equal generation)
-      (SpliceAdmission
-        false
-        (macro-segmented-program-expansion-active? job generation))]
-    [(Incompatible)
-      (SpliceAdmissionError
-        (let
-          [diag : cdiag.CompilerDiagnostic
-            (spec.gen-incompatible-diag
-              (macro-generated-decls-splice-first-item wrapped)
-              (macro-decls-generated-key identity))]
-          [located : cdiag.CompilerDiagnostic
-            (tc-expr-id-diag
-              pools
-              call-id
-              (cdiag.compiler-diagnostic-typecheck-error-text (& diag)))]
-          (box
-            (cdiag.compiler-diagnostic-with-primary-span
-              (& diag)
-              (cdiag.compiler-diagnostic-primary-span located)))))]))
+  (let
+    [name-id : i64 (tc-macro-identity-intern-for-state state identity)]
+    [scope : i64 (macro-decls-segment-scope state module-id segment)]
+    [digest : i64 (digest.decls-digest wrapped (digest.Names module-id -1))]
+    [slot : i64 (macro-generated-row-slot state scope name-id)]
+    (cond
+      [(< slot 0)
+        (macro-generated-row-put!
+          state
+          (TcMacroGeneratedRow
+            scope
+            name-id
+            digest
+            (macro-segmented-program-next-generation job)
+            -1
+            0))
+        (SpliceAdmission true false)]
+      [(= (macro-generated-row-at state slot).digest digest)
+        (SpliceAdmission
+          false
+          (macro-segmented-program-expansion-active?
+            job
+            (macro-generated-row-at state slot).generation))]
+      [else
+        (SpliceAdmissionError
+          (let
+            [diag : cdiag.CompilerDiagnostic
+              (spec.gen-incompatible-diag
+                (macro-generated-decls-splice-first-item wrapped)
+                (macro-decls-generated-key identity))]
+            [located : cdiag.CompilerDiagnostic
+              (tc-expr-id-diag
+                pools
+                call-id
+                (cdiag.compiler-diagnostic-typecheck-error-text (& diag)))]
+            (box
+              (cdiag.compiler-diagnostic-with-primary-span
+                (& diag)
+                (cdiag.compiler-diagnostic-primary-span located)))))])))
 
 (defstruct MacroDeclsSpliceGroup
   (owner i64)
@@ -128079,7 +128591,8 @@
           pools
           job
           state
-          (macro-decls-segment-scope state group.owner group.segment)
+          group.owner
+          group.segment
           (& identity)
           (& group.decls)
           call-id)
@@ -128145,7 +128658,8 @@
     pools
     job
     (tc-job-state-macro-state job)
-    (macro-decls-segment-scope (tc-job-state-macro-state job) module-id 0)
+    module-id
+    0
     (& identity)
     (& wrapped)
     call-id)
@@ -128186,74 +128700,6 @@
   (if (and (macro-decl-generated? decl) (not (macro-decl-import? decl)))
     (spec.gen-decl-visible-name decl)
     (None)))
-
-(define (macro-find-generated-visible-decl
-  [decls : (& ast.AstDeclList)]
-  [name : String]) : MacroMaybeAstDecl
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 count)]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        (match (macro-generated-visible-name decl)
-          [(Some candidate)
-            (when (string.eq candidate name) (return (Some index)))]
-          [(None) unit])))
-    (No)))
-
-(define (macro-generated-target-replay-scan-step
-  [state : MacroGeneratedTargetReplayScan]
-  [matched? : bool]
-  [same? : bool]) : MacroGeneratedTargetReplayScan
-  (if matched?
-    (if same?
-      (match state
-        [(or (NoRelevant) (AllMatched)) (AllMatched)]
-        [(or (MissingOnly) (Incompatible)) (Incompatible)])
-      (Incompatible))
-    (match state
-      [(or (NoRelevant) (AllMatched) (MissingOnly)) (MissingOnly)]
-      [(Incompatible) (Incompatible)])))
-
-(define (macro-generated-target-replay-scan-in
-  [existing-body : (& ast.AstDeclList)]
-  [generated-body : (& ast.AstDeclList)]
-  [state : MacroGeneratedTargetReplayScan]) : MacroGeneratedTargetReplayScan
-  (let
-    [count : i64 (ast.ast-decl-list-len generated-body)]
-    [out : MacroGeneratedTargetReplayScan state]
-    (for [index (iterator.range 0 count)]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
-        (match (macro-generated-visible-name decl)
-          [(Some name)
-            (set!
-              out
-              (match (macro-find-generated-visible-decl existing-body name)
-                [(Some existing-index)
-                  (macro-generated-target-replay-scan-step
-                    out
-                    true
-                    (spec.gen-decl-eq?
-                      (ast.ast-decl-list-ref-borrowed
-                        existing-body
-                        existing-index)
-                      decl))]
-                [(No) (macro-generated-target-replay-scan-step out false false)]))]
-          [(None) unit])))
-    out))
-
-(define (macro-generated-target-replay
-  [existing-body : (& ast.AstDeclList)]
-  [generated-body : ast.AstDeclList]) : MacroGeneratedTargetReplay
-  (match (macro-generated-target-replay-scan-in
-    existing-body
-    (& generated-body)
-    (NoRelevant))
-    [(AllMatched) (ReplayCompatible)]
-    [(MissingOnly) (ReplayAppendMissing)]
-    [(Incompatible) (ReplayIncompatible)]
-    [_ (NoReplay)]))
 
 ;; Index cursor: the scan only needs a tag per
 ;; declaration and a module id on the module arm, so the tag is read through a
@@ -132892,6 +133338,45 @@
                                           env.state
                                           macro-name
                                           leading-id)]
+                                      [operand-protected? : bool
+                                        (and
+                                          (>
+                                            (tc-macro-walk-field
+                                              env.state
+                                              macro-expression-operand-depth)
+                                            0)
+                                          (not
+                                            (and
+                                              (or
+                                                tc-macro-hygiene-call-head?
+                                                env.operand?)
+                                              (macro-call-callee-maybe-macro-ref?
+                                                (tc-context-expr-bases ctx)
+                                                env.state
+                                                (& (ast.AstExpr.Var source-id)))
+                                              (match (tc-context-program ctx)
+                                                [(Program decls-box)
+                                                  (match (macro-call-decl
+                                                    (macro-hygiene-definition-context
+                                                      ctx
+                                                      macro-name.definition-module-id)
+                                                    (&
+                                                      (ast.AstExpr.Var
+                                                        source-id))
+                                                    (& (deref decls-box))
+                                                    (&
+                                                      (ast.AstExpr.Var
+                                                        source-id)))
+                                                    [(Ok
+                                                        (MacroMaybeDecl.Some
+                                                          _
+                                                          _
+                                                          _
+                                                          _
+                                                          _
+                                                          _))
+                                                      true]
+                                                    [_ false])]))))]
                                       (cond
                                         ;; A call through a qualifier only the use site supplies is looked up
                                         ;; in the definition context: the ordinary unknown qualified name.
@@ -132906,7 +133391,10 @@
                                             macro-name.definition-module-id
                                             source-id
                                             false)]
-                                        [(or lexical? use-site-alias?)
+                                        [(or
+                                            lexical?
+                                            use-site-alias?
+                                            operand-protected?)
                                           (tc-dotted-name-with-source-id
                                             (tc-macro-state-structural-session
                                               env.state)
@@ -133415,37 +133903,40 @@
                                 (macro-hygiene-prelude-macro-module?
                                   definition-module))]
                             [_ false])]))))))]
+          ;; A macro call in another macro's eagerly expanded operand can meet
+          ;; a binder that enclosing transformer will introduce from caller
+          ;; syntax, after the operand's lexical test has run. Protect the free
+          ;; template name the same way as one a visible local already shadows.
+          [protected? : bool
+            (or
+              captured?
+              (>
+                (tc-macro-walk-field env.state macro-expression-operand-depth)
+                0))]
           (cond
             [(and
-                (or captured? (macro-hygiene-cross-module? ctx macro-name))
-                (let
-                  [registries : (& ctx csym.CompilerRegistries)
-                    (tc-context-registries ctx)]
-                  (match (csym.compiler-registries-lookup-variant-key-id
-                    registries
-                    (csym.compiler-symbol-name-id-key
-                      (if (csym.compiler-symbol-root-module-id?
-                        macro-name.definition-module-id)
-                        source-id
-                        (csym.compiler-composite-pair-key-id
-                          macro-name.definition-module-id
-                          source-id))))
-                    [(Some _) true]
-                    [(None) false])))
+                (or protected? (macro-hygiene-cross-module? ctx macro-name))
+                (tc-bare-variant-declared-name? ctx source-id)
+                (>=
+                  (tc-bare-variant-module-entry
+                    (macro-source-module-id macro-name.definition-module-id)
+                    source-id)
+                  0))
               (macro-hygiene-global-id
                 session
                 macro-name.definition-module-id
                 source-id
                 false)]
             [(or
-                captured?
+                protected?
                 (and
                   tc-macro-hygiene-call-head?
                   (= source-id cbi.compiler-builtin-id-string-length)))
               (cond
-                ;; Only a call head can mean a builtin or prelude macro. In operand
-                ;; position the name may be a binder a nested macro introduces.
-                [(not tc-macro-hygiene-call-head?)
+                ;; Only a call head, or a nested macro operand that may splice
+                ;; the name into call position, can mean a builtin or prelude
+                ;; macro. In ordinary value position the name is a free local.
+                [(not (or tc-macro-hygiene-call-head? env.operand?))
                   (macro-hygiene-free-local-id env macro-name depth source-id)]
                 [else
                   (let
@@ -147893,17 +148384,6 @@
             [_ "typecheck: module-scope macro call has a non-symbol head"])]
         [_ "typecheck: module-scope macro placeholder is not a call"]))))
 
-(define (macro-module-incompatible-output-diag
-  [call-expr : (& ast.AstExpr)]
-  [identity : (& str)]) : cdiag.CompilerDiagnostic
-  (ctfe_support.ctfe-diagnostic-at-expr
-    (MacroOutput)
-    call-expr
-    (str_cat.str-cat
-      "typecheck: Module macro output for generated identity "
-      identity
-      " has incompatible payload")))
-
 (define (macro-materialized-record-result
   [state : TcMacroState]
   [identity : (& str)]
@@ -147955,55 +148435,6 @@
         [(None) unit]))
     false))
 
-(define (macro-decl-is-import-ref? [decl : (& ast.AstDecl)]) : bool
-  (match decl
-    [(Import _ _) true]
-    [(Unsafe inner-box) (macro-decl-is-import-ref? (& (deref inner-box)))]
-    [_ false]))
-
-(define (macro-module-hydrated-replay-marker-decls
-  [target-module-id : i64]
-  [owner-module-id : i64]
-  [alias : ast.AstMaybeImportAlias]
-  [span : ast.AstSourceSpan]
-  [generated-body : (& ast.AstDeclList)]
-  [existing-body : (& ast.AstDeclList)]) : ast.AstDeclList
-  (let
-    [marker-decls : ast.AstDeclList
-      (macro-module-import-marker-decls target-module-id alias span)]
-    [missing-imports : ast.AstDeclList (ast.ast-decl-list-new)]
-    [missing-visible : ast.AstDeclList (ast.ast-decl-list-new)]
-    (for [index (iterator.range 0 (ast.ast-decl-list-len generated-body))]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
-        (match (spec.gen-decl-visible-name-id decl)
-          [(Some name-id)
-            (unless
-              (macro-decl-list-has-visible-name-id? existing-body name-id)
-              (ast.ast-decl-list-push-from
-                (&mut missing-visible)
-                (& generated-body.slots)
-                (+ generated-body.offset index)))]
-          [(None)
-            (when
-              (and
-                (macro-decl-is-import-ref? decl)
-                (not (macro-decl-list-contains-structural? existing-body decl)))
-              (ast.ast-decl-list-push-from
-                (&mut missing-imports)
-                (& generated-body.slots)
-                (+ generated-body.offset index)))])))
-    (if (= (ast.ast-decl-list-len (& missing-visible)) 0)
-      marker-decls
-      (macro-decl-list-append
-        (&
-          (ast.ast-decl-list-prepend-builder
-            (ast.ast-decl-module-id target-module-id)
-            (macro-decl-list-append (& missing-imports) missing-visible)))
-        (ast.ast-decl-list-prepend-builder
-          (ast.ast-decl-module-id owner-module-id)
-          marker-decls)))))
-
 (define (macro-expand-module-ok [ctx : TcContext] [expanded : ast.AstDeclList]) : ResultMacroDeclExpansion
   (let
     [paths : ast.AstDeclPathList
@@ -148013,6 +148444,225 @@
         (tc-macro-call-site-state-active-path-id
           (tc-job-state-macro-call-sites (tc-context-job-state ctx))))]
     (Ok expanded paths)))
+
+;: The alias of an import; -1 for a flat one, a macro import without `as` or a
+;: wildcard, which bring their names in directly; -2 for no import.
+(define (macro-import-alias-id [decl : (& ast.AstDecl)]) : i64
+  (match (ast.ast-decl-unwrapped-ref decl)
+    [(Import _ (Spec _ _ _ (Some id) _))
+      (if (= id cbi.compiler-builtin-id-fix-empty)
+        -1
+        id)]
+    [(Import _ _) -1]
+    [_ -2]))
+
+;: What a declaration's row is called: its name, or `import` and the alias. A
+;: flat import has no name to compare under; its digest is one. -1 for what has
+;: neither, such as a test.
+(define (macro-generated-row-name [decl : (& ast.AstDecl)] [digest : i64]) : i64
+  (match (macro-import-alias-id decl)
+    [-2
+      (match (spec.gen-decl-visible-name-id decl)
+        [(Some id) id]
+        [(None) -1])]
+    [-1 (ci.intern (str_cat.str-cat "import " (string.int->string digest)))]
+    [alias
+      (ci.intern
+        (str_cat.str-cat "import " (ast.ast-nominal-name-id-display alias)))]))
+
+(define (macro-module-conflict
+  [call-expr : (& ast.AstExpr)]
+  [identity : (& str)]
+  [module : (& str)]
+  [name-id : i64]
+  [place : (& str)]) : ResultMacroDeclExpansion
+  (Err
+    (box
+      (cdiag.compiler-diagnostic-with-note
+        (ctfe_support.ctfe-diagnostic-at-expr
+          (MacroOutput)
+          call-expr
+          (str_cat.str-cat
+            "typecheck: Module macro output for generated identity "
+            identity
+            " has incompatible payload"))
+        (str_cat.str-cat
+          "the content of "
+          (if (>= name-id 0)
+            (str_cat.str-cat "`" (ci.intern-str name-id) "` in module `")
+            (str_cat.str-cat "module `"))
+          module
+          "` differs from "
+          place)))))
+
+(define (macro-generated-place [place-id : i64] [line : i64]) : String
+  (if (< line 0)
+    (str_cat.str-cat "the one in the interface of " (ci.intern-str place-id))
+    (str_cat.str-cat
+      "the one generated at "
+      (ci.intern-str place-id)
+      ":"
+      (string.int->string line))))
+
+;: The row of a whole module: what a Module macro generated, in order. No
+;: declaration has a space in its name.
+(define (macro-whole-module-name) : i64
+  (ci.intern "whole module"))
+
+;: Expand GENERATED-BODY into TARGET-MODULE-ID, which exists. A module that a
+;: Module macro made takes the same content again and nothing else (SPEC 3.7.1),
+;: for a name there could mean something else after an addition. A vector's, to
+;: which only `sort.vec` adds (E0221), and one that no Module macro made take
+;: more: a declaration they have already must have the same content.
+(define (macro-module-join
+  [ctx : TcContext]
+  [target-module-id : i64]
+  [owner-module-id : i64]
+  [alias : ast.AstMaybeImportAlias]
+  [span : ast.AstSourceSpan]
+  [path-id : i64]
+  [identity : (& str)]
+  [call-expr : (& ast.AstExpr)]
+  ;; Row by row: `output` as the macro wrote it, `generated-body` with imports
+  ;; of modules that exist already resolved, which depends on the load order.
+  [output : (& ast.AstDeclList)]
+  [names : digest.Names]
+  [generated-body : (& ast.AstDeclList)]
+  [existing-body : (& ast.AstDeclList)]
+  [hydrated? : bool]) : ResultMacroDeclExpansion
+  (let
+    [module : String (tc-env-key-name-text target-module-id)]
+    [marker-decls : ast.AstDeclList
+      (macro-module-import-marker-decls target-module-id alias span)]
+    [_whole
+      (match (macro-generated-known
+        ctx
+        target-module-id
+        (macro-whole-module-name))
+        [(Known content place-id line)
+          (cond
+            [(= content (digest.decls-digest output names))
+              (return (macro-expand-module-ok ctx marker-decls))]
+            [(tc-string-prefix? (& module) "stdlib.vector.generated.") unit]
+            [else
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  -1
+                  (& (macro-generated-place place-id line))))])]
+        [(Unknown) unit])]
+    [imports : ast.AstDeclList (ast.ast-decl-list-new)]
+    [visible : ast.AstDeclList (ast.ast-decl-list-new)]
+    [shared? : bool false]
+    [added? : bool false]
+    [new-flat-import : i64 -1]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len generated-body))]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
+        [written (ast.ast-decl-list-ref-borrowed output index)]
+        [import? : bool (macro-decl-import? decl)]
+        [digest : i64 (digest.decl-digest written names)]
+        [name-id : i64 (macro-generated-row-name written digest)]
+        [known : TcGeneratedKnown
+          (if (< name-id 0)
+            (Unknown)
+            (macro-generated-known ctx target-module-id name-id))]
+        [present? : bool
+          (and
+            (not import?)
+            (>= name-id 0)
+            (macro-decl-list-has-visible-name-id? existing-body name-id))]
+        (match (& known)
+          [(Known content place-id line)
+            (when
+              (!= content digest)
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  name-id
+                  (& (macro-generated-place place-id line)))))
+            (when
+              (and added? present? (not hydrated?))
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  name-id
+                  "the one there, which was checked without the additions")))]
+          [(Unknown)
+            (when
+              (and hydrated? present?)
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  name-id
+                  "the declaration there, which no macro generated")))
+            (when
+              (= (macro-import-alias-id written) -1)
+              (set! new-flat-import name-id))
+            (when
+              (>= name-id 0)
+              (macro-generated-row-note!
+                ctx
+                target-module-id
+                name-id
+                digest
+                path-id
+                span))])
+        ;; A library's addition to a module it does not own is known here, but
+        ;; the module does not hold it.
+        (cond
+          [(or import? (< name-id 0)) unit]
+          [(and
+              present?
+              (match known
+                [(Known _ _ _) true]
+                [(Unknown) false]))
+            (set! shared? true)]
+          [else
+            (set! added? true)
+            (ast.ast-decl-list-push-from
+              (&mut visible)
+              (& generated-body.slots)
+              (+ generated-body.offset index))])
+        (when
+          (and
+            import?
+            (not (macro-decl-list-contains-structural? existing-body decl)))
+          (ast.ast-decl-list-push-from
+            (&mut imports)
+            (& generated-body.slots)
+            (+ generated-body.offset index)))))
+    ;; The bodies an interface shares were checked under its own imports, and a
+    ;; name may come from one without an alias.
+    (when
+      (and hydrated? shared? (>= new-flat-import 0))
+      (return
+        (macro-module-conflict
+          call-expr
+          identity
+          (& module)
+          new-flat-import
+          "the imports there")))
+    (macro-expand-module-ok
+      ctx
+      (if (and (= visible.len 0) (or hydrated? (= imports.len 0)))
+        marker-decls
+        (macro-decl-list-append
+          (&
+            (ast.ast-decl-list-prepend-builder
+              (ast.ast-decl-module-id target-module-id)
+              (macro-decl-list-append (& imports) visible)))
+          (ast.ast-decl-list-prepend-builder
+            (ast.ast-decl-module-id owner-module-id)
+            marker-decls))))))
 
 (define (macro-expand-module-materialized
   [ctx : TcContext]
@@ -148079,6 +148729,10 @@
       (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (tc-tli-hydrated-module-provenance-id ctx target-module-id)
         -1)]
+    [names
+      (digest.Names
+        target-module-id
+        (tc-macro-walk-field (tc-context-macro-state ctx) macro-entry-module-id))]
     [result : ResultMacroDeclExpansion
       (match (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (macro-segmented-module-body-scan
@@ -148090,70 +148744,28 @@
             (macro-collect-module-body-decls orig-decls target-module ""))
           (MacroMaybeDeclList.No)))
         [(Some existing-body)
-          (cond
-            [(>= hydrated-prov 0)
-              (macro-expand-module-ok
-                ctx
-                (macro-module-hydrated-replay-marker-decls
-                  target-module-id
-                  module-id
-                  alias
-                  span
-                  (& generated-body)
-                  (& existing-body)))]
-            [else
-              (let
-                [has-key? : bool
-                  (macro-decls-contain-generated-key? existing-body identity)]
-                ;: When `has-key?` is true, the module for this identity is already
-                ;: materialized and recorded in the content-addressed memo, except a
-                ;: syntax-param macro can still collide on one identity with a
-                ;: different payload (detect that via ReplayIncompatible).
-                [replay : MacroGeneratedTargetReplay
-                  (macro-generated-target-replay
-                    existing-body
-                    (macro-decls-filter-generated-key
-                      (& generated-body)
-                      identity))]
-                (match replay
-                  [(ReplayIncompatible)
-                    (Err
-                      (box
-                        (macro-module-incompatible-output-diag
-                          call-expr
-                          identity)))]
-                  [(NoReplay)
-                    (if has-key?
-                      (macro-expand-module-ok
-                        ctx
-                        (macro-module-replay-marker-decls
-                          target-module-id
-                          module-id
-                          alias
-                          span
-                          (& generated-body)
-                          existing-body))
-                      (macro-expand-module-ok
-                        ctx
-                        (macro-decl-list-append
-                          (& materialized)
-                          (ast.ast-decl-list-prepend-builder
-                            (ast.ast-decl-module-id module-id)
-                            (macro-module-import-marker-decls
-                              target-module-id
-                              alias
-                              span)))))]
-                  [_
-                    (macro-expand-module-ok
-                      ctx
-                      (macro-module-replay-marker-decls
-                        target-module-id
-                        module-id
-                        alias
-                        span
-                        (& generated-body)
-                        existing-body))]))])]
+          (macro-module-join
+            ctx
+            target-module-id
+            module-id
+            alias
+            span
+            (ci.intern-borrowed decl-path)
+            identity
+            (& call-expr)
+            (& generated-body-raw)
+            names
+            (& generated-body)
+            (& existing-body)
+            (>= hydrated-prov 0))]
         [(No)
+          (macro-generated-row-note!
+            ctx
+            target-module-id
+            (macro-whole-module-name)
+            (digest.decls-digest (& generated-body-raw) names)
+            (ci.intern-borrowed decl-path)
+            span)
           (macro-expand-module-ok
             ctx
             (macro-decl-list-append
@@ -149261,111 +149873,68 @@
           [state : TcMacroState macro-state]
           [count : i64
             (tc-macro-walk-field state macro-decl-generation-escape-count)]
-          [kinds : (__tl_dyn-array i64)
-            (tc-macro-walk-field state macro-decl-generation-escape-kinds)]
           [keys : (__tl_dyn-array i64)
             (tc-macro-walk-field state macro-decl-generation-escape-keys)]
           (for [index (iterator.range 0 count)]
             (let
-              [kind : i64 (array-ref kinds index)]
               [key : i64 (array-ref keys index)]
-              (if (= kind 1)
+              [memo : TcMacroGeneratedModuleStateData
+                (tc-state-cell-read
+                  (tc-macro-generated-module-state-address state)
+                  TcMacroGeneratedModuleStateData)]
+              [cursor : i64
+                (macro-generated-module-memo-bucket state (- key 1))]
+              [steps : i64 0]
+              [done : bool false]
+              (while (if done
+                false
+                (< steps memo.capacity))
                 (let
-                  [memo : TcMacroGeneratedModuleStateData
-                    (tc-state-cell-read
-                      (tc-macro-generated-module-state-address state)
-                      TcMacroGeneratedModuleStateData)]
-                  [cursor : i64
-                    (macro-generated-module-memo-bucket state (- key 1))]
-                  [steps : i64 0]
-                  [done : bool false]
-                  (while (if done
-                    false
-                    (< steps memo.capacity))
-                    (let
-                      [slot : i64 (array-ref memo.keys cursor)]
-                      (if (= slot 0)
-                        (set! done true)
-                        (if (= slot key)
-                          (begin
-                            (match (replace!
-                              (array-ref memo.catalog-entries cursor)
-                              (Empty))
-                              [(Catalog target-id catalog summary)
-                                (let
-                                  [owned-catalog : ast.AstDeclList
-                                    (macro-decl-generation-persist-decls
-                                      pools
-                                      catalog
-                                      shared-expr-base
-                                      shared-type-base
-                                      expr-map-address
-                                      type-map-address)]
-                                  [owned-summary : ast.AstDeclList
-                                    (macro-decl-generation-persist-decls
-                                      pools
-                                      summary
-                                      shared-expr-base
-                                      shared-type-base
-                                      expr-map-address
-                                      type-map-address)]
-                                  [_resume : unit
-                                    (unsafe
-                                      (arena.tl_arena_set
-                                        (ast.ast-node-pool-context-payload-arena
-                                          pools)))]
-                                  [_store : unit
-                                    (set!
-                                      (array-ref memo.catalog-entries cursor)
-                                      (Catalog
-                                        target-id
-                                        owned-catalog
-                                        owned-summary))]
-                                  unit)]
-                              [(Empty) unit])
-                            (set! done true))
-                          (begin
-                            (set!
-                              cursor
-                              (bit-and (+ cursor 1) (- memo.capacity 1)))
-                            (+= steps 1))))))
-                  unit)
-                (let
-                  [memo : TcMacroGeneratedDeclsStateData
-                    (tc-state-cell-read
-                      (tc-macro-generated-decls-state-address state)
-                      TcMacroGeneratedDeclsStateData)]
-                  [cursor : i64
-                    (macro-generated-decls-memo-bucket state (- key 1))]
-                  [steps : i64 0]
-                  [done : bool false]
-                  (while (if done
-                    false
-                    (< steps memo.capacity))
-                    (let
-                      [slot : i64 (array-ref memo.keys cursor)]
-                      (if (= slot 0)
-                        (set! done true)
-                        (if (= slot key)
-                          (let
-                            [owned : ast.AstDeclList
-                              (macro-decl-generation-persist-decls
-                                pools
-                                (replace!
-                                  (array-ref memo.decls cursor)
-                                  (ast.ast-decl-list-new))
-                                shared-expr-base
-                                shared-type-base
-                                expr-map-address
-                                type-map-address)]
-                            (set! (array-ref memo.decls cursor) owned)
-                            (set! done true))
-                          (begin
-                            (set!
-                              cursor
-                              (bit-and (+ cursor 1) (- memo.capacity 1)))
-                            (+= steps 1))))))
-                  unit))))
+                  [slot : i64 (array-ref memo.keys cursor)]
+                  (if (= slot 0)
+                    (set! done true)
+                    (if (= slot key)
+                      (begin
+                        (match (replace!
+                          (array-ref memo.catalog-entries cursor)
+                          (Empty))
+                          [(Catalog target-id catalog summary)
+                            (let
+                              [owned-catalog : ast.AstDeclList
+                                (macro-decl-generation-persist-decls
+                                  pools
+                                  catalog
+                                  shared-expr-base
+                                  shared-type-base
+                                  expr-map-address
+                                  type-map-address)]
+                              [owned-summary : ast.AstDeclList
+                                (macro-decl-generation-persist-decls
+                                  pools
+                                  summary
+                                  shared-expr-base
+                                  shared-type-base
+                                  expr-map-address
+                                  type-map-address)]
+                              [_resume : unit
+                                (unsafe
+                                  (arena.tl_arena_set
+                                    (ast.ast-node-pool-context-payload-arena
+                                      pools)))]
+                              [_store : unit
+                                (set!
+                                  (array-ref memo.catalog-entries cursor)
+                                  (Catalog
+                                    target-id
+                                    owned-catalog
+                                    owned-summary))]
+                              unit)]
+                          [(Empty) unit])
+                        (set! done true))
+                      (begin
+                        (set! cursor (bit-and (+ cursor 1) (- memo.capacity 1)))
+                        (+= steps 1))))))
+              unit))
           ;; Fail-closed: a declaration that recorded more escapes than the list
           ;; holds has entries this pass could not reach, so its generation must not
           ;; be destroyed. Orphan it -- the next enter cuts a fresh arena and the
@@ -152594,6 +153163,13 @@
     [_resolution-inputs : unit (tc-top-env-resolution-inputs-changed!)]
     [walk-state : TcJobState (tc-context-job-state ctx)]
     [macro-state : TcMacroState (tc-job-state-macro-state walk-state)]
+    [_entry : unit
+      (tc-macro-walk-set!
+        macro-state
+        macro-entry-module-id
+        (ci.intern
+          (cload.compiler-load-canonical-module-id-from-path
+            (& (tc-decl-path-list-last paths "")))))]
     [cur-module : String module]
     [cur-module-id : i64 module-id]
     [prev-provider : i64 (tc-context-provider-id ctx)]
@@ -153961,7 +154537,7 @@
   (match expected
     [(Some module-id)
       (and
-        (cload.compiler-load-seen-module-contains? seen "" module-id)
+        (sym_i64_env.sym-i64-contains-id seen module-id)
         (match (cload.compiler-load-session-state-surface-summary-find-module
           load-state
           module-id)
@@ -154010,6 +154586,95 @@
       expected
       alias
       stdlib-roots)))
+
+(define (macro-check-lazy-tli-generated!
+  [job : TcJobState]
+  [decl-path : (& str)]
+  [span : ast.AstSourceSpan]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]) : ResultMacroDeclExpansion
+  (let
+    [addr : i64 (tc-job-state-tli-facts-ptr job)]
+    (when (= addr 0) (return (Ok decls paths)))
+    (let
+      [state : TcMacroState (tc-job-state-macro-state job)]
+      [_ (macro-generated-decls-memo-ensure! state)]
+      [memo (tc-macro-generated-decls-state-ref (& state))]
+      [facts : tli_hydrate.TliHydratedFacts
+        (unsafe
+          (ptr-read
+            (int->ptr (cast addr : u64) : (Ptr tli_hydrate.TliHydratedFacts))))]
+      [whole-id : i64 (macro-whole-module-name)]
+      [matched : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 4)]
+      (for [i (iterator.range 0 memo.rows.len)]
+        (let
+          [row : TcMacroGeneratedRow (array-ref memo.rows.slots i)]
+          [at : i64
+            (if (< row.generation 0)
+              (tli_hydrate.tli-hydrated-generated-slot
+                (& facts)
+                row.owner
+                row.name)
+              -1)]
+          (when (< at 0) (continue))
+          (let
+            [tli-row (array-ref facts.generated.slots at)]
+            [module : String (tc-env-key-name-text row.owner)]
+            (when
+              (and
+                (!= tli-row.digest row.digest)
+                (not
+                  (and
+                    (= row.name whole-id)
+                    (tc-string-prefix? (& module) "stdlib.vector.generated."))))
+              (return
+                (Err
+                  (box
+                    (cdiag.compiler-diagnostic-with-note
+                      (cdiag.compiler-diagnostic-with-path
+                        (&
+                          (ctfe_support.ctfe-diagnostic-at-span
+                            (MacroOutput)
+                            (& (ast.AstMaybeSourceSpan.Some span))
+                            (str_cat.str-cat
+                              "typecheck: Module macro output for generated module `"
+                              (& module)
+                              "` has incompatible payload")))
+                        decl-path)
+                      (str_cat.str-cat
+                        "the content of module `"
+                        (& module)
+                        "` differs from "
+                        (macro-generated-place tli-row.place-id -1)))))))
+            (when
+              (and (= tli-row.digest row.digest) (= row.name whole-id))
+              (tc_i64_i64_map.insert-ref! (&mut matched) row.owner 1)))))
+      (when (= (tc_i64_i64_map.len (& matched)) 0) (return (Ok decls paths)))
+      (let
+        [n : i64 (ast.ast-decl-list-len (& decls))]
+        [out-decls : ast.AstDeclList (ast.ast-decl-list-with-capacity n)]
+        [out-paths : ast.AstDeclPathList
+          (ast.ast-decl-path-list-with-capacity n)]
+        [empty : i64 cbi.compiler-builtin-id-fix-empty]
+        [skip? : bool false]
+        (for [i (iterator.range 0 n)]
+          (let
+            [mod-id : i64 (ast.ast-decl-list-module-id-at (& decls) i -2)]
+            (when
+              (!= mod-id -2)
+              (set! skip? (tc_i64_i64_map.contains? (& matched) mod-id)))
+            (unless
+              skip?
+              (ast.ast-decl-list-push-from
+                (&mut out-decls)
+                (& decls.slots)
+                (+ decls.offset i))
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                (&mut out-paths)
+                (ast.ast-decl-path-list-get (& paths) i "")
+                (ast.ast-decl-path-list-owner-id (& paths) i empty)
+                (ast.ast-decl-path-list-provenance-id (& paths) i empty)))))
+        (Ok out-decls out-paths)))))
 
 (define (macro-materialize-generated-import-with-provenance
   [load-state : (&mut cload.CompilerLoadSessionState)]
@@ -154150,7 +154815,17 @@
                               (macro-handwritten-module-target-diag-at-span
                                 (& decl-path)
                                 span
-                                (& (tc-env-key-name-text conflict)))))))))
+                                (& (tc-env-key-name-text conflict))))))))
+                    (match (macro-check-lazy-tli-generated!
+                      job-state
+                      (& decl-path)
+                      span
+                      imported-decls
+                      imported-paths)
+                      [(Err diag) (return (Err diag))]
+                      [(Ok d p)
+                        (set! imported-decls d)
+                        (set! imported-paths p)]))
                   (let
                     [after-import-expected : ast.AstMaybeModuleName
                       (if tli-hit
@@ -160163,7 +160838,7 @@
   [ty : ast.AstMaybeType]
   [last : i64]) : bool
   (if (= function -1)
-    (tc-flow-value-keeps? ctx ty 1)
+    (tc-flow-value-keeps? ctx ty 1 true)
     (begin
       (when
         (or

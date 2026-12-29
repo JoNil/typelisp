@@ -52,6 +52,38 @@
 (import stdlib.arena)
 (import stdlib.comptime)
 
+(define compiler-object-elf-relocation-size : i64
+  24)
+
+(define (compiler-object-elf-section-field
+  [object : (& str)]
+  [index : i64]
+  [field : i64]) : i64
+  (layout.compiler-object-layout-u32-at
+    object
+    (+
+      (layout.compiler-object-layout-u32-at object 40)
+      (+ (* index elf.compiler-object-elf-section-header-size) field))))
+
+(define (compiler-object-data-record-end-offset
+  [record : (& cobj.CompilerObjectDataRecord)]
+  [offset : i64]) : i64
+  (match record
+    [(Label _) offset]
+    [(Align align)
+      (if (<= align 1)
+        offset
+        (let
+          [rem : i64 (% offset align)]
+          (if (= rem 0)
+            offset
+            (+ offset (- align rem)))))]
+    [(Bytes bytes) (+ offset (string.string-length bytes))]
+    [(String text) (+ offset (+ (string.string-length text) 1))]
+    [(or (F64 _) (I64 _) (SymbolAddress _)) (+ offset 8)]
+    [(Zero count) (+ offset count)]
+    [(or (F32 _) (SymbolRva32 _)) (+ offset 4)]))
+
 (extern (compiler-backend-test-runtime-alloc [bytes : i64]) : i64 (:symbol "tl_alloc"))
 
 ;; Emitted-text assertions. `(asm-has? text s ...)` holds when `text` contains
@@ -1504,8 +1536,8 @@
         (and
           (>= text 0)
           (>= relocs 0)
-          (> (elf.compiler-object-elf-section-field (& obj) text 32) 0)
-          (> (elf.compiler-object-elf-section-field (& obj) relocs 32) 0)
+          (> (compiler-object-elf-section-field (& obj) text 32) 0)
+          (> (compiler-object-elf-section-field (& obj) relocs 32) 0)
           (string.contains (& obj) "_tl_start")
           (string.contains (& obj) "_tl_inc")
           (string.contains (& obj) "foreign_exact")
@@ -1672,12 +1704,12 @@
         (and
           (>= text 0)
           (>= relocs 0)
-          (> (elf.compiler-object-elf-section-field (& obj) text 32) 0)
-          (> (elf.compiler-object-elf-section-field (& obj) relocs 32) 0)
+          (> (compiler-object-elf-section-field (& obj) text 32) 0)
+          (> (compiler-object-elf-section-field (& obj) relocs 32) 0)
           (=
             (%
-              (elf.compiler-object-elf-section-field (& obj) relocs 32)
-              elf.compiler-object-elf-relocation-size)
+              (compiler-object-elf-section-field (& obj) relocs 32)
+              compiler-object-elf-relocation-size)
             0)
           (string.contains (& obj) "foreign_exact")))]
     [(Err _) false]))
@@ -19708,7 +19740,7 @@ entry:
   [label : (& str)]
   [offset : i64]) : i64
   (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
+    [count : i64 records.len]
     [index : i64 0]
     [cur-offset : i64 offset]
     [result : i64 -1]
@@ -19727,7 +19759,7 @@ entry:
           [_
             (set!
               cur-offset
-              (cobj.compiler-object-data-record-end-offset record cur-offset))
+              (compiler-object-data-record-end-offset record cur-offset))
             (+= index 1)])))
     result))
 
@@ -19749,7 +19781,7 @@ entry:
     [(String text)
       (layout.compiler-object-layout-push-string-bytes! out text)
       (layout.compiler-object-layout-push-u8! out 0)
-      (cobj.compiler-object-data-record-end-offset record offset)]
+      (compiler-object-data-record-end-offset record offset)]
     [(F64 bits)
       (layout.compiler-object-layout-push-u64! out (cast bits : i64))
       (+ offset 8)]
@@ -19774,7 +19806,7 @@ entry:
   [records : (& cobj.CompilerObjectDataRecordList)]
   [offset : i64]) : i64
   (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
+    [count : i64 records.len]
     [cur-offset : i64 offset]
     (for [index (iterator.range 0 count)]
       (set!

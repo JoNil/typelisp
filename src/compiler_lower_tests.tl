@@ -9,6 +9,13 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_builtin_ids as cbi)
+
+(define (cbi-test-state-set!
+  [state : (&mut state cbi.CompilerBuiltinIdsState)]
+  [index : i64]
+  [value : i64]) : unit
+  (set! (array-ref state.ids index) value))
+
 (import compiler_diagnostic as cdiag)
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
@@ -16374,11 +16381,11 @@
       (ci.intern-compat-state-table-id intern-state)
       (ci.intern-compat-state-pool-len intern-state)
       true)
-    (cbi.state-set! (&mut state) 90 comptime-id)
-    (cbi.state-set! (&mut state) 91 comptime-error-id)
-    (cbi.state-set! (&mut state) 94 bare-id)
-    (cbi.state-set! (&mut state) 149 stdlib-comptime-id)
-    (cbi.state-set! (&mut state) 150 stdlib-error-id)
+    (cbi-test-state-set! (&mut state) 90 comptime-id)
+    (cbi-test-state-set! (&mut state) 91 comptime-error-id)
+    (cbi-test-state-set! (&mut state) 94 bare-id)
+    (cbi-test-state-set! (&mut state) 149 stdlib-comptime-id)
+    (cbi-test-state-set! (&mut state) 150 stdlib-error-id)
     state))
 
 (test
@@ -20873,6 +20880,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -20918,6 +20926,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -23991,6 +24000,7 @@
     -1
     (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+    (__tl_make-array tli.TliGeneratedRow 0)
     (tli.tli-template-payload-empty)))
 
 (define (lower-test-hydrated-export-ownership-wire

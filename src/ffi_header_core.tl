@@ -418,19 +418,6 @@
     "\n"
     canonical-table))
 
-(define (ffi-c-abi-manifest-encode [m : (& FfiCAbiManifest)]) : String
-  (ffi-c-abi-manifest-encode-canonical
-    m.schema
-    (& m.compiler)
-    (& m.package)
-    (& m.version)
-    (& m.target)
-    (& m.profile)
-    (& m.abi-digest)
-    (& m.archive)
-    (& m.header)
-    (& (abi.ffi-abi-table-canonical-serialize (& m.table)))))
-
 (define (ffi-c-abi-next-line
   [text : (& str)]
   [at : (&mut i64)]

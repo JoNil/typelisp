@@ -1,0 +1,4 @@
+# Integration cases: which declaration a name means, in type and in code: `m.n` with an own global `m` (#12861), and a macro template's name in a generated module that imports it too (#12862).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+qualified_over_global_entry|all|0,1,2|tests/integration/qualified_over_global/entry.tl|42|-|-|dep.tl module.tl sub/dep.tl|-
+qualified_over_global_wildcard|all|0,1,2|tests/integration/qualified_over_global/wildcard.tl|42|-|-|prov.tl provider_macros.tl|-

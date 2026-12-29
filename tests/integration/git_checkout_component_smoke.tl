@@ -37,7 +37,7 @@
   [key : (& str)]
   [units : i64]
   [limits : component.Limits]) : unit
-  (match (component.admit input limits)
+  (match (component.admit-raw input limits true)
     [(component.Admitted item) (check-admitted (& item) input key units)]
     [(component.Rejected failure)
       (io.eprintln
@@ -72,7 +72,7 @@
   [limits : component.Limits]) : component.AdmissionError
   (let
     [original : String (string.copy input)]
-    (match (component.admit input limits)
+    (match (component.admit-raw input limits true)
       [(component.Rejected failure)
         (let
           [actual : String (failure-name (& failure.kind))]
@@ -448,7 +448,7 @@
 (define (assert-ownership) : unit
   (let
     [source : String (string.copy "abc")]
-    (match (component.admit (& source) (component.v1-limits-for true))
+    (match (component.admit-raw (& source) (component.v1-limits-for true) true)
       [(component.Admitted first)
         (require
           (string.eq (& source) "abc")

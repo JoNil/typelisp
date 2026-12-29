@@ -92,6 +92,7 @@ cli_transcripts_files() {
                 tests/cli/public-c410-strict-callbacks.cases \
                 tests/cli/public-deferred-callback-containers.cases \
                 tests/cli/public-c451-entry-name-buckets.cases \
+                tests/cli/public-arena-callback-and-cleanup.cases \
                 tests/cli/public-c454-arena-handle.cases \
                 tests/cli/public-c454-callback-splits.cases \
                 tests/cli/public-c454-field-cleanup.cases \
@@ -170,6 +171,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-array-lifetime-join.cases \
                 tests/cli/public-c292-untracked-arena-tli.cases \
                 tests/cli/public-c292-worker-rewind-tli.cases \
+                tests/cli/public-with-escape-hidden-store-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-stdin.cases \
@@ -203,6 +205,7 @@ cli_transcripts_files() {
                 tests/cli/public-elem-ptr-tli.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-imported-holds-reference.cases \
+                tests/cli/public-arena-part-move.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \

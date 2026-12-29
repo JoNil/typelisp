@@ -135,21 +135,24 @@ file app/src/main.tl
 (import types as caller)
 
 (defstruct Dispatch
-  (pick (-> i64)))
+  (pick (-> i64))
+  (own (-> i64)))
 
 (define (field-pick) : i64
   2)
 
+;; `shadow.pick` is still the imported function, `shadow.own` the field.
 (define shadow : Dispatch
-  (Dispatch field-pick))
+  (Dispatch field-pick field-pick))
 
 (define (lexical-shadow [p : Dispatch]) : i64
   (p.pick))
 
 (define (main) : i64
   (let
-    [item : caller.Item (p.pick (type caller.Item) (caller.Item 38))]
-    (+ item.value (+ (shadow.pick) (lexical-shadow shadow)))))
+    [item : caller.Item (p.pick (type caller.Item) (caller.Item 33))]
+    [imported : i64 (shadow.pick (type i64) 5)]
+    (+ (+ item.value imported) (+ (shadow.own) (lexical-shadow shadow)))))
 end-file
 step manifest
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}

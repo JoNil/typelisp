@@ -303,7 +303,7 @@ end
         "type collision")]))
 
 (define (ffi-abi-test-decode-rejects [text : String] [expected : String]) : unit
-  (match (abi.ffi-abi-table-deserialize (& text))
+  (match (abi.ffi-abi-table-deserialize-impl (& text) true)
     [(Ok _)
       (io.panic (str_cat.str-cat "decoded malformed ABI table: " expected))]
     [(Err msg)
@@ -313,7 +313,9 @@ end
 
 (test
   ffi-abi-deserialize-round-trips-canonical-table
-  (match (abi.ffi-abi-table-deserialize (& (ffi-abi-test-canonical-text)))
+  (match (abi.ffi-abi-table-deserialize-impl
+    (& (ffi-abi-test-canonical-text))
+    true)
     [(Err msg) (io.panic msg)]
     [(Ok decoded)
       (ffi-abi-test-eq

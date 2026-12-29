@@ -39,6 +39,16 @@
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
 
+(define (tli-sysroot-file-overrides-expected?
+  [full : (& str)]
+  [expected : (& str)]) : bool
+  (match (io.try-read-file full)
+    [(OkIoBytes actual)
+      (sysroot.tli-sysroot-text-overrides-expected?
+        (& (byte_buf.to-string actual))
+        expected)]
+    [(ErrIoBytes _) true]))
+
 (define (tli-test-bytes-eq?
   [left : (& left (__tl_dyn-array u8))]
   [right : (& right (__tl_dyn-array u8))]) : bool
@@ -75,6 +85,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGeneratedRow 0)
       (tli.tli-template-payload-empty))))
 
 (cfg
@@ -963,12 +974,12 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n")
           (io.panic "exact-matching file reported stdlib override"))
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 2)\n")
           (io.panic "modified top-level file missed stdlib override"))
@@ -978,7 +989,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& top-file)
             "(define x : i64 1)\n\n")
           (io.panic "blanked inline-test file reported stdlib override"))
@@ -989,7 +1000,7 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (unless
-          (sysroot.tli-sysroot-file-overrides-expected?
+          (tli-sysroot-file-overrides-expected?
             (& nested-file)
             "(define y : i64 0)\n")
           (io.panic "modified nested file missed stdlib override"))
@@ -1556,6 +1567,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
@@ -1777,6 +1789,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -2796,6 +2809,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref mods 1)
@@ -2818,6 +2832,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref ext-refs 0)
@@ -3127,3 +3142,36 @@
         (not (tli-test-open-selection? (& root) false))
         "directory as selector"))
     (pgt.remove-tree (& root))))
+
+(test
+  tli-hydrate-generated-conflict-fails-closed
+  (let
+    [a : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.a" "" 0)]
+    [b : tli.TliModuleRecord (tli-hydrate-fixture-module "mod.b" "" 0)]
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 2)]
+    (set!
+      a.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 111)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& a) (intern.intern "a.tl"))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.No) true]
+        [_ false])
+      "matching hydrated generated rows succeed")
+    (set!
+      b.generated
+      (__tl_make-array
+        (tli.TliGeneratedRow "stdlib.vector.generated.i64" "sort!" 222)))
+    (hydrate.tli-hydrate-generated! (&mut facts) (& b) (intern.intern "b.tl"))
+    (test.assert-true
+      (match (& facts.failure)
+        [(hydrate.TliOptionalFailure.Some failure)
+          (string.contains (& failure.message) "incompatible generated module")]
+        [_ false])
+      "conflicting hydrated generated rows fail closed immediately")))
