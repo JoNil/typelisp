@@ -482,7 +482,7 @@ file dep_c_function/src/lib.tl
 (import stdlib.arena)
 (import stdlib.string)
 
-(extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable"))
+(unsafe (extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable") (:safe)))
 
 (defstruct File
   (:cleanup drop-file)
@@ -538,7 +538,7 @@ file dep_c_callback/src/lib.tl
 (import stdlib.arena)
 (import stdlib.string)
 
-(extern (c-each [f : (Ptr (-> unit))]) : unit (:symbol "tl_arena_poison_enable"))
+(unsafe (extern (c-each [f : (Ptr (-> unit))]) : unit (:symbol "tl_arena_poison_enable") (:safe)))
 
 (define none : (Ptr (-> unit))
   (unsafe

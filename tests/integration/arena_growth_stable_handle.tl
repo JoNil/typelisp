@@ -1,7 +1,8 @@
 ; Stable first-class arena identity must survive physical segment growth.
 (import stdlib.arena)
 
-(extern (tl_alloc [arg0 : u64]) : u64)
+(unsafe
+  (extern (tl_alloc [arg0 : u64]) : u64))
 
 (define (raw-head [root : arena.Arena]) : i64
   (unsafe
@@ -17,8 +18,14 @@
     (let
       [mark : arena.ArenaMark (arena.mark)]
       ; Leave exactly one small allocation for the overflow segment.
-      (tl_alloc (cast 67108800 : u64))
-      (tl_alloc (cast 8 : u64))
+      (let
+        [arg0 : u64 (cast 67108800 : u64)]
+        (unsafe
+          (tl_alloc arg0)))
+      (let
+        [arg0 : u64 (cast 8 : u64)]
+        (unsafe
+          (tl_alloc arg0)))
       (let
         [grown-head : i64 (raw-head owner)]
         [public-grown : arena.Arena (arena.current)]
@@ -36,7 +43,10 @@
         (unsafe
           (arena.rewind mark))
         (unless (= (raw-head owner) (arena.raw-handle owner)) (return 1))
-        (tl_alloc (cast 8 : u64))
+        (let
+          [arg0 : u64 (cast 8 : u64)]
+          (unsafe
+            (tl_alloc arg0)))
         (unsafe
           (arena.set! home)
           (arena.destroy owner))

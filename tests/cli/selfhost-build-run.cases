@@ -190,8 +190,8 @@ stderr empty
 # survives a success or a failure.
 case selfhost-cli-build-failed-link-keeps-output
 file unresolved.tl
-(extern (missing-8192) : i64 (:symbol "tl_missing_8192"))
-(define (main) : i64 (missing-8192))
+(unsafe (extern (missing-8192) : i64 (:symbol "tl_missing_8192")))
+(define (main) : i64 (unsafe (missing-8192)))
 end-file
 sh printf 'previous build output\n' > "{{dir}}/kept{{exe}}"
 sh chmod 640 "{{dir}}/kept{{exe}}"

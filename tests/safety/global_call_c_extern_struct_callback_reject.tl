@@ -14,7 +14,8 @@
 (define g : Big
   (Big 1 2 3 4))
 
-(extern (run-hooks [hooks : (Ptr Hooks)]) : i64 (:abi c))
+(unsafe
+  (extern (run-hooks [hooks : (Ptr Hooks)]) : i64 (:abi c)))
 
 (define (rebind!) : unit
   (set! g (Big 9 9 9 9)))

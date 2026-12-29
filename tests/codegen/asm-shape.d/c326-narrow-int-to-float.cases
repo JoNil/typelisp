@@ -5,25 +5,25 @@
 # are extended into a scratch register first.
 
 file narrow_ret.tl
-(extern (ret-i8 [a : i64]) : i8 (:symbol "ret_i8"))
-(extern (ret-i16 [a : i64]) : i16 (:symbol "ret_i16"))
-(extern (ret-i32 [a : i64]) : i32 (:symbol "ret_i32"))
-(extern (ret-u8 [a : i64]) : u8 (:symbol "ret_u8"))
-(extern (ret-u16 [a : i64]) : u16 (:symbol "ret_u16"))
-(extern (ret-u32 [a : i64]) : u32 (:symbol "ret_u32"))
+(unsafe (extern (ret-i8 [a : i64]) : i8 (:symbol "ret_i8")))
+(unsafe (extern (ret-i16 [a : i64]) : i16 (:symbol "ret_i16")))
+(unsafe (extern (ret-i32 [a : i64]) : i32 (:symbol "ret_i32")))
+(unsafe (extern (ret-u8 [a : i64]) : u8 (:symbol "ret_u8")))
+(unsafe (extern (ret-u16 [a : i64]) : u16 (:symbol "ret_u16")))
+(unsafe (extern (ret-u32 [a : i64]) : u32 (:symbol "ret_u32")))
 
-(define (i8-f64 [a : i64]) (:cold) : f64 (cast (ret-i8 a) : f64))
-(define (i8-f32 [a : i64]) (:cold) : f32 (cast (ret-i8 a) : f32))
-(define (i16-f64 [a : i64]) (:cold) : f64 (cast (ret-i16 a) : f64))
-(define (i16-f32 [a : i64]) (:cold) : f32 (cast (ret-i16 a) : f32))
-(define (i32-f64 [a : i64]) (:cold) : f64 (cast (ret-i32 a) : f64))
-(define (i32-f32 [a : i64]) (:cold) : f32 (cast (ret-i32 a) : f32))
-(define (u8-f64 [a : i64]) (:cold) : f64 (cast (ret-u8 a) : f64))
-(define (u8-f32 [a : i64]) (:cold) : f32 (cast (ret-u8 a) : f32))
-(define (u16-f64 [a : i64]) (:cold) : f64 (cast (ret-u16 a) : f64))
-(define (u16-f32 [a : i64]) (:cold) : f32 (cast (ret-u16 a) : f32))
-(define (u32-f64 [a : i64]) (:cold) : f64 (cast (ret-u32 a) : f64))
-(define (u32-f32 [a : i64]) (:cold) : f32 (cast (ret-u32 a) : f32))
+(define (i8-f64 [a : i64]) (:cold) : f64 (cast (unsafe (ret-i8 a)) : f64))
+(define (i8-f32 [a : i64]) (:cold) : f32 (cast (unsafe (ret-i8 a)) : f32))
+(define (i16-f64 [a : i64]) (:cold) : f64 (cast (unsafe (ret-i16 a)) : f64))
+(define (i16-f32 [a : i64]) (:cold) : f32 (cast (unsafe (ret-i16 a)) : f32))
+(define (i32-f64 [a : i64]) (:cold) : f64 (cast (unsafe (ret-i32 a)) : f64))
+(define (i32-f32 [a : i64]) (:cold) : f32 (cast (unsafe (ret-i32 a)) : f32))
+(define (u8-f64 [a : i64]) (:cold) : f64 (cast (unsafe (ret-u8 a)) : f64))
+(define (u8-f32 [a : i64]) (:cold) : f32 (cast (unsafe (ret-u8 a)) : f32))
+(define (u16-f64 [a : i64]) (:cold) : f64 (cast (unsafe (ret-u16 a)) : f64))
+(define (u16-f32 [a : i64]) (:cold) : f32 (cast (unsafe (ret-u16 a)) : f32))
+(define (u32-f64 [a : i64]) (:cold) : f64 (cast (unsafe (ret-u32 a)) : f64))
+(define (u32-f32 [a : i64]) (:cold) : f32 (cast (unsafe (ret-u32 a)) : f32))
 
 ;; Each callee returns its argument unchanged, so every bit above the result
 ;; type's width is garbage.
@@ -69,14 +69,14 @@ end-file
 # kept across the call, also under register pressure (#12603). The narrowing cast
 # still takes only the low bits.
 file reread_extern.tl
-(extern wide-word (:symbol "wide_word") : i64)
-(extern (same [x : i64]) : i64 (:symbol "same_word"))
+(unsafe (extern wide-word (:symbol "wide_word") : i64))
+(unsafe (extern (same [x : i64]) : i64 (:symbol "same_word")))
 
 (define (reread [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [k : i64])
   (:cold) : f64
   (let
-    [word : i64 wide-word]
-    [r : i64 (same a)]
+    [word : i64 (unsafe wide-word)]
+    [r : i64 (unsafe (same a))]
     [rest : i64
       (+
         r
@@ -123,13 +123,13 @@ end-file
 # cast folded into the use takes only the low bits (#11717).
 file reread_own.tl
 (define wide-word : i64 1311768467294899695)
-(extern (same [x : i64]) : i64 (:symbol "same_word"))
+(unsafe (extern (same [x : i64]) : i64 (:symbol "same_word")))
 
 (define (reread [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [k : i64])
   (:cold) : f64
   (let
     [word : i64 wide-word]
-    [r : i64 (same a)]
+    [r : i64 (unsafe (same a))]
     [rest : i64
       (+
         r
@@ -146,7 +146,7 @@ end-file
 # No instruction here can write memory, so the extern word is still read at its
 # use, and a shared object reaches it through the GOT.
 file reread_quiet.tl
-(extern wide-word (:symbol "wide_word") : i64)
+(unsafe (extern wide-word (:symbol "wide_word") : i64))
 
 (define (reread
   [a0 : i64]
@@ -157,7 +157,7 @@ file reread_quiet.tl
   [a5 : i64])
   (:cold) : f64
   (let
-    [word : i64 wide-word]
+    [word : i64 (unsafe wide-word)]
     [v0 : i64 (+ (* a0 3) (bit-xor a1 1))]
     [v1 : i64 (+ (* a1 4) (bit-xor a2 8))]
     [v2 : i64 (+ (* a2 5) (bit-xor a3 15))]

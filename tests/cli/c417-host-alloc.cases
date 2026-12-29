@@ -500,8 +500,8 @@ end-file
 file main.tl
 (import stdlib.arena)
 (import stdlib.string)
-(extern (one) : i64 (:symbol "c417_one"))
-(extern (two) : i64 (:symbol "c417_two"))
+(unsafe (extern (one) : i64 (:symbol "c417_one")))
+(unsafe (extern (two) : i64 (:symbol "c417_two")))
 (define (main) : i64
   (let [own : String (string.int->string 1234)]
     [mine : i64 (arena.raw-handle (arena.current))]

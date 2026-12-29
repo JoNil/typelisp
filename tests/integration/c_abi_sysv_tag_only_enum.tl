@@ -3,11 +3,16 @@
   (Done)
   (Failed))
 
-(extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol "tl_cabi_status_pick"))
-(extern (status-eq [arg0 : Status] [arg1 : Status]) : i64 (:symbol "tl_cabi_status_eq"))
-(extern status-pick-ptr (:symbol "tl_cabi_status_pick_ptr") : (CFunc
-  non-null
-  (-> Status Status i64 Status)))
+(unsafe
+  (extern (status-pick [arg0 : Status] [arg1 : Status] [choose-second : i64]) : Status (:symbol "tl_cabi_status_pick")))
+
+(unsafe
+  (extern (status-eq [arg0 : Status] [arg1 : Status]) : i64 (:symbol "tl_cabi_status_eq")))
+
+(unsafe
+  (extern status-pick-ptr (:symbol "tl_cabi_status_pick_ptr") : (CFunc
+    non-null
+    (-> Status Status i64 Status))))
 
 (define (status-rank [s : Status]) : i64
   (match s
@@ -17,14 +22,22 @@
 
 (define (main) : i64
   (let
-    [pick-copy : (CFunc non-null (-> Status Status i64 Status)) status-pick-ptr]
+    [pick-copy : (CFunc non-null (-> Status Status i64 Status))
+      (unsafe
+        status-pick-ptr)]
     [ready : Status (Ready)]
     [done : Status (Done)]
     [failed : Status (Failed)]
-    [picked : Status (status-pick ready done 1)]
+    [picked : Status
+      (unsafe
+        (status-pick ready done 1))]
     [picked-via-ptr : Status (pick-copy ready failed 1)]
-    [direct : i64 (status-eq picked done)]
-    [via-ptr : i64 (status-eq picked-via-ptr failed)]
+    [direct : i64
+      (unsafe
+        (status-eq picked done))]
+    [via-ptr : i64
+      (unsafe
+        (status-eq picked-via-ptr failed))]
     [rank-total : i64
       (+ (status-rank ready) (+ (status-rank done) (status-rank failed)))]
     (unless (= direct 1) (return 1))

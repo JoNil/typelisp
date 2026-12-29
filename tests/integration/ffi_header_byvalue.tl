@@ -164,7 +164,9 @@
       0.0)
     (cast (+ p.x p.y) : f64)))
 
-(extern (ffi_header_byvalue_drive) : i64)
+(unsafe
+  (extern (ffi_header_byvalue_drive) : i64))
 
 (define (main) : i64
-  (ffi_header_byvalue_drive))
+  (unsafe
+    (ffi_header_byvalue_drive)))

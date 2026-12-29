@@ -113,12 +113,12 @@ end-file
 
 # A tail that names its type promotes the same way.
 file typed_tail.tl
-(extern (identity [x : i64]) : i64 (:symbol "tl_cabi_narrow_identity"))
-(extern (variadic [r : i64] [x : ...i8]) : i64 (:symbol "tl_cabi_narrow_variadic"))
+(unsafe (extern (identity [x : i64]) : i64 (:symbol "tl_cabi_narrow_identity")))
+(unsafe (extern (variadic [r : i64] [x : ...i8]) : i64 (:symbol "tl_cabi_narrow_variadic")))
 (define (call [x : i8]) (:cold) : i64
-  (variadic 0 x x x x x x x))
+  (unsafe (variadic 0 x x x x x x x)))
 (define (main) : i64
-  (if (= (call (cast (identity 8507775578776) : i8)) -95377062248) 42 1))
+  (if (= (call (cast (unsafe (identity 8507775578776)) : i8)) -95377062248) 42 1))
 end-file
 
 case c330-narrow-args-run

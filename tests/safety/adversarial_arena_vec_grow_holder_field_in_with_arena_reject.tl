@@ -5,7 +5,8 @@
 (import stdlib.iterator)
 (import (vector.vector i64) as ivec)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (defstruct Holder
   (:lifetimes h)

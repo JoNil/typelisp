@@ -40,76 +40,175 @@
   (inner WideInnerDefault)
   (tail u32))
 
-(extern (nested-byte-score [arg : OuterByteC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_byte_score"))
-(extern (nested-byte-make [tag : u64]) : OuterByteC (:symbol "tl_cabi_nested_byte_make"))
-(extern (nested-pair-score [arg : OuterPairC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_pair_score"))
-(extern nested-pair-scorer (:symbol "tl_cabi_nested_pair_score_ptr") : (CFunc
-  non-null
-  (-> OuterPairC u64 i64)))
-(extern (nested-pair-make [tag : u64]) : OuterPairC (:symbol "tl_cabi_nested_pair_make"))
-(extern (nested-word-score [arg : OuterWordDefault] [tag : u64]) : i64 (:symbol "tl_cabi_nested_word_score"))
-(extern (nested-word-make [tag : u64]) : OuterWordDefault (:symbol "tl_cabi_nested_word_make"))
-(extern (nested-double-score [arg : OuterDoubleC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_double_score"))
-(extern (nested-double-make [tag : u64]) : OuterDoubleC (:symbol "tl_cabi_nested_double_make"))
-(extern nested-double-maker (:symbol "tl_cabi_nested_double_make_ptr") : (CFunc
-  non-null
-  (-> u64 OuterDoubleC)))
-(extern (nested-wide-score [arg : WideOuterC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_wide_score"))
-(extern nested-wide-scorer (:symbol "tl_cabi_nested_wide_score_ptr") : (CFunc
-  non-null
-  (-> WideOuterC u64 i64)))
-(extern (nested-wide-make [tag : u64]) : WideOuterC (:symbol "tl_cabi_nested_wide_make"))
-(extern nested-wide-maker (:symbol "tl_cabi_nested_wide_make_ptr") : (CFunc
-  non-null
-  (-> u64 WideOuterC)))
+(unsafe
+  (extern (nested-byte-score [arg : OuterByteC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_byte_score")))
+
+(unsafe
+  (extern (nested-byte-make [tag : u64]) : OuterByteC (:symbol "tl_cabi_nested_byte_make")))
+
+(unsafe
+  (extern (nested-pair-score [arg : OuterPairC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_pair_score")))
+
+(unsafe
+  (extern nested-pair-scorer (:symbol "tl_cabi_nested_pair_score_ptr") : (CFunc
+    non-null
+    (-> OuterPairC u64 i64))))
+
+(unsafe
+  (extern (nested-pair-make [tag : u64]) : OuterPairC (:symbol "tl_cabi_nested_pair_make")))
+
+(unsafe
+  (extern (nested-word-score [arg : OuterWordDefault] [tag : u64]) : i64 (:symbol "tl_cabi_nested_word_score")))
+
+(unsafe
+  (extern (nested-word-make [tag : u64]) : OuterWordDefault (:symbol "tl_cabi_nested_word_make")))
+
+(unsafe
+  (extern (nested-double-score [arg : OuterDoubleC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_double_score")))
+
+(unsafe
+  (extern (nested-double-make [tag : u64]) : OuterDoubleC (:symbol "tl_cabi_nested_double_make")))
+
+(unsafe
+  (extern nested-double-maker (:symbol "tl_cabi_nested_double_make_ptr") : (CFunc
+    non-null
+    (-> u64 OuterDoubleC))))
+
+(unsafe
+  (extern (nested-wide-score [arg : WideOuterC] [tag : u64]) : i64 (:symbol "tl_cabi_nested_wide_score")))
+
+(unsafe
+  (extern nested-wide-scorer (:symbol "tl_cabi_nested_wide_score_ptr") : (CFunc
+    non-null
+    (-> WideOuterC u64 i64))))
+
+(unsafe
+  (extern (nested-wide-make [tag : u64]) : WideOuterC (:symbol "tl_cabi_nested_wide_make")))
+
+(unsafe
+  (extern nested-wide-maker (:symbol "tl_cabi_nested_wide_make_ptr") : (CFunc
+    non-null
+    (-> u64 WideOuterC))))
 
 (define (main) : i64
   (let
     [byte-direct : i64
-      (nested-byte-score (OuterByteC (InnerByteC (cast 7 : u8))) (cast 1 : u64))]
+      (let
+        [arg (OuterByteC (InnerByteC (cast 7 : u8)))]
+        [tag : u64 (cast 1 : u64)]
+        (unsafe
+          (nested-byte-score arg tag)))]
     [byte-returned : i64
-      (nested-byte-score (nested-byte-make (cast 2 : u64)) (cast 2 : u64))]
+      (let
+        [arg
+          (let
+            [tag : u64 (cast 2 : u64)]
+            (unsafe
+              (nested-byte-make tag)))]
+        [tag : u64 (cast 2 : u64)]
+        (unsafe
+          (nested-byte-score arg tag)))]
     [pair-direct : i64
-      (nested-pair-score
-        (OuterPairC (InnerPairDefault (cast 3 : u8) (cast 4 : u8)))
-        (cast 3 : u64))]
+      (let
+        [arg (OuterPairC (InnerPairDefault (cast 3 : u8) (cast 4 : u8)))]
+        [tag : u64 (cast 3 : u64)]
+        (unsafe
+          (nested-pair-score arg tag)))]
     [pair-returned : i64
-      (nested-pair-score (nested-pair-make (cast 4 : u64)) (cast 4 : u64))]
+      (let
+        [arg
+          (let
+            [tag : u64 (cast 4 : u64)]
+            (unsafe
+              (nested-pair-make tag)))]
+        [tag : u64 (cast 4 : u64)]
+        (unsafe
+          (nested-pair-score arg tag)))]
     [pair-indirect : i64
-      (nested-pair-scorer
+      ((unsafe
+          nested-pair-scorer)
         (OuterPairC (InnerPairDefault (cast 8 : u8) (cast 9 : u8)))
         (cast 5 : u64))]
     [word-direct : i64
-      (nested-word-score
-        (OuterWordDefault (InnerWordC (cast 100 : u16) (cast 200 : u16)))
-        (cast 6 : u64))]
+      (let
+        [arg (OuterWordDefault (InnerWordC (cast 100 : u16) (cast 200 : u16)))]
+        [tag : u64 (cast 6 : u64)]
+        (unsafe
+          (nested-word-score arg tag)))]
     [word-returned : i64
-      (nested-word-score (nested-word-make (cast 7 : u64)) (cast 7 : u64))]
+      (let
+        [arg
+          (let
+            [tag : u64 (cast 7 : u64)]
+            (unsafe
+              (nested-word-make tag)))]
+        [tag : u64 (cast 7 : u64)]
+        (unsafe
+          (nested-word-score arg tag)))]
     [double-direct : i64
-      (nested-double-score (OuterDoubleC (InnerDoubleC 1.5)) (cast 8 : u64))]
+      (let
+        [arg (OuterDoubleC (InnerDoubleC 1.5))]
+        [tag : u64 (cast 8 : u64)]
+        (unsafe
+          (nested-double-score arg tag)))]
     [double-returned : i64
-      (nested-double-score (nested-double-make (cast 9 : u64)) (cast 9 : u64))]
+      (let
+        [arg
+          (let
+            [tag : u64 (cast 9 : u64)]
+            (unsafe
+              (nested-double-make tag)))]
+        [tag : u64 (cast 9 : u64)]
+        (unsafe
+          (nested-double-score arg tag)))]
     [double-indirect-returned : i64
-      (nested-double-score
-        (nested-double-maker (cast 10 : u64))
-        (cast 10 : u64))]
+      (let
+        [arg
+          ((unsafe
+              nested-double-maker)
+            (cast 10 : u64))]
+        [tag : u64 (cast 10 : u64)]
+        (unsafe
+          (nested-double-score arg tag)))]
     [wide-direct-value : WideOuterC
       (WideOuterC
         (cast 11 : u32)
         (WideInnerDefault (cast 1000 : u64) (cast 2000 : u64))
         (cast 12 : u32))]
-    [wide-direct : i64 (nested-wide-score wide-direct-value (cast 11 : u64))]
+    [wide-direct : i64
+      (let
+        [tag : u64 (cast 11 : u64)]
+        (unsafe
+          (nested-wide-score wide-direct-value tag)))]
     [wide-indirect-value : WideOuterC
       (WideOuterC
         (cast 13 : u32)
         (WideInnerDefault (cast 3000 : u64) (cast 4000 : u64))
         (cast 14 : u32))]
     [wide-indirect : i64
-      (nested-wide-scorer wide-indirect-value (cast 12 : u64))]
+      ((unsafe
+          nested-wide-scorer)
+        wide-indirect-value
+        (cast 12 : u64))]
     [wide-returned : i64
-      (nested-wide-score (nested-wide-make (cast 13 : u64)) (cast 13 : u64))]
+      (let
+        [arg
+          (let
+            [tag : u64 (cast 13 : u64)]
+            (unsafe
+              (nested-wide-make tag)))]
+        [tag : u64 (cast 13 : u64)]
+        (unsafe
+          (nested-wide-score arg tag)))]
     [wide-indirect-returned : i64
-      (nested-wide-score (nested-wide-maker (cast 14 : u64)) (cast 14 : u64))]
+      (let
+        [arg
+          ((unsafe
+              nested-wide-maker)
+            (cast 14 : u64))]
+        [tag : u64 (cast 14 : u64)]
+        (unsafe
+          (nested-wide-score arg tag)))]
     (cond
       [(not (= byte-direct 11)) 1]
       [(not (= byte-returned 12)) 2]

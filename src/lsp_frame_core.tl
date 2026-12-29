@@ -11584,70 +11584,105 @@
           (match (& (array-ref tree.stream.tokens (- i 1)))
             [(LParen) true]
             [_ false]))
-        (match (& (array-ref tree.stream.tokens (- head 1)))
-          [(Symbol kw)
-            (when
-              (or
-                (lsp-def-keyword? kw)
-                (string.eq kw "module")
-                (string.eq kw "test"))
-              (let
-                [next (lsp-outline-next-datum tree (+ head 1) close)]
-                [function-head
-                  (match (& (array-ref tree.stream.tokens (- next 1)))
+        (let
+          [form-head : i64 head]
+          [form-close : i64 close]
+          [wrapped-unsafe? : bool false]
+          (when
+            (match (& (array-ref tree.stream.tokens (- head 1)))
+              [(Symbol kw) (string.eq kw "unsafe")]
+              [_ false])
+            (let
+              [inner (lsp-outline-next-datum tree (+ head 1) close)]
+              (when
+                (and
+                  (< inner close)
+                  (> (array-ref tree.slots inner).head 0)
+                  (>
+                    (array-ref tree.slots inner).close
+                    (array-ref tree.slots inner).head)
+                  (=
+                    (lsp-outline-next-datum
+                      tree
+                      (+ (array-ref tree.slots inner).close 1)
+                      close)
+                    close)
+                  (match (& (array-ref tree.stream.tokens (- inner 1)))
                     [(LParen) true]
-                    [_ false])]
-                [sel
-                  (if function-head
-                    (array-ref tree.slots next).head
-                    next)]
-                [kind
-                  (cond
-                    [(string.eq kw "module") 2]
-                    [(string.eq kw "test") 12]
-                    [else (lsp-decl-symbol-kind kw function-head)])]
-                (when
-                  (and
-                    (> sel 0)
-                    (< sel close)
-                    (match (& (array-ref tree.stream.tokens (- sel 1)))
-                      [(Symbol _) true]
-                      [_ false]))
-                  (let
-                    [start (array-ref tree.stream.starts (- sel 1))]
-                    [end
-                      (lexer.scan-symbol-end
-                        text
-                        start
-                        (array-ref tree.stream.starts (- close 1)))]
-                    (when
-                      (> end start)
-                      (set!
-                        (array-ref tree.slots i).in-test
-                        (string.eq kw "test"))
+                    [_ false]))
+                (set! form-head (array-ref tree.slots inner).head)
+                (set! form-close (array-ref tree.slots inner).close)
+                (set! wrapped-unsafe? true))))
+          (match (& (array-ref tree.stream.tokens (- form-head 1)))
+            [(Symbol kw)
+              (when
+                (if wrapped-unsafe?
+                  (or (string.eq kw "define") (string.eq kw "extern"))
+                  (or
+                    (lsp-def-keyword? kw)
+                    (string.eq kw "module")
+                    (string.eq kw "test")))
+                (let
+                  [next
+                    (lsp-outline-next-datum tree (+ form-head 1) form-close)]
+                  [function-head
+                    (match (& (array-ref tree.stream.tokens (- next 1)))
+                      [(LParen) true]
+                      [_ false])]
+                  [sel
+                    (if function-head
+                      (array-ref tree.slots next).head
+                      next)]
+                  [kind
+                    (cond
+                      [(string.eq kw "module") 2]
+                      [(string.eq kw "test") 12]
+                      [else (lsp-decl-symbol-kind kw function-head)])]
+                  (when
+                    (and
+                      (> sel 0)
+                      (< sel form-close)
+                      (match (& (array-ref tree.stream.tokens (- sel 1)))
+                        [(Symbol _) true]
+                        [_ false]))
+                    (let
+                      [start (array-ref tree.stream.starts (- sel 1))]
+                      [end
+                        (lexer.scan-symbol-end
+                          text
+                          start
+                          (array-ref tree.stream.starts (- form-close 1)))]
                       (when
-                        (= kind 2)
-                        (let
-                          [after-name (+ sel 1)]
-                          ;; Dotted names may span several formatter tokens.
-                          (while (and
-                            (< after-name close)
-                            (<
-                              (array-ref tree.stream.starts (- after-name 1))
-                              end))
-                            (+= after-name 1))
-                          (set!
-                            (array-ref tree.slots i).module-header
-                            (=
-                              (lsp-outline-next-datum tree after-name close)
-                              close))))
-                      (lsp-outline-name!
-                        tree
-                        i
-                        sel
-                        (string.substring text start (- end start))
-                        kind))))))]
-          [_ unit])))))
+                        (> end start)
+                        (set!
+                          (array-ref tree.slots i).in-test
+                          (string.eq kw "test"))
+                        (when
+                          (= kind 2)
+                          (let
+                            [after-name (+ sel 1)]
+                            ;; Dotted names may span several formatter tokens.
+                            (while (and
+                              (< after-name form-close)
+                              (<
+                                (array-ref tree.stream.starts (- after-name 1))
+                                end))
+                              (+= after-name 1))
+                            (set!
+                              (array-ref tree.slots i).module-header
+                              (=
+                                (lsp-outline-next-datum
+                                  tree
+                                  after-name
+                                  form-close)
+                                form-close))))
+                        (lsp-outline-name!
+                          tree
+                          i
+                          sel
+                          (string.substring text start (- end start))
+                          kind))))))]
+            [_ unit]))))))
 
 (define (lsp-outline-record-kind [record : (& sem.CompilerSemanticRecord)])
   (:cold) : i64
@@ -11749,19 +11784,58 @@
                     (and
                       (> form 0)
                       (> (array-ref tree.slots form).close 0)
-                      (not (array-ref tree.slots form).quoted)
-                      (match (&
-                        (array-ref
-                          tree.stream.tokens
-                          (- (array-ref tree.slots form).head 1)))
-                        [(Symbol kw) (lsp-def-keyword? kw)]
-                        [_ false]))
-                    (lsp-outline-name!
-                      tree
-                      form
-                      idx
-                      (string.copy (& record.display-name))
-                      kind)))
+                      (not (array-ref tree.slots form).quoted))
+                    (match (&
+                      (array-ref
+                        tree.stream.tokens
+                        (- (array-ref tree.slots form).head 1)))
+                      [(Symbol kw)
+                        (when
+                          (lsp-def-keyword? kw)
+                          (let
+                            [outer (array-ref tree.slots form).group]
+                            [target
+                              (if (and
+                                (or
+                                  (string.eq kw "define")
+                                  (string.eq kw "extern"))
+                                (> outer 0)
+                                (> (array-ref tree.slots outer).head 0)
+                                (>
+                                  (array-ref tree.slots outer).close
+                                  (array-ref tree.slots outer).head)
+                                (not (array-ref tree.slots outer).quoted)
+                                (match (&
+                                  (array-ref tree.stream.tokens (- outer 1)))
+                                  [(LParen) true]
+                                  [_ false])
+                                (match (&
+                                  (array-ref
+                                    tree.stream.tokens
+                                    (- (array-ref tree.slots outer).head 1)))
+                                  [(Symbol okw) (string.eq okw "unsafe")]
+                                  [_ false])
+                                (=
+                                  (lsp-outline-next-datum
+                                    tree
+                                    (+ (array-ref tree.slots outer).head 1)
+                                    (array-ref tree.slots outer).close)
+                                  form)
+                                (=
+                                  (lsp-outline-next-datum
+                                    tree
+                                    (+ (array-ref tree.slots form).close 1)
+                                    (array-ref tree.slots outer).close)
+                                  (array-ref tree.slots outer).close))
+                                outer
+                                form)]
+                            (lsp-outline-name!
+                              tree
+                              target
+                              idx
+                              (string.copy (& record.display-name))
+                              kind)))]
+                      [_ unit])))
                 (return unit))
               (unless lsp-hierarchical-symbols (return unit))
               (let

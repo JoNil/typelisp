@@ -1,5 +1,6 @@
 ;; After break out of in-arena, default allocations survive its rewind.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (import stdlib.arena)
 (import stdlib.string)

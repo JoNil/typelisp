@@ -164,7 +164,8 @@
   (extern (exit-process [code : i32]) : never (:symbol "ExitProcess")))
 
 ;; The handler's first byte: an extern value is what its symbol holds.
-(extern fault-handler (:symbol "tl_outlined_fault") : u8)
+(unsafe
+  (extern fault-handler (:symbol "tl_outlined_fault") : u8))
 
 (define (read-word [address : i64]) : i64
   (unsafe

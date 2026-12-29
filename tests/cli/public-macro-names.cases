@@ -15,8 +15,8 @@ file template.tl
 (define (main) : i64 1)
 end-file
 file extern.tl
-(extern (and [a : bool] [b : bool]) : bool)
-(test shown (if (and false false) (begin (array-ref (array 1 2) (- 0 1)) unit) unit))
+(unsafe (extern (and [a : bool] [b : bool]) : bool))
+(test shown (if (unsafe (and false false)) (begin (array-ref (array 1 2) (- 0 1)) unit) unit))
 (define (main) : i64 1)
 end-file
 file global.tl
@@ -97,7 +97,7 @@ run check "{{work}}/extern.tl"
 exit 1
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
-next-line .*extern.tl:1:1$
+next-line .*extern.tl:1:9$
 step check-global
 run check "{{work}}/global.tl"
 exit 1
@@ -153,13 +153,13 @@ run build "{{work}}/extern.tl" --opt-level {{opt}}
 exit 1
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
-next-line .*extern.tl:1:1$
+next-line .*extern.tl:1:9$
 step test-extern
 run test "{{work}}/extern.tl" --opt-level {{opt}}
 exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
-next-line .*extern.tl:1:1$
+next-line .*extern.tl:1:9$
 step build-global
 run build "{{work}}/global.tl" --opt-level {{opt}}
 exit 1

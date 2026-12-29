@@ -101431,6 +101431,106 @@ i0.cont:
           [(No)
             (test.assert-true false "main missing in -Os cyclic tail-site test")]))]))
 
+;; The calls left in @main at -O2. Its own object and those of its two sole-call
+;; callees have the given sizes in words.
+(define (opt-inline-object-calls-left
+  [own : String]
+  [first : String]
+  [second : String]) : i64
+  (match (irt.program
+    (str_cat.str-cat
+      "function @main(x=%0:i64) -> i64 vars 7 {
+       entry:
+         %1 = alloc (Array i64 "
+      (& own)
+      ")
+         %2 = addr_of %1 storage "
+      (& own)
+      "
+         store_ptr %2, %0 : i64
+         %3 = call first(%0) : i64
+         %4 = call second(%3) : i64
+         %5 = load %2 : i64
+         %6 = add %4, %5 : i64
+         return %6
+       }
+       function @first(x=%0:i64) -> i64 vars 5 {
+       entry:
+         %1 = alloc (Array i64 "
+      (& first)
+      ")
+         %2 = addr_of %1 storage "
+      (& first)
+      "
+         store_ptr %2, %0 : i64
+         %3 = gt %0, 5 : bool
+         branch %3, more, done
+       more:
+         store_ptr %2, 6 : i64
+         jump done
+       done:
+         %4 = load %2 : i64
+         return %4
+       }
+       function @second(x=%0:i64) -> i64 vars 5 {
+       entry:
+         %1 = alloc (Array i64 "
+      (& second)
+      ")
+         %2 = addr_of %1 storage "
+      (& second)
+      "
+         store_ptr %2, %0 : i64
+         %3 = gt %0, 7 : bool
+         branch %3, more, done
+       more:
+         store_ptr %2, 8 : i64
+         jump done
+       done:
+         %4 = load %2 : i64
+         return %4
+       }"))
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks (opt.opt-function-blocks main)]
+              (+
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "first")
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "second")))]
+          [(No) -1]))]))
+
+(test
+  inline-merged-frame-counts-object-words
+  (ci.intern-reset!)
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "400" "400")
+    0
+    "three small objects fit one frame")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "2000" "400")
+    1
+    "a callee's own object is too large")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "1000" "1000")
+    1
+    "the second object no longer fits beside the first")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "8" "1000" "2")
+    0
+    "a callee's object of 1000 words fits beside a small one")
+  (test.assert-i64-eq
+    (opt-inline-object-calls-left "800" "1000" "2")
+    1
+    "it doesn't fit beside the caller's object of 800 words"))
+
 (test
   inline-icache-scale-hot-loop-leaf-loop-free-gate
   (match (irt.program
@@ -101876,7 +101976,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 0))
@@ -101893,7 +101993,6 @@ i0.cont:
                                 (& const8-args)
                                 8
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -101915,7 +102014,6 @@ i0.cont:
                                   (& const8-args)
                                   8
                                   0
-                                  cvars
                                   cblocks
                                   cret
                                   (&mut site-ctx)))
@@ -101929,7 +102027,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 0))
@@ -101946,7 +102044,6 @@ i0.cont:
                                 (& one-var-args)
                                 1
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -101968,7 +102065,6 @@ i0.cont:
                                   (& one-var-args)
                                   1
                                   0
-                                  cvars
                                   cblocks
                                   cret
                                   (&mut site-ctx)))
@@ -101982,7 +102078,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 262144))
@@ -101999,7 +102095,6 @@ i0.cont:
                                 (& one-var-args)
                                 1
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -102013,7 +102108,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 0))
@@ -102030,7 +102125,6 @@ i0.cont:
                                 (& two-var-args)
                                 2
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -102052,7 +102146,6 @@ i0.cont:
                                   (& two-var-args)
                                   2
                                   0
-                                  cvars
                                   cblocks
                                   cret
                                   (&mut site-ctx)))
@@ -102067,7 +102160,7 @@ i0.cont:
                       (let
                         [callee (& (array-ref index.values slot))]
                         (match callee
-                          [(Function cname _ cret cvars cblocks _ _)
+                          [(Function cname _ cret _ cblocks _ _)
                             (set!
                               census.icache-scale
                               (opt.opt-inline-static-icache-scale 262144))
@@ -102084,7 +102177,6 @@ i0.cont:
                                 (& one-var-args)
                                 1
                                 0
-                                cvars
                                 cblocks
                                 cret
                                 (&mut site-ctx))
@@ -113173,33 +113265,33 @@ return %3"]
         (if (string.eq mode "driver-cycle")
           "function @bounce(p=%0:u64, x=%1:i64) -> i64 vars 3 {\nentry:\n%2 = call drive(%0, %1) : i64\nreturn %2\n}\n"
           "")
-        "function @drive(p=%0:u64, x=%1:i64) -> i64 vars 20 {
+        "function @drive(p=%0:u64, x=%1:i64) -> i64 vars 13 {
        entry:
        "
         (if (string.eq mode "driver-cycle")
-          "%16 = call bounce(%0, %1) : i64\n"
+          "%9 = call bounce(%0, %1) : i64\n"
           "")
         "%2 = call guard(%1) : i64
-         %10 = alloc i64
-         %11 = addr_of %10 storage 8
+         %3 = alloc i64
+         %4 = addr_of %3 storage 8
          jump inner
        inner:
        "
         (if aggregate?
           (str_cat.str-cat
-            "%12 = call payload([sret arg 0] %11, %0, %2) : u64\n"
+            "%5 = call payload([sret arg 0] %4, %0, %2) : u64\n"
             (if (string.eq mode "split")
               "jump other\nother:\n"
               "")
             (if (string.eq mode "alias")
-              "%13 = call payload([sret arg 0] %11, %11, %2) : u64\n"
-              "%13 = call payload([sret arg 0] %11, %0, %2) : u64\n")
-            "%14 = load %11 : i64\n")
-          "%14 = call payload(%0, %2, %2, %2, %2, %2, %2, %2) : i64\n")
-        "%15 = gt %14, 0 : bool
-       branch %15, inner, finish
+              "%6 = call payload([sret arg 0] %4, %4, %2) : u64\n"
+              "%6 = call payload([sret arg 0] %4, %0, %2) : u64\n")
+            "%7 = load %4 : i64\n")
+          "%7 = call payload(%0, %2, %2, %2, %2, %2, %2, %2) : i64\n")
+        "%8 = gt %7, 0 : bool
+       branch %8, inner, finish
        finish:
-         return %14
+         return %7
        }
        function @guard(n=%0:i64) -> i64 vars 2 {
        entry:
@@ -113333,8 +113425,8 @@ return %3"]
                     (string.eq mode "near")
                     (test.assert-true
                       (and
-                        (> (opt.opt-function-frame driver) 3000)
-                        (<= (opt.opt-function-frame driver) 3072))
+                        (> (opt.opt-inline-function-frame-vars driver) 3000)
+                        (<= (opt.opt-inline-function-frame-vars driver) 3072))
                       "two copies fit only just below the cumulative frame cap"))
                   (test.assert-true
                     (opt.opt-verify-ok? (& (opt.opt-verify-function driver)))

@@ -1,8 +1,15 @@
 ;; Selected runtime leaves survive linker aliases and ordinary function values.
-(extern (copy-bytes [dst : (MutPtr u8)] [src : (Ptr u8)] [count : i64]) : unit (:symbol "tl_mem_copy_fwd"))
-(extern (copy-words [dst : (MutPtr i64)] [src : (Ptr i64)] [count : i64]) : unit (:symbol "tl_mem_copy8_fwd"))
-(extern (fill-words [dst : (MutPtr i64)] [count : i64] [value : i64]) : unit (:symbol "tl_mem_fill8"))
-(extern (find-byte [src : (Ptr u8)] [count : i64] [value : u8]) : i64 (:symbol "tl_memchr"))
+(unsafe
+  (extern (copy-bytes [dst : (MutPtr u8)] [src : (Ptr u8)] [count : i64]) : unit (:symbol "tl_mem_copy_fwd")))
+
+(unsafe
+  (extern (copy-words [dst : (MutPtr i64)] [src : (Ptr i64)] [count : i64]) : unit (:symbol "tl_mem_copy8_fwd")))
+
+(unsafe
+  (extern (fill-words [dst : (MutPtr i64)] [count : i64] [value : i64]) : unit (:symbol "tl_mem_fill8")))
+
+(unsafe
+  (extern (find-byte [src : (Ptr u8)] [count : i64] [value : u8]) : i64 (:symbol "tl_memchr")))
 
 (define (apply-copy
   [copy : (-> (MutPtr u8) (Ptr u8) i64 unit)]

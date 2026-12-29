@@ -15,14 +15,15 @@
   (m2 i64)
   (m3 f64))
 
-(extern (check
-  [a0 : f32]
-  [a1 : W32]
-  [a2 : f64]
-  [a3 : u8]
-  [a4 : u8]
-  [a5 : W24]
-  [a6 : W24]) : W24 (:symbol "tl_cabi_direct_memory"))
+(unsafe
+  (extern (check
+    [a0 : f32]
+    [a1 : W32]
+    [a2 : f64]
+    [a3 : u8]
+    [a4 : u8]
+    [a5 : W24]
+    [a6 : W24]) : W24 (:symbol "tl_cabi_direct_memory")))
 
 (define (call
   [x2 : f64]
@@ -43,7 +44,9 @@
   (:cold) : i64
   (let
     [w0 : f64 (+ x0 0.5)]
-    [q : W24 (check a0 a1 a2 a3 a4 a5 a6)]
+    [q : W24
+      (unsafe
+        (check a0 a1 a2 a3 a4 a5 a6))]
     (cond
       [(!= q.m0 0) q.m0]
       [(!= (+ (+ (+ (+ (+ x0 x1) x2) x3) x4) a2) -202.0) 98]

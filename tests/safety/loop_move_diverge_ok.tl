@@ -1,4 +1,5 @@
-(extern (stop-now) : never)
+(unsafe
+  (extern (stop-now) : never))
 
 ;: A direct call with a statically known `never` result has no iteration edge.
 (define (move-then-diverge [run : bool] [text : String]) : String
@@ -6,7 +7,8 @@
     (while run
       (let
         [taken : String text]
-        (stop-now)))
+        (unsafe
+          (stop-now))))
     text))
 
 (define (main) : i64

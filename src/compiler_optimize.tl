@@ -5902,14 +5902,13 @@
 ;;
 ;; THE ADMISSION RULE.
 ;;
-;; ROOT. Either the `Alloc`-run + `AddrOf` inline storage the lowerer emits
+;; ROOT. Either the `Alloc` + `AddrOf` inline storage the lowerer emits
 ;; (`lower-reserve-inline-storage`), or the `tl_alloc` call that
-;; `opt-aggregate-direct-alloc` recognizes. The reserved run must end at the
-;; `addr_of`'s slot,
-;; carry one type, and hold at most `opt-aggregate-split-word-limit` words.
+;; `opt-aggregate-direct-alloc` recognizes. The object must carry one type and
+;; hold at most `opt-aggregate-split-word-limit` words.
 ;;
 ;; POINTER SET. The transitive closure of the root under `gep <literal> : u8`
-;; and `mov`. Every member -- and every reserved slot -- must have exactly one
+;; and `mov`. Every member, and the object itself, must have exactly one
 ;; definition in the function.
 ;;
 ;; COMPLETENESS. The pass counts the uses it RECOGNIZES for every pointer var
@@ -6023,7 +6022,7 @@
       (set! at (+ at 1)))
     count))
 
-;; Refusal codes: 0=ok, 1=other, 10=shape:size, 11=shape:alloc-run, 12=shape:no-gain,
+;; Refusal codes: 0=ok, 1=other, 10=shape:size, 11=shape:object, 12=shape:no-gain,
 ;; 20=ptr:gep-scale, 21=ptr:closure, 22=ptr:alias, 23=ptr:multi-def, 30=access:offset,
 ;; 31=access:word-type, 32=access:copy-size, 33=access:copy-lanes, 40=escape:use, 41=escape:call.
 ;; Candidate table stride 9: 0=base, 1=storage, 2=slots, 3=first-word, 4=reason,
@@ -6032,7 +6031,7 @@
   (cond
     [(= reason 0) "ok"]
     [(= reason 10) "shape:size"]
-    [(= reason 11) "shape:alloc-run"]
+    [(= reason 11) "shape:object"]
     [(= reason 12) "shape:no-gain"]
     [(= reason 20) "ptr:gep-scale"]
     [(= reason 21) "ptr:closure"]
@@ -6325,17 +6324,16 @@
         (opt-split-ptr-set! (&mut plan.ptr) base idx 0))
       (unless
         heap?
-        (for [slot (iterator.range (+ (- storage words) 1) (+ storage 1))]
-          (cond
-            [(or (< slot 0) (>= slot (array-length plan.slot-owner)))
-              (opt-split-refuse! (&mut plan.cand) idx 11)]
-            [(> (array-ref plan.slot-owner slot) 0)
-              (opt-split-refuse!
-                (&mut plan.cand)
-                (- (array-ref plan.slot-owner slot) 1)
-                22)
-              (opt-split-refuse! (&mut plan.cand) idx 22)]
-            [else (set! (array-ref plan.slot-owner slot) (+ idx 1))]))))))
+        (cond
+          [(or (< storage 0) (>= storage (array-length plan.slot-owner)))
+            (opt-split-refuse! (&mut plan.cand) idx 11)]
+          [(> (array-ref plan.slot-owner storage) 0)
+            (opt-split-refuse!
+              (&mut plan.cand)
+              (- (array-ref plan.slot-owner storage) 1)
+              22)
+            (opt-split-refuse! (&mut plan.cand) idx 22)]
+          [else (set! (array-ref plan.slot-owner storage) (+ idx 1))])))))
 
 (define (opt-aggregate-split-gep-stride [ty : (& ast.AstType)]) : i64
   (match ty
@@ -7069,11 +7067,8 @@
                     (- (array-ref plan.slot-owner v) 1))]
                 (unless
                   (< c 0)
-                  ;; One definition, or none for an object's reserved word.
                   (when
-                    (if (>= pc 0)
-                      (!= (array-ref plan.def-count v) 1)
-                      (> (array-ref plan.def-count v) 1))
+                    (!= (array-ref plan.def-count v) 1)
                     (opt-split-refuse! (&mut plan.cand) c 23))
                   (when
                     (!=
@@ -28831,12 +28826,11 @@
           [_ value]))]
     [_ value]))
 
-;; Also finds the frame objects and the doomed blocks. A frame object is the
-;; run the lowering spells it as, which the register allocator lays out as one
-;; object (compiler-reg-color-detect-storage-seq): consecutive `alloc` words
-;; with consecutive ids, whose last one the next instruction takes `addr_of`.
-;; Anything else resets the run, exactly as there. `addr_of` of any other var
-;; is that var's home, which holds its value (opt-licm-deref-home-extent).
+;; Also finds the frame objects and the doomed blocks. A frame object is an
+;; `alloc` whose id the next instruction takes `addr_of`, exactly as in the
+;; register allocator (compiler-reg-color-detect-storage-seq). `addr_of` of any
+;; other var is that var's home, which holds its value
+;; (opt-licm-deref-home-extent).
 (define (opt-licm-deref-defs-fill-instrs!
   [type-segment-bases : i64]
   [types : (& types OptSsaVarTypes)]
@@ -52132,21 +52126,6 @@
     (set! (array-ref occupied index) 1)
     (opt-late-total-switch-mark-params! occupied (+ index 1) count)))
 
-;; The words of a frame object are taken, though nothing defines or reads them.
-(define (opt-late-total-switch-mark-objects!
-  [occupied : (&mut occupied (__tl_dyn-array i64))]
-  [blocks : (& (Slice ir.CompilerIrBlock))]) : unit
-  (for [block blocks]
-    (match block
-      [(Block _ instrs)
-        (for [at (iterator.range 0 instrs.len)]
-          (match (ir.compiler-ir-instr-seq-borrow instrs at)
-            [(AddrOf _ base _)
-              (for [word
-                (iterator.range 0 (ir.compiler-ir-object-words instrs at))]
-                (set! (array-ref occupied (- base word)) 1))]
-            [_ unit]))])))
-
 (define (opt-late-total-switch-reserve-var!
   [occupied : (&mut occupied (__tl_dyn-array i64))]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]) : i64
@@ -52266,10 +52245,6 @@
               (cast (array-ref used-counts vi) : i64)))]
         [_defs : unit
           (opt-successor-sink-fill-all-defs! frame blocks (&mut occupied))]
-        [_objects : unit
-          (opt-late-total-switch-mark-objects!
-            (&mut occupied)
-            (ir.compiler-ir-block-list-view blocks))]
         [_params : unit
           (opt-late-total-switch-mark-params!
             (&mut occupied)
@@ -88359,7 +88334,7 @@
 ;; claim end to end.
 ;;
 ;; The rewrite itself is minimal: rebase the field geps and delete the copy.
-;; `addr_of` and the `alloc` run then have no uses left and the pipeline DCE
+;; `addr_of` and the `alloc` then have no uses left and the pipeline DCE
 ;; retires them, which also releases the frame slots.
 (defenum OptCtorFwdCopy
   (NoCopy)
@@ -91572,9 +91547,9 @@
                   (match (ir.compiler-ir-instr-seq-borrow
                     ins
                     (opt-i32-at (& sc.def-p) rv))
-                    [(AddrOf _ slot w)
-                      (for [k (iterator.range 0 w)]
-                        (opt-mark-push! (&mut sc.slot-ms) (- slot k)))]
+                    [(AddrOf _ slot _)
+                      (opt-mark-push! (&mut sc.slot-ms) slot)
+                      unit]
                     [_ unit])])))
           (set! sc.src-zero-off? zoff)
           (return 2))))
@@ -91696,20 +91671,11 @@
   [dv : i64]) : bool
   (let
     [k : i64 (+ idx 1)]
-    (while (and
-      (< k ins.len)
-      (match (ir.compiler-ir-instr-seq-borrow ins k)
-        [(Alloc _ _) true]
-        [_ false]))
-      (+= k 1))
     (and
       (< k ins.len)
       (match (ir.compiler-ir-instr-seq-borrow ins k)
-        [(AddrOf r slot w)
-          (and
-            (<= dv slot)
-            (> dv (- slot w))
-            (opt-copy-fwd-var-confined-local? ctx sc r))]
+        [(AddrOf r slot _)
+          (and (= dv slot) (opt-copy-fwd-var-confined-local? ctx sc r))]
         [_ false]))))
 
 (define (opt-copy-fwd-range-clobbers?
@@ -103904,7 +103870,7 @@
 ;; zone between `opt-inline-single-block-ok?` (which refuses `Alloc`/`AddrOf`)
 ;; and `opt-inline-multiblock-callee-shape-reason` (which leaves `<= 12`-instr
 ;; 1-block bodies to the single-block tier). `opt-inline-clone-instr-with-prefix`
-;; already rebases local `Alloc` runs and `AddrOf` identically to multiblock.
+;; already rebases local `Alloc` and `AddrOf` identically to multiblock.
 (define (opt-inline-single-block-alloc-instr-ok?
   [instr : (& instr ir.CompilerIrInstr)]
   [np : i64]) : bool
@@ -104164,17 +104130,17 @@
          (TotalEnumSwitch _ _ _ _ _) (Return _) (TailCall _ _ _)
          (BoundsCheck _ _ _))
       (opt-inline-shape-ok)]
-    ;; A callee that builds an aggregate value locally. `alloc T` reserves a
-    ;; frame word for the var it defines and `addr_of` turns a run of them into
-    ;; the address of one aggregate; every function whose body constructs a
-    ;; struct has both, so refusing them would refuse the whole struct-building
-    ;; class -- silently, before any band or the measured tier priced a single
-    ;; one of its sites.
+    ;; A callee that builds an aggregate value locally. `alloc T` defines the
+    ;; object and `addr_of` takes its address and gives its words; every function
+    ;; whose body constructs a struct has both, so refusing them would refuse the
+    ;; whole struct-building class -- silently, before any band or the measured
+    ;; tier priced a single one of its sites.
     ;;
     ;; The clone rebases both like any other def
-    ;; (opt-inline-clone-instr-with-prefix, where the lifetime argument and the storage-run invariant are recorded), so
-    ;; the only thing the gate has to decide is whether the instruction can
-    ;; touch a PARAMETER, which the clone substitutes rather than rebases:
+    ;; (opt-inline-clone-instr-with-prefix, where the lifetime argument is
+    ;; recorded), so the only thing the gate has to decide is whether the
+    ;; instruction can touch a PARAMETER, which the clone substitutes rather than
+    ;; rebases:
     ;;
     ;;   - `alloc` into a param slot would reserve frame storage for a var the
     ;;     site binds to a caller value, so the reservation would either be
@@ -104288,7 +104254,7 @@
     (if (opt-inline-body-instr-op-ok? instr)
       (opt-inline-shape-structure)
       (match instr
-        ;; The storage-run pair the multiblock gate admits and this whitelist
+        ;; The storage pair the multiblock gate admits and this whitelist
         ;; does not. They carry no `opt-inline-instr-kind-code` of their own --
         ;; that table only enumerates the kinds the MULTIBLOCK gate can refuse,
         ;; where these two have dedicated codes -- so without these arms a
@@ -104468,6 +104434,26 @@
       (match block
         [(Block _ instrs) (+= size (opt-inline-seq-size instrs))]))
     size))
+
+;; What a body's frame objects add to its var count in the inliner's limits: an
+;; object is one var, whatever its size, but each of its words takes frame.
+(define (opt-inline-object-words [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [words : i64 0]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block _ instrs)
+          (for [index (iterator.range 0 instrs.len)]
+            (+=
+              words
+              (opt-inline-reserved-words
+                (ir.compiler-ir-instr-seq-borrow instrs index))))]))
+    words))
+
+(define (opt-inline-function-frame-vars [func : (& ir.CompilerIrFunction)]) : i64
+  (+
+    (opt-function-frame func)
+    (opt-inline-object-words (opt-function-blocks func))))
 
 ;; Every instruction but the returns.
 (define (opt-inline-cost-instrs [instrs : (& ir.CompilerIrInstrSeq)]) : i64
@@ -104818,6 +104804,8 @@
   (accessor-blocks i64)
   (absorb-blocks i64)
   (checked-blocks i64)
+  ;; The object words of the bodies imported so far.
+  (object-words i64)
   (cyclic-absorbed? bool))
 
 (define (opt-inline-abort-site-callee? [callee-name : i64]) : bool
@@ -105470,7 +105458,6 @@
   [base : i64]
   [label-prefix : (& str)]) : ir.CompilerIrInstr
   (match instr
-    ;; Affine rebasing preserves each contiguous Alloc run and its AddrOf.
     ;; Admission requires AddrOf to name a body-local (src >= np), so rebase
     ;; its operand directly instead of substituting a caller argument.
     [(AddrOf dst src storage-words)
@@ -106099,6 +106086,7 @@
   (phi-predecessor? bool)
   (pred-renames OptInlinePredRenameList)
   (fuel OptInlineBandFuel)
+  (object-words i64)
   (large-sb-sites i64)
   (large-sb-instrs i64)
   (next-site i64))
@@ -106128,7 +106116,8 @@
     (OptMaybeBlockLabels.No)
     false
     (OptInlinePredRenameList.Nil)
-    (OptInlineBandFuel 0 0 0 0 0 false)
+    (OptInlineBandFuel 0 0 0 0 0 0 false)
+    (opt-inline-object-words blocks)
     0
     0
     -1))
@@ -107188,8 +107177,9 @@
                   [_ unit]))]))])
     seen))
 
-;; The merged frame of an absorbed body stays within 1024 vars, whether the
-;; body names its globals by operand or loads them.
+;; The merged frame of an absorbed body stays within 1024 vars and object words,
+;; whether the body names its globals by operand or loads them. The stack a call
+;; gives back when it returns is then small enough to keep.
 (define (opt-inline-absorb-vars-ok?
   [merged-vars : i64]
   [blocks : (& ir.CompilerIrBlockList)]) : bool
@@ -108873,6 +108863,7 @@
   (version i64)
   (name-id i64)
   (param-count i64)
+  ;; With a var for each word of a frame object.
   (var-count i64)
   (instr-count i64)
   (block-count i64)
@@ -108940,6 +108931,7 @@
   (has-sret? bool)
   (str-param-types i64)
   (instr-count i64)
+  (object-words i64)
   (block-cost i64)
   (return-count i64)
   (call-count i64)
@@ -108972,8 +108964,11 @@
   (match instr
     [(Return _) (+= acc.return-count 1)]
     [_
-      (+= acc.instr-count (+ 1 (opt-inline-reserved-words instr)))
-      (+= acc.block-cost (+ 1 (opt-inline-reserved-words instr)))])
+      (let
+        [words : i64 (opt-inline-reserved-words instr)]
+        (+= acc.object-words words)
+        (+= acc.instr-count (+ 1 words))
+        (+= acc.block-cost (+ 1 words)))])
   (match instr
     [(TailCall cname args _)
       (+= acc.call-count 1)
@@ -109130,6 +109125,7 @@
               0
               0
               0
+              0
               false
               false
               false
@@ -109229,7 +109225,7 @@
               version
               name
               np
-              vars
+              (+ vars acc.object-words)
               acc.instr-count
               block-count
               acc.return-count
@@ -110619,7 +110615,6 @@
   [cargs : (& cargs ir.CompilerIrCallArgs)]
   [np : i64]
   [captures : i64]
-  [vars : i64]
   [cblocks : (& cblocks ir.CompilerIrBlockList)]
   [callee-ret : (& ast.AstType)]
   [ctx : (&mut (OptInlineSpanSiteCtx caller walk budget))]) : bool
@@ -110642,7 +110637,7 @@
           (and
             (opt-inline-size-absorption-cost-ok?
               (+ body-cost captures)
-              (+ (opt-inline-frame-growth vars np) captures))
+              (+ (opt-inline-frame-growth summary.var-count np) captures))
             (opt-inline-census-absorbable?
               inputs.index
               inputs.census
@@ -110831,7 +110826,6 @@
                     args
                     np
                     staging.count
-                    vars
                     blocks
                     callee-ret
                     ctx)
@@ -110873,6 +110867,9 @@
                         spans
                         builder)]
                     (set! ctx.vars (+ base (opt-inline-frame-growth vars np)))
+                    (+=
+                      ctx.facts.fuel.object-words
+                      (opt-inline-object-words blocks))
                     true))))]))]))
 
 (define (opt-inline-named-call? [instr : (& ir.CompilerIrInstr)]) : bool
@@ -111127,6 +111124,7 @@
   (np i64)
   (added-blocks i64)
   (tail-slots i64)
+  (object-words i64)
   (staging OptInlineArgStaging)
   (callee-instrs i64)
   (absorb-class i64)
@@ -111278,14 +111276,20 @@
                 summary.mutates-param?
                 sret-index)]
             [stage-args? : bool (> staging.count 0)]
+            [frame-growth : i64
+              (+
+                (if stage-args?
+                  summary.var-count
+                  (opt-inline-frame-growth summary.var-count np))
+                tail-slots)]
             [merged-vars : i64
               (+
-                site-ctx.vars
                 (+
-                  (if stage-args?
-                    cvars
-                    (opt-inline-frame-growth cvars np))
-                  tail-slots))]
+                  site-ctx.vars
+                  (+
+                    site-ctx.facts.object-words
+                    site-ctx.facts.fuel.object-words))
+                frame-growth)]
             [callee-instrs : i64 (+ summary.instr-count staging.count)]
             [_size : unit
               (when
@@ -111309,7 +111313,7 @@
                       cblocks
                       added-blocks
                       merged-vars
-                      (- merged-vars site-ctx.vars)
+                      frame-growth
                       callee-instrs)
                     (and
                       census.optimize-for-size
@@ -111334,6 +111338,7 @@
                         np
                         added-blocks
                         tail-slots
+                        (- summary.var-count cvars)
                         staging
                         callee-instrs
                         absorb-class
@@ -111605,6 +111610,7 @@
                     np
                     added-blocks
                     tail-slots
+                    (- summary.var-count cvars)
                     staging
                     callee-instrs
                     absorb-class
@@ -111624,6 +111630,7 @@
   [fuel : (&mut OptInlineBandFuel)]
   [plan : (& plan OptInlineSitePlan)]
   [prefix-added : i64]) : i64
+  (+= fuel.object-words plan.object-words)
   (when plan.hot-import? (+= fuel.hot-loop-blocks plan.added-blocks))
   (when plan.chain-import? (+= fuel.chain-blocks plan.added-blocks))
   (when plan.absorb-import? (+= fuel.absorb-blocks plan.added-blocks))
@@ -112451,7 +112458,7 @@
                       shallow-loop-map
                       representations))))]))])
     ;; Reset simulated band counters before the real cloner pass runs.
-    (set! facts.fuel (OptInlineBandFuel 0 0 0 0 0 false))
+    (set! facts.fuel (OptInlineBandFuel 0 0 0 0 0 0 false))
     (let
       [selected : i64
         (if (> st.cand-count 0)
@@ -113934,7 +113941,7 @@
                     [copies (array-ref census.refs slot).total]
                     [n
                       (+
-                        (opt-function-frame (& next))
+                        (opt-inline-function-frame-vars (& next))
                         (opt-inline-blocks-size (opt-function-blocks (& next))))]
                     [original
                       (opt-optimizer-input-place
@@ -114299,7 +114306,7 @@
               (> ints 6))))
         (> bc 1)
         (<= (* r.total bc) 256)
-        (<= (opt-function-frame func) 2048)
+        (<= (opt-inline-function-frame-vars func) 2048)
         (not (array-ref census.summaries slot).mutates-param?)
         (not (opt-inline-hot-blocked? census slot))
         (not (opt-inline-hot-blocked? census r.caller))
@@ -114334,7 +114341,7 @@
                   (> (ir.compiler-ir-block-list-count b) 1)
                   (<= work 1024)
                   (<= post.alloc 512)
-                  (<= vars 2048)
+                  (<= (+ vars (opt-inline-object-words b)) 2048)
                   (or
                     (and (< post.bytes pre.bytes) (< post.alloc pre.alloc))
                     (>= sret 0))
@@ -114368,7 +114375,7 @@
       (let
         [b (opt-function-blocks func)]
         (and
-          (<= (opt-function-frame func) 3072)
+          (<= (opt-inline-function-frame-vars func) 3072)
           (<= (ir.compiler-ir-block-list-count b) 512)
           (<= (opt-inline-blocks-size b) 2560)
           ;; Vector stores may have deferred SSA construction.
@@ -118896,7 +118903,7 @@
   [nf : (&mut i64)]) : unit
   (let
     [vp : ir.CompilerIrValue (Var dst)]
-    [v : i64 (+ (deref nf) 2)]
+    [v : i64 (+ (deref nf) 1)]
     (opt-sv-p! eb (Alloc (- v 1) (String)))
     (opt-sv-p! eb (AddrOf dst (- v 1) 2))
     (opt-sv-p! b (Load v (array-ref vs 0) (U64)))
@@ -118908,7 +118915,7 @@
     (opt-sv-p! b (StorePtr vp (Var (+ v 3)) (U64)))
     (opt-sv-p! b (ir.ir-gep (+ v 4) vp (I64 8) (U8)))
     (opt-sv-p! b (StorePtr (Var (+ v 4)) (array-ref vs 2) (I64)))
-    (+= (deref nf) 7)))
+    (+= (deref nf) 6)))
 
 (define (opt-str-view-scalarize-function
   [clean : (& OptSymMap)]

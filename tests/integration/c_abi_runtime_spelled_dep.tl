@@ -5,7 +5,9 @@
   (a u64)
   (b u64))
 
-(extern (tl_pair_make [n : u64]) : Pair (:symbol "cabi_spelled_pair_make"))
+(unsafe
+  (extern (tl_pair_make [n : u64]) : Pair (:symbol "cabi_spelled_pair_make")))
 
 (define (local-pair [n : u64]) : Pair
-  (tl_pair_make n))
+  (unsafe
+    (tl_pair_make n)))

@@ -82,7 +82,7 @@ function_set_selected_reject|check-fail|tests/safety/function_set_selected_rejec
 function_set_selected_as_reject|check-fail|tests/safety/function_set_selected_as_reject.tl|-|typecheck: cannot assign to function
 function_set_wildcard_reject|check-fail|tests/safety/function_set_wildcard_reject.tl|-|typecheck: cannot assign to function
 function_set_imported_extern_reject|check-fail|tests/safety/function_set_imported_extern_reject.tl|-|typecheck: cannot assign to function
-function_set_macro_reject|check-fail|tests/safety/function_set_macro_reject.tl|tests/safety/function_assignment_dep.tl:10:10|typecheck: cannot assign to function
+function_set_macro_reject|check-fail|tests/safety/function_set_macro_reject.tl|tests/safety/function_assignment_dep.tl:11:10|typecheck: cannot assign to function
 function_storage_assignment|run-exit|tests/safety/function_storage_assignment.tl|42|-
 return_by_value_param_reference_reject|check-fail|tests/safety/return_by_value_param_reference_reject.tl|tests/safety/return_by_value_param_reference_reject.tl:4:3|is a by-value parameter's own storage, which does not outlive the call
 return_by_value_param_field_reference_reject|check-fail|tests/safety/return_by_value_param_field_reference_reject.tl|tests/safety/return_by_value_param_field_reference_reject.tl:7:3|is a by-value parameter's own storage, which does not outlive the call

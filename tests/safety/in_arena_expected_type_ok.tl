@@ -2,7 +2,8 @@
 ;; their bodies during lowering as well as typechecking.
 (import stdlib.arena)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (defenum E1
   (Empty)

@@ -31,17 +31,17 @@ int f(void);
 int h(void) { return f() + 100; }
 end-file
 file fg.tl
-(extern (f) : i32)
-(extern (g) : i32)
-(define (main) : i64 (cast (+ (f) (g)) : i64))
+(unsafe (extern (f) : i32))
+(unsafe (extern (g) : i32))
+(define (main) : i64 (cast (+ (unsafe (f)) (unsafe (g))) : i64))
 end-file
 file only-f.tl
-(extern (f) : i32)
-(define (main) : i64 (cast (f) : i64))
+(unsafe (extern (f) : i32))
+(define (main) : i64 (cast (unsafe (f)) : i64))
 end-file
 file only-h.tl
-(extern (h) : i32)
-(define (main) : i64 (cast (h) : i64))
+(unsafe (extern (h) : i32))
+(define (main) : i64 (cast (unsafe (h)) : i64))
 end-file
 file fg-main.c
 int f(void);

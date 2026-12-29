@@ -42,19 +42,40 @@
   (a i32)
   (b f32))
 
-(extern (pair-bump [p : Pair] [k : i64]) : i64 (:symbol "tl_win64_byref_pair_bump"))
-(extern (triple-bump [t : Triple] [k : i64]) : i64 (:symbol "tl_win64_byref_triple_bump"))
-(extern (choice-bump [c : Choice] [k : i64]) : i64 (:symbol "tl_win64_byref_choice_bump"))
-(extern (pair-clobber-first [x : Pair] [y : Pair]) : i64 (:symbol "tl_win64_byref_pair_clobber_first"))
-(extern (triple-clobber-first [x : Triple] [y : Triple]) : i64 (:symbol "tl_win64_byref_triple_clobber_first"))
-(extern (pair-make [seed : i64]) : Pair (:symbol "tl_win64_byref_pair_make"))
-(extern (triple-make [seed : i64]) : Triple (:symbol "tl_cabi_noalloc_triple_make"))
-(extern triple-maker (:symbol "tl_cabi_noalloc_triple_make_ptr") : (CFunc
-  non-null
-  (-> i64 Triple)))
-(extern (choice-make [seed : i64]) : Choice (:symbol "tl_cabi_noalloc_choice_make"))
-(extern (int-double-make [seed : i64]) : IntDouble (:symbol "tl_cabi_noalloc_int_double_make"))
-(extern (int-float-make [seed : i32]) : IntFloat (:symbol "tl_cabi_noalloc_int_float_make"))
+(unsafe
+  (extern (pair-bump [p : Pair] [k : i64]) : i64 (:symbol "tl_win64_byref_pair_bump")))
+
+(unsafe
+  (extern (triple-bump [t : Triple] [k : i64]) : i64 (:symbol "tl_win64_byref_triple_bump")))
+
+(unsafe
+  (extern (choice-bump [c : Choice] [k : i64]) : i64 (:symbol "tl_win64_byref_choice_bump")))
+
+(unsafe
+  (extern (pair-clobber-first [x : Pair] [y : Pair]) : i64 (:symbol "tl_win64_byref_pair_clobber_first")))
+
+(unsafe
+  (extern (triple-clobber-first [x : Triple] [y : Triple]) : i64 (:symbol "tl_win64_byref_triple_clobber_first")))
+
+(unsafe
+  (extern (pair-make [seed : i64]) : Pair (:symbol "tl_win64_byref_pair_make")))
+
+(unsafe
+  (extern (triple-make [seed : i64]) : Triple (:symbol "tl_cabi_noalloc_triple_make")))
+
+(unsafe
+  (extern triple-maker (:symbol "tl_cabi_noalloc_triple_make_ptr") : (CFunc
+    non-null
+    (-> i64 Triple))))
+
+(unsafe
+  (extern (choice-make [seed : i64]) : Choice (:symbol "tl_cabi_noalloc_choice_make")))
+
+(unsafe
+  (extern (int-double-make [seed : i64]) : IntDouble (:symbol "tl_cabi_noalloc_int_double_make")))
+
+(unsafe
+  (extern (int-float-make [seed : i32]) : IntFloat (:symbol "tl_cabi_noalloc_int_float_make")))
 
 (define rounds : i64
   64)
@@ -68,7 +89,12 @@
     (while (< i rounds)
       ;; The callee adds 1000 to both fields of its copy and returns
       ;; the sum it saw before writing, plus `k`.
-      (set! sum (+ sum (pair-bump pair i)))
+      (set!
+        sum
+        (+
+          sum
+          (unsafe
+            (pair-bump pair i))))
       (set! i (+ i 1)))
     (unless (= (profile.alloc-total) before) (return 1))
     (unless (= sum (+ (* rounds 7) (/ (* rounds (- rounds 1)) 2))) (return 2))
@@ -83,7 +109,12 @@
     [i : i64 0]
     [before : i64 (profile.alloc-total)]
     (while (< i rounds)
-      (set! sum (+ sum (triple-bump triple i)))
+      (set!
+        sum
+        (+
+          sum
+          (unsafe
+            (triple-bump triple i))))
       (set! i (+ i 1)))
     (unless (= (profile.alloc-total) before) (return 11))
     (unless (= sum (+ (* rounds 18) (/ (* rounds (- rounds 1)) 2))) (return 12))
@@ -106,8 +137,18 @@
     [i : i64 0]
     [before : i64 (profile.alloc-total)]
     (while (< i rounds)
-      (set! sum (+ sum (choice-bump choice i)))
-      (set! none-sum (+ none-sum (choice-bump none i)))
+      (set!
+        sum
+        (+
+          sum
+          (unsafe
+            (choice-bump choice i))))
+      (set!
+        none-sum
+        (+
+          none-sum
+          (unsafe
+            (choice-bump none i))))
       (set! i (+ i 1)))
     (unless (= (profile.alloc-total) before) (return 21))
     (unless (= sum (+ (* rounds 17) (/ (* rounds (- rounds 1)) 2))) (return 22))
@@ -129,10 +170,20 @@
     [i : i64 0]
     [before : i64 (profile.alloc-total)]
     (while (< i rounds)
-      (set! pair-sum (+ pair-sum (pair-clobber-first pair pair)))
+      (set!
+        pair-sum
+        (+
+          pair-sum
+          (unsafe
+            (pair-clobber-first pair pair))))
       (set!
         triple-sum
-        (+ triple-sum (triple-clobber-first triple (Triple i i i))))
+        (+
+          triple-sum
+          (let
+            [y (Triple i i i)]
+            (unsafe
+              (triple-clobber-first triple y)))))
       (set! i (+ i 1)))
     (unless (= (profile.alloc-total) before) (return 31))
     (unless (= pair-sum (* rounds 3)) (return 32))
@@ -151,10 +202,31 @@
     [i : i64 0]
     [before : i64 (profile.alloc-total)]
     (while (< i rounds)
-      (set! sum (+ sum (pair-bump (pair-make i) 0)))
+      (set!
+        sum
+        (+
+          sum
+          (let
+            [p
+              (unsafe
+                (pair-make i))]
+            (unsafe
+              (pair-bump p 0)))))
       (set!
         pair-sum
-        (+ pair-sum (pair-clobber-first (pair-make i) (pair-make (+ i 1)))))
+        (+
+          pair-sum
+          (let
+            [x
+              (unsafe
+                (pair-make i))]
+            [y
+              (let
+                [seed : i64 (+ i 1)]
+                (unsafe
+                  (pair-make seed)))]
+            (unsafe
+              (pair-clobber-first x y)))))
       (set! i (+ i 1)))
     (unless (= (profile.alloc-total) before) (return 40))
     ;; pair-make i = (i, 2i + 1); its sum is 3i + 1.
@@ -173,16 +245,26 @@
 ;; ring holds copies of the last four results and must not alias any buffer.
 (define (case-triple-result) : i64
   (let
-    [prev : Triple (triple-make 0)]
-    [prev-indirect : Triple (triple-maker 0)]
+    [prev : Triple
+      (unsafe
+        (triple-make 0))]
+    [prev-indirect : Triple
+      ((unsafe
+          triple-maker)
+        0)]
     [ring : (Array Triple 4)
       (array (Triple 0 0 0) (Triple 0 0 0) (Triple 0 0 0) (Triple 0 0 0))]
     [i : i64 1]
     [before : i64 (profile.alloc-total)]
     (while (< i rounds)
       (let
-        [cur : Triple (triple-make i)]
-        [cur-indirect : Triple (triple-maker (* i 2))]
+        [cur : Triple
+          (unsafe
+            (triple-make i))]
+        [cur-indirect : Triple
+          ((unsafe
+              triple-maker)
+            (* i 2))]
         (unless (triple-made? prev (- i 1)) (return 51))
         (unless (triple-made? prev-indirect (* (- i 1) 2)) (return 52))
         (unless (triple-made? cur i) (return 53))
@@ -209,13 +291,17 @@
 ;; Payload enum results, alternating variants, with the previous one live.
 (define (case-choice-result) : i64
   (let
-    [prev : Choice (choice-make 0)]
+    [prev : Choice
+      (unsafe
+        (choice-make 0))]
     [sum : i64 0]
     [i : i64 1]
     [before : i64 (profile.alloc-total)]
     (while (< i rounds)
       (let
-        [cur : Choice (choice-make i)]
+        [cur : Choice
+          (unsafe
+            (choice-make i))]
         (unless
           (=
             (choice-made-sum prev)
@@ -240,14 +326,24 @@
 ;; memory (`IntFloat`).
 (define (case-mixed-result) : i64
   (let
-    [prev-wide : IntDouble (int-double-make 0)]
-    [prev-small : IntFloat (int-float-make 0)]
+    [prev-wide : IntDouble
+      (unsafe
+        (int-double-make 0))]
+    [prev-small : IntFloat
+      (unsafe
+        (int-float-make 0))]
     [i : i64 1]
     [before : i64 (profile.alloc-total)]
     (while (< i rounds)
       (let
-        [wide : IntDouble (int-double-make i)]
-        [small : IntFloat (int-float-make (cast i : i32))]
+        [wide : IntDouble
+          (unsafe
+            (int-double-make i))]
+        [small : IntFloat
+          (let
+            [seed : i32 (cast i : i32)]
+            (unsafe
+              (int-float-make seed)))]
         (unless (= prev-wide.a (- i 1)) (return 71))
         (unless (= prev-wide.b (+ (cast (- i 1) : f64) 0.5)) (return 72))
         (unless (= (cast prev-small.a : i64) (- i 1)) (return 73))

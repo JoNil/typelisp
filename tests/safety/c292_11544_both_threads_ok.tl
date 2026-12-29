@@ -6,7 +6,8 @@
 (import stdlib.thread)
 (import (thread.handle i64) as ti)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (work [o : arena.Arena] [tag : String]) : i64
   (let

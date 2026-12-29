@@ -6,23 +6,23 @@ opt -
 
 case extern-tuple-array-reject
 file lib.tl
-(extern (p1 [a : (Array i64 3)]) : i64)
-(extern (p2 [a : (Array i64 3)]) : i64 (:abi c))
-(extern (p3 [a : i64] [b : (Tuple i64 f64)]) : i64)
-(extern (p4 [a : i64] [b : (Tuple i64 f64)]) : i64 (:abi c))
-(extern (r1 [a : i64]) : (Array u8 4))
-(extern (r2 [a : i64]) : (Array u8 4) (:abi c))
-(extern (r3 [a : i64]) : (Tuple f32 f32))
-(extern (r4 [a : i64]) : (Tuple f32 f32) (:abi c))
+(unsafe (extern (p1 [a : (Array i64 3)]) : i64))
+(unsafe (extern (p2 [a : (Array i64 3)]) : i64 (:abi c)))
+(unsafe (extern (p3 [a : i64] [b : (Tuple i64 f64)]) : i64))
+(unsafe (extern (p4 [a : i64] [b : (Tuple i64 f64)]) : i64 (:abi c)))
+(unsafe (extern (r1 [a : i64]) : (Array u8 4)))
+(unsafe (extern (r2 [a : i64]) : (Array u8 4) (:abi c)))
+(unsafe (extern (r3 [a : i64]) : (Tuple f32 f32)))
+(unsafe (extern (r4 [a : i64]) : (Tuple f32 f32) (:abi c)))
 (unsafe (extern (u1 [a : (Array u16 2)]) : unit))
-(extern (b1 [a : (Array (& a i64) 5)]) : i64)
-(extern (v1 [a : (Tuple i8 i8)] ...) : i64)
+(unsafe (extern (b1 [a : (Array (& a i64) 5)]) : i64))
+(unsafe (extern (v1 [a : (Tuple i8 i8)] ...) : i64))
 (defmacro (declare [ty : Expr]) : Decls
-  `(extern (m1 [a : ,ty]) : i64))
+  `(unsafe (extern (m1 [a : ,ty]) : i64)))
 (declare (Array i64 9))
-(extern (open [a : i64] ...) : i64)
-(define (tail-array) : i64 (open 1 (array 1 2)))
-(define (tail-tuple) : i64 (open 1 (tuple 1 true)))
+(unsafe (extern (open [a : i64] ...) : i64))
+(define (tail-array) : i64 (let [arg (array 1 2)] (unsafe (open 1 arg))))
+(define (tail-tuple) : i64 (let [arg (tuple 1 true)] (unsafe (open 1 arg))))
 end-file
 file main.tl
 (import lib)
@@ -33,17 +33,17 @@ run check "{{dir}}/lib.tl"
 exit 1
 stdout empty
 stderr contains error[E0200]: typecheck: extern ABI c does not support parameter type (Array i64 3)
-stderr contains lib.tl:1:1
-stderr contains lib.tl:2:1
+stderr contains lib.tl:1:9
+stderr contains lib.tl:2:9
 stderr contains typecheck: extern ABI c does not support parameter type (Tuple i64 f64)
-stderr contains lib.tl:3:1
-stderr contains lib.tl:4:1
+stderr contains lib.tl:3:9
+stderr contains lib.tl:4:9
 stderr contains typecheck: extern ABI c does not support return type (Array u8 4)
-stderr contains lib.tl:5:1
-stderr contains lib.tl:6:1
+stderr contains lib.tl:5:9
+stderr contains lib.tl:6:9
 stderr contains typecheck: extern ABI c does not support return type (Tuple f32 f32)
-stderr contains lib.tl:7:1
-stderr contains lib.tl:8:1
+stderr contains lib.tl:7:9
+stderr contains lib.tl:8:9
 stderr contains typecheck: extern ABI c does not support parameter type (Array u16 2)
 stderr contains lib.tl:9:9
 stderr contains typecheck: extern ABI c does not support parameter type (Array (& a i64) 5)
@@ -56,26 +56,26 @@ run check "{{dir}}/main.tl"
 exit 1
 stdout empty
 stderr contains typecheck: extern ABI c does not support parameter type (Array i64 3)
-stderr contains lib.tl:1:1
+stderr contains lib.tl:1:9
 step prebuilt-producer
 run compile "{{dir}}/main.tl" --emit-tli --target {{host-target}} -o "{{dir}}/main.tli"
 exit 1
 stderr contains typecheck: extern ABI c does not support parameter type (Array i64 3)
-stderr contains lib.tl:1:1
+stderr contains lib.tl:1:9
 
 # A `CFunc` signature is a C signature at any depth.
 case extern-tuple-array-cfunc-reject
 file parameter.tl
-(extern (f [g : (CFunc non-null (-> (Array i64 3) i64))]) : i64)
+(unsafe (extern (f [g : (CFunc non-null (-> (Array i64 3) i64))]) : i64))
 end-file
 file return.tl
-(extern (f) : (CFunc nullable (-> i64 (Array i64 3))))
+(unsafe (extern (f) : (CFunc nullable (-> i64 (Array i64 3)))))
 end-file
 file nested.tl
-(extern (f [g : (CFunc non-null (-> (CFunc non-null (-> (Array i64 3) i64)) i64))]) : i64)
+(unsafe (extern (f [g : (CFunc non-null (-> (CFunc non-null (-> (Array i64 3) i64)) i64))]) : i64))
 end-file
 file value.tl
-(extern f : (CFunc non-null (-> (Array i64 3) i64)))
+(unsafe (extern f : (CFunc non-null (-> (Array i64 3) i64))))
 end-file
 file local.tl
 (define (call [f : (CFunc non-null (-> (Array i64 3) i64))]) : i64 (f (array 1 2 3)))
@@ -92,12 +92,12 @@ stderr contains (Array i64 3)
 case extern-value-types-accept
 file accept.tl
 (defstruct Fields (a (Array i64 3)) (b (Tuple i64 f64)))
-(extern (struct-value [a : Fields]) : Fields)
-(extern (struct-value-c [a : Fields]) : Fields (:abi c))
-(extern (pointer [a : (Ptr (Array i64 3))]) : (MutPtr (Tuple i64 i64)) (:abi c))
-(extern (reference [a : (& a (Array i64 3))]) : i64)
-(extern (text [a : String] [b : (& b str)]) : String)
-(extern (callback [a : (Ptr (-> (Array i64 3) (Tuple i64 i64)))]) : i64)
+(unsafe (extern (struct-value [a : Fields]) : Fields))
+(unsafe (extern (struct-value-c [a : Fields]) : Fields (:abi c)))
+(unsafe (extern (pointer [a : (Ptr (Array i64 3))]) : (MutPtr (Tuple i64 i64)) (:abi c)))
+(unsafe (extern (reference [a : (& a (Array i64 3))]) : i64))
+(unsafe (extern (text [a : String] [b : (& b str)]) : String))
+(unsafe (extern (callback [a : (Ptr (-> (Array i64 3) (Tuple i64 i64)))]) : i64))
 (define (main) : i64 0)
 end-file
 run check "{{dir}}/accept.tl"

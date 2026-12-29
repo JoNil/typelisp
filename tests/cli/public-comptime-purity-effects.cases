@@ -302,7 +302,7 @@ case comptime-purity-effects-rejected
 file extern_direct.tl
 (import stdlib.comptime)
 
-(extern (raw-tick) : i64)
+(unsafe (extern (raw-tick) : i64 (:safe)))
 
 (defmacro (bad) : Expr
   (comptime.expr-int (raw-tick)))

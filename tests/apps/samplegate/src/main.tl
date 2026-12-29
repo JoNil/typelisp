@@ -2,7 +2,8 @@
 (import stdlib.iterator)
 (import stdlib.string)
 
-(extern (sum-samples [samples : (Ptr i64)] [count : i64]) : i64 (:symbol "tl_cabi_slice_ptr_len_sum"))
+(unsafe
+  (extern (sum-samples [samples : (Ptr i64)] [count : i64]) : i64 (:symbol "tl_cabi_slice_ptr_len_sum")))
 
 (define (remove-baseline!
   [samples : (& (Slice i32))]

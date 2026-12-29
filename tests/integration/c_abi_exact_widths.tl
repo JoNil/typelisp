@@ -37,11 +37,16 @@
   (x T5)
   (y T6))
 
-(extern (check-widths [x : T3] [y : T5] [z : T6] [w : T7]) : T3 (:symbol "tl_check_widths"))
-(extern (check-tail [v : T11]) : T11 (:symbol "tl_check_tail"))
-(extern check-tail-ptr (:symbol "tl_check_tail_ptr") : (CFunc
-  non-null
-  (-> T11 T11)))
+(unsafe
+  (extern (check-widths [x : T3] [y : T5] [z : T6] [w : T7]) : T3 (:symbol "tl_check_widths")))
+
+(unsafe
+  (extern (check-tail [v : T11]) : T11 (:symbol "tl_check_tail")))
+
+(unsafe
+  (extern check-tail-ptr (:symbol "tl_check_tail_ptr") : (CFunc
+    non-null
+    (-> T11 T11))))
 
 (define (check
   [p : (MutPtr u8)]

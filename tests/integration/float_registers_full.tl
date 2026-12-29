@@ -6,8 +6,11 @@
 ;; benchmarks/float_registers_full/baseline.c.
 (import stdlib.iterator)
 
-(extern (c-hold [x : f64] [y : f64]) : i64 (:symbol "float_full_c_hold"))
-(extern (c-spread [x : f64]) : f64 (:symbol "float_full_c_spread"))
+(unsafe
+  (extern (c-hold [x : f64] [y : f64]) : i64 (:symbol "float_full_c_hold")))
+
+(unsafe
+  (extern (c-spread [x : f64]) : f64 (:symbol "float_full_c_spread")))
 
 (define seen : i64
   0)
@@ -91,8 +94,12 @@
     [f11 : f64 (+ y 11.0)]
     [f12 : f64 (+ x 12.0)]
     [f13 : f64 (+ y 13.0)]
-    [r : f64 (c-spread x)]
-    [s : f64 (c-spread y)]
+    [r : f64
+      (unsafe
+        (c-spread x))]
+    [s : f64
+      (unsafe
+        (c-spread y))]
     (cast
       (+
         (+
@@ -285,7 +292,11 @@
       [(!= (turn 7 x y) 5325) 1]
       [(!= (across x y) 2511) 2]
       [(!= (entered x y) 8749) 3]
-      [(!= (c-hold x y) 874916368) 4]
+      [(!=
+          (unsafe
+            (c-hold x y))
+          874916368)
+        4]
       [(!= (narrow 9 x y) 1176) 5]
       [(!= (beside (& xs) (&mut out) x y) 971613) 6]
       [else 42])))

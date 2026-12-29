@@ -14,8 +14,8 @@ file extern_float_struct.tl
   (:repr c)
   (a f32)
   (b f32))
-(extern extern-float8 (:symbol "gfa_float8") : Float8)
-(extern extern-pair8 (:symbol "gfa_pair8") : Pair8)
+(unsafe (extern extern-float8 (:symbol "gfa_float8") : Float8))
+(unsafe (extern extern-pair8 (:symbol "gfa_pair8") : Pair8))
 (define global-f64 : f64 9.0)
 (define (fold [a : f64] [b : f64] [c : f64] [d : f64]) (:cold) : i64
   (cast (+ (+ (* 1000.0 a) (* 100.0 b)) (+ (* 10.0 c) d)) : i64))
@@ -24,13 +24,13 @@ file extern_float_struct.tl
 (define (fold-pair8 [s : Pair8] [b : f64] [c : f64] [d : f64]) (:cold) : i64
   (fold (cast s.b : f64) b c d))
 (define (float8-global [x : f64] [y : f64]) (:cold) : i64
-  (fold-float8 extern-float8 global-f64 y x))
+  (fold-float8 (unsafe extern-float8) global-f64 y x))
 (define (float8-literal [x : f64] [y : f64]) (:cold) : i64
-  (fold-float8 extern-float8 9.0 y x))
+  (fold-float8 (unsafe extern-float8) 9.0 y x))
 (define (pair8-global [x : f64] [y : f64]) (:cold) : i64
-  (fold-pair8 extern-pair8 global-f64 y x))
+  (fold-pair8 (unsafe extern-pair8) global-f64 y x))
 (define (pair8-literal [x : f64] [y : f64]) (:cold) : i64
-  (fold-pair8 extern-pair8 9.0 y x))
+  (fold-pair8 (unsafe extern-pair8) 9.0 y x))
 (define (main) : i64
   (cond
     [(!= (float8-global 2.0 3.0) 6932) 1]

@@ -202,10 +202,8 @@
       (storage-facts! (&mut out) (& extents) extent-count))
     out))
 
-;; A positive AddrOf extent declares one object over exactly these slots.
-;; Adjacency alone never establishes ownership of an earlier independent slot.
-;; The declaration must sit right behind the object's `alloc`.
-;; Returns true when at least one `storage-owner` slot was claimed.
+;; A positive AddrOf extent declares the object `source`. The declaration must
+;; sit right behind the object's `alloc`. Returns true when it claimed the object.
 (define (storage-declare!
   [facts : (&mut facts (StorageFacts blocks params))]
   [block : i64]
@@ -230,33 +228,17 @@
             [instrs
               (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
                 [(ir.CompilerIrBlock.Block _ instrs) instrs])]
-            [i : i64 1]
-            [valid? : bool
-              (= (ir.compiler-ir-object-words instrs position) words)]
-            ;; Only the base is defined: a reserved word holds no value.
-            (while (and valid? (< i words))
-              (set!
-                valid?
-                (= (array-ref facts.definition-count (- source i)) 0))
-              (set! i (+ i 1)))
-            (if (not valid?)
+            [previous : i64 (array-ref facts.storage-owner source)]
+            (if (!= (ir.compiler-ir-object-words instrs position) words)
               (begin
                 (set! (array-ref facts.storage-invalid dst) true)
                 false)
               (begin
-                (set! i 0)
-                (while (< i words)
-                  (let
-                    [slot : i64 (- source i)]
-                    [previous : i64 (array-ref facts.storage-owner slot)]
-                    (when
-                      (and (> previous 0) (not (= previous (+ dst 1))))
-                      (set!
-                        (array-ref facts.storage-invalid (- previous 1))
-                        true)
-                      (set! (array-ref facts.storage-invalid dst) true))
-                    (set! (array-ref facts.storage-owner slot) (+ dst 1))
-                    (set! i (+ i 1))))
+                (when
+                  (and (> previous 0) (not (= previous (+ dst 1))))
+                  (set! (array-ref facts.storage-invalid (- previous 1)) true)
+                  (set! (array-ref facts.storage-invalid dst) true))
+                (set! (array-ref facts.storage-owner source) (+ dst 1))
                 true))))))))
 
 ;; A claimed storage slot cannot simultaneously be an independent scalar

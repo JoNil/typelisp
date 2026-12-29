@@ -960,11 +960,11 @@ file extern.look/base.tl
 (defenum Slot (Empty) (Full String) (Num i64 i64))
 end-file
 file extern.look/dep.tl
-(extern ev : Slot)
-(define (fill) : unit (set! ev (Full (string.append "hello" "-there"))))
-(define (smash) : unit (set! ev (Num 12345 1000000)))
+(unsafe (extern ev : Slot))
+(define (fill) : unit (let [value (Full (string.append "hello" "-there"))] (unsafe (set! ev value))))
+(define (smash) : unit (let [value (Num 12345 1000000)] (unsafe (set! ev value))))
 (define (look) : i64
-  (match (& ev) [(Full v) (begin (smash) (cast (string.string-ref v 0) : i64))] [_ 77]))
+  (match (unsafe (& ev)) [(Full v) (begin (smash) (cast (string.string-ref v 0) : i64))] [_ 77]))
 end-file
 file extern.look/main.tl
 (define (main) : i64 (begin (dep.fill) (dep.look)))
@@ -974,11 +974,11 @@ file extern.lend/base.tl
 (defenum Slot (Empty) (Full String) (Num i64 i64))
 end-file
 file extern.lend/dep.tl
-(extern ev : Slot)
-(define (fill) : unit (set! ev (Full (string.append "hello" "-there"))))
-(define (smash) : unit (set! ev (Num 12345 1000000)))
+(unsafe (extern ev : Slot))
+(define (fill) : unit (let [value (Full (string.append "hello" "-there"))] (unsafe (set! ev value))))
+(define (smash) : unit (let [value (Num 12345 1000000)] (unsafe (set! ev value))))
 (define (view [f : (-> i64)]) : i64
-  (match (& ev) [(Full v) (begin (f) (cast (string.string-ref v 0) : i64))] [_ 77]))
+  (match (unsafe (& ev)) [(Full v) (begin (f) (cast (string.string-ref v 0) : i64))] [_ 77]))
 end-file
 file extern.lend/main.tl
 (define (cb) : i64 (begin (dep.smash) 0))

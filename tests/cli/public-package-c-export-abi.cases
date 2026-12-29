@@ -97,28 +97,28 @@ file app/src/foreign.tl
 (import cexports.src.lib as dep)
 (import cexports.src.shapes as forms)
 
-(extern (wide-sum [x : i64] [w : dep.Wide] [y : i64]) : i64 (:symbol "cexports_wide_sum"))
-(extern (wide-make [x : i64]) : dep.Wide (:symbol "cexports_wide_make"))
-(extern (pair-swap [p : forms.Pair] [x : i64]) : forms.Pair (:symbol "cexports_pair_swap"))
-(extern (plain [x : i64] [y : i64]) : i64 (:symbol "cexports_plain"))
-(extern (string-size [x : i64] [s : String] [z : f64] [t : String] [y : i64]) : i64 (:symbol "cexports_string_size"))
-(extern (string-pick [x : i64] [s : String] [t : String]) : String (:symbol "cexports_string_pick"))
+(unsafe (extern (wide-sum [x : i64] [w : dep.Wide] [y : i64]) : i64 (:symbol "cexports_wide_sum")))
+(unsafe (extern (wide-make [x : i64]) : dep.Wide (:symbol "cexports_wide_make")))
+(unsafe (extern (pair-swap [p : forms.Pair] [x : i64]) : forms.Pair (:symbol "cexports_pair_swap")))
+(unsafe (extern (plain [x : i64] [y : i64]) : i64 (:symbol "cexports_plain")))
+(unsafe (extern (string-size [x : i64] [s : String] [z : f64] [t : String] [y : i64]) : i64 (:symbol "cexports_string_size")))
+(unsafe (extern (string-pick [x : i64] [s : String] [t : String]) : String (:symbol "cexports_string_pick")))
 
 (define (apply-pick [f : (-> i64 String String String)]) : String
   (f 1 "abc" "de"))
 
 (define (calls) : i64
   (let
-    [made (wide-make 7)]
-    [pair (pair-swap (dep.pair 3 8.0) 4)]
+    [made (unsafe (wide-make 7))]
+    [pair (let [p (dep.pair 3 8.0)] (unsafe (pair-swap p 4)))]
     (cond
-      [(!= (wide-sum 4 (dep.Wide 1 2 3) 5) 54123) 10]
+      [(!= (let [w (dep.Wide 1 2 3)] (unsafe (wide-sum 4 w 5))) 54123) 10]
       [(!= (+ (* 100 made.a) (+ (* 10 made.b) made.c)) 789) 11]
       [(or (!= pair.a 12) (!= pair.b 3.0)) 12]
-      [(!= (plain 9 4) 5) 13]
-      [(!= (string-size 4 "ab" 3.0 "c" 5) 34215) 19]
-      [(!= (length (string-pick 2 "abc" "de")) 2) 20]
-      [(!= (length (apply-pick string-pick)) 3) 21]
+      [(!= (unsafe (plain 9 4)) 5) 13]
+      [(!= (unsafe (string-size 4 "ab" 3.0 "c" 5)) 34215) 19]
+      [(!= (length (unsafe (string-pick 2 "abc" "de"))) 2) 20]
+      [(!= (length (apply-pick (unsafe string-pick))) 3) 21]
       [else 0])))
 end-file
 step run
@@ -200,7 +200,7 @@ end-file
 file app/src/main.tl
 (import ccaller.src.lib as dep)
 
-(extern (c_calls) : i64 (:link-arg "@DIR@/caller.o"))
+(unsafe (extern (c_calls) : i64 (:link-arg "@DIR@/caller.o")))
 
 (define (main) : i64
   (cond
@@ -258,7 +258,7 @@ file provider/src/lib.tl
       [(Hook.On f) (f 7)])
     0))
 
-(extern sym-fire (:symbol "prov_fire") : u8)
+(unsafe (extern sym-fire (:symbol "prov_fire") : u8))
 
 (define (entry) : (CFunc non-null (-> bool i64))
   (let

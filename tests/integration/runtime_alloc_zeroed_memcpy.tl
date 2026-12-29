@@ -3,9 +3,14 @@
 ;; self, overlapping forward, and overlapping backward; sizes 0..4096).
 (import stdlib.arena)
 
-(extern (alloc-zeroed [n : i64]) : (MutPtr u8) (:symbol "tl_alloc_zeroed"))
-(extern (copy-bytes [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy"))
-(extern (copy-fresh [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy_fresh"))
+(unsafe
+  (extern (alloc-zeroed [n : i64]) : (MutPtr u8) (:symbol "tl_alloc_zeroed")))
+
+(unsafe
+  (extern (copy-bytes [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy")))
+
+(unsafe
+  (extern (copy-fresh [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy_fresh")))
 
 (define (pattern [i : i64]) : u8
   (cast (bit-and (+ (* i 73) 29) 255) : u8))
@@ -39,7 +44,9 @@
           (in-arena
             owner
             (let
-              [p : (MutPtr u8) (alloc-zeroed n)]
+              [p : (MutPtr u8)
+                (unsafe
+                  (alloc-zeroed n))]
               [good : bool (check-alloc-zeroed-range p n)]
               (fill-sentinel! p n (cast 165 : u8))
               good))]
@@ -63,7 +70,9 @@
           (in-arena
             owner
             (let
-              [p : (MutPtr u8) (alloc-zeroed dirty-len)]
+              [p : (MutPtr u8)
+                (unsafe
+                  (alloc-zeroed dirty-len))]
               (fill-sentinel! p dirty-len (cast 165 : u8))
               0))]
         (arena.rewind-safe! phase)
@@ -73,7 +82,9 @@
             (in-arena
               owner
               (let
-                [p : (MutPtr u8) (alloc-zeroed n)]
+                [p : (MutPtr u8)
+                  (unsafe
+                    (alloc-zeroed n))]
                 [good : bool (check-alloc-zeroed-range p n)]
                 ;; Bytes strictly past the requested count must remain untouched.
                 [j : i64 n]
@@ -101,7 +112,9 @@
           (in-arena
             owner
             (let
-              [p : (MutPtr u8) (alloc-zeroed n)]
+              [p : (MutPtr u8)
+                (unsafe
+                  (alloc-zeroed n))]
               [good : bool (check-alloc-zeroed-range p n)]
               (fill-sentinel! p n (cast 90 : u8))
               good))]

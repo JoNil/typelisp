@@ -11,7 +11,7 @@
 args --stdlib-root {{root}}/stdlib
 
 file vz.tl
-(extern (observe [x : f64]) : f64)
+(unsafe (extern (observe [x : f64]) : f64))
 
 ;; Out of line: a private SPMD helper with a varying f64 result in %ymm0.
 (define (heavy [x : f64]) : f64
@@ -22,7 +22,7 @@ file vz.tl
   (foreach
     ([i : i64 0 n])
     (set! (array-ref xs i) (heavy (array-ref xs i))))
-  (+ (observe (array-ref xs 0)) 1.0))
+  (+ (let [x : f64 (array-ref xs 0)] (unsafe (observe x))) 1.0))
 
 ;; Scalar float code only.
 (define (sum [xs : (& xs (__tl_dyn-array f64))] [n : i64]) : f64
@@ -30,7 +30,7 @@ file vz.tl
     [i : i64 0]
     [acc : f64 0.0]
     (while (< i n)
-      (set! acc (+ acc (observe (array-ref xs i))))
+      (set! acc (+ acc (let [x : f64 (array-ref xs i)] (unsafe (observe x)))))
       (set! i (+ i 1)))
     acc))
 

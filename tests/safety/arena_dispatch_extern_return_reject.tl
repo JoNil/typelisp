@@ -2,7 +2,8 @@
 (import stdlib.arena)
 (import stdlib.string)
 
-(extern (ext-make-str [n : i64]) : String (:symbol "ext_make_str"))
+(unsafe
+  (extern (ext-make-str [n : i64]) : String (:symbol "ext_make_str") (:safe)))
 
 (defdispatch make-str (scalar ext-make-str) (avx2 ext-make-str))
 

@@ -8045,6 +8045,16 @@
         (lint-unused-unsafe-note-value-name! state (ci.intern-str name)))
       (lint-unused-variable-read-var-id state name)]
     [(Set target value)
+      (when
+        (>= (lint-unused-unsafe-block-top-index) 0)
+        (let
+          [target-name : String (ci.intern-str target)]
+          [target-root : String (lint-unused-unsafe-name-root (& target-name))]
+          (unless
+            (lint-unused-unsafe-frame-list-contains?
+              state.frames
+              (& target-root))
+            (lint-unused-unsafe-note-value-name! state (& target-name)))))
       ;; Symbol targets store their name directly. A projection uses its base;
       ;; a whole-binding write only reads the right-hand side.
       (lint-unused-variable-expr

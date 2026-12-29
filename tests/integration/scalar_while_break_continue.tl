@@ -1,6 +1,7 @@
 (import stdlib.string)
 
-(extern (tl_region_mark) : u64)
+(unsafe
+  (extern (tl_region_mark) : u64))
 
 (define (sum-odd-until [limit : i64]) : i64
   (let
@@ -44,7 +45,9 @@
 
 (define (break-resets-arena?) : bool
   (let
-    [before : u64 (tl_region_mark)]
+    [before : u64
+      (unsafe
+        (tl_region_mark))]
     [observed : i64 0]
     (while true
       (with-arena
@@ -53,11 +56,18 @@
           [text : String (string.append "break" "arena")]
           (set! observed (string-length text))
           (break))))
-    (and (= observed 10) (= before (tl_region_mark)))))
+    (and
+      (= observed 10)
+      (=
+        before
+        (unsafe
+          (tl_region_mark))))))
 
 (define (continue-resets-arena?) : bool
   (let
-    [before : u64 (tl_region_mark)]
+    [before : u64
+      (unsafe
+        (tl_region_mark))]
     [i : i64 0]
     [last-len : i64 0]
     (while (< i 5)
@@ -71,7 +81,12 @@
             (continue)
             unit)
           (set! last-len (string-length text)))))
-    (and (= last-len 13) (= before (tl_region_mark)))))
+    (and
+      (= last-len 13)
+      (=
+        before
+        (unsafe
+          (tl_region_mark))))))
 
 (define (main) : i64
   (cond

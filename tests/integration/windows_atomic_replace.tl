@@ -13,7 +13,10 @@
       [target : (Ptr u8)]
       [flags : u32]) : u8 (:symbol "CreateSymbolicLinkA"))))
 
-(cfg windows (extern (get-acp) : u32 (:symbol "GetACP")))
+(cfg
+  windows
+  (unsafe
+    (extern (get-acp) : u32 (:symbol "GetACP") (:safe))))
 
 (cfg
   windows

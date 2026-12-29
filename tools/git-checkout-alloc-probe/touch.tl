@@ -2,13 +2,16 @@
 ;; writes one byte in every page of 64 MiB, then exits at once.
 (import stdlib.io)
 
-(extern (alloc-zeroed [n : i64]) : (MutPtr u8) (:symbol "tl_alloc_zeroed"))
+(unsafe
+  (extern (alloc-zeroed [n : i64]) : (MutPtr u8) (:symbol "tl_alloc_zeroed")))
 
 (define (main) : i64
   (when
     (> (io.arg-count) 1)
     (let
-      [block : (MutPtr u8) (alloc-zeroed 67108864)]
+      [block : (MutPtr u8)
+        (unsafe
+          (alloc-zeroed 67108864))]
       [offset : i64 0]
       (while (< offset 67108864)
         (unsafe

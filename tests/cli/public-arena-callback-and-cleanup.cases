@@ -278,7 +278,7 @@ file dep_fnval/src/lib.tl
 
 (import stdlib.arena)
 
-(extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable"))
+(unsafe (extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable") (:safe)))
 
 (define (none [n : i64]) : unit
   unit)
@@ -376,7 +376,7 @@ file dep_c_cb/src/lib.tl
 
 (import stdlib.arena)
 
-(extern (c-each [f : (Ptr (-> unit))]) : unit (:symbol "tl_arena_poison_enable"))
+(unsafe (extern (c-each [f : (Ptr (-> unit))]) : unit (:symbol "tl_arena_poison_enable") (:safe)))
 
 (define none : (Ptr (-> unit))
   (unsafe
@@ -418,10 +418,10 @@ file dep_variadic_ignored/src/lib.tl
 
 (import stdlib.arena)
 
-(extern (each [n : i64] ...) : unit)
+(unsafe (extern (each [n : i64] ...) : unit))
 
 (define (invoke [a : (& arena.Arena)]) : unit
-  (each 1))
+  (unsafe (each 1)))
 end-file
 file app_variadic_ignored_ok/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")

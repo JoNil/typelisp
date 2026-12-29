@@ -48,8 +48,8 @@ file deep/typelisp.pkg
 end-file
 file deep/src/lib.tl
 (module deepm)
-(extern (labs [x : i64]) : i64)
-(define (dv) : i64 (labs -2))
+(unsafe (extern (labs [x : i64]) : i64))
+(define (dv) : i64 (unsafe (labs -2)))
 end-file
 step build
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
