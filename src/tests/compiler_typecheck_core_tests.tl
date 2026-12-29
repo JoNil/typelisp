@@ -14803,6 +14803,7 @@
   [pools : ast.AstNodePoolContext]) : tc_core.ResultMacroMaterializeImport
   (tc_core.macro-materialize-generated-import-with-provenance
     load-state
+    (tc_core.tc-job-state-new)
     (ast.clone-ast-decl decl)
     (string.copy decl-path)
     decl-owner-id

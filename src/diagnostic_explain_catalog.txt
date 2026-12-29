@@ -1141,31 +1141,23 @@ Description:
     never fetch a missing source entry; run `typelisp fetch` online first.
 
 Setup in an empty directory (shell):
-    mkdir -p src
+    mkdir -p src helper/src
     printf '%s\n' '(define (main) : i64 0)' > src/main.tl
-    mkdir -p helper/src
     printf '%s\n' '(define (answer) : i64 42)' > helper/src/lib.tl
-    printf '%s\n' '(package (name "app") (version "1") (kind bin) (dependencies (helper "helper")))' > typelisp.pkg
     printf '%s\n' '(package (name "helper") (version "1") (kind staticlib))' > helper/typelisp.pkg
-    printf '%s\n' \
-        '(import stdlib.test)' \
-        '(import helper.src.lib as h)' \
-        '(define (main) : i64 (h.answer))' \
-        '(test helper-value (test.assert-i64-eq 42 (h.answer) "answer"))' > src/main.tl
-    typelisp check --manifest-path typelisp.pkg
+    printf '%s\n' '(package (name "app") (version "1") (kind bin) (dependencies (helper (github "acme/helper" (tag "v1")))))' > typelisp.pkg
+    printf '%s\n' '(typelisp-lock (version "v2") (dependencies (dependency (alias "helper") (url "https://github.com/acme/helper.git") (pin (tag "v1")) (context normal) (targets all) (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))))' > typelisp.lock
 
 Minimal failing example:
-    set -- helper/target/dev/deps/*.generation
-    printf '%s\n' "$1" > record.path
-    mv "$1" helper.saved
-    typelisp test --list --manifest-path typelisp.pkg
+    typelisp fetch --manifest-path typelisp.pkg --offline
 
 Fix:
-    Restore the generation record from the matching build of helper and list the tests again.
+    Fetch the dependency online first, or point the dependency at a local
+    path so no remote cache entry is needed.
 
 Corrected example:
-    mv helper.saved "$(cat record.path)"
-    typelisp test --list --manifest-path typelisp.pkg
+    printf '%s\n' '(package (name "app") (version "1") (kind bin) (dependencies (helper "helper")))' > typelisp.pkg
+    typelisp check --manifest-path typelisp.pkg
 
 See also:
     The path may refer to an archive, interface, or cache directory outside

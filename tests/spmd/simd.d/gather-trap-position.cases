@@ -1,0 +1,88 @@
+# A gather out of range reports the position of its index, the index and the
+# length in every mode (#12684), also for a lane after the last whole gang.
+file traps.tl
+(define (direct [out : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref a (array-ref ix i)))))
+(define (computed [out : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref a (+ (array-ref ix i) 1)))))
+(define (offset [out : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref a (+ i (array-ref ix (program-index)))))))
+(define (run [kind : i64] [lane : i64] [v : i64] [n : i64]) : i64
+  (let [out (make-array i64 16)] [a (make-array i64 16)] [ix (make-array i64 16)]
+    (set! (array-ref ix lane) v)
+    (match kind
+      [0 (direct (&mut out) (& a) (& ix) n)]
+      [1 (computed (&mut out) (& a) (& ix) n)]
+      [_ (offset (&mut out) (& a) (& ix) n)])
+    42))
+end-file
+file direct_gang.tl
+(import traps)
+(define (main) : i64 (traps.run 0 5 99 16))
+end-file
+file direct_tail.tl
+(import traps)
+(define (main) : i64 (traps.run 0 8 -1 9))
+end-file
+file computed_gang.tl
+(import traps)
+(define (main) : i64 (traps.run 1 5 98 16))
+end-file
+file computed_tail.tl
+(import traps)
+(define (main) : i64 (traps.run 1 8 98 9))
+end-file
+file offset_gang.tl
+(import traps)
+(define (main) : i64 (traps.run 2 0 99 16))
+end-file
+file offset_tail.tl
+(import traps)
+(define (main) : i64 (traps.run 2 0 8 9))
+end-file
+
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case gather-trap-direct-gang
+source {{work}}/direct_gang.tl
+do link-run
+exit 134
+in stderr
+contains traps.tl:2:65: array index out of bounds: index=99 length=16
+
+case gather-trap-direct-tail
+source {{work}}/direct_tail.tl
+do link-run
+exit 134
+in stderr
+contains traps.tl:2:65: array index out of bounds: index=-1 length=16
+
+case gather-trap-computed-gang
+source {{work}}/computed_gang.tl
+do link-run
+exit 134
+in stderr
+contains traps.tl:4:65: array index out of bounds: index=99 length=16
+
+case gather-trap-computed-tail
+source {{work}}/computed_tail.tl
+do link-run
+exit 134
+in stderr
+contains traps.tl:4:65: array index out of bounds: index=99 length=16
+
+case gather-trap-offset-gang
+source {{work}}/offset_gang.tl
+do link-run
+exit 134
+in stderr
+contains traps.tl:6:65: array index out of bounds: index=99 length=16
+
+case gather-trap-offset-tail
+source {{work}}/offset_tail.tl
+do link-run
+exit 134
+in stderr
+contains traps.tl:6:65: array index out of bounds: index=16 length=16

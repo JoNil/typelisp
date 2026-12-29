@@ -34,6 +34,7 @@
 (import native_tool_config_core as native_tools)
 (import build_run_core)
 (import package_dep_core)
+(import package_policy_core as pkg_policy)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import lex as lexer)
@@ -7501,11 +7502,23 @@
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       profile)
-    ;; A list only reads the sources, but the worker fetches the remote ones.
     (when
       (or
         (not invocation.tool.list-only)
-        (build_run_core.source-tool-declares-remote? (& deps.ordered)))
+        (tli_cli.tli-transitive-deps-need-build?
+          manifest-dir
+          (& deps)
+          (pkg_profile.clone-package-profile (& profile))
+          (target_cfg.clone-compiler-target-cfg (& effective.target)))
+        (and
+          (pkg_policy.package-policy-lock-given?
+            (& cli-options.paths.package-policy))
+          (or
+            (build_run_core.source-tool-declares-remote?
+              (& manifest.deps.ordered))
+            (match (& manifest.lock-input)
+              [(Ok file) file.existed]
+              [(Err _) true]))))
       (match (build_run_core.source-tool-build-package-deps!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
@@ -8409,6 +8422,29 @@
                 [(Err _)
                   (set! err-msg (str_cat.str-cat "load failed for " source))])
               (+= cursor 1))))
+        (when
+          (string.eq err-msg "")
+          (let
+            [pools : ast.AstNodePoolContext
+              (ast.ast-node-pool-context-capture-active)]
+            [drained : compiler_load.ResultCompilerLoadWithPaths
+              (compiler_load.compiler-load-drain-deferred-imports-for-state
+                (&mut (compiler_load.compiler-load-serial-test-session-state))
+                seen
+                effective-roots
+                pools)]
+            (unsafe
+              (ast.ast-node-pool-context-install! pools))
+            (match drained
+              [(Ok drained-decls drained-paths _ next-seen)
+                (set! seen next-seen)
+                (tltest-combined-push-decls!
+                  (&mut acc-decls)
+                  (&mut acc-paths)
+                  (&mut origins)
+                  drained-decls
+                  drained-paths)]
+              [(Err _) (set! err-msg "deferred import load failed")])))
         (compiler_load.compiler-load-surface-summary-load-exit!)
         (parser.compiler-parse-decl-origin-alias-vec-register!
           (& acc-decls)

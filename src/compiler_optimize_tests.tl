@@ -2277,6 +2277,7 @@
     [converted : ir.CompilerIrFunction
       (match (opt.opt-join-select-final-pass
         type-segment-bases
+        (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& fixed))))
         (&mut (opt.opt-use-cache-new))
         fixed)
         [(Result next _) next])]
@@ -38577,6 +38578,7 @@ tailcall pos_other() : i64"))]
 (define (opt-cfg-straighten-run [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-cfg-straighten-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt.opt-cfg-context-build (& blocks)))
     (&mut (opt.opt-use-cache-new))
     (opt-cfg-straighten-test-function blocks)))
 
@@ -38588,6 +38590,7 @@ tailcall pos_other() : i64"))]
 (define (opt-cfg-straighten-run-switch [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-cfg-straighten-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt.opt-cfg-context-build (& blocks)))
     (&mut (opt.opt-use-cache-new))
     (Function
       (opt-test-symbol "straighten-switch")
@@ -43546,7 +43549,7 @@ tailcall pos_other() : i64"))]
     (&mut (opt.opt-clone-spans-empty))
     (ast.ast-node-pool-reader-type-segment-bases)
     true
-    false
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
     func))
 
 ;; The same final pass as the frozen priced pipeline runs it.
@@ -43555,7 +43558,7 @@ tailcall pos_other() : i64"))]
     (&mut (opt.opt-clone-spans-empty))
     (ast.ast-node-pool-reader-type-segment-bases)
     false
-    false
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
     func))
 
 (define (opt-licm-unswitch-one-successor?
@@ -82723,6 +82726,77 @@ store_ptr %6, %0 : "
       2
       "the load table keeps a raw load of the slot")))
 
+;; A loop over a one-word slot that is stored, `read` and loaded in each trip.
+(define (opt-gather-slot-promoted? [read : (& str)]) : bool
+  (>
+    (opt.opt-function-frame
+      (&
+        (opt.opt-loop-promote-function
+          (&mut (opt.opt-use-cache-new))
+          false
+          (irt.func
+            (str_cat.str-cat
+              "function @f(h=%0:i64, n=%1:i64) -> i64 vars 10 {
+entry:
+%2 = alloc u64
+%3 = addr_of %2 storage 1
+store_ptr %3, %0 : i64
+jump pre
+pre:
+jump head
+head:
+%4 = phi [0, pre], [%7, body] : i64
+%5 = lt %4, %1 : i64
+branch %5, body, exit
+body:
+%6 = load %3 : i64
+%7 = add %4, 1 : i64
+store_ptr %3, %7 : i64
+"
+              read
+              "
+jump head
+exit:
+%8 = load %3 : i64
+return %8
+}")))))
+    10))
+
+;; The stores left of two to one address with `read` between them.
+(define (opt-gather-overwritten-stores [read : (& str)]) : i64
+  (let
+    [out : ir.CompilerIrInstrSeq
+      (opt-dead-store-run-with-array-param
+        (irt.instrs
+          (str_cat.str-cat
+            "%2 = gep %0, 1 : i64
+store_ptr %2, 1 : i64
+"
+            read
+            "
+store_ptr %2, 2 : i64")))]
+    (opt-count-storeptr-instrs out)))
+
+(test
+  a-gather-reads-the-memory-behind-its-base
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-true
+    (opt-gather-slot-promoted? "%9 = add %6, 1 : i64")
+    "loop promotion takes the slot when only loads read it")
+  (test.assert-false
+    (opt-gather-slot-promoted?
+      "%9 = gather_load %3, unit, 0 lane 0 lanes 4 : i64")
+    "loop promotion leaves a slot that a gather reads in memory")
+  (test.assert-i64-eq
+    (opt-gather-overwritten-stores "%3 = add 1, 2 : i64")
+    1
+    "the first of two stores to one address is dead")
+  (test.assert-i64-eq
+    (opt-gather-overwritten-stores
+      "%3 = gather_load %2, unit, 0 lane 0 lanes 4 : i64")
+    2
+    "a store that a gather reads is not dead"))
+
 ;; The length of the array behind parameter `xs-ty`, before and after a raw store into its
 ;; buffer: how many loads the load table leaves.
 (define (opt-raw-store-length-loads [xs-ty : ast.AstType]) : i64
@@ -90016,6 +90090,7 @@ exit:
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match (opt.opt-join-select-final-pass
     type-segment-bases
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
     (&mut (opt.opt-use-cache-new))
     func)
     [(Result next _) next]))
@@ -104501,7 +104576,7 @@ i0.cont:
                 (opt-reach-test-value only 0)
                 (opt-reach-test-value only 1)
                 (opt-reach-test-value only 2)
-                false
+                1
                 4
                 (I64)))))
         (set!
@@ -108499,8 +108574,9 @@ i0.cont:
           "single load with no duplicate must be a GVN no-op")
         (test.assert-true
           (match (& analysis)
-            [(opt.OptMaybeGvnAnalysis.Some _ _) true]
-            [(opt.OptMaybeGvnAnalysis.No) false])
+            [(opt.OptMaybeGvnAnalysis.Some _ (opt.OptMaybeLoadHeaders.Some _))
+              true]
+            [_ false])
           "no-op GVN with load candidate must return reusable OptValueSources + OptLoadHeaderSet")
         (let
           [fresh-out : opt.OptMaybeBoundsDomResult
@@ -109634,6 +109710,7 @@ other:
     [s-res
       (opt.opt-cfg-straighten-forwarding-blocks
         (& s-blocks)
+        (& (opt.opt-cfg-index-build (& s-blocks)))
         4
         (&mut (opt.opt-use-cache-new)))]
     [t-blocks
@@ -109863,7 +109940,7 @@ other:
   [frame : i64]
   [loops? : bool]
   [fuel : i64]) : opt.OptBlockListPassResult
-  (match (opt.opt-cfg-merge-blocks-try (& blocks) frame loops? fuel false)
+  (match (opt.opt-cfg-merge-blocks-try (& blocks) frame loops? fuel)
     [(Some next) (opt.OptBlockListPassResult.Result next true)]
     [(No) (opt.OptBlockListPassResult.Result blocks false)]))
 
@@ -113713,6 +113790,60 @@ return %3"]
          return %10")
     1
     "with no store between them the second load goes"))
+
+;; Two addresses of one word of a global, after more addresses of it than the
+;; walk remembers, and `between` the two loads.
+(define (opt-global-base-loads-left [between : String]) : i64
+  (let
+    [text : String "entry:\n"]
+    (for [word (iterator.range 8 48)]
+      (let
+        [name : String (string.int->string word)]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "%"
+            (& name)
+            " = gep &@lp_agg, "
+            (& name)
+            " : i64\n"))))
+    (set!
+      text
+      (str_cat.str-cat
+        text
+        "%3 = gep &@lp_agg, 1 : i64
+         %4 = load %3 : i64
+         "
+        between
+        "
+         %5 = gep &@lp_agg, 1 : i64
+         %6 = load %5 : i64
+         %7 = add %4, %6 : i64
+         return %7"))
+    (let
+      [out : ir.CompilerIrBlockList
+        (opt-dom-cse-of (& (opt-cell-load-params)) text 64)]
+      (opt-count-load-blocks (ir.compiler-ir-block-list-view (& out))))))
+
+(test
+  opt-dom-cse-many-global-bases
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "%50 = add %1, 1 : i64")
+    1
+    "the newest addresses are known")
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "store_ptr %3, %1 : i64")
+    2
+    "a store in the word forces the second load")
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "store_ptr %1, 5 : i64")
+    2
+    "an unknown store may write the word")
+  (test.assert-i64-eq
+    (opt-global-base-loads-left "%50 = call lp_callee() : i64")
+    2
+    "so may an unknown callee"))
 
 ;; A var with a second definition holds a copied value only between the two.
 (define (opt-named-uses [other-def : String]) : i64

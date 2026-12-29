@@ -215,7 +215,7 @@
         (catalog.compiler-x64-template-catalog-row-end "811039507\r\nnext" 0)
         9
         "catalog row end excludes a Windows checkout carriage return")
-      (while (and events-valid (< at 72))
+      (while (and events-valid (< at 78))
         (let
           [id : x64.CompilerX64ExecutableTemplateId
             (unsafe
@@ -278,22 +278,22 @@
               [(Err _) (set! events-valid false)])
             (+= event-at 1))
           (+= at 1)))
-      (test.assert-i64-eq at 72 "closed executable-template row count")
+      (test.assert-i64-eq at 78 "closed executable-template row count")
       (test.assert-i64-eq
         reset-variants
         16
         "all Linux and Windows region reset variants")
       (test.assert-i64-eq
         event-count
-        4588
+        5140
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        26356
+        29958
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads
-        68
+        74
         "fixed assembly payloads are pinned")
       (test.assert-i64-eq
         unpinned-assembly
