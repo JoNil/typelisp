@@ -282,7 +282,8 @@
   (items coverage_vec.Vec)
   (enums enum_vec.Vec)
   (handles handle_vec.Vec)
-  (root-tag i64))
+  (root-tag i64)
+  (polluted i64))
 
 (defstruct CompilerSemanticFactStorage
   (expressions (__tl_dyn-array CompilerSemanticExpressionFact))
@@ -374,8 +375,6 @@
   (sources (__tl_dyn-array CompilerSemanticFactSource))
   (by-path path_index.Map)
   (coverage (__tl_dyn-array CompilerSemanticSourceCoverage))
-  (declaration-slot i64)
-  (slot-explicit (__tl_dyn-array bool))
   (active i64)
   ;; Per requested source, the module its own declarations were checked in
   ;; (or "").
@@ -506,8 +505,6 @@
           (__tl_make-array
             CompilerSemanticSourceCoverage
             (array-length sources))
-          -1
-          (__tl_make-array bool 0)
           0
           (__tl_make-array String (array-length sources))))]
     ;; The address names a handle to the one-element `cell`, so each event
@@ -632,31 +629,24 @@
   [facts : (& facts CompilerSemanticFacts)]
   [source-index : i64]) : CompilerSemanticCoverageTable
   (let
-    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
-      (compiler-semantic-facts-slot facts)]
+    [slot (compiler-semantic-facts-slot facts)]
     [storage (& (array-ref (array-ref slot 0).coverage source-index))]
-    ;; Every array is allocated at its exact size and filled in place.
-    [enums : (__tl_dyn-array CompilerSemanticCoverageEnum)
-      (__tl_make-array CompilerSemanticCoverageEnum storage.enums.len)]
+    [enums (__tl_make-array CompilerSemanticCoverageEnum storage.enums.len)]
     (for [index (iterator.range 0 storage.enums.len)]
       (let
         [source (& (array-ref storage.enums.slots index))]
-        [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
+        [variants
           (__tl_make-array
             CompilerSemanticCoverageVariant
             (array-length source.variants))]
         (for [variant (iterator.range 0 (array-length source.variants))]
           (let
             [from (& (array-ref source.variants variant))]
-            [payload : (__tl_dyn-array i64)
-              (__tl_make-array i64 (array-length from.payload))]
-            (for [slot (iterator.range 0 (array-length from.payload))]
-              (set! (array-ref payload slot) (array-ref from.payload slot)))
             (set!
               (array-ref variants variant)
               (CompilerSemanticCoverageVariant
                 (string.copy (& from.name))
-                payload))))
+                (compiler-semantic-fact-positions-copy (& from.payload))))))
         (set!
           (array-ref enums index)
           (CompilerSemanticCoverageEnum (string.copy (& source.name)) variants))))
@@ -666,8 +656,7 @@
   [facts : (& facts CompilerSemanticFacts)]
   [source-index : i64]) : i64
   (let
-    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
-      (compiler-semantic-facts-slot facts)]
+    [slot (compiler-semantic-facts-slot facts)]
     (array-ref (array-ref slot 0).coverage source-index).items.len))
 
 (define (compiler-semantic-facts-coverage-at
@@ -676,11 +665,8 @@
   [index : i64]) : CompilerSemanticCoverageFact
   (let
     [slot (compiler-semantic-facts-slot facts)]
-    [item
-      (&
-        (array-ref
-          (array-ref (array-ref slot 0).coverage source-index).items.slots
-          index))]
+    [cov (& (array-ref (array-ref slot 0).coverage source-index))]
+    [item (& (array-ref cov.items.slots index))]
     (CompilerSemanticCoverageFact
       (string.copy (& item.path))
       (ast.clone-ast-source-span (& item.span))
@@ -2120,7 +2106,6 @@
     [data (&mut (array-ref data-slot 0))]
     (match (& event)
       [(tc.TcSemanticEvent.Declaration decls slot path decl)
-        (set! data.declaration-slot slot)
         (compiler-semantic-fact-recorder-declaration!
           recorder
           ctx
@@ -2396,92 +2381,71 @@
       (< low (array-length positions))
       (= (array-ref positions low) position))))
 
-;; Active source's moduleless file-root (`""` solo, synthetic module in batch),
-;; or -1 for stdlib, imported explicit modules, and same-named `(module ...)`.
-(define (compiler-semantic-coverage-root-module
-  [data : (&mut CompilerSemanticFactRecorderData)]
-  [ctx : tc.TcContext]) : i64
-  (when
-    (= (array-ref data.coverage 0).root-tag 0)
-    (let
-      [n (array-length data.sources)]
-      [empty cbi.compiler-builtin-id-fix-empty]
-      [roots (load.compiler-load-session-stdlib-roots-snapshot)]
-      [sums (load.compiler-load-surface-summaries)]
-      [syn (fact_index.with-capacity n)]
-      (for [i (iterator.range 0 n)]
-        (let
-          [p
-            (load.compiler-load-normalize-path
-              (& (array-ref data.sources i).path))]
-          (set!
-            (array-ref data.coverage i).root-tag
-            (if (load.compiler-load-stdlib-source-module-import?
-              (& (load.compiler-load-stdlib-owned-path-from-roots p (& roots))))
-              1
-              (+ empty 2)))))
-      (for [i (iterator.range 0 sums.len)]
-        (let
-          [s (& (array-ref sums.slots i))]
-          [src (compiler-semantic-path-slot (& data.by-path) (& s.source-path))]
-          (when
-            (and (>= src 0) (> (array-ref data.coverage src).root-tag 1))
-            (let
-              [r
-                (cond
-                  [(not s.explicit-module) s.declaration-module-id]
-                  [s.qualified-load -1]
-                  [else empty])]
-              (set! (array-ref data.coverage src).root-tag (+ r 2))
-              (when
-                (and (>= r 0) (not (csym.compiler-symbol-root-module-id? r)))
-                (fact_index.insert-ref! (&mut syn) r src))))))
-      (when
-        (> syn.len 0)
-        (match (tc.tc-context-program ctx)
-          [(Program decls-box)
-            (let
-              [decls (& (deref decls-box))]
-              [slots (__tl_make-array bool (+ decls.offset decls.len))]
-              [in-exp (__tl_make-array bool n)]
-              [cur : i64 empty]
-              [cur-src : i64 -1]
-              [exp false]
-              (for [i (iterator.range 0 decls.len)]
-                (match (ast.ast-decl-list-ref-borrowed decls i)
-                  [(Module next)
-                    (if (!= next cur)
-                      (begin
-                        (set! cur next)
-                        (set! cur-src (fact_index.get-value-or (& syn) next -1)))
-                      (when
-                        (>= cur-src 0)
-                        (set! exp (not (array-ref in-exp cur-src)))
-                        (set! (array-ref in-exp cur-src) exp)))]
-                  [_
-                    (when
-                      (if (>= cur-src 0)
-                        (array-ref in-exp cur-src)
-                        exp)
-                      (set! (array-ref slots (+ decls.offset i)) true))]))
-              (set! data.slot-explicit slots))]))))
+(define (cov-has-body? [path : (& str)] [syn : i64]) : bool
   (let
-    [r (- (array-ref data.coverage data.active).root-tag 2)]
-    (if (and
-      (>= r 0)
-      (>= data.declaration-slot 0)
-      (< data.declaration-slot (array-length data.slot-explicit))
-      (array-ref data.slot-explicit data.declaration-slot))
-      -1
-      r)))
+    [saved (ast.ast-node-pool-context-capture-active)]
+    [a (arena.raw-handle (arena.current))]
+    [hit
+      (match (load.compiler-load-session-state-peek-source-text
+        (& load.compiler-load-active-session-state)
+        path)
+        [(OkIoString txt)
+          (match (parser.parse-ast-source-with-cfg-and-pools
+            (& txt)
+            (parser.compiler-cfg-empty)
+            (ast.ast-node-pool-context-new-with-capacities-in-arena 64 64 a))
+            [(Ok (Program pd))
+              (load.compiler-load-decl-list-has-module-id? (& (deref pd)) syn)]
+            [(Err _) false])]
+        [(ErrIoString _) false])]
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))
+    hit))
 
-(define (compiler-semantic-fact-defenum [ctx : tc.TcContext] [key : i64]) : i64
+;; `root-tag`: 1 stdlib, 2 imported explicit, >=3 root+3; `polluted`: -1 clean, 1 macro, 2 body.
+(define (cov-init! [data : (&mut CompilerSemanticFactRecorderData)]) : unit
+  (let
+    [i data.active]
+    (unless (= (array-ref data.coverage i).root-tag 0) (return unit))
+    (with-scratch
+      (let
+        [e cbi.compiler-builtin-id-fix-empty]
+        [path (& (array-ref data.sources i).path)]
+        [norm (load.compiler-load-normalize-path path)]
+        [o
+          (load.compiler-load-stdlib-owned-path-from-roots
+            (string.copy (& norm))
+            (& (load.compiler-load-session-stdlib-roots-snapshot)))]
+        [sums (load.compiler-load-surface-summaries)]
+        (when
+          (load.compiler-load-stdlib-source-module-import? (& o))
+          (set! (array-ref data.coverage i).root-tag 1)
+          (return unit))
+        (set! (array-ref data.coverage i).root-tag (+ e 3))
+        (for [k (iterator.range 0 sums.len)]
+          (let
+            [s (& (array-ref sums.slots k))]
+            (when
+              (or
+                (string.eq (& s.source-path) path)
+                (string.eq (& s.source-path) (& norm)))
+              (set!
+                (array-ref data.coverage i).root-tag
+                (cond
+                  [(not s.explicit-module) (+ s.declaration-module-id 3)]
+                  [s.qualified-load 2]
+                  [else (+ e 3)])))))))))
+
+(define (cov-defenum [ctx : tc.TcContext] [m : i64] [name : i64]) : i64
+  (when (< name 0) (return -1))
   (let
     [h
       (tc.tc-resolve-type-name-symbol-lookup-id
         (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
         (tc.tc-context-symbols ctx)
-        key)]
+        (if (< m 0)
+          (ast.ast-nominal-name-id-key name)
+          (csym.compiler-symbol-module-key-id-by-id m name)))]
     (if (and
       (csym.compiler-symbols-handle-found? h)
       (=
@@ -2490,47 +2454,105 @@
       h
       -1)))
 
-;; The defenum handle behind references and regions of `ty`, or -1.
-;; `root == -2` resolves a scrutinee type; `root >= -1` resolves a payload type.
-(define (compiler-semantic-fact-enum-handle
-  [ctx : tc.TcContext]
-  [ty : (& ty ast.AstType)]
-  [root : i64]) : i64
+(define (cov-type-name [ctx : tc.TcContext] [ty : (& ty ast.AstType)]) : i64
   (match ty
     [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
          (ast.AstType.Region _ inner))
-      (compiler-semantic-fact-enum-handle
-        ctx
-        (& (tc.tc-context-type-get ctx inner))
-        root)]
+      (cov-type-name ctx (& (tc.tc-context-type-get ctx inner)))]
     [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _)
          (ast.AstType.Var name) (ast.AstType.VarArgs name _))
-      (let
-        [m (tc.tc-context-module-id ctx)]
-        [bare
-          (and
-            (>= root -1)
-            (ci.intern-renderable-id? name)
-            (not (ci.intern-qualified? name))
-            (< (ci.intern-first-dot name) 0))]
-        [key
-          (cond
-            [(not bare) (ast.ast-nominal-name-id-key name)]
-            [(< root 0) (return -1)]
-            [else (csym.compiler-symbol-module-key-id-by-id m name)])]
-        [h (compiler-semantic-fact-defenum ctx key)]
-        (if (and
-          (>= h 0)
-          bare
-          (!= m root)
-          (!=
-            h
-            (compiler-semantic-fact-defenum
-              ctx
-              (csym.compiler-symbol-module-key-id-by-id root name))))
-          -1
-          h))]
+      name]
     [_ -1]))
+
+(define (cov-root-enum?
+  [ctx : tc.TcContext]
+  [cov : (&mut cov CompilerSemanticSourceCoverage)]
+  [path : (& str)]
+  [r : i64]
+  [name : i64]
+  [h : i64]) : bool
+  (match (tc.tc-context-program ctx)
+    [(Program b)
+      (let
+        [decls (& (deref b))]
+        [syms (tc.tc-context-symbols ctx)]
+        [e cbi.compiler-builtin-id-fix-empty]
+        [cur : i64 e]
+        [st : i64 0]
+        [wild false]
+        (for [i (iterator.range 0 decls.len)]
+          (let
+            [root? (and (= cur r) (= (bit-and st 1) 0))]
+            (match (ast.ast-decl-list-unwrapped-ref-at decls i)
+              [(Module next)
+                (if (!= next cur)
+                  (set! cur next)
+                  (when
+                    (= cur r)
+                    (when
+                      (= cov.polluted 0)
+                      (set!
+                        cov.polluted
+                        (if (cov-has-body? path r)
+                          2
+                          1)))
+                    (set!
+                      st
+                      (cond
+                        [(= st 1) 2]
+                        [(and (= st 0) (= cov.polluted 2)) 1]
+                        [else 3]))))]
+              [(or (DefEnum _ dn _ _) (DefEnumLifetimes _ dn _ _ _)
+                   (DefStruct _ dn _ _ _) (DefStructLifetimes _ dn _ _ _ _))
+                (when
+                  (and root? (= dn name))
+                  (return
+                    (and
+                      (csym.compiler-symbols-handle-declared-in? syms h r)
+                      (= h (cov-defenum ctx r name)))))]
+              [(Import _ (Spec (ModuleItem item) _ (Some t) (Some a) _))
+                (when
+                  (and root? (= a name))
+                  (return (= h (cov-defenum ctx t item))))]
+              [(Import _ (Spec _ _ (Some t) (Some a) _))
+                (when
+                  (and
+                    root?
+                    (= a e)
+                    (csym.compiler-symbols-handle-declared-in? syms h t)
+                    (= h (cov-defenum ctx t name)))
+                  (set! wild true))]
+              [_ unit])))
+        (when (= cov.polluted 0) (set! cov.polluted -1))
+        wild)]))
+
+(define (cov-payload-enum
+  [ctx : tc.TcContext]
+  [type-id : i64]
+  [cov : (&mut cov CompilerSemanticSourceCoverage)]
+  [path : (& str)]) : i64
+  (let
+    [name (cov-type-name ctx (& (tc.tc-context-type-get ctx type-id)))]
+    (unless
+      (and
+        (>= name 0)
+        (ci.intern-renderable-id? name)
+        (not (ci.intern-qualified? name))
+        (< (ci.intern-first-dot name) 0))
+      (return (cov-defenum ctx -1 name)))
+    (when (= cov.root-tag 1) (return -1))
+    (let
+      [m (tc.tc-context-module-id ctx)]
+      [r (- cov.root-tag 3)]
+      [h (cov-defenum ctx m name)]
+      (when (< h 0) (return -1))
+      (if (cond
+        [(= cov.root-tag 2) (csym.compiler-symbol-root-module-id? m)]
+        [(or (< cov.polluted 0) (csym.compiler-symbol-root-module-id? r))
+          (or (= m r) (= h (cov-defenum ctx r name)))]
+        [else (cov-root-enum? ctx cov path r name h)])
+        h
+        -1))))
 
 ;; Enums one file's coverage table may describe.
 (define compiler-semantic-coverage-enum-limit : i64
@@ -2541,6 +2563,7 @@
 (define (compiler-semantic-fact-coverage-slot
   [storage : (&mut storage CompilerSemanticSourceCoverage)]
   [handle : i64]) : i64
+  (when (< handle 0) (return -1))
   (for [index (iterator.range 0 storage.handles.len)]
     (when (= (array-ref storage.handles.slots index) handle) (return index)))
   (when
@@ -2552,56 +2575,47 @@
 ;; The declared variants of the enum `handle` names.
 (define (compiler-semantic-fact-coverage-enum
   [ctx : tc.TcContext]
-  [storage : (&mut storage CompilerSemanticSourceCoverage)]
-  [root-module : i64]
+  [cov : (&mut cov CompilerSemanticSourceCoverage)]
+  [path : (& str)]
   [handle : i64]) : CompilerSemanticCoverageEnum
   (let
-    [declaration : i64 (csym.compiler-symbol-handle-index handle)]
-    [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
-    [local? : bool (tc.tc-current-module-handle? ctx handle)]
-    [name : String
+    [local? (tc.tc-current-module-handle? ctx handle)]
+    [name
       (string.copy
         (ci.intern-str
-          (csym.compiler-symbols-decl-name-id-at-index symbols declaration)))]
-    (match (tc.tc-context-enum-variants-at-handle ctx handle -1 (& name))
-      [(Ok defs)
-        ;; Each declared variant fills its own slot of an exact-size array.
-        (let
-          [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
-            (__tl_make-array CompilerSemanticCoverageVariant defs.len)]
-          (for [index (iterator.range 0 defs.len)]
-            (match (& (array-ref defs.slots index))
-              [(ast.AstVariantDef.Def variant types _)
-                (let
-                  [payload : (__tl_dyn-array i64)
-                    (__tl_make-array i64 types.len)]
-                  (for [slot (iterator.range 0 types.len)]
-                    (set!
-                      (array-ref payload slot)
-                      (if local?
-                        (let
-                          [inner : i64
-                            (compiler-semantic-fact-enum-handle
+          (csym.compiler-symbols-decl-name-id-at-index
+            (tc.tc-context-symbols ctx)
+            (csym.compiler-symbol-handle-index handle))))]
+    [variants
+      (match (tc.tc-context-enum-variants-at-handle ctx handle -1 (& name))
+        [(Ok defs)
+          (let
+            [out (__tl_make-array CompilerSemanticCoverageVariant defs.len)]
+            (for [i (iterator.range 0 defs.len)]
+              (match (& (array-ref defs.slots i))
+                [(ast.AstVariantDef.Def variant types _)
+                  (let
+                    [payload (__tl_make-array i64 types.len)]
+                    (for [slot (iterator.range 0 types.len)]
+                      (set!
+                        (array-ref payload slot)
+                        (if local?
+                          (compiler-semantic-fact-coverage-slot
+                            cov
+                            (cov-payload-enum
                               ctx
-                              (&
-                                (tc.tc-context-type-get
-                                  ctx
-                                  (array-ref types.slots slot)))
-                              root-module)]
-                          (if (< inner 0)
-                            -1
-                            (compiler-semantic-fact-coverage-slot storage inner)))
-                        -1)))
-                  (set!
-                    (array-ref variants index)
-                    (CompilerSemanticCoverageVariant
-                      (string.copy (ci.intern-str variant))
-                      payload)))]))
-          (CompilerSemanticCoverageEnum name variants))]
-      [(Err _)
-        (CompilerSemanticCoverageEnum
-          name
-          (__tl_make-array CompilerSemanticCoverageVariant 0))])))
+                              (array-ref types.slots slot)
+                              cov
+                              path))
+                          -1)))
+                    (set!
+                      (array-ref out i)
+                      (CompilerSemanticCoverageVariant
+                        (string.copy (ci.intern-str variant))
+                        payload)))]))
+            out)]
+        [(Err _) (__tl_make-array CompilerSemanticCoverageVariant 0)])]
+    (CompilerSemanticCoverageEnum name variants)))
 
 ;; Record the enum coverage of an expression that starts at a listed scrutinee
 ;; position and resolves to an enum.
@@ -2610,51 +2624,48 @@
   [ctx : tc.TcContext]
   [expression : i64]
   [result : (& result tc.ResultTcType)]) : unit
-  (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
-    [(tc.TcMaybeAstSourceSpan.Some span)
-      (let
-        [data-slot (compiler-semantic-fact-recorder-slot recorder)]
-        [data (&mut (array-ref data-slot 0))]
-        (when
-          (and
-            (not data.sealed)
-            (compiler-semantic-fact-position-listed?
-              (& (array-ref data.sources data.active).coverage-positions)
-              (+
-                (* (cast span.start-line : i64) 1048576)
-                (cast span.start-col : i64))))
-          (match result
-            [(tc.ResultTcType.Ok resolved)
-              (let
-                [handle (compiler-semantic-fact-enum-handle ctx resolved -2)]
-                (when
-                  (>= handle 0)
-                  (in-arena
-                    data.owner
-                    (let
-                      [rm (compiler-semantic-coverage-root-module data ctx)]
-                      [path (string.copy (& data.request-path))]
-                      [storage (&mut (array-ref data.coverage data.active))]
-                      [root
-                        (compiler-semantic-fact-coverage-slot storage handle)]
-                      (while (< storage.enums.len storage.handles.len)
-                        (let
-                          [entry
-                            (compiler-semantic-fact-coverage-enum
-                              ctx
-                              storage
-                              rm
-                              (array-ref
-                                storage.handles.slots
-                                storage.enums.len))]
-                          (enum_vec.push-ref! (&mut storage.enums) entry)))
-                      (when
-                        (>= root 0)
-                        (coverage_vec.push-ref!
-                          (&mut storage.items)
-                          (CompilerSemanticCoverageFact path span root)))))))]
-            [(tc.ResultTcType.Err _) unit])))]
-    [(tc.TcMaybeAstSourceSpan.No) unit]))
+  (let
+    [data-slot (compiler-semantic-fact-recorder-slot recorder)]
+    [data (&mut (array-ref data-slot 0))]
+    (when data.sealed (return unit))
+    (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+      [(tc.TcMaybeAstSourceSpan.Some span)
+        (unless
+          (compiler-semantic-fact-position-listed?
+            (& (array-ref data.sources data.active).coverage-positions)
+            (+
+              (* (cast span.start-line : i64) 1048576)
+              (cast span.start-col : i64)))
+          (return unit))
+        (match result
+          [(tc.ResultTcType.Ok resolved)
+            (let
+              [handle (cov-defenum ctx -1 (cov-type-name ctx resolved))]
+              (when
+                (>= handle 0)
+                (cov-init! data)
+                (in-arena
+                  data.owner
+                  (let
+                    [path (string.copy (& data.request-path))]
+                    [cov (&mut (array-ref data.coverage data.active))]
+                    [root (compiler-semantic-fact-coverage-slot cov handle)]
+                    (while (< cov.enums.len cov.handles.len)
+                      (let
+                        [entry
+                          (compiler-semantic-fact-coverage-enum
+                            ctx
+                            cov
+                            (& path)
+                            (array-ref cov.handles.slots cov.enums.len))]
+                        (enum_vec.push-ref! (&mut cov.enums) entry)))
+                    (when
+                      (>= root 0)
+                      (coverage_vec.push-ref!
+                        (&mut cov.items)
+                        (CompilerSemanticCoverageFact path span root)))))))]
+          [(tc.ResultTcType.Err _) unit])]
+      [(tc.TcMaybeAstSourceSpan.No) unit])))
 
 ;; Whether `expression` is source code or a source macro argument, by the
 ;; provenance its observation frame has or would have. A call a macro

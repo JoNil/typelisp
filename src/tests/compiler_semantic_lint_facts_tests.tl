@@ -1072,6 +1072,152 @@
 (define (tail) : i64 42)"
     3))
 
+(define (check-batch-pair-coverage
+  [payload : String]
+  [caller-use : (& str)]
+  [expected-payload-line : i64]) : unit
+  (let
+    [path "target/exp/coverage-sources/payload.tl"]
+    [entry "target/exp/coverage-sources/main.tl"]
+    [caller
+      (str_cat.str-cat
+        "(import payload)\n"
+        caller-use
+        "\n(defenum MSrc (MLeft) (MRight))\n(defenum MPair (MP MSrc MSrc))\n(define (g [x : MPair]) : i64 (match x [(MP (MLeft) _) 1] [(MP (MRight) _) 2] [(MP _ (MLeft)) 3] [(MP _ _) 4]))")]
+    [_init (check.compiler-check-reset-interns!)]
+    [_file
+      (load_tests.compiler-load-write-file-text
+        (string.copy (& path))
+        (string.copy (& payload)))]
+    [collector
+      (lint_driver.selfhost-lint-sources-collector
+        (__tl_make-array
+          (coverage-source (string.copy (& entry)) (string.copy (& caller)))
+          (coverage-source (string.copy (& path)) (string.copy (& payload))))
+        0)]
+    [owner (arena.make)]
+    [observation
+      (lint_driver.selfhost-lint-must-use-observation-of
+        (& collector)
+        (arena.raw-handle owner)
+        "")]
+    [result
+      (check.compiler-check-source-observed
+        entry
+        caller
+        (roots.new)
+        (check.compiler-check-language-cfgs)
+        (check.CompilerCheckObserver.Observed observation))]
+    (arena.destroy-safe! owner)
+    (tc.compiler-typecheck-reset-file-state!)
+    (test.assert-true
+      (match result
+        [(Ok _ _) true]
+        [_ false])
+      "batch pair fixture checks")
+    (test.assert-i64-eq
+      (array-ref collector.batch 0).findings.len
+      1
+      "caller bare payload coverage survives imported module transitions")
+    (let
+      [findings (& (array-ref collector.batch 1).findings)]
+      (test.assert-i64-eq
+        findings.len
+        (if (= expected-payload-line 0)
+          0
+          1)
+        "expected imported payload finding count")
+      (when
+        (> expected-payload-line 0)
+        (test.assert-i64-eq
+          (cast (array-ref findings.slots 0).span.start-line : i64)
+          expected-payload-line
+          "expected imported payload finding line")))))
+
+(test
+  semantic-facts-coverage-review-regressions
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/coverage-sources")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/coverage-sources/flaglib.tl"
+    "(defenum Src (Left) (Right))\n(defenum Flag (Left) (Right))")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/coverage-sources/otherlib.tl"
+    "(defenum Src (Left) (Right))")
+  (let
+    [pair
+      "(defenum Pair (P Src Src))\n(define (f [x : Pair]) : i64 (match x [(P (Left) _) 1] [(P (Right) _) 2] [(P _ (Left)) 3] [(P _ _) 4]))"]
+    [local (str_cat.str-cat "(defenum Src (Left) (Right))\n" (& pair))]
+    [use-f "(define (use [x : payload.Pair]) : i64 (payload.f x))"]
+    [use-t "(define (use) : i64 (payload.t))"]
+    ;; 1a: macro-emitted `(module payload)` must not leak into `main.tl`.
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(defmacro (enter) : Decls `(begin (module payload)))\n(enter)\n"
+        (& local))
+      use-f
+      0)
+    ;; 1b: repeated macro `(enter) (enter)` must not toggle back to file-root.
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(defmacro (enter) : Decls `(begin (module payload)))\n(enter)\n(enter)\n"
+        (& local))
+      use-f
+      0)
+    ;; 2: pre-header declarations before `(module payload)` keep coverage.
+    (check-batch-pair-coverage
+      (str_cat.str-cat (& local) "\n(module payload)\n(define (t) : i64 42)")
+      use-t
+      3)
+    ;; 3: same-named `(module payload ...)` preserves file-root bare imports/aliases/wildcards and nested bodies,
+    ;; while rejecting different file-root enums, and restores file-root after body close.
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(import flaglib.Src)\n(module payload\n(import flaglib.Src)\n"
+        (& pair)
+        "\n)")
+      use-f
+      5)
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(import flaglib.Flag as Src)\n(module payload\n(import flaglib.Flag as Src)\n"
+        (& pair)
+        "\n)")
+      use-f
+      5)
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(import flaglib.*)\n(module payload\n(import flaglib.Src)\n"
+        (& pair)
+        "\n)")
+      use-f
+      5)
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(import flaglib.Src)\n(module payload\n(define (t) : i64 1)\n(module inner\n(import flaglib.Src)\n"
+        (& pair)
+        "\n))")
+      use-t
+      7)
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(import otherlib.*)\n(module payload\n(define (t) : i64 1)\n(module inner\n(import flaglib.Src)\n"
+        (& pair)
+        "\n))")
+      use-t
+      0)
+    (check-batch-pair-coverage
+      (str_cat.str-cat
+        "(defenum Src (Left) (Right))\n(module payload\n(define (t) : i64 1)\n(module inner\n(import flaglib.Src)\n"
+        (& pair)
+        "\n))")
+      use-t
+      0)
+    (check-batch-pair-coverage
+      (str_cat.str-cat "(module payload (defenum Keep (K) (M)))\n" (& local))
+      use-f
+      4)))
+
 (test
   semantic-facts-coverage-uses-the-test-phase-module
   (check-entry-coverage
