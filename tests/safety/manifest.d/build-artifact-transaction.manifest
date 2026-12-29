@@ -4,3 +4,6 @@ build_artifact_transaction_opaque_field_reject|check-fail|tests/safety/build_art
 build_artifact_transaction_undischarged_reject|check-fail|tests/safety/build_artifact_transaction_undischarged_reject.tl|-|cleanup obligation of `verified` is not discharged at the end of its function
 build_artifact_transaction_use_after_move_reject|check-fail|tests/safety/build_artifact_transaction_use_after_move_reject.tl|-|use of moved value `stage`
 build_artifact_transaction_wrong_phase_reject|check-fail|tests/safety/build_artifact_transaction_wrong_phase_reject.tl|-|expected build_artifact_transaction/SealedStage, found build_artifact_transaction/BegunStage
+build_artifact_transaction_commit_copy_reject|check-fail|tests/safety/build_artifact_transaction_commit_copy_reject.tl|-|cleanup-required resource already has a cleanup owner
+build_artifact_transaction_commit_use_after_move_reject|check-fail|tests/safety/build_artifact_transaction_commit_use_after_move_reject.tl|-|use of moved value `verified`
+build_artifact_transaction_commit_wrong_phase_reject|check-fail|tests/safety/build_artifact_transaction_commit_wrong_phase_reject.tl|-|expected build_artifact_transaction/VerifiedStage, found build_artifact_transaction/SealedStage

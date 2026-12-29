@@ -14,6 +14,7 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.test)
+(import stdlib.thread)
 
 (define (make-test-root [prefix : (& str)]) : String
   (match (fs.try-create-temp-dir prefix)
@@ -3339,4 +3340,1789 @@
                     "ocw-k cleanup ok"))])])
         (test.assert-i64-eq (dir-entry-count (& out)) 0 "ocw-k out clean"))
       (set! test-trigger-poll 0))
+    (cleanup-test-tree (& root))))
+
+;; Helper: produce a verified single-primary stage for cutover tests.
+(define (make-verified-primary
+  [out : (& str)]
+  [role : (& str)]
+  [staged-name : (& str)]
+  [mode : rooted.FileMode]
+  [durability : txn.Durability]
+  [payload : (& str)]
+  [verify
+    : (-> (& txn.VerifierInput) (&mut rooted.Reader) txn.VerifierDecision)]) : txn.VerifiedStage
+  (let
+    [plan (make-single-plan role staged-name mode durability 7615)]
+    [cfg (txn.default-stage-config)]
+    (match (txn.begin-stage out (& cfg) (& plan) rooted.never-cancelled)
+      [(BeginStageErr _) (io.panic "make-verified-primary: begin-stage failed")]
+      [(BeginStageOk begun)
+        (match (txn.begin-populating begun rooted.never-cancelled)
+          [(PopulatingErr _)
+            (io.panic "make-verified-primary: begin-populating failed")]
+          [(PopulatingOk pop0)
+            (let
+              [pop : txn.PopulatingStage pop0]
+              (unless
+                (txn.report-ok?
+                  (&
+                    (txn.open-component-writer!
+                      (&mut pop)
+                      role
+                      rooted.never-cancelled)))
+                (io.panic "make-verified-primary: open-writer failed"))
+              (unless
+                (txn.report-ok?
+                  (&
+                    (txn.write-component-chunk!
+                      (&mut pop)
+                      (byte_buf.str-as-bytes payload)
+                      rooted.never-cancelled)))
+                (io.panic "make-verified-primary: write-chunk failed"))
+              (unless
+                (txn.report-ok?
+                  (&
+                    (txn.finish-component-write!
+                      (&mut pop)
+                      rooted.never-cancelled)))
+                (io.panic "make-verified-primary: finish-writer failed"))
+              (match (txn.seal-stage pop rooted.never-cancelled)
+                [(SealStageErr _)
+                  (io.panic "make-verified-primary: seal-stage failed")]
+                [(SealStageOk sealed)
+                  (match (txn.verify-stage sealed verify rooted.never-cancelled)
+                    [(VerifyStageErr _)
+                      (io.panic "make-verified-primary: verify-stage failed")]
+                    [(VerifyStageOk verified) verified])]))])])))
+
+;; Verifier that tags accepted artifacts with their byte length so different
+;; payloads produce distinct verifier tags as well as distinct SHA-256 digests.
+(define (length-tag-verifier
+  [input : (& txn.VerifierInput)]
+  [_reader : (&mut rooted.Reader)]) : txn.VerifierDecision
+  (txn.VerifierAccept input.length))
+
+;; 12. Happy-path single-primary cutover (fresh + replacing open destination)
+;;     and durability tiers (Visible, FileData, Namespace on Linux vs Windows).
+(test
+  commit-single-primary-happy-path-and-durability-tiers
+  (let
+    [root (make-test-root "typelisp-txn-commit-happy")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "app.bin")]
+    [sibling-path (join-path (& out) "sibling.keep")]
+    (make-dir-checked (& out))
+    (write-raw-file (& sibling-path) "keep-sibling")
+    ;; Fresh cutover with Visible durability.
+    (let
+      [v1
+        (make-verified-primary
+          (& out)
+          "primary"
+          "staged.bin"
+          rooted.RegularFile
+          (txn.Visible)
+          "artifact-v1-visible"
+          length-tag-verifier)]
+      [req (txn.default-commit-request "primary" "app.bin" (txn.Visible))]
+      [rep
+        (txn.commit-single-primary!
+          v1
+          (& req)
+          length-tag-verifier
+          rooted.never-cancelled)]
+      (test.assert-true (txn.commit-committed? (& rep)) "v1 committed")
+      (test.assert-true (txn.commit-current? (& rep)) "v1 current")
+      (test.assert-true
+        (not (txn.commit-superseded? (& rep)))
+        "v1 not superseded")
+      (test.assert-true (txn.commit-fully-clean? (& rep)) "v1 fully clean")
+      (test.assert-true
+        (and
+          rep.observed-current.present
+          rep.observed-current.same-physical-identity
+          rep.observed-current.equal-binding
+          (= rep.observed-current.length 19)
+          (= rep.observed-current.verifier-tag 19))
+        "v1 observed current matches")
+      (test.assert-true
+        (match rep.durability-outcome
+          [(Closed) true]
+          [_ false])
+        "Visible skips parent flush")
+      (test.assert-true
+        (string.eq (& (read-raw-string (& final-path))) "artifact-v1-visible")
+        "v1 bytes on disk"))
+    (test.assert-i64-eq (dir-entry-count (& out)) 2 "v1 stage cleaned")
+    ;; Replace existing destination while an old reader is open, with FileData.
+    (with
+      ([parent-dir
+          (rooted.open-root (& out) rooted.never-cancelled)
+          rooted.drop-directory])
+      (with
+        ([old-reader
+            (rooted.open-reader (& parent-dir) "app.bin" rooted.continue-read)
+            rooted.drop-reader])
+        (test.assert-true
+          (rooted.ok? (rooted.reader-status (& old-reader)).operation)
+          "old reader open")
+        (let
+          [v2
+            (make-verified-primary
+              (& out)
+              "primary"
+              "staged-v2.bin"
+              rooted.ExecutableFile
+              (txn.FileData)
+              "artifact-v2-filedata-exec"
+              length-tag-verifier)]
+          [req (txn.default-commit-request "primary" "app.bin" (txn.FileData))]
+          [rep
+            (txn.commit-single-primary!
+              v2
+              (& req)
+              length-tag-verifier
+              rooted.never-cancelled)]
+          (test.assert-true (txn.commit-current? (& rep)) "v2 current")
+          (test.assert-true (txn.commit-fully-clean? (& rep)) "v2 fully clean")
+          (test.assert-true
+            (string.eq
+              (& (read-raw-string (& final-path)))
+              "artifact-v2-filedata-exec")
+            "v2 replaced destination"))
+        ;; Old reader still observes complete v1 bytes.
+        (let
+          [buf (byte_buf.from-string "................................")]
+          (match (rooted.read-into!
+            (&mut old-reader)
+            (byte_buf.as-mut-bytes (&mut buf))
+            32
+            rooted.continue-read)
+            [(Ok n)
+              (let
+                [got (string.substring (& (byte_buf.to-string buf)) 0 n)]
+                (test.assert-true
+                  (string.eq (& got) "artifact-v1-visible")
+                  "old reader retains complete v1"))]
+            [_ (test.assert-true false "old reader read failed")]))
+        (let
+          [_ (rooted.close-reader! (&mut old-reader))]
+          unit))
+      (let
+        [_ (rooted.close-directory! (&mut parent-dir))]
+        unit))
+    (test.assert-i64-eq (dir-entry-count (& out)) 2 "v2 stage cleaned")
+    ;; Namespace durability: Linux succeeds with Ok parent flush; Windows
+    ;; rejects pre-cutover with UnsupportedDurability leaving v2 intact.
+    (let
+      [v3
+        (make-verified-primary
+          (& out)
+          "primary"
+          "staged-v3.bin"
+          rooted.RegularFile
+          (txn.Namespace)
+          "artifact-v3-namespace"
+          length-tag-verifier)]
+      [req (txn.default-commit-request "primary" "app.bin" (txn.Namespace))]
+      [rep
+        (txn.commit-single-primary!
+          v3
+          (& req)
+          length-tag-verifier
+          rooted.never-cancelled)]
+      (cfg
+        windows
+        (begin
+          (test.assert-true
+            (not (txn.commit-committed? (& rep)))
+            "windows Namespace rejected pre-cutover")
+          (test.assert-true
+            (match rep.status
+              [(CommitInvalidStage) true]
+              [_ false])
+            "windows Namespace status CommitInvalidStage")
+          (test.assert-true
+            (match rep.primary
+              [(UnsupportedDurability) true]
+              [_ false])
+            "windows Namespace primary UnsupportedDurability")
+          (test.assert-true
+            (txn.cleanup-ok? (& rep.cleanup))
+            "windows Namespace cleaned private stage")
+          (test.assert-true
+            (string.eq
+              (& (read-raw-string (& final-path)))
+              "artifact-v2-filedata-exec")
+            "windows Namespace left prior destination intact"))
+        (begin
+          (test.assert-true
+            (txn.commit-current? (& rep))
+            "linux Namespace committed current")
+          (test.assert-true
+            (rooted.ok? rep.durability-outcome)
+            "linux Namespace parent flush Ok")
+          (test.assert-true
+            (txn.commit-fully-clean? (& rep))
+            "linux Namespace fully clean")
+          (test.assert-true
+            (string.eq
+              (& (read-raw-string (& final-path)))
+              "artifact-v3-namespace")
+            "linux Namespace bytes committed"))))
+    ;; Visible stage cannot satisfy FileData or Namespace cutover request.
+    (let
+      [prior (read-raw-string (& final-path))]
+      [v4
+        (make-verified-primary
+          (& out)
+          "primary"
+          "vis.bin"
+          rooted.RegularFile
+          (txn.Visible)
+          "should-not-commit"
+          length-tag-verifier)]
+      [req (txn.default-commit-request "primary" "app.bin" (txn.FileData))]
+      [rep
+        (txn.commit-single-primary!
+          v4
+          (& req)
+          length-tag-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          (not (txn.commit-committed? (& rep)))
+          (match rep.status
+            [(CommitInvalidStage) true]
+            [_ false])
+          (match rep.primary
+            [(DurabilityNotSatisfied) true]
+            [_ false])
+          (txn.cleanup-ok? (& rep.cleanup)))
+        "Visible stage rejected for FileData commit")
+      (test.assert-true
+        (string.eq (& (read-raw-string (& final-path))) (& prior))
+        "prior destination untouched on DurabilityNotSatisfied"))
+    (test.assert-true
+      (string.eq (& (read-raw-string (& sibling-path))) "keep-sibling")
+      "unrelated sibling untouched")
+    (test.assert-i64-eq (dir-entry-count (& out)) 2 "all stages cleaned")
+    (cleanup-test-tree (& root))))
+
+;; 13. Pre-cutover validation rejections (multi-component stage, wrong role,
+;;     invalid final names, final-name == stage-name, swapped stage dir,
+;;     unsupported volume/namespace, directory target) preserve prior authority.
+(test
+  commit-pre-cutover-validation-and-stage-swap-rejections
+  (let
+    [root (make-test-root "typelisp-txn-commit-pre")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "auth.bin")]
+    [dir-target (join-path (& out) "existing-dir")]
+    (make-dir-checked (& out))
+    (make-dir-checked (& dir-target))
+    (write-raw-file (& final-path) "prior-authoritative")
+    ;; A. Multi-component stage (2 components) -> NotSinglePrimary.
+    (let
+      [specs : (__tl_dyn-array txn.ComponentSpec)
+        (__tl_make-array txn.ComponentSpec 2)]
+      (set!
+        (array-ref specs 0)
+        (one-spec "a" "a.bin" rooted.RegularFile (txn.FileData) 1))
+      (set!
+        (array-ref specs 1)
+        (one-spec "b" "b.bin" rooted.RegularFile (txn.FileData) 2))
+      (match (txn.make-plan (& specs))
+        [(PlanErr _ _) (test.assert-true false "multi plan ok")]
+        [(PlanOk plan)
+          (let
+            [cfg (txn.default-stage-config)]
+            (match (txn.begin-stage
+              (& out)
+              (& cfg)
+              (& plan)
+              rooted.never-cancelled)
+              [(BeginStageErr _) (test.assert-true false "multi begin")]
+              [(BeginStageOk begun)
+                (match (txn.begin-populating begun rooted.never-cancelled)
+                  [(PopulatingErr _) (test.assert-true false "multi pop")]
+                  [(PopulatingOk pop0)
+                    (let
+                      [pop : txn.PopulatingStage pop0]
+                      [d1 : String "aa"]
+                      [d2 : String "bb"]
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.open-component-writer!
+                              (&mut pop)
+                              "a"
+                              rooted.never-cancelled)))
+                        "open a")
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.write-component-chunk!
+                              (&mut pop)
+                              (byte_buf.str-as-bytes (& d1))
+                              rooted.never-cancelled)))
+                        "write a")
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.finish-component-write!
+                              (&mut pop)
+                              rooted.never-cancelled)))
+                        "finish a")
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.open-component-writer!
+                              (&mut pop)
+                              "b"
+                              rooted.never-cancelled)))
+                        "open b")
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.write-component-chunk!
+                              (&mut pop)
+                              (byte_buf.str-as-bytes (& d2))
+                              rooted.never-cancelled)))
+                        "write b")
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.finish-component-write!
+                              (&mut pop)
+                              rooted.never-cancelled)))
+                        "finish b")
+                      (match (txn.seal-stage pop rooted.never-cancelled)
+                        [(SealStageErr _) (test.assert-true false "multi seal")]
+                        [(SealStageOk sealed)
+                          (match (txn.verify-stage
+                            sealed
+                            txn.accept-all-verifier
+                            rooted.never-cancelled)
+                            [(VerifyStageErr _)
+                              (test.assert-true false "multi verify")]
+                            [(VerifyStageOk verified)
+                              (let
+                                [req
+                                  (txn.default-commit-request
+                                    "a"
+                                    "auth.bin"
+                                    (txn.FileData))]
+                                [rep
+                                  (txn.commit-single-primary!
+                                    verified
+                                    (& req)
+                                    txn.accept-all-verifier
+                                    rooted.never-cancelled)]
+                                (test.assert-true
+                                  (and
+                                    (not rep.committed)
+                                    (match rep.status
+                                      [(CommitInvalidStage) true]
+                                      [_ false])
+                                    (match rep.primary
+                                      [(NotSinglePrimary) true]
+                                      [_ false])
+                                    (txn.cleanup-ok? (& rep.cleanup)))
+                                  "2-component stage rejected as NotSinglePrimary"))])]))])]))]))
+    ;; B. Wrong role and invalid role.
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "primary"
+          "p.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "new-data"
+          txn.accept-all-verifier)]
+      [req (txn.default-commit-request "other" "auth.bin" (txn.FileData))]
+      [rep
+        (txn.commit-single-primary!
+          v
+          (& req)
+          txn.accept-all-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          (not rep.committed)
+          (match rep.primary
+            [(PrimaryRoleMismatch) true]
+            [_ false])
+          (txn.cleanup-ok? (& rep.cleanup)))
+        "mismatched role rejected pre-cutover"))
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "primary"
+          "p.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "new-data"
+          txn.accept-all-verifier)]
+      [req (txn.default-commit-request "bad/role" "auth.bin" (txn.FileData))]
+      [rep
+        (txn.commit-single-primary!
+          v
+          (& req)
+          txn.accept-all-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          (not rep.committed)
+          (match rep.primary
+            [(InvalidRole) true]
+            [_ false])
+          (txn.cleanup-ok? (& rep.cleanup)))
+        "invalid role rejected pre-cutover"))
+    ;; C. Invalid final names.
+    (let
+      [bad-names : (Array String 6) (array "" "." ".." "a/b" "a\\b" "C:foo")]
+      (for [bad (& bad-names)]
+        (let
+          [v
+            (make-verified-primary
+              (& out)
+              "primary"
+              "p.bin"
+              rooted.RegularFile
+              (txn.FileData)
+              "new-data"
+              txn.accept-all-verifier)]
+          [req (txn.default-commit-request "primary" bad (txn.FileData))]
+          [rep
+            (txn.commit-single-primary!
+              v
+              (& req)
+              txn.accept-all-verifier
+              rooted.never-cancelled)]
+          (test.assert-true
+            (and
+              (not rep.committed)
+              (match rep.status
+                [(CommitInvalidStage) true]
+                [_ false])
+              (match rep.primary
+                [(InvalidComponentName) true]
+                [_ false])
+              (txn.cleanup-ok? (& rep.cleanup)))
+            "invalid final name rejected pre-cutover"))))
+    ;; D. final-name == stage-name collision rejected pre-cutover.
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "primary"
+          "p.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "new-data"
+          txn.accept-all-verifier)]
+      [sname : String (string.copy (txn.verified-stage-name (& v)))]
+      [req (txn.default-commit-request "primary" (& sname) (txn.FileData))]
+      [rep
+        (txn.commit-single-primary!
+          v
+          (& req)
+          txn.accept-all-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          (not rep.committed)
+          (match rep.status
+            [(CommitInvalidStage) true]
+            [_ false])
+          (match rep.primary
+            [(FinalNameCollidesWithStage) true]
+            [_ false])
+          (txn.cleanup-ok? (& rep.cleanup)))
+        "final-name == stage-name rejected pre-cutover"))
+    ;; E. Faulted unsupported Namespace and unsupported volume fail pre-cutover.
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "primary"
+          "p.bin"
+          rooted.RegularFile
+          (txn.Namespace)
+          "new-data"
+          txn.accept-all-verifier)]
+      [req
+        (txn.CommitRequest
+          (string.copy "primary")
+          (string.copy "auth.bin")
+          (txn.Namespace)
+          (txn.CommitFaultUnsupportedNamespace))]
+      [rep
+        (txn.commit-single-primary!
+          v
+          (& req)
+          txn.accept-all-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          (not rep.committed)
+          (match rep.status
+            [(CommitInvalidStage) true]
+            [_ false])
+          (match rep.primary
+            [(UnsupportedDurability) true]
+            [_ false])
+          (txn.cleanup-ok? (& rep.cleanup)))
+        "unsupported Namespace fails pre-cutover"))
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "primary"
+          "p.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "new-data"
+          txn.accept-all-verifier)]
+      [req
+        (txn.CommitRequest
+          (string.copy "primary")
+          (string.copy "auth.bin")
+          (txn.FileData)
+          (txn.CommitFaultUnsupportedVolume))]
+      [rep
+        (txn.commit-single-primary!
+          v
+          (& req)
+          txn.accept-all-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          (not rep.committed)
+          (match rep.status
+            [(CommitPreFailure) true]
+            [_ false])
+          (match rep.primary
+            [(RootedError (Unsupported)) true]
+            [_ false])
+          (txn.cleanup-ok? (& rep.cleanup)))
+        "unsupported volume fails pre-cutover"))
+    ;; F. Replacing an existing directory with a regular file fails pre-cutover.
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "primary"
+          "p.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "new-data"
+          txn.accept-all-verifier)]
+      [req (txn.default-commit-request "primary" "existing-dir" (txn.FileData))]
+      [rep
+        (txn.commit-single-primary!
+          v
+          (& req)
+          txn.accept-all-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          (not rep.committed)
+          (match rep.status
+            [(CommitPreFailure) true]
+            [_ false])
+          (match rep.rename-operation
+            [(or (WrongKind) (PermissionDenied)) true]
+            [_ false])
+          (txn.cleanup-ok? (& rep.cleanup)))
+        "file-over-directory rename fails pre-cutover")
+      (test.assert-i64-eq
+        (fs.file-kind-status-no-follow (& dir-target))
+        fs.fs-file-kind-directory-code
+        "existing directory preserved"))
+    ;; G. Stage directory swapped for a foreign directory before cutover fails
+    ;;    pre-cutover at directory-at and does NOT delete the foreign directory.
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "primary"
+          "p.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "new-data"
+          txn.accept-all-verifier)]
+      [sname : String (string.copy (txn.verified-stage-name (& v)))]
+      [orig-stage (join-path (& out) (& sname))]
+      [moved-stage (join-path (& root) "moved-stage")]
+      [foreign-marker (join-path (& orig-stage) "foreign.txt")]
+      (test.assert-i64-eq
+        (fs.rename-status (& orig-stage) (& moved-stage))
+        0
+        "move stage aside")
+      (make-dir-checked (& orig-stage))
+      (write-raw-file (& foreign-marker) "do-not-delete")
+      (let
+        [req (txn.default-commit-request "primary" "auth.bin" (txn.FileData))]
+        [rep
+          (txn.commit-single-primary!
+            v
+            (& req)
+            txn.accept-all-verifier
+            rooted.never-cancelled)]
+        (test.assert-true
+          (and
+            (not rep.committed)
+            (match rep.status
+              [(CommitPreFailure) true]
+              [_ false])
+            (match rep.primary
+              [(RootedError (UnsafeResolution)) true]
+              [_ false]))
+          "swapped stage detected pre-cutover"))
+      (test.assert-true
+        (string.eq (& (read-raw-string (& foreign-marker))) "do-not-delete")
+        "foreign dir at stage-name preserved"))
+    (test.assert-true
+      (string.eq (& (read-raw-string (& final-path))) "prior-authoritative")
+      "prior destination remained intact across all pre-cutover rejections")
+    (cleanup-test-tree (& root))))
+
+;; 14. Exhaustive CommitFault matrix covering every pre-cutover and
+;;     post-cutover fault boundary. Post-cutover faults MUST remain committed
+;;     and NEVER roll back or delete the committed destination.
+(test
+  commit-fault-injection-matrix
+  (let
+    [root (make-test-root "typelisp-txn-commit-faults")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "target.bin")]
+    (make-dir-checked (& out))
+    (write-raw-file (& final-path) "prior-v0")
+    ;; Pre-cutover rename faults: CrossDevice, PermissionDenied, SharingViolation, IoFailure.
+    (let
+      [pre-faults : (Array txn.CommitFault 4)
+        (array
+          (txn.CommitFaultRenameCrossDevice)
+          (txn.CommitFaultRenamePermissionDenied)
+          (txn.CommitFaultRenameSharingViolation)
+          (txn.CommitFaultRenameIoFailure))]
+      (for [i (iterator.range 0 4)]
+        (let
+          [v
+            (make-verified-primary
+              (& out)
+              "bin"
+              "s.bin"
+              rooted.RegularFile
+              (txn.FileData)
+              "should-not-land"
+              txn.accept-all-verifier)]
+          [f : txn.CommitFault (array-ref pre-faults i)]
+          [req
+            (txn.CommitRequest
+              (string.copy "bin")
+              (string.copy "target.bin")
+              (txn.FileData)
+              f)]
+          [rep
+            (txn.commit-single-primary!
+              v
+              (& req)
+              txn.accept-all-verifier
+              rooted.never-cancelled)]
+          (test.assert-true
+            (and
+              (not rep.committed)
+              (match rep.status
+                [(CommitPreFailure) true]
+                [_ false])
+              (txn.cleanup-ok? (& rep.cleanup)))
+            "pre-cutover rename fault fails pre-commit and cleans stage")
+          (test.assert-true
+            (match i
+              [0
+                (match rep.rename-operation
+                  [(CrossDevice) true]
+                  [_ false])]
+              [1
+                (match rep.rename-operation
+                  [(PermissionDenied) true]
+                  [_ false])]
+              [2
+                (match rep.rename-operation
+                  [(SharingViolation) true]
+                  [_ false])]
+              [_
+                (match rep.rename-operation
+                  [(IoFailure) true]
+                  [_ false])])
+            "rename fault preserves exact RootedError outcome")
+          (test.assert-true
+            (string.eq (& (read-raw-string (& final-path))) "prior-v0")
+            "prior destination untouched on rename fault")
+          (test.assert-i64-eq
+            (dir-entry-count (& out))
+            1
+            "stage cleaned after rename fault"))))
+    ;; Post-cutover faults: ALL stay committed and preserve committed bytes.
+    (let
+      [post-faults : (Array txn.CommitFault 14)
+        (array
+          (txn.CommitFaultRenameCloseFailure)
+          (txn.CommitFaultSelectedSnapshotFailure)
+          (txn.CommitFaultSelectedRewindFailure)
+          (txn.CommitFaultSelectedReadFailure)
+          (txn.CommitFaultSelectedDigestMismatch)
+          (txn.CommitFaultCurrentReopenFailure)
+          (txn.CommitFaultCurrentSnapshotFailure)
+          (txn.CommitFaultCurrentReadFailure)
+          (txn.CommitFaultCurrentDigestMismatch)
+          (txn.CommitFaultCurrentVerifierReject)
+          (txn.CommitFaultCurrentCloseFailure)
+          (txn.CommitFaultParentFlushFailure)
+          (txn.CommitFaultParentFlushUnsupported)
+          (txn.CommitFaultCleanupRmdirFailure))]
+      (for [i (iterator.range 0 14)]
+        (let
+          [is-flush-case : bool (or (= i 11) (= i 12))]
+          ;; On Windows, real Namespace fails pre-cutover; test flush faults on Linux.
+          (when
+            (cfg windows (not is-flush-case) true)
+            (let
+              [payload : String
+                (cat.str-cat "committed-post-fault-" (string.int->string i))]
+              [dur : txn.Durability
+                (if is-flush-case
+                  (txn.Namespace)
+                  (txn.FileData))]
+              [v
+                (make-verified-primary
+                  (& out)
+                  "bin"
+                  "s.bin"
+                  rooted.RegularFile
+                  (if is-flush-case
+                    (txn.Namespace)
+                    (txn.FileData))
+                  (& payload)
+                  txn.accept-all-verifier)]
+              [req
+                (txn.CommitRequest
+                  (string.copy "bin")
+                  (string.copy "target.bin")
+                  dur
+                  (array-ref post-faults i))]
+              [rep
+                (txn.commit-single-primary!
+                  v
+                  (& req)
+                  txn.accept-all-verifier
+                  rooted.never-cancelled)]
+              (test.assert-true
+                rep.committed
+                "post-cutover fault MUST stay committed")
+              (test.assert-true
+                (rooted.ok? rep.rename-operation)
+                "post-cutover rename-operation stays Ok")
+              (test.assert-true
+                (string.eq (& (read-raw-string (& final-path))) (& payload))
+                "post-cutover fault MUST NEVER roll back or delete destination")
+              (test.assert-true
+                (match i
+                  [0
+                    (and
+                      (txn.commit-current? (& rep))
+                      (not (txn.commit-fully-clean? (& rep)))
+                      (match rep.rename-close
+                        [(CloseFailure) true]
+                        [_ false]))]
+                  [1
+                    (match rep.status
+                      [(CommittedSelectedVerifyFailed) true]
+                      [_ false])]
+                  [2
+                    (match rep.status
+                      [(CommittedSelectedVerifyFailed) true]
+                      [_ false])]
+                  [3
+                    (match rep.status
+                      [(CommittedSelectedVerifyFailed) true]
+                      [_ false])]
+                  [4
+                    (and
+                      (match rep.status
+                        [(CommittedSelectedVerifyFailed) true]
+                        [_ false])
+                      (match rep.selected-verify
+                        [(DigestMismatch) true]
+                        [_ false]))]
+                  [5
+                    (match rep.status
+                      [(CommittedCurrentVerifyFailed) true]
+                      [_ false])]
+                  [6
+                    (match rep.status
+                      [(CommittedCurrentVerifyFailed) true]
+                      [_ false])]
+                  [7
+                    (match rep.status
+                      [(CommittedCurrentVerifyFailed) true]
+                      [_ false])]
+                  [8
+                    (and
+                      (match rep.status
+                        [(CommittedCurrentVerifyFailed) true]
+                        [_ false])
+                      (match rep.current-verify
+                        [(DigestMismatch) true]
+                        [_ false]))]
+                  [9
+                    (and
+                      (match rep.status
+                        [(CommittedCurrentVerifyFailed) true]
+                        [_ false])
+                      (= rep.current-verifier-code -7615)
+                      (match rep.current-verify
+                        [(VerifierRejected -7615) true]
+                        [_ false]))]
+                  [10
+                    (and
+                      (txn.commit-current? (& rep))
+                      (not (txn.commit-fully-clean? (& rep)))
+                      (match rep.current-close
+                        [(CloseFailure) true]
+                        [_ false]))]
+                  [11
+                    (and
+                      (match rep.status
+                        [(CommittedDurabilityFailed) true]
+                        [_ false])
+                      (match rep.durability-outcome
+                        [(FlushFailure) true]
+                        [_ false]))]
+                  [12
+                    (and
+                      (match rep.status
+                        [(CommittedDurabilityFailed) true]
+                        [_ false])
+                      (match rep.durability-outcome
+                        [(Unsupported) true]
+                        [_ false]))]
+                  [_
+                    (and
+                      (txn.commit-current? (& rep))
+                      (not (txn.commit-fully-clean? (& rep)))
+                      (not (txn.cleanup-ok? (& rep.cleanup)))
+                      (match rep.cleanup.remove-stage
+                        [(IoFailure) true]
+                        [_ false]))])
+                "post-cutover fault matches exact expected status/outcome")
+              (test.assert-i64-eq
+                (dir-entry-count (& out))
+                1
+                "stage directory removed on post-cutover fault"))))))
+    ;; Cleanup close fault after commit.
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "bin"
+          "s.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "cleanup-close-payload"
+          txn.accept-all-verifier)]
+      [req
+        (txn.CommitRequest
+          (string.copy "bin")
+          (string.copy "target.bin")
+          (txn.FileData)
+          (txn.CommitFaultCleanupCloseFailure))]
+      [rep
+        (txn.commit-single-primary!
+          v
+          (& req)
+          txn.accept-all-verifier
+          rooted.never-cancelled)]
+      (test.assert-true
+        (and
+          rep.committed
+          (txn.commit-current? (& rep))
+          (not (txn.commit-fully-clean? (& rep)))
+          (match rep.cleanup.stage-close
+            [(CloseFailure) true]
+            [_ false])
+          (string.eq
+            (& (read-raw-string (& final-path)))
+            "cleanup-close-payload"))
+        "cleanup close fault stays committed and reports CloseFailure"))
+    (cleanup-test-tree (& root))))
+
+;; 15. Cancellation swept across EVERY single poll boundary of
+;;     commit-single-primary!: every pre-cutover cancel preserves prior
+;;     authority and cleans stage; every post-cutover cancel stays committed
+;;     and preserves the new destination without rollback.
+(test
+  commit-cancellation-at-every-poll-boundary
+  (let
+    [root (make-test-root "typelisp-txn-commit-cancel")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "target.bin")]
+    [dur : txn.Durability (cfg windows (txn.FileData) (txn.Namespace))]
+    [total-polls : i64 0]
+    [saw-pre-cancel : bool false]
+    [saw-post-cancel : bool false]
+    (make-dir-checked (& out))
+    (write-raw-file (& final-path) "prior-v0")
+    ;; Measure total cancel polls on an uncancelled commit.
+    (let
+      [v
+        (make-verified-primary
+          (& out)
+          "bin"
+          "s.bin"
+          rooted.RegularFile
+          (cfg windows (txn.FileData) (txn.Namespace))
+          "measured-v1"
+          txn.accept-all-verifier)]
+      [req (txn.default-commit-request "bin" "target.bin" dur)]
+      (set! test-poll-count 0)
+      (set! test-trigger-poll 0)
+      (let
+        [rep
+          (txn.commit-single-primary!
+            v
+            (& req)
+            txn.accept-all-verifier
+            cancel-on-nth-poll)]
+        (test.assert-true (txn.commit-fully-clean? (& rep)) "measure commit ok")
+        (set! total-polls test-poll-count)))
+    (test.assert-true
+      (>= total-polls 8)
+      "commit-single-primary! polls across pre-cutover and post-cutover steps")
+    (for [k (iterator.range 1 (+ total-polls 1))]
+      (write-raw-file (& final-path) "prior-v0")
+      (let
+        [v
+          (make-verified-primary
+            (& out)
+            "bin"
+            "s.bin"
+            rooted.RegularFile
+            (cfg windows (txn.FileData) (txn.Namespace))
+            "new-v1"
+            txn.accept-all-verifier)]
+        [req
+          (txn.default-commit-request
+            "bin"
+            "target.bin"
+            (cfg windows (txn.FileData) (txn.Namespace)))]
+        (set! test-poll-count 0)
+        (set! test-trigger-poll k)
+        (let
+          [rep
+            (txn.commit-single-primary!
+              v
+              (& req)
+              txn.accept-all-verifier
+              cancel-on-nth-poll)]
+          (test.assert-true
+            (txn.cleanup-ok? (& rep.cleanup))
+            "cancel boundary cleans stage")
+          (test.assert-i64-eq
+            (dir-entry-count (& out))
+            1
+            "no stage dir leaked on cancel")
+          (if rep.committed
+            (begin
+              (set! saw-post-cancel true)
+              (test.assert-true
+                (and
+                  (rooted.ok? rep.rename-operation)
+                  (match rep.primary
+                    [(Cancelled) true]
+                    [_ false])
+                  (match rep.status
+                    [(or (CommittedSelectedVerifyFailed)
+                         (CommittedCurrentVerifyFailed)
+                         (CommittedDurabilityFailed))
+                      true]
+                    [_ false]))
+                "post-cutover cancel reports committed cancelled verification/durability")
+              (test.assert-true
+                (string.eq (& (read-raw-string (& final-path))) "new-v1")
+                "post-cutover cancel NEVER rolls back or deletes destination"))
+            (begin
+              (set! saw-pre-cancel true)
+              (test.assert-true
+                (and
+                  (match rep.status
+                    [(CommitPreFailure) true]
+                    [_ false])
+                  (match rep.primary
+                    [(Cancelled) true]
+                    [_ false]))
+                "pre-cutover cancel reports CommitPreFailure(Cancelled)")
+              (test.assert-true
+                (string.eq (& (read-raw-string (& final-path))) "prior-v0")
+                "pre-cutover cancel preserves prior destination"))))))
+    (set! test-trigger-poll 0)
+    (test.assert-true
+      (and saw-pre-cancel saw-post-cancel)
+      "sweep covered both pre-cutover and post-cutover cancel boundaries")
+    (cleanup-test-tree (& root))))
+
+;; Globals for deterministic post-cutover writer interleaving and symlink swap.
+(define test-interleave-armed : bool
+  false)
+(define test-interleave-done : bool
+  false)
+(define test-interleave-out : String
+  "")
+(define test-interleave-final : String
+  "")
+(define test-interleave-trigger-payload : String
+  "")
+(define test-interleave-second-payload : String
+  "")
+(define test-interleave-symlink-target : String
+  "")
+(define test-interleave-mode : i64
+  0)
+
+(define (post-cutover-interleave-hook) : bool
+  (when
+    (and test-interleave-armed (not test-interleave-done))
+    (let
+      [final-path (join-path (& test-interleave-out) (& test-interleave-final))]
+      (when
+        (and
+          (entry-exists? (& final-path))
+          (string.eq
+            (& (read-raw-string (& final-path)))
+            (& test-interleave-trigger-payload)))
+        (set! test-interleave-done true)
+        (cond
+          [(= test-interleave-mode 1)
+            ;; Commit a second verified writer onto the same final-name right
+            ;; after the first writer's rename succeeded!
+            (let
+              [v2
+                (make-verified-primary
+                  (& test-interleave-out)
+                  "primary"
+                  "second.bin"
+                  rooted.RegularFile
+                  (txn.FileData)
+                  (& test-interleave-second-payload)
+                  length-tag-verifier)]
+              [req
+                (txn.default-commit-request
+                  "primary"
+                  (& test-interleave-final)
+                  (txn.FileData))]
+              [rep2
+                (txn.commit-single-primary!
+                  v2
+                  (& req)
+                  length-tag-verifier
+                  rooted.never-cancelled)]
+              (unless
+                (txn.commit-fully-clean? (& rep2))
+                (io.panic "interleaved writer commit failed")))]
+          [(= test-interleave-mode 2)
+            ;; Replace final-name with a symlink to outside sentinel post-cutover (Linux).
+            (cfg
+              (not windows)
+              (begin
+                (let
+                  [_ (fs.try-remove-file-if-exists (& final-path))]
+                  unit)
+                (when
+                  (!=
+                    (linux-symlink-status
+                      (& test-interleave-symlink-target)
+                      (& final-path))
+                    0)
+                  (io.panic "post-cutover symlink swap failed")))
+              unit)]
+          [else unit]))))
+  false)
+
+;; 16. Deterministic equal-content convergence (`CommittedCurrent` with
+;;     `same-physical-identity == false, equal-binding == true`) and
+;;     different-content supersession (`CommittedThenSuperseded`).
+(test
+  commit-deterministic-equal-and-different-writer-interleaving
+  (let
+    [root (make-test-root "typelisp-txn-commit-interleave")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "app.bin")]
+    (make-dir-checked (& out))
+    (write-raw-file (& final-path) "prior-v0")
+    ;; Case A: Different concurrent writer supersedes Writer A right after A's rename.
+    (let
+      [v1
+        (make-verified-primary
+          (& out)
+          "primary"
+          "first.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "writer-A-payload"
+          length-tag-verifier)]
+      [req (txn.default-commit-request "primary" "app.bin" (txn.FileData))]
+      (set! test-interleave-out (string.copy (& out)))
+      (set! test-interleave-final (string.copy "app.bin"))
+      (set! test-interleave-trigger-payload (string.copy "writer-A-payload"))
+      (set!
+        test-interleave-second-payload
+        (string.copy "writer-B-different-longer-payload"))
+      (set! test-interleave-mode 1)
+      (set! test-interleave-done false)
+      (set! test-interleave-armed true)
+      (let
+        [rep
+          (txn.commit-single-primary!
+            v1
+            (& req)
+            length-tag-verifier
+            post-cutover-interleave-hook)]
+        (set! test-interleave-armed false)
+        (test.assert-true test-interleave-done "different writer interleaved")
+        (test.assert-true rep.committed "A stayed committed")
+        (test.assert-true
+          (txn.commit-superseded? (& rep))
+          "A classified as CommittedThenSuperseded")
+        (test.assert-true
+          (and
+            rep.superseded
+            (txn.commit-fully-clean? (& rep))
+            rep.observed-current.present
+            (not rep.observed-current.same-physical-identity)
+            (not rep.observed-current.equal-binding)
+            (= rep.observed-current.length 33)
+            (= rep.observed-current.verifier-tag 33))
+          "A observed B's distinct complete artifact")
+        (test.assert-true
+          (string.eq
+            (& (read-raw-string (& final-path)))
+            "writer-B-different-longer-payload")
+          "A never deleted or rolled back B's winning artifact")))
+    (test.assert-i64-eq (dir-entry-count (& out)) 1 "no stages left after A/B")
+    ;; Case B: Equal concurrent writer commits identical bytes on a different
+    ;; physical object right after Writer A's rename -> converges to CommittedCurrent!
+    (write-raw-file (& final-path) "prior-v0")
+    (let
+      [v1
+        (make-verified-primary
+          (& out)
+          "primary"
+          "first.bin"
+          rooted.RegularFile
+          (txn.FileData)
+          "identical-shared-bytes"
+          length-tag-verifier)]
+      [req (txn.default-commit-request "primary" "app.bin" (txn.FileData))]
+      (set! test-interleave-out (string.copy (& out)))
+      (set! test-interleave-final (string.copy "app.bin"))
+      (set!
+        test-interleave-trigger-payload
+        (string.copy "identical-shared-bytes"))
+      (set!
+        test-interleave-second-payload
+        (string.copy "identical-shared-bytes"))
+      (set! test-interleave-mode 1)
+      (set! test-interleave-done false)
+      (set! test-interleave-armed true)
+      (let
+        [rep
+          (txn.commit-single-primary!
+            v1
+            (& req)
+            length-tag-verifier
+            post-cutover-interleave-hook)]
+        (set! test-interleave-armed false)
+        (test.assert-true test-interleave-done "equal writer interleaved")
+        (test.assert-true rep.committed "equal A committed")
+        (test.assert-true
+          (txn.commit-current? (& rep))
+          "equal concurrent writers converge to CommittedCurrent")
+        (test.assert-true
+          (and
+            (not rep.superseded)
+            (txn.commit-fully-clean? (& rep))
+            rep.observed-current.present
+            (not rep.observed-current.same-physical-identity)
+            rep.observed-current.equal-binding
+            (= rep.observed-current.length 22))
+          "equal convergence distinguishes physical identity from semantic binding")
+        (test.assert-true
+          (string.eq
+            (& (read-raw-string (& final-path)))
+            "identical-shared-bytes")
+          "equal bytes intact on disk")))
+    (test.assert-i64-eq (dir-entry-count (& out)) 1 "all stages cleaned")
+    (cleanup-test-tree (& root))))
+
+;; Globals & workers for real OS-thread concurrent writer tests.
+(define test-conc-out : String
+  "")
+(define test-conc-equal-mode : bool
+  true)
+
+(define (concurrent-writer-worker [worker-id : i64]) : i64
+  (let
+    [out : String (string.copy (& test-conc-out))]
+    [payload : String
+      (if test-conc-equal-mode
+        (string.copy "concurrent-equal-payload-7615")
+        (if (= worker-id 0)
+          (string.copy "concurrent-writer-alpha-payload")
+          (string.copy "concurrent-writer-beta-different-payload")))]
+    (for [_i (iterator.range 0 10)]
+      (let
+        [v
+          (make-verified-primary
+            (& out)
+            "primary"
+            "item.bin"
+            rooted.RegularFile
+            (txn.FileData)
+            (& payload)
+            length-tag-verifier)]
+        [req (txn.default-commit-request "primary" "shared.bin" (txn.FileData))]
+        [rep
+          (txn.commit-single-primary!
+            v
+            (& req)
+            length-tag-verifier
+            rooted.never-cancelled)]
+        (unless (txn.commit-fully-clean? (& rep)) (return 10))
+        (if test-conc-equal-mode
+          (unless (txn.commit-current? (& rep)) (return 11))
+          (unless
+            (or (txn.commit-current? (& rep)) (txn.commit-superseded? (& rep)))
+            (return 12)))))
+    0))
+
+(define (concurrent-reader-worker) : i64
+  (let
+    [final-path (join-path (& test-conc-out) "shared.bin")]
+    (for [_i (iterator.range 0 40)]
+      (let
+        [got : String (read-raw-string (& final-path))]
+        (if test-conc-equal-mode
+          (unless
+            (string.eq (& got) "concurrent-equal-payload-7615")
+            (return 21))
+          (unless
+            (or
+              (string.eq (& got) "concurrent-writer-alpha-payload")
+              (string.eq (& got) "concurrent-writer-beta-different-payload")
+              (string.eq (& got) "concurrent-initial-seed"))
+            (return 22)))))
+    0))
+
+;; 17. Real multi-threaded concurrent equal and different writers + live reader.
+(test
+  commit-concurrent-multithreaded-equal-and-different-writers
+  (let
+    [root (make-test-root "typelisp-txn-commit-conc")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "shared.bin")]
+    (make-dir-checked (& out))
+    ;; Equal concurrent writers.
+    (write-raw-file (& final-path) "concurrent-equal-payload-7615")
+    (set! test-conc-out (string.copy (& out)))
+    (set! test-conc-equal-mode true)
+    (match (unsafe
+      (thread.spawn concurrent-writer-worker 0))
+      [(ThreadSpawnErr _) (test.assert-true false "spawn eq w0")]
+      [(ThreadSpawnOk w0)
+        (match (unsafe
+          (thread.spawn concurrent-writer-worker 1))
+          [(ThreadSpawnErr _) (test.assert-true false "spawn eq w1")]
+          [(ThreadSpawnOk w1)
+            (let
+              [r-rc (concurrent-reader-worker)]
+              [rc0
+                (match (unsafe
+                  (thread.join w0))
+                  [(ThreadJoinOk code) code]
+                  [(ThreadJoinErr _) -1])]
+              [rc1
+                (match (unsafe
+                  (thread.join w1))
+                  [(ThreadJoinOk code) code]
+                  [(ThreadJoinErr _) -1])]
+              (test.assert-i64-eq rc0 0 "equal writer 0 clean")
+              (test.assert-i64-eq rc1 0 "equal writer 1 clean")
+              (test.assert-i64-eq r-rc 0 "equal reader saw complete bytes"))])])
+    (test.assert-true
+      (string.eq
+        (& (read-raw-string (& final-path)))
+        "concurrent-equal-payload-7615")
+      "equal writers converged")
+    (test.assert-i64-eq
+      (dir-entry-count (& out))
+      1
+      "equal writers left no stages")
+    ;; Different concurrent writers.
+    (write-raw-file (& final-path) "concurrent-initial-seed")
+    (set! test-conc-equal-mode false)
+    (match (unsafe
+      (thread.spawn concurrent-writer-worker 0))
+      [(ThreadSpawnErr _) (test.assert-true false "spawn diff w0")]
+      [(ThreadSpawnOk w0)
+        (match (unsafe
+          (thread.spawn concurrent-writer-worker 1))
+          [(ThreadSpawnErr _) (test.assert-true false "spawn diff w1")]
+          [(ThreadSpawnOk w1)
+            (let
+              [r-rc (concurrent-reader-worker)]
+              [rc0
+                (match (unsafe
+                  (thread.join w0))
+                  [(ThreadJoinOk code) code]
+                  [(ThreadJoinErr _) -1])]
+              [rc1
+                (match (unsafe
+                  (thread.join w1))
+                  [(ThreadJoinOk code) code]
+                  [(ThreadJoinErr _) -1])]
+              (test.assert-i64-eq rc0 0 "different writer 0 clean")
+              (test.assert-i64-eq rc1 0 "different writer 1 clean")
+              (test.assert-i64-eq r-rc 0 "different reader saw complete bytes"))])])
+    (let
+      [final-got (read-raw-string (& final-path))]
+      (test.assert-true
+        (or
+          (string.eq (& final-got) "concurrent-writer-alpha-payload")
+          (string.eq (& final-got) "concurrent-writer-beta-different-payload"))
+        "last completed different writer won cleanly"))
+    (test.assert-i64-eq
+      (dir-entry-count (& out))
+      1
+      "different writers left no stages")
+    (cleanup-test-tree (& root))))
+
+;; 18. Final symlink replacement without traversal, post-cutover symlink
+;;     substitution detection, ancestor replacement, permission failure, and
+;;     outside sentinel preservation.
+(test
+  commit-symlink-ancestor-permission-and-outside-sentinel
+  (let
+    [root (make-test-root "typelisp-txn-commit-adv")]
+    [out (join-path (& root) "out")]
+    [outside (join-path (& root) "outside")]
+    [sentinel (join-path (& outside) "sentinel.txt")]
+    (make-dir-checked (& out))
+    (make-dir-checked (& outside))
+    (write-raw-file (& sentinel) "OUTSIDE-SENTINEL-IMMUTABLE")
+    ;; A. Linux: destination is a symlink to outside sentinel -> replace-entry!
+    ;;    replaces the symlink entry itself and NEVER writes through to sentinel.
+    (cfg
+      (not windows)
+      (begin
+        (let
+          [sym-dest (join-path (& out) "target.bin")]
+          (test.assert-i64-eq
+            (linux-symlink-status (& sentinel) (& sym-dest))
+            0
+            "create destination symlink")
+          (let
+            [v
+              (make-verified-primary
+                (& out)
+                "primary"
+                "s.bin"
+                rooted.RegularFile
+                (txn.Namespace)
+                "replaced-symlink-entry"
+                txn.accept-all-verifier)]
+            [req
+              (txn.default-commit-request
+                "primary"
+                "target.bin"
+                (txn.Namespace))]
+            [rep
+              (txn.commit-single-primary!
+                v
+                (& req)
+                txn.accept-all-verifier
+                rooted.never-cancelled)]
+            (test.assert-true
+              (txn.commit-current? (& rep))
+              "replacing symlink succeeds as CommittedCurrent")
+            (test.assert-true
+              (txn.commit-fully-clean? (& rep))
+              "replacing symlink fully clean")
+            (test.assert-i64-eq
+              (fs.file-kind-status-no-follow (& sym-dest))
+              fs.fs-file-kind-regular-code
+              "destination is now a physical regular file, not a symlink")
+            (test.assert-true
+              (string.eq
+                (& (read-raw-string (& sym-dest)))
+                "replaced-symlink-entry")
+              "destination has new bytes")
+            (test.assert-true
+              (string.eq
+                (& (read-raw-string (& sentinel)))
+                "OUTSIDE-SENTINEL-IMMUTABLE")
+              "outside sentinel completely untouched")))
+        ;; B. Post-cutover symlink substitution detected without following link.
+        (let
+          [v
+            (make-verified-primary
+              (& out)
+              "primary"
+              "s2.bin"
+              rooted.RegularFile
+              (txn.FileData)
+              "before-post-symlink"
+              txn.accept-all-verifier)]
+          [req
+            (txn.default-commit-request "primary" "target.bin" (txn.FileData))]
+          (set! test-interleave-out (string.copy (& out)))
+          (set! test-interleave-final (string.copy "target.bin"))
+          (set!
+            test-interleave-trigger-payload
+            (string.copy "before-post-symlink"))
+          (set! test-interleave-symlink-target (string.copy (& sentinel)))
+          (set! test-interleave-mode 2)
+          (set! test-interleave-done false)
+          (set! test-interleave-armed true)
+          (let
+            [rep
+              (txn.commit-single-primary!
+                v
+                (& req)
+                txn.accept-all-verifier
+                post-cutover-interleave-hook)]
+            (set! test-interleave-armed false)
+            (test.assert-true
+              (and
+                test-interleave-done
+                rep.committed
+                (match rep.status
+                  [(CommittedCurrentVerifyFailed) true]
+                  [_ false])
+                (match rep.current-verify
+                  [(RootedError (UnsafeResolution)) true]
+                  [_ false])
+                (txn.cleanup-ok? (& rep.cleanup)))
+              "post-cutover symlink substitution refused with UnsafeResolution"))
+          (let
+            [_
+              (fs.try-remove-file-if-exists
+                (& (join-path (& out) "target.bin")))]
+            unit))
+        ;; C. Permission failure on read-only parent directory fails pre-cutover.
+        (let
+          [perm-dir (join-path (& root) "perm-out")]
+          [perm-final (join-path (& perm-dir) "auth.bin")]
+          (make-dir-checked (& perm-dir))
+          (write-raw-file (& perm-final) "prior-perm-ok")
+          (let
+            [v
+              (make-verified-primary
+                (& perm-dir)
+                "primary"
+                "p.bin"
+                rooted.RegularFile
+                (txn.FileData)
+                "blocked-by-perm"
+                txn.accept-all-verifier)]
+            (test.assert-i64-eq
+              (linux-chmod-status (& perm-dir) 365)
+              0
+              "chmod parent 0555")
+            (let
+              [req
+                (txn.default-commit-request "primary" "auth.bin" (txn.FileData))]
+              [rep
+                (txn.commit-single-primary!
+                  v
+                  (& req)
+                  txn.accept-all-verifier
+                  rooted.never-cancelled)]
+              (test.assert-i64-eq
+                (linux-chmod-status (& perm-dir) 493)
+                0
+                "restore parent 0755")
+              (test.assert-true
+                (and
+                  (not rep.committed)
+                  (match rep.status
+                    [(CommitPreFailure) true]
+                    [_ false])
+                  (match rep.rename-operation
+                    [(PermissionDenied) true]
+                    [_ false]))
+                "read-only parent fails pre-cutover with PermissionDenied")
+              (test.assert-true
+                (string.eq (& (read-raw-string (& perm-final))) "prior-perm-ok")
+                "prior destination intact after PermissionDenied")))
+          (cleanup-test-tree (& perm-dir))))
+      unit)
+    ;; D. Ancestor replacement (Linux & Windows): rename `anc-out` -> `anc-moved`
+    ;;    after verify, put fake replacement dir at `anc-out`; cutover follows
+    ;;    the retained handle (`anc-moved`) and never touches fake `anc-out`.
+    (let
+      [anc-out (join-path (& root) "anc-out")]
+      [anc-moved (join-path (& root) "anc-moved")]
+      (make-dir-checked (& anc-out))
+      (write-raw-file (& (join-path (& anc-out) "final.bin")) "old-in-retained")
+      (let
+        [v
+          (make-verified-primary
+            (& anc-out)
+            "primary"
+            "p.bin"
+            rooted.RegularFile
+            (txn.FileData)
+            "new-in-retained"
+            txn.accept-all-verifier)]
+        [moved-rc : i64 (fs.rename-status (& anc-out) (& anc-moved))]
+        (cfg
+          (not windows)
+          (test.assert-i64-eq moved-rc 0 "linux ancestor rename")
+          unit)
+        (if (= moved-rc 0)
+          (begin
+            (make-dir-checked (& anc-out))
+            (write-raw-file
+              (& (join-path (& anc-out) "final.bin"))
+              "fake-ancestor-sentinel")
+            (let
+              [req
+                (txn.default-commit-request
+                  "primary"
+                  "final.bin"
+                  (txn.FileData))]
+              [rep
+                (txn.commit-single-primary!
+                  v
+                  (& req)
+                  txn.accept-all-verifier
+                  rooted.never-cancelled)]
+              (test.assert-true
+                (and
+                  (txn.commit-current? (& rep))
+                  (txn.commit-fully-clean? (& rep)))
+                "cutover through retained parent succeeds across ancestor rename")
+              (test.assert-true
+                (string.eq
+                  (&
+                    (read-raw-string (& (join-path (& anc-moved) "final.bin"))))
+                  "new-in-retained")
+                "retained parent received new artifact")
+              (test.assert-true
+                (string.eq
+                  (& (read-raw-string (& (join-path (& anc-out) "final.bin"))))
+                  "fake-ancestor-sentinel")
+                "replacement ancestor directory completely untouched")))
+          (let
+            [req
+              (txn.default-commit-request "primary" "final.bin" (txn.FileData))]
+            [rep
+              (txn.commit-single-primary!
+                v
+                (& req)
+                txn.accept-all-verifier
+                rooted.never-cancelled)]
+            (test.assert-true
+              (and
+                (txn.commit-current? (& rep))
+                (txn.commit-fully-clean? (& rep)))
+              "cutover through retained parent succeeds when OS refuses ancestor rename")))))
+    (test.assert-true
+      (string.eq
+        (& (read-raw-string (& sentinel)))
+        "OUTSIDE-SENTINEL-IMMUTABLE")
+      "outside sentinel preserved across all adversarial cases")
+    (cleanup-test-tree (& root))))
+
+(cfg
+  (not windows)
+  (define (linux-fork) : i64
+    (unsafe
+      (syscall 57))))
+
+(cfg
+  (not windows)
+  (define (linux-kill-self-sigkill) : unit
+    (let
+      [pid : i64
+        (unsafe
+          (syscall 39))]
+      [_ : i64
+        (unsafe
+          (syscall 62 pid 9))]
+      unit)))
+
+(cfg
+  (not windows)
+  (define (linux-waitpid-status [pid : i64]) : i64
+    (let
+      [status : i32 (cast 0 : i32)]
+      [_ : i64
+        (unsafe
+          (syscall 61 pid (cast (ptr->int (ptr-addr-of status)) : i64) 0 0))]
+      (cast status : i64))))
+
+(define test-death-out : String
+  "")
+(define test-death-final : String
+  "")
+(define test-death-trigger : String
+  "")
+
+(define (kill-self-after-cutover-hook) : bool
+  (let
+    [final-path (join-path (& test-death-out) (& test-death-final))]
+    (when
+      (and
+        (entry-exists? (& final-path))
+        (string.eq (& (read-raw-string (& final-path))) (& test-death-trigger)))
+      (cfg (not windows) (linux-kill-self-sigkill) unit)))
+  false)
+
+;; 19. Process-death visibility: sudden child process termination (SIGKILL on
+;;     Linux) before cutover leaves exact complete old artifact; sudden death
+;;     immediately after cutover leaves exact complete new artifact.
+(test
+  commit-process-death-visibility
+  (let
+    [root (make-test-root "typelisp-txn-commit-death")]
+    [out (join-path (& root) "out")]
+    [final-path (join-path (& out) "prod.bin")]
+    (make-dir-checked (& out))
+    (write-raw-file (& final-path) "complete-old-v1-artifact")
+    (cfg
+      (not windows)
+      (begin
+        ;; Child 1: SIGKILL right before commit-single-primary!.
+        (let
+          [pid1 : i64 (linux-fork)]
+          (if (= pid1 0)
+            (begin
+              (let
+                [_v
+                  (make-verified-primary
+                    (& out)
+                    "primary"
+                    "p.bin"
+                    rooted.RegularFile
+                    (txn.FileData)
+                    "complete-new-v2-artifact"
+                    txn.accept-all-verifier)]
+                (linux-kill-self-sigkill)
+                (txn.abort-verified! _v))
+              unit)
+            (begin
+              (let
+                [st1 : i64 (linux-waitpid-status pid1)]
+                (test.assert-i64-eq
+                  (bit-and st1 127)
+                  9
+                  "child1 died by SIGKILL"))
+              (test.assert-true
+                (string.eq
+                  (& (read-raw-string (& final-path)))
+                  "complete-old-v1-artifact")
+                "pre-cutover SIGKILL leaves complete old artifact authoritative"))))
+        ;; Child 2: SIGKILL immediately after replace-entry! succeeds (before
+        ;; post-commit verification, flush, and cleanup).
+        (set! test-death-out (string.copy (& out)))
+        (set! test-death-final (string.copy "prod.bin"))
+        (set! test-death-trigger (string.copy "complete-new-v2-artifact"))
+        (let
+          [pid2 : i64 (linux-fork)]
+          (if (= pid2 0)
+            (begin
+              (let
+                [v2
+                  (make-verified-primary
+                    (& out)
+                    "primary"
+                    "p.bin"
+                    rooted.RegularFile
+                    (txn.Namespace)
+                    "complete-new-v2-artifact"
+                    txn.accept-all-verifier)]
+                [req
+                  (txn.default-commit-request
+                    "primary"
+                    "prod.bin"
+                    (txn.Namespace))]
+                [_rep
+                  (txn.commit-single-primary!
+                    v2
+                    (& req)
+                    txn.accept-all-verifier
+                    kill-self-after-cutover-hook)]
+                unit))
+            (begin
+              (let
+                [st2 : i64 (linux-waitpid-status pid2)]
+                (test.assert-i64-eq
+                  (bit-and st2 127)
+                  9
+                  "child2 died by SIGKILL"))
+              (test.assert-true
+                (string.eq
+                  (& (read-raw-string (& final-path)))
+                  "complete-new-v2-artifact")
+                "post-cutover SIGKILL leaves complete new artifact authoritative")))))
+      ;; Windows: abrupt pre-cutover drop preserves complete old artifact, and
+      ;; live cutover publishes complete new artifact with no partial window.
+      (begin
+        (with
+          ([v1
+              (make-verified-primary
+                (& out)
+                "primary"
+                "p.bin"
+                rooted.RegularFile
+                (txn.FileData)
+                "complete-new-v2-artifact"
+                txn.accept-all-verifier)
+              txn.drop-verified-stage])
+          (test.assert-i64-eq (txn.verified-component-count (& v1)) 1 "staged"))
+        (test.assert-true
+          (string.eq
+            (& (read-raw-string (& final-path)))
+            "complete-old-v1-artifact")
+          "abrupt drop before cutover leaves complete old artifact")
+        (let
+          [v2
+            (make-verified-primary
+              (& out)
+              "primary"
+              "p.bin"
+              rooted.RegularFile
+              (txn.FileData)
+              "complete-new-v2-artifact"
+              txn.accept-all-verifier)]
+          [req (txn.default-commit-request "primary" "prod.bin" (txn.FileData))]
+          [rep
+            (txn.commit-single-primary!
+              v2
+              (& req)
+              txn.accept-all-verifier
+              rooted.never-cancelled)]
+          (test.assert-true (txn.commit-fully-clean? (& rep)) "v2 clean")
+          (test.assert-true
+            (string.eq
+              (& (read-raw-string (& final-path)))
+              "complete-new-v2-artifact")
+            "cutover publishes complete new artifact"))))
     (cleanup-test-tree (& root))))
