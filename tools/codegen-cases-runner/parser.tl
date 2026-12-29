@@ -112,7 +112,6 @@
   (assemble bool)
   (repeatable bool)
   (has-exit bool)
-  (needs-barrier bool)
   (setups svec.Vec)
   (rows rowvec.Vec))
 
@@ -124,6 +123,7 @@
   (file-path String)
   (prepare-script String)
   (pre-files fbvec.Vec)
+  (pre-files-hash String)
   (cases casevec.Vec)
   (fixtures-output String))
 
@@ -185,7 +185,6 @@
         c.assemble
         c.repeatable
         c.has-exit
-        c.needs-barrier
         (svec.clone-vec (& c.setups))
         (copy-rowvec (& c.rows))))
     (CaseDef
@@ -199,7 +198,6 @@
       ""
       ""
       ""
-      false
       false
       false
       false
@@ -579,63 +577,69 @@
                 (set! pos after)))))))
     needs))
 
+(define (substitute-each [text : (& text str)] [each : (& each str)]) : String
+  (unless (string.contains text "{{each}}") (return (string.copy text)))
+  (let
+    [parts : svec.Vec (util.split-by-sep text "{{each}}")]
+    [out : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+    [i : i64 0]
+    (while (< i (svec.len (& parts)))
+      (when
+        (> i 0)
+        (bbc.byte-buf-builder-append-string (&mut out) (string.copy each)))
+      (bbc.byte-buf-builder-append-string (&mut out) (svec.get (& parts) i ""))
+      (+= i 1))
+    (bbc.byte-buf-builder-finish-string (& out))))
+
 (define (text-has-non-prefile-work?
   [text : (& text str)]
+  [each : (& each str)]
   [pre-files : (& pre-files fbvec.Vec)]) : bool
-  (or
-    (text-has-non-prefile-work-token? text "{{work}}" pre-files)
-    (text-has-non-prefile-work-token? text "{{native-work}}" pre-files)))
-
-;; Check if a case references {{work}}/ or {{native-work}}/ other than read-only
-;; references to the file's pre-case files, or mutates {{work}}/ via setup/file/sh.
-;; Any such case needs a serialization barrier so parallel waves never race on
-;; shared work paths.
-(define (case-needs-barrier?
-  [source : (& source str)]
-  [args : (& args str)]
-  [setups : (& setups svec.Vec)]
-  [rows : (& rows rowvec.Vec)]
-  [pre-files : (& pre-files fbvec.Vec)]) : bool
+  (unless (text-touches-any-work? text) (return false))
   (let
-    [needs : bool
-      (or
-        (text-has-non-prefile-work? source pre-files)
-        (text-has-non-prefile-work? args pre-files))]
-    ;; Always barrier setup touching {{work}} or {{native-work}} (even on pre-file names)
+    [expanded : String (substitute-each text each)]
+    (or
+      (text-has-non-prefile-work-token? (& expanded) "{{work}}" pre-files)
+      (text-has-non-prefile-work-token?
+        (& expanded)
+        "{{native-work}}"
+        pre-files))))
+
+;; Check if a case variant references {{work}}/ or {{native-work}}/ other than
+;; read-only references to pre-case files (after expanding {{each}}), or mutates
+;; {{work}}/ via setup/file/sh.
+(define (case-needs-barrier?
+  [cdef : (& cdef CaseDef)]
+  [pre-files : (& pre-files fbvec.Vec)]
+  [each : (& each str)]) : bool
+  (when
+    (or
+      (text-has-non-prefile-work? (& cdef.source) each pre-files)
+      (text-has-non-prefile-work? (& cdef.args) each pre-files))
+    (return true))
+  (let
+    [i : i64 0]
+    (while (< i (svec.len (& cdef.setups)))
+      (when
+        (text-touches-any-work? (svec.get (& cdef.setups) i ""))
+        (return true))
+      (+= i 1))
     (let
-      [ns : i64 (svec.len setups)]
-      [si : i64 0]
-      (while (and (not needs) (< si ns))
-        (when
-          (text-touches-any-work? (svec.get setups si ""))
-          (set! needs true))
-        (+= si 1)))
-    ;; Scan ALL row kinds; always barrier file/sh touching {{work}} or {{native-work}}
-    ;; even on pre-file names.
-    (let
-      [row-view : (& rows (Slice CaseRow)) (rowvec.view rows)]
-      [nr : i64 (array-length row-view)]
-      [i : i64 0]
-      (while (and (not needs) (< i nr))
+      [row-view : (& cdef (Slice CaseRow)) (rowvec.view (& cdef.rows))]
+      (set! i 0)
+      (while (< i (array-length row-view))
         (let
-          [r : (& rows CaseRow) (& (array-ref row-view i))]
-          (cond
-            [(or (= r.kind rk-file) (= r.kind rk-sh))
-              (when
-                (or
-                  (text-touches-any-work? (& r.a))
-                  (text-has-non-prefile-work? (& r.b) pre-files)
-                  (text-has-non-prefile-work? (& r.c) pre-files))
-                (set! needs true))]
-            [else
-              (when
-                (or
-                  (text-has-non-prefile-work? (& r.a) pre-files)
-                  (text-has-non-prefile-work? (& r.b) pre-files)
-                  (text-has-non-prefile-work? (& r.c) pre-files))
-                (set! needs true))]))
+          [r : (& cdef CaseRow) (& (array-ref row-view i))]
+          (when
+            (or
+              (if (or (= r.kind rk-file) (= r.kind rk-sh))
+                (text-touches-any-work? (& r.a))
+                (text-has-non-prefile-work? (& r.a) each pre-files))
+              (text-has-non-prefile-work? (& r.b) each pre-files)
+              (text-has-non-prefile-work? (& r.c) each pre-files))
+            (return true)))
         (+= i 1)))
-    needs))
+    false))
 
 ;; Mutable parser state for one .cases file.
 (defstruct ParseState
@@ -769,34 +773,25 @@
       (when
         ps.ok
         (ps-close-step! ps)
-        (let
-          [barrier : bool
-            (case-needs-barrier?
-              (& ps.cfg.source)
-              (& ps.cfg.args)
-              (& ps.cfg.setups)
-              (& ps.rows)
-              (& ps.pre-files))]
-          (casevec.push-ref!
-            (&mut ps.cases)
-            (CaseDef
-              (string.copy (& ps.case-id))
-              ps.case-line
-              (string.copy (& ps.cfg.do-action))
-              (string.copy (& ps.cfg.source))
-              (string.copy (& ps.cfg.args))
-              (string.copy (& ps.cfg.hosts))
-              (string.copy (& ps.cfg.target))
-              (string.copy (& ps.cfg.opt))
-              (string.copy (& ps.cfg.mode))
-              (string.copy (& ps.cfg.each))
-              ps.cfg.assemble
-              ps.cfg.repeatable
-              ps.has-exit
-              barrier
-              (copy-svec (& ps.cfg.setups))
-              (copy-rowvec (& ps.rows))))
-          (set! ps.rows (rowvec.new)))))))
+        (casevec.push-ref!
+          (&mut ps.cases)
+          (CaseDef
+            (string.copy (& ps.case-id))
+            ps.case-line
+            (string.copy (& ps.cfg.do-action))
+            (string.copy (& ps.cfg.source))
+            (string.copy (& ps.cfg.args))
+            (string.copy (& ps.cfg.hosts))
+            (string.copy (& ps.cfg.target))
+            (string.copy (& ps.cfg.opt))
+            (string.copy (& ps.cfg.mode))
+            (string.copy (& ps.cfg.each))
+            ps.cfg.assemble
+            ps.cfg.repeatable
+            ps.has-exit
+            (copy-svec (& ps.cfg.setups))
+            (copy-rowvec (& ps.rows))))
+        (set! ps.rows (rowvec.new))))))
 
 (define (ps-start-case!
   [ps : (&mut ps ParseState)]
@@ -1136,6 +1131,7 @@
         (string.copy file-path)
         ""
         (fbvec.new)
+        ""
         (casevec.new)
         "")
       (let
@@ -1172,6 +1168,7 @@
         [file-path-arg : String ""]
         [file-flags : String ""]
         [file-buf : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+        [pf-hash : u64 (cast 14695981039346656037 : u64)]
         [idx : i64 0]
         (while (and ps.ok (< idx nlines))
           (let
@@ -1194,13 +1191,21 @@
                           (string.copy (& file-flags))
                           content
                           0))
-                      (fbvec.push-ref!
-                        (&mut ps.pre-files)
-                        (FileBlock
-                          file-line
-                          (string.copy (& file-path-arg))
-                          (string.copy (& file-flags))
-                          content)))))
+                      (begin
+                        (set!
+                          pf-hash
+                          (bit-xor
+                            (* pf-hash (cast 1099511628211 : u64))
+                            (bit-xor
+                              (util.fnv1a-u64 (& file-path-arg))
+                              (util.fnv1a-u64 (& content)))))
+                        (fbvec.push-ref!
+                          (&mut ps.pre-files)
+                          (FileBlock
+                            file-line
+                            (string.copy (& file-path-arg))
+                            (string.copy (& file-flags))
+                            content))))))
                 (begin
                   (bbc.byte-buf-builder-append-string (&mut file-buf) raw)
                   (bbc.byte-buf-builder-push (&mut file-buf) (cast 10 : u8))))
@@ -1303,6 +1308,7 @@
           (string.copy file-path)
           ps.prepare-script
           ps.pre-files
+          (string.int->string (cast pf-hash : i64))
           ps.cases
           (bbc.byte-buf-builder-finish-string (& ps.fixtures-buf)))))))
 

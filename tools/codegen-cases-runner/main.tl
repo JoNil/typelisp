@@ -82,6 +82,9 @@
     ""
     ""
     "sh"
+    ""
+    ""
+    ""
     ""))
 (define wave-fragments : fragments.Vec
   (fragments.new))
@@ -401,6 +404,7 @@
         (& fragment.file.file-path)
         (& fragment.work-dir)
         (& fragment.native-work-dir)
+        (& fragment.file.pre-files-hash)
         (& cdef)
         (& job.target)
         (& job.opt)
@@ -795,12 +799,19 @@
                   (env-nonempty-or "TYPELISP_CODEGEN_CASES_SH" "sh")]
                 [git-refs-server : String
                   (env-or "TYPELISP_CODEGEN_CASES_GIT_REFS_SERVER" "")]
+                [cache-env-key : String
+                  (str_cat.str-cat
+                    (env-or "TYPELISP_SYSROOT" "")
+                    "|"
+                    (env-or "TYPELISP_STDLIB_ROOT" ""))]
                 [work-root : String
                   (env-nonempty-or
                     "CODEGEN_CASES_WORKDIR"
                     (str_cat.str-cat
                       (string.copy (& root))
                       "/target/codegen-cases"))]
+                [seed-work-root : String
+                  (env-or "TYPELISP_CODEGEN_CASES_SEED_WORK_ROOT" "")]
                 [only-suffix : String
                   (if (string.eq (& only-glob) "*")
                     ""
@@ -885,7 +896,10 @@
                               timing-gate
                               timing-host
                               sh-bin
-                              git-refs-server))
+                              git-refs-server
+                              (string.copy (& work-root))
+                              seed-work-root
+                              cache-env-key))
                           (while (and (= fatal-exit 0) (< fi expanded-n))
                             (let
                               [cfile : String
@@ -1139,8 +1153,14 @@
                                                                           (& o))
                                                                         (string.copy
                                                                           (& m))
-                                                                        e
-                                                                        cdef.needs-barrier
+                                                                        (string.copy
+                                                                          (& e))
+                                                                        (parser.case-needs-barrier?
+                                                                          (&
+                                                                            cdef)
+                                                                          (&
+                                                                            pf.pre-files)
+                                                                          (& e))
                                                                         repo-barrier)))))
                                                               (+= ei 1)))
                                                           (+= mi 1)))
