@@ -9,7 +9,8 @@
 (import stdlib.io)
 (import stdlib.string)
 
-(extern (tl_region_mark) : u64)
+(unsafe
+  (extern (tl_region_mark) : u64))
 
 (defstruct Diag
   (code i64)
@@ -218,7 +219,9 @@
 (define (main) : i64
   (let
     [base : i64 (- (io.arg-count) 1)]
-    [mark : u64 (tl_region_mark)]
+    [mark : u64
+      (unsafe
+        (tl_region_mark))]
     (unless
       (= (flag-score (flag-via-macros (+ base 4) (+ base 13))) 1)
       (return 1))
@@ -255,7 +258,12 @@
     (unless (= cleanups 433) (return 27))
     (unless (= (read-score (arena-step (+ base 25))) 27) (return 28))
     (unless (= (read-score (arena-step (- base 25))) -59) (return 29))
-    (unless (= (tl_region_mark) mark) (return 30))
+    (unless
+      (=
+        (unsafe
+          (tl_region_mark))
+        mark)
+      (return 30))
     (unless (= (maybe-word-score (find-word (+ base 5))) 6) (return 31))
     (unless (= (maybe-word-score (find-word (- base 5))) -1) (return 32))
     (unless (= (maybe-diag-score (find-diag-again (+ base 5))) 666) (return 33))

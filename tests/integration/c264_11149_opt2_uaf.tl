@@ -1,7 +1,8 @@
 ;; Regression for #11149 at --opt-level 0, 1, 2, run with arena poisoning:
 ;; loop-carried non-SSA Boxes stay live across the backedge (single-block
 ;; rotated loop or multi-block conditional loop); a premature free poisons them.
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (defstruct In
   (tag i64)

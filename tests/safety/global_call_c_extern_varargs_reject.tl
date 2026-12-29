@@ -9,7 +9,8 @@
 (define g : Big
   (Big 1 2 3 4))
 
-(extern (dispatch [tag : i64] ...) : i64 (:symbol "dispatch"))
+(unsafe
+  (extern (dispatch [tag : i64] ...) : i64 (:symbol "dispatch")))
 
 (define (rebind!) : unit
   (set! g (Big 9 9 9 9)))

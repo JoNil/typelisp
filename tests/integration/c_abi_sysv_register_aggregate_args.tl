@@ -21,14 +21,25 @@
   (x f32)
   (y f32))
 
-(extern (pair-score [arg0 : Pair] [salt : i64]) : i64 (:symbol "tl_cabi_pair_score"))
-(extern pair-scorer (:symbol "tl_cabi_pair_score_ptr") : (CFunc
-  non-null
-  (-> Pair i64 i64)))
-(extern (outer-score [arg0 : Outer]) : i64 (:symbol "tl_cabi_outer_score"))
-(extern (mixed-score [arg0 : Mixed] [scale : i64]) : i64 (:symbol "tl_cabi_mixed_score"))
-(extern (vec2-score [arg0 : Vec2] [salt : i64]) : i64 (:symbol "tl_cabi_vec2_score"))
-(extern (vec2-make [seed : i64]) : Vec2 (:symbol "tl_cabi_vec2_make"))
+(unsafe
+  (extern (pair-score [arg0 : Pair] [salt : i64]) : i64 (:symbol "tl_cabi_pair_score")))
+
+(unsafe
+  (extern pair-scorer (:symbol "tl_cabi_pair_score_ptr") : (CFunc
+    non-null
+    (-> Pair i64 i64))))
+
+(unsafe
+  (extern (outer-score [arg0 : Outer]) : i64 (:symbol "tl_cabi_outer_score")))
+
+(unsafe
+  (extern (mixed-score [arg0 : Mixed] [scale : i64]) : i64 (:symbol "tl_cabi_mixed_score")))
+
+(unsafe
+  (extern (vec2-score [arg0 : Vec2] [salt : i64]) : i64 (:symbol "tl_cabi_vec2_score")))
+
+(unsafe
+  (extern (vec2-make [seed : i64]) : Vec2 (:symbol "tl_cabi_vec2_make")))
 
 (define (main) : i64
   (let
@@ -36,13 +47,25 @@
     [outer : Outer (Outer (Inner 3) 21)]
     [mixed : Mixed (Mixed (cast 7 : u64) 2.5)]
     [vec : Vec2 (Vec2 1.5 2.25)]
-    [pair-copy : (CFunc non-null (-> Pair i64 i64)) pair-scorer]
-    [pair-result : i64 (pair-score pair 5)]
+    [pair-copy : (CFunc non-null (-> Pair i64 i64))
+      (unsafe
+        pair-scorer)]
+    [pair-result : i64
+      (unsafe
+        (pair-score pair 5))]
     [pair-via-ptr : i64 (pair-copy pair 6)]
-    [outer-result : i64 (outer-score outer)]
-    [mixed-result : i64 (mixed-score mixed 4)]
-    [vec2-result : i64 (vec2-score vec 8)]
-    [made : Vec2 (vec2-make 4)]
+    [outer-result : i64
+      (unsafe
+        (outer-score outer))]
+    [mixed-result : i64
+      (unsafe
+        (mixed-score mixed 4))]
+    [vec2-result : i64
+      (unsafe
+        (vec2-score vec 8))]
+    [made : Vec2
+      (unsafe
+        (vec2-make 4))]
     (unless (= pair-result 135) (return 1))
     (unless (= pair-via-ptr 106) (return 2))
     (unless (= outer-result 42) (return 3))

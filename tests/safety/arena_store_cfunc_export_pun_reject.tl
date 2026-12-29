@@ -16,7 +16,8 @@
 (define keep : (-> bool i64)
   leak)
 
-(extern sym-leak (:symbol "tl_probe_leak") : u8)
+(unsafe
+  (extern sym-leak (:symbol "tl_probe_leak") : u8))
 
 (define (go) : i64
   (let

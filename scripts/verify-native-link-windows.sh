@@ -122,10 +122,10 @@ run_windows_link_smoke() {
     fi
 
     cat > "$SRC" <<'EOF'
-(extern (unused-direct [value : i64]) : i64
-  (:symbol "typelisp_unused_direct"))
-(extern unused-data (:symbol "typelisp_unused_data") : i64)
-(extern unused-fnptr (:symbol "typelisp_unused_fnptr") : (CFunc non-null (-> i64 i64)))
+(unsafe (extern (unused-direct [value : i64]) : i64
+  (:symbol "typelisp_unused_direct")))
+(unsafe (extern unused-data (:symbol "typelisp_unused_data") : i64))
+(unsafe (extern unused-fnptr (:symbol "typelisp_unused_fnptr") : (CFunc non-null (-> i64 i64))))
 (define (main) : i64
   42)
 EOF
@@ -394,8 +394,8 @@ ffi_add7_ptr:
     .quad ffi_add7
 EOF
 cat > "$WORKDIR/link-main.tl" <<'EOF'
-(extern (ffi_add7 [x : i64]) : i64)
-(define (main) : i64 (ffi_add7 35))
+(unsafe (extern (ffi_add7 [x : i64]) : i64))
+(define (main) : i64 (unsafe (ffi_add7 35)))
 EOF
 LINK_SRC="$WORKDIR/link-main.tl"
 LINK_BIN="$WORKDIR/link-main.exe"
@@ -468,9 +468,9 @@ assert_empty "$WORKDIR/run-link.stderr"
 
 LINK_FNPTR_SRC="$WORKDIR/link-fnptr-main.tl"
 cat > "$LINK_FNPTR_SRC" <<'EOF'
-(extern base (:symbol "ffi_base_value") : i64)
-(extern ffi_add7_ptr (:symbol "ffi_add7_ptr") : (CFunc non-null (-> i64 i64)))
-(define (main) : i64 (+ base (ffi_add7_ptr 5)))
+(unsafe (extern base (:symbol "ffi_base_value") : i64))
+(unsafe (extern ffi_add7_ptr (:symbol "ffi_add7_ptr") : (CFunc non-null (-> i64 i64))))
+(define (main) : i64 (+ (unsafe base) ((unsafe ffi_add7_ptr) 5)))
 EOF
 LINK_FNPTR_BIN="$WORKDIR/link-fnptr-main.exe"
 LINK_FNPTR_BIN_DISPLAY=$LINK_FNPTR_BIN
@@ -521,13 +521,11 @@ fi
 assert_empty "$WORKDIR/run-link-fnptr.stdout"
 assert_empty "$WORKDIR/run-link-fnptr.stderr"
 
-# The link options of a bare extern, and of an unsafe one with and without
-# `(:safe)`.
-for LINK_METADATA_FORM in bare unsafe safe; do
+# The link options of an unsafe extern with and without `(:safe)`.
+for LINK_METADATA_FORM in unsafe safe; do
 LINK_METADATA_EXTERN="extern (ffi_add7 [x : i64]) : i64 (:link-search \"$LINK_SEARCH_METADATA\") (:link-lib \"ffi_add7\")"
 LINK_METADATA_CALL="(linkmeta.ffi_add7 35)"
 case "$LINK_METADATA_FORM" in
-    bare) LINK_METADATA_EXTERN="($LINK_METADATA_EXTERN)" ;;
     unsafe)
         LINK_METADATA_EXTERN="(unsafe ($LINK_METADATA_EXTERN))"
         LINK_METADATA_CALL="(unsafe $LINK_METADATA_CALL)"
@@ -746,9 +744,9 @@ run_windows_archive_smoke() (
   (link (windows-search-paths "vendor") (windows-libraries "ffi_add7")))
 EOF
     cat > "$ARCHIVE_LIB_PKG/src/lib.tl" <<'EOF'
-(extern (ffi_add7 [value : i64]) : i64)
+(unsafe (extern (ffi_add7 [value : i64]) : i64))
 (define archive-base : i64 40)
-(define (archive-answer) : i64 (ffi_add7 (- archive-base 5)))
+(define (archive-answer) : i64 (let [value : i64 (- archive-base 5)] (unsafe (ffi_add7 value))))
 EOF
     # $1 is the consumer's optional link clause.
     write_archive_app_manifest() {

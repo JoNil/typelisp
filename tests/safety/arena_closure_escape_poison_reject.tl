@@ -1,7 +1,8 @@
 ;; #9770: as arena_closure_escape_reject, with arena poisoning enabled.
 (import stdlib.io)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (mk [x : i64]) : (-> i64)
   (with-arena

@@ -51,20 +51,47 @@
   (One i64)
   (Two f64 i32))
 
-(extern (fill [base : i64]) : unit (:symbol "tl_structs_fill"))
-(extern (holds [base : i64]) : i64 (:symbol "tl_structs_holds"))
-(extern c-float-int (:symbol "tl_structs_float_int") : FloatInt)
-(extern c-one-float (:symbol "tl_structs_one_float") : OneFloat)
-(extern c-three-bytes (:symbol "tl_structs_three_bytes") : ThreeBytes)
-(extern c-one-word (:symbol "tl_structs_one_word") : OneWord)
-(extern c-one-double (:symbol "tl_structs_one_double") : OneDouble)
-(extern c-two-words (:symbol "tl_structs_two_words") : TwoWords)
-(extern c-two-doubles (:symbol "tl_structs_two_doubles") : TwoDoubles)
-(extern c-double-int (:symbol "tl_structs_double_int") : DoubleInt)
-(extern c-three-words (:symbol "tl_structs_three_words") : ThreeWords)
-(extern c-nested (:symbol "tl_structs_nested") : Nested)
-(extern c-color (:symbol "tl_structs_color") : Color)
-(extern c-shape (:symbol "tl_structs_shape") : Shape)
+(unsafe
+  (extern (fill [base : i64]) : unit (:symbol "tl_structs_fill")))
+
+(unsafe
+  (extern (holds [base : i64]) : i64 (:symbol "tl_structs_holds")))
+
+(unsafe
+  (extern c-float-int (:symbol "tl_structs_float_int") : FloatInt))
+
+(unsafe
+  (extern c-one-float (:symbol "tl_structs_one_float") : OneFloat))
+
+(unsafe
+  (extern c-three-bytes (:symbol "tl_structs_three_bytes") : ThreeBytes))
+
+(unsafe
+  (extern c-one-word (:symbol "tl_structs_one_word") : OneWord))
+
+(unsafe
+  (extern c-one-double (:symbol "tl_structs_one_double") : OneDouble))
+
+(unsafe
+  (extern c-two-words (:symbol "tl_structs_two_words") : TwoWords))
+
+(unsafe
+  (extern c-two-doubles (:symbol "tl_structs_two_doubles") : TwoDoubles))
+
+(unsafe
+  (extern c-double-int (:symbol "tl_structs_double_int") : DoubleInt))
+
+(unsafe
+  (extern c-three-words (:symbol "tl_structs_three_words") : ThreeWords))
+
+(unsafe
+  (extern c-nested (:symbol "tl_structs_nested") : Nested))
+
+(unsafe
+  (extern c-color (:symbol "tl_structs_color") : Color))
+
+(unsafe
+  (extern c-shape (:symbol "tl_structs_shape") : Shape))
 
 (define (make-float-int [base : i64])
   (:cold) : FloatInt
@@ -80,7 +107,8 @@
 
 (define (read-float-int)
   (:cold) : FloatInt
-  c-float-int)
+  (unsafe
+    c-float-int))
 
 (define (write-float-int [x : (&mut FloatInt)] [value : FloatInt])
   (:cold) : unit
@@ -88,31 +116,69 @@
 
 (define (check-float-int [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-float-int]
+    [copy
+      (unsafe
+        c-float-int)]
     [returned (read-float-int)]
     [direct?
       (and
-        (= (cast c-float-int.a : i64) (+ base 1))
-        (= (cast c-float-int.b : i64) (+ base 2)))]
-    [passed? (take-float-int c-float-int base)]
-    [borrowed? (ok-float-int? (& c-float-int) base)]
-    (fill 20)
+        (=
+          (cast
+            (unsafe
+              c-float-int.a)
+            : i64)
+          (+ base 1))
+        (=
+          (cast
+            (unsafe
+              c-float-int.b)
+            : i64)
+          (+ base 2)))]
+    [passed?
+      (take-float-int
+        (unsafe
+          c-float-int)
+        base)]
+    [borrowed?
+      (ok-float-int?
+        (unsafe
+          (& c-float-int))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-float-int copy base)) 4]
       [(not (take-float-int returned base)) 5]
-      [(not (take-float-int c-float-int 20)) 6]
+      [(not
+          (take-float-int
+            (unsafe
+              c-float-int)
+            20))
+        6]
       [else
-        (set! c-float-int (make-float-int 50))
-        (if (not (take-float-int c-float-int 50))
+        (let
+          [value (make-float-int 50)]
+          (unsafe
+            (set! c-float-int value)))
+        (if (not
+          (take-float-int
+            (unsafe
+              c-float-int)
+            50))
           7
           (begin
-            (write-float-int (&mut c-float-int) copy)
-            (if (take-float-int c-float-int base)
+            (unsafe
+              (write-float-int (&mut c-float-int) copy))
+            (if (take-float-int
+              (unsafe
+                c-float-int)
+              base)
               0
               8)))])))
 
@@ -130,7 +196,8 @@
 
 (define (read-one-float)
   (:cold) : OneFloat
-  c-one-float)
+  (unsafe
+    c-one-float))
 
 (define (write-one-float [x : (&mut OneFloat)] [value : OneFloat])
   (:cold) : unit
@@ -138,28 +205,62 @@
 
 (define (check-one-float [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-one-float]
+    [copy
+      (unsafe
+        c-one-float)]
     [returned (read-one-float)]
-    [direct? (= (cast c-one-float.a : i64) (+ base 1))]
-    [passed? (take-one-float c-one-float base)]
-    [borrowed? (ok-one-float? (& c-one-float) base)]
-    (fill 20)
+    [direct?
+      (=
+        (cast
+          (unsafe
+            c-one-float.a)
+          : i64)
+        (+ base 1))]
+    [passed?
+      (take-one-float
+        (unsafe
+          c-one-float)
+        base)]
+    [borrowed?
+      (ok-one-float?
+        (unsafe
+          (& c-one-float))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-one-float copy base)) 4]
       [(not (take-one-float returned base)) 5]
-      [(not (take-one-float c-one-float 20)) 6]
+      [(not
+          (take-one-float
+            (unsafe
+              c-one-float)
+            20))
+        6]
       [else
-        (set! c-one-float (make-one-float 50))
-        (if (not (take-one-float c-one-float 50))
+        (let
+          [value (make-one-float 50)]
+          (unsafe
+            (set! c-one-float value)))
+        (if (not
+          (take-one-float
+            (unsafe
+              c-one-float)
+            50))
           7
           (begin
-            (write-one-float (&mut c-one-float) copy)
-            (if (take-one-float c-one-float base)
+            (unsafe
+              (write-one-float (&mut c-one-float) copy))
+            (if (take-one-float
+              (unsafe
+                c-one-float)
+              base)
               0
               8)))])))
 
@@ -183,7 +284,8 @@
 
 (define (read-three-bytes)
   (:cold) : ThreeBytes
-  c-three-bytes)
+  (unsafe
+    c-three-bytes))
 
 (define (write-three-bytes [x : (&mut ThreeBytes)] [value : ThreeBytes])
   (:cold) : unit
@@ -191,32 +293,75 @@
 
 (define (check-three-bytes [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-three-bytes]
+    [copy
+      (unsafe
+        c-three-bytes)]
     [returned (read-three-bytes)]
     [direct?
       (and
-        (= (cast c-three-bytes.a : i64) (+ base 1))
-        (= (cast c-three-bytes.b : i64) (+ base 2))
-        (= (cast c-three-bytes.c : i64) (+ base 3)))]
-    [passed? (take-three-bytes c-three-bytes base)]
-    [borrowed? (ok-three-bytes? (& c-three-bytes) base)]
-    (fill 20)
+        (=
+          (cast
+            (unsafe
+              c-three-bytes.a)
+            : i64)
+          (+ base 1))
+        (=
+          (cast
+            (unsafe
+              c-three-bytes.b)
+            : i64)
+          (+ base 2))
+        (=
+          (cast
+            (unsafe
+              c-three-bytes.c)
+            : i64)
+          (+ base 3)))]
+    [passed?
+      (take-three-bytes
+        (unsafe
+          c-three-bytes)
+        base)]
+    [borrowed?
+      (ok-three-bytes?
+        (unsafe
+          (& c-three-bytes))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-three-bytes copy base)) 4]
       [(not (take-three-bytes returned base)) 5]
-      [(not (take-three-bytes c-three-bytes 20)) 6]
+      [(not
+          (take-three-bytes
+            (unsafe
+              c-three-bytes)
+            20))
+        6]
       [else
-        (set! c-three-bytes (make-three-bytes 50))
-        (if (not (take-three-bytes c-three-bytes 50))
+        (let
+          [value (make-three-bytes 50)]
+          (unsafe
+            (set! c-three-bytes value)))
+        (if (not
+          (take-three-bytes
+            (unsafe
+              c-three-bytes)
+            50))
           7
           (begin
-            (write-three-bytes (&mut c-three-bytes) copy)
-            (if (take-three-bytes c-three-bytes base)
+            (unsafe
+              (write-three-bytes (&mut c-three-bytes) copy))
+            (if (take-three-bytes
+              (unsafe
+                c-three-bytes)
+              base)
               0
               8)))])))
 
@@ -234,7 +379,8 @@
 
 (define (read-one-word)
   (:cold) : OneWord
-  c-one-word)
+  (unsafe
+    c-one-word))
 
 (define (write-one-word [x : (&mut OneWord)] [value : OneWord])
   (:cold) : unit
@@ -242,28 +388,62 @@
 
 (define (check-one-word [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-one-word]
+    [copy
+      (unsafe
+        c-one-word)]
     [returned (read-one-word)]
-    [direct? (= (cast c-one-word.a : i64) (+ base 1))]
-    [passed? (take-one-word c-one-word base)]
-    [borrowed? (ok-one-word? (& c-one-word) base)]
-    (fill 20)
+    [direct?
+      (=
+        (cast
+          (unsafe
+            c-one-word.a)
+          : i64)
+        (+ base 1))]
+    [passed?
+      (take-one-word
+        (unsafe
+          c-one-word)
+        base)]
+    [borrowed?
+      (ok-one-word?
+        (unsafe
+          (& c-one-word))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-one-word copy base)) 4]
       [(not (take-one-word returned base)) 5]
-      [(not (take-one-word c-one-word 20)) 6]
+      [(not
+          (take-one-word
+            (unsafe
+              c-one-word)
+            20))
+        6]
       [else
-        (set! c-one-word (make-one-word 50))
-        (if (not (take-one-word c-one-word 50))
+        (let
+          [value (make-one-word 50)]
+          (unsafe
+            (set! c-one-word value)))
+        (if (not
+          (take-one-word
+            (unsafe
+              c-one-word)
+            50))
           7
           (begin
-            (write-one-word (&mut c-one-word) copy)
-            (if (take-one-word c-one-word base)
+            (unsafe
+              (write-one-word (&mut c-one-word) copy))
+            (if (take-one-word
+              (unsafe
+                c-one-word)
+              base)
               0
               8)))])))
 
@@ -281,7 +461,8 @@
 
 (define (read-one-double)
   (:cold) : OneDouble
-  c-one-double)
+  (unsafe
+    c-one-double))
 
 (define (write-one-double [x : (&mut OneDouble)] [value : OneDouble])
   (:cold) : unit
@@ -289,28 +470,62 @@
 
 (define (check-one-double [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-one-double]
+    [copy
+      (unsafe
+        c-one-double)]
     [returned (read-one-double)]
-    [direct? (= (cast c-one-double.a : i64) (+ base 1))]
-    [passed? (take-one-double c-one-double base)]
-    [borrowed? (ok-one-double? (& c-one-double) base)]
-    (fill 20)
+    [direct?
+      (=
+        (cast
+          (unsafe
+            c-one-double.a)
+          : i64)
+        (+ base 1))]
+    [passed?
+      (take-one-double
+        (unsafe
+          c-one-double)
+        base)]
+    [borrowed?
+      (ok-one-double?
+        (unsafe
+          (& c-one-double))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-one-double copy base)) 4]
       [(not (take-one-double returned base)) 5]
-      [(not (take-one-double c-one-double 20)) 6]
+      [(not
+          (take-one-double
+            (unsafe
+              c-one-double)
+            20))
+        6]
       [else
-        (set! c-one-double (make-one-double 50))
-        (if (not (take-one-double c-one-double 50))
+        (let
+          [value (make-one-double 50)]
+          (unsafe
+            (set! c-one-double value)))
+        (if (not
+          (take-one-double
+            (unsafe
+              c-one-double)
+            50))
           7
           (begin
-            (write-one-double (&mut c-one-double) copy)
-            (if (take-one-double c-one-double base)
+            (unsafe
+              (write-one-double (&mut c-one-double) copy))
+            (if (take-one-double
+              (unsafe
+                c-one-double)
+              base)
               0
               8)))])))
 
@@ -328,7 +543,8 @@
 
 (define (read-two-words)
   (:cold) : TwoWords
-  c-two-words)
+  (unsafe
+    c-two-words))
 
 (define (write-two-words [x : (&mut TwoWords)] [value : TwoWords])
   (:cold) : unit
@@ -336,31 +552,69 @@
 
 (define (check-two-words [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-two-words]
+    [copy
+      (unsafe
+        c-two-words)]
     [returned (read-two-words)]
     [direct?
       (and
-        (= (cast c-two-words.a : i64) (+ base 1))
-        (= (cast c-two-words.b : i64) (+ base 2)))]
-    [passed? (take-two-words c-two-words base)]
-    [borrowed? (ok-two-words? (& c-two-words) base)]
-    (fill 20)
+        (=
+          (cast
+            (unsafe
+              c-two-words.a)
+            : i64)
+          (+ base 1))
+        (=
+          (cast
+            (unsafe
+              c-two-words.b)
+            : i64)
+          (+ base 2)))]
+    [passed?
+      (take-two-words
+        (unsafe
+          c-two-words)
+        base)]
+    [borrowed?
+      (ok-two-words?
+        (unsafe
+          (& c-two-words))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-two-words copy base)) 4]
       [(not (take-two-words returned base)) 5]
-      [(not (take-two-words c-two-words 20)) 6]
+      [(not
+          (take-two-words
+            (unsafe
+              c-two-words)
+            20))
+        6]
       [else
-        (set! c-two-words (make-two-words 50))
-        (if (not (take-two-words c-two-words 50))
+        (let
+          [value (make-two-words 50)]
+          (unsafe
+            (set! c-two-words value)))
+        (if (not
+          (take-two-words
+            (unsafe
+              c-two-words)
+            50))
           7
           (begin
-            (write-two-words (&mut c-two-words) copy)
-            (if (take-two-words c-two-words base)
+            (unsafe
+              (write-two-words (&mut c-two-words) copy))
+            (if (take-two-words
+              (unsafe
+                c-two-words)
+              base)
               0
               8)))])))
 
@@ -380,7 +634,8 @@
 
 (define (read-two-doubles)
   (:cold) : TwoDoubles
-  c-two-doubles)
+  (unsafe
+    c-two-doubles))
 
 (define (write-two-doubles [x : (&mut TwoDoubles)] [value : TwoDoubles])
   (:cold) : unit
@@ -388,31 +643,69 @@
 
 (define (check-two-doubles [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-two-doubles]
+    [copy
+      (unsafe
+        c-two-doubles)]
     [returned (read-two-doubles)]
     [direct?
       (and
-        (= (cast c-two-doubles.a.a : i64) (+ base 1))
-        (= (cast c-two-doubles.b.a : i64) (+ base 2)))]
-    [passed? (take-two-doubles c-two-doubles base)]
-    [borrowed? (ok-two-doubles? (& c-two-doubles) base)]
-    (fill 20)
+        (=
+          (cast
+            (unsafe
+              c-two-doubles.a.a)
+            : i64)
+          (+ base 1))
+        (=
+          (cast
+            (unsafe
+              c-two-doubles.b.a)
+            : i64)
+          (+ base 2)))]
+    [passed?
+      (take-two-doubles
+        (unsafe
+          c-two-doubles)
+        base)]
+    [borrowed?
+      (ok-two-doubles?
+        (unsafe
+          (& c-two-doubles))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-two-doubles copy base)) 4]
       [(not (take-two-doubles returned base)) 5]
-      [(not (take-two-doubles c-two-doubles 20)) 6]
+      [(not
+          (take-two-doubles
+            (unsafe
+              c-two-doubles)
+            20))
+        6]
       [else
-        (set! c-two-doubles (make-two-doubles 50))
-        (if (not (take-two-doubles c-two-doubles 50))
+        (let
+          [value (make-two-doubles 50)]
+          (unsafe
+            (set! c-two-doubles value)))
+        (if (not
+          (take-two-doubles
+            (unsafe
+              c-two-doubles)
+            50))
           7
           (begin
-            (write-two-doubles (&mut c-two-doubles) copy)
-            (if (take-two-doubles c-two-doubles base)
+            (unsafe
+              (write-two-doubles (&mut c-two-doubles) copy))
+            (if (take-two-doubles
+              (unsafe
+                c-two-doubles)
+              base)
               0
               8)))])))
 
@@ -430,7 +723,8 @@
 
 (define (read-double-int)
   (:cold) : DoubleInt
-  c-double-int)
+  (unsafe
+    c-double-int))
 
 (define (write-double-int [x : (&mut DoubleInt)] [value : DoubleInt])
   (:cold) : unit
@@ -438,31 +732,69 @@
 
 (define (check-double-int [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-double-int]
+    [copy
+      (unsafe
+        c-double-int)]
     [returned (read-double-int)]
     [direct?
       (and
-        (= (cast c-double-int.a : i64) (+ base 1))
-        (= (cast c-double-int.b : i64) (+ base 2)))]
-    [passed? (take-double-int c-double-int base)]
-    [borrowed? (ok-double-int? (& c-double-int) base)]
-    (fill 20)
+        (=
+          (cast
+            (unsafe
+              c-double-int.a)
+            : i64)
+          (+ base 1))
+        (=
+          (cast
+            (unsafe
+              c-double-int.b)
+            : i64)
+          (+ base 2)))]
+    [passed?
+      (take-double-int
+        (unsafe
+          c-double-int)
+        base)]
+    [borrowed?
+      (ok-double-int?
+        (unsafe
+          (& c-double-int))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-double-int copy base)) 4]
       [(not (take-double-int returned base)) 5]
-      [(not (take-double-int c-double-int 20)) 6]
+      [(not
+          (take-double-int
+            (unsafe
+              c-double-int)
+            20))
+        6]
       [else
-        (set! c-double-int (make-double-int 50))
-        (if (not (take-double-int c-double-int 50))
+        (let
+          [value (make-double-int 50)]
+          (unsafe
+            (set! c-double-int value)))
+        (if (not
+          (take-double-int
+            (unsafe
+              c-double-int)
+            50))
           7
           (begin
-            (write-double-int (&mut c-double-int) copy)
-            (if (take-double-int c-double-int base)
+            (unsafe
+              (write-double-int (&mut c-double-int) copy))
+            (if (take-double-int
+              (unsafe
+                c-double-int)
+              base)
               0
               8)))])))
 
@@ -483,7 +815,8 @@
 
 (define (read-three-words)
   (:cold) : ThreeWords
-  c-three-words)
+  (unsafe
+    c-three-words))
 
 (define (write-three-words [x : (&mut ThreeWords)] [value : ThreeWords])
   (:cold) : unit
@@ -491,32 +824,75 @@
 
 (define (check-three-words [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-three-words]
+    [copy
+      (unsafe
+        c-three-words)]
     [returned (read-three-words)]
     [direct?
       (and
-        (= (cast c-three-words.a : i64) (+ base 1))
-        (= (cast c-three-words.b : i64) (+ base 2))
-        (= (cast c-three-words.c : i64) (+ base 3)))]
-    [passed? (take-three-words c-three-words base)]
-    [borrowed? (ok-three-words? (& c-three-words) base)]
-    (fill 20)
+        (=
+          (cast
+            (unsafe
+              c-three-words.a)
+            : i64)
+          (+ base 1))
+        (=
+          (cast
+            (unsafe
+              c-three-words.b)
+            : i64)
+          (+ base 2))
+        (=
+          (cast
+            (unsafe
+              c-three-words.c)
+            : i64)
+          (+ base 3)))]
+    [passed?
+      (take-three-words
+        (unsafe
+          c-three-words)
+        base)]
+    [borrowed?
+      (ok-three-words?
+        (unsafe
+          (& c-three-words))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-three-words copy base)) 4]
       [(not (take-three-words returned base)) 5]
-      [(not (take-three-words c-three-words 20)) 6]
+      [(not
+          (take-three-words
+            (unsafe
+              c-three-words)
+            20))
+        6]
       [else
-        (set! c-three-words (make-three-words 50))
-        (if (not (take-three-words c-three-words 50))
+        (let
+          [value (make-three-words 50)]
+          (unsafe
+            (set! c-three-words value)))
+        (if (not
+          (take-three-words
+            (unsafe
+              c-three-words)
+            50))
           7
           (begin
-            (write-three-words (&mut c-three-words) copy)
-            (if (take-three-words c-three-words base)
+            (unsafe
+              (write-three-words (&mut c-three-words) copy))
+            (if (take-three-words
+              (unsafe
+                c-three-words)
+              base)
               0
               8)))])))
 
@@ -549,7 +925,8 @@
 
 (define (read-nested)
   (:cold) : Nested
-  c-nested)
+  (unsafe
+    c-nested))
 
 (define (write-nested [x : (&mut Nested)] [value : Nested])
   (:cold) : unit
@@ -557,37 +934,103 @@
 
 (define (check-nested [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-nested]
+    [copy
+      (unsafe
+        c-nested)]
     [returned (read-nested)]
     [direct?
       (and
-        (= c-nested.flag (= base 0))
-        (= (cast c-nested.pair.a : i64) (+ base 1))
-        (= (cast c-nested.pair.b : i64) (+ base 2))
-        (= (cast c-nested.words.a : i64) (+ base 3))
-        (= (cast c-nested.words.b : i64) (+ base 4))
-        (= (cast (array-ref c-nested.items 0) : i64) (+ base 5))
-        (= (cast (array-ref c-nested.items 1) : i64) (+ base 6))
-        (= (cast (array-ref c-nested.items 2) : i64) (+ base 7)))]
-    [passed? (take-nested c-nested base)]
-    [borrowed? (ok-nested? (& c-nested) base)]
-    (fill 20)
+        (=
+          (unsafe
+            c-nested.flag)
+          (= base 0))
+        (=
+          (cast
+            (unsafe
+              c-nested.pair.a)
+            : i64)
+          (+ base 1))
+        (=
+          (cast
+            (unsafe
+              c-nested.pair.b)
+            : i64)
+          (+ base 2))
+        (=
+          (cast
+            (unsafe
+              c-nested.words.a)
+            : i64)
+          (+ base 3))
+        (=
+          (cast
+            (unsafe
+              c-nested.words.b)
+            : i64)
+          (+ base 4))
+        (=
+          (cast
+            (unsafe
+              (array-ref c-nested.items 0))
+            : i64)
+          (+ base 5))
+        (=
+          (cast
+            (unsafe
+              (array-ref c-nested.items 1))
+            : i64)
+          (+ base 6))
+        (=
+          (cast
+            (unsafe
+              (array-ref c-nested.items 2))
+            : i64)
+          (+ base 7)))]
+    [passed?
+      (take-nested
+        (unsafe
+          c-nested)
+        base)]
+    [borrowed?
+      (ok-nested?
+        (unsafe
+          (& c-nested))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-nested copy base)) 4]
       [(not (take-nested returned base)) 5]
-      [(not (take-nested c-nested 20)) 6]
+      [(not
+          (take-nested
+            (unsafe
+              c-nested)
+            20))
+        6]
       [else
-        (set! c-nested (make-nested 50))
-        (if (not (take-nested c-nested 50))
+        (let
+          [value (make-nested 50)]
+          (unsafe
+            (set! c-nested value)))
+        (if (not
+          (take-nested
+            (unsafe
+              c-nested)
+            50))
           7
           (begin
-            (write-nested (&mut c-nested) copy)
-            (if (take-nested c-nested base)
+            (unsafe
+              (write-nested (&mut c-nested) copy))
+            (if (take-nested
+              (unsafe
+                c-nested)
+              base)
               0
               8)))])))
 
@@ -609,7 +1052,8 @@
 
 (define (read-color)
   (:cold) : Color
-  c-color)
+  (unsafe
+    c-color))
 
 (define (write-color [x : (&mut Color)] [value : Color])
   (:cold) : unit
@@ -617,31 +1061,60 @@
 
 (define (check-color [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-color]
+    [copy
+      (unsafe
+        c-color)]
     [returned (read-color)]
     [direct?
-      (match c-color
+      (match (unsafe
+        c-color)
         [(Red) (!= base 0)]
         [(Green) (= base 0)])]
-    [passed? (take-color c-color base)]
-    [borrowed? (ok-color? (& c-color) base)]
-    (fill 20)
+    [passed?
+      (take-color
+        (unsafe
+          c-color)
+        base)]
+    [borrowed?
+      (ok-color?
+        (unsafe
+          (& c-color))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-color copy base)) 4]
       [(not (take-color returned base)) 5]
-      [(not (take-color c-color 20)) 6]
+      [(not
+          (take-color
+            (unsafe
+              c-color)
+            20))
+        6]
       [else
-        (set! c-color (make-color 50))
-        (if (not (take-color c-color 50))
+        (let
+          [value (make-color 50)]
+          (unsafe
+            (set! c-color value)))
+        (if (not
+          (take-color
+            (unsafe
+              c-color)
+            50))
           7
           (begin
-            (write-color (&mut c-color) copy)
-            (if (take-color c-color base)
+            (unsafe
+              (write-color (&mut c-color) copy))
+            (if (take-color
+              (unsafe
+                c-color)
+              base)
               0
               8)))])))
 
@@ -662,7 +1135,8 @@
 
 (define (read-shape)
   (:cold) : Shape
-  c-shape)
+  (unsafe
+    c-shape))
 
 (define (write-shape [x : (&mut Shape)] [value : Shape])
   (:cold) : unit
@@ -670,80 +1144,226 @@
 
 (define (check-shape [base : i64])
   (:cold) : i64
-  (fill base)
+  (unsafe
+    (fill base))
   (let
-    [copy c-shape]
+    [copy
+      (unsafe
+        c-shape)]
     [returned (read-shape)]
     [direct?
-      (match c-shape
+      (match (unsafe
+        c-shape)
         [(One _) false]
         [(Two a b)
           (and (= (cast a : i64) (+ base 1)) (= (cast b : i64) (+ base 2)))])]
-    [passed? (take-shape c-shape base)]
-    [borrowed? (ok-shape? (& c-shape) base)]
-    (fill 20)
+    [passed?
+      (take-shape
+        (unsafe
+          c-shape)
+        base)]
+    [borrowed?
+      (ok-shape?
+        (unsafe
+          (& c-shape))
+        base)]
+    (unsafe
+      (fill 20))
     (cond
       [(not direct?) 1]
       [(not passed?) 2]
       [(not borrowed?) 3]
       [(not (take-shape copy base)) 4]
       [(not (take-shape returned base)) 5]
-      [(not (take-shape c-shape 20)) 6]
+      [(not
+          (take-shape
+            (unsafe
+              c-shape)
+            20))
+        6]
       [else
-        (set! c-shape (make-shape 50))
-        (if (not (take-shape c-shape 50))
+        (let
+          [value (make-shape 50)]
+          (unsafe
+            (set! c-shape value)))
+        (if (not
+          (take-shape
+            (unsafe
+              c-shape)
+            50))
           7
           (begin
-            (write-shape (&mut c-shape) copy)
-            (if (take-shape c-shape base)
+            (unsafe
+              (write-shape (&mut c-shape) copy))
+            (if (take-shape
+              (unsafe
+                c-shape)
+              base)
               0
               8)))])))
 
 ;; Writes of the whole value and of each field, checked by C.
 (define (write-all [base : i64])
   (:cold) : unit
-  (set! c-float-int (make-float-int base))
-  (set! c-one-float (make-one-float base))
-  (set! c-three-bytes (make-three-bytes base))
-  (set! c-one-word (make-one-word base))
-  (set! c-one-double (make-one-double base))
-  (set! c-two-words (make-two-words base))
-  (set! c-two-doubles (make-two-doubles base))
-  (set! c-double-int (make-double-int base))
-  (set! c-three-words (make-three-words base))
-  (set! c-nested (make-nested base))
-  (set! c-color (make-color base))
-  (set! c-shape (make-shape base)))
+  (let
+    [value (make-float-int base)]
+    (unsafe
+      (set! c-float-int value)))
+  (let
+    [value (make-one-float base)]
+    (unsafe
+      (set! c-one-float value)))
+  (let
+    [value (make-three-bytes base)]
+    (unsafe
+      (set! c-three-bytes value)))
+  (let
+    [value (make-one-word base)]
+    (unsafe
+      (set! c-one-word value)))
+  (let
+    [value (make-one-double base)]
+    (unsafe
+      (set! c-one-double value)))
+  (let
+    [value (make-two-words base)]
+    (unsafe
+      (set! c-two-words value)))
+  (let
+    [value (make-two-doubles base)]
+    (unsafe
+      (set! c-two-doubles value)))
+  (let
+    [value (make-double-int base)]
+    (unsafe
+      (set! c-double-int value)))
+  (let
+    [value (make-three-words base)]
+    (unsafe
+      (set! c-three-words value)))
+  (let
+    [value (make-nested base)]
+    (unsafe
+      (set! c-nested value)))
+  (let
+    [value (make-color base)]
+    (unsafe
+      (set! c-color value)))
+  (let
+    [value (make-shape base)]
+    (unsafe
+      (set! c-shape value))))
 
 (define (write-fields [base : i64])
   (:cold) : unit
-  (set! c-float-int.a (cast (+ base 1) : f32))
-  (set! c-float-int.b (cast (+ base 2) : i32))
-  (set! c-one-float.a (cast (+ base 1) : f32))
-  (set! c-three-bytes.a (cast (+ base 1) : i8))
-  (set! c-three-bytes.b (cast (+ base 2) : i8))
-  (set! c-three-bytes.c (cast (+ base 3) : i8))
-  (set! c-one-word.a (+ base 1))
-  (set! c-one-double.a (cast (+ base 1) : f64))
-  (set! c-two-words.a (+ base 1))
-  (set! c-two-words.b (+ base 2))
-  (set! c-two-doubles.a.a (cast (+ base 1) : f64))
-  (set! c-two-doubles.b.a (cast (+ base 2) : f64))
-  (set! c-double-int.a (cast (+ base 1) : f64))
-  (set! c-double-int.b (+ base 2))
-  (set! c-three-words.a (+ base 1))
-  (set! c-three-words.b (cast (+ base 2) : f64))
-  (set! c-three-words.c (cast (+ base 3) : i16))
-  (set! c-nested.flag (= base 0))
-  (set! c-nested.pair.a (cast (+ base 1) : f32))
-  (set! c-nested.pair.b (cast (+ base 2) : i32))
-  (set! c-nested.words.a (+ base 3))
-  (set! c-nested.words.b (+ base 4))
-  (set! (array-ref c-nested.items 0) (cast (+ base 5) : i32))
-  (set! (array-ref c-nested.items 1) (cast (+ base 6) : i32))
-  (set! (array-ref c-nested.items 2) (cast (+ base 7) : i32))
-  (set! c-color (make-color base))
-  (set! c-shape (make-shape base)))
+  (let
+    [value (cast (+ base 1) : f32)]
+    (unsafe
+      (set! c-float-int.a value)))
+  (let
+    [value (cast (+ base 2) : i32)]
+    (unsafe
+      (set! c-float-int.b value)))
+  (let
+    [value (cast (+ base 1) : f32)]
+    (unsafe
+      (set! c-one-float.a value)))
+  (let
+    [value (cast (+ base 1) : i8)]
+    (unsafe
+      (set! c-three-bytes.a value)))
+  (let
+    [value (cast (+ base 2) : i8)]
+    (unsafe
+      (set! c-three-bytes.b value)))
+  (let
+    [value (cast (+ base 3) : i8)]
+    (unsafe
+      (set! c-three-bytes.c value)))
+  (let
+    [value (+ base 1)]
+    (unsafe
+      (set! c-one-word.a value)))
+  (let
+    [value (cast (+ base 1) : f64)]
+    (unsafe
+      (set! c-one-double.a value)))
+  (let
+    [value (+ base 1)]
+    (unsafe
+      (set! c-two-words.a value)))
+  (let
+    [value (+ base 2)]
+    (unsafe
+      (set! c-two-words.b value)))
+  (let
+    [value (cast (+ base 1) : f64)]
+    (unsafe
+      (set! c-two-doubles.a.a value)))
+  (let
+    [value (cast (+ base 2) : f64)]
+    (unsafe
+      (set! c-two-doubles.b.a value)))
+  (let
+    [value (cast (+ base 1) : f64)]
+    (unsafe
+      (set! c-double-int.a value)))
+  (let
+    [value (+ base 2)]
+    (unsafe
+      (set! c-double-int.b value)))
+  (let
+    [value (+ base 1)]
+    (unsafe
+      (set! c-three-words.a value)))
+  (let
+    [value (cast (+ base 2) : f64)]
+    (unsafe
+      (set! c-three-words.b value)))
+  (let
+    [value (cast (+ base 3) : i16)]
+    (unsafe
+      (set! c-three-words.c value)))
+  (let
+    [value (= base 0)]
+    (unsafe
+      (set! c-nested.flag value)))
+  (let
+    [value (cast (+ base 1) : f32)]
+    (unsafe
+      (set! c-nested.pair.a value)))
+  (let
+    [value (cast (+ base 2) : i32)]
+    (unsafe
+      (set! c-nested.pair.b value)))
+  (let
+    [value (+ base 3)]
+    (unsafe
+      (set! c-nested.words.a value)))
+  (let
+    [value (+ base 4)]
+    (unsafe
+      (set! c-nested.words.b value)))
+  (let
+    [value (cast (+ base 5) : i32)]
+    (unsafe
+      (set! (array-ref c-nested.items 0) value)))
+  (let
+    [value (cast (+ base 6) : i32)]
+    (unsafe
+      (set! (array-ref c-nested.items 1) value)))
+  (let
+    [value (cast (+ base 7) : i32)]
+    (unsafe
+      (set! (array-ref c-nested.items 2) value)))
+  (let
+    [value (make-color base)]
+    (unsafe
+      (set! c-color value)))
+  (let
+    [value (make-shape base)]
+    (unsafe
+      (set! c-shape value))))
 
 (define (first-error [codes : (Array i64 12)]) : i64
   (let
@@ -773,12 +1393,19 @@
     (cond
       [(!= error 0) error]
       [else
-        (fill 0)
+        (unsafe
+          (fill 0))
         (write-all 30)
-        (if (!= (holds 30) 1)
+        (if (!=
+          (unsafe
+            (holds 30))
+          1)
           1
           (begin
             (write-fields 0)
-            (if (= (holds 0) 1)
+            (if (=
+              (unsafe
+                (holds 0))
+              1)
               42
               2)))])))

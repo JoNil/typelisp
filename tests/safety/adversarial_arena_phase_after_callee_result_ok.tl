@@ -2,7 +2,8 @@
 (import stdlib.arena)
 (import stdlib.string)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (define (fill [o : (& (arena.Arena r))]) : (in r String)
   (in-arena o (string.int->string 123456789)))

@@ -9,14 +9,18 @@
   (set! leaked (string.append "leak-" "cb"))
   x)
 
-(extern (apply-cb [f : (MutPtr (-> i64 i64))]) : i64 (:abi c))
+(unsafe
+  (extern (apply-cb [f : (MutPtr (-> i64 i64))]) : i64 (:abi c)))
 
 (define (go) : i64
   (let
     [slot : (-> i64 i64) leak]
-    (apply-cb
+    (let
+      [f : (MutPtr (-> i64 i64))
+        (unsafe
+          (ptr-addr-of slot))]
       (unsafe
-        (ptr-addr-of slot)))))
+        (apply-cb f)))))
 
 (define (main) : i64
   (with-scratch (go))

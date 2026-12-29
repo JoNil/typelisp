@@ -38,15 +38,32 @@
   (b u16 (:align 4))
   (c u8))
 
-(extern (align-c-layout [which : i64]) : i64 (:symbol "tl_align_c_layout"))
-(extern (align-c-fill-frame [frame : (MutPtr CanFrame)]) : i64 (:symbol "tl_align_c_fill_frame"))
-(extern (align-c-sum-shelf [shelf : (MutPtr Shelf)]) : i64 (:symbol "tl_align_c_sum_shelf"))
-(extern (align-c-sum-halves [halves : (MutPtr Halves)]) : i64 (:symbol "tl_align_c_sum_halves"))
-(extern (align-c-sum-outer [outer : (MutPtr Outer)]) : i64 (:symbol "tl_align_c_sum_outer"))
-(extern (align-c-make-prefix [kind : i64] [schedule : i64]) : Prefix (:symbol "tl_align_c_make_prefix"))
-(extern (align-c-prefix-value [prefix : Prefix]) : i64 (:symbol "tl_align_c_prefix_value"))
-(extern (align-c-make-halves [a : i64] [b : i64] [c : i64]) : Halves (:symbol "tl_align_c_make_halves"))
-(extern (align-c-halves-value [halves : Halves]) : i64 (:symbol "tl_align_c_halves_value"))
+(unsafe
+  (extern (align-c-layout [which : i64]) : i64 (:symbol "tl_align_c_layout")))
+
+(unsafe
+  (extern (align-c-fill-frame [frame : (MutPtr CanFrame)]) : i64 (:symbol "tl_align_c_fill_frame")))
+
+(unsafe
+  (extern (align-c-sum-shelf [shelf : (MutPtr Shelf)]) : i64 (:symbol "tl_align_c_sum_shelf")))
+
+(unsafe
+  (extern (align-c-sum-halves [halves : (MutPtr Halves)]) : i64 (:symbol "tl_align_c_sum_halves")))
+
+(unsafe
+  (extern (align-c-sum-outer [outer : (MutPtr Outer)]) : i64 (:symbol "tl_align_c_sum_outer")))
+
+(unsafe
+  (extern (align-c-make-prefix [kind : i64] [schedule : i64]) : Prefix (:symbol "tl_align_c_make_prefix")))
+
+(unsafe
+  (extern (align-c-prefix-value [prefix : Prefix]) : i64 (:symbol "tl_align_c_prefix_value")))
+
+(unsafe
+  (extern (align-c-make-halves [a : i64] [b : i64] [c : i64]) : Halves (:symbol "tl_align_c_make_halves")))
+
+(unsafe
+  (extern (align-c-halves-value [halves : Halves]) : i64 (:symbol "tl_align_c_halves_value")))
 
 (define layouts : (Array i64 16)
   (array
@@ -71,7 +88,10 @@
   (if (>= which 16)
     true
     (and
-      (= (array-ref layouts which) (align-c-layout which))
+      (=
+        (array-ref layouts which)
+        (unsafe
+          (align-c-layout which)))
       (layouts-match? (+ which 1)))))
 
 (define (declared-aligns-ok?) : bool
@@ -109,9 +129,12 @@
     (unless (declared-aligns-ok?) (return 2))
     (unless
       (=
-        (align-c-fill-frame
+        (let
+          [frame-arg
+            (unsafe
+              (ptr-addr-of frame))]
           (unsafe
-            (ptr-addr-of frame)))
+            (align-c-fill-frame frame-arg)))
         77)
       (return 3))
     (unless (= frame.can-id (cast 291 : u32)) (return 4))
@@ -120,25 +143,34 @@
     (unless (= (array-ref frame.data 7) (cast 8 : u8)) (return 7))
     (unless
       (=
-        (align-c-sum-shelf
+        (let
+          [shelf-arg
+            (unsafe
+              (ptr-addr-of shelf))]
           (unsafe
-            (ptr-addr-of shelf)))
+            (align-c-sum-shelf shelf-arg)))
         (+ 7 (+ (+ 12 34) 56)))
       (return 8))
     (unless
       (=
-        (align-c-sum-halves
+        (let
+          [halves-arg
+            (unsafe
+              (ptr-addr-of halves))]
           (unsafe
-            (ptr-addr-of halves)))
+            (align-c-sum-halves halves-arg)))
         (+ 3 (+ (* 513 16) (* 9 4096))))
       (return 9))
     ;; An ordinary struct embedding an aligned one: C sees TypeLisp's
     ;; offsets, and TypeLisp reads its own fields back.
     (unless
       (=
-        (align-c-sum-outer
+        (let
+          [outer-arg
+            (unsafe
+              (ptr-addr-of outer))]
           (unsafe
-            (ptr-addr-of outer)))
+            (align-c-sum-outer outer-arg)))
         (+ 5 (+ (* 6 16) (+ (* 7 256) (* 11 4096)))))
       (return 10))
     (unless (= outer.inner.schedule (cast 7 : u8)) (return 11))
@@ -146,20 +178,30 @@
     ;; By value: C passes and returns these at TypeLisp's offsets. On SysV
     ;; `Prefix`'s `schedule` is alone in the second eightbyte.
     (let
-      [made : Prefix (align-c-make-prefix 9 5)]
+      [made : Prefix
+        (unsafe
+          (align-c-make-prefix 9 5))]
       (unless (= made.kind (cast 9 : u8)) (return 13))
       (unless (= made.schedule (cast 5 : u8)) (return 14)))
     (unless
       (=
-        (align-c-prefix-value (Prefix (cast 6 : u8) (cast 7 : u8)))
+        (let
+          [prefix (Prefix (cast 6 : u8) (cast 7 : u8))]
+          (unsafe
+            (align-c-prefix-value prefix)))
         (+ (* 6 16) 7))
       (return 15))
     (let
-      [made : Halves (align-c-make-halves 3 513 9)]
+      [made : Halves
+        (unsafe
+          (align-c-make-halves 3 513 9))]
       (unless (= made.a (cast 3 : u8)) (return 16))
       (unless (= made.b (cast 513 : u16)) (return 17))
       (unless (= made.c (cast 9 : u8)) (return 18)))
     (unless
-      (= (align-c-halves-value halves) (+ 3 (+ (* 513 16) (* 9 4096))))
+      (=
+        (unsafe
+          (align-c-halves-value halves))
+        (+ 3 (+ (* 513 16) (* 9 4096))))
       (return 19))
     42))

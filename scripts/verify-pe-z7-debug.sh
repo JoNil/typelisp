@@ -61,11 +61,11 @@ for lib in native crt inline; do
 done
 
 cat > "$DIR/app.tl" <<'SRC'
-(extern (z7-answer [k : i32]) : i32
+(unsafe (extern (z7-answer [k : i32]) : i32
   (:symbol "z7_answer")
   (:link-lib "z7")
-  (:link-search "native"))
-(define (main) : i64 (cast (z7-answer 40) : i64))
+  (:link-search "native")))
+(define (main) : i64 (cast (unsafe (z7-answer 40)) : i64))
 SRC
 sed 's/"native"/"crt"/' "$DIR/app.tl" > "$DIR/crt.tl"
 sed 's/"native"/"inline"/' "$DIR/app.tl" > "$DIR/inline.tl"
@@ -136,11 +136,11 @@ mkdir -p "$DIR/imp"
 printf 'LIBRARY user32.dll\nEXPORTS\nMessageBeep\n' > "$DIR/user32.def"
 llvm-dlltool -m i386:x86-64 -d "$DIR/user32.def" -l "$DIR/user32.lib" || fail 'llvm-dlltool failed'
 cat > "$DIR/imp.tl" <<'SRC'
-(extern (beep [k : u32]) : i32
+(unsafe (extern (beep [k : u32]) : i32
   (:symbol "MessageBeep")
   (:link-lib "user32")
-  (:link-search "imp"))
-(define (main) : i64 (cast (beep 0) : i64))
+  (:link-search "imp")))
+(define (main) : i64 (cast (unsafe (beep 0)) : i64))
 SRC
 mkdir -p "$DIR/i"
 build i/app.exe imp.tl || { cat "$DIR/i.events" >&2; fail 'the import library did not link'; }
@@ -252,8 +252,8 @@ clang --target=x86_64-pc-windows-msvc -DLIBRARY_MEMBER -c "$ROOT/tools/pe-static
     -o "$DIR/tslib/ts.obj"
 write_coff_archive "$PREFIX" "$DIR/tslib" ts.lib ts.obj || fail 'could not archive ts.lib'
 cat > "$DIR/ts.tl" <<'SRC'
-(extern (ts-value) : i32 (:symbol "ts_value") (:link-lib "ts") (:link-search "tslib"))
-(define (main) : i64 (cast (ts-value) : i64))
+(unsafe (extern (ts-value) : i32 (:symbol "ts_value") (:link-lib "ts") (:link-search "tslib")))
+(define (main) : i64 (cast (unsafe (ts-value)) : i64))
 SRC
 if build t/app.exe ts.tl --debug; then fail 'a type-server library linked without a host linker'; fi
 grep -F '/Zi type server PDB `compiler.pdb` is not supported; compile with /Z7' "$DIR/t.events" >/dev/null &&

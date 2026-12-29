@@ -4,7 +4,7 @@
 opt 2
 
 file frames.tl
-(extern (touch [p : (Ptr i64)]) : i64 (:symbol "touch"))
+(unsafe (extern (touch [p : (Ptr i64)]) : i64 (:symbol "touch")))
 
 (define (linux_below) (:cold) : i64
   (let
@@ -35,7 +35,7 @@ file frames.tl
 end-file
 
 file crypto.tl
-(extern (touch [p : (Ptr i64)]) : i64 (:symbol "touch"))
+(unsafe (extern (touch [p : (Ptr i64)]) : i64 (:symbol "touch")))
 
 (define (below [k : i64]) (:cold) : i64
   (let

@@ -43,7 +43,7 @@ file string_branded/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [pool : (&mut (D.Pool r))] [count : i64]) : unit
@@ -107,7 +107,7 @@ file string_global_handle/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
@@ -168,7 +168,7 @@ file string_unbranded/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
@@ -247,7 +247,7 @@ file tree_branded/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [pool : (&mut (D.Pool r))] [count : i64]) : unit
@@ -326,7 +326,7 @@ file tree_global_handle/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
@@ -411,7 +411,7 @@ file tree_globals/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [count : i64]) : unit
@@ -486,7 +486,7 @@ file tree_unbranded/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
@@ -564,7 +564,7 @@ file vector_globals/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [count : i64]) : unit
@@ -805,7 +805,7 @@ file vector_branded/src/main.tl
 (import (vector.vector String) as strings)
 (import dep.src.lib as D)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe (extern (tl_arena_poison_enable) : unit (:safe)))
 
 ;; Stores `count` names under two nested scopes that allocate too.
 (define (fill! [pool : (&mut (D.Pool r))] [count : i64]) : unit

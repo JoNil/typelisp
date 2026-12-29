@@ -5,7 +5,10 @@
 ;; and bit-exact IEEE-754 goldens across scalar, SSE2, AVX2, and AVX-512.
 (import stdlib.math)
 
-(cfg linux (extern (tl_alloc [bytes : u64]) : u64))
+(cfg
+  linux
+  (unsafe
+    (extern (tl_alloc [bytes : u64]) : u64)))
 
 ;; --- Packed f64 classification kernels (bool output arrays) ---
 (define (classify-f64-nan-map
@@ -480,7 +483,13 @@
   linux
   (define (array-f64-from-raw [data : i64] [len : i64]) : (__tl_dyn-array f64)
     (let
-      [descriptor : i64 (cast (tl_alloc (cast 16 : u64)) : i64)]
+      [descriptor : i64
+        (cast
+          (let
+            [bytes : u64 (cast 16 : u64)]
+            (unsafe
+              (tl_alloc bytes)))
+          : i64)]
       (write-i64! descriptor data)
       (write-i64! (+ descriptor 8) len)
       (unsafe

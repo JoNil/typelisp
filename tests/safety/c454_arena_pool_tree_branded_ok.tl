@@ -3,7 +3,8 @@
 (import stdlib.iterator)
 (import stdlib.string)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (defenum Names
   (:lifetimes r)

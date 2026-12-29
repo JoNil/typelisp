@@ -5,5 +5,6 @@
 
 (define (fd) : i64
   (macro_cfunc_type_hygiene_dep.handle-call
-    macro_cfunc_type_hygiene_dep.handle-ptr
+    (unsafe
+      macro_cfunc_type_hygiene_dep.handle-ptr)
     (macro_cfunc_type_hygiene_dep.Handle 42)))

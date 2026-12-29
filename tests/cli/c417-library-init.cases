@@ -15,19 +15,19 @@ file one/typelisp.pkg
 (package (name "c417one") (version "1") (kind staticlib) (entry "src/lib.tl"))
 end-file
 file one/src/zeta.tl
-(extern (note [n : i64]) : unit (:symbol "c417_note"))
+(unsafe (extern (note [n : i64]) : unit (:symbol "c417_note")))
 (define (make) : i64 (begin (unsafe (note 1)) 39))
 (define base : i64 (make))
 end-file
 file one/src/alpha.tl
 (import zeta)
-(extern (note [n : i64]) : unit (:symbol "c417_note"))
+(unsafe (extern (note [n : i64]) : unit (:symbol "c417_note")))
 (define (make) : i64 (begin (unsafe (note 2)) (+ zeta.base 1)))
 (define next : i64 (make))
 end-file
 file one/src/lib.tl
 (import alpha)
-(extern (note [n : i64]) : unit (:symbol "c417_note"))
+(unsafe (extern (note [n : i64]) : unit (:symbol "c417_note")))
 (define (make) : i64 (begin (unsafe (note 3)) (+ alpha.next 1)))
 (define g : i64 (make))
 (define (answer) (:export-symbol "c417_one") : i64 g)
@@ -36,7 +36,7 @@ file two/typelisp.pkg
 (package (name "c417two") (version "1") (kind staticlib) (entry "src/lib.tl"))
 end-file
 file two/src/lib.tl
-(extern (other) : unit (:symbol "c417_other"))
+(unsafe (extern (other) : unit (:symbol "c417_other")))
 (define (make) : i64 (begin (unsafe (other)) 6))
 (define g : i64 (make))
 (define (answer) (:c-export "c417_two") : i64 g)
@@ -106,7 +106,7 @@ file app/src/main.tl
 (define (main) : i64 (dep.answer))
 end-file
 file native.tl
-(extern (answer) : i64 (:symbol "c417_dep"))
+(unsafe (extern (answer) : i64 (:symbol "c417_dep")))
 (define (main) : i64 (unsafe (answer)))
 end-file
 step root
@@ -787,9 +787,9 @@ file alloc/src/lib.tl
 (define (answer) (:export-symbol "c417_argal") : i64 (array-ref table 1))
 end-file
 file main.tl
-(extern (length) : i64 (:symbol "c417_argenv"))
-(extern (cell) : i64 (:symbol "c417_argal"))
-(extern (counts) : i64 (:symbol "c417_argcount"))
+(unsafe (extern (length) : i64 (:symbol "c417_argenv")))
+(unsafe (extern (cell) : i64 (:symbol "c417_argal")))
+(unsafe (extern (counts) : i64 (:symbol "c417_argcount")))
 (define (main) : i64
   (if (and (= (program-argc) 2) (= (unsafe (counts)) 22))
     (unsafe (+ (length) (cell)))

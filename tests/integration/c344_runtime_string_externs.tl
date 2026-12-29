@@ -6,10 +6,17 @@
 (import stdlib.io)
 (import stdlib.string)
 
-(extern (concat [a : String] [b : String]) : String (:symbol "tl_string_concat"))
-(extern (concat3 [a : String] [b : String] [c : String]) : String (:symbol "tl_string_concat3"))
-(extern (digits [n : i64]) : String (:symbol "tl_int_to_string"))
-(extern (abort-with [message : String]) : never (:symbol "tl_abort_string"))
+(unsafe
+  (extern (concat [a : String] [b : String]) : String (:symbol "tl_string_concat")))
+
+(unsafe
+  (extern (concat3 [a : String] [b : String] [c : String]) : String (:symbol "tl_string_concat3")))
+
+(unsafe
+  (extern (digits [n : i64]) : String (:symbol "tl_int_to_string")))
+
+(unsafe
+  (extern (abort-with [message : String]) : never (:symbol "tl_abort_string") (:safe)))
 
 (define global-message : String
   "global message\n")
@@ -19,7 +26,8 @@
   (text String))
 
 (define held-concat : (-> String String String)
-  concat)
+  (unsafe
+    concat))
 (define held-abort : (-> String never)
   checked_size.size-abort)
 
@@ -33,13 +41,40 @@
 
 (define (checks) : i64
   (let
-    [held : Held (Held 3 (concat "ab" "cd"))]
-    (concat "un" "used")
+    [held : Held
+      (Held
+        3
+        (unsafe
+          (concat "ab" "cd")))]
+    (unsafe
+      (concat "un" "used"))
     (cond
       [(not (string.eq held.text "abcd")) 1]
-      [(not (string.eq (concat held.text (digits -57)) "abcd-57")) 2]
-      [(not (string.eq (concat3 "a" held.text "z") "aabcdz")) 3]
-      [(not (string.eq (apply concat "abcd" "ef") "abcdef")) 4]
+      [(not
+          (string.eq
+            (let
+              [b : String
+                (unsafe
+                  (digits -57))]
+              (unsafe
+                (concat held.text b)))
+            "abcd-57"))
+        2]
+      [(not
+          (string.eq
+            (unsafe
+              (concat3 "a" held.text "z"))
+            "aabcdz"))
+        3]
+      [(not
+          (string.eq
+            (apply
+              (unsafe
+                concat)
+              "abcd"
+              "ef")
+            "abcdef"))
+        4]
       [(not (string.eq (apply held-concat "x" "abcd") "xabcd")) 5]
       [(!= held.number 3) 6]
       [else 42])))
@@ -52,4 +87,7 @@
       [(= mode 2) (checked_size.size-abort global-message)]
       [(= mode 3) (fail checked_size.size-abort (string.copy global-message))]
       [(= mode 4) (held-abort (string.copy global-message))]
-      [else (abort-with (concat "joined " global-message))])))
+      [else
+        (abort-with
+          (unsafe
+            (concat "joined " global-message)))])))

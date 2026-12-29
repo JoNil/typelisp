@@ -27,7 +27,9 @@
   (unsafe
     (deref s).id))
 
-(extern (ffi_header_opaque_drive) : i64)
+(unsafe
+  (extern (ffi_header_opaque_drive) : i64))
 
 (define (main) : i64
-  (ffi_header_opaque_drive))
+  (unsafe
+    (ffi_header_opaque_drive)))

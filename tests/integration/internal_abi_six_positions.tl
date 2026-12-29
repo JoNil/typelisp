@@ -3,40 +3,58 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.runtime)
 
-(extern (c-exports) : i64 (:symbol "tl_abi_c_exports"))
-(extern (c-concat5
-  [a : String]
-  [b : String]
-  [c : String]
-  [d : String]
-  [e : String]) : String (:symbol "tl_abi_c_concat5"))
+(unsafe
+  (extern (c-exports) : i64 (:symbol "tl_abi_c_exports")))
+
+(unsafe
+  (extern (c-concat5
+    [a : String]
+    [b : String]
+    [c : String]
+    [d : String]
+    [e : String]) : String (:symbol "tl_abi_c_concat5")))
 
 ;; The runtime takes and returns a `String` as two words on both targets.
-(extern (raw-concat5
-  [a : (Ptr u8)]
-  [a-len : i64]
-  [b : (Ptr u8)]
-  [b-len : i64]
-  [c : (Ptr u8)]
-  [c-len : i64]
-  [d : (Ptr u8)]
-  [d-len : i64]
-  [e : (Ptr u8)]
-  [e-len : i64]) : String (:symbol "tl_string_concat5"))
-(extern (c-preserved) : i64 (:symbol "tl_abi_c_preserved"))
-(extern (c-touch [value : i64]) : i64 (:symbol "tl_abi_c_touch"))
-(extern (c-entry) : i64 (:symbol "tl_abi_c_entry"))
-(extern (c-macro) : i64 (:symbol "tl_abi_c_macro"))
-(extern macro-entry-address (:symbol "tl_abi_macro") : u8)
-(extern (c-thread [callback : (Ptr (-> i64 i64))]) : i64 (:symbol "tl_abi_c_thread"))
-(extern (call-macro
-  [entry : i64]
-  [image : i64]
-  [host : i64]
-  [session : i64]
-  [operands : i64]
-  [count : i64]
-  [result : i64]) : i64 (:symbol "tl_tlci_call_macro_entry"))
+(unsafe
+  (extern (raw-concat5
+    [a : (Ptr u8)]
+    [a-len : i64]
+    [b : (Ptr u8)]
+    [b-len : i64]
+    [c : (Ptr u8)]
+    [c-len : i64]
+    [d : (Ptr u8)]
+    [d-len : i64]
+    [e : (Ptr u8)]
+    [e-len : i64]) : String (:symbol "tl_string_concat5")))
+
+(unsafe
+  (extern (c-preserved) : i64 (:symbol "tl_abi_c_preserved")))
+
+(unsafe
+  (extern (c-touch [value : i64]) : i64 (:symbol "tl_abi_c_touch")))
+
+(unsafe
+  (extern (c-entry) : i64 (:symbol "tl_abi_c_entry")))
+
+(unsafe
+  (extern (c-macro) : i64 (:symbol "tl_abi_c_macro")))
+
+(unsafe
+  (extern macro-entry-address (:symbol "tl_abi_macro") : u8))
+
+(unsafe
+  (extern (c-thread [callback : (Ptr (-> i64 i64))]) : i64 (:symbol "tl_abi_c_thread")))
+
+(unsafe
+  (extern (call-macro
+    [entry : i64]
+    [image : i64]
+    [host : i64]
+    [session : i64]
+    [operands : i64]
+    [count : i64]
+    [result : i64]) : i64 (:symbol "tl_tlci_call_macro_entry")))
 
 (define (four [a : i64] [b : f64] [c : i64] [d : f64])
   (:export-symbol "tl_abi_four") : i64
@@ -126,7 +144,9 @@
     [j (+ x 10)]
     [k (+ x 11)]
     [l (+ x 12)]
-    [t (c-touch x)]
+    [t
+      (unsafe
+        (c-touch x))]
     [u (five t a b c d)]
     (+ u a b c d e f g h i j k l)))
 
@@ -165,8 +185,14 @@
       (= (slice-seven 1 2 3 4 5 (& items)) 28)
       (= (closure 1 2 3 4 5) (+ x 15))
       (= (pressure x) (+ (* 17 x) 89))
-      (= (c-exports) 1)
-      (string.eq (c-concat5 "a" "b" "c" "d" "e") "abcde")
+      (=
+        (unsafe
+          (c-exports))
+        1)
+      (string.eq
+        (unsafe
+          (c-concat5 "a" "b" "c" "d" "e"))
+        "abcde")
       (string.eq
         (unsafe
           (raw-concat5
@@ -182,27 +208,40 @@
             1))
         "abcde")
       (string.eq (str_cat.str-cat "a" "b" "c" "d" "e") "abcde")
-      (= (call-macro (c-entry) 11 12 13 14 15 16) 70)
       (=
-        (call-macro
-          (cast
+        (let
+          [entry : i64
             (unsafe
-              (ptr->int (ptr-addr-of macro-entry-address)))
-            : i64)
-          11
-          12
-          13
-          14
-          15
-          16)
+              (c-entry))]
+          (unsafe
+            (call-macro entry 11 12 13 14 15 16)))
+        70)
+      (=
+        (let
+          [entry : i64
+            (cast
+              (unsafe
+                (ptr->int (ptr-addr-of macro-entry-address)))
+              : i64)]
+          (unsafe
+            (call-macro entry 11 12 13 14 15 16)))
         70)
       (= (macro-target 11 12 13 14 15 16) 70)
-      (= (c-macro) 1)
       (=
-        (c-thread
-          (unsafe
-            (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64 i64)))))
+        (unsafe
+          (c-macro))
         1)
-      (= (c-preserved) 1))
+      (=
+        (let
+          [callback-arg : (Ptr (-> i64 i64))
+            (unsafe
+              (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64 i64))))]
+          (unsafe
+            (c-thread callback-arg)))
+        1)
+      (=
+        (unsafe
+          (c-preserved))
+        1))
       42
       1)))

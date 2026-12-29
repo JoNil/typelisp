@@ -4,7 +4,8 @@
 (import stdlib.thread)
 (import (thread.handle i64) as ti)
 
-(extern (getpid) : i32)
+(unsafe
+  (extern (getpid) : i32))
 
 (define (main) : i64
   (let
@@ -20,6 +21,7 @@
             (in-arena
               owner
               (begin
-                (getpid)
+                (unsafe
+                  (getpid))
                 0))]
           (+ n (ti.join-value-or (ti.join w) -1)))])))

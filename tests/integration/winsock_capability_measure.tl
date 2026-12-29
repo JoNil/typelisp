@@ -3,10 +3,13 @@
 
 (cfg
   windows
-  (extern (winsock-measure-counter [ticks : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter")))
+  (unsafe
+    (extern (winsock-measure-counter [ticks : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceCounter"))))
+
 (cfg
   windows
-  (extern (winsock-measure-frequency [ticks : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceFrequency")))
+  (unsafe
+    (extern (winsock-measure-frequency [ticks : (MutPtr i64)]) : i32 (:symbol "QueryPerformanceFrequency"))))
 
 (cfg
   windows
@@ -14,9 +17,12 @@
     (let
       [ticks : i64 0]
       (if (=
-        (winsock-measure-counter
+        (let
+          [ticks-arg : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of ticks))]
           (unsafe
-            (ptr-addr-of ticks)))
+            (winsock-measure-counter ticks-arg)))
         0)
         -1
         ticks))))
@@ -42,9 +48,12 @@
       [frequency : i64 0]
       (when
         (=
-          (winsock-measure-frequency
+          (let
+            [ticks : (MutPtr i64)
+              (unsafe
+                (ptr-addr-of frequency))]
             (unsafe
-              (ptr-addr-of frequency)))
+              (winsock-measure-frequency ticks)))
           0)
         (return 1))
       (when (<= frequency 0) (return 2))

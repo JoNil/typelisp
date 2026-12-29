@@ -44,13 +44,13 @@ int dead_fn_sentinel(void) {
 }
 end-file
 file main_greet.tl
-(extern (greet_value) : i32)
+(unsafe (extern (greet_value) : i32))
 
 (define (host_callback) (:export-symbol "host_callback") : i32
   30)
 
 (define (main) : i64
-  (cast (greet_value) : i64))
+  (cast (unsafe (greet_value)) : i64))
 end-file
 file -x pkg/typelisp.pkg
 (package
@@ -62,37 +62,37 @@ file -x pkg/typelisp.pkg
     (linux-args "-L{{dir}}/rpath-lib" "-lgreet" "-Wl,-rpath,{{dir}}/rpath-lib,-z,relro,-z,now" "-rdynamic")))
 end-file
 file pkg/src/main.tl
-(extern (greet_value) : i32)
+(unsafe (extern (greet_value) : i32))
 
 (define (host_callback) (:export-symbol "host_callback") : i32
   30)
 
 (define (main) : i64
-  (+ (- (cast (host_callback) : i64) 30) (cast (greet_value) : i64)))
+  (+ (- (cast (host_callback) : i64) 30) (cast (unsafe (greet_value)) : i64)))
 end-file
 file main_pick.tl
-(extern (pick_value) : i32)
+(unsafe (extern (pick_value) : i32))
 
 (define (main) : i64
-  (cast (pick_value) : i64))
+  (cast (unsafe (pick_value)) : i64))
 end-file
 file main_cyc.tl
-(extern (cyc_a1) : i32)
+(unsafe (extern (cyc_a1) : i32))
 
 (define (main) : i64
-  (cast (cyc_a1) : i64))
+  (cast (unsafe (cyc_a1)) : i64))
 end-file
 file main_gc.tl
-(extern (used_fn) : i32)
+(unsafe (extern (used_fn) : i32))
 
 (define (main) : i64
-  (cast (used_fn) : i64))
+  (cast (unsafe (used_fn)) : i64))
 end-file
 file main_pthread.tl
-(extern (pthread_self) : u64)
+(unsafe (extern (pthread_self) : u64))
 
 (define (main) : i64
-  (if (!= (pthread_self) (cast 0 : u64)) 42 1))
+  (if (!= (unsafe (pthread_self)) (cast 0 : u64)) 42 1))
 end-file
 sh mkdir -p "{{dir}}/rpath-lib" "{{dir}}/pick-lib" "{{dir}}/cyc-lib"
 sh gcc -O1 -fPIC -shared -Wl,-soname,libgreet.so.1 "{{dir}}/greet.c" -ldl -o "{{dir}}/rpath-lib/libgreet.so.1"

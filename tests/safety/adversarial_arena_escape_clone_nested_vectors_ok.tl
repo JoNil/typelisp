@@ -5,7 +5,8 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 
-(extern (tl_arena_poison_enable) : unit)
+(unsafe
+  (extern (tl_arena_poison_enable) : unit (:safe)))
 
 (defstruct Pair
   (a String)

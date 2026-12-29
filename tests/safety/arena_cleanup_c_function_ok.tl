@@ -10,7 +10,8 @@
 (define (keep) : unit
   (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
 
-(extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable"))
+(unsafe
+  (extern (c-close [fd : i64]) : unit (:symbol "tl_arena_poison_enable") (:safe)))
 
 (defstruct File
   (:cleanup drop-file)
