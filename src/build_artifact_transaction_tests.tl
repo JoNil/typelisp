@@ -155,7 +155,10 @@
     (let
       [cpath (io.c-string path)]
       (unsafe
-        (syscall 90 (cast (ptr->int (io.array-const-ptr cpath)) : i64) mode)))))
+        (syscall
+          90
+          (cast (ptr->int (ptr-cast (__tl_array-data cpath) : (Ptr u8))) : i64)
+          mode)))))
 
 (cfg
   (not windows)
@@ -166,8 +169,8 @@
       (unsafe
         (syscall
           86
-          (cast (ptr->int (io.array-const-ptr old-c)) : i64)
-          (cast (ptr->int (io.array-const-ptr new-c)) : i64))))))
+          (cast (ptr->int (ptr-cast (__tl_array-data old-c) : (Ptr u8))) : i64)
+          (cast (ptr->int (ptr-cast (__tl_array-data new-c) : (Ptr u8))) : i64))))))
 
 (cfg
   (not windows)
@@ -178,8 +181,10 @@
       (unsafe
         (syscall
           88
-          (cast (ptr->int (io.array-const-ptr target-c)) : i64)
-          (cast (ptr->int (io.array-const-ptr link-c)) : i64))))))
+          (cast
+            (ptr->int (ptr-cast (__tl_array-data target-c) : (Ptr u8)))
+            : i64)
+          (cast (ptr->int (ptr-cast (__tl_array-data link-c) : (Ptr u8))) : i64))))))
 
 ;; 1. Pure plan validation, canonical ordering, collision, and config checks.
 (test
@@ -4498,20 +4503,18 @@
               (& test-interleave-final)
               (& test-interleave-second-payload))]
           [(= test-interleave-mode 2)
-            ;; Replace final-name with a symlink to outside sentinel post-cutover (Linux).
+            ;; Atomically replace final-name with a pre-created symlink to the
+            ;; outside sentinel post-cutover (Linux), using `fs.rename-status`
+            ;; rather than a raw `syscall` inside this `(-> bool)` hook.
             (cfg
               (not windows)
-              (begin
-                (let
-                  [_ (fs.try-remove-file-if-exists (& final-path))]
-                  unit)
-                (when
-                  (!=
-                    (linux-symlink-status
-                      (& test-interleave-symlink-target)
-                      (& final-path))
-                    0)
-                  (io.panic "post-cutover symlink swap failed")))
+              (when
+                (!=
+                  (fs.rename-status
+                    (& test-interleave-symlink-target)
+                    (& final-path))
+                  0)
+                (io.panic "post-cutover symlink swap failed"))
               unit)]
           [else unit]))))
   false)
@@ -4852,12 +4855,17 @@
               txn.accept-all-verifier)]
           [req
             (txn.default-commit-request "primary" "target.bin" (txn.FileData))]
+          [pre-sym (join-path (& outside) "post-swap-sym")]
+          (test.assert-i64-eq
+            (linux-symlink-status (& sentinel) (& pre-sym))
+            0
+            "pre-create post-cutover swap symlink")
           (set! test-interleave-out (string.copy (& out)))
           (set! test-interleave-final (string.copy "target.bin"))
           (set!
             test-interleave-trigger-payload
             (string.copy "before-post-symlink"))
-          (set! test-interleave-symlink-target (string.copy (& sentinel)))
+          (set! test-interleave-symlink-target (string.copy (& pre-sym)))
           (set! test-interleave-mode 2)
           (set! test-interleave-done false)
           (set! test-interleave-armed true)
@@ -5054,7 +5062,10 @@
       (and
         (entry-exists? (& final-path))
         (string.eq (& (read-raw-string (& final-path))) (& test-death-trigger)))
-      (cfg (not windows) (linux-kill-self-sigkill) unit)))
+      ;; Terminate immediately via raw `exit_group(137)` in `stdlib.io`
+      ;; without running post-cutover verification, flush, or cleanup, and
+      ;; without writing raw `syscall` inside a `(-> bool)` callback.
+      (cfg (not windows) (io.linux-exit 137) unit)))
   false)
 
 ;; 19. Process-death visibility: sudden child process termination (SIGKILL on
@@ -5136,9 +5147,9 @@
               (let
                 [st2 : i64 (linux-waitpid-status pid2)]
                 (test.assert-i64-eq
-                  (bit-and st2 127)
-                  9
-                  "child2 died by SIGKILL"))
+                  (/ (bit-and st2 65280) 256)
+                  137
+                  "child2 terminated abruptly immediately after cutover"))
               (test.assert-true
                 (string.eq
                   (& (read-raw-string (& final-path)))
