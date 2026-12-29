@@ -942,6 +942,12 @@
     (windows-outcome
       (native.write-chunk! (&mut file.owner) data promised cancel))
     (let
+      [prior-ok : bool
+        (and
+          (match file.local-error
+            [(Ok) true]
+            [_ false])
+          (ok? (linux-outcome (native.linux-rooted-file-result (& file.owner)))))]
       [raw : native.FsLinuxRootedResult
         (native.linux-rooted-file-write-chunk!
           (&mut file.owner)
@@ -958,9 +964,11 @@
             [(LengthMismatch) true]
             [_ false])
           LengthMismatch]
-        [(match operation
-          [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
-          [_ false])
+        [(and
+          prior-ok
+          (match operation
+            [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
+            [_ false]))
           (set! file.local-error LengthMismatch)
           LengthMismatch]
         [else operation]))))

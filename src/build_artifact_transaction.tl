@@ -238,12 +238,6 @@
         rooted.Closed)
       first-err)))
 
-(define (cleanup-active-writers [table : ActiveWriterTable]) : unit
-  (let
-    [mut-table : ActiveWriterTable table]
-    [_ : rooted.Outcome (close-writer-table! (&mut mut-table))]
-    unit))
-
 (defstruct VerifiedReaderTable
   (slots (__tl_dyn-array rooted.Reader) (:opaque))
   (live (__tl_dyn-array bool) (:opaque)))
@@ -275,12 +269,6 @@
         rooted.Ok
         rooted.Closed)
       first-err)))
-
-(define (cleanup-verified-readers [table : VerifiedReaderTable]) : unit
-  (let
-    [mut-table : VerifiedReaderTable table]
-    [_ : rooted.Outcome (close-reader-table! (&mut mut-table))]
-    unit))
 
 (defstruct StageDirTable
   (slots (__tl_dyn-array rooted.Directory) (:opaque))
@@ -933,8 +921,7 @@
           [(FaultCleanupUnlinkFailure)
             (when
               (outcome-ok-or-closed? unlink-op)
-              (set! unlink-op rooted.IoFailure))
-            (set! all-unlinks-clean false)]
+              (set! unlink-op rooted.IoFailure))]
           [_ unit])
         (when
           (and unlinked-any (outcome-ok-or-closed? unlink-op))
@@ -1431,12 +1418,21 @@
       (unless
         (rooted.ok? fstatus.operation)
         (let
+          [created-on-disk : bool
+            (match fstatus.close
+              [(Closed) false]
+              [_ true])]
           [fclose : rooted.Outcome
             (match fstatus.close
               [(Closed) (rooted.close-file! (&mut file))]
               [_ fstatus.close])]
           (rooted.drop-file file)
           (set! stage.inner.state.failed true)
+          (when
+            created-on-disk
+            (set!
+              (array-ref stage.inner.state.entries idx)
+              (StagedEntry (EntryFailed) true 0 (zero-digest) false)))
           (return
             (error-report
               (match fstatus.operation
@@ -2208,15 +2204,21 @@
                           [snap-obs : rooted.ReaderSnapshot
                             (rooted.reader-snapshot (& obs) read-cancel)]
                           (set! obs-close (rooted.close-reader! (&mut obs)))
-                          (when
-                            (or
-                              (not (rooted.ok? snap-obs.result))
-                              (not
-                                (rooted.same-file-identity?
-                                  (& snap-before)
-                                  (& snap-obs)))
-                              (!= snap-obs.length expected-len))
-                            (set! loop-err (InputChanged))))))))
+                          (cond
+                            [(not (rooted.ok? snap-obs.result))
+                              (set!
+                                loop-err
+                                (match snap-obs.result
+                                  [(Cancelled) (Cancelled)]
+                                  [_ (InputChanged)]))]
+                            [(or
+                                (not
+                                  (rooted.same-file-identity?
+                                    (& snap-before)
+                                    (& snap-obs)))
+                                (!= snap-obs.length expected-len))
+                              (set! loop-err (InputChanged))]
+                            [else unit]))))))
                 (let
                   [rclose : rooted.Outcome (rooted.close-reader! (&mut reader))]
                   (if (and
@@ -2833,28 +2835,37 @@
     [(ExecutableFile) "0755"]
     [(PrivateFile) "0600"]))
 
-;: Compute a deterministic SHA-256 over the canonical bindings alone (role,
-;: one-component name, exact length, 32-byte digest, mode intent, verifier tag).
+;: Compute a deterministic, unambiguously framed SHA-256 over the canonical
+;: bindings alone (component count, length-prefixed role and one-component
+;: name, exact length, 32-byte digest, mode intent, verifier tag).
 ;: Independent of parent directory path, stage name, and OS device/inode IDs.
 (define (canonical-bindings-digest [verified : (& VerifiedStage)]) : sha.Sha256FinalizeResult
   (let
     [state : sha.Sha256State (sha.new)]
     [n : i64 (array-length verified.inner.state.bindings)]
+    [header : String (cat.str-cat (string.int->string n) "\n")]
+    (match (sha.update! (&mut state) (byte_buf.str-as-bytes (& header)))
+      [(Sha256UpdateOk) unit]
+      [(Sha256UpdateErr err) (return (Sha256FinalizeErr err))])
     (for [i (iterator.range 0 n)]
       (let
         [b (& (array-ref verified.inner.state.bindings i))]
         [line : String
           (cat.str-cat
+            (string.int->string (string.string-length (& b.role)))
+            ":"
             (string.copy (& b.role))
-            " "
+            "\n"
+            (string.int->string (string.string-length (& b.name)))
+            ":"
             (string.copy (& b.name))
-            " "
+            "\n"
             (string.int->string b.length)
-            " "
+            "\n"
             (sha.to-hex (& b.digest))
-            " "
+            "\n"
             (mode-code (copy-mode (& b.mode)))
-            " "
+            "\n"
             (string.int->string b.verifier-tag)
             "\n")]
         (match (sha.update! (&mut state) (byte_buf.str-as-bytes (& line)))

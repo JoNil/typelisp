@@ -1545,6 +1545,10 @@
       (write-raw-bytes (& test-mutate-path) (byte_buf.as-bytes (& replacement)))))
   false)
 
+(define (cancel-on-nth-poll) : bool
+  (+= test-poll-count 1)
+  (and (> test-trigger-poll 0) (>= test-poll-count test-trigger-poll)))
+
 (define (short-stream-reader [buf : (&mut bytes)] [_cap : i64]) : txn.StreamReadStep
   (if test-short-sent
     (txn.StreamEof)
@@ -2141,8 +2145,170 @@
                       (test.assert-true
                         (txn.cleanup-ok? (& rep.cleanup))
                         "vrej cleanup ok")])]))])])
-    ;; Fault boundaries: ModeFailure, FlushFailure, CloseFailure, FlushAndCloseFailure,
-    ;; ReopenFailure, RewindFailure, CleanupUnlinkFailure, CleanupRmdirFailure, CleanupCloseFailure.
+    ;; Fault boundaries: WriteFailure, ModeFailure, FlushFailure, CloseFailure,
+    ;; FlushAndCloseFailure, ReopenFailure, RewindFailure, CleanupUnlinkFailure,
+    ;; CleanupRmdirFailure, CleanupCloseFailure.
+    (let
+      [wf-cfg
+        (txn.StageConfig
+          ".tl-wf"
+          4
+          0
+          (txn.RandomStageNames)
+          (txn.FaultWriteFailure))]
+      (match (txn.begin-stage
+        (& out)
+        (& wf-cfg)
+        (& plan)
+        rooted.never-cancelled)
+        [(BeginStageErr _) (test.assert-true false "wf begin")]
+        [(BeginStageOk begun)
+          (match (txn.begin-populating begun rooted.never-cancelled)
+            [(PopulatingErr _) (test.assert-true false "wf pop")]
+            [(PopulatingOk pop0)
+              (let
+                [pop : txn.PopulatingStage pop0]
+                [data : String "write-fail"]
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.open-component-writer!
+                        (&mut pop)
+                        "app"
+                        rooted.never-cancelled)))
+                  "wf open")
+                (let
+                  [wrep
+                    (txn.write-component-chunk!
+                      (&mut pop)
+                      (byte_buf.str-as-bytes (& data))
+                      rooted.never-cancelled)]
+                  (test.assert-true
+                    (match wrep.primary
+                      [(RootedError (WriteFailure)) true]
+                      [_ false])
+                    "WriteFailure preserved"))
+                (test.assert-true
+                  (txn.cleanup-ok? (& (txn.abort-populating! pop)))
+                  "wf cleanup ok"))])]))
+    (let
+      [fl-cfg
+        (txn.StageConfig
+          ".tl-fl"
+          4
+          0
+          (txn.RandomStageNames)
+          (txn.FaultFlushFailure))]
+      (match (txn.begin-stage
+        (& out)
+        (& fl-cfg)
+        (& plan)
+        rooted.never-cancelled)
+        [(BeginStageErr _) (test.assert-true false "fl begin")]
+        [(BeginStageOk begun)
+          (match (txn.begin-populating begun rooted.never-cancelled)
+            [(PopulatingErr _) (test.assert-true false "fl pop")]
+            [(PopulatingOk pop0)
+              (let
+                [pop : txn.PopulatingStage pop0]
+                [data : String "flush-only"]
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.open-component-writer!
+                        (&mut pop)
+                        "app"
+                        rooted.never-cancelled)))
+                  "fl open")
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.write-component-chunk!
+                        (&mut pop)
+                        (byte_buf.str-as-bytes (& data))
+                        rooted.never-cancelled)))
+                  "fl write")
+                (match (txn.seal-stage pop rooted.never-cancelled)
+                  [(SealStageOk s)
+                    (let
+                      [_ (txn.abort-sealed! s)]
+                      (test.assert-true false "flush fault must fail"))]
+                  [(SealStageErr rep)
+                    (test.assert-true
+                      (match rep.primary
+                        [(RootedError (FlushFailure)) true]
+                        [_ false])
+                      "primary FlushFailure preserved")
+                    (test.assert-true
+                      (match rep.flush
+                        [(FlushFailure) true]
+                        [_ false])
+                      "flush slot FlushFailure preserved")
+                    (test.assert-true
+                      (rooted.ok? rep.close)
+                      "flush fault close ok")
+                    (test.assert-true
+                      (txn.cleanup-ok? (& rep.cleanup))
+                      "fl cleanup ok")]))])]))
+    (let
+      [clonly-cfg
+        (txn.StageConfig
+          ".tl-clonly"
+          4
+          0
+          (txn.RandomStageNames)
+          (txn.FaultCloseFailure))]
+      (match (txn.begin-stage
+        (& out)
+        (& clonly-cfg)
+        (& plan)
+        rooted.never-cancelled)
+        [(BeginStageErr _) (test.assert-true false "clonly begin")]
+        [(BeginStageOk begun)
+          (match (txn.begin-populating begun rooted.never-cancelled)
+            [(PopulatingErr _) (test.assert-true false "clonly pop")]
+            [(PopulatingOk pop0)
+              (let
+                [pop : txn.PopulatingStage pop0]
+                [data : String "close-only"]
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.open-component-writer!
+                        (&mut pop)
+                        "app"
+                        rooted.never-cancelled)))
+                  "clonly open")
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.write-component-chunk!
+                        (&mut pop)
+                        (byte_buf.str-as-bytes (& data))
+                        rooted.never-cancelled)))
+                  "clonly write")
+                (match (txn.seal-stage pop rooted.never-cancelled)
+                  [(SealStageOk s)
+                    (let
+                      [_ (txn.abort-sealed! s)]
+                      (test.assert-true false "close fault must fail"))]
+                  [(SealStageErr rep)
+                    (test.assert-true
+                      (match rep.primary
+                        [(RootedError (CloseFailure)) true]
+                        [_ false])
+                      "primary CloseFailure preserved")
+                    (test.assert-true
+                      (rooted.ok? rep.flush)
+                      "close fault flush ok")
+                    (test.assert-true
+                      (match rep.close
+                        [(CloseFailure) true]
+                        [_ false])
+                      "close slot CloseFailure preserved")
+                    (test.assert-true
+                      (txn.cleanup-ok? (& rep.cleanup))
+                      "clonly cleanup ok")]))])]))
     (let
       [fc-cfg
         (txn.StageConfig
@@ -2372,8 +2538,23 @@
                         (test.assert-true
                           (txn.cleanup-ok? (& rep.cleanup))
                           "rewind cleanup ok")])]))])]))
-    ;; Cleanup failure is NEVER hidden behind a primary verifier failure.
+    ;; Cleanup failure is NEVER hidden behind a primary verifier failure,
+    ;; and injected unlink/rmdir cleanup faults still clean up the empty stage dir.
     (let
+      [ul-cfg
+        (txn.StageConfig
+          ".tl-ulfail"
+          4
+          0
+          (txn.RandomStageNames)
+          (txn.FaultCleanupUnlinkFailure))]
+      [rd-cfg
+        (txn.StageConfig
+          ".tl-rdfail"
+          4
+          0
+          (txn.RandomStageNames)
+          (txn.FaultCleanupRmdirFailure))]
       [cl-cfg
         (txn.StageConfig
           ".tl-clfail"
@@ -2381,6 +2562,128 @@
           0
           (txn.RandomStageNames)
           (txn.FaultCleanupCloseFailure))]
+      (match (txn.begin-stage
+        (& out)
+        (& ul-cfg)
+        (& plan)
+        rooted.never-cancelled)
+        [(BeginStageErr _) (test.assert-true false "ulfail begin")]
+        [(BeginStageOk begun)
+          (match (txn.begin-populating begun rooted.never-cancelled)
+            [(PopulatingErr _) (test.assert-true false "ulfail pop")]
+            [(PopulatingOk pop0)
+              (let
+                [pop : txn.PopulatingStage pop0]
+                [data : String "cleanup-unlink-fail"]
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.open-component-writer!
+                        (&mut pop)
+                        "app"
+                        rooted.never-cancelled)))
+                  "ulfail open")
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.write-component-chunk!
+                        (&mut pop)
+                        (byte_buf.str-as-bytes (& data))
+                        rooted.never-cancelled)))
+                  "ulfail write")
+                (match (txn.seal-stage pop rooted.never-cancelled)
+                  [(SealStageErr _) (test.assert-true false "ulfail seal")]
+                  [(SealStageOk sealed)
+                    (match (txn.verify-stage
+                      sealed
+                      reject-verifier
+                      rooted.never-cancelled)
+                      [(VerifyStageOk v)
+                        (let
+                          [_ (txn.abort-verified! v)]
+                          (test.assert-true false "ulfail must fail"))]
+                      [(VerifyStageErr rep)
+                        (test.assert-true
+                          (match rep.primary
+                            [(VerifierRejected 404) true]
+                            [_ false])
+                          "ulfail primary verifier rejection preserved")
+                        (test.assert-true
+                          (match rep.cleanup.unlink-components
+                            [(IoFailure) true]
+                            [_ false])
+                          "cleanup unlink failure preserved independently")
+                        (test.assert-true
+                          (rooted.ok? rep.cleanup.remove-stage)
+                          "ulfail stage dir removed cleanly")
+                        (test.assert-true
+                          (not (txn.cleanup-ok? (& rep.cleanup)))
+                          "ulfail cleanup_ok is false")])]))])])
+      (test.assert-i64-eq
+        (dir-entry-count (& out))
+        0
+        "ulfail leaves no empty stage dir")
+      (match (txn.begin-stage
+        (& out)
+        (& rd-cfg)
+        (& plan)
+        rooted.never-cancelled)
+        [(BeginStageErr _) (test.assert-true false "rdfail begin")]
+        [(BeginStageOk begun)
+          (match (txn.begin-populating begun rooted.never-cancelled)
+            [(PopulatingErr _) (test.assert-true false "rdfail pop")]
+            [(PopulatingOk pop0)
+              (let
+                [pop : txn.PopulatingStage pop0]
+                [data : String "cleanup-rmdir-fail"]
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.open-component-writer!
+                        (&mut pop)
+                        "app"
+                        rooted.never-cancelled)))
+                  "rdfail open")
+                (test.assert-true
+                  (txn.report-ok?
+                    (&
+                      (txn.write-component-chunk!
+                        (&mut pop)
+                        (byte_buf.str-as-bytes (& data))
+                        rooted.never-cancelled)))
+                  "rdfail write")
+                (match (txn.seal-stage pop rooted.never-cancelled)
+                  [(SealStageErr _) (test.assert-true false "rdfail seal")]
+                  [(SealStageOk sealed)
+                    (match (txn.verify-stage
+                      sealed
+                      reject-verifier
+                      rooted.never-cancelled)
+                      [(VerifyStageOk v)
+                        (let
+                          [_ (txn.abort-verified! v)]
+                          (test.assert-true false "rdfail must fail"))]
+                      [(VerifyStageErr rep)
+                        (test.assert-true
+                          (match rep.primary
+                            [(VerifierRejected 404) true]
+                            [_ false])
+                          "rdfail primary verifier rejection preserved")
+                        (test.assert-true
+                          (rooted.ok? rep.cleanup.unlink-components)
+                          "rdfail component unlink ok")
+                        (test.assert-true
+                          (match rep.cleanup.remove-stage
+                            [(IoFailure) true]
+                            [_ false])
+                          "cleanup rmdir failure preserved independently")
+                        (test.assert-true
+                          (not (txn.cleanup-ok? (& rep.cleanup)))
+                          "rdfail cleanup_ok is false")])]))])])
+      (test.assert-i64-eq
+        (dir-entry-count (& out))
+        0
+        "rdfail leaves no empty stage dir")
       (match (txn.begin-stage
         (& out)
         (& cl-cfg)
@@ -2511,4 +2814,272 @@
                         [_ false])
                       "verify-stage cancellation cleans up"))]))])])
     (test.assert-i64-eq (dir-entry-count (& out)) 0 "out completely clean")
+    (cleanup-test-tree (& root))))
+
+;; 8. Canonical bindings digest framing prevents cross-record/field collisions.
+(test
+  canonical-bindings-digest-framing
+  (let
+    [root (make-test-root "typelisp-txn-framing")]
+    [out-a (join-path (& root) "out-a")]
+    [out-b (join-path (& root) "out-b")]
+    (make-dir-checked (& out-a))
+    (make-dir-checked (& out-b))
+    ;; On Linux, names may contain spaces and newlines; prove a crafted
+    ;; 1-component name cannot collide with a 2-component plan.
+    (cfg
+      (not windows)
+      (let
+        [cfg (txn.default-stage-config)]
+        [crafted-name : String
+          "x 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0644 0\nb y"]
+        [plan1
+          (make-single-plan
+            "a"
+            (& crafted-name)
+            rooted.RegularFile
+            (txn.Visible)
+            0)]
+        [specs2 : (__tl_dyn-array txn.ComponentSpec)
+          (__tl_make-array txn.ComponentSpec 2)]
+        (set!
+          (array-ref specs2 0)
+          (one-spec "a" "x" rooted.RegularFile (txn.Visible) 0))
+        (set!
+          (array-ref specs2 1)
+          (one-spec "b" "y" rooted.RegularFile (txn.Visible) 0))
+        (match (txn.make-plan (& specs2))
+          [(PlanErr _ _) (test.assert-true false "framing plan2 valid")]
+          [(PlanOk plan2)
+            (match (txn.begin-stage
+              (& out-a)
+              (& cfg)
+              (& plan1)
+              rooted.never-cancelled)
+              [(BeginStageErr _) (test.assert-true false "framing p1 begin")]
+              [(BeginStageOk begun1)
+                (match (txn.begin-populating begun1 rooted.never-cancelled)
+                  [(PopulatingErr _) (test.assert-true false "framing p1 pop")]
+                  [(PopulatingOk pop1-0)
+                    (let
+                      [pop1 : txn.PopulatingStage pop1-0]
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.open-component-writer!
+                              (&mut pop1)
+                              "a"
+                              rooted.never-cancelled)))
+                        "framing p1 open")
+                      (test.assert-true
+                        (txn.report-ok?
+                          (&
+                            (txn.finish-component-write!
+                              (&mut pop1)
+                              rooted.never-cancelled)))
+                        "framing p1 finish")
+                      (match (txn.seal-stage pop1 rooted.never-cancelled)
+                        [(SealStageErr _)
+                          (test.assert-true false "framing p1 seal")]
+                        [(SealStageOk s1)
+                          (match (txn.verify-stage
+                            s1
+                            txn.accept-all-verifier
+                            rooted.never-cancelled)
+                            [(VerifyStageErr _)
+                              (test.assert-true false "framing p1 verify")]
+                            [(VerifyStageOk v1)
+                              (match (txn.begin-stage
+                                (& out-b)
+                                (& cfg)
+                                (& plan2)
+                                rooted.never-cancelled)
+                                [(BeginStageErr _)
+                                  (let
+                                    [_ (txn.abort-verified! v1)]
+                                    (test.assert-true false "framing p2 begin"))]
+                                [(BeginStageOk begun2)
+                                  (match (txn.begin-populating
+                                    begun2
+                                    rooted.never-cancelled)
+                                    [(PopulatingErr _)
+                                      (let
+                                        [_ (txn.abort-verified! v1)]
+                                        (test.assert-true
+                                          false
+                                          "framing p2 pop"))]
+                                    [(PopulatingOk pop2-0)
+                                      (let
+                                        [pop2 : txn.PopulatingStage pop2-0]
+                                        (test.assert-true
+                                          (txn.report-ok?
+                                            (&
+                                              (txn.open-component-writer!
+                                                (&mut pop2)
+                                                "a"
+                                                rooted.never-cancelled)))
+                                          "framing p2 open a")
+                                        (test.assert-true
+                                          (txn.report-ok?
+                                            (&
+                                              (txn.finish-component-write!
+                                                (&mut pop2)
+                                                rooted.never-cancelled)))
+                                          "framing p2 finish a")
+                                        (test.assert-true
+                                          (txn.report-ok?
+                                            (&
+                                              (txn.open-component-writer!
+                                                (&mut pop2)
+                                                "b"
+                                                rooted.never-cancelled)))
+                                          "framing p2 open b")
+                                        (test.assert-true
+                                          (txn.report-ok?
+                                            (&
+                                              (txn.finish-component-write!
+                                                (&mut pop2)
+                                                rooted.never-cancelled)))
+                                          "framing p2 finish b")
+                                        (match (txn.seal-stage
+                                          pop2
+                                          rooted.never-cancelled)
+                                          [(SealStageErr _)
+                                            (let
+                                              [_ (txn.abort-verified! v1)]
+                                              (test.assert-true
+                                                false
+                                                "framing p2 seal"))]
+                                          [(SealStageOk s2)
+                                            (match (txn.verify-stage
+                                              s2
+                                              txn.accept-all-verifier
+                                              rooted.never-cancelled)
+                                              [(VerifyStageErr _)
+                                                (let
+                                                  [_ (txn.abort-verified! v1)]
+                                                  (test.assert-true
+                                                    false
+                                                    "framing p2 verify"))]
+                                              [(VerifyStageOk v2)
+                                                (match (txn.canonical-bindings-digest
+                                                  (& v1))
+                                                  [(Sha256FinalizeOk d1)
+                                                    (match (txn.canonical-bindings-digest
+                                                      (& v2))
+                                                      [(Sha256FinalizeOk d2)
+                                                        (test.assert-true
+                                                          (not
+                                                            (sha.digest-eq?
+                                                              (& d1)
+                                                              (& d2)))
+                                                          "1-component crafted name must not collide with 2-component plan")]
+                                                      [_
+                                                        (test.assert-true
+                                                          false
+                                                          "framing d2 ok")])]
+                                                  [_
+                                                    (test.assert-true
+                                                      false
+                                                      "framing d1 ok")])
+                                                (test.assert-true
+                                                  (txn.cleanup-ok?
+                                                    (& (txn.abort-verified! v1)))
+                                                  "framing v1 cleanup ok")
+                                                (test.assert-true
+                                                  (txn.cleanup-ok?
+                                                    (& (txn.abort-verified! v2)))
+                                                  "framing v2 cleanup ok")])]))])])])]))])])]))
+      unit)
+    (test.assert-i64-eq (dir-entry-count (& out-a)) 0 "framing out-a clean")
+    (test.assert-i64-eq (dir-entry-count (& out-b)) 0 "framing out-b clean")
+    (cleanup-test-tree (& root))))
+
+;; 9. Cancellation at every scratch-import poll boundary (including final
+;;    observation snapshot) must report Cancelled, never InputChanged.
+(test
+  scratch-import-cancellation-at-every-poll-boundary
+  (let
+    [root (make-test-root "typelisp-txn-scratch-cancel")]
+    [out (join-path (& root) "out")]
+    [scratch (join-path (& root) "scratch")]
+    [plan (make-single-plan "blob" "b.bin" rooted.RegularFile (txn.Visible) 0)]
+    [cfg (txn.default-stage-config)]
+    [src-path (join-path (& scratch) "snap.bin")]
+    (make-dir-checked (& out))
+    (make-dir-checked (& scratch))
+    (write-raw-file (& src-path) "data")
+    (with
+      ([sdir
+          (rooted.open-root (& scratch) rooted.never-cancelled)
+          rooted.drop-directory])
+      (let
+        [total-polls : i64 0]
+        ;; Measure exact total cancellation polls for a clean scratch import.
+        (match (txn.begin-stage (& out) (& cfg) (& plan) rooted.never-cancelled)
+          [(BeginStageErr _) (test.assert-true false "sc-measure begin")]
+          [(BeginStageOk begun)
+            (match (txn.begin-populating begun rooted.never-cancelled)
+              [(PopulatingErr _) (test.assert-true false "sc-measure pop")]
+              [(PopulatingOk pop0)
+                (let
+                  [pop : txn.PopulatingStage pop0]
+                  (set! test-poll-count 0)
+                  (set! test-trigger-poll 0)
+                  (let
+                    [rep
+                      (txn.import-component-from-scratch!
+                        (&mut pop)
+                        "blob"
+                        (& sdir)
+                        "snap.bin"
+                        cancel-on-nth-poll)]
+                    (test.assert-true
+                      (txn.report-ok? (& rep))
+                      "baseline scratch import succeeds")
+                    (set! total-polls test-poll-count))
+                  (test.assert-true
+                    (txn.cleanup-ok? (& (txn.abort-populating! pop)))
+                    "sc-measure cleanup ok"))])])
+        (test.assert-true
+          (>= total-polls 8)
+          "scratch import polls cancel through open/read/write/obs-snapshot/seal")
+        ;; Trigger cancellation at every single poll boundary 1..total-polls,
+        ;; including the observation reader-snapshot boundary.
+        (for [k (iterator.range 1 (+ total-polls 1))]
+          (match (txn.begin-stage
+            (& out)
+            (& cfg)
+            (& plan)
+            rooted.never-cancelled)
+            [(BeginStageErr _) (test.assert-true false "sc-k begin")]
+            [(BeginStageOk begun)
+              (match (txn.begin-populating begun rooted.never-cancelled)
+                [(PopulatingErr _) (test.assert-true false "sc-k pop")]
+                [(PopulatingOk pop0)
+                  (let
+                    [pop : txn.PopulatingStage pop0]
+                    (set! test-poll-count 0)
+                    (set! test-trigger-poll k)
+                    (let
+                      [rep
+                        (txn.import-component-from-scratch!
+                          (&mut pop)
+                          "blob"
+                          (& sdir)
+                          "snap.bin"
+                          cancel-on-nth-poll)]
+                      (test.assert-true
+                        (match rep.primary
+                          [(Cancelled) true]
+                          [_ false])
+                        "every scratch-import cancel boundary reports Cancelled"))
+                    (test.assert-true
+                      (txn.cleanup-ok? (& (txn.abort-populating! pop)))
+                      "sc-k cleanup ok"))])]))
+        (set! test-trigger-poll 0))
+      (let
+        [_ (rooted.close-directory! (&mut sdir))]
+        unit))
+    (test.assert-i64-eq (dir-entry-count (& out)) 0 "sc out clean")
     (cleanup-test-tree (& root))))

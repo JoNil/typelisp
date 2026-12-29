@@ -842,6 +842,69 @@
               (rooted.ok? sealed.status.close)
               (= (close-count) (+ before 3)))
             (return 117))))
+      ;; Sticky WriteFailure must not be overwritten by a subsequent mismatched
+      ;; write-chunk! call (Linux/Windows parity).
+      (with
+        ([wf-file
+            (rooted.create-file
+              (& dir)
+              "sticky-write-failure"
+              rooted.never-cancelled)
+            rooted.drop-file])
+        (cfg
+          windows
+          (native.inject! native.ZeroWrite)
+          (native.linux-rooted-test-fail-on!
+            native.fs-linux-rooted-syscall-kind-write
+            (+
+              (native.linux-rooted-test-call-count
+                native.fs-linux-rooted-syscall-kind-write)
+              1)
+            5))
+        (let
+          [w1
+            (rooted.write-chunk!
+              (&mut wf-file)
+              (byte_buf.str-as-bytes (& part-a))
+              3
+              rooted.never-cancelled)]
+          (cfg windows (native.inject! native.Normal))
+          (let
+            [w2
+              (rooted.write-chunk!
+                (&mut wf-file)
+                (byte_buf.str-as-bytes (& part-a))
+                4
+                rooted.never-cancelled)]
+            [st (rooted.file-status (& wf-file))]
+            (unless
+              (and
+                (match w1
+                  [(WriteFailure) true]
+                  [_ false])
+                (match w2
+                  [(WriteFailure) true]
+                  [_ false])
+                (match st.operation
+                  [(WriteFailure) true]
+                  [_ false])
+                (= (close-count) (+ before 3)))
+              (return 123))))
+        (let
+          [sealed
+            (rooted.seal!
+              (&mut wf-file)
+              rooted.RegularFile
+              true
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (match sealed.status.operation
+                [(WriteFailure) true]
+                [_ false])
+              (rooted.ok? sealed.status.close)
+              (= (close-count) (+ before 4)))
+            (return 124))))
       ;; Create a distinct peer file to test negative identity comparison.
       (with
         ([peer
