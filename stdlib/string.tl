@@ -376,10 +376,11 @@
         (unsafe
           (let
             [p : (MutPtr u8) (ptr-offset dst a-len)]
+            [bp : (Ptr u8) (string-data b)]
             (string-runtime-copy-bytes! dst (string-data a) a-len)
             (if (= b-len 1)
-              (ptr-write! p (ptr-read (string-data b)))
-              (string-runtime-copy-bytes! p (string-data b) b-len))
+              (ptr-write! p (ptr-read bp))
+              (string-runtime-copy-bytes! p bp b-len))
             (when
               (> c-len 0)
               (string-runtime-copy-bytes!
@@ -485,10 +486,11 @@
         (unsafe
           (let
             [p : (MutPtr u8) (ptr-offset dst a-len)]
+            [bp : (Ptr u8) (string-data (& b))]
             (string-runtime-copy-bytes! dst (string-data (& a)) a-len)
             (if (= b-len 1)
-              (ptr-write! p (ptr-read (string-data (& b))))
-              (string-runtime-copy-bytes! p (string-data (& b)) b-len))
+              (ptr-write! p (ptr-read bp))
+              (string-runtime-copy-bytes! p bp b-len))
             (when
               (> c-len 0)
               (string-runtime-copy-bytes!
