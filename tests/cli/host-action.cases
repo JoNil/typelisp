@@ -1182,7 +1182,8 @@ stderr contains CROSS-FIXPOINT MISMATCH
 
 # Single-worker mode serializes both phases. The fake compilers append
 # start/end markers around a short sleep, so any overlap interleaves them and
-# fails the exact-order comparison.
+# fails the exact-order comparison. Two-worker mode allows overlap but caps it
+# at two concurrent compilers.
 case opt2-handoff-single-worker
 sh mkdir -p "{{dir}}/repo/scripts" && cp scripts/check-opt2-cli-regression.sh scripts/lib-native-kill.sh scripts/lib-native-link.sh scripts/lib-gate.sh scripts/lib-linux-entry.sh scripts/run-memory-bounded.sh scripts/lib-linux-memory-limit.sh "{{dir}}/repo/scripts/"
 sh printf '.text\nvalidated opt1 reference\n' > "{{dir}}/repo/validated-opt1.s"
@@ -1287,8 +1288,10 @@ exec env -u BOOTSTRAP_JOBS -u TYPELISP_OPT2_CLI_REFERENCE_ASM TYPELISP_OPT2_CLI_
 stdout contains cross-fixpoint holds
 sh cmp -s "{{dir}}/repo/single.expected" "{{dir}}/repo/overlap.log"
 step opt2-workers-two-accepted
+sh : > "{{dir}}/repo/overlap.log"
 exec env -u BOOTSTRAP_JOBS -u TYPELISP_OPT2_CLI_REFERENCE_ASM TYPELISP_OPT2_CLI_WORKERS=2 sh "{{dir}}/repo/check-single"
 stdout contains cross-fixpoint holds
+sh awk '$1 == "start" { active++; if (active > peak) peak = active } $1 == "end" { active-- } END { if (peak > 2) exit 1 }' "{{dir}}/repo/overlap.log"
 step opt2-workers-invalid-zero
 exec env TYPELISP_OPT2_CLI_WORKERS=0 sh "{{dir}}/repo/check-single"
 exit nonzero
