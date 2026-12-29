@@ -115669,7 +115669,7 @@
                 ;; A handle it can hold is the arena itself (#11921).
                 (and
                   (tc-type-allocation-free? ctx referent stack)
-                  (not (tc-type-can-hold-arena-handle? ctx referent Nil))))))))]
+                  (not (tc-type-arena-handle? ctx referent Nil true))))))))]
     [(Ref _ inner)
       (tc-type-reaches-writable-storage?
         ctx
@@ -115681,6 +115681,7 @@
     [(or (Ptr inner) (MutPtr inner))
       (or
         (not (tc-type-allocation-free? ctx (ast.ty-node-get inner) stack))
+        (tc-type-arena-handle? ctx (ast.ty-node-get inner) Nil true)
         (and
           include-cfunc?
           (tc-type-reaches-writable-storage?
@@ -115692,6 +115693,7 @@
             stack)))]
     [(Func _ _) true]
     [(CFunc _ _) include-cfunc?]
+    [(or (Var _) (VarArgs _ _)) true]
     [(or (Struct name) (Enum name) (StructArgs name _) (EnumArgs name _))
       (let
         [types (ast.ast-type-list-new)]

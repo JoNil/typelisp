@@ -824,3 +824,113 @@ exit 42
 step dep-mut-safe-src
 run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_dep_mut_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 42
+
+case mut-slice-arena-handle-callback
+file m0/typelisp.pkg
+(package
+  (name "m0")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file m0/src/lib.tl
+(import stdlib.arena)
+
+(define (save [dst : (&mut s (Slice arena.Arena))]) : unit
+  (set! (array-ref dst 0) (arena.current)))
+
+(define (noop [_dst : (&mut s (Slice arena.Arena))]) : unit
+  unit)
+end-file
+file m1/typelisp.pkg
+(package
+  (name "m1")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl")
+  (dependencies
+    (m0 "../m0")))
+end-file
+file m1/src/lib.tl
+(import stdlib.arena)
+(import m0.src.lib as m0)
+
+(define (give) : (-> (&mut s (Slice arena.Arena)) unit)
+  m0.save)
+end-file
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.arena)
+
+(define (run-slice
+  [dst : (&mut s (Slice arena.Arena))]
+  [get : (-> (-> (&mut s (Slice arena.Arena)) unit))]) : unit
+  (let
+    [f : (-> (&mut s (Slice arena.Arena)) unit) (get)]
+    (with-arena z (f dst))))
+end-file
+file app_bad/typelisp.pkg
+(package
+  (name "app_bad")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (m1 "../m1")
+    (dep "../dep")))
+end-file
+file app_bad/src/main.tl
+(import stdlib.arena)
+(import m1.src.lib as m1)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [arr : (Array arena.Arena 1) (array (arena.current))]
+    (dep.run-slice (&mut arr) m1.give)
+    0))
+end-file
+file app_safe/typelisp.pkg
+(package
+  (name "app_safe")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (m0 "../m0")
+    (dep "../dep")))
+end-file
+file app_safe/src/main.tl
+(import stdlib.arena)
+(import m0.src.lib as m0)
+(import dep.src.lib as dep)
+
+(define (give-safe) : (-> (&mut s (Slice arena.Arena)) unit)
+  m0.noop)
+
+(define (main) : i64
+  (let
+    [arr : (Array arena.Arena 1) (array (arena.current))]
+    (dep.run-slice (&mut arr) give-safe)
+    42))
+end-file
+step mut-slice-reject-pre
+run check --manifest-path "{{dir}}/app_bad/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step mut-slice-reject-src
+run check --no-prebuilt-stdlib --manifest-path "{{dir}}/app_bad/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step mut-slice-safe-pre
+run run --manifest-path "{{dir}}/app_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
+step mut-slice-safe-src
+run run --no-prebuilt-stdlib --manifest-path "{{dir}}/app_safe/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 42
