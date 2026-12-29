@@ -7573,7 +7573,8 @@
       "(define (f) : i64 (cast 0x10000000000000000 : i64))"
       "typecheck: integer literal 0x10000000000000000 does not fit expected type u64")
     ;; #11194: entry-module top-level define does not shadow an imported
-    ;; module's import alias, while same-module and local shadowing still work.
+    ;; module's import alias, while a local does. A define beside the alias gives
+    ;; its fields where the module has no item of that name.
     (compiler-typecheck-ok?
       "(module tick (define (now) : i64 42))
 (module helper
@@ -7596,9 +7597,9 @@
     (compiler-typecheck-ok?
       "(module tick (define (now) : i64 42))
 (import tick as clock)
-(defstruct LocalClock (now i64))
-(define clock : LocalClock (LocalClock 9))
-(define (main) : i64 clock.now)")))
+(defstruct LocalClock (now i64) (own i64))
+(define clock : LocalClock (LocalClock 9 8))
+(define (main) : i64 (+ (clock.now) clock.own))")))
 
 ;; spmd-reduce operator/type rules (SPEC 5.15): `sum` accepts i32/i64/f32/f64,
 ;; `min`/`max` accept i32/i64, `all`/`any` accept bool. (The varying-value

@@ -1232,18 +1232,6 @@
   [alias : i64]) : i64
   (spec_ci.intern-compat-state-composite-pair-id intern-state module alias))
 
-(define (spec-import-shadow-global!
-  [imports : (&mut imports SpecImports)]
-  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
-  [module : i64]
-  [name : i64]) : unit
-  (when
-    (>= (spec_id_i64_map.get-value-or (& imports.shadow-slots) name -1) 0)
-    (spec_id_i64_map.insert-ref!
-      (&mut imports.targets)
-      (spec-import-key intern-state module name)
-      -1)))
-
 (define (spec-imports-from-decls
   [intern-state : (&mut intern-state spec_ci.InternCompatState)]
   [decls : (& ast.AstDeclList)]
@@ -1290,47 +1278,6 @@
                     imports.next-slot)
                   (+= imports.next-slot 1)))))]
         [_ unit]))
-    ;; A value in the caller's module can be a field root with the same
-    ;; spelling as an import alias.
-    (set! module cbi.compiler-builtin-id-fix-empty)
-    (when
-      (> imports.next-slot first-shadow-slot)
-      (for [index (iterator.range 0 count)]
-        (match (ast.ast-decl-unwrapped-ref
-          (ast.ast-decl-list-ref-borrowed decls index))
-          [(Module next-module) (set! module next-module)]
-          [(DefFn _ name params _ _ _)
-            (when
-              (and
-                (>=
-                  (spec_id_i64_map.get-value-or
-                    (& imports.shadow-slots)
-                    name
-                    -1)
-                  0)
-                (not (spec-param-list-has-comptime? params)))
-              (spec-import-shadow-global!
-                (&mut imports)
-                intern-state
-                module
-                name))]
-          [(or (Def _ name _ _) (Extern _ name _ _ _) (DefStruct _ name _ _ _)
-               (DefStructLifetimes _ name _ _ _ _) (DefDispatch _ name _)
-               (IncludeStr name _) (IncludeStrLzss name _) (IncludeBin name _))
-            (spec-import-shadow-global! (&mut imports) intern-state module name)]
-          [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
-            (for [variant (iterator.range 0 variants.len)]
-              (match (ast.ast-variant-def-list-get
-                variants
-                variant
-                (ast.ast-variant-def-fallback))
-                [(Def name _ _)
-                  (spec-import-shadow-global!
-                    (&mut imports)
-                    intern-state
-                    module
-                    name)]))]
-          [_ unit])))
     imports))
 
 (define (spec-template-clone [template : (& template SpecTemplate)]) : SpecTemplate

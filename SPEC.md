@@ -4548,6 +4548,22 @@ example, `data.value` projects `value` when `data` is a local binding, even if
 `data` is also an imported module alias. Otherwise an existing fully qualified
 value wins; if none exists, a visible ordinary global leading segment also
 selects projection. Remaining names follow the qualified lookup rules below.
+The entry file follows the same rule:
+
+```lisp test=run name=qualified-value-over-global-field exit=42 stdout=""
+(import stdlib.string)
+
+(defstruct Settings
+  (append i64)
+  (width i64))
+
+(define string : Settings
+  (Settings 1 40))
+
+(define (main) : i64
+  ;; `append` is a function of the module, `width` only a field of the global.
+  (+ (string.string-length (string.append "a" "b")) string.width))
+```
 
 Qualified lookup applies to:
 
